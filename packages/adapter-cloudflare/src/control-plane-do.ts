@@ -7077,6 +7077,9 @@ export class ControlPlaneDO extends DurableObject {
       this.copyFirst<ScopeScriptCopyRow[]>(tenantId, { kind: 'claim', now, leaseUntil, owner, limit: max, scopeId: input.scopeId ?? null });
     if (input.tenantId !== undefined) return this.copiesCutOver(input.tenantId) ? first(input.tenantId, limit) : here(input.tenantId, limit);
     // The fleet's claim: a cut-over tenant's is its object's to make, so the tenants due are claimed one by one.
+    // Each tenant's claim commits on its own, so one that fails (its object unreachable or mid-flip, or its
+    // scopes not caught up) is logged and skipped: the rows already claimed still reach the caller, which
+    // holds their leases, and the tenants after it are still claimed. Its own rows wait for the next pass.
     const query = expiredScopeCopiesQuery(input, limit);
     const due = [...new Set((this.sql.exec(query.sql, ...query.params).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id))];
     if (!due.some((t) => this.copiesCutOver(t))) return here(undefined, limit);
@@ -7084,7 +7087,15 @@ export class ControlPlaneDO extends DurableObject {
       const claimed: ScopeScriptCopyRow[] = [];
       for (const t of due) {
         if (claimed.length >= limit) break;
-        claimed.push(...(this.copiesCutOver(t) ? await first(t, limit - claimed.length) : here(t, limit - claimed.length)));
+        if (!this.copiesCutOver(t)) {
+          claimed.push(...here(t, limit - claimed.length));
+          continue;
+        }
+        try {
+          claimed.push(...(await first(t, limit - claimed.length)));
+        } catch (err) {
+          console.error('directory: a cut-over tenant’s expired copies could not be claimed; skipped this pass', { tenantId: t, err });
+        }
       }
       return claimed;
     })();
