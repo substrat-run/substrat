@@ -189,9 +189,10 @@ den, så exporter, läsnyckeln, klassificeringen och versionen avgör en skjuten
 de avgör en hämtad, och varje hopp tar bort dubbletter efter meddelandets id. Ingen driftsättning
 har fått det reläet än, så det är hämtningen som beskrevs ovan som körs.
 
-Den nuvarande upplösaren för händelseströmmar kräver fortfarande att varje ände är sin apps enda
-primära instans i den tenanten. **Instansbindningen för peer-anrop binder inte också en
-händelseström.** Två giltiga installationer lämnar en kant olöst.
+Varje ände av en händelseström är sin apps hemscope i den tenanten: av flera installationer den
+äldsta som lever. De andra installationerna skickar och tar emot ingenting. **Instansbindningen för
+peer-anrop binder inte också en händelseström.** En kant lämnas olöst när hemscopet inte är aktivt
+och flera andra installationer är det.
 
 Dashboarden och konsolen visar kantens hälsa: ikapp, efter, pausad, olöst eller otillgänglig. De
 erbjuder också omuppspelning och överhoppning. En omuppspelning kör med avsikt hanterarna igen, så

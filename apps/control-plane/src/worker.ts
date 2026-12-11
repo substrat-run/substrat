@@ -1865,13 +1865,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CHILD_SCOPES_FOLLOW?: string;
   /**
-   * K-64 (#3625): `on` makes an event edge's ends the app's home scope where a tenant has several live
-   * installs of it, as a peer call's target already is: the sweep, the kick, the edge health read and
-   * the replay lever all read it. Unset, an end with several installs is ambiguous and its edge runs
-   * nothing, as before.
-   */
-  EVENT_EDGE_HOME_SCOPE?: string;
-  /**
    * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
    * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
    */
@@ -3730,7 +3723,6 @@ function crossVerticalFor(env: Env, host: CloudflareScopeHost): CrossVerticalOpt
       importsCache: VERSION_IMPORTS,
     }),
     ...(maxConsumers !== undefined ? { maxConsumers } : {}),
-    ...(env.EVENT_EDGE_HOME_SCOPE === 'on' ? { homeScopeEnds: true } : {}),
   };
 }
 
@@ -3866,7 +3858,6 @@ function hostFor(env: Env): CloudflareScopeHost {
     ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
     // The replay lever (#1705 PR 3): a hosted consumer's watermark moves where it lives.
     importCursorDelegation: importCursorDelegationFor(env),
-    ...(env.EVENT_EDGE_HOME_SCOPE === 'on' ? { eventEdgeHomeScope: true } : {}),
     // The operator's capability revoke (#1686): a leaked link is revoked where its row lives.
     capabilityDelegation: capabilityDelegationFor(env),
     // #1691: one data point per connector call, beside the health line. Absent binding ⇒
