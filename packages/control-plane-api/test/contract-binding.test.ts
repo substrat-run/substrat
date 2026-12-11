@@ -45,6 +45,27 @@ describe('useMisfits — an offer against a use, member by member', () => {
     ]);
   });
 
+  it('refuses to bind a copy of an entity that does not say it follows a merge and an erasure (K-75)', () => {
+    const sent = (type: string) => [{ type, payload: obj({ id: 'string' }) }];
+    const offered: EmittedContractOffer = {
+      entities: {
+        account: {
+          entity: 'account',
+          identity: 'id',
+          list: { operation: 'crm/list', row: obj({ id: 'string' }) },
+          events: { created: sent('crm.created'), changed: sent('crm.renamed'), deleted: sent('crm.deleted') },
+        },
+      },
+    };
+    const copy = (handles?: ('erasure' | 'merge')[]) => ({ uses: { [LISTS]: { entities: { account: { identity: 'id', row: obj({ id: 'string' }), handles } } } } });
+    const planned = (declared: EmittedAppContracts) => contractBindingPlan(declared, [install('s-crm', 'crm', { [LISTS]: offered })]);
+    expect(planned(copy(['erasure', 'merge'])).refusals).toEqual([]);
+    const refused = planned(copy(['merge']));
+    expect(refused.refusals).toEqual([{ code: 'contract_not_offered', contract: LISTS }]);
+    expect(refused.uses[0]!.candidates[0]!.misfits).toEqual([{ path: 'account.handles', reason: expect.stringContaining('erasure') }]);
+    expect(useMisfits(copy([]).uses[LISTS]!, {})).toEqual([{ path: 'account', reason: "the offer has no entity 'account'" }]);
+  });
+
   it('reports a stored schema outside the subset as a misfit rather than throwing', () => {
     const odd = { operations: { resolve: { operation: 'x', input: obj({ sub: 'string' }), output: { allOf: [] } } } };
     expect(useMisfits(use({ id: 'string' }), odd)).toEqual([{ path: 'resolve.', reason: expect.stringContaining('allOf') }]);

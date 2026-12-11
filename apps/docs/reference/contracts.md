@@ -332,8 +332,8 @@ See [Authentication & identity](/concepts/identity).
 
 ## App contracts (`app-contracts.ts`) {#app-contracts-app-contracts-ts}
 
-A contract is a named set of operations and events with their shapes, so two apps can fit without
-naming each other. `parseContractName` reads `@<owner>/<name>@<major>` and gives the one `canonical`
+A contract is a named set of operations, events and entities with their shapes, so two apps can fit
+without naming each other. `parseContractName` reads `@<owner>/<name>@<major>` and gives the one `canonical`
 spelling; the bare `<name>@<major>` is the platform's own (`PLATFORM_CONTRACT_OWNER`). `model.json`
 carries what an app defines (`contracts`), serves (`offers`) and relies on (`uses`), and
 `plugin: true` for one that binds to a single host. `appContractsOfManifestJson` reads them back
@@ -345,6 +345,36 @@ list of `ContractMisfit`, a field path and a reason, empty when the offer fits t
 `substrat serve` decide a binding by. A schema
 outside the comparable subset is refused at push, with the keyword named
 (`contractSchemaOutsideSubset`).
+
+An **entity** in a contract is one other apps may keep a copy of (K-75). The offer names the app's own
+entity, the list a copy starts from and the event types that carry it on:
+
+```ts
+offers: {
+  '@crm/account@1': {
+    entities: {
+      account: {
+        entity: 'account',
+        list: 'crm/list-accounts', // paged: { over: { entity: 'account', … }, position: true }
+        events: { created: 'crm.account-created', changed: ['crm.account-renamed', 'crm.account-moved'], deleted: 'crm.account-deleted' },
+      },
+    },
+  },
+}
+```
+
+`appContractsOf` then takes the app's entities as its third argument, and refuses an offer whose
+copies could go wrong: a list that hands out no stream position or cannot be called without input, an
+event about another entity, an entity that can be archived or trashed, and a field the entity
+declares `erasable` or `outsideText`. `emitModel` refuses one whose events the app does not export. An
+entity that can merge names `merged`, the event on the one that goes, and `absorbed`, the one on the
+one that stays.
+
+A use states the row and payload fields it reads, and `handles: { merge: true, erasure: true }`. An
+install whose use does not say so is refused: a copy that cannot follow a removal would keep what
+the other app removed. `erasure` says the copy reads an entity again when
+an event of it did not arrive: an event about a person is never sent to another app, erased or not. The
+events reach the app through its `imports`, as any exported event does.
 
 ## App & version registry (`registry.ts`)
 
