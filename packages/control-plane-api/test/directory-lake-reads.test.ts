@@ -80,7 +80,7 @@ describe('the directory lake query (K-70)', () => {
     const { engine } = lakeOf([entry('A1', OLD)], [
       { seq: 9, dataset: 'admin_log', row_key: 'A1', tenant_id: T1, scope_id: null, at: OLD, kind: 'x', actor, captured_at: NEW, row: '{"v":2}' },
     ]);
-    expect((await queryDirectoryLake(engine, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).records).toEqual([{ rowKey: 'A1', row: { v: 2 } }]);
+    expect((await queryDirectoryLake(engine, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).records).toEqual([{ rowKey: 'A1', row: { v: 2 }, capturedMs: Date.parse(NEW) }]);
     const leaky = { query: async () => [{ dataset: 'admin_log', row_key: 'Z', tenant_id: 'OTHER', captured_at: NEW, row: '{}' }] };
     await expect(queryDirectoryLake(leaky, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).rejects.toThrow(/outside tenant/);
   });
@@ -133,11 +133,8 @@ describe('which data sets the prune may take (K-70)', () => {
   it('allows only a data set whose history is read from the lake and whose lake row is whole, and only while reads are on', () => {
     const projection = 'its lake row is a projection, so the directory keeps the whole record (#3481)';
     expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'], 'on')).toEqual({
-      allowed: ['ops_failures', 'sweep_runs', 'model_usage', 'access_log'],
-      refused: [
-        { dataset: 'admin_log', reason: projection },
-        { dataset: 'cost_days', reason: 'its history readers do not read the lake yet' },
-      ],
+      allowed: ['ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'],
+      refused: [{ dataset: 'admin_log', reason: projection }],
     });
     // The access log has no history reader to wait for, so reads off do not hold its window (#3481).
     expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'off')).toEqual({

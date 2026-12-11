@@ -1,6 +1,6 @@
 import type { ModelUsageEntry, ModelUsageSummary, PlatformActorId } from '@substrat-run/contracts';
-import { foldModelUsage, type HostAdmin, type ModelUsageFilter, type ModelUsagePricing, type ModelUsageWindow } from '@substrat-run/kernel';
-import { MODEL_USAGE_HISTORY, directoryLakeReadsFor, directoryWindowStart, readDirectoryHistory, type DirectoryHistoryDeps } from './directory-lake-reads.js';
+import { directoryLakeWindowStart, foldModelUsage, type HostAdmin, type ModelUsageFilter, type ModelUsagePricing, type ModelUsageWindow } from '@substrat-run/kernel';
+import { MODEL_USAGE_HISTORY, directoryLakeReadsFor, readDirectoryHistory, type DirectoryHistoryDeps } from './directory-lake-reads.js';
 
 /**
  * K-70: the model ledger's sums and walks across the directory's window, so the directory may keep
@@ -28,7 +28,7 @@ const WALK_PAGE = 1_000;
 export function modelUsageReads(deps: DirectoryHistoryDeps, walkPage = WALK_PAGE, walkMax = MODEL_USAGE_WALK_MAX): ModelUsageReads {
   const { admin, lake } = deps;
   const mode = directoryLakeReadsFor(deps.mode, 'model_usage');
-  const windowStart = directoryWindowStart(deps.nowMs);
+  const windowStart = directoryLakeWindowStart('model_usage', deps.nowMs);
   /** A bound as the ledger stores an instant: both stores compare `at` as text, milliseconds included. */
   const canonical = (at: string): string => new Date(at).toISOString();
   const inDirectory = (since: string | undefined): boolean => mode === 'off' || !lake || (since !== undefined && canonical(since) >= windowStart);

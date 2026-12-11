@@ -1,12 +1,13 @@
 import { LAKE_LITERAL, type PlatformActorId } from '@substrat-run/contracts';
 import {
   DIRECTORY_LAKE_DATASETS,
+  directoryLakeWindowStart,
   type DirectoryLakeDataset,
   type DirectoryLakeDatasetSpec,
   type DirectoryLakePruneVerdict,
   type HostAdmin,
 } from '@substrat-run/kernel';
-import { DirectoryLakeMismatchError, directoryWindowStart } from './directory-lake-reads.js';
+import { DirectoryLakeMismatchError, lakeKeyLiteral } from './directory-lake-reads.js';
 import type { LakeQueryEngine } from './lake-gateway.js';
 
 /**
@@ -56,7 +57,7 @@ export class DirectoryLakeCensusRefused extends Error {
 
 export interface DirectoryLakeCensusInput {
   dataset: DirectoryLakeDataset;
-  /** The cut; the directory's window start (`DIRECTORY_LAKE_WINDOW_DAYS` before now) by default. */
+  /** The cut; the directory's window start (`directoryLakeWindowStart`) by default. */
   before?: string;
   after: number;
   limit: number;
@@ -84,26 +85,6 @@ export interface DirectoryLakeCensusDeps {
   nowMs: number;
 }
 
-/**
- * A row key as a SQL string literal, or null when the lake's alphabet does not hold it. A key of one
- * column is its value. A key of several is a JSON array of text parts as `json_array` writes it, and
- * is asked for only when it is exactly that: the number of parts the data set's key has, each empty
- * (a rollup's "no scope", "no object") or inside the alphabet, and nothing else in the text. What is
- * added to the checked parts is then `[`, `]`, `"` and `,` alone, none of which can end the literal.
- */
-export function lakeKeyLiteral(rowKey: string, columns: number): string | null {
-  if (columns === 1) return LAKE_LITERAL.test(rowKey) ? `'${rowKey}'` : null;
-  let parts: unknown;
-  try {
-    parts = JSON.parse(rowKey);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(parts) || parts.length !== columns) return null;
-  if (!parts.every((p) => typeof p === 'string' && (p === '' || LAKE_LITERAL.test(p)))) return null;
-  return JSON.stringify(parts) === rowKey ? `'${rowKey}'` : null;
-}
-
 export async function censusDirectoryLake(deps: DirectoryLakeCensusDeps, input: DirectoryLakeCensusInput): Promise<DirectoryLakeCensusResult> {
   const { admin, actor, lake } = deps;
   if (!admin.directoryLakeCensus) throw new DirectoryLakeCensusRefused('unsupported', 'this host keeps no directory outbox to the lake');
@@ -112,7 +93,7 @@ export async function censusDirectoryLake(deps: DirectoryLakeCensusDeps, input: 
   if (input.limit > DIRECTORY_LAKE_CENSUS_PAGE_MAX) {
     throw new DirectoryLakeCensusRefused('answer-full', `a census page checks at most ${DIRECTORY_LAKE_CENSUS_PAGE_MAX} keys`);
   }
-  const before = input.before ?? directoryWindowStart(deps.nowMs);
+  const before = input.before ?? directoryLakeWindowStart(input.dataset, deps.nowMs);
   const page = await admin.directoryLakeCensus(actor, input.dataset, before, input.after, input.limit);
   const result = { dataset: input.dataset, verdict: page.verdict, after: input.after, next: page.next, done: page.done };
   if (page.rows.length === 0) return { ...result, checked: 0, missing: [] };

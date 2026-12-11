@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { DelegatedReadRecord, PlatformActorId } from '@substrat-run/contracts';
 import type { DirectoryLakeCensusPage, HostAdmin } from '@substrat-run/kernel';
-import { censusDirectoryLake, lakeKeyLiteral } from '../src/directory-lake-census.js';
+import { censusDirectoryLake } from '../src/directory-lake-census.js';
+import { lakeKeyLiteral } from '../src/directory-lake-reads.js';
 
 const NOW = Date.parse('2026-12-09T12:00:00.000Z');
 const actor = '01JSTAFF000000000000000001' as PlatformActorId;

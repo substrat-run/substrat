@@ -16,9 +16,10 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import {
-  DIRECTORY_LAKE_PROJECTED,
+  DIRECTORY_LAKE_DATASETS,
   DIRECTORY_LAKE_DATASET_NAMES,
-  DIRECTORY_LAKE_WINDOW_DAYS,
+  DIRECTORY_LAKE_PROJECTED,
+  directoryLakeWindowStart,
   type AuditLogFilter,
   type DirectoryLakeDataset,
   type HostAdmin,
@@ -33,7 +34,7 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  * window, read from the lake's directory table (`kernel.directory`, fed by the directory outbox,
  * `packages/kernel/src/directory-lake.ts`).
  *
- * **The split.** A read is cut at the window's start (`DIRECTORY_LAKE_WINDOW_DAYS` before now):
+ * **The split.** A read is cut at the window's start (`directoryLakeWindowStart`, 35 days before now):
  * rows from then on come from the directory, as today, and rows before it from the lake. The two
  * halves are disjoint by the row's own time, and walked in the read's order, so one page may hold
  * rows from both and its cursor (the last row's id) continues across the seam.
@@ -70,8 +71,8 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  * - model usage: `GET /model-usage` (the console's ledger); and, through `model-usage-history.ts`,
  *   the reads that need every line of a window: the summary, a team's month and the reconciliation.
  * Every other reader of these data sets asks for rows inside the window (a `since` of days, or the
- * newest few), which the directory keeps. The day-keyed rollups (request, cost and meter days, build
- * usage) are folded per day by their readers and are not read this way.
+ * newest few), which the directory keeps. The day-keyed rollups (request, cost and meter days) are read
+ * across the window by `rollup-history.ts`, since a day of theirs may be read again and replaced whole.
  *
  * **Filters the envelope does not carry** (a vertical, a code, a unit) are judged on the stored row
  * after the query, so a read may scan several lake pages to fill one; past a bound the page is short
@@ -126,6 +127,26 @@ export interface DirectoryLakeFilter {
   limit: number;
 }
 
+/**
+ * A row key as a SQL string literal, or null when the lake's alphabet does not hold it. A key of one
+ * column is its value. A key of several is a JSON array of text parts as `json_array` writes it, and
+ * is asked for only when it is exactly that: the number of parts the data set's key has, each empty
+ * (a rollup's "no scope", "no object") or inside the alphabet, and nothing else in the text. What is
+ * added to the checked parts is then `[`, `]`, `"` and `,` alone, none of which can end the literal.
+ */
+export function lakeKeyLiteral(rowKey: string, columns: number): string | null {
+  if (columns === 1) return LAKE_LITERAL.test(rowKey) ? `'${rowKey}'` : null;
+  let parts: unknown;
+  try {
+    parts = JSON.parse(rowKey);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parts) || parts.length !== columns) return null;
+  if (!parts.every((p) => typeof p === 'string' && (p === '' || LAKE_LITERAL.test(p)))) return null;
+  return JSON.stringify(parts) === rowKey ? `'${rowKey}'` : null;
+}
+
 function literal(value: string): string {
   if (!LAKE_LITERAL.test(value)) throw new Error('directory lake: refusing a literal outside the lake alphabet');
   return `'${value}'`;
@@ -145,7 +166,11 @@ export function compileDirectoryLakeQuery(dataset: DirectoryLakeDataset, filter:
   }
   if (filter.since !== undefined) where.push(`at >= ${literal(filter.since)}`);
   if (filter.until !== undefined) where.push(`at < ${literal(filter.until)}`);
-  if (filter.cursor !== undefined) where.push(`row_key ${filter.order === 'desc' ? '<' : '>'} ${literal(filter.cursor)}`);
+  if (filter.cursor !== undefined) {
+    const after = lakeKeyLiteral(filter.cursor, DIRECTORY_LAKE_DATASETS[dataset].key.length);
+    if (after === null) throw new Error('directory lake: refusing a cursor outside the lake alphabet');
+    where.push(`row_key ${filter.order === 'desc' ? '<' : '>'} ${after}`);
+  }
   const order = filter.order === 'desc' ? 'DESC' : 'ASC';
   // Twice the page, so a key's other versions (a retried batch, a backfill beside a capture) cannot
   // shorten a page that has more rows behind it.
@@ -163,9 +188,11 @@ export class DirectoryLakeMismatchError extends Error {
   }
 }
 
-/** One lake row, reduced to what a reader needs: its key, and the source row as stored. */
+/** One lake row, reduced to what a reader needs: its key, its capture time, and the source row as stored. */
 export interface DirectoryLakeRecord {
   rowKey: string;
+  /** When the directory queued this version of the row. */
+  capturedMs: number;
   row: Record<string, unknown>;
 }
 
@@ -199,9 +226,9 @@ export async function queryDirectoryLake(
   const full = answered.length > filter.limit * 2;
   const usable = full ? keys.slice(0, -1) : keys;
   const records = usable.slice(0, filter.limit).map((key) => {
-    const raw = latest.get(key)!.raw;
+    const { raw, at: capturedMs } = latest.get(key)!;
     const row = typeof raw['row'] === 'string' ? (JSON.parse(raw['row']) as Record<string, unknown>) : (raw['row'] as Record<string, unknown>);
-    return { rowKey: key, row };
+    return { rowKey: key, capturedMs, row };
   });
   return { records, more: full || usable.length > filter.limit };
 }
@@ -222,11 +249,6 @@ export function adminLogEntryOfLakeRow(row: Record<string, unknown>): AdminLogEn
     onBehalfOf: json(row['on_behalf_of']),
     at: row['at'],
   });
-}
-
-/** The start of the directory's window: rows at or after it are the directory's to answer. */
-export function directoryWindowStart(nowMs: number, windowDays = DIRECTORY_LAKE_WINDOW_DAYS): string {
-  return new Date(nowMs - windowDays * 86_400_000).toISOString();
 }
 
 /** What a history read needs, per request. */
@@ -376,7 +398,7 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
   const mode = wanted === 'on' && projected ? 'compare' : wanted;
   const whole = async (): Promise<DirectoryHistoryPage<E>> => ({ entries: await read(filter), resume: null });
   if (mode === 'off' || !lake) return whole();
-  const ws = directoryWindowStart(deps.nowMs);
+  const ws = directoryLakeWindowStart(spec.dataset, deps.nowMs);
   if (filter.since !== undefined && filter.since >= ws) return whole();
   const order = filter.order ?? spec.defaultOrder;
 
@@ -611,6 +633,10 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  * - `model_usage`: the ledger list, and every sum or walk over a window that can start before the
  *   directory's (`model-usage-history.ts`). The readers left on the directory look back 30 days at
  *   most: the tenant's usage view, its reviews, and the reviews' daily spend limit.
+ * - `request_days`, `cost_days`, `meter_days`: the day lists and the platform's usage and cost figures
+ *   (`rollup-history.ts`). Two readers stay on the directory: a tenant's usage view looks back 30 days,
+ *   and the stale-scopes report asks for idle days, and holds its judgement back on a day whose rows have left.
+ * - `build_usage`: its one reader is a tenant's last 30 days, inside the window.
  *
  * Not listed, and why:
  * - `admin_log`: its lake row is a projection that leaves out the free text and the external ids in
@@ -618,10 +644,10 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  *   window on the strength of the lake. Its history reads go through this file all the same, and
  *   `on` reads it as `compare`.
  * - `access_log`: windowed on its lake copy instead (`DIRECTORY_LAKE_WINDOWED_ON_COPY`).
- * - `build_usage`, `request_days`, `cost_days`, `meter_days`: their readers (Billing, Meters) fold
- *   per day over the directory; none reads the lake yet.
  */
-export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = ['ops_failures', 'sweep_runs', 'model_usage'];
+export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = [
+  'ops_failures', 'sweep_runs', 'model_usage', 'build_usage', 'request_days', 'cost_days', 'meter_days',
+];
 
 /**
  * The data sets the directory windows on their lake copy although that copy is a projection: the
