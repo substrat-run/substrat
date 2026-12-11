@@ -5651,7 +5651,7 @@ export function environmentPeerCallsFor(
 ): { kind: (kind: string) => boolean; place: NonNullable<Parameters<typeof peerInvokeHandler>[0]['placeEnvironmentCall']> } | undefined {
   const calls = env.PEER_CALLS;
   if (env.ENVIRONMENT_QUEUED_PEER_CALLS !== 'on' || !calls) return undefined;
-  return { kind: (kind) => kind === PEER_INVOKE_KIND, place: (caller, request) => calls.invoke(caller, request) };
+  return { kind: (kind) => kind === PEER_INVOKE_KIND, place: (caller, request) => calls.invoke(caller, request, { queued: true }) };
 }
 
 function withoutAttempted({ attempted: _, ...report }: ScopeDrainReport & { attempted: string[] }): ScopeDrainReport {

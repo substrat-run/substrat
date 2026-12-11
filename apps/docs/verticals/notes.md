@@ -55,7 +55,7 @@ notepad is the whole product, so the only thing on the page is who is let in. It
 | **Own tables** | `notes_notes` · `notes_item_notes` |
 | **Roles** | `writer` (read and write notes, on the notepad and on items), seated only by the door: Todo's `member` answer maps to it |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/notes/PERMISSIONS.md) — 4 keys, 1 module, 1 role, 1 delegation (`todo`, notepad keys, `peer`) |
-| **Calls** | `todo`, for `todo/resolve-person`, `todo/person-profile` and `todo/vouch-access`, and nothing else |
+| **Calls** | `todo`, for `todo/resolve-person`, `todo/person-profile` and `todo/vouch-access`, and nothing else: the two contracts it uses, `@substrat/identity.person@1` and `@todo/lists@1` |
 | **Auth** | [OIDC only](/concepts/identity), at the same issuer as Todo |
 | **Apps** | API only (`:8881`). The dev command serves Todo beside it as its peer (`:8882`) and runs Todo's web app (`:5278`) against that |
 | **Status** | Runs locally, both apps on their generated entries in workerd (`substrat serve --peer`). The hosted door and the call made as a person are built (`workerDoor({ people })`, `peerAs`); this pair is not deployed |

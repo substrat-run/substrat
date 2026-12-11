@@ -393,6 +393,7 @@ and names the plugin as a [peer](/concepts/cross-vertical) for it:
 // the app that owns the people
 'workspace/resolve-person': {
   summary: 'Who a login is here, for a plugin',
+  query: true,                  // it only reads, so another app may call it directly
   permission: 'people:resolve',
   input: personResolveInput,    // { issuer, sub, verifiedEmail }
   output: personResolveOutput,  // { person: { id, status, roles } | null }

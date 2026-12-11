@@ -149,6 +149,8 @@ import {
   scopeDumpObject,
   errorCodeOf,
   PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_HOLD_HEADER,
+  PEER_CALL_HOLD_QUERY,
   TRACEPARENT_HEADER,
   type ScopeId,
   type TenantId,
@@ -812,6 +814,11 @@ export interface VerticalScopeHost {
      */
     signedPeer?: SignedRelayProof,
   ): Promise<unknown>;
+  /**
+   * D-90: whether this deployment declares `operation` a query, or undefined for one it does not
+   * bind. OPTIONAL: a host built before it cannot say, and its calls are answered as they were.
+   */
+  servesQuery?(operation: string): boolean | undefined;
   /**
    * D-94: the far end of a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`, today
    * `@substrat/studio.builder@1`): one operation, run as the system principal of the module that
@@ -1487,6 +1494,11 @@ const verticalInvokeBody = z
     onBehalf: peerOnBehalf.optional(),
   })
   .strict();
+
+/** What a synchronous call to an operation that is no query is told (D-90): both remedies, the caller's and this app's. */
+const peerCommandRefused = (operation: string): string =>
+  `'${operation}' is not declared a query, and a synchronous call from another app may only read. Nothing ran. ` +
+  `Queue the request instead (ctx.requestPlatform with a 'peer-invoke' intent), or declare \`query: true\` on the operation if it only reads.`;
 
 /**
  * `/internal/platform-contract` body (D-94) — one operation of a contract the platform itself calls,
@@ -3228,6 +3240,9 @@ export function mountPlatformSurface<Env extends object>(
     if (onBehalf === undefined && !host.verticalInvokeLocal) {
       return refuseStatus(c, 501, 'this deployment cannot take peer calls (#1706) — redeploy it');
     }
+    // D-90: a synchronous call made as the calling app reads. Judged inside the `try` below, so the
+    // refusal is on the call's line under its operation.
+    const heldToQueries = onBehalf === undefined && c.req.header(PEER_CALL_HOLD_HEADER) === PEER_CALL_HOLD_QUERY;
     // #2192: the call runs under this request's own id, so its events are stamped, and is
     // written as one line naming the calling request. The tenant is the body's, which the gate
     // above admitted behind the platform secret; the parent is the caller's claim, passed on by
@@ -3247,6 +3262,9 @@ export function mountPlatformSurface<Env extends object>(
         onLogLines: (count) => (logLines = count),
       };
       let result: unknown;
+      if (heldToQueries && host.servesQuery?.(body.operation) === false) {
+        throw substratError('forbidden', peerCommandRefused(body.operation));
+      }
       if (onBehalf === undefined) {
         result = await host.verticalInvokeLocal!(body.caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
       } else {

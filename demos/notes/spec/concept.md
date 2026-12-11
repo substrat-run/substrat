@@ -155,3 +155,6 @@ And the call Todo makes as a person (`test/delegated.test.ts`):
   (app contracts §4): its host is the one app that use is bound to at install. It names no host, so
   any app offering the contract with a fitting shape can be one. Todo's `notes` peer entry still
   admits it today. No operation, key or role changed.
+- 2026-12-11: Notes uses a second contract, Todo's own `@todo/lists@1`: whether a person may see a list or
+  an item, the question its door already asked. A plugin's uses are all bound to one host, so that host
+  is now a Todo. No operation, key or role changed.

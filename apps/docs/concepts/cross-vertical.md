@@ -66,6 +66,24 @@ caller's peer binding: a bound app may name the install it is bound to and the s
 call without `scopeId` reaches the bound install, or the app's home scope. `door.peerAs` takes the
 same option. A queued request names no scope.
 
+**A synchronous call reads.** An operation another app calls directly is a *query*: one you serve
+by `GET`, or one that says so because it has no route, or is a search served by `POST`:
+
+```ts
+'crm/customer-summary': {
+  summary: 'A customer, for another app of this workspace',
+  query: true,
+  permission: 'customer:read',
+  input: z.object({ id: z.string() }),
+  output: customerSummary,
+},
+```
+
+A write in another app is queued, as below. Today an operation that is no query still answers a
+direct call. The platform will refuse it with `forbidden`, once the apps that rely on it have moved,
+so declare your queries and queue your writes now. A call that carries a signed-in person's own token
+is not held to queries.
+
 **Two scopes still mean two commits.** A successful CRM write is not undone if the
 board-room's later write fails. Design a multi-app workflow around durable requests and
 observable outcomes; do not treat a chain of calls as one transaction.

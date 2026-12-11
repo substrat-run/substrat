@@ -30,6 +30,7 @@ import {
   operationConcurrencyOf,
   operationChecksOf,
   operationIdempotencyOptOutsOf,
+  operationQueriesOf,
   operationImpersonationRefusalsOf,
   operationInputsOf,
   type DerivedKeys,
@@ -48,6 +49,7 @@ interface DerivedMaps {
   readonly concurrency?: Readonly<Record<string, { entity: string; idFrom: string }>>;
   readonly idempotencyOptOuts?: readonly string[];
   readonly impersonationRefused?: readonly string[];
+  readonly queries?: readonly string[];
   /** #2387: the operations the host holds to a `ctx.check` — see {@link checkHeldOperationsOf}. */
   readonly checkHeld?: readonly string[];
   readonly checks?: Readonly<Record<string, OperationCheck>>;
@@ -118,6 +120,8 @@ export class BoundOperations<H = HandlerMap> {
   readonly idempotencyOptOuts?: readonly string[];
   /** The operations that declared `impersonation: 'refused'`, which no impersonation session may invoke (#2821). */
   readonly impersonationRefused?: readonly string[];
+  /** The operations declared to only read, which another app may call synchronously as itself (D-90). */
+  readonly queries?: readonly string[];
   /**
    * name → the check each operation declares (#2384), read by the permission checkpoint so
    * `PERMISSIONS.md` names the key each operation checks. Empty for `undeclaredOperations`, whose
@@ -151,6 +155,7 @@ export class BoundOperations<H = HandlerMap> {
     if (derived.impersonationRefused !== undefined) {
       this.impersonationRefused = Object.freeze([...derived.impersonationRefused]);
     }
+    if (derived.queries !== undefined) this.queries = Object.freeze([...derived.queries]);
     if (derived.checks !== undefined) this.checks = deepFreeze(derived.checks);
     Object.freeze(this);
   }
@@ -242,6 +247,7 @@ export function operationsFor<const Ops extends Record<string, object>>(declarat
       concurrency: operationConcurrencyOf(declaration),
       idempotencyOptOuts: operationIdempotencyOptOutsOf(declaration),
       impersonationRefused: operationImpersonationRefusalsOf(declaration),
+      queries: operationQueriesOf(declaration),
       checkHeld: checkHeldOf(declaration),
       checks: operationChecksOf(declaration),
       declaration,
