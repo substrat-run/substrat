@@ -11,6 +11,8 @@
  * omission.
  */
 import {
+  IDENTITY_PERSON_CONTRACT,
+  appContractsOf,
   defineEntities,
   defineOperations,
   emitModel,
@@ -762,4 +764,16 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   },
 });
 
-export const todoModel = emitModel(todoEntities, { operations: todoOperations });
+/**
+ * The contracts this app offers (app-contracts §6): the person contract, served by the two
+ * operations above. An install of a plugin that uses it is bound to one install of this app, and
+ * that binding, not a `peers` entry, is what admits the plugin to them (`offersDeclaredBy` in
+ * `src/manifest.ts`). `todo/vouch-access` is no member of it, so Notes stays a declared peer for that.
+ */
+export const todoContracts = appContractsOf(todoOperations, {
+  offers: {
+    [IDENTITY_PERSON_CONTRACT]: { operations: { resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
+  },
+});
+
+export const todoModel = emitModel(todoEntities, { operations: todoOperations, appContracts: todoContracts });

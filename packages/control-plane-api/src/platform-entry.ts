@@ -269,6 +269,40 @@ export function platformBrokerSweepHandOffDecision(
   return { supply: false };
 }
 
+/**
+ * K-74, H (#3473): where the plane requires it (`brokerHandOffRequired`), the refusal of a version
+ * whose scopes would still need the drain, or undefined. The drain can be retired only once no
+ * version needs it; a push of one would otherwise put its scopes back on the drain, and the census
+ * (`brokerRetirementVerdict`) would never stay ready. Read from the two decisions above, so a version
+ * is refused exactly where it would have been recorded without the broker or without the hand-off.
+ * An issuer (`provides: ['oidc-issuer']`) runs no kernel scope and is never refused here. A version
+ * accepted before the setting is never refused at a later upload: only a push asks.
+ */
+export function brokerHandOffRefusal(
+  required: boolean,
+  declared: { provides?: readonly string[] },
+  broker: { supply: boolean },
+  handOff: { supply: boolean },
+): string | undefined {
+  if (!required || declared.provides?.includes('oidc-issuer')) return undefined;
+  if (!broker.supply) {
+    return (
+      "this version cannot take the platform's delivery broker: its @substrat-run/adapter-cloudflare predates the " +
+      'broker, or its worker binds a broker of its own. This platform no longer accepts a version whose messages need ' +
+      'the old delivery path. Update @substrat-run/adapter-cloudflare to 0.255.0 or later, remove any broker binding ' +
+      'of your own, and push again'
+    );
+  }
+  if (!handOff.supply) {
+    return (
+      "this version's scopes do not hand a sweeper's report to their broker: its @substrat-run/adapter-cloudflare " +
+      'predates 0.255.0. This platform no longer accepts a version whose messages need the old delivery path. ' +
+      'Update @substrat-run/adapter-cloudflare to 0.255.0 or later, and push again'
+    );
+  }
+  return undefined;
+}
+
 /** The kernel's launcher key (`CONTAINER_PASSES_KEY`): a bundle whose scope host reads it carries it. */
 const CONTAINER_PASSES_KEY = 'substrat.container-passes';
 /** The host method the supplied door calls; a class method's name survives minification. */

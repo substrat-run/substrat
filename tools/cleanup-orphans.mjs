@@ -64,7 +64,8 @@
  *                         Unset, they are reported and never deleted. `retired` is not safe against a
  *                         preview a person later binds to such a version by naming it: it uploads
  *                         nothing, and its passes fail at start until that script is uploaded again,
- *                         unless the control plane restores it on that bind (PASS_APPLICATION_RESTORE).
+ *                         unless the control plane restores it on that bind (#4107), as one holding
+ *                         the platform's Cloudflare credential does.
  *                         With the setting at either level, --apply also restores an application that is
  *                         missing while a live scope needs it, so a restore that failed is repaired on retry.
  */
@@ -323,9 +324,9 @@ if (!passApplications) {
     : `--apply reaps the ${REAP_PASSES === 'retired' ? 'apparently orphaned and the retired' : 'apparently orphaned'} ones`;
   console.log(`\npass-box applications in account ${p.account} — ${reaps}:`);
   if (REAP_PASSES === 'retired') {
-    console.log('  note: a preview a person later binds to a retired version by naming it uploads nothing. Unless the');
-    console.log('  control plane runs with PASS_APPLICATION_RESTORE=on, which restores the application on that bind, its');
-    console.log('  passes fail at start until that script is uploaded again.');
+    console.log('  note: a preview a person later binds to a retired version by naming it uploads nothing. The control');
+    console.log('  plane restores the application on that bind (#4107) when it holds the platform\'s Cloudflare');
+    console.log('  credential; without it, its passes fail at start until that script is uploaded again.');
   }
   console.log(`  active (bound by a script): ${p.active.length}`);
   list('    retired (only retired version scripts bind it)', passRetirement.retired,
@@ -447,7 +448,7 @@ if (passReap.length) {
       failed += 1;
       console.error(`  FAILED to re-read the scopes, so no deleted application was checked for a scope that took it while this ran: ${err.message}`);
       console.error(`  deleted unchecked: ${retiredDeleted.map((a) => a.name).join(', ')}. A re-run with the same flags restores`);
-      console.error('  any of them a live scope needs (read as missing), as a preview created again with PASS_APPLICATION_RESTORE=on does.');
+      console.error('  any of them a live scope needs (read as missing), as a preview created again does.');
     }
   }
   if (rescopes) {
