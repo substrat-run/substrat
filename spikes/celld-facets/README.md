@@ -42,7 +42,7 @@ at module scope, a call counter, whether a marker written to `globalThis`, `Obje
 loop counted in iterations (celld's `Date.now()` does not advance during JavaScript execution, so a
 loop timed by it never ends), and a loop loading N distinct worker ids.
 
-**The kernel.** A copy of [`examples/external-vertical`](../../examples/external-vertical) at
+**The kernel.** A copy of `examples/external-vertical` (since removed; the scaffold check covers what it proved) at
 `@substrat-run/adapter-cloudflare` 0.113.0, the version that example installs from npm. Its `ScopeDO`
 (kernel, `engine-workorder` and its notes module) was bundled by esbuild into one 1.3 MB Text module
 whose only import is `cloudflare:workers`. The `SCOPE` binding pointed at a supervisor instead, which:

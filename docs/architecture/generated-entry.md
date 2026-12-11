@@ -33,21 +33,18 @@ service account (`services`) for a visitor who has not signed in, a `/api/me` of
 (`src/door.ts`), and open sign-up (`signUp`): a stranger who signs in becomes a shopper with a
 customer record of their own. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
 item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh tokens and calls it as
-the signed-in person (below). The scaffold template runs on one too (below), and so does
-`examples/external-vertical`, the app built from published packages alone (below). No app in
-this repository writes its own entry now.
+the signed-in person (below). The scaffold template runs on one too (below). No app in this repository writes its own entry
+now.
 
-**The outside app.** `examples/external-vertical` is not a workspace member: it installs every
-`@substrat-run/*` package from npm, so it is the repository's one app on a generated entry that no
-workspace link stands behind. It used to write its whole worker by hand, with a control plane of its
-own embedded, a `/seed` route and a relying party it configured itself. Now it declares a model
-(`spec/model.ts`: its notes, and the workorder module's list as a published module route), a provision module
-and a world, and `substrat entry` from the registry's CLI renders `src/worker.generated.ts` with the
-model-emit it pins. Its page is a static asset (`runtimeNeeds.assets`), so it declares no route of
-its own. It runs with `substrat serve` from the registry, and its registry job in `scaffold.yml`
-gates it with `substrat push --check`, which re-renders the entry and refuses a stale one, so a
-model-emit release that would render it differently goes red after the release rather than at the
-next push.
+**From outside the workspace.** Every workspace member resolves `@substrat-run/*` to the
+workspace, and the one app here that installs from npm, `examples/environment-effects`, is a TEST
+fixture no CI runs. Two checks stand in for an app outside it. On every PR, a fresh scaffold in a temporary directory renders, checks and serves its
+entry with the CLI and model-emit built from the checkout (`packages/template-check/outside`). After
+each release and weekly, `tools/scaffold-check.mjs` scaffolds with the published `create-substrat`,
+installs from npm and runs `substrat push --check`, which re-renders the entry with the model-emit the
+project pins and refuses a stale one, so a model-emit release that would render it differently goes
+red after the release rather than at the next push. `examples/external-vertical` used to be that app
+and was removed once the scaffold check ran `push --check` itself.
 
 **The scaffold template.** `create-substrat` writes a project's package.json from `packageJson(name)`
 in `project-files.js`, so the template's `substrat.entry` is declared there: the three operation
