@@ -13,7 +13,7 @@ Three everyday problems, one primitive:
 | You want | You get |
 |---|---|
 | "Let me try this on real data without touching the live app" | a **test copy** — fork it, poke at it, delete it |
-| "Will this upgrade survive our real data?" | **snapshot-before-update** — a copy taken automatically just before a risky upgrade |
+| "Will this upgrade survive our real data?" | **snapshot-before-update** — a copy taken automatically before an upgrade that changes the database; the upgrade does not go ahead without it |
 | "Give me real-shaped data on my laptop" | [`substrat scope pull`](/reference/cli#scope-pull) — a governed, masked export to a local SQLite file |
 
 ## The picture

@@ -1738,6 +1738,13 @@ export interface ScheduleTick {
    * `alarmRunsPurges`, which a coordinator that cannot take that call already sends.
    */
   alarmRunsDue?: true;
+  /**
+   * K-69 (#3540): the deployment puts ordinary schedules on the scope's alarm too
+   * (`CADENCE_DUE_BINDING`). Beside `alarmRunsDue`, a pass offers the scope its schedules with a fixed
+   * cadence as it offers its `due: 'event'` ones; beside `dueAlarm`, the alarm runs those whose last
+   * run plus cadence has come. Absent, the pass runs them on their cadence, as it always did.
+   */
+  alarmRunsCadence?: true;
 }
 
 /**
@@ -2781,6 +2788,12 @@ export interface HostAdmin {
    * not move and no timeline row is written: what moves is the earlier major's serving record, after
    * the caller's upload (`setVerticalServing`'s `earlierMajor`). The audited `promoteVersion` row
    * names the major, and lands only while that major's script still runs the version judged.
+   *
+   * **`judgeOnly` (K-79) runs every gate above and stops there**: it throws what the promote would
+   * throw, and otherwise moves nothing and records nothing. The control-plane API asks it before it
+   * copies the data a promote is about to migrate, so a version that would be refused costs no copy.
+   * It is no reservation. The promote that follows is judged again, in full. What only the unit that
+   * moves the channel reads (a listing or a promote that lands meanwhile) is judged there alone.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -2788,7 +2801,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the

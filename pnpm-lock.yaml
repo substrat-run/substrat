@@ -522,6 +522,9 @@ importers:
 
   apps/dashboard/web:
     dependencies:
+      '@substrat-run/app-client':
+        specifier: workspace:^
+        version: link:../../../packages/app-client
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../../packages/contracts
@@ -537,6 +540,9 @@ importers:
       '@substrat-run/ui':
         specifier: workspace:^
         version: link:../../../packages/ui
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       react:
         specifier: ^18.3.0
         version: 18.3.1

@@ -130,6 +130,8 @@ export interface SupervisedReply<T = unknown> {
   readonly wakeAt: number | null;
   /** The tenant the facet's scope was provisioned for, once it has been. */
   readonly tenant: string | null;
+  /** The call named a route a later rollback or move has touched this facet since: nothing ran. */
+  readonly moved?: true;
 }
 
 /**
@@ -145,6 +147,8 @@ export interface ScopePlatformSwitches {
   readonly deliveryHandoff?: string;
   /** `SUBSTRAT_PURGE_DUE` (#3540). */
   readonly purgeDue?: string;
+  /** `SUBSTRAT_CADENCE_DUE` (K-69, #3540). */
+  readonly cadenceDue?: string;
   /** `SUBSTRAT_PASS_RECORDS` (D-85). */
   readonly passRecords?: string;
   /** `SUBSTRAT_PROCESS_RESUME` (process v1). */
@@ -314,7 +318,7 @@ export const SCOPE_RPC_METHODS = [
   'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
+  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
   'facetMoveState', 'claimScopeTransition', 'releaseScopeTransition',
 ] as const;
 
