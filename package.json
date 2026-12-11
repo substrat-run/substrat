@@ -108,6 +108,7 @@
     "fortnox:connect": "tsx connectors/fortnox/scripts/connect.mts",
     "fortnox:seed": "tsx connectors/fortnox/scripts/seed-sandbox.mts",
     "fortnox:measure-writeback": "tsx connectors/fortnox/scripts/measure-writeback.mts",
+    "fortnox:measure-voucher-changes": "tsx connectors/fortnox/scripts/measure-voucher-changes.mts",
     "lint:wrangler-config": "node tools/wrangler-config-check.mjs",
     "lint:broker-dataset": "tsx tools/broker-dataset-preflight.mts",
     "test:broker-dataset": "tsx --test tools/broker-dataset-preflight.test.mts",
