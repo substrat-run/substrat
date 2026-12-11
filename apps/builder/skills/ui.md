@@ -12,7 +12,9 @@ in the model, or the client has no method for it. Every write goes through
 `.source=${tableOf(api.listItems)}` and `${keptCurrent(reads.listItems({}))}` on the
 element; every other read is ``shown(reads.getItem({ id }), (item) => html`…`)``, so a
 refusal shows as one. All of them are in `app/src/api.ts`, and they keep what a page
-shows current by themselves; write no polling, cache or socket code. Every control is
+shows current by themselves; write no polling, cache or socket code. A project laid
+before this has an `app/src/api.ts` that still exports `invoke`, `pagedRead` and `loaded`,
+and no `api.generated.ts`: keep calling those, and write no client. Every control is
 a `wa-*` element. A screen offers every action its line in the Screens section names, each as a
 visible control: a `wa-button`, a checkbox. So is every operation in spec/model.ts that changes
 data, on the screen where §4 of the concept lets someone do it: rename, edit and delete included.
