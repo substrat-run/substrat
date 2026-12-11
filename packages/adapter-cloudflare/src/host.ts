@@ -491,6 +491,11 @@ import {
   unconfiguredSecretBox,
   createSubjectKeys,
   guardSecretBox,
+  assertEnvironmentSetting,
+  openEnvironmentSecretRows,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
+  type SealedSecret,
   secretBoxCanaryPreflight,
   secretBoxCanaryReceipt,
   type SecretBoxCanaryMode,
@@ -812,6 +817,7 @@ import { unwrapReply, type DoReply } from './do-reply.js';
 import {
   copyAndSeal,
   FacetMoveError,
+  servingScopeStub,
   type CopyAndSealAnswer,
   type FacetMoveCheck,
   type FacetMoveRegistration,
@@ -1203,7 +1209,13 @@ export interface ControlPlaneStub {
   /** D-83 (#3530): an environment's own value for a declared setting; called through `reply`. */
   setEnvironmentSettingAndAudit(
     input: { tenantId: string; vertical: string; name: string }, key: string, value: string | null, audit: AdminEntry,
-  ): Promise<{ changed: boolean; had: boolean; scopeId: string | null }>;
+  ): Promise<EnvironmentSettingWrite>;
+  /** D-83 (#3530): an environment's own secret for a declared setting, already sealed; called through `reply`. */
+  setEnvironmentSecretAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, key: string, sealed: SealedSecret, at: string, audit: AdminEntry,
+  ): Promise<EnvironmentSettingWrite>;
+  /** D-83 (#3530): an environment's secrets, sealed as they are held. */
+  environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
@@ -2361,6 +2373,8 @@ interface ScopeStubRpc {
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
   /** Track B: the object form's record of which class serves the scope. */
   scopeClassHere(): Promise<ScopeClass>;
+  /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
+  beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
   setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
   /** Track B: register a move the scope's own wake runs. */
@@ -3311,6 +3325,12 @@ export interface CloudflareScopeHostOptions {
    */
   supervisedScope?: DurableObjectNamespace;
   /**
+   * Track B: which class a scope this deployment does not hold yet starts in, with `supervisedScope`
+   * given. `'supervised'`: its first provision or load goes to a facet. A scope that already has rows
+   * here stays where it is until it is moved. Absent: the object form, as before.
+   */
+  newScopes?: 'supervised';
+  /**
    * The shared directory DO. Optional: a **CP-less** vertical (docs/architecture/scope-
    * local-permissions.md, Phase 3) runs with no control plane — it evaluates
    * permissions from its scopes' own storage, trusts the router-asserted node for
@@ -3993,6 +4013,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly scopeNs: DurableObjectNamespace;
   /** Track B: the supervisor class beside the object form, or undefined (`supervisedScope`). */
   private readonly supervisedNs: DurableObjectNamespace | undefined;
+  /** Track B: whether a scope nobody holds yet starts in a facet (`newScopes`). */
+  private readonly newScopesSupervised: boolean;
   private readonly scopeStoreRunners: Map<string, ScopeStoreRunner>;
   private readonly scopeStoreVertical?: string;
   private readonly scopeStoreLifecycle: ScopeStoreLifecycle;
@@ -4170,6 +4192,10 @@ export class CloudflareScopeHost implements ScopeHost {
     this.projectsVerticals = options.projectsVerticals ? new Set(options.projectsVerticals) : undefined;
     this.scopeNs = options.scope;
     this.supervisedNs = options.supervisedScope;
+    this.newScopesSupervised = options.newScopes === 'supervised';
+    if (this.newScopesSupervised && !this.supervisedNs) {
+      throw new Error("newScopes: 'supervised' needs the scope supervisor class beside the object form (option supervisedScope)");
+    }
     this.scopeStoreVertical = options.scopeStores?.vertical;
     this.scopeStoreDrivers = options.scopeStores?.drivers ?? {};
     this.scopeStoreTransport = scopeStoreTransportOf(options);
@@ -5137,6 +5163,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (tenantId !== undefined && (await this.scopeStub(sourceScopeId).admission(tenantId)).verdict === 'foreign') {
       throw unknownScopeForTenant(tenantId, sourceScopeId);
     }
+    await this.placeNewScope(destScopeId);
     const source = this.scopeStub(sourceScopeId);
     const dest = this.scopeStub(destScopeId);
     const size = opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
@@ -5340,6 +5367,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** Stage one page of a dump into a scope in THIS deployment (#2450), for `restoreStagedScopeLocal`. */
   async stageScopePageLocal(scopeId: ScopeId, stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<{ staged: boolean }> {
+    if (seq === 0) await this.placeNewScope(scopeId);
     return unwrapReply(await this.scopeStub(scopeId).stageDumpPage(stageId, seq, tables));
   }
 
@@ -5379,6 +5407,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (opts?.roles && !opts.tenantId) {
       throw substratError('validation_failed', 'restore refused: a role repair needs the tenant it is projected for; nothing was loaded');
     }
+    await this.placeNewScope(scopeId);
     // #2531: the repair the load judges and projects in its own transaction.
     const repair = opts?.roles && opts.tenantId ? { tenantId: opts.tenantId, roles: projectedRoleRows(opts.roles), judge: this.roleJudge() } : undefined;
     // #2314: a load replaces the scope's rows, so the orphan sweep is fenced first, as for a rewind.
@@ -5752,6 +5781,14 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   scopeObjectIdLocal(scopeId: ScopeId): string {
     return this.scopeNs.idFromName(scopeId).toString();
+  }
+
+  /**
+   * The same id in the supervisor's class (#3466), where this deployment runs both scope classes; null
+   * where it runs one. Cloudflare bills the two objects apart, and a scope in a facet uses both.
+   */
+  supervisedScopeObjectIdLocal(scopeId: ScopeId): string | null {
+    return this.supervisedNs?.idFromName(scopeId).toString() ?? null;
   }
 
   /** This host's own scope's attachment bytes (#2501), the vertical-host read; refused as the size is. */
@@ -6262,6 +6299,7 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       new Date().toISOString(),
     );
+    await this.placeNewScope(input.scopeId);
     // #2993 part 3: the scope's own object records its type before anything migrates it, so its
     // first pass lays down only its type's tables. A host with no declared types asks nothing. A
     // coordinator judging by a vertical's types (part 4) does not either: the vertical's own
@@ -10597,9 +10635,25 @@ export class CloudflareScopeHost implements ScopeHost {
         key: string, value: string | null) => {
         const vertical = verticalSlug.parse(input.vertical);
         // Judged in the directory's write (kernel `setEnvironmentSettingIn`), in the pure host's words.
-        const out = await this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
+        return this.directory('setEnvironmentSettingAndAudit', { ...input, vertical }, key, value,
           this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
-        return { changed: out.changed, had: out.had, scopeId: out.scopeId as ScopeId | null };
+      },
+      // D-83 (#3530): an environment's own secret: sealed here, so the directory only ever holds ciphertext.
+      setEnvironmentSecret: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        key: string, value: string) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        assertEnvironmentSetting(key, value);
+        const sealed = await this.secretBox.seal(value);
+        return this.directory('setEnvironmentSecretAndAudit', { ...input, vertical }, key, sealed, new Date().toISOString(),
+          this.adminEntry(actor, 'setEnvironmentSetting', { tenantId: input.tenantId, vertical }, null, null));
+      },
+      openEnvironmentSecrets: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        keys: readonly string[]) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        const out = await openEnvironmentSecretRows(this.secretBox, input.name, await this.cp.environmentSecrets({ ...input, vertical }), keys);
+        // The K-24 receipt: the app and the keys opened, never a value.
+        await this.recordAccess(actor, 'openEnvironmentSecrets', { tenantId: input.tenantId }, { vertical, keys: Object.keys(out) }, Object.keys(out).length);
+        return out;
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
@@ -14261,12 +14315,16 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
-    const objectForm = this.objectFormStub(scopeId);
-    const supervised = this.supervisedNs;
-    if (!supervised) return objectForm;
-    // Track B: in an app that runs both classes, the record in the object form's object says which
-    // serves the scope, read again on every call, so a route never outlives a move or a rollback.
-    return routedScopeStub(objectForm, () => supervised.get(supervised.idFromName(scopeId)) as unknown as ScopeStubRpc);
+    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs);
+  }
+
+  /**
+   * Track B: before the first provision or load of a scope writes anything, start it in the facet when
+   * this host starts new scopes there. One call to the object form's object, which keeps a scope it
+   * already holds; every later call follows the record it wrote.
+   */
+  private async placeNewScope(scopeId: ScopeId): Promise<void> {
+    if (this.newScopesSupervised) await this.objectFormStub(scopeId).beginSupervisedHere();
   }
 
   /** The scope's object under the object form's class, whatever serves the scope. */
@@ -15105,6 +15163,7 @@ export class CloudflareScopeHost implements ScopeHost {
     skippedConnectionGrants?: SkippedConnectionGrant[];
   }> {
     const carry = recordedOffFromWire(input);
+    await this.placeNewScope(input.scopeId);
     // #2993 part 3: first, before anything can migrate the scope: its first pass must lay down only
     // its type's tables. A refused type writes nothing. A host and a call that name no type ask nothing.
     const scopeType = await this.scopeTypeAt(input.scopeId, input.scopeType);
@@ -16589,22 +16648,3 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
   });
 }
 
-/**
- * Track B (`scope-facet-move.ts`): a scope stub that asks the object form's object which class
- * serves the scope before every call, and makes the call there. Never thenable, so it can be
- * returned from an async function as itself.
- */
-function routedScopeStub(objectForm: ScopeStubRpc, supervised: () => ScopeStubRpc): ScopeStubRpc {
-  return new Proxy(
-    {},
-    {
-      get(_target, method) {
-        if (typeof method !== 'string' || method === 'then') return undefined;
-        return async (...args: unknown[]) => {
-          const target = (await objectForm.scopeClassHere()) === 'supervised' ? supervised() : objectForm;
-          return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
-        };
-      },
-    },
-  ) as ScopeStubRpc;
-}

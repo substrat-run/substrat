@@ -340,7 +340,7 @@ export const adminAction = z.enum([
   // paired by name again. Names the app, the preview's scope, the target app and the pair.
   'setEnvironmentPeerPair',
   // D-83 (#3530): a named environment given its own value for a declared setting, or that taken away.
-  // Names the app, the preview's scope and the key; never the value, which a person typed.
+  // Names the app, the preview's scope and the key, and whether it is held as a secret; never the value.
   'setEnvironmentSetting',
   // D-94 — the platform let a login build in the studio for a scope, because the app holding it
   // answered `@substrat/studio.builder@1` with `allowed`. Written to the tenant holding the scope;
@@ -1069,7 +1069,7 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
@@ -2877,7 +2877,11 @@ export const WALK_HOLD_BINDINGS_MAX = 64;
  * built before; until then a bundle naming the path is counted as making the call.
  */
 export const WIRE_UP_CALLS = {
-  /** A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt. */
+  /**
+   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
+   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
+   * and a script uploaded with the door asks over it, so such a module is not counted.
+   */
   'drain-prompt': ['/internal/drain-scope'],
   /** B1, B2: the outbound mail relay. */
   'email-relay': ['/internal/email/send'],

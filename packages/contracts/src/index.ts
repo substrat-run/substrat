@@ -22,6 +22,7 @@ export * from './ids.js';
 export * from './registry.js';
 // D-84, D-89: does an offered contract's shape fit a use (app-contracts.md §4).
 export * from './contract-shape.js';
+export * from './schema-shape.js';
 // D-84, D-89: the contracts an app defines, offers and uses, as model.json carries them.
 export * from './app-contracts.js';
 export * from './release-version.js';
@@ -159,6 +160,7 @@ export * from './entity-state.js';
 export * from './job-run.js';
 export * from './public-read.js';
 export * from './pass-public-reads.js';
+export * from './scope-prompts.js';
 export * from './entity-stamps.js';
 export * from './subject-erasure.js';
 export * from './subject-access.js';

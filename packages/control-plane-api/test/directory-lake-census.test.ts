@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { DelegatedReadRecord, PlatformActorId } from '@substrat-run/contracts';
 import type { DirectoryLakeCensusPage, HostAdmin } from '@substrat-run/kernel';
 import { censusDirectoryLake } from '../src/directory-lake-census.js';
+import { lakeKeyLiteral } from '../src/directory-lake-reads.js';
 
 const NOW = Date.parse('2026-12-09T12:00:00.000Z');
 const actor = '01JSTAFF000000000000000001' as PlatformActorId;
@@ -49,10 +50,26 @@ describe('the directory lake census (K-70, #3481)', () => {
     expect(reads).toEqual([{ method: 'lakeDirectory', tenantId: null, scopeId: null, params: { dataset: 'access_log', until: cut, after: 0, limit: 200 }, resultCount: 2 }]);
   });
 
-  it('refuses a composite-keyed data set, and a page whose answer may have cut a key off', async () => {
+  it('asks for a key of several columns as the lake holds it, and names the one it does not hold', async () => {
+    // As `json_array` writes a cost day's key: day, script, scope, object class, object, dimension.
+    const costs = ['rows_written', 'worker_cpu_us'].map((d) => JSON.stringify(['2026-09-01', 'todo@acme', '', '', '', d]));
+    const { admin } = adminOf(costs.map((rowKey) => ({ rowKey, at: '2026-09-01' })));
+    const result = await censusDirectoryLake({ admin, actor, lake: lakeOf('cost_days', [costs[0]!]), nowMs: NOW }, { dataset: 'cost_days', after: 0, limit: 10 });
+    expect(result).toMatchObject({ checked: 2, missing: [{ rowKey: costs[1], at: '2026-09-01' }], done: true });
+  });
+
+  it.each([
+    ['a quote in a part', `["2026-09-01","a' OR '1'='1"]`],
+    ['a part that is not text', '["2026-09-01",1]'],
+    ['fewer parts than the key has', '["2026-09-01"]'],
+    ['text beside the array', '["2026-09-01", "t1"]'],
+    ['no array', '2026-09-01'],
+  ])('refuses a key of two columns holding %s', (_why, key) => {
+    expect(lakeKeyLiteral(key, 2)).toBeNull();
+  });
+
+  it('refuses a page whose answer may have cut a key off', async () => {
     const { admin } = adminOf(KEYS.slice(0, 1).map((rowKey) => ({ rowKey, at: OLD })));
-    await expect(censusDirectoryLake({ admin, actor, lake: lakeOf('request_days', []), nowMs: NOW }, { dataset: 'request_days', after: 0, limit: 10 }))
-      .rejects.toMatchObject({ reason: 'composite-key' });
     await expect(censusDirectoryLake({ admin, actor, lake: lakeOf('access_log', KEYS.slice(0, 1), 9), nowMs: NOW }, { dataset: 'access_log', after: 0, limit: 10 }))
       .rejects.toMatchObject({ reason: 'answer-full' });
   });
