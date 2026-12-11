@@ -2627,7 +2627,7 @@ export class ControlPlaneDO extends DurableObject {
       const rewound = object.tenantId === null
         ? await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage)
         : await object.stub.rewind(input);
-      this.directoryBackfill?.fillAgain(owner);
+      await this.refill(owner);
       return rewound;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -2668,8 +2668,22 @@ export class ControlPlaneDO extends DurableObject {
       throw err;
     } finally {
       this.directoryVerify?.forget(owner);
-      this.directoryBackfill?.fillAgain(owner);
+      await this.refill(owner);
     }
+  }
+
+  /**
+   * Have a restored or rewound object filled again, by the alarm's pass: nothing else may run one for hours.
+   * Not at once, since a rewound object restarts just after it answers, and would lose a page it took before.
+   */
+  private async refill(owner: string): Promise<void> {
+    this.directoryBackfill?.fillAgain(owner);
+    if (this.directoryMirror?.backfillWanted()) await this.armAlarmBy(Date.now() + 1_000);
+  }
+
+  private async armAlarmBy(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
   /** The object a restore names: a tenant's. The registry holds every tenant's keys, and its recovery is a rewind. */

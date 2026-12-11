@@ -119,6 +119,41 @@ describe('directory cut-over (K-68 step 3e)', () => {
     expect((await rolesIn(directory, world.t)).map((r) => r.role_key)).toEqual(['first', 'second', 'viewer']);
   });
 
+  it.each(['after', 'before'] as const)(
+    'a restore wakes the refill itself, and a hostname bound since the export and unbound %s the refill is released in the registry (D-78)',
+    async (unbound) => {
+      const { directory, world } = await verified();
+      const tenant = tenantObject(world.t);
+      const bucket = memoryBucket();
+      const key = await exported(tenant, world.t, bucket);
+      await runInDurableObject(tenant, (instance) => void Object.assign(instance, { exportReader: bucket }));
+      const hostname = `${ulid().toLowerCase()}.restored.test`;
+      const inDirectory = (q: string, ...params: string[]) => runInDurableObject(directory, (_i, state) => void state.storage.sql.exec(q, ...params));
+      const claim = async () => registryStub(env.DIRECTORY_REGISTRY).readClaim('hostname', hostname);
+      await inDirectory(`INSERT INTO hostnames (hostname, tenant_id, scope_id, surface, status, created_at) VALUES (?, ?, ?, 'app', 'active', ?)`, hostname, world.t, world.scope, NOW);
+      await directory.settleDirectoryMirror();
+      const first = await claim();
+      expect(first).toMatchObject({ holder: world.t, state: 'confirmed' });
+
+      await runInDurableObject(directory, (_i, state) => state.storage.deleteAlarm());
+      await directory.restoreDirectoryObject(world.t, { key, force: true }, 'staff:test');
+      expect(await runInDurableObject(directory, (_i, state) => state.storage.getAlarm())).toBeLessThanOrEqual(Date.now() + 1_000);
+
+      const unbind = () => inDirectory('DELETE FROM hostnames WHERE hostname = ?', hostname);
+      if (unbound === 'before') await unbind();
+      await refilled(directory);
+      await directory.settleDirectoryMirror();
+      if (unbound === 'after') {
+        // The refill's own crossing holds the claim now, so it is the one the removal releases.
+        expect(await claim()).toMatchObject({ holder: world.t, state: 'confirmed' });
+        expect((await claim())?.claimId).not.toBe(first?.claimId);
+        await unbind();
+        await directory.settleDirectoryMirror();
+      }
+      expect(await claim()).toBeNull();
+    },
+  );
+
   it('reports readiness without changing the tenant flag on either side', async () => {
     const { directory, world } = await verified();
     const registry = registryStub(env.DIRECTORY_REGISTRY);
