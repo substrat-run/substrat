@@ -684,14 +684,31 @@ defaults. A clean-room preview has no parent settings to carry.
 A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
 (`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A
 person sets one with `PUT /verticals/:slug/environments/:name/settings/:key` (`substrat environment
-set`), refused unless the version the environment serves declares the key and declares it neither
-secret nor a model choice (`environmentSettingRefusal`), since the row holds the value in the clear
-and a model choice is priced. The admin row names the key, never the value. The value is delivered
+set`), refused unless the version the environment serves declares the key and declares it no model
+choice (`environmentSettingKind`), which is priced. The admin row names the key, never the value. The value is delivered
 at once through `/internal/configure` to the environment's scope, and again on every serve, after
 the carry above, so the environment's own value wins over production's for a carried key. A key the
 version being served does not declare is held and not delivered. `DELETE` on the same path stops the
 delivery; `/internal/configure` only writes, so the running app keeps its last value until a serve
-replaces it (production's, for a carried key). An environment's own secrets are not built.
+replaces it (production's, for a carried key).
+
+A key the served version declares **secret** goes through the same door and is held apart, in
+`environment_secrets` (one row per environment and key, kernel `ENVIRONMENT_SECRETS_DDL`): the host
+seals the value with its `SecretBox` before it reaches the directory, as it does a connection's
+credential (`HostAdmin.setEnvironmentSecret`). No read answers a value: a list names the keys
+(`secrets`), and the admin row says `secret: true`. A host with no seal key refuses (`unavailable`)
+and stores nothing. A key is held one way, so setting it as one kind removes the other, and the cap
+(`ENVIRONMENT_SETTINGS_MAX`) counts both. The rows go with the environment and with the tenant.
+
+Only a delivery opens one (`HostAdmin.openEnvironmentSecrets`, which leaves an access receipt naming
+the keys; no route answers it). Secrets are delivered where the settings above are, at once and on
+every serve; production's are never carried. One that does not open under the host's key fails the
+delivery by name. The version being served decides by its own declaration: a sealed value whose key it
+declares plain is delivered, and a plain value whose key it declares secret is held back until it is
+set again. Taking a secret away stops the delivery and leaves the running app its last value, so the
+answer says to revoke it at its provider. `substrat environment set <name> <KEY>` with no value asks
+for it without echo or reads stdin; with `KEY=value` the command says the value was typed
+(`secret: false` on the body), and the plane refuses it for a secret key before storing anything.
 
 The delete-scope hook clears a preview's delivered settings from the deployment being
 deleted. After a push moves the preview to another deployment, `/internal/wipe-carried`

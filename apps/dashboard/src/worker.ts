@@ -6256,7 +6256,7 @@ async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<
   const production: z.infer<typeof appEnvironmentRow> = {
     name: 'prod', production: true, scopeId: row.app_scope_id, versionId: null,
     hostname: row.hostname, url: row.hostname ? `https://${row.hostname}` : null,
-    effects: null, ownScript: false, settings: {}, createdAt: null,
+    effects: null, ownScript: false, settings: {}, secrets: [], createdAt: null,
   };
   const cp = teamPlane(ctx);
   if (!(await cp.listVerticals()).some((v) => v.slug === row.vertical_slug)) return [production];
@@ -6266,7 +6266,7 @@ async function appEnvironmentsIn(ctx: TeamContext, appScopeId: string): Promise<
     ...named.map((e) => ({
       name: e.name, production: false, scopeId: e.scopeIds[0] ?? null, versionId: e.versionId,
       hostname: e.hostname, url: e.url, effects: e.effects ?? 'none', ownScript: !!e.serving,
-      settings: e.settings ?? {}, createdAt: e.createdAt,
+      settings: e.settings ?? {}, secrets: e.secrets ?? [], createdAt: e.createdAt,
     })),
   ];
 }
@@ -6682,11 +6682,11 @@ const routeHandlers = {
   'dashboard/list-app-environments': async (ctx, { scopeId: app }) => appEnvironmentsIn(ctx, app),
   'dashboard/set-app-environment-setting': async (ctx, { scopeId: app, name, key, value }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, value);
-    return { key: r.key, changed: r.changed, delivered: r.delivered ?? false, ...(r.note ? { note: r.note } : {}) };
+    return { key: r.key, changed: r.changed, ...(r.secret ? { secret: true } : {}), delivered: r.delivered ?? false, ...(r.note ? { note: r.note } : {}) };
   },
   'dashboard/delete-app-environment-setting': async (ctx, { scopeId: app, name, key }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, null);
-    return { key: r.key, changed: r.changed };
+    return { key: r.key, changed: r.changed, ...(r.note ? { note: r.note } : {}) };
   },
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),

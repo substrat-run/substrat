@@ -122,6 +122,13 @@ import {
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
+  ENVIRONMENT_SECRETS_DDL,
+  environmentSecretsIn,
+  environmentSettingAudit,
+  setEnvironmentSecretIn,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
+  type SealedSecret,
   claimEnvironmentServeIn,
   defineEnvironmentIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
@@ -1273,6 +1280,7 @@ const DIRECTORY_DDL = `
   ${PEER_BINDINGS_DDL}
   -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
   ${APP_ENVIRONMENTS_DDL}
+  ${ENVIRONMENT_SECRETS_DDL}
   CREATE TABLE IF NOT EXISTS hostnames (
     hostname      TEXT PRIMARY KEY,
     tenant_id     TEXT NOT NULL,
@@ -2092,6 +2100,7 @@ export const REPLIED_METHODS = [
   'setEnvironmentPeerPairAndAudit',
   // D-83 (#3530): an environment's own value for a declared setting, with its admin row.
   'setEnvironmentSettingAndAudit',
+  'setEnvironmentSecretAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -3989,6 +3998,7 @@ export class ControlPlaneDO extends DurableObject {
         '_substrat_peer_switches', // #2029: the peer switch's record, per scope
         'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
         'app_environments', // D-83: the names over the tenant's pinned previews
+        'environment_secrets', // D-83: and the secrets those environments hold of their own
         '_substrat_switch_owed', // #2045: subjects owed a re-assert, per scope
         '_substrat_findings', // #1748: the tenant's findings
         '_substrat_finding_rules', // #1748: the tenant's suppress rules
@@ -5474,18 +5484,45 @@ export class ControlPlaneDO extends DurableObject {
     key: string,
     value: string | null,
     audit: AdminEntryInput,
-  ): { changed: boolean; had: boolean; scopeId: string | null } {
-    let out: { changed: boolean; had: boolean; scopeId: string | null } | undefined;
+  ): EnvironmentSettingWrite {
+    let out: EnvironmentSettingWrite | undefined;
     this.writeAndAudit(() => {
       out = setEnvironmentSettingIn(this.kernelSql, input, key, value);
       return out.changed;
     }, () => ({
       ...audit,
       scopeId: out!.scopeId,
-      before: { key, set: out!.had },
-      after: { vertical: input.vertical, scopeId: out!.scopeId, key, set: value !== null },
+      ...environmentSettingAudit(input.vertical, key, out!, { set: value !== null, secret: false }),
     }));
     return out!;
+  }
+
+  /**
+   * D-83 (#3530): a named environment's own SECRET for the setting `key` (kernel `setEnvironmentSecretIn`),
+   * sealed by the coordinator before it got here, with its admin row in the same transaction.
+   */
+  setEnvironmentSecretAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    sealed: SealedSecret,
+    at: string,
+    audit: AdminEntryInput,
+  ): EnvironmentSettingWrite {
+    let out: EnvironmentSettingWrite | undefined;
+    this.writeAndAudit(() => {
+      out = setEnvironmentSecretIn(this.kernelSql, input, key, sealed, at);
+      return out.changed;
+    }, () => ({
+      ...audit,
+      scopeId: out!.scopeId,
+      ...environmentSettingAudit(input.vertical, key, out!, { set: true, secret: true }),
+    }));
+    return out!;
+  }
+
+  /** D-83 (#3530): a named environment's secrets, sealed as they are held; the coordinator opens them to deliver. */
+  environmentSecrets(input: { tenantId: TenantId; vertical: string; name: string }): EnvironmentSecretRow[] {
+    return environmentSecretsIn(this.kernelSql, input);
   }
 
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */

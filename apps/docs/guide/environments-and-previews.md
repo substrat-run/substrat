@@ -394,10 +394,12 @@ acknowledge it on this command (`--ack-permissions`, `--ack-migrations`, with th
 the refusal prints), and production's acknowledgement does not count.
 
 **An environment has settings of its own.** A setting your app declares in its `envSpec`, other than
-a secret or a model choice, can be given a value for one environment:
+a model choice, can be given a value for one environment:
 
 ```bash
 substrat environment set test SUPPORT_EMAIL=qa@example.com   # delivered now, and on every serve
+substrat environment set test API_TOKEN                      # a secret: asked for, not shown
+substrat environment set test API_TOKEN < token.txt          # or read from a file
 substrat environment unset test SUPPORT_EMAIL                # no longer delivered
 ```
 
@@ -406,12 +408,21 @@ it after anything your app carries from production (`previewCarry`), so its own 
 the version being served does not declare is kept but not delivered, and `substrat environment ls`
 lists the keys an environment holds. Unsetting stops the delivery. The running app keeps the value
 it was last given until a serve replaces it: with production's value for a key your app carries,
-otherwise with nothing. Secrets of an environment's own are not supported yet.
+otherwise with nothing.
+
+A setting your app declares **secret** is given without `=value`, so it stays out of your shell's
+history; written as `API_TOKEN=…` it is refused and nothing is stored. It is stored encrypted and no
+command or page shows it again: `substrat environment ls` lists its name. Give an environment a
+credential made for testing. Production's secrets are never carried to an environment. Unsetting one
+stops the delivery, but the running app keeps the value it has, so revoke it at its provider if it
+must stop working now.
 
 In the dashboard, pick the environment in the app's switcher and open **Settings**: each setting it
 can hold is listed with production's value beside it. **Save** gives the environment its own value,
 and **Follow production** stops delivering it: as with unsetting, the running app keeps the value
 until another delivery replaces it, which a serve does only for a key your app carries from production.
+A secret is shown as set or not set, with a field that replaces it and **Remove**, which stops
+delivering it.
 
 **Removing one.** `substrat environment rm test` takes the name off and leaves the preview. An
 environment that serves from its own script keeps its name until you remove it with its data:

@@ -29,7 +29,7 @@
 import { bindConnectionScope, listConnectionBindings } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
-import { ask } from './prompt.js';
+import { ask, readHidden } from './prompt.js';
 import { doctor } from './doctor.js';
 import { commandUsage, helpRequested } from './help.js';
 import {
@@ -479,11 +479,13 @@ Usage:
                                               send the environment's calls to <app> to <app>'s
                                               environment <env> in place of the one named <name>,
                                               or pair it by name again. Never production (D-83)
-  substrat environment set <name> <KEY>=<value> [--slug <s>]
+  substrat environment set <name> <KEY>[=<value>] [--slug <s>]
                                               give the environment its own value for a setting
-                                              the app declares (not a secret or a model choice).
-                                              Delivered now and on every serve, over the value
-                                              the app carries from production
+                                              the app declares (not a model choice). Delivered
+                                              now and on every serve, over the value the app
+                                              carries from production. A secret is given with no
+                                              =<value>: it is asked for without echo, or read
+                                              from stdin, stored sealed and never shown again
   substrat environment unset <name> <KEY> [--slug <s>]
                                               stop delivering it; the app keeps its last value
                                               until a serve carries production's or none
@@ -1802,7 +1804,7 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment effects <name> own-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
     '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]\n' +
-    '       substrat environment set <name> <KEY>=<value> [--slug <slug>]\n' +
+    '       substrat environment set <name> <KEY>[=<value>] [--slug <slug>]\n' +
     '       substrat environment unset <name> <KEY> [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
@@ -1887,19 +1889,26 @@ async function cmdEnvironment(): Promise<void> {
     // D-83 (#3530): a setting the environment holds of its own, never production's.
     const arg = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
     const eq = isSet && arg ? arg.indexOf('=') : -1;
-    const key = isSet ? (eq > 0 ? arg!.slice(0, eq) : undefined) : arg;
+    const key = eq >= 0 ? arg!.slice(0, eq) : arg;
     if (!key) {
       console.error(usage);
       process.exit(1);
     }
-    const value = isSet ? arg!.slice(eq + 1) : null;
-    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value });
+    // With no '=<value>' the value is asked for, so a secret reaches neither the screen nor the history.
+    const value = isUnset ? null : eq >= 0 ? arg!.slice(eq + 1) : await readHidden(`${key} (not shown): `);
+    if (value === undefined) {
+      console.error(`no value given for '${key}': nothing was changed`);
+      process.exit(1);
+    }
+    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value, typed: eq >= 0 });
     console.log(
       isUnset
         ? r.changed
-          ? `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
+          ? r.secret
+            ? `✓ '${name}' no longer has its own secret '${key}'. ${r.note ?? ''}`.trimEnd()
+            : `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
           : `'${name}' had no '${key}' of its own`
-        : `${r.changed ? '✓' : '='} '${name}' holds its own '${key}'` +
+        : `${r.changed ? '✓' : '='} '${name}' holds its own ${r.secret ? 'secret ' : ''}'${key}'${r.secret ? ', sealed and never shown again' : ''}` +
           (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
     );
     return;

@@ -1836,12 +1836,12 @@ const addSiblingScopeBody = z.object({
 });
 
 /**
- * D-83 (#3530): why the app's version, as `manifestJson` declares it, does not let a named environment
- * hold `key` of its own, or null when it does. Only a declared setting that is neither a secret, which
- * the directory row would hold in the clear, nor a model choice, which is priced and judged against the
- * platform's catalogue where an install's is set.
+ * D-83 (#3530): whether the app's version, as `manifestJson` declares it, lets a named environment hold
+ * `key` of its own, and as which kind: a declared secret is sealed before it is stored. `refused` says why
+ * not: the version declares no such setting, or it is a model choice, which is priced and judged against
+ * the platform's catalogue where an install's is set.
  */
-export function environmentSettingRefusal(manifestJson: string | null, key: string): string | null {
+export function environmentSettingKind(manifestJson: string | null, key: string): 'plain' | 'secret' | { refused: string } {
   let specs: EnvVarSpec[] = [];
   try {
     const parsed = z.array(envVarSpec).safeParse(manifestJson ? (JSON.parse(manifestJson) as { envSpec?: unknown }).envSpec : undefined);
@@ -1850,10 +1850,9 @@ export function environmentSettingRefusal(manifestJson: string | null, key: stri
     // An unreadable manifest declares nothing.
   }
   const spec = specs.find((s) => s.key === key);
-  if (!spec) return `the version this environment serves declares no setting '${key}'`;
-  if (spec.secret) return `'${key}' is a secret, and an environment holds no secret of its own yet`;
-  if (spec.kind === 'model') return `'${key}' is a model choice, which an environment does not hold of its own`;
-  return null;
+  if (!spec) return { refused: `the version this environment serves declares no setting '${key}'` };
+  if (spec.kind === 'model') return { refused: `'${key}' is a model choice, which an environment does not hold of its own` };
+  return spec.secret ? 'secret' : 'plain';
 }
 
 const configureInstanceBody = z.object({
@@ -17329,14 +17328,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
     // D-83 (#3530): a named environment's own settings, delivered after the carry above so its own value
     // wins over production's for a key the app carries. Into `target`, this serve's deployment, like the
-    // carry. A key the version being served does not declare, or declares secret or a model choice, stays
-    // on the environment's row and is not delivered; `substrat environment ls` still lists it.
+    // carry. A key the version being served does not declare, or declares a model choice, stays held and
+    // is not delivered; `substrat environment ls` still lists it. Neither is a plain value for a key this
+    // version declares secret: it was never sealed, so it waits to be set again. A sealed secret whose key
+    // is declared plain is delivered. A secret that does not open fails the serve's delivery, naming it.
     const deliverOwnSettings = async (previewId: ScopeId): Promise<void> => {
-      const own = environment?.settings;
-      if (!own || Object.keys(own).length === 0) return;
+      const own = Object.entries(environment?.settings ?? {});
+      const secretKeys = environment?.secrets ?? [];
+      if (own.length === 0 && secretKeys.length === 0) return;
       const manifest = await c.var.admin.versionManifest(actor, slug, opts.versionId);
-      const entries = Object.entries(own)
-        .filter(([key]) => environmentSettingRefusal(manifest, key) === null)
+      const opening = secretKeys.filter((key) => typeof environmentSettingKind(manifest, key) === 'string');
+      const opened = opening.length === 0 ? {}
+        : await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name: opts.tag }, opening);
+      const entries = [...own.filter(([key]) => environmentSettingKind(manifest, key) === 'plain'), ...Object.entries(opened)]
         .map(([key, value]) => ({ key, value }));
       if (entries.length === 0) return;
       const deliverTo = target;
@@ -18557,10 +18561,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // D-83 (#3530): a named environment's own value for a setting the app declares, never production's.
-  // Judged against the version the environment serves (declared, not secret, not a model choice), held on
-  // its row (`setEnvironmentSetting`, audited without the value), and delivered to its scope at once and
-  // again on every serve after what the app carries from production, so its own value wins. A delivery
-  // that fails leaves the value held, and the next serve delivers it; the answer says which happened.
+  // Judged against the version the environment serves (declared, not a model choice), held on its row, or
+  // sealed beside it when that version declares the key secret (`setEnvironmentSecret`), audited without
+  // the value, and delivered to its scope at once and again on every serve after what the app carries from
+  // production, so its own value wins. A delivery that fails leaves the value held, and the next serve
+  // delivers it; the answer says which happened, and never the value.
   app.put('/verticals/:slug/environments/:name/settings/:key', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
@@ -18576,9 +18581,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope?.verticalVersionId) {
       return refuse(c, 'conflict', `the environment '${name}' serves no version yet: serve one, then give it its settings`);
     }
-    const refusal = environmentSettingRefusal(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key);
-    if (refusal) return refuse(c, 'validation_failed', refusal);
-    const out = await c.var.admin.setEnvironmentSetting(actor, { tenantId, vertical: slug, name }, key, parsed.data.value);
+    const kind = environmentSettingKind(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key);
+    if (typeof kind === 'object') return refuse(c, 'validation_failed', kind.refused);
+    const secret = kind === 'secret';
+    if (secret && parsed.data.secret === false) {
+      return refuse(c, 'validation_failed', `'${key}' is a secret, and nothing was stored: run 'substrat environment set ${name} ${key}' ` +
+        'with no value, which asks for it. If the value you gave is in use, replace it at its provider, since your shell may keep it in its history');
+    }
+    const input = { tenantId, vertical: slug, name };
+    const out = secret
+      ? await c.var.admin.setEnvironmentSecret(actor, input, key, parsed.data.value)
+      : await c.var.admin.setEnvironmentSetting(actor, input, key, parsed.data.value);
     let delivered = false;
     let note: string | undefined;
     const vertical = await verticalForScope(c, scope);
@@ -18593,18 +18606,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         note = `held, but not delivered (${e.message}). The environment's next serve delivers it`;
       }
     }
-    return c.json({ name, key, set: true, changed: out.changed, delivered, ...(note ? { note } : {}) });
+    return c.json({ name, key, set: true, changed: out.changed, ...(secret ? { secret: true } : {}), delivered, ...(note ? { note } : {}) });
   });
   // Stops delivering the environment's own value. The configure door only writes, so the running app keeps
   // the value it was last given until something replaces it: for a key the app carries from production,
-  // production's value at the environment's next serve.
+  // production's value at the environment's next serve. Nothing is ever carried for a secret, so the answer
+  // says where to end one.
   app.delete('/verticals/:slug/environments/:name/settings/:key', async (c) => {
     const gate = await previewVertical(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
     const name = c.req.param('name');
     const key = c.req.param('key');
     const out = await c.var.admin.setEnvironmentSetting(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, key, null);
-    return c.json({ name, key, set: false, changed: out.changed });
+    return c.json({
+      name, key, set: false, changed: out.changed,
+      ...(out.hadSecret
+        ? { secret: true, note: `the running app keeps the '${key}' it was last given: revoke it at its provider if it must stop working now` }
+        : {}),
+    });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts
