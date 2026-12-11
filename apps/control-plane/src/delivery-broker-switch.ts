@@ -133,9 +133,11 @@ export function deliveryBrokerSwitchesOf(
    * What the running version has to be recorded as for this tenant and app to be live, or null when live
    * is named here or not selected. `broker`: it carries the platform's broker (the additional tenants).
    * `leaves`: it hands a sweeper's report to the broker too (live's `all`). Without that record the
-   * switches read with `provisional` false decide.
+   * switches read with `provisional` false decide. `install`: the scope is a live production install,
+   * the only kind `all` judges; under it a named environment or an issuer is asked for nothing, though
+   * its tenant be an additional one too, since neither has a version the registry can place.
    */
-  liveProofFor(tenantId: string, app?: string | null): 'broker' | 'leaves' | null;
+  liveProofFor(tenantId: string, app: string | null | undefined, install: boolean): 'broker' | 'leaves' | null;
   /** A tenant/app pair named explicitly in the live switch. Broad entries (a tenant, `all`) do not count. */
   hasLiveApp(tenantId: string, app: string | null): boolean;
   /**
@@ -190,7 +192,8 @@ export function deliveryBrokerSwitchesOf(
     modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app) && listed(lakeEnvironments, tenantId, app);
   return {
     modeFor,
-    liveProofFor: (tenantId, app) => {
+    liveProofFor: (tenantId, app, install) => {
+      if (everyTenant && !install) return null;
       if (everyTenant ? !!app && named.apps.has(`${tenantId}:${app}`) : listed(named, tenantId, app)) return null;
       return holds(additionalLive, tenantId) ? 'broker' : everyTenant ? 'leaves' : null;
     },

@@ -84,12 +84,13 @@ describe('delivery broker switches (A5)', () => {
     const app = 'acme/todo';
     const proofs = (live: string, extra?: string) => {
       const s = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: live, DELIVERY_BROKER_LIVE_TENANTS: extra });
-      return [s.liveProofFor(a, app), s.liveProofFor(b, app)];
+      return [s.liveProofFor(a, app, true), s.liveProofFor(b, app, true), s.liveProofFor(b, app, false)];
     };
-    expect(proofs('off', b)).toEqual([null, 'broker']);
-    expect(proofs(a, b)).toEqual([null, 'broker']);
-    expect(proofs('all')).toEqual(['leaves', 'leaves']);
-    expect(proofs(`all,${a}:${app}`, b)).toEqual([null, 'broker']);
+    expect(proofs('off', b)).toEqual([null, 'broker', 'broker']);
+    expect(proofs(a, b)).toEqual([null, 'broker', 'broker']);
+    expect(proofs('all')).toEqual(['leaves', 'leaves', null]);
+    // `all` asks nothing of a scope that is no production install, whoever else names its tenant.
+    expect(proofs(`all,${a}:${app}`, b)).toEqual([null, 'broker', null]);
     // Unproven, `all` and the additional tenants fall away together, and what is named stays.
     const prior = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: `all,${a}:${app}`, DELIVERY_BROKER_LIVE_TENANTS: b, DELIVERY_BROKER_SHADOW: b }, false);
     expect([prior.modeFor(a, app), prior.modeFor(a, 'acme/notes'), prior.modeFor(b, app)]).toEqual(['live', 'off', 'shadow']);

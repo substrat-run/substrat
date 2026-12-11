@@ -5093,14 +5093,14 @@ export async function effectiveDeliveryOfScope(
   if (!rec || selected.mode === 'off') return selected;
   // `all` judges a production install alone. A named environment and an issuer are as they were under it:
   // the one's script is no version the registry can place, the other's mail is named by its own pair.
-  const needs = switches.liveProofFor(rec.tenantId, rec.vertical);
-  const proof = needs === 'leaves' && !(selected.mode === 'live' && isPrimaryScope(rec)) ? null : needs;
+  const install = selected.mode === 'live' && isPrimaryScope(rec);
+  const proof = switches.liveProofFor(rec.tenantId, rec.vertical, install);
   if (!proof && !selected.drainRetired) return selected;
 
   // Only regular production installs qualify. Keep the prior selection for an issuer, named
   // environment or an unknown or failed capability read. An issuer can also arrive here already
   // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
-  const eligible = selected.mode === 'live' && isPrimaryScope(rec) && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
+  const eligible = install && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
   // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
   const verdict: BrokerRetirementVerdict | null = eligible
     ? await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable')

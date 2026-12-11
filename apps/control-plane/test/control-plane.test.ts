@@ -852,7 +852,10 @@ describe('router kick — /internal/drain-scope', () => {
     expect(await modeUnder({ DELIVERY_BROKER_LIVE: `all,${tenant}:${vertical}` }, supported)).toEqual({ mode: 'live', retirementHeld: true });
     expect(await modeUnder({ DELIVERY_BROKER_LIVE_TENANTS: tenant }, supported)).toEqual({ mode: 'live', retirementHeld: true });
     expect(await modeUnder({ DELIVERY_BROKER_LIVE_TENANTS: tenant }, old)).toEqual({ mode: 'shadow', retirementHeld: true });
-    expect(await modeUnder({ DELIVERY_DRAIN_RETIRED: undefined }, old, { kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    // A named environment is live under `all` unjudged, also where its tenant is an additional one.
+    for (const tenants of [undefined, tenant]) {
+      expect(await modeUnder({ DELIVERY_DRAIN_RETIRED: undefined, DELIVERY_BROKER_LIVE_TENANTS: tenants }, old, { kind: 'preview', slug: `${slug}--staging` }, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    }
 
     // G (#3473): the drain is retired only for a live install whose version carries the broker AND was
     // recorded as handing a sweeper's report to it (#4281). One on a version without either, or a named

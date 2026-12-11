@@ -520,9 +520,9 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       const knownServing = !scope.servingRef || serving?.ref === scope.servingRef || serving?.earlier?.some((major) => major.ref === scope.servingRef);
       // The rule `effectiveDeliveryOfScope` applies: live's `all` judges a production install alone, and asks more of it.
       const install = !issuer && isPrimaryScope(scope);
-      const needs = switches.liveProofFor(q.tenantId, q.app);
+      const needs = switches.liveProofFor(q.tenantId, q.app, install);
       const eligible = install && platformBroker === true && knownServing && (needs !== 'leaves' || handsOffReports);
-      const selected = eligible || needs === null || (needs === 'leaves' && !install) ? switches : priorSwitches;
+      const selected = eligible || needs === null ? switches : priorSwitches;
       const paths = configuredPathsOf(selected, entry, deps.shipsLakeFromDrainObject);
       configured = { environment: paths.environment, intents: paths.intents, lake: paths.lake };
       mode = issuer || paths.environment !== null ? selected.modeFor(q.tenantId, q.app) : 'off';
