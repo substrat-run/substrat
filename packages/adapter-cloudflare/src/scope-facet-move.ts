@@ -16,7 +16,8 @@
  *    first has loaded, sealed and served since: the load is refused in its own transaction, and the
  *    attempt starts again, where it finds the source sealed.
  * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count) and the newest outbox
- *    id on both sides (`moveCheck`).
+ *    id on both sides (`moveCheck`). Then the scope's unfinished work, which lives in key-value storage
+ *    and so in no dump (`ScopeWorkState`): the target takes the source's, and wakes for it.
  * 3. **Tombstone the source, fenced**: `wipeCarried` on the copy's load stamp and the final batch's
  *    write revision. A write that landed after the final batch moves the revision, the wipe is refused
  *    and the source keeps that write as a kept copy. The kept marker is released and the order starts
@@ -49,7 +50,10 @@ import type {
   TenantId,
 } from '@substrat-run/contracts';
 import { CARRIED_AWAY_KEY, metaValueIn, ulid, type CarriedAway, type KeptCopy, type LoadMarker } from '@substrat-run/kernel';
+import type { DeliveryModeState, HandoffState } from './delivery-handoff.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
+import type { PurgeAlarmState } from './scope-do.js';
+import type { ScopeWakeState } from './scope-wake.js';
 
 /** Which class serves a scope in an app that runs both. */
 export type ScopeClass = 'object' | 'supervised';
@@ -191,6 +195,18 @@ type CheckedLoadAnswer =
   | { refused: false; tables?: number };
 
 /**
+ * What a scope keeps of its own unfinished work in key-value storage, which no dump carries: what the
+ * control plane last told it about delivery, how far its broker handoff got and when it retries, and
+ * the wakes it armed. Read and written whole (`scopeWorkState`, `takeScopeWorkState`). Null: not held.
+ */
+export interface ScopeWorkState {
+  deliveryMode: DeliveryModeState | null;
+  handoff: HandoffState | null;
+  wake: ScopeWakeState | null;
+  dueAlarm: PurgeAlarmState | null;
+}
+
+/**
  * The scope RPC a move needs of each side: the object form's object, the supervisor's (which
  * forwards each to its facet), or the object form itself when its own wake runs the move.
  */
@@ -226,6 +242,8 @@ export interface FacetMoveSide {
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  scopeWorkState(): Promise<ScopeWorkState>;
+  takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }>;
   fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
   fixScopeParentReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string | null>>;
 }
@@ -447,6 +465,12 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       }
       throw new FacetMoveError(`the copy does not match its source (${checkDiff(a, b)}); the source still serves the scope`);
     }
+
+    // The scope's unfinished work goes along before the seal, so a run that stops anywhere after it
+    // leaves a target that knows what is still owed. What the source's own alarm does meanwhile moves
+    // only its marks, and a handoff sent again from an older mark is one the broker already holds.
+    const taken = await to.takeScopeWorkState(await from.scopeWorkState(), input.fence);
+    if ('refused' in taken) throw new FacetMoveError(`${SUPERSEDED_TRANSITION_REFUSAL}`);
 
     // 3. Tombstone the source, fenced on what the copy read.
     const sealed = await from.wipeCarried(

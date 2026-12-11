@@ -25,6 +25,7 @@ import {
   type CopyAndSealAnswer,
   type FacetMoveRegistration,
   type FacetMoveSide,
+  type ScopeWorkState,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions, typedPermissions } from './fixture/module.js';
 import { PLATFORM_CONTROL_PLANE_URL, type FixtureEnv } from './fixture/worker.js';
@@ -43,6 +44,9 @@ const routed = hostOver(e.OBJECT_SCOPE, e.SCOPE);
 const objectOnly = hostOver(e.OBJECT_SCOPE);
 /** A caller addressing the supervisor class directly. */
 const facetOnly = hostOver(e.SCOPE);
+
+/** What an alarm or a close does shortly: on a busy machine, later than `waitFor`'s own second. */
+const eventually = (seen: () => unknown) => vi.waitFor(seen, { timeout: 10_000 });
 
 const invoke = async (h: CloudflareScopeHost, t: TenantId, s: ScopeId, op: string, input: unknown) =>
   (await h.getScope(owner, t, s)).invoke(op, input);
@@ -258,6 +262,34 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     ).rejects.toThrow(SUPERSEDED_TRANSITION_REFUSAL);
     expect((await object.moveCheck()).failure === undefined && (await object.loadMarker()).revision).toBe(marker.revision);
     expect(await objectStub(s).setScopeClassHere('object', a.fence)).toEqual({ refused: 'superseded' });
+    // Nor does it hand its source's unfinished work to the side that serves.
+    expect(await facet.takeScopeWorkState(await object.scopeWorkState(), a.fence)).toEqual({ refused: 'superseded' });
+  });
+
+  it("takes the scope's delivery mode, handoff marks and next retry along, both ways, and wakes for them", async () => {
+    const { t, s } = await existingScope();
+    const [object, facet] = [side(e.OBJECT_SCOPE, s), side(e.SCOPE, s)];
+    const alarmOf = (ns: DurableObjectNamespace) => runInDurableObject(ns.get(ns.idFromName(s)), (_i, state) => state.storage.getAlarm());
+    // A handoff that failed and waits for its retry: no commit follows it, so only this state knows.
+    const owing = (event: string, due: number): ScopeWorkState => ({
+      deliveryMode: { mode: 'shadow', start: {} },
+      handoff: { tenantId: t, scopeId: s, marks: { event }, retries: 2, due },
+      wake: null,
+      dueAlarm: null,
+    });
+    const [first, second] = [Date.now() + 3_600_000, Date.now() + 7_200_000];
+    await object.takeScopeWorkState(owing('01A', first));
+
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await facet.scopeWorkState()).toEqual(owing('01A', first));
+    // The supervisor's alarm ran and stands at the retry the source had armed.
+    await eventually(async () => expect(await alarmOf(e.SCOPE)).toBe(first));
+
+    // The facet got further; the object still holds what it had before the move, and takes the facet's.
+    await facet.takeScopeWorkState(owing('01B', second));
+    await routed.rollbackScopeFromFacetLocal(s);
+    expect(await object.scopeWorkState()).toEqual(owing('01B', second));
+    await eventually(async () => expect(await alarmOf(e.OBJECT_SCOPE)).toBe(second));
   });
 
   it('holds one move or rollback per scope, and moves only from the class that serves it', async () => {
@@ -323,11 +355,11 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     };
     const onObject = await watch();
     await routed.moveScopeIntoFacetLocal(s);
-    await vi.waitFor(() => expect(onObject).toEqual([1012]));
+    await eventually(() => expect(onObject).toEqual([1012]));
 
     const onFacet = await watch();
     await routed.rollbackScopeFromFacetLocal(s);
-    await vi.waitFor(() => expect(onFacet).toEqual([1012]));
+    await eventually(() => expect(onFacet).toEqual([1012]));
   });
 
   it('moves the route only past a sealed source, and back only onto rows', async () => {
@@ -346,7 +378,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await routed.requestFacetMoveLocal(s)).toMatchObject({ registered: { scopeId: s, attempts: 0 } });
     // The alarm is armed for now, so it may already have run; run it here if it has not.
     await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)));
-    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    await eventually(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
     expect(await count(facetOnly, t, s)).toBe(2);
     expect(await count(routed, t, s)).toBe(2);
     // Registered again on a moved scope: refused.
@@ -384,7 +416,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       await state.storage.setAlarm(Date.now());
     });
     await runDurableObjectAlarm(stub);
-    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    await eventually(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
   });
 
   it('finishes a move whose seal committed before its record, on the next wake', async () => {
@@ -415,9 +447,9 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     // The next wake records the move, settles the owed one and closes the live read held here.
     await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
     await runDurableObjectAlarm(stub);
-    await vi.waitFor(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    await eventually(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
     expect(await runInDurableObject(stub, (_i, state) => state.storage.get(SCOPE_CLASS_KEY))).toMatchObject({ class: 'supervised' });
-    await vi.waitFor(() => expect(closes).toEqual([1012]));
+    await eventually(() => expect(closes).toEqual([1012]));
     expect(await routed.rollbackScopeFromFacetLocal(s)).toMatchObject({ class: 'object' });
     expect(await count(routed, t, s)).toBe(2);
   });
@@ -560,7 +592,7 @@ describe('the delivery broker and the lake writer follow a moved scope', () => {
       };
       const message: BrokerMessage = { id, kind: 'intent', tenantId: t, scopeId: s, type: 'provision-sibling', body: '{}', committedAt: new Date().toISOString() };
       await broker.handOff([message], { mode: 'live' });
-      await vi.waitFor(async () => expect(await broker.counts()).toContainEqual(expect.objectContaining({ receiver: 'live', outcome: 'delivered', n: 1 })), { timeout: 10_000 });
+      await eventually(async () => expect(await broker.counts()).toContainEqual(expect.objectContaining({ receiver: 'live', outcome: 'delivered', n: 1 })));
       expect(asked).toEqual([s]);
     } finally {
       fetchSpy.mockRestore();
@@ -602,7 +634,7 @@ function bound(stub: FacetMoveSide): FacetMoveSide {
   const names: (keyof FacetMoveSide)[] = [
     'exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
     'commitStagedDumpChecked', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
-    'loadMarker', 'moveCheck', 'fixScopeTypeReply', 'fixScopeParentReply',
+    'loadMarker', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply',
   ];
   return Object.fromEntries(
     names.map((n) => [n, (...args: unknown[]) => (stub[n] as (...a: unknown[]) => unknown)(...args)]),

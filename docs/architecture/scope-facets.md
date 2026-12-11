@@ -214,6 +214,10 @@ later claim wrote, seal one, or move the route:
 5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
    and parent, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
    batch, and the move copies again; any other mismatch fails the move, the source untouched.
+   Then the scope's unfinished work, which is in key-value storage and so in no dump: what the control
+   plane last told it about delivery, its broker handoff's marks and next retry, and the wakes it armed
+   (`takeScopeWorkState`). The target replaces whatever an earlier stay left it, and arms a wake. It
+   goes before the seal, so a run that stops after the seal leaves a facet that knows what it owes.
 6. **Tombstone the source, fenced**, before anything routes: `wipeCarried` on the copy's load stamp
    and the final batch's write revision, with a `to` naming the class (`scope-class:supervised`), never
    a script. A write that landed after the final batch moves the revision, the wipe is refused and
@@ -264,11 +268,9 @@ fence).
 both at `/internal/scope-object-id`, and a scope recorded while its app ran one class is asked again
 once a billed day holds an object of the second that no scope is recorded for.
 
-**Not built.** A queue that registers moves in stages (test
-tenants, a few customers, then waves) and counts progress; a plan for a scope too large for one
-wake; pending work (intents, retries, job runs) settled across the two copies in the moment between
-the load and the tombstone, where both hold it; and the cost of the record's read on every call,
-which a cache would have to bound without letting a route outlive a move.
+**Not built.** A queue that registers moves in stages (test tenants, a few customers, then waves) and
+counts progress; a plan for a scope too large for one wake; and the cost of the record's read on every
+call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
 

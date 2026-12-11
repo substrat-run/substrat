@@ -446,6 +446,7 @@ import {
   type FacetMoveSide,
   type ScopeClass,
   type ScopeClassRecord,
+  type ScopeWorkState,
 } from './scope-facet-move.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
@@ -11993,6 +11994,8 @@ function scopeClass(
       }
       if (away !== null) return { refused: 'no-rows' };
       await this.ctx.storage.delete(SCOPE_CLASS_KEY);
+      // The alarm does nothing here while a facet serves the scope: now its work is this object's again.
+      await this.armAlarmBy(Date.now());
       return { class: 'object' };
     }
 
@@ -12100,6 +12103,50 @@ function scopeClass(
       } finally {
         await this.releaseScopeTransition(claim);
       }
+    }
+
+    /** Track B: this scope's unfinished work as key-value storage holds it, for a move to carry. Reads only. */
+    async scopeWorkState(): Promise<ScopeWorkState> {
+      const { storage } = this.ctx;
+      return {
+        deliveryMode: (await storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null,
+        handoff: (await storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null,
+        wake: (await storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null,
+        dueAlarm: (await storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null,
+      };
+    }
+
+    /**
+     * Track B: hold the source's unfinished work as this scope's own, replacing whatever an earlier
+     * stay left here, and wake for it. On a move's target, after its load and before the source is
+     * sealed; refused under a superseded attempt's token, as its load is. Until the route moves the
+     * wake finds nothing to do that the source is not asked for too: every drain is asked of the
+     * control plane, which reads the route, and the broker drops a message it already holds.
+     */
+    async takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }> {
+      const { storage } = this.ctx;
+      if (fence !== undefined) {
+        try {
+          this.admitTransitionFence(fence);
+        } catch {
+          return { refused: 'superseded' };
+        }
+      }
+      const entries: [string, unknown][] = [
+        [DELIVERY_MODE_KEY, state.deliveryMode],
+        [DELIVERY_HANDOFF_KEY, state.handoff],
+        [SCOPE_WAKE_KEY, state.wake],
+        [PURGE_ALARM_KEY, state.dueAlarm],
+      ];
+      storage.transactionSync(() => {
+        for (const [key, value] of entries) {
+          if (value === null) storage.kv.delete(key);
+          else storage.kv.put(key, value);
+        }
+      });
+      this.noteDeliveryMode(state.deliveryMode);
+      if (entries.some(([, value]) => value !== null)) await this.armAlarmBy(Date.now());
+      return { taken: true };
     }
 
     /**
