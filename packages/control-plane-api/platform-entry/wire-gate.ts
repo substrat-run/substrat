@@ -24,10 +24,10 @@
  * Every judged request writes one `{ substrat: 'wire' }` line (contracts'
  * `WireVerificationLine`), beside the invocation line and sharing its request id.
  *
- * **Who the call is from (K-66).** When a call verifies in full, the caller app, caller scope and actor it signs are
- * recorded on the very request handed to the vertical (contracts' `recordWireVerifiedCaller`), in
- * `dual` beside a valid legacy credential as well as alone, and the host reads them from there
- * (`wireVerifiedCallerOf`). The legacy credential alone, a refused envelope and `legacy-only` record
+ * **Who the call is from (K-66).** When a call verifies in full, the caller app, caller scope and
+ * actor it signs are recorded on the very request handed to the vertical (contracts'
+ * `recordWireVerifiedCaller`), in `dual` beside a valid legacy credential as well as alone, and the
+ * host reads them from there (`wireVerifiedCallerOf`). The legacy credential alone, a refused envelope and `legacy-only` record
  * nothing, so a check that needs the caller or the actor refuses those calls. In `dual` a valid legacy
  * credential beside a refused envelope still serves the request, as every refusal there does, and in
  * `signed-only` it is answered with the one refusal.
@@ -46,6 +46,7 @@ import {
   verifyWireEnvelope,
   WIRE_AUDIENCE_VAR,
   WIRE_ENVELOPE_HEADER,
+  WIRE_ENVELOPE_VERSION,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
@@ -273,7 +274,7 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         tenantId: null,
         scopeId: null,
         versionId: typeof v === 'string' && v.length > 0 ? v : null,
-        envelope: claims?.v ?? null,
+        envelope: claims ? WIRE_ENVELOPE_VERSION : null,
         ...extra,
       };
       try {

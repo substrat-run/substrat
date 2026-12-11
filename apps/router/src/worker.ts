@@ -1372,8 +1372,8 @@ export async function handleMcpLine(
   // Off is first, before anything is parsed or read: with the switch off the line does not exist.
   if (env.MCP_LINE !== 'on') return refuse(503, 'unavailable', 'the internal MCP line is not open in this environment (#3360)');
   // The line delivers on the K-66 envelope alone, never the shared credential K-58 retires, so it
-  // opens only where the router signs version 2 for everything it sends (a person's switch, read off
-  // the readiness report). Asked here as well as at the dispatch, so a closed router reads nothing.
+  // opens only where the router signs (`WIRE_SIGN`, a person's switch). Asked here as well as at the
+  // dispatch, so a closed router reads nothing.
   if (routerSignerOf(env) === null) {
     return refuse(503, 'unavailable', 'the internal MCP line needs this router to sign substrat-wire/2, and it does not (#3360)');
   }

@@ -228,7 +228,6 @@ describe('handleMcpLine (#3360)', () => {
     const out = w.sent[0]!;
     expect([...out.headers.keys()].filter((h) => h.startsWith('x-substrat-')).sort()).toEqual([WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER].sort());
     expect(decodeWireEnvelope(out.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({
-      v: 2,
       iss: 'router',
       kind: 'route',
       aud: 'crm-01',

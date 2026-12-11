@@ -341,7 +341,7 @@ describe('the readiness report', () => {
     const [serving, served, preview] = v.scripts as [string, string, string];
     await rewrite(await recordOf(v.slug, serving), { walkHold: { reason: 'verify', bindings: ['SUBSTRAT_WIRE_STATE'], at: new Date().toISOString() as never } });
     await rewrite(await recordOf(v.slug, served), {
-      state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unverified', envelopeMin: undefined,
+      state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unverified',
       walkHold: { reason: 'serve-in-flight', bindings: [], at: new Date().toISOString() as never },
     });
     const db = directory();

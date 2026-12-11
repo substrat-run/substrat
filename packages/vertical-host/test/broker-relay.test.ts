@@ -162,8 +162,8 @@ describe('/internal/broker-relay with the supervisor switch on (#3466)', () => {
 
   it("answers a supervisor's throw with a 503 the sender retries, never an unclassified 400", async () => {
     // Across the Durable Object hop only the message survives, as here: a plain Error.
-    const { send, brokered } = switched(() => Promise.reject(new Error('scope supervisor: a relay refused for now: it carries no version 2 router signature')));
-    const res = await send(JSON.stringify(envelope()), { [WIRE_ENVELOPE_HEADER]: 'a-v1-envelope', [WIRE_SIGNATURE_HEADER]: 'the-signature' });
+    const { send, brokered } = switched(() => Promise.reject(new Error('scope supervisor: a relay refused for now: it carries no router signature')));
+    const res = await send(JSON.stringify(envelope()), { [WIRE_ENVELOPE_HEADER]: 'an-envelope', [WIRE_SIGNATURE_HEADER]: 'the-signature' });
     expect(res.status).toBe(503);
     expect(res.headers.get('content-type')).toMatch(/application\/problem\+json/);
     expect(brokered).toEqual([]);

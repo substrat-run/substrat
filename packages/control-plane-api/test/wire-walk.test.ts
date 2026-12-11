@@ -14,7 +14,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { LIST_PAGE_MAX, platformActorId, tenantId, type DeploymentWireAuth } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
-import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
+import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import {
   createWfpUploader,
@@ -50,7 +50,7 @@ describe('the fleet walk', () => {
   /** Scripts whose modules, read back, lack the platform's entry: uploaded before it existed. */
   let unwrapped: Set<string>;
   /** Scripts whose entry, read back, is one built to verify version 2 (K-66): its text carries the tag. */
-  let bothVersions: Set<string>;
+  let versionTwo: Set<string>;
   /** Scripts whose entry also admits the MCP line's caller row (#4159). */
   let mcpLine: Set<string>;
 
@@ -64,7 +64,7 @@ describe('the fleet walk', () => {
     writeHook = null;
     readFails = new Set();
     unwrapped = new Set();
-    bothVersions = new Set();
+    versionTwo = new Set();
     mcpLine = new Set();
     const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
     routerKeys = `${r1!.publicKey},${r2!.publicKey}`;
@@ -124,7 +124,7 @@ describe('the fleet walk', () => {
         const kind = 'application/javascript+module';
         const own = { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: kind };
         const v2 = 'const tags = ["substrat-wire/1", "substrat-wire/2"]; const STREAM = "substrat-wire-stream/1";';
-        const entry = bothVersions.has(ref) ? (mcpLine.has(ref) ? `${v2} const CALLER = ["/api/mcp"];` : v2) : 'export default {}';
+        const entry = versionTwo.has(ref) ? (mcpLine.has(ref) ? `${v2} const CALLER = ["/api/mcp"];` : v2) : 'export default {}';
         return unwrapped.has(ref) ? [own] : [{ name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode(entry), contentType: kind }, own];
       },
       wireSettings: settingsApi,
@@ -270,7 +270,7 @@ describe('the fleet walk', () => {
 
     const dry = await walkAll(appWith(fleet()), { limit: 10 });
     expect(dry.map((s) => [s.deploymentRef, s.action])).toEqual(v.scripts.map((s) => [s, 'would-change']));
-    expect(dry[0]!.changes).toEqual([WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR, WIRE_ENVELOPE_MIN_VAR]);
+    expect(dry[0]!.changes).toEqual([WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR]);
     expect(calls.every((c) => c.kind === 'read')).toBe(true);
     for (const s of v.scripts) expect(wireOf(s), s).toEqual({});
     expect(Object.values(await recordsOf(v.slug)).map((r) => r.record.state)).toEqual(['legacy-only', 'legacy-only', 'legacy-only']);
@@ -280,9 +280,9 @@ describe('the fleet walk', () => {
     expect(applied.map((s) => [s.deploymentRef, s.action])).toEqual(v.scripts.map((s) => [s, 'updated']));
     const records = await recordsOf(v.slug);
     for (const s of v.scripts) {
-      expect(wireOf(s), s).toEqual({ [WIRE_ROUTER_KEYS_VAR]: routerKeys, [WIRE_PLATFORM_KEYS_VAR]: platformKeys, [WIRE_AUDIENCE_VAR]: s, [WIRE_STATE_VAR]: 'dual', [WIRE_ENVELOPE_MIN_VAR]: '2' });
+      expect(wireOf(s), s).toEqual({ [WIRE_ROUTER_KEYS_VAR]: routerKeys, [WIRE_PLATFORM_KEYS_VAR]: platformKeys, [WIRE_AUDIENCE_VAR]: s, [WIRE_STATE_VAR]: 'dual' });
       // The up-calls the upload read are carried: a walk changes no code.
-      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, mcpLineCaller: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, envelopeMin: 2, upCalls: [] });
+      expect(records[s]?.record, s).toEqual({ envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, mcpLineCaller: 1, entrySkipped: null, state: 'dual', audience: s, routerKids: kids.router, platformKids: kids.platform, withheld: null, upCalls: [] });
       // Every other binding as the upload sent it, the secret kept.
       expect((scripts.get(s) ?? []).filter((b) => !WIRE.test(b.name)).map((b) => b.name).sort(), s).toEqual(
         expect.arrayContaining(['PLATFORM_HELD', 'SCOPE', 'SUBSTRAT_VERSION_ID']),
@@ -307,21 +307,6 @@ describe('the fleet walk', () => {
 
     // No output carries the secret's value: not a pass, not a record, not the admin log.
     expect(JSON.stringify([dry, applied, back, await walkRows(), records])).not.toContain(SECRET_VALUE);
-  });
-
-  it('a script uploaded before W9 is given the refusal of version 1 on an ordinary pass, and recorded with it', async () => {
-    const v = await vertical(appWith(fleet()), await tenantOf('walk-envelope-min'));
-    const old = v.scripts[1]!;
-    const before = (await recordsOf(v.slug))[old]!;
-    expect(before.record.envelopeMin).toBe(2);
-    // The script and its record as an upload before W9 left them: no setting, no field.
-    const { envelopeMin: _, ...unset } = before.record;
-    await host.admin.recordWireAuth!(person, { deploymentRef: old, verticalSlug: v.slug, versionId: before.versionId, record: unset, recordedAt: new Date().toISOString() });
-    scripts.set(old, (scripts.get(old) ?? []).filter((b) => b.name !== WIRE_ENVELOPE_MIN_VAR));
-    const pass = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
-    expect(pass.map((s) => [s.action, s.changes])).toEqual(v.scripts.map((s) => (s === old ? ['updated', [WIRE_ENVELOPE_MIN_VAR]] : ['current', undefined])));
-    expect(wireOf(old)[WIRE_ENVELOPE_MIN_VAR]).toBe('2');
-    expect((await recordsOf(v.slug))[old]?.record.envelopeMin).toBe(2);
   });
 
   it('one script’s failure is that script’s: recorded, and the pass goes on to the rest', async () => {
@@ -507,7 +492,7 @@ describe('the fleet walk', () => {
     vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValueOnce(new Error('directory unavailable'));
     const newer = await push(appWith(off()), tenant);
     const newerScript = deploymentRefFor(newer.verticalSlug, newer.id);
-    bothVersions.add(newerScript);
+    versionTwo.add(newerScript);
     await walkAll(appWith(fleet()), { apply: true, limit: 10 });
     expect((await recordsOf(newer.verticalSlug))[newerScript]?.record).toMatchObject({ envelope: 2, streamMarker: 1, state: 'dual', audience: newerScript });
     // Built before the MCP line's caller row (#4159), it is not recorded as admitting it; one built after is.
@@ -515,7 +500,7 @@ describe('the fleet walk', () => {
     vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValueOnce(new Error('directory unavailable'));
     const newest = await push(appWith(off()), tenant);
     const newestScript = deploymentRefFor(newest.verticalSlug, newest.id);
-    bothVersions.add(newestScript);
+    versionTwo.add(newestScript);
     mcpLine.add(newestScript);
     await walkAll(appWith(fleet()), { apply: true, limit: 10 });
     expect((await recordsOf(newest.verticalSlug))[newestScript]?.record).toMatchObject({ envelope: 2, mcpLineCaller: 1 });

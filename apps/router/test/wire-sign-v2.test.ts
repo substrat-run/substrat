@@ -19,13 +19,11 @@ import worker, { handleBrokerRelay, handleConnectorCall, handlePeerCall, type En
 import { handleSupervisorRelay } from '../src/supervisor-relay.js';
 
 /**
- * The router signing `substrat-wire/2` (K-66, #3372): every call it signs, since version 1 is gone (W9).
- * On, a peer invocation and a broker relay name the calling app and scope from the dispatch and the
- * actor; a connector call names the platform; a route changes only its tag. Every envelope is judged
- * by the verifier the platform's entry wraps around a deployment, in `signed-only`, and what the
- * receiver reads back is what the entry recorded. A call that cannot go as version 2 is refused and
- * never sent: not as version 1, not with the legacy credential alone. Version 1 itself is held by
- * `wire-sign.test.ts`, unchanged.
+ * What the calls the router signs name (K-66, #3372). A peer invocation and a broker relay name the
+ * calling app and scope from the dispatch and the actor; a connector call names the platform; a route
+ * names no caller. Every envelope is judged by the verifier the platform's entry wraps around a
+ * deployment, in `signed-only`, and what the receiver reads back is what the entry recorded. A call
+ * that cannot be signed is refused and never sent, not even on the legacy credential alone.
  */
 
 const T = '01JZ0000000000000000000001';
@@ -177,7 +175,7 @@ describe('on: every row of K-66’s table, accepted by the entry in signed-only'
     const d = deployment(PEER_REF);
     const log = captured();
     expect(await peer(envOf(d, V2()))).toMatchObject({ ok: true });
-    expect(claimsOf(d.sent[0]!)).toMatchObject({ v: 2, iss: 'router', kind: 'call', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
+    expect(claimsOf(d.sent[0]!)).toMatchObject({ iss: 'router', kind: 'call', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
     expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', envelope: 2 })]);
     expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
     expect(log.lines).toEqual([{ router: 'wire-sign', kind: 'call', aud: PEER_REF, v: 2, outcome: 'signed' }]);
@@ -218,12 +216,12 @@ describe('on: every row of K-66’s table, accepted by the entry in signed-only'
     expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: null, callerScope: null, actor: 'platform' });
   });
 
-  it('a route changes only its tag: no caller, no actor, nothing recorded', async () => {
+  it('a route names no caller and no actor, and nothing is recorded', async () => {
     const d = deployment(REF);
     captured();
     const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(d, V2()));
     expect(res.status).toBe(200);
-    expect(claimsOf(d.sent[0]!)).toMatchObject({ v: 2, kind: 'route', callerApp: null, callerScope: null, actor: null });
+    expect(claimsOf(d.sent[0]!)).toMatchObject({ kind: 'route', callerApp: null, callerScope: null, actor: null });
     expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', envelope: 2 })]);
     expect(wireVerifiedCallerOf(d.handed[0]!)).toBeNull();
   });

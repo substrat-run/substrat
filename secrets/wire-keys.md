@@ -381,18 +381,18 @@ Version 1, and the three settings that switched between them, are gone: the rout
   control plane `stream-unlisted` (a streamed call to a route `WIRE_UNSIGNED_ROUTES` does not list) or
   `stream-meta` (a streamed upload whose metadata header does not name its size, tenant and scope). A
   route the router cannot sign still goes with its legacy headers, as it always has.
-- **Every entry refuses version 1.** A validly signed version 1 envelope is refused as `version` (the
-  wire line's `reason`). In `dual` a valid shared credential beside it still serves the request, as
-  every refusal there does; in `signed-only` it is the one refusal. An entry built before W9 refuses
-  version 1 only when its setting says so, so every upload and every walk still give
-  `SUBSTRAT_WIRE_ENVELOPE_MIN=2` beside the key lists, and a script's record says it was given it
-  (`envelopeMin`). A record from before W9 lacks it and reads stale, so an ordinary applied pass gives
-  the setting to every such script.
+- **A W9 entry refuses version 1**, as `malformed` (the wire line's `reason`). In `dual` a valid shared
+  credential beside it still serves the request, as every refusal there does; in `signed-only` it is
+  the one refusal. An entry uploaded before W9 still reads both versions until its app is pushed
+  again. That admits nothing new, since no signer sends version 1, so no setting is given to such a
+  script and no walk is needed for it.
+- **The flip needs an entry that reads version 2.** A script whose record says `envelope: 1` is held
+  at `dual`, with why, until it is pushed again.
 
 **Before a W9 router or control plane is deployed**, all of these, read right after a confirming pass:
 
-1. Both signers have sent only version 2 for a week (K-66): no `envelope: 1` across the fleet's wire
-   lines, and no `reason: version`.
+1. Both signers have sent only version 2 for a week (K-66), or for the shorter time the owner agrees
+   to: no `envelope: 1` across the fleet's wire lines in that time.
 2. Every script verifies version 2. Save every page of the readiness report, in order, one file each
    (the `curl` above, `> page-1.json`, then the same with each page's `next` as the `cursor`), then:
 

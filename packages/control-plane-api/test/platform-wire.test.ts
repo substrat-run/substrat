@@ -433,7 +433,7 @@ describe('version 2 (K-66): the platform row, and never a call without the envel
     const lines: string[] = [];
     const r = recorder();
     await new VerticalClient({ fetch: v2(r.fetch, {}, (l) => lines.push(l)), platformSecret: SECRET }).listScopeTables(S);
-    expect(claimsOf(r.sent[0]!)).toMatchObject({ v: 2, iss: 'platform', kind: 'call', aud: AUD, callerApp: null, callerScope: null, actor: 'platform' });
+    expect(claimsOf(r.sent[0]!)).toMatchObject({ iss: 'platform', kind: 'call', aud: AUD, callerApp: null, callerScope: null, actor: 'platform' });
     expect(r.sent[0]!.headers.get('x-substrat-platform')).toBe(SECRET);
     expect(JSON.parse(lines[0]!)).toEqual({ substrat: 'wire-sign', issuer: 'platform', aud: AUD, v: 2, outcome: 'signed' });
   });
@@ -468,7 +468,7 @@ describe('version 2 (K-66): the platform row, and never a call without the envel
     const fetch = v2(send, {}, () => {});
     const headers = { [CONNECTOR_ATTACHMENT_META_HEADER]: streamMeta() };
     await fetch(`https://vertical.invalid${STREAM.path}`, { method: 'POST', headers, body: streamOf(), duplex: 'half' } as RequestInit);
-    expect(decodeWireEnvelope(new Headers(calls[0]!.headers).get(WIRE_ENVELOPE_HEADER)!)!.claims).toMatchObject({ v: 2, actor: 'platform', scopeId: S });
+    expect(decodeWireEnvelope(new Headers(calls[0]!.headers).get(WIRE_ENVELOPE_HEADER)!)!.claims).toMatchObject({ actor: 'platform', scopeId: S });
     for (const [url, init] of [
       [`https://vertical.invalid${STREAM.path}`, { method: 'POST', body: streamOf(), duplex: 'half' }],
       ['https://vertical.invalid/internal/another-stream', { method: 'POST', headers, body: streamOf(), duplex: 'half' }],

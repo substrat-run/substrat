@@ -289,7 +289,6 @@ export function wireStreamMarkerOf(bodyLine: string | null): WireStreamMarker | 
 
 /** One envelope's fields. An absent field is `null`, never an empty string. */
 export interface WireClaims {
-  readonly v: typeof WIRE_ENVELOPE_VERSION;
   readonly iss: WireIssuer;
   readonly kind: WireKind;
   readonly kid: string;
@@ -381,7 +380,6 @@ export function parseWireEnvelope(canonical: string): WireClaims | undefined {
   if (!SECONDS.test(iat) || !SECONDS.test(exp)) return undefined;
   const orNull = (value: string) => (value === '' ? null : value);
   return {
-    v: WIRE_ENVELOPE_VERSION,
     iss: iss as WireIssuer,
     kind: kind as WireKind,
     kid,
@@ -435,7 +433,6 @@ export class WireClaimsError extends Error {
  * parser would refuse.
  */
 export function canonicalWireEnvelope(claims: WireClaims): string {
-  if (claims.v !== WIRE_ENVELOPE_VERSION) throw new WireClaimsError(`unknown wire envelope version ${String(claims.v)}`);
   for (const time of [claims.iat, claims.exp]) {
     if (!Number.isSafeInteger(time) || time < 0) throw new WireClaimsError('a wire envelope time is not a non-negative integer');
   }
@@ -616,7 +613,6 @@ export async function signWireEnvelope(key: WireSigningKey, input: WireEnvelopeI
   const exp = input.exp ?? iat + WIRE_ENVELOPE_LIFETIME_SECONDS;
   if (!lifetimeAdmitted(iat, exp)) throw new WireClaimsError('a wire envelope lives for at most the maximum lifetime, and ends after it starts');
   const claims: WireClaims = {
-    v: WIRE_ENVELOPE_VERSION,
     iss: input.iss,
     kind: input.kind,
     kid: key.kid,
