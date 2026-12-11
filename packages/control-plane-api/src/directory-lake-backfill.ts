@@ -49,7 +49,7 @@ export interface DirectoryLakeBackfillAnswer {
 
 /** Why a real run cannot proceed: the host or the deployment lacks a part, or capture is off. */
 export class DirectoryLakeBackfillRefused extends Error {
-  constructor(readonly reason: 'unsupported' | 'no-sink' | 'not-capturing' | 'out-of-order', message: string) {
+  constructor(readonly reason: 'unsupported' | 'no-sink' | 'not-capturing' | 'out-of-order' | 'unfit', message: string) {
     super(message);
     this.name = 'DirectoryLakeBackfillRefused';
   }
@@ -90,7 +90,12 @@ export async function backfillDirectoryLake(
     // checks it again when it records the page, which is the check that counts.
     throw new DirectoryLakeBackfillRefused('out-of-order', `the ${input.dataset} backfill resumes after rowid ${held!.backfillAfter}, not ${input.after}`);
   }
-  if (page.rows.length > 0) answer.ref = (await sink!.ship(page.rows)).ref;
+  if (page.rows.length > 0) {
+    const { ref, refused } = await sink!.ship(page.rows);
+    // No outbox keeps a backfilled row, so moving past one the lake cannot hold would leave a hole.
+    if (refused && refused.length > 0) throw new DirectoryLakeBackfillRefused('unfit', `the lake cannot hold ${refused.length} ${input.dataset} row(s) after rowid ${input.after}; the backfill stays there`);
+    answer.ref = ref;
+  }
   const state = await admin.advanceDirectoryLakeBackfill(actor, input.dataset, { after: input.after, next: page.next, done: page.done });
   answer.resumeAfter = state.backfillAfter;
   answer.backfilledAt = state.backfilledAt;

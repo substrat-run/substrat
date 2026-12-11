@@ -4,6 +4,7 @@ import { connectionActivitySource, connectionId, connectionProvider } from './co
 import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
+import { recordedConnector } from './dev-recording.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
@@ -330,7 +331,7 @@ export const firstPartyConnectorProvider = connectionProvider.refine(
   'a first-party provider is a plain slug, with no dot',
 );
 
-const connectorCallConnectionOf = <P extends z.ZodType<string, string>>(provider: P) =>
+const connectorCallConnectionOf = <P extends z.ZodType<string, string>, E extends z.ZodRawShape>(provider: P, extra: E) =>
   z
     .object({
       id: connectionId,
@@ -340,11 +341,21 @@ const connectorCallConnectionOf = <P extends z.ZodType<string, string>>(provider
       externalAccountRef: z.string().nullable(),
       expiresAt: instant.nullable(),
       secret: z.record(z.string(), z.string()),
+      ...extra,
     })
     .strict();
 
+/**
+ * D-93 Q4: what a vertical's call carries beside its connection when the connection is a named
+ * environment's whose calls are answered from a recording (`recorded-connections`): the recording, which
+ * the vertical's host answers the connector's requests from, sending none. Strict, so a host built before
+ * it refuses the call before the connector runs. A first-party call carries none: the platform serves
+ * those itself.
+ */
+const recordedConnectionExtra = { recorded: recordedConnector.optional() };
+
 /** The connection a call is made for, with its opened credential. Never anything else's. */
-export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider);
+export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider, recordedConnectionExtra);
 export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
 
 /**
@@ -415,13 +426,14 @@ export type ConnectorSendMessage = z.infer<typeof connectorSendMessage>;
  * vertical's call (dotted provider, nothing else) and a first-party connector script's (plain slug,
  * and the deployment's configuration). One factory, so a role added to one is added to both.
  */
-function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z.ZodRawShape, S extends z.ZodRawShape, D extends z.ZodRawShape>(
+function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z.ZodRawShape, S extends z.ZodRawShape, D extends z.ZodRawShape, N extends z.ZodRawShape>(
   provider: P,
   probeExtra: C,
   sweepExtra: S,
   dispatchExtra: D,
+  connectionExtra: N,
 ) {
-  const connection = connectorCallConnectionOf(provider);
+  const connection = connectorCallConnectionOf(provider, connectionExtra);
   return z
     .discriminatedUnion('role', [
       z.object({ role: z.literal('probe-candidate'), provider, secret: z.record(z.string(), z.string()), ...probeExtra }).strict(),
@@ -543,7 +555,7 @@ function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
 }
 
 /** The platform's call into a vertical's worker (§6.3), one per role. */
-export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {});
+export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra);
 export type ConnectorCallRequest = z.infer<typeof connectorCallRequest>;
 
 /** The sealed cells one first-party dispatch may carry opened (`connectorCallOpened`). */
@@ -674,6 +686,7 @@ const firstPartyCallRequest = connectorCallRequestOf(
   { config: connectorScriptConfig.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
   { config: connectorScriptConfig.optional() },
   { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
+  {},
 );
 
 /**
@@ -689,7 +702,7 @@ export const connectorCheckoutCall = z
   .object({
     role: z.literal('checkout'),
     provider: firstPartyConnectorProvider,
-    connection: connectorCallConnectionOf(firstPartyConnectorProvider),
+    connection: connectorCallConnectionOf(firstPartyConnectorProvider, {}),
     scopeId,
     checkout: connectionCheckoutRequest.omit({ tenantId: true, scopeId: true, provider: true }),
     state: connectorCallState,

@@ -85,6 +85,7 @@ import {
   type SupervisedLiveSocket,
   type SupervisedReply,
 } from './scope-facets.js';
+import type { ServedCall } from './scope-facet-move.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
@@ -130,6 +131,7 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;
   SUBSTRAT_DELIVERY_HANDOFF?: string;
   SUBSTRAT_PURGE_DUE?: string;
+  SUBSTRAT_CADENCE_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
   SUBSTRAT_PROCESS_RESUME?: string;
   SUBSTRAT_INTENT_CAPS?: string;
@@ -315,7 +317,7 @@ const namedEnvironment = (environment: string | undefined): string | undefined =
  * facet is the app's code, so its reply alone never picks an isolate (#3784 review). Until both
  * agree, the scope keeps an isolate of its own object.
  */
-const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3 };
+const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3, invokeReadOnly: 3 };
 
 /**
  * The tenant the platform's own call in flight names, for a directory read made before the tenant is
@@ -384,7 +386,7 @@ export function facetEntrySource(mainModule: string, className: string, constant
 
 /** The stub the supervisor holds for its facet: the doors `defineScopeFacet` adds. */
 interface FacetStub {
-  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply>;
+  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
   liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle, platform?: ScopePlatformCall): Promise<LiveCatchUp>;
   fetch(request: Request): Promise<Response>;
 }
@@ -627,6 +629,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     broker: env.SUBSTRAT_DELIVERY_BROKER !== undefined,
     ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
+    ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
     ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
     ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
@@ -973,6 +976,21 @@ export function defineScopeSupervisorDO(
 
     /** One call into the facet, under the pre-arm. */
     async [FORWARD](method: string, args: unknown[]): Promise<unknown> {
+      return (await this.#forward(method, args)).value;
+    }
+
+    /**
+     * One call, run only while the route the caller remembers still stands (`servingScopeStub`): a
+     * facet sealed or loaded by a later rollback or move than the one that moved the route
+     * (`routedUnder`) answers that the scope moved, and nothing ran.
+     */
+    async serveCall(method: string, args: unknown[], routedUnder: number): Promise<ServedCall> {
+      if (!scopeOwn.has(method) || method === 'serveCall') throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
+      const answer = await this.#forward(method, args, routedUnder);
+      return answer.moved ? { moved: true } : { served: answer.value };
+    }
+
+    async #forward(method: string, args: unknown[], routedUnder?: number): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
       // #3466: synchronously, before the first await, so a call that fails part-way, or one that
@@ -981,7 +999,7 @@ export function defineScopeSupervisorDO(
       let admitted: { readonly digest: string; readonly expiresAt: number } | undefined;
       if (method === 'invoke') {
         const checked = await this.#signedPeer(args);
-        if ('refused' in checked) return checked.refused;
+        if ('refused' in checked) return { value: checked.refused };
         args = checked.args;
         admitted = checked.admitted;
       }
@@ -990,11 +1008,11 @@ export function defineScopeSupervisorDO(
       try {
         await this.#preArm();
         const platform = this.#platformCall(callTenantOf(method, args));
-        reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform));
+        reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
         if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
         if (method === 'wipeCarried' && reply.value === true) this.#closeMoved();
-        return reply.value;
+        return reply;
       } finally {
         this.#inflight -= 1;
         try {

@@ -138,6 +138,38 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('reaped');
   });
 
+  it("a retention reap deletes the scope's studio workspace last, and keeps that of one restored since (D-94)", async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `ws-${t.toLowerCase()}`, name: 'Workspace Co' });
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: null });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.admitStudioBuilder!(staff, { tenantId: t, scopeId: s, vertical: 'shop', versionId: 'v1', issuer: 'https://login.example.test', sub: 'person-1' });
+    const removed: string[] = [];
+    let building = false;
+    const deps = {
+      host, stores: unreachablePlatformScopeStores(), drivers: [],
+      sourceBuilds: {
+        scopeWorkspace: {
+          assertIdle: async () => { if (building) throw new Error('a build is running'); },
+          remove: async (_t: string, scope: string) => { removed.push(scope); },
+        },
+      },
+    };
+    await expect(reapRetainedScope(deps, t, s)).rejects.toThrow(/not archived/);
+    expect(removed).toEqual([]);
+    await host.admin.archiveScope(staff, t, s);
+    building = true;
+    await expect(reapRetainedScope(deps, t, s)).rejects.toThrow(/a build is running/);
+    // Refused before the claim and the mark, so the scope is whole.
+    expect(await host.admin.scopeStoresFencedAt(staff, t, s)).toBeNull();
+    building = false;
+    await reapRetainedScope(deps, t, s);
+    expect(removed).toEqual([s]);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('reaped');
+  });
+
   it('a retention reap of a scope unarchived since the sweep chose it keeps its managed sign-in', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const { t, fork: scope, hostname } = await routedFork(host);

@@ -39,7 +39,7 @@
 import { instant, z, WIRE_UP_CALLS, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { wireCutoverHolds, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
+import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
@@ -52,7 +52,7 @@ export const WIRE_CONFIRM_ROWS_MAX = 200;
 
 /** What every report says first. */
 export const WIRE_READINESS_ADVISORY =
-  'the signed-only gate is enforced: an upload and the fleet walk give signed-only only while WIRE_DOWN_CHANNEL asks for it, the gate holds and the script can serve it (follow-on 7); a key drop and the withdrawal of the shared credential are advisory: no tooling enforces them yet';
+  'the signed-only gate is enforced: an upload and the fleet walk give signed-only only while WIRE_DOWN_CHANNEL asks for it, the gate holds, the script can serve it and its own counts hold nothing against it (follow-on 7); a key drop and the withdrawal of the shared credential are advisory: no tooling enforces them yet';
 
 /** What every report says second: when its answer holds. */
 export const WIRE_READINESS_AS_OF =
@@ -406,12 +406,13 @@ export async function wireReadinessReport(
   const signedOnly: WireBlocker[] = [
     ...WIRE_UNSIGNED_ROUTES.map((r) => ({ kind: 'standing' as const, reason: `${r.method} ${r.path}: ${r.reason}` })),
   ];
-  // RFC §8: the cutover criterion, judged as the flip's gate judges it, until a walk admitted the flip.
+  // RFC §8: the counts, judged as the flip's gate judges them: what holds the fleet here, until a walk
+  // admitted the flip; what a script's own lines hold on that script, below.
   const counts = deps.counts ?? { unread: WIRE_DOWN_CHANNEL_HOLDS.noReader };
   // The window the counts were read over (`WIRE_CUTOVER_WINDOW_HOURS`); a refused setting holds the flip.
   const cutover = wireCutoverWindowOf(settings?.cutoverWindowHours);
   if (cutover.refused && !deps.downChannel?.admitted) signedOnly.push({ kind: 'settings', reason: cutover.refused });
-  if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts, cutover.hours)) signedOnly.push({ kind: 'counters', reason });
+  if (!deps.downChannel?.admitted) for (const reason of wireCutoverHolds(counts)) signedOnly.push({ kind: 'counters', reason });
   /**
    * What blocks the withdrawal alone on the down-channel: the down-channel not flipped, fleet-wide; once
    * a walk flipped it, each script still `dual`, by name.
@@ -460,6 +461,7 @@ export async function wireReadinessReport(
     return records.held.get(script.deploymentRef);
   };
 
+  const windowOf = wireScriptWindow(admin, actor, new Date(), cutover.hours);
   const judge = async (script: InventoryScript): Promise<WireReadinessScript> => {
     const stored = await recordOf(script);
     const named = (reason: string): WireBlocker => ({ kind: 'script', deploymentRef: script.deploymentRef, vertical: script.vertical, reason });
@@ -492,7 +494,15 @@ export async function wireReadinessReport(
     if (record.envelope !== null && record.streamMarker === undefined) signedOnly.push(named(R.noStreamMarker));
     // Follow-on 7: what the flip gives a script on its own bundle (`wireSignedOnlyHolds`), named here.
     if (record.envelope !== null && record.nonceStore === undefined) signedOnly.push(named(R.noNonceStore));
-    // What an upload or a walk gives it now, judged on what its record says its bundle carries.
+    // The cutover criterion over its own lines, as a walk judges it. Counts that judge nothing are named
+    // once for the fleet until a walk admitted the flip, and after that on each script they still hold.
+    const usable = wireCountsUnusable(counts).length === 0;
+    const countHolds =
+      record.state === 'signed-only'
+        ? []
+        : [...wireScriptCutoverHolds(counts, script, cutover.hours), ...(verifies && usable ? await windowOf(script) : [])];
+    if (verifies && (flipped || usable)) for (const reason of countHolds) signedOnly.push(named(reason));
+    // What a walk gives it now, judged on what its record says its bundle carries and on those counts.
     const given = await wireUploadGiven(
       settings,
       {
@@ -506,6 +516,7 @@ export async function wireReadinessReport(
         },
       },
       deps.downChannel?.verdict,
+      countHolds,
     );
     if (flipped && verifies && record.state !== 'signed-only') notSignedOnly.push(named(R.stillDual));
     if (verifies) {

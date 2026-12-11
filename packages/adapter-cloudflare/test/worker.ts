@@ -485,6 +485,45 @@ export const PurgeDueSweeperDO = defineScopeSweeperDO<PurgeDueEnv>({
 });
 
 /**
+ * K-69 (#3540): the same shape with `SUBSTRAT_CADENCE_DUE=alarm`, so the scope's alarm runs its ordinary
+ * schedules too. `scheduleMod`'s two are hourly, `dueMod`'s is due by event; cadence-due.test.ts.
+ */
+interface CadenceDueEnv {
+  CADENCE_DUE_SCOPE: DurableObjectNamespace;
+  CADENCE_DUE_SWEEPER: DurableObjectNamespace;
+}
+const CadenceDueBase = defineScopeDO([scheduleMod, dueMod], {});
+export class CadenceDueScopeDO extends CadenceDueBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & CadenceDueEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_PURGE_DUE: 'event',
+      SUBSTRAT_CADENCE_DUE: 'alarm',
+      SWEEPER: env.CADENCE_DUE_SWEEPER,
+      SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
+      SUBSTRAT_VERTICAL: 'acme',
+      SUBSTRAT_SCRIPT_KIND: 'live',
+    });
+  }
+}
+export function cadenceDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+  host.registerModule(scheduleMod);
+  host.registerModule(dueMod);
+  return host;
+}
+const CadenceDueSweeperBase = defineScopeSweeperDO<CadenceDueEnv>({
+  intervalMs: 3_600_000,
+  host: (env) => cadenceDueHost(env.CADENCE_DUE_SCOPE),
+});
+/** The sweeper reads the switch from the script's env, as the platform binds it. */
+export class CadenceDueSweeperDO extends CadenceDueSweeperBase {
+  constructor(ctx: DurableObjectState, env: CadenceDueEnv) {
+    super(ctx, { ...env, SUBSTRAT_CADENCE_DUE: 'alarm' } as CadenceDueEnv);
+  }
+}
+
+/**
  * K-74: a delivery broker whose receiver records what it is given, and which refuses or fails on
  * request (delivery-broker.test.ts). Its state is the isolate's, so the suite reads what the object
  * was given. Every retry is due at once (a backoff of 0): the suite runs passes back to back.

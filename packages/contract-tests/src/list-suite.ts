@@ -28,7 +28,9 @@ import {
   tenantId,
   type CountedPage,
   type Page,
+  type PositionedPage,
   type PrincipalId,
+  type ScopeHistoryEntry,
 } from '@substrat-run/contracts';
 import { ulid, type ScopeHost, type ScopeStub } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
@@ -357,6 +359,60 @@ export function listContractSuite(
       expect('total' in got).toBe(false);
     });
 
+    /**
+     * K-75: a copy started from a list. The walk is not a snapshot, so what is written behind it
+     * reaches the copy only through the stream, read from where the FIRST page says it stood.
+     */
+    it('a copy that walks the list and then reads the events from the first page’s position is exact', async () => {
+      const producer = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: producer, vertical: 'list-vertical' });
+      await host.admin.activateScope(staff, t1, producer);
+      const there = await host.getScope(alice, t1, producer);
+      const set = (id: string, number: string | null) => there.invoke('list/set', { id, number });
+      const read = (cursor?: string) =>
+        there.invoke<PositionedPage<Row>>('list/page', { sort: 'id', limit: 2, position: true, cursor });
+      const copyFrom = async (between: () => Promise<void>) => {
+        const copy = new Map<string, unknown>();
+        const take = (p: Page<Row>) => p.entries.forEach((r) => copy.set(String(r['id']), r['number']));
+        const first = await read();
+        take(first);
+        await between();
+        for (let next = first.nextCursor; next !== null; ) {
+          const later = await read(next);
+          expect(later.position).toBeNull();
+          take(later);
+          next = later.nextCursor;
+        }
+        const events = await there.invoke<Page<ScopeHistoryEntry>>('list/events', { cursor: first.position!, limit: 50 });
+        for (const e of events.entries) {
+          const { number } = e.payload as { number: string | null };
+          if (number === null) copy.delete(e.entity.entityId);
+          else copy.set(e.entity.entityId, number);
+        }
+        return { copy, events: events.entries.length };
+      };
+
+      // Nothing has been emitted yet, and the position still covers the scope's first event.
+      const started = await copyFrom(async () => void (await set('a', '1')));
+      expect(started).toEqual({ copy: new Map([['a', '1']]), events: 1 });
+
+      for (const [id, number] of [['b', '2'], ['c', '3'], ['d', '4']]) await set(id!, number!);
+      // Behind the walk: page one has already read both of these rows.
+      const walked = await copyFrom(async () => {
+        await set('a', 'renamed');
+        await set('b', null);
+      });
+      expect(walked).toEqual({ copy: new Map([['a', 'renamed'], ['c', '3'], ['d', '4']]), events: 2 });
+    });
+
+    it('answers no position unless it was asked for, and beside a total when both are', async () => {
+      expect(await page({ limit: 2 })).not.toHaveProperty('position');
+      expect(await page({ limit: 2, position: true, total: true })).toMatchObject({
+        position: expect.any(String),
+        total: expect.any(Number),
+      });
+    });
+
     it('refuses a sort the declaration does not offer', async () => {
       await expect(page({ limit: 2, sort: 'kind' })).rejects.toThrow(/not a declared sort/);
     });
@@ -475,6 +531,10 @@ export function listContractSuite(
       expect(first.nextCursor).toMatch(/^sc1\./);
       expect(first.nextCursor).not.toContain('h001999');
       expect((await readOnly.invoke<Page<Row>>('list/page-visible', fullQuery)).nextCursor).toMatch(/^sc1\./);
+      // D-96: a call for a person that may only read keeps the walk's place too. The place is the
+      // walk's own, never counted as a change the operation made.
+      const reader = await host.getScope(alice, t1, stub.scopeId, { delegation: { actor: 'client-other', scope: ['list:use'], readOnly: true } });
+      expect((await reader.invoke<Page<Row>>('list/page-visible', query)).nextCursor).toMatch(/^sc1\./);
       const other = await host.getScope(principalId.parse(ulid()), t1, stub.scopeId);
       await expectRestart(other.invoke('list/page-visible', { ...query, cursor: first.nextCursor }));
       await expectRestart(stub.invoke('list/page-visible', {

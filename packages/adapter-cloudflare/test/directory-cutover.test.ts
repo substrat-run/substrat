@@ -2230,6 +2230,30 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
     expect(await copiesIn(directory, t)).toEqual([]);
     expect(await directory.beginScopeScriptReap(t, a)).toBe('pending');
   });
+
+  it('the fleet’s claim skips a cut-over tenant whose object cannot claim, and still returns and claims the others', async () => {
+    const { directory, world } = await verified();
+    const { t, other } = world;
+    const [a, b] = [ulid(), ulid()];
+    const SOON = '2998-01-01T00:00:00.000Z'; // after every copy's lease, before the claim's own
+    for (const [tenant, scope] of [[other, b], [t, a]] as const) {
+      await flip(directory, tenant, 'on');
+      await directory.provisionScope(tenant, scope, scopeRecord(`s-${scope.toLowerCase()}`), NOW);
+      expect(await directory.recordScopeScriptCopy(tenant, scope, 'script-1', 'move-1')).toBe('recorded');
+    }
+    // The other tenant's scopes cannot be caught up: marked behind, and its object owes a write no drain can apply.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT OR IGNORE INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, other, NOW));
+    const stuck = await runInDurableObject(tenantObject(other), (_i, state) =>
+      recordOwedIn(state.storage.sql, [{ table: 'not_a_cutover_table', key: '[]', row: null }], [], NOW));
+
+    const claimed = await directory.claimExpiredScopeScriptCopies({ now: SOON, leaseUntil: FAR, owner: 'sweep', limit: 10 });
+    expect(claimed.map((c) => c.tenant_id)).toEqual([t]);
+
+    // Its copy was left unclaimed, so the next pass claims it once it can.
+    await runInDurableObject(tenantObject(other), (_i, state) => state.storage.sql.exec(`DELETE FROM directory_mirror_owed WHERE seq = ?`, stuck));
+    const next = await directory.claimExpiredScopeScriptCopies({ now: SOON, leaseUntil: FAR, owner: 'sweep', limit: 10 });
+    expect(next.map((c) => c.tenant_id)).toEqual([other]);
+  });
 });
 
 // -- the fifteenth family: named environments ----------------------------------------------------
@@ -2283,10 +2307,15 @@ describe('directory cut-over, named environments (K-68 step 3e)', () => {
 
     expect(await directory.setEnvironmentEffectsAndAudit(input, 'own-connections', audit())).toEqual({ changed: true, before: 'none' });
     expect(await directory.setEnvironmentPeerPairAndAudit(input, 'ticket0', 'dev', audit())).toEqual({ changed: true, before: null });
+    expect(await directory.setEnvironmentConnectorRecordingAndAudit(input, 'planima', { version: 1, scrubbed: true, calls: [] }, audit())).toEqual({ changed: true, had: false });
     expect(await directory.setEnvironmentSettingAndAudit(input, 'GREETING', 'hej', audit())).toMatchObject({ changed: true });
     await directory.setEnvironmentSecretAndAudit(input, 'API_TOKEN', { keyId: 'k', ciphertext: 'sealed' }, NOW, audit());
     const held = [`env staging ${v2} own-connections`, 'secret staging API_TOKEN'];
-    for (const stub of [tenantObject(world.t), directory]) expect(await environmentsIn(stub, world.t)).toEqual(held);
+    for (const stub of [tenantObject(world.t), directory]) {
+      expect(await environmentsIn(stub, world.t)).toEqual(held);
+      expect(await runInDurableObject(stub, (_i, state) => state.storage.sql
+        .exec(`SELECT json_group_array(j.key) AS k FROM app_environments, json_each(connector_recordings) AS j WHERE tenant_id = ?`, world.t).one()['k'])).toBe('["planima"]');
+    }
 
     // The reads are the object's, not the copy's.
     await asFallback(directory, (sql) => {
