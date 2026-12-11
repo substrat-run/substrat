@@ -22,7 +22,7 @@ import type {
   ConnectorConnection,
   FetchLike,
 } from '@substrat-run/kernel';
-import { deadlineFetch, ulid } from '@substrat-run/kernel';
+import { deadlineFetch, runtimeSha256, ulid } from '@substrat-run/kernel';
 import {
   FortnoxApi,
   FortnoxApiError,
@@ -36,7 +36,7 @@ import {
   type FortnoxSupplierInvoiceFile,
 } from './api.js';
 import { financialYearFor, ledgerSum } from './aggregate.js';
-import { readSie4 } from './sie4.js';
+import { readSie4, sieReader } from './sie4.js';
 import {
   FORTNOX_CONSENT_SCOPES,
   FORTNOX_INVOICE_FILE_SCOPES,
@@ -843,16 +843,30 @@ export interface FortnoxSyncResult {
   outOfRange: number;
 }
 
-const sha256Hex = async (text: string): Promise<string> => {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-};
+/**
+ * The SHA-256 of a text's UTF-8, given in pieces, so a year is never held whole to be hashed (#4189).
+ * Web Crypto has no running digest, so a runtime without its own (Node) keeps the pieces to the end.
+ * Any cut is safe: a SIE file decodes to characters that are one UTF-16 unit each.
+ */
+function textSha256(): { update(text: string): Promise<void>; hex(): Promise<string> } {
+  const encoder = new TextEncoder();
+  const running = runtimeSha256()?.();
+  if (running) return { update: async (text) => running.update(encoder.encode(text)), hex: () => running.hex() };
+  const pieces: string[] = [];
+  return {
+    update: async (text) => void pieces.push(text),
+    hex: async () => {
+      const digest = await crypto.subtle.digest('SHA-256', encoder.encode(pieces.join('')));
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    },
+  };
+}
 
 /**
- * Sync ONE bound scope: fetch the year that covers `period`, parse it, sum it, and land
+ * Sync ONE bound scope: read the year that covers `period`, summing it as it arrives, and land
  * it through the binding's operation as the connection itself (#97).
  *
- * Idempotent and cheap on a no-op. The SIE payload is hashed before anything is landed,
+ * Idempotent and cheap on a no-op. The SIE payload is hashed as it is read, before anything is landed,
  * and an unchanged hash returns `changed: false` without a single `invoke` — which
  * matters because a sweep runs on a timer and most passes find books nobody has touched.
  */
@@ -893,7 +907,12 @@ export async function syncFortnoxScope(
     };
   }
 
-  const sie = await api.sieFile(financialYear.Id);
+  // Hashed and summed as it arrives, keeping only the sums: the file, or a parsed year, which is many
+  // times the file, has no place in a worker that shares 128 MB (#4189). An unchanged year is summed
+  // for nothing, which costs less than a second read of a changed one.
+  const sum = ledgerSum(period);
+  const reader = sieReader(sum.add);
+  const hash = textSha256();
   // The WINDOW is part of the sync's identity, not just the payload.
   //
   // What lands is `summarizeLedger(ledger, period)` — the payload filtered to the
@@ -910,7 +929,12 @@ export async function syncFortnoxScope(
   // Folding the window in fixes the second half too: `syncId` IS this hash, and it is
   // the consumer's idempotency key. Two windows that land different rows must never
   // present the same key to an upsert.
-  const contentHash = await sha256Hex(`${financialYear.Id}\n${period.from}\n${period.to}\n${sie}`);
+  await hash.update(`${financialYear.Id}\n${period.from}\n${period.to}\n`);
+  for await (const text of api.sieText(financialYear.Id)) {
+    await hash.update(text);
+    reader.push(text);
+  }
+  const contentHash = await hash.hex();
   if (binding.lastSync?.contentHash === contentHash) {
     return {
       scopeId: binding.scopeId,
@@ -923,9 +947,7 @@ export async function syncFortnoxScope(
     };
   }
 
-  // Summed as it is read: a parsed year is many times its file, in a worker that shares 128 MB (#4189).
-  const sum = ledgerSum(period);
-  const ledger = readSie4(sie, sum.add);
+  const ledger = reader.end();
   const summary = sum.summary(ledger);
 
   // The connection acting as itself (#97). Refuses a scope in another tenant or running
@@ -978,6 +1000,18 @@ export async function syncFortnoxScope(
     pages: pageCount,
     outOfRange: summary.outOfRange,
   };
+}
+
+/** Read one year's file as it arrives: its identity, and the text itself only if `keep`. */
+async function readSieYear(api: FortnoxApi, financialYearId: number, keep: boolean): Promise<{ contentHash: string; sie: string }> {
+  const hash = textSha256();
+  await hash.update(`sie\n${financialYearId}\n`);
+  const blocks: string[] = [];
+  for await (const text of api.sieText(financialYearId)) {
+    await hash.update(text);
+    if (keep) blocks.push(text);
+  }
+  return { contentHash: await hash.hex(), sie: blocks.join('') };
 }
 
 /**
@@ -1033,9 +1067,13 @@ export async function syncFortnoxSieFiles(
   const failed: { financialYearId: number; error: unknown }[] = [];
   for (const financialYear of [current, ...due.slice(0, 1)]) {
     try {
-      const sie = await api.sieFile(financialYear.Id);
-      const contentHash = await sha256Hex(`sie\n${financialYear.Id}\n${sie}`);
-      const changed = held(financialYear)?.contentHash !== contentHash;
+      const landed = held(financialYear)?.contentHash;
+      let read = landed === undefined ? null : await readSieYear(api, financialYear.Id, false);
+      const changed = read === null || read.contentHash !== landed;
+      // The landing takes the file as one text. So a year that moved is read again, and held once; its
+      // hash is taken again too, since this read is the one that lands.
+      if (read === null || changed) read = await readSieYear(api, financialYear.Id, true);
+      const { contentHash, sie } = read;
       if (changed) {
         // The file names its company (#FNAMN, #ORGNR), as the summary form reads it.
         const ledger = readSie4(sie);
