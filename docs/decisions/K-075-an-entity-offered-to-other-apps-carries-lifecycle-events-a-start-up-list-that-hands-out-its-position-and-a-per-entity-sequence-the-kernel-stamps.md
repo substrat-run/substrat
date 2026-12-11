@@ -17,6 +17,10 @@ tracking: ["#4168"]
 > [target-architecture.md](../target-architecture.md) §3, and only there.
 >
 > **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
+>
+> **Owner amendment 2026-12-11.** With each event the platform sends the number of the previous event
+> that receiver was due. A receiver that subscribes to only some of an entity's event types sees jumps in
+> the entity's own count that are no loss, so it compares that number with the last one it holds.
 
 **An entity contract is a member of an offer (D-89).** An app that lets other apps hold copies of an
 entity offers its contract, and the contract has three parts.
@@ -37,8 +41,8 @@ declares that it handles both. An erased event still arrives with its envelope a
 contract says what it means: something happened to this entity, and a consumer that needs the data
 reads the entity again.
 
-**A gap is reported, never guessed.** A consumer that sees a sequence jump holds the later event back
-and asks for the entity again. The broker delivers one entity's events in order (its ordering key is
+**A gap is reported, never guessed.** A consumer whose last event about the entity is not the previous
+one it was due (owner amendment above) holds the later event back and asks for the entity again. The broker delivers one entity's events in order (its ordering key is
 the entity), so a jump means a loss, not a reordering.
 
 **The pure host has the same contract**, held by one suite in `packages/contract-tests`, as the spike

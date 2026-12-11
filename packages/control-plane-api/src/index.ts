@@ -136,7 +136,7 @@ export {
   isScopeNotHeld,
   notHeldIsBenign,
 } from './vertical-client.js';
-export { platformSignedFetch, type PlatformWireSettings } from './platform-wire.js';
+export { platformSignedFetch, type ClientScope, type PlatformWireSettings } from './platform-wire.js';
 export {
   advanceCopyJob,
   copyJobId,
