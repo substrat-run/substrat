@@ -85,6 +85,14 @@ describe('a scope read for an export', () => {
     expect(second.calls).toEqual(['page first captured', 'end capture']);
   });
 
+  it('a cell weighs what it holds: a null next to nothing, a blob its bytes', async () => {
+    const budget = exportBudget();
+    const row = [null, 7, 1.23456789012, { type: 'Buffer', data: [1, 2] }];
+    const page = { tables: [{ name: 'cells', ddl: 'CREATE TABLE cells (a, b, c, d)', columns: ['a', 'b', 'c', 'd'], rows: [row] }], next: null, loadStamp: null, revision: 'r0' };
+    await readScopeForExport({ ...source().ends, exportScopePage: async () => page } as unknown as TransferEnds['source'], S, budget, { quiet: true });
+    expect(budget.bytes).toBe(1 + 1 + 8 + JSON.stringify(row[3]).length);
+  });
+
   it('a kept copy is read without a capture, which would write to it, and again if it moved', async () => {
     const revisions = ['r0', 'r1', 'r1', 'r1'];
     const { ends, calls } = source({ revision: () => revisions.shift()! });

@@ -14999,6 +14999,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               `to finish moving the installs (reference ${reference})`
             );
           }
+          // A release into an earlier major moves no install (K-65).
+          if (served && earlierMajor !== undefined) return `promoted and live, but the promote did not finish — promote again to retry (reference ${reference})`;
           if (served) return `promoted and live, but moving the installed apps onto it did not finish — promote again to retry (reference ${reference})`;
           return `promoted, but the in-place serve failed — promote again to retry (reference ${reference})`;
         };
@@ -15013,7 +15015,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             status: 502,
             message: messageOfThrow(e),
           },
-          e,
+          // What failed the copy, not its wrapper: the row reads who refused, and why, off it.
+          copyFailed ? e.cause : e,
           sentence,
         );
         c.set('failureRecorded', true);

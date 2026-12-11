@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import {
@@ -470,7 +471,7 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
       exportScopeStamped: async (sc: string) => ({ tables: ensure(ref).get(sc) ?? [], loadStamp: null }),
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
         const tables = ensure(ref).get(sourceScopeId);
-        if (!tables) throw new Error('snapshot source missing from deployment');
+        if (!tables) throw new ControlPlaneError(502, 'snapshot source missing from deployment');
         ensure(ref).set(newScopeId, structuredClone(tables));
         return { tables: tables.length };
       },
@@ -693,11 +694,11 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
         expect(found).toBeDefined();
         return found!;
       });
-      return { error, stage: row.stage };
+      return { error, stage: row.stage, origin: row.origin };
     };
 
     // The script holds nothing for the install, so its copy fails.
-    expect(await failed()).toMatchObject({ stage: 'pre-promote-copy', error: expect.stringContaining('no copy of it from before this version exists') });
+    expect(await failed()).toMatchObject({ stage: 'pre-promote-copy', origin: 'platform', error: expect.stringContaining('no copy of it from before this version exists') });
     // The copy lands, and the install's version record does not move.
     ensure(stable).set(s, [{ name: 'customers', ddl: 'CREATE TABLE customers(name TEXT)', columns: ['name'], rows: [] }]);
     const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (_a, _t, scope) => {

@@ -5,7 +5,7 @@ import { transferScope, type TransferEnds, type TransferOptions } from './vertic
 /**
  * How much scope data one scope's export file holds. An export answers one JSON value, so it is held
  * whole here, in an isolate every caller shares. The most a deployment could ever hand over in one
- * call was a Durable Object RPC message, 32 MiB, so nothing that exported before is refused by this.
+ * call was a Durable Object RPC message, 32 MiB, so this refuses next to nothing that exported before.
  */
 export const EXPORT_MAX_BYTES = 32 * 1024 * 1024;
 
@@ -23,8 +23,14 @@ export interface ExportBudget {
 
 export const exportBudget = (max: number = EXPORT_MAX_BYTES): ExportBudget => ({ bytes: 0, max });
 
-/** A row's cells, as text: what decides how much a held row weighs here. */
-const rowSize = (row: readonly unknown[]): number => row.reduce<number>((n, cell) => n + (typeof cell === 'string' ? cell.length : 8), 0);
+/** About what a cell weighs held here: its text; a number at most 8; a blob, which arrives as JSON, the JSON it is. */
+const cellSize = (cell: unknown): number => {
+  if (typeof cell === 'string') return cell.length;
+  if (cell === null || cell === undefined) return 1;
+  if (typeof cell === 'object') return JSON.stringify(cell).length;
+  return Math.min(8, String(cell).length);
+};
+const rowSize = (row: readonly unknown[]): number => row.reduce<number>((n, cell) => n + cellSize(cell), 0);
 
 /** `source` without the verbs that open a capture. */
 const quietly = (source: TransferEnds['source']): TransferEnds['source'] => ({
