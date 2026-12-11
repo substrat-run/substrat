@@ -484,6 +484,7 @@ import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './de
 import {
   GAUGE_HANDOFF_FRESH_MS,
   GATEWAY_PROVIDERS,
+  BROKER_INTENT_RETURNS_MS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -527,19 +528,31 @@ export const CrossVerticalKickDO = defineKickCoalescerDO<Env>({
 const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
   windowMs: PLATFORM_DRAIN_KICK_WINDOW_MS,
   passesFromAlarm: true,
-  run: async (env, { tenantId: t, scopeId: s }, wants) => {
+  // K-74: a broker asks once and hands the intent over, and a retired pass never runs it. So this
+  // object comes back for what its drain left pending, until the scope has none or its app is not live.
+  later: {
+    waitsMs: BROKER_INTENT_RETURNS_MS,
+    of: (wants) => (brokerAskedFor(wants, 'intents') ? ['intents', BROKER_KICK] : null),
+  },
+  run: async (env, { tenantId: t, scopeId: s }, wants, returns) => {
     // K-69: only what the kicks asked for. Each intent run spends one of its attempts, whose ceiling
     // is set for the pass's cadence, so a kick that asked for the lake alone must not run them too.
     const asked = (part: (typeof PLATFORM_DRAIN_PARTS)[number]) => wants === null || wants.has(part);
     const more: string[] = [];
+    let intentsLeft = true;
     if (asked('intents')) {
+      const byBroker = brokerAskedFor(wants, 'intents');
       const report = await drainOneScope(env, t, s, {
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
-        byBroker: brokerAskedFor(wants, 'intents'),
+        byBroker,
+        onlyIfRetired: returns >= BROKER_INTENT_RETURNS_MS.length,
       });
-      if (report.more === true) more.push('intents');
+      // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
+      if (report.more === true) more.push('intents', ...(byBroker ? [BROKER_KICK] : []));
+      // A deployment out of reach was not asked, so nothing says its intents are settled.
+      intentsLeft = report.unreachable === true || (report.brokerOwned === true && (report.pending > 0 || report.more === true));
     }
     if (asked('events')) {
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
@@ -552,7 +565,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // A full batch continues the lake alone: the next pass ships events and runs no intent.
       if (shipped >= SCOPE_WAKE_EVENT_BATCH) more.push('events', ...(backlog ? [LAKE_BACKLOG_KICK] : []));
     }
-    return { more };
+    return { more, ...(intentsLeft ? {} : { later: false as const }) };
   },
   onError: (err) => console.error('platform drain kick: the drain failed; the sweep is the backstop', err),
 });
@@ -613,6 +626,17 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   /**
+   * K-74: a retired scope holds an intent its broker should have had run by now, and the drain that
+   * found it must leave it alone. Nothing would run one no broker asked for while the app was live
+   * (raised before, or given up on), so this object takes it, unless it already comes back for this scope.
+   */
+  async keepIntents(tenantId: TenantId, scopeId: ScopeId): Promise<boolean> {
+    if ((await this.ctx.storage.get<{ later?: unknown }>('state'))?.later) return false;
+    await this.kick(tenantId, scopeId, ['intents', BROKER_KICK]);
+    return true;
+  }
+
+  /**
    * One drain at a time per intent whose effect cannot be taken back (`intent-claim.ts`). No other call
    * is delivered between the read and the write.
    */
@@ -664,6 +688,9 @@ export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): S
   const ns = env.PLATFORM_DRAIN_KICK;
   return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as ScheduledPassClaims) : undefined;
 }
+
+/** The answers of a drain object that has the kick stored, as against one out of reach or not asked. */
+const KICK_TAKEN: readonly KickOutcome[] = ['ran', 'coalesced', 'deferred'];
 
 /** The claim a mail is sent under, at the scope's drain object; none where it is not bound. */
 export function claimIntentFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ClaimIntent {
@@ -1850,11 +1877,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * answers the same. Unset, nothing is refused.
    */
   BILLING_GATE?: string;
-  /**
-   * D-80: `on` lets a manager list the tenants it provisioned (`managedTenantList` in
-   * control-plane-api). Unset, that route answers 501.
-   */
-  MANAGED_TENANT_LIST?: string;
   /**
    * D-94: the studio's hostname (`builder.<domain>`), which turns on the studio's sign-in at the
    * issuer a tenant's people sign in at (`POST /internal/builder/studio-sign-in`, `studioSignInFor`
@@ -5347,6 +5369,12 @@ async function drainOneScope(
     holdFrom?: string;
     /** A5 (#3471): the drain a delivery broker asked for, which a live tenant's hold does not apply to. */
     byBroker?: boolean;
+    /**
+     * K-74: a return that comes at the pass's own cadence. Where the pass still runs this scope's old
+     * intents, this drain runs none and only says whether any is left: an intent's attempts are counted
+     * for one run per cadence.
+     */
+    onlyIfRetired?: boolean;
     /** A5: how long a live tenant's young intents are left to its broker; `BROKER_LIVE_HOLD_MS` unless said. */
     brokerHoldMs?: number;
     /** A scheduled reserve pass delegates the selected issuer to the same runner as the kicks. */
@@ -5354,7 +5382,7 @@ async function drainOneScope(
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
   },
-): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true; retirementHeld?: true }> {
+): Promise<ScopeDrainReport & { attempted: string[]; drainRetired?: true; retirementHeld?: true; brokerOwned?: true }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
   const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
@@ -5381,7 +5409,10 @@ async function drainOneScope(
   const deliveryEvidence = deliveryPath === undefined ? {} : { deliveryPath } as const;
   const now = Date.now();
   // G (#3473): a retired scope leaves every intent to its broker, and counts what the hold would have run.
-  const brokerHold = brokerHoldFrom(delivery.mode, opts?.byBroker === true, now, opts?.brokerHoldMs, delivery.drainRetired === true);
+  const leftToPass = opts?.onlyIfRetired === true && delivery.drainRetired !== true;
+  const brokerHold = brokerHoldFrom(
+    delivery.mode, opts?.byBroker === true && !leftToPass, now, opts?.brokerHoldMs, delivery.drainRetired === true || leftToPass,
+  );
   const brokerOverdueBefore = delivery.drainRetired && brokerHold !== undefined
     ? brokerHoldFrom(delivery.mode, false, now, opts?.brokerHoldMs)
     : undefined;
@@ -5529,9 +5560,17 @@ async function drainOneScope(
       attempted,
     },
   );
+  if (report.brokerOverdue && env.PLATFORM_DRAIN_KICK) {
+    const ns = env.PLATFORM_DRAIN_KICK;
+    await (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'keepIntents'>)
+      .keepIntents(t, s)
+      .catch((err: unknown) => console.error('platform drain: an overdue intent of a retired scope was not handed on; the next pass tries again', { scopeId: s, err }));
+  }
   return {
     ...report,
     attempted,
+    // K-74: the app is live, and this is its broker's ask: what is left pending is come back for.
+    ...(deliveryPath === 'broker-kick' ? { brokerOwned: true as const } : {}),
     ...(brokerOverdueBefore !== undefined ? { drainRetired: true as const } : {}),
     ...(delivery.retirementHeld ? { retirementHeld: true as const } : {}),
   };
@@ -6723,7 +6762,7 @@ export default {
           const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: ('intents' | 'events' | typeof BROKER_KICK | typeof SCOPE_WAKE_KICK)[]) =>
             s.rec?.vertical ? kickPlatformDrain(c.env, { tenantId: ids.data, scopeId: s.scopeId }, wants) : ('not-on-record' as const);
           // A scope's own wake that also asked for its lake gets both from the one pass.
-          const answer: ScopeDrainReport & { drain?: string; namedDrain?: string } = {
+          const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
             ...report,
             drain: await queue(routed!, [
               ...(shipsLake ? (['intents', 'events'] as const) : (['intents'] as const)),
@@ -6732,6 +6771,8 @@ export default {
               ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
             ]),
           };
+          // K-74: the drain object has the ask stored, so the broker may count the intent handed over.
+          if (kick.broker && (KICK_TAKEN as readonly (string | undefined)[]).includes(answer.drain)) answer.brokerKept = true;
           if (named) answer.namedDrain = await queue(named, ['intents']);
           report = answer;
         } else {
@@ -7642,11 +7683,11 @@ export default {
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,
+        managedTenantList: 'on' as const,
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
-        ...(env.MANAGED_TENANT_LIST === 'on' ? { managedTenantList: 'on' as const } : {}),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),
         ...(env.VERSION_REWRAP === 'on' ? { versionRewrap: 'on' as const } : {}),
         ...(env.WIRE_CREDENTIAL_WITHDRAW ? { wireCredentialWithdraw: env.WIRE_CREDENTIAL_WITHDRAW } : {}),

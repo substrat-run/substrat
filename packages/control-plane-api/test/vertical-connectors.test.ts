@@ -351,6 +351,22 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await host.admin.getConnectorState(row.id, 'vc:sweep:' + a)).toMatchObject({ holder: 'taker' }); // not released from under the taker
   });
 
+  it('names the connection\'s tenant on every state and use call of a sweep, its unbind included (K-68)', async () => {
+    await bind(a);
+    answer = async () => ok({ result: { landed: 1, more: false }, state: [{ key: 'cursor', value: 'a2' }], uses: [{ ok: true, status: 200 }] });
+    const ofTenant = (method: 'listConnectorState' | 'getConnectorState' | 'putConnectorState' | 'swapConnectorState' | 'putConnectorStateFenced' | 'recordConnectionUse') => {
+      const spy = vi.spyOn(host.admin, method);
+      return () => ({ method, calls: spy.mock.calls.length, unnamed: spy.mock.calls.filter((args) => (args.at(-1) as { tenantId?: string } | null)?.tenantId !== t).length });
+    };
+    const read = (['listConnectorState', 'getConnectorState', 'putConnectorState', 'swapConnectorState', 'putConnectorStateFenced', 'recordConnectionUse'] as const).map(ofTenant);
+    await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
+    await verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null }).unbindScope(host, row, a);
+    for (const seen of read.map((r) => r())) {
+      expect(seen).toMatchObject({ unnamed: 0 });
+      expect(seen.calls, seen.method).toBeGreaterThan(0);
+    }
+  });
+
   it('answers not-bound for a scope the connection is not bound to, or whose connector sweeps nothing', async () => {
     const sync = verticalConnectorScopeSync(deps());
     expect(await sync(host, row, a)).toEqual({ outcome: 'not-bound', pending: false, errors: [] });

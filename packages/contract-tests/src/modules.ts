@@ -37,6 +37,7 @@ import { purgeRequestMod } from './schedule-purge-request-module.js';
 import { purgeTwoMod } from './schedule-purge-two-module.js';
 import { derivedMod } from './derived-module.js';
 import { checkTallyMod, undeclaredTallyMod } from './check-tally-module.js';
+import { readTogetherMod } from './read-together-module.js';
 import { delegationCeilingMod } from './delegation-ceiling-module.js';
 import { stampsMod } from './stamps-module.js';
 import { jobStartMod } from './job-start-module.js';
@@ -3318,6 +3319,7 @@ export const contractTestModules: ModuleRegistration[] = [
   // #2387: the check-tally suite's modules. Inert for every other suite — nothing else reads
   // `tally_rows` or invokes a `tally/*` operation.
   checkTallyMod,
+  readTogetherMod,
   undeclaredTallyMod,
   // #3161: the delegated-call ceiling suite's module. Inert for every other suite — nothing else
   // reads `ceiling_rows` or invokes a `ceiling/*` operation.
