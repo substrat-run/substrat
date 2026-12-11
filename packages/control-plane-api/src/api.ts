@@ -321,6 +321,7 @@ import {
   installBoundRefusal,
   installPreflightOf,
   offeringInstallsIn,
+  pluginHostsOf,
   retireBlockersOf,
   runningContractsOf,
   usesContracts,
@@ -2842,6 +2843,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings$/, pin: 'path' },
   // The installs bound to this one by a contract: what an archive of it is refused for.
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
+  // D-84: the tenant's plugin installs and the host each is bound to, for the dashboard's app list.
+  { method: 'GET', re: /\/tenants\/[^/]+\/plugin-hosts$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -9442,6 +9445,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope) return refuse(c, 'not_found', 'app not found');
     const installs = await boundToThis(c, scope);
     return c.json({ installs, refusal: installBoundRefusal(installs) });
+  });
+
+  // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
+  app.get('/tenants/:tenantId/plugin-hosts', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    return c.json({ plugins: await pluginHostsOf({ admin: c.var.admin, actor: c.get('actor') }, tenantId) });
   });
 
   for (const [action, run] of Object.entries(transitions)) {

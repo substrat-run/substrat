@@ -299,6 +299,30 @@ async function contractsBoundTo(
   return rows.filter((b) => !b.invalidated && b.targetScopeId === target.id).flatMap((b) => b.contracts ?? []);
 }
 
+/** A plugin's install and the install it is bound to, its host. */
+export interface PluginHost {
+  readonly scopeId: string;
+  readonly hostScopeId: string;
+}
+
+/**
+ * The tenant's plugin installs with the host each is bound to (D-84: an installed plugin is shown under
+ * its host). A plugin has one host, the install its live binding carries a contract for; one bound to
+ * nothing is left out, as is every app that is not a plugin, whatever it uses.
+ */
+export async function pluginHostsOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
+  tenantId: TenantId,
+): Promise<PluginHost[]> {
+  const plugins = (await contractInstallsOf(deps, tenantId, LIVE_INSTALL_STATUSES)).filter((i) => i.declared.plugin === true);
+  const held = await Promise.all(plugins.map(async ({ scope }) => {
+    const rows = await deps.admin.peerBindings(deps.actor, tenantId, scope.id);
+    const host = rows.find((b) => !b.invalidated && (b.contracts?.length ?? 0) > 0);
+    return host ? [{ scopeId: scope.id, hostScopeId: host.targetScopeId }] : [];
+  }));
+  return held.flat();
+}
+
 /** `installsBoundTo`, for a scope that may be a copy or already taken down: neither has an install bound to it. */
 export const retireBlockersOf = async (deps: Parameters<typeof installsBoundTo>[0], scope: Scope): Promise<string[]> =>
   isPrimaryScope(scope) && scope.status !== 'archived' && scope.status !== 'reaped' ? await installsBoundTo(deps, scope) : [];

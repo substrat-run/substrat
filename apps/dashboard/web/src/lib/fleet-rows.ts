@@ -35,6 +35,8 @@ export interface FleetRow {
   p95: number | null;
   /** Why this row's traffic reads "—" when the rest of the table's does not; else null. */
   unread: string | null;
+  /** The app this one is a plugin of, by name, when that app is in the list too (D-84); else null. */
+  pluginOf: string | null;
 }
 
 export function fleetRows(input: { apps: AppRow[]; health: AppHealthRow[] | null; metrics: AppMetricsView | null }): FleetRow[] {
@@ -55,10 +57,25 @@ export function fleetRows(input: { apps: AppRow[]; health: AppHealthRow[] | null
       p95: t?.p95 ?? null,
       // The read stops at the busiest `cap` apps; one past it was not read, and may be busy.
       unread: traffic && t && t.requests === null ? unreadWhy(input.metrics!.cap) : null,
+      pluginOf: input.apps.find((x) => x.app_scope_id === h?.hostScopeId)?.name ?? null,
     };
   });
-  // Health and traffic arrive independently; neither should move a row.
-  return rows.sort(compareNamed);
+  // Health and traffic arrive independently; neither should move an app's row. Only a plugin moves,
+  // once, when the health read says which app it belongs to.
+  return underHosts(rows.sort(compareNamed), (r) => health.get(r.scopeId)?.hostScopeId ?? null);
+}
+
+/**
+ * Each plugin right after the app it belongs to, both in the order given (D-84). One whose host is not
+ * in the list keeps its own place. A plugin is never a host, so one level is all there is.
+ */
+export function underHosts<T extends { scopeId: string }>(rows: readonly T[], hostOf: (row: T) => string | null): T[] {
+  const listed = new Set(rows.map((r) => r.scopeId));
+  const host = (r: T) => {
+    const id = hostOf(r);
+    return id !== null && listed.has(id) ? id : null;
+  };
+  return rows.filter((r) => host(r) === null).flatMap((r) => [r, ...rows.filter((p) => host(p) === r.scopeId)]);
 }
 
 /**
