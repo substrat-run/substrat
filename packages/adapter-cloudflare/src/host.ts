@@ -927,6 +927,9 @@ export interface ControlPlaneStub {
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
   setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
   servingHoldOf(tenantId: string): Promise<string | null>;
+  claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null } | null>;
+  servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
+  recordServingNotice(payer: string, notice: string): Promise<boolean>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -1225,7 +1228,7 @@ export interface ControlPlaneStub {
   ): Promise<HostnameRow[]>;
   readVertical(slug: string): Promise<VerticalRow | undefined>;
   insertVertical(slug: string, name: string, source: string, ownerTenant: string | null, envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
-    audit: AdminEntry): Promise<void>;
+    audit: AdminEntry, builtForScope?: string | null): Promise<void>;
   /** #2501: every period of a slug's ownership, oldest first. */
   listVerticalOwners(slug: string): Promise<VerticalOwnerPeriod[]>;
   updateVerticalManifestMeta(slug: string, envSpec: string | null, installSpec: string | null, listed?: number | null): Promise<void>;
@@ -9202,6 +9205,7 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         ...(r.serving_version_id ? { servingVersionId: r.serving_version_id } : {}),
         ...(r.earlier_majors ? { earlierMajors: earlierMajorsOf(r.earlier_majors) } : {}),
+        ...(r.built_for_scope ? { builtForScope: r.built_for_scope } : {}),
         createdAt: r.created_at,
       });
     // A listed version carries its surfaces as lifted JSON text, not its manifest (#1677):
@@ -10640,6 +10644,12 @@ export class CloudflareScopeHost implements ScopeHost {
         const installSpecJson = Object.keys(installSpec).length ? JSON.stringify(installSpec) : null;
         const existing = await this.cp.readVertical(parsed.slug);
         if (existing) {
+          // D-94: a scope builder's push writes only to an app recorded as built for its scope. Judged
+          // here, on the row this write is for: the app may have been registered by its tenant while
+          // the push's bundle was uploading.
+          if (parsed.builtForScope && existing.built_for_scope !== parsed.builtForScope) {
+            throw substratError('conflict', `app '${parsed.slug}' was not built for scope ${parsed.builtForScope}`);
+          }
           // Idempotent on an identical registration; a changed source OR owner conflicts —
           // claim-on-first-push (builder-plane.md): a slug's owner is fixed at first push.
           if (
@@ -10670,7 +10680,7 @@ export class CloudflareScopeHost implements ScopeHost {
           throw substratError('conflict', `app '${parsed.slug}' is already registered as ${existing.source}`);
         }
         await this.cp.insertVertical(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
-          this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed));
+          this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed), parsed.builtForScope ?? null);
       },
       listVerticals: async (actor, page) => {
         const rows = await this.cp.listVerticals(page);
@@ -11571,6 +11581,13 @@ export class CloudflareScopeHost implements ScopeHost {
         return { payer: held.payer as TenantId, tenants: held.tenants.map((t) => t as TenantId) };
       },
       servingHoldOf: async (_actor, tenantId) => this.cp.servingHoldOf(tenantId),
+      claimServingCheck: async (_actor, tenantId, at: string, notBefore: string) => {
+        const claim = await this.cp.claimServingCheck(tenantId, at, notBefore);
+        return claim && { ...claim, payer: claim.payer as TenantId };
+      },
+      servingPayersDue: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
+        (await this.cp.servingPayersDue(tenantIds, notBefore)).map((t) => t as TenantId),
+      recordServingNotice: async (_actor, payer, notice: string) => this.cp.recordServingNotice(payer, notice),
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears

@@ -770,6 +770,13 @@ export interface DashboardClient {
   connectorCalls(input: { hours?: string; since?: string; until?: string }): Promise<ConnectorCallsView>;
 
   /**
+   * What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use
+   *
+   * `GET /install/contracts` — `dashboard/contract-choices`
+   */
+  contractChoices(input: { verticalSlug: string }): Promise<{ plugin: boolean; hosts: { scopeId: string; name: string }[]; uses: { contract: string; candidates: { scopeId: string; name: string }[] }[]; refusal: string | null }>;
+
+  /**
    * Create an archive fork of this app's data, with optional expiry
    *
    * `POST /apps/{scopeId}/snapshots` — `dashboard/create-app-snapshot`
@@ -1483,7 +1490,7 @@ export interface DashboardClient {
    *
    * `GET /billing/allowance` — `dashboard/read-billing-allowance`
    */
-  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string } }>;
+  readBillingAllowance(input: { month?: string }): Promise<{ month: string; readAt: string; allowanceUsd: string | null; usedUsd: string; remainingUsd: string | null; overUsd: string | null; lowerBound: boolean; platform: { usedUsd: string; liveUsd: string; previewUsd: string; closedDays: number; readDays: number; through: string | null; state: string; byDimension: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; truncated: boolean }; models: { usedUsd: string; calls: number; unpriced: number; zeroRatedCalls: number; until: string }; servingCeiling?: { ceilingUsd: string; heldUntil: string | null } }>;
 
   /**
    * Whether this team has a card on file (owner or admin)
@@ -1595,7 +1602,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/retry` — `dashboard/retry-app`
    */
-  retryApp(input: { scopeId: string }): Promise<AppRow>;
+  retryApp(input: { scopeId: string; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string> } }): Promise<AppRow>;
 
   /**
    * What moving the chosen installs onto another of this team's verticals would apply, and the binding to acknowledge it with
@@ -2149,6 +2156,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/github/connect", "POST", undefined, undefined),
     connectorCalls: (input: Args) =>
       send("/observability/connector-calls", "GET", undefined, input),
+    contractChoices: (input: Args) =>
+      send("/install/contracts", "GET", undefined, input),
     createAppSnapshot: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/snapshots`, "POST", omit(input, ["scopeId"]), undefined),
     createFindingRule: (input: Args) =>
