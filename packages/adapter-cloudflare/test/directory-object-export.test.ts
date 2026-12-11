@@ -7,6 +7,7 @@ import {
   directoryObjectExportConfigOf,
   ensureDirectoryObjectExport,
   expiredExportKeys,
+  exportedTables,
   readDirectoryObjectExportState,
   retryDelayMs,
   runDirectoryObjectExport,
@@ -78,6 +79,26 @@ describe('directory object export (D-78)', () => {
       });
       // Nothing changed since: the next write-free alarm exports nothing.
       expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it('neither carries nor counts the dual-write\'s bookkeeping, also in an object that counted it before', async () => {
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, `t-${ulid()}`, 'global');
+    await runInDurableObject(stub, async (_instance, { storage: { sql } }) => {
+      ensureDirectoryObjectExport(sql);
+      expect(exportedTables(sql)).not.toContain('directory_mirror_rows');
+      // An object whose triggers an earlier version built, bookkeeping included.
+      sql.exec(`CREATE TRIGGER "_substrat_directory_export_insert_directory_mirror_rows" AFTER INSERT ON directory_mirror_rows
+        BEGIN UPDATE _substrat_directory_export SET change_seq = change_seq + 1 WHERE id = 1; END`);
+      sql.exec(`UPDATE _substrat_directory_export SET trigger_tables = 'directory_mirror_rows,' || trigger_tables`);
+      const mirrored = () => sql.exec(`INSERT INTO directory_mirror_rows (tbl, row_key, version, deleted, at) VALUES ('_substrat_access_log', ?, 1, 0, '')`, ulid());
+      const counted = () => readDirectoryObjectExportState(sql)!.changeSeq;
+      const before = counted();
+      mirrored();
+      expect(counted()).toBe(before + 1);
+      ensureDirectoryObjectExport(sql);
+      mirrored();
+      expect(counted()).toBe(before + 1);
     });
   });
 

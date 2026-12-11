@@ -9,7 +9,11 @@
  * one is an import into a fresh object, as `importDump` is for the directory today.
  *
  * What it carries: every table of the object except the data sets that leave for the lake
- * (`DIRECTORY_LAKE_DATASETS`, K-70; D-78: "no export carries them") and this module's own state row.
+ * (`DIRECTORY_LAKE_DATASETS`, K-70; D-78: "no export carries them"), this module's own state row, and the
+ * dual-write's bookkeeping (`MIRROR_BOOKKEEPING`): a version per mirrored row, the log rows included, so it
+ * is most of an object's rows and changes with every log row the directory sends. It says which copy of a
+ * row an object holds, not anything about the tenant, and counted as a change it would export a tenant at
+ * rest every day.
  *
  * Where it goes is configuration, never a choice made here:
  * - the copy IN the account is an R2 bucket the deployment binds (the directory backup bucket, under a
@@ -120,6 +124,9 @@ export function directoryObjectExportConfigOf(env: unknown): DirectoryObjectExpo
 
 const STATE_TABLE = '_substrat_directory_export';
 
+/** The dual-write's own tables in an object (`directory-mirror-apply.ts`), which no export carries or counts. */
+const MIRROR_BOOKKEEPING: ReadonlySet<string> = new Set(['directory_mirror_rows', 'directory_mirror_parked']);
+
 const STATE_DDL = [
   `CREATE TABLE IF NOT EXISTS ${STATE_TABLE} (
     id              INTEGER PRIMARY KEY CHECK (id = 1),
@@ -192,7 +199,7 @@ export function readDirectoryObjectExportState(sql: SqlStorage): DirectoryObject
   };
 }
 
-/** The tables an export carries: everything but the lake's data sets, this module's and the projection's rows, and the runtime's. */
+/** The tables an export carries: everything but the lake's data sets, this module's, the projection's and the dual-write's rows, and the runtime's. */
 export function exportedTables(sql: SqlStorage): string[] {
   const lake = new Set<string>(Object.values(DIRECTORY_LAKE_DATASETS).map((d) => d.table));
   const names = sql
@@ -200,23 +207,30 @@ export function exportedTables(sql: SqlStorage): string[] {
     .toArray()
     .map((r) => String(r.name));
   // K-68's projection keeps its own row, which is not the tenant's record.
-  return names.filter((n) => n !== STATE_TABLE && n !== DIRECTORY_SUMMARY_STATE_TABLE && !lake.has(n));
+  return names.filter((n) => n !== STATE_TABLE && n !== DIRECTORY_SUMMARY_STATE_TABLE && !MIRROR_BOOKKEEPING.has(n) && !lake.has(n));
 }
+
+const TRIGGER_OPS = ['INSERT', 'UPDATE', 'DELETE'] as const;
+const triggerName = (op: (typeof TRIGGER_OPS)[number], table: string): string => `${STATE_TABLE}_${op.toLowerCase()}_${table}`;
 
 /**
  * Build the state row and the triggers that count changes. Run in the object's constructor, only with
  * the export on. The triggers are rebuilt only when the object's table list moved (a deploy that adds a
- * table), so a construction after the first runs two statements.
+ * table, or leaves one out), so a construction after the first runs two statements.
  */
 export function ensureDirectoryObjectExport(sql: SqlStorage): void {
   for (const stmt of STATE_DDL) sql.exec(stmt);
   const tables = exportedTables(sql);
   const list = tables.join(',');
-  if (readRow(sql).trigger_tables === list) return;
+  const before = readRow(sql).trigger_tables;
+  if (before === list) return;
+  for (const table of (before ?? '').split(',').filter((t) => t !== '' && !tables.includes(t))) {
+    for (const op of TRIGGER_OPS) sql.exec(`DROP TRIGGER IF EXISTS "${triggerName(op, table)}"`);
+  }
   for (const table of tables) {
-    for (const op of ['INSERT', 'UPDATE', 'DELETE'] as const) {
+    for (const op of TRIGGER_OPS) {
       sql.exec(
-        `CREATE TRIGGER IF NOT EXISTS "${STATE_TABLE}_${op.toLowerCase()}_${table}" AFTER ${op} ON "${table}" ` +
+        `CREATE TRIGGER IF NOT EXISTS "${triggerName(op, table)}" AFTER ${op} ON "${table}" ` +
           `BEGIN UPDATE ${STATE_TABLE} SET change_seq = change_seq + 1 WHERE id = 1; END`,
       );
     }
