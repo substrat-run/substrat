@@ -326,7 +326,7 @@ import {
   runningContractsOf,
   usesContracts,
 } from './install-preflight.js';
-import { contractBindingPlan, contractBindingTargets, boundContractsWith, heldBindingsOf, sameContracts, targetsWithOtherContracts, usesMovedBy, type ContractBindingAnswer } from './contract-binding.js';
+import { contractBindingPlan, contractBindingTargets, boundContractsWith, heldBindingsOf, peopleAtHomeScopeText, sameContracts, targetsWithOtherContracts, usesMovedBy, type ContractBindingAnswer } from './contract-binding.js';
 import { seatContractTarget } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
@@ -19242,6 +19242,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return { carried: offering ? boundContractsWith(own, offering) : [], used: Object.keys(own.uses ?? {}) };
   };
 
+  /**
+   * Why `scope` may not be bound to `target`: a child scope of the app it takes its people from, which
+   * answers for nobody (`oneInstallChoice` says why). Undefined for any other pair.
+   */
+  const peopleAtChild = async (c: ReqCtx, scope: Scope, target: Scope | null | undefined): Promise<string | undefined> => {
+    if (!target?.vertical || target.parentScopeId == null) return undefined;
+    const [admin, actor] = [c.var.admin, c.get('actor')];
+    const { versionId } = await runningVersionOf(admin, actor, scope);
+    const master = scope.vertical && versionId ? peopleOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.master : undefined;
+    if (!master || !samePeerVertical(target.vertical, master, (await admin.getTenant(actor, scope.tenantId))?.slug ?? null)) return undefined;
+    return `people_at_home_scope: ${peopleAtHomeScopeText(master, target.id)}`;
+  };
+
   /** One peer binding write (#1720), audited intent then outcome as `setPeerBinding`. */
   const auditedPeerBinding = (
     c: ReqCtx,
@@ -19331,6 +19344,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // A pick the name does not reach is written as asked, and the directory refuses it. A clear names no
     // app: the directory clears the row the name reaches.
     const target = body.targetScopeId === null ? null : await c.var.admin.getScopeRecord(actor, tenantId, body.targetScopeId);
+    const refused = await peopleAtChild(c, scope, target);
+    if (refused) return refuse(c, 'conflict', refused);
     const app = target?.vertical;
     const reaches = app && samePeerVertical(app, body.vertical, (await c.var.admin.getTenant(actor, tenantId))?.slug ?? null);
     const name = reaches ? await bindingNameOf(c, scope, app, { asked: body.vertical }) : body.vertical;
@@ -19424,6 +19439,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Each row stands under the name the app's calls use (`bindingNameOf`).
     const toWrite = [];
     for (const target of decision.bind) {
+      const refused = await peopleAtChild(c, scope, installs.find((i) => i.scope.id === target.targetScopeId)?.scope ?? null);
+      if (refused) return refuse(c, 'conflict', refused);
       const held = await c.var.admin.peerBinding(actor, tenantId, scopeId, target.app);
       if (held && held.targetScopeId !== target.targetScopeId) {
         return refuse(c, 'conflict', `binding_held: this app is already bound to ${held.targetScopeId} for ${target.app}${held.invalidated ? ', which is gone' : ''}; change it on the app's peers panel`);

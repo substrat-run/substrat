@@ -1,4 +1,4 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, offeredHostsOf, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -4631,7 +4631,7 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
   const named = (scopeId: string) => ({ scopeId, name: names.get(scopeId) ?? scopeId });
   return {
     plugin: plan.plugin,
-    hosts: plan.hosts.map(named),
+    hosts: offeredHostsOf(plan).map(named),
     uses: plan.plugin
       ? []
       : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),

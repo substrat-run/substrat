@@ -352,7 +352,10 @@ export interface PeopleChoice {
 /** An install's two choices as one: where its contracts bind, and where its people come from. */
 export type InstallChoice = { readonly contracts: ContractBindingChoice; readonly peopleMaster?: string } & (
   | { readonly refused?: undefined }
-  /** `people_elsewhere`: the two choices name two installs of one app. Any other code is the plan's own. */
+  /**
+   * `people_elsewhere`: the two choices name two installs of one app. `people_at_home_scope`: the contracts
+   * would bind to a child scope of the app the people come from. Any other code is the plan's own.
+   */
   | { readonly refused: { readonly code: string; readonly message: string } }
 );
 
@@ -365,6 +368,8 @@ export type InstallChoice = { readonly contracts: ContractBindingChoice; readonl
  * - The install the contracts bind to is where the people come from, where no other was chosen. A plugin runs
  *   against its host alone, so its people come from the host whichever of the master's names that app has.
  * - Two different installs of that one app are refused, since the second write would meet the first's row.
+ * - So is a plugin's host that is a child scope of that app: the app answers for its people in its home
+ *   scope only (K-63, `planPeopleBinding`), and the one row would send the person question to the child.
  */
 export function oneInstallChoice(
   plan: ContractBindingPlan,
@@ -378,6 +383,13 @@ export function oneInstallChoice(
   const answer = { contracts, ...(chosen !== undefined ? { peopleMaster: chosen } : {}) };
   if ('refused' in decision) return { ...answer, refused: decision.refused };
   if (!people) return answer;
+  const peopleApps = peopleApp === undefined ? people.installs.map((i) => i.app) : [peopleApp];
+  const child = decision.bind.find(
+    (t) =>
+      (t.app === people.master || peopleApps.includes(t.app)) &&
+      plan.uses.some((u) => u.candidates.some((c) => c.child && c.scopeId === t.targetScopeId)),
+  );
+  if (child) return { ...answer, refused: { code: 'people_at_home_scope', message: peopleAtHomeScopeText(people.master, child.targetScopeId) } };
   if (peopleApp !== undefined) {
     // The people's binding stands under the master's name, which is also the name an app registered as
     // exactly that is bound under: those two meet in one row, as two installs of one app do.
@@ -398,6 +410,14 @@ export function oneInstallChoice(
   const app = people.installs.some((i) => i.app === people.master) ? people.master : people.installs[0]?.app;
   const shared = decision.bind.find((t) => (plan.plugin || t.app === app) && people.installs.some((i) => i.scopeId === t.targetScopeId));
   return shared ? { ...answer, peopleMaster: shared.targetScopeId } : answer;
+}
+
+/** Why an app that takes its people from `master` is not bound to `childScopeId`, a child scope of it. */
+export function peopleAtHomeScopeText(master: string, childScopeId: string): string {
+  return (
+    `this app takes its people from ${master}, which answers for them in its home scope only, and an app holds one binding to ${master}. ` +
+    `Bound to ${childScopeId}, a child scope, it would let nobody in: choose the home scope`
+  );
 }
 
 /** `choice`, with what it leaves open answered by `install`, the install of `app` the people come from. */
