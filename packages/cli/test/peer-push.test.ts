@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { push } from '../src/push.js';
+import { checkedDependencies, push } from '../src/push.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -170,4 +170,22 @@ it('substrat push refuses a dependency that disagrees with substrat.people, befo
     }),
   ).rejects.toThrow('substrat.dependencies');
   expect(fetch).not.toHaveBeenCalled();
+});
+
+// D-89 (row 14 step 7): the old spellings keep working and the push says what replaces them.
+it.each([
+  ['calls and people', { calls: ['todo', 'billing'], people: { master: 'todo', ttlSeconds: 30 } }, '`substrat.calls` and `substrat.people` are spellings'],
+  ['calls alone, beside a dependency', { calls: ['billing'], dependencies: [{ app: 'todo' }] }, '`substrat.calls` is a spelling'],
+  ['calls naming nobody', { calls: [] }, 'Drop `substrat.calls`'],
+  ['the dependency alone', { dependencies: [{ app: 'todo' }] }, null],
+])('substrat push warns on %s, naming a replacement that folds to the same declaration', (_, declared, says) => {
+  const warn = vi.fn();
+  const folded = checkedDependencies(declared, warn);
+  if (says === null) return expect(warn).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledOnce();
+  const message = String(warn.mock.calls[0]![0]);
+  expect(message).toContain(says);
+  const written = /"dependencies": (\[.*\]), and drop/.exec(message)?.[1];
+  const replaced = checkedDependencies({ dependencies: written ? JSON.parse(written) : undefined }, () => {});
+  expect({ calls: replaced.calls ?? [], people: replaced.people }).toEqual({ calls: folded.calls, people: folded.people });
 });
