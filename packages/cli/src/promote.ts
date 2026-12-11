@@ -115,7 +115,7 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
               ...(opts.earlierMajor !== undefined ? { earlierMajor: opts.earlierMajor } : {}),
             }
           : undefined).catch(async (e: unknown) => {
-            throw e instanceof ControlPlaneError && answerLost(e) ? new Error(await lostAnswer(opts, e)) : e;
+            throw e instanceof ControlPlaneError && answerLost(e) ? new Error(await lostAnswer(opts, e), { cause: e.cause ?? e }) : e;
           }),
       (e) => e,
     );
