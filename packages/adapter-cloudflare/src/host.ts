@@ -12706,7 +12706,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.directory('endImpersonationAndAudit', String(id), endedAt,
           this.adminEntry(actor, 'endImpersonation', { tenantId: before.tenantId, scopeId: before.scopeId },
             before, { ...before, endedAt }));
-        const after = mapImpersonationRow((await this.cp.readImpersonation(String(id)))!);
+        const after = mapImpersonationRow((await this.cp.readImpersonation(String(id), before.tenantId))!);
         return after;
       },
 
