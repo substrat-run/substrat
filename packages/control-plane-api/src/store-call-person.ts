@@ -3,10 +3,9 @@
  * person (`SUBSTRAT_STORE_CALL_PERSON`, bound at upload), from the control plane's
  * `VERTICAL_STORE_CALL_PERSON`.
  *
- * Exact registry app IDs, comma-separated, and nothing fleet-wide. The router signs the actor
- * envelope (version 2) to every store script since W9, so every store a route reaches takes a person
- * once it is built from an entry that verifies version 2. A route of an app that is not listed keeps making the app's call, and so does
- * one whose entry a model-emit older than the door's `storeCalls` rendered: name an app once it is
+ * Exact registry app IDs, comma-separated, and nothing fleet-wide. Every store call names its
+ * actor, so every store a route reaches takes a person. A route of an app that is not listed keeps
+ * making the app's call, and so does one whose entry a model-emit older than the door's `storeCalls` rendered: name an app once it is
  * re-pushed on a newer one.
  */
 import { REGISTRY_APP } from './broker-delivery-lake.js';

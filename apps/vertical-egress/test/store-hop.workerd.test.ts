@@ -170,6 +170,7 @@ async function direct(name: string, operation: string, options: { script?: strin
   const issued = await issueScopeStoreEnvelope({
     privateKey: callerKey,
     aud: 'caller',
+    actor: 'app',
     script: options.script ?? SCRIPT,
     name,
     op: operation,

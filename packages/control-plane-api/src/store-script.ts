@@ -8,7 +8,6 @@ import {
   storeDriverBasisAdmits,
   storeDriverReleaseDigest,
   storeCanaryFixture,
-  STORE_SETTING_ALL,
   type ScopeStoreNeed,
   type StoreCanaryFixture,
   type StoreDriverRegistration,
@@ -170,14 +169,11 @@ export async function storePlatformFingerprint(
     { entry: probe, modules: [{ name: probe, content: new Uint8Array() }] },
     { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
   );
-  // K-67, W9: every script's upload refuses version 1 (`withStoreEntry`'s `envelopeMin`). The digest
-  // is the one the setting that chose those scripts gave at `all` (`STORE_SETTING_ALL`), so a script
-  // built while it was set reads current and none is rebuilt for this change alone.
-  return buildDigest({ ...built, envelopeMinScript: STORE_SETTING_ALL });
+  return buildDigest(built);
 }
 
 /** Everything the upload sends, as one digest, so a script built from anything else differs. */
-async function buildDigest(script: PythonStoreScript & { readonly envelopeMinScript?: string }): Promise<string> {
+async function buildDigest(script: PythonStoreScript): Promise<string> {
   const { modules, ...config } = script;
   const named = modules.map((module) => ({ name: `module/${module.name}/${module.contentType}`, content: module.content }));
   return storeDriverReleaseDigest({
@@ -334,7 +330,6 @@ function scriptEnsurer(opts: ScopeStoreEnsurerOptions) {
         script: script.scriptName,
         callerPublicKeys: opts.callerPublicKeys,
         platformPublicKeys: opts.platformPublicKeys,
-        envelopeMin: 2,
       });
     } catch (e) {
       throw new ControlPlaneError(422, e instanceof Error ? e.message : String(e));

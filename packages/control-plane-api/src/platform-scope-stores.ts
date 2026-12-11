@@ -365,8 +365,6 @@ function signedStoreSend(
         name: objectName,
         op: request.operation,
         body,
-        // K-67, W9: version 2 with the platform actor to every store script, which refuses version 1.
-        v: 2,
         actor: 'platform',
       });
     } catch (error) {
