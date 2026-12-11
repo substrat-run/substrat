@@ -152,6 +152,8 @@
 				// Off in prod (absent above) — flipping it changes how a live app
 				// answers ctx.check, so it is a config decision, not a deploy.
 				"SCOPE_LOCAL_PERMISSIONS": "1", // differs
+				// D-88 (#3186), TEST only, with the control plane's BILLING_GATE: see the prod entry.
+				"BILLING_TEAM_LIMIT": "on", // differs
 				"AI_EXPLANATIONS": "1" // same as prod
 			},
 			"send_email": [{ "name": "EMAIL" }],

@@ -275,7 +275,7 @@ the operation, so a rolled-back operation sends nothing. The control plane's han
 the platform's sender, or the tenant connection whose `MailSender` covers `from`. The caller
 needs no relay proof here, because the drain read the row out of the scope that wrote it.
 
-Four additions to the general mechanism, each usable by later kinds:
+Five additions to the general mechanism, each usable by later kinds:
 
 - **A settle can write one event.** `settlePlatformRequestIn` (kernel, shared by both
   adapters) writes a kernel-authored outcome event (`email.sent`, `email.refused`,
@@ -293,6 +293,14 @@ Four additions to the general mechanism, each usable by later kinds:
 - **Its own bound.** `MAX_EMAIL_SEND_ATTEMPTS` (10) is well under the drain's ceiling. When a
   send reaches it, the handler settles the send itself and writes `email.dead-lettered`, rather
   than leaving the give-up to the generic ceiling, which writes no event.
+- **A spent daily quota is waited out (#4374).** The platform's sender has one quota a day for the
+  whole account. Ten attempts last about three hours and the quota is back within a day, so a mail it
+  refuses waits up to `EMAIL_QUOTA_WAIT_MS` (48 hours from the request) and counts only the first
+  refusal as an attempt. After that it is dead-lettered and `last_error` says the quota was still spent.
+  One call per pass asks the quota again. At most `EMAIL_QUOTA_WAIT_ROOM` mails of a scope wait (8, a
+  quarter of its pending cap), oldest first, so the app's other requests keep their places. Mail past
+  that, mail with `clearOnSettle` (a link or a code, whose validity the request does not name) and mail
+  from a tenant's own address keep the ten attempts.
 - **One drain at a time per mail.** Two drains can read the same pending row: a scheduled pass
   beside a kick's, or a pass started twice. The settle keeps one outcome, but by then both have
   sent. So the handler runs under a claim (`oncePerIntent`) at the scope's drain object, which every

@@ -17,7 +17,6 @@ import {
   storeAnswerOf,
   storeProofConfirmAnswer,
   storeProofConfirmOn,
-  storeSettingSelects,
   TRACEPARENT_HEADER,
   type StoreCallRequest,
   type StoreResponse,
@@ -67,8 +66,6 @@ type PlatformStoreCode = (typeof PLATFORM_STORE_CODE)[keyof typeof PLATFORM_STOR
 export interface StoreCallEnv {
   /** PKCS8 Ed25519 private key, base64url. Signs audience `caller`. The store holds only the public key. */
   readonly STORE_CALLER_KEY?: string;
-  /** One rebuilt store script that accepts the app actor on envelope v2 (K-67). */
-  readonly STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
   /**
    * K-67: the platform's actor key, base64url of at least 32 bytes, which the person actor's HMAC is
    * keyed with. The control plane holds the same value, to find a person's actor at erasure. Unset,
@@ -182,12 +179,10 @@ export async function handleStoreCall(
   }
   const objectName = scopeStoreObjectName(caller.tenantId, caller.vertical, request.scopeId, request.binding);
   const scriptName = scopeStoreScriptName(caller.vertical, declared.driver);
-  // K-67: version 2 to the one canary script the setting names, or to every store script at `all`.
-  const v2 = storeSettingSelects(env.STORE_CALLER_ENVELOPE_V2_SCRIPT, scriptName);
   // K-67: a call carrying a person's token is made as that person or refused, never made as the app.
   let actor: 'app' | `person:${string}` = 'app';
   if (request.onBehalf !== undefined) {
-    const person = await personOf(env, caller, scriptName, v2, request.onBehalf.token, deps);
+    const person = await personOf(env, caller, request.onBehalf.token, deps);
     if (!person.ok) return person;
     actor = person.actor;
   }
@@ -212,7 +207,7 @@ export async function handleStoreCall(
       name: objectName,
       op: request.operation,
       body,
-      ...(v2 ? ({ v: 2, actor } as const) : {}),
+      actor,
     });
   } catch (error) {
     if (!(error instanceof ScopeStoreKeyError)) throw error;
@@ -315,14 +310,11 @@ const runtimeFetch: FetchLike = (input, init) => fetch(input, init);
 /**
  * K-67: the person a call carrying a token is made for, or the refusal. In this order, so a call the
  * router could never sign as a person is refused before the issuer is asked: the app has a recorded
- * issuer, the store script takes version 2 (only that version carries an actor), the actor key is set,
- * then the token verifies.
+ * issuer, the actor key is set, then the token verifies.
  */
 async function personOf(
   env: StoreCallEnv,
   caller: StoreCallCaller,
-  scriptName: string,
-  v2: boolean,
   token: string,
   deps: { readonly fetch?: FetchLike; readonly now?: () => number },
 ): Promise<{ ok: true; actor: `person:${string}` } | StoreCallRefusal> {
@@ -333,9 +325,6 @@ async function personOf(
       PLATFORM_STORE_CODE.personRefused,
       'store call refused: the platform records no sign-in issuer for this app, so a store call cannot name a person. Make it without the token to call as the app.',
     );
-  }
-  if (!v2) {
-    return refused(403, PLATFORM_STORE_CODE.personRefused, 'store call refused: this store does not take a person yet (store envelope version 2)');
   }
   if (!env.STORE_ACTOR_KEY) {
     console.warn('scope store call refused: a person was named and STORE_ACTOR_KEY is not set');
