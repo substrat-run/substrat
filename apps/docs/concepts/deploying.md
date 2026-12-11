@@ -27,8 +27,11 @@ following first (you closed the terminal, the network went, or it gave up after 
 build goes on, and the push prints the command that picks it up again: `substrat push --follow` with
 the build's progress route (in the app's own directory, the build's id alone does too) follows the
 same build to its version and prints what the push would have, without building or uploading
-anything again. `--promote` works with it too. After a `preview create` that stopped, run it again:
-following gives the version, not the preview.
+anything again. `--promote` works with it too. Following a build
+`preview create` started gives its version, not the preview: bind it with
+`substrat preview create --tag <tag> --version-id <id>` and the same preview flags. Running the first
+command again builds a second time instead, and is refused if the first build has published its
+version label by then.
 
 A platform that cannot accept builds this way builds while the push waits and holds its request
 open. So does a push with `SUBSTRAT_ASYNC_BUILD` set to `0`, `false` or `no`, while the platform

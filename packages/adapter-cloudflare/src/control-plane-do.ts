@@ -762,6 +762,8 @@ export interface VerticalRow {
   tenant_provisioner: number;
   /** Email-sender capability (0/1, #303) — staff grant; never touched by a re-push. */
   email_sender: number;
+  /** D-94: the scope a scope builder's push registered this app for; never changed. */
+  built_for_scope: string | null;
   /** The owner's Workers trace rates (0–1, #3358) — serving and preview scripts; NULL reads as 0. Never touched by a re-push. */
   trace_sampling: number | null;
   preview_trace_sampling: number | null;
@@ -1351,6 +1353,9 @@ const DIRECTORY_DDL = `
     -- Email-sender capability (#303). 1 = this vertical's scopes may relay transactional
     -- mail through the control plane. A staff grant, never set on insert or by a re-push.
     email_sender INTEGER NOT NULL DEFAULT 0,
+    -- D-94: the scope a person the app holding it let build pushed this app for (a plugin),
+    -- written at its registration by that push and never changed. NULL for every other app.
+    built_for_scope TEXT,
     -- The owner's Workers trace rates (#3358), 0–1, for the serving script and for each
     -- version's archive (preview) script, NULL read as 0. Read at upload, never set on insert or by a re-push.
     trace_sampling REAL,
@@ -3168,6 +3173,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('verticals', 'tenant_provisioner INTEGER NOT NULL DEFAULT 0');
     // #303: the email-sender capability — a staff grant on the registry row.
     this.addColumn('verticals', 'email_sender INTEGER NOT NULL DEFAULT 0');
+    // D-94: the scope a scope builder's push registered the app for.
+    this.addColumn('verticals', 'built_for_scope TEXT');
     // #3358: the owner's Workers trace rates.
     this.addColumn('verticals', 'trace_sampling REAL');
     this.addColumn('verticals', 'preview_trace_sampling REAL');
@@ -5873,12 +5880,12 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   insertVertical(slug: string, name: string, source: string, ownerTenant: string | null, envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
-    audit?: AdminEntryInput): void {
+    audit?: AdminEntryInput, builtForScope?: string | null): void {
     // #2501: the slug's ownership period opens with its row, in the same transaction.
     this.writeAndAudit(() => {
       const changed = this.sql.exec(
-        'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        slug, name, source, ownerTenant, envSpec, installSpec, listed, createdAt,
+        'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        slug, name, source, ownerTenant, envSpec, installSpec, listed, builtForScope ?? null, createdAt,
       ).rowsWritten > 0;
       if (changed) openVerticalOwnerRow(doRedactionSql(this.sql), slug, ownerTenant, createdAt);
       return changed;

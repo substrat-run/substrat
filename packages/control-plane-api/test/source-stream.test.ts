@@ -101,7 +101,7 @@ describe('a push sent with its snapshot last', () => {
     const response = await push(parts);
     expect(response.status, await response.clone().text()).toBe(201);
     expect(build).not.toHaveBeenCalled();
-    expect(buildStream).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', tenant: 'acme' }), expect.any(ReadableStream));
+    expect(buildStream).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', tenant: 'acme' }), expect.any(ReadableStream), undefined);
     // Called once the first chunk, which holds the snapshot's key, was read: the snapshot was not.
     expect(pulledAtCall).toEqual([1]);
     expect(forwarded).toEqual([parts.join('')]);
@@ -183,7 +183,7 @@ describe('a push sent with its snapshot last', () => {
     const response = await push([body], buffered);
     expect(response.status, await response.clone().text()).toBe(201);
     expect(buildStream).not.toHaveBeenCalled();
-    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: undefined }), body);
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: undefined }), body, undefined);
   });
 
   describe('read whole, its client not sending the snapshot last', () => {

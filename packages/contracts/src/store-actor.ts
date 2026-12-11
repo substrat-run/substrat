@@ -3,7 +3,7 @@
  *
  * **The person actor.** A store cannot verify a person's token: a driver has no network (D-70), and
  * a token changes from call to call. So the router verifies the token once and signs a stable,
- * pseudonymous id on the store envelope's version 2 actor line: `person:<kid>:<hmac hex>`, where the
+ * pseudonymous id on the store envelope's actor line: `person:<kid>:<hmac hex>`, where the
  * hex is HMAC-SHA-256 over the issuer and the `sub`, joined by `\n`, keyed with the platform's actor
  * key, and `<kid>` names that key in K-52's key id form (eleven characters of canonical base64url,
  * 8 bytes). The same person at the same app gets the same actor in every store while the key is the
@@ -13,8 +13,7 @@
  *
  * **The session rule.** A driver that keeps a session ties it to the actor on first use and refuses
  * a different actor on it ({@link storeSessionActorVerdict}). The actor is what the store entry hands
- * the driver on `SCOPE_STORE_ACTOR_HEADER`, which is always the signed line: a version 1 call carries
- * none, and matches no bound session. The Python twin of the rule is in the Python counter driver
+ * the driver on `SCOPE_STORE_ACTOR_HEADER`, which is always the signed line. The Python twin of the rule is in the Python counter driver
  * (`packages/store-entry-python/src/driver_counter/store.py`); both are held to the same cases.
  *
  * Imports only `./scope-store-envelope.js`, which imports nothing, so a driver can bundle this alone.
@@ -75,7 +74,7 @@ export async function storePersonActor(key: string, issuer: string, sub: string)
   const hmacKey = await crypto.subtle.importKey('raw', copyBytes(keyBytes(key)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, copyBytes(new TextEncoder().encode(`${issuer}\n${sub}`))));
   const actor = `person:${kid}:${[...mac].map((b) => b.toString(16).padStart(2, '0')).join('')}` as const;
-  // The envelope's own rule, so a value this returns is always one a version 2 caller line carries.
+  // The envelope's own rule, so a value this returns is always one a caller line carries.
   if (!scopeStoreActorAdmits('caller', actor)) throw new Error('a person actor did not take the envelope form');
   return actor;
 }
@@ -116,12 +115,12 @@ export async function storePersonActors(keys: readonly string[], issuer: string,
  *
  * - `bind`: the session is bound to no actor and the call names one. Bind it to that actor, then serve.
  * - `admit`: the call's actor is the one the session is bound to, or the session is bound to none and
- *   the call names none (a version 1 call on a session no actor owns). Serve.
- * - `refuse`: the session is bound to an actor and the call names another, or none. A version 1 call
- *   carries no actor, so it cannot resume, read or commit a session an actor is bound to.
+ *   the call names none. Serve.
+ * - `refuse`: the session is bound to an actor and the call names another, or none.
  *
  * `bound` is what the driver stored for the session, `actor` the value of `SCOPE_STORE_ACTOR_HEADER`
- * on the request the entry built. An empty string counts as none on both sides.
+ * on the request the entry built. Every verified call names an actor, so "none" is only what a driver
+ * run outside the platform's entry sees. An empty string counts as none on both sides.
  */
 export type StoreSessionVerdict = 'bind' | 'admit' | 'refuse';
 

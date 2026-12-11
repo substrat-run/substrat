@@ -311,6 +311,7 @@ import {
   type CopyJobRecord, type CopyJobs,
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
+import { scopeBuildRefusal, scopePushTarget } from './scope-build.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import { BINDABLE_INSTALL_STATUSES, contractInstallsOf, installBoundRefusal, installPreflightOf, offeringInstallsIn, retireBlockersOf, runningContractsOf, usesContracts } from './install-preflight.js';
 import { contractBindingPlan, contractBindingTargets, type ContractBindingAnswer } from './contract-binding.js';
@@ -3172,6 +3173,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           actor: builder.actor,
           tenantId: builder.tenantId,
           tenantSlug: builder.tenantSlug,
+          ...(builder.scope ? { scope: builder.scope } : {}),
         };
       }
     }
@@ -3333,9 +3335,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'GET', re: /\/observability\/tenant-log-volume$/ },
     { method: 'GET', re: /\/observability\/tenant-log-facets$/ },
   ];
+  // D-94: a person building for one scope (`ssb1.`, `scope-builder-token.ts`) pushes and follows
+  // that push, and nothing else of a builder's surface: the app they build for is not theirs to read.
+  const SCOPE_BUILDER_ROUTES: readonly { method: string; re: RegExp }[] = [
+    { method: 'POST', re: /\/verticals\/[^/]+\/deploy$/ },
+    { method: 'GET', re: /\/verticals\/[^/]+\/deploy\/[^/]+$/ },
+  ];
   app.use('*', async (c, next) => {
-    if (c.get('principal').kind === 'builder') {
-      const allowed = BUILDER_ROUTES.some((r) => r.method === c.req.method && r.re.test(c.req.path));
+    const p = c.get('principal');
+    if (p.kind === 'builder') {
+      const routes = p.scope ? SCOPE_BUILDER_ROUTES : BUILDER_ROUTES;
+      const allowed = routes.some((r) => r.method === c.req.method && r.re.test(c.req.path));
       if (!allowed) return refuse(c, 'forbidden', 'forbidden');
     }
     await next();
@@ -15170,20 +15180,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * the form's `tenant` pin.
    */
   /**
-   * The version of `slug` labelled `label` that build `buildId` published, if one did: how a
-   * repeated hand-over of an accepted build's release is told from a new one (#2951). A label is
-   * unique per vertical, so at most one version carries it; the newest twenty are read, as a repeat
-   * arrives within the build's two hours. One past them is published again and refused by the label,
-   * which is still not a second version.
+   * The version of `slug` labelled `label`, and whether build `buildId` published it: how a repeated
+   * hand-over of an accepted build's release is told from one whose label another build has taken
+   * (#2951). A label is unique per vertical, so at most one version carries it; the newest twenty are
+   * read, as a repeat arrives within the build's two hours. One past them is uploaded again and
+   * refused by the registry, which is still not a second version.
    */
-  const versionPublishedBy = async (c: Context<{ Variables: Vars }>, slug: string, label: string, buildId: string) => {
-    const candidate = (await c.var.admin.listVersions(c.get('actor'), slug, { limit: 20, order: 'desc' })).find((v) => v.version === label);
-    if (!candidate) return undefined;
-    const stored = await c.var.admin.versionManifest(c.get('actor'), slug, candidate.id);
+  const versionLabelled = async (c: Context<{ Variables: Vars }>, slug: string, label: string, buildId: string) => {
+    const version = (await c.var.admin.listVersions(c.get('actor'), slug, { limit: 20, order: 'desc' })).find((v) => v.version === label);
+    if (!version) return undefined;
+    const stored = await c.var.admin.versionManifest(c.get('actor'), slug, version.id);
     try {
-      return stored && (JSON.parse(stored) as { build?: { id?: unknown } }).build?.id === buildId ? candidate : undefined;
+      return { version, byThisBuild: Boolean(stored) && (JSON.parse(stored!) as { build?: { id?: unknown } }).build?.id === buildId };
     } catch {
-      return undefined;
+      return { version, byThisBuild: false };
     }
   };
 
@@ -15270,6 +15280,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', 'forbidden');
       }
       ownerTenant = p.tenantId;
+      // D-94: a person building for one scope pushes only a plugin for it, bound to the app serving
+      // it, and changes no app but one recorded as built for that scope. Before anything is uploaded.
+      if (p.scope) {
+        const existing = existingOwner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), slug);
+        const refusal = await scopeBuildRefusal(c.var.admin, c.get('actor'), { tenantId: p.tenantId, scopeId: p.scope.scopeId }, slug, existing, raw);
+        if (refusal) return refuse(c, 'forbidden', refusal);
+      }
     } else if (pin) {
       const workspace = (await c.var.admin.listTenants(c.get('actor'))).find(
         (t) => t.slug === pin || t.id === pin,
@@ -15575,6 +15592,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         name: manifest.name ?? slug,
         source: 'cli',
         ownerTenant,
+        // D-94: the scope a scope builder's first push registers the app for. Written only when the
+        // row is created; a re-registration leaves it as it is.
+        ...(p.kind === 'builder' && p.scope ? { builtForScope: p.scope.scopeId } : {}),
         // The vertical's declared config surface rides to the registry, so the dashboard
         // renders a settings form for a pushed vertical exactly like a builtin.
         ...(manifest.envSpec ? { envSpec: manifest.envSpec } : {}),
@@ -15691,7 +15711,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // with a 413 naming the CLI that streams it, not the isolate's memory limit.
       const sourceBuilds = options.sourceBuilds;
       const asked = preferenceAsked(c.req.header('prefer'), RESPOND_ASYNC);
-      const acceptable = Boolean(sourceBuilds.accept) && asked;
+      // D-94: a scope builder's build is waited for, so its bounds are judged here, before the
+      // release publishes (`publishRelease`), never by a builder publishing an accepted build later.
+      const acceptable = Boolean(sourceBuilds.accept) && asked && !(p.kind === 'builder' && p.scope);
       // D-66: one line per build this route starts, accepted or waited for, naming the client that
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
@@ -15740,6 +15762,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }
         const owner = await ownerOf(c.var.admin, c.get('actor'), sourceSlug);
         if (sourceTenant && owner !== undefined && owner !== sourceTenant) return refuse(c, 'forbidden', 'forbidden');
+        // D-94: judged here too, and not only at the publish: a build saves the source it is given, so
+        // one that starts for an app that is not theirs, or a closed scope, has already left it there.
+        if (p.kind === 'builder' && p.scope) {
+          const existing = owner === undefined ? undefined : await verticalOf(c.var.admin, c.get('actor'), sourceSlug);
+          const target = await scopePushTarget(c.var.admin, c.get('actor'), { tenantId: p.tenantId, scopeId: p.scope.scopeId }, sourceSlug, existing);
+          if ('refusal' in target) return refuse(c, 'forbidden', target.refusal);
+        }
         sourceTenant ??= owner ?? null;
         const paused = await paymentRefusal(c, confinedTenant(p));
         if (paused) return paused;
@@ -15771,10 +15800,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
         const buildTenant = sourceTenant ?? 'platform';
+        // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
+        // replaces no project of the tenant's, a never-released one included.
+        const builtForScope = p.kind === 'builder' ? p.scope?.scopeId : undefined;
         logDeployBuild('waited', sourceSlug, sourceTenant);
         const building = streamed
-          ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body))
-          : sourceBuilds.build(buildTenant, sourceSlug, input, received);
+          ? streamed.build((body) => sourceBuilds.buildStream!(buildTenant, sourceSlug, streamed!.scalars, body, builtForScope))
+          : sourceBuilds.build(buildTenant, sourceSlug, input, received, builtForScope);
         received = undefined;
         built = await interruptedFiled(c, building, { operation: 'deploy.build', stage: 'interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
         // A metering failure never fails the deploy: the release is built and the caller wants it.
@@ -19127,7 +19159,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/builder-builds/:tenantId/:buildId', async (c) => {
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
-    const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'));
+    // `scopeId` names the workspace of a scope whose own people build for it (D-94); absent, the tenant's.
+    const named = c.req.query('scopeId');
+    const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'), named === undefined ? undefined : scopeIdSchema.parse(named));
     return record ? c.json(record) : refuse(c, 'not_found', 'no such build');
   });
 
@@ -19154,7 +19188,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } else {
       return refuse(c, 'forbidden', 'forbidden');
     }
-    const record = await options.sourceBuilds.record(tenantId, buildId);
+    const record = await options.sourceBuilds.record(tenantId, buildId, p.kind === 'builder' ? p.scope?.scopeId : undefined);
     if (!record || (record.slug !== null && record.slug !== slug)) return refuse(c, 'not_found', 'no such build');
     let progress: SourceDeployProgress;
     if (record.outcome === 'building') {
@@ -19261,9 +19295,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
     const built: BuiltSource = { form, ...result.data };
-    const replayed = typeof label === 'string' ? await versionPublishedBy(c, slug, label, buildId) : undefined;
-    if (replayed) {
-      return c.json({ ...replayed, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
+    const taken = typeof label === 'string' ? await versionLabelled(c, slug, label, buildId) : undefined;
+    // Refused before anything is uploaded: the registry takes a label once, and no repeat changes that.
+    if (taken && !taken.byThisBuild) {
+      return refuse(c, 'conflict', `version '${taken.version.version}' of '${slug}' is already published, by another build (version id ${taken.version.id}); push again under another version, or bind that one`);
+    }
+    if (taken) {
+      return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
     }
     return publishRelease(c, form, { bare: slug, built, ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });

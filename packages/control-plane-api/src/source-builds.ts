@@ -1,4 +1,4 @@
-import { heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -99,11 +99,16 @@ export class SourceBuildInterrupted extends ControlPlaneError {
 
 /** Private service transport. An absent binding fails closed; it never accepts local bundles. */
 export function sourceBuildService(service: { fetch(request: Request): Promise<Response> } | undefined, token: string | undefined): SourceBuildService {
-  const request = async (tenantId: string, path: string, init?: RequestInit): Promise<Response> => {
+  const request = async (tenantId: string, path: string, init?: RequestInit, builtForScope?: string): Promise<Response> => {
     if (!service || !token) throw new ControlPlaneError(503, 'platform source builds are not configured');
     return service.fetch(new Request(`https://builder/internal/${path}`, {
       ...init,
-      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-service-token': token, 'x-substrat-tenant': tenantId },
+      headers: {
+        ...Object.fromEntries(new Headers(init?.headers)),
+        'x-service-token': token,
+        'x-substrat-tenant': tenantId,
+        ...(builtForScope ? { [BUILT_FOR_SCOPE_HEADER]: builtForScope } : {}),
+      },
     }));
   };
   const reached = async (tenantId: string, sent: Promise<Response>): Promise<Response> => {
@@ -158,18 +163,18 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     // for its revision alone: serialising a parsed snapshot again held it three times over at once,
     // which a push of about 34 MB took past the control plane's memory limit. The builder parses the
     // body with the same schema, so it builds what serialising `input` would have sent.
-    build(tenantId, slug, input, received): Promise<BuiltSource> {
+    build(tenantId, slug, input, received, builtForScope): Promise<BuiltSource> {
       const body = received === undefined
         ? JSON.stringify({ slug, request: input })
         : new Blob([`{"slug":${JSON.stringify(slug)},"request":`, received, '}']);
-      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      const sent = request(tenantId, 'build', { method: 'POST', headers: { 'content-type': 'application/json' }, body }, builtForScope);
       return release(tenantId, sent, input.revision);
     },
     // The request streams through inside the envelope, the scalars this control plane judged the
     // push by beside it, which the builder compares with its own parse of the same bytes. The
     // envelope's closing brace is written only once `body` ends whole, so a body its caller refused
     // midway (`streamedSourceBody`) never reads as complete JSON to the builder.
-    buildStream(tenantId, slug, scalars, body): Promise<BuiltSource> {
+    buildStream(tenantId, slug, scalars, body, builtForScope): Promise<BuiltSource> {
       const encoder = new TextEncoder();
       const enveloped = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
         start(controller) {
@@ -183,7 +188,7 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
         method: 'POST', headers: { 'content-type': 'application/json' }, body: enveloped,
         // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
         duplex: 'half',
-      } as RequestInit);
+      } as RequestInit, builtForScope);
       return release(tenantId, sent, undefined);
     },
     accept(tenantId, slug, input) {
@@ -209,8 +214,8 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
         duplex: 'half',
       } as RequestInit));
     },
-    async record(tenantId, buildId) {
-      const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`);
+    async record(tenantId, buildId, builtForScope) {
+      const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`, undefined, builtForScope);
       if (response.status === 404) return null;
       if (!response.ok) {
         const problem = await response.json().catch(() => null) as { detail?: string } | null;

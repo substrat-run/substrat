@@ -111,10 +111,9 @@ export async function keepSource(storage: KeptSourceStorage, buildId: string, so
  * isolate is keeping one for): a reset cut it short, and no build was stored that would drop it.
  */
 export async function dropUnfinished(storage: KeptSourceStorage, keeping: ReadonlySet<string>): Promise<void> {
-	for (const key of (await storage.list({ prefix: UNFINISHED_SOURCE_PREFIX })).keys()) {
-		const buildId = key.slice(UNFINISHED_SOURCE_PREFIX.length);
-		if (!keeping.has(buildId)) await dropSource(storage, buildId);
-	}
+	const marked = [...(await storage.list({ prefix: UNFINISHED_SOURCE_PREFIX })).keys()].map((key) => key.slice(UNFINISHED_SOURCE_PREFIX.length));
+	// Judged once, as the list is read: a keep that finishes during the drops below is a stored build's.
+	for (const buildId of marked.filter((id) => !keeping.has(id))) await dropSource(storage, buildId);
 }
 
 /**
