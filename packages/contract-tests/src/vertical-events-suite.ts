@@ -34,6 +34,16 @@ import {
 } from '@substrat-run/kernel';
 import { expectAnswered, expectSettledUnknown, withRefusedOutcome, type AdminRowFault } from './switch-audit-fault.js';
 import { testOperations } from './test-operations.js';
+import {
+  ACCOUNTS_SQL,
+  ACCOUNT_COPIES_SQL,
+  ACCOUNT_EVENTS,
+  ACCOUNT_LIST,
+  accountCopyOperations,
+  accountImports,
+  accountOperations,
+  entityCopyCases,
+} from './entity-copy.js';
 import { heldMigrations } from './held-migrations.js';
 import { fixtureVersion } from './fixture-version.js';
 
@@ -70,6 +80,7 @@ export const crmExportModManifest = moduleManifest.parse({
       // #1705 PR 2: not exported. Its local consumer answers with an exported type, which is
       // how the kick's signal is shown to count a consumer's emit in the invoke's tail.
       { type: 'crm.customer-flagged', schemaVersion: 1 },
+      ...ACCOUNT_EVENTS.map((type) => ({ type, schemaVersion: 1 })),
     ],
     consumes: [
       { from: BOARD_VERTICAL, type: 'board.association-linked', schemaVersion: 1 },
@@ -78,6 +89,7 @@ export const crmExportModManifest = moduleManifest.parse({
     exports: [
       { type: 'crm.customer-created', schemaVersion: 1, readPermission: 'customer:read' },
       { type: 'crm.customer-touched', schemaVersion: 1, readPermission: 'customer:read' },
+      ...ACCOUNT_EVENTS.map((type) => ({ type, schemaVersion: 1, readPermission: 'customer:read' })),
     ],
   },
   // #1706's grant, used for both directions of the edge. board holds `customer:read` here,
@@ -86,6 +98,7 @@ export const crmExportModManifest = moduleManifest.parse({
   peers: [{ vertical: BOARD_VERTICAL, operations: [], permissions: ['customer:read', 'customer:write'] }],
   migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
   attachmentTargets: [],
+  lists: [ACCOUNT_LIST],
   entitlementKey: 'crm-export',
 });
 
@@ -170,13 +183,14 @@ const crmFlag: OperationHandler<{ id: string }, void> = async (ctx, input) => {
 
 export const crmExportMod: ModuleRegistration = {
   manifest: crmExportModManifest,
-  migrations: [{ version: '0001-init', sql: 'CREATE TABLE crm_customers (id TEXT PRIMARY KEY, name TEXT NOT NULL)' }],
+  migrations: [{ version: '0001-init', sql: `CREATE TABLE crm_customers (id TEXT PRIMARY KEY, name TEXT NOT NULL); ${ACCOUNTS_SQL}` }],
   ...testOperations({
     'crm/create': crmCreate as OperationHandler<never, unknown>,
     'crm/note': crmNote as OperationHandler<never, unknown>,
     'crm/touch': crmTouch as OperationHandler<never, unknown>,
     'crm/create-then-fail': crmCreateThenFail as OperationHandler<never, unknown>,
     'crm/flag': crmFlag as OperationHandler<never, unknown>,
+    ...accountOperations,
   }),
   consumers: {
     // In the invoke's post-commit tail: an exported type committed by a consumer, not the operation.
@@ -230,6 +244,7 @@ export const boardImportModManifest = moduleManifest.parse({
       // crm emits this and does not export it. Declaring it must not be enough to receive it.
       { from: CRM_VERTICAL, type: 'crm.customer-noted', schemaVersion: 1 },
       { from: CRM_VERTICAL, type: 'crm.customer-touched', schemaVersion: 1 },
+      ...ACCOUNT_EVENTS.map((type) => ({ from: CRM_VERTICAL, type, schemaVersion: 1 })),
     ],
     exports: [{ type: 'board.association-linked', schemaVersion: 1, readPermission: 'association:read' }],
   },
@@ -297,12 +312,14 @@ export const boardImportMod: ModuleRegistration = {
       sql: `
         CREATE TABLE board_associations (crm_id TEXT PRIMARY KEY, name TEXT NOT NULL, updated_at TEXT, updated_by TEXT);
         CREATE TABLE board_noted (event_id TEXT PRIMARY KEY);
+        ${ACCOUNT_COPIES_SQL}
       `,
     },
   ],
   ...testOperations({
     'board/read': boardRead as OperationHandler<never, unknown>,
     'board/note-member': boardNoteMember as OperationHandler<never, unknown>,
+    ...accountCopyOperations,
   }),
   consumers: {
     // #1757: fails quoting the subject, so its delivery row holds the subject's id as text.
@@ -312,6 +329,7 @@ export const boardImportMod: ModuleRegistration = {
   },
   imports: {
     [CRM_VERTICAL]: {
+      ...accountImports,
       'crm.customer-created': async (ctx, event) => {
         assertAllowed(await ctx.check(key('association:sync')));
         const c = customerCreated.parse(event.payload);
@@ -720,6 +738,18 @@ export function verticalEventsContractSuite(
       expect((await sequences([touched]))[0]).toEqual({ number: 3, previous: null });
       expect((await sequences([touched], [created.type, touched.type]))[0]).toEqual({ number: 3, previous: 1 });
       expect(await sequences([touched], null)).toEqual([undefined, undefined]);
+    });
+
+    entityCopyCases({
+      installed: async () => {
+        const t = await newTenant();
+        return { t, crm: await install(t, CRM_VERTICAL), board: await install(t, BOARD_VERTICAL) };
+      },
+      crm,
+      board: async (t, s, op, input) => (await fx.consumer.getScope(reader, t, s)).invoke(op, input),
+      deliver: async () => void (await sweep()),
+      replay: (t, s) => lever(t, s, replay(null)),
+      erase: (t, s, person) => fx.producer.admin.shredSubject(staff, t, s, dataSubjectId.parse(person)),
     });
 
     it('only piiClass none crosses: a classified instance is withheld, named at the consumer, never carried', async () => {
