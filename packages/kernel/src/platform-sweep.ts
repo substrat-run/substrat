@@ -248,8 +248,11 @@ export interface EventSink {
    * Ship one scope's batch and return an opaque reference to where it landed. The
    * scope is passed alongside because a lake partitions by it — the sink decides
    * how, the kernel only reports the reference back.
+   *
+   * `refused` are the ids of the events the target cannot hold. The sink left them out and shipped
+   * the rest; they are not stamped, so they stay in the outbox, and are counted as skipped.
    */
-  ship(scope: { tenantId: TenantId; scopeId: ScopeId }, events: DrainedEvent[]): Promise<{ ref: string }>;
+  ship(scope: { tenantId: TenantId; scopeId: ScopeId }, events: DrainedEvent[]): Promise<{ ref: string; refused?: string[] }>;
 }
 
 /** How many access rows one access-log batch ships, and prunes, by default. */
@@ -2591,8 +2594,9 @@ async function runPlatformSweepPass(
           report.eventDrain!.scopes += 1;
           report.eventDrain!.shipped += shipped;
           // A full batch means the scope has more waiting. Reported and handed over (#4364), never
-          // looped: one busy scope must not starve every other scope in the pass.
-          if (shipped === budget) {
+          // looped: one busy scope must not starve every other scope in the pass. Read off `left`, not
+          // off `shipped`: a full batch with an event the sink refused ships fewer than the budget.
+          if (left && !left.elsewhere) {
             report.eventDrain!.incomplete += 1;
             await backlog?.handOver(s);
           }
@@ -3508,7 +3512,7 @@ export async function drainScopeEvents(
     if (parsed.success) events.push(parsed.data);
     else refused.push(String((event as { id?: unknown } | null)?.id));
   }
-  const skipped = skippedOf(read.skipped, refused);
+  let skipped = skippedOf(read.skipped, refused);
   if (events.length === 0) return { shipped: 0, skipped };
   // IDs keep rising when the wall clock steps back, so even the first event may be held while an
   // older one later in the batch can ship. Only the events we send may be stamped.
@@ -3528,15 +3532,20 @@ export async function drainScopeEvents(
   // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
   // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
   const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
-  await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
+  const answer = await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
+  const unfit = new Set(answer.refused);
+  const landed = unfit.size === 0 ? due : due.filter((e) => !unfit.has(e.id));
+  if (unfit.size > 0) skipped = skippedOf(read.skipped, [...refused, ...unfit]);
+  // Nothing landed: the batch is all events the lake cannot hold, and there is nothing to stamp.
+  if (landed.length === 0) return { shipped: 0, skipped, ...(held > 0 ? { held } : {}), ...late };
   const stamped = await host.admin.markEventsDrained(
     options.actor,
     input.tenantId,
     input.scopeId,
-    due.map((e) => e.id),
+    landed.map((e) => e.id),
   );
   return {
-    shipped: due.length,
+    shipped: landed.length,
     stamped,
     skipped,
     ...(held > 0 ? { held } : {}),

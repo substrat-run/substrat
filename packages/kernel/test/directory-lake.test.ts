@@ -119,6 +119,10 @@ describe('the directory outbox (K-70)', () => {
     setDirectoryLakeCapture(d.sql, ['access_log'], NOW);
     d.access('A1');
     d.access('A2');
+    // The hosted adapter relies on this during a deploy: an object on older code must refuse the
+    // `{ upToSeq, keep }` form, and delete nothing, rather than ignore the rows to keep.
+    expect(() => ackDirectoryOutbox(d.sql, { upToSeq: 2, keep: [1] } as never)).toThrow('whole number');
+    expect(readDirectoryOutbox(d.sql, 10)).toHaveLength(2);
     expect(ackDirectoryOutbox(d.sql, 1)).toBe(1);
     expect(ackDirectoryOutbox(d.sql, 2)).toBe(1);
     expect(ackDirectoryOutbox(d.sql, 2)).toBe(0);
@@ -250,7 +254,7 @@ describe('the pass phase', () => {
       setDirectoryLakeCapture: async (_a, ds) => setDirectoryLakeCapture(sql, ds, NOW),
       pruneDirectoryLakeWindow: async (_a, ds, before, limit) => pruneDirectoryLakeWindow(sql, ds, before, limit),
       directoryOutbox: async (_a, limit) => readDirectoryOutbox(sql, limit),
-      ackDirectoryOutbox: async (_a, upTo) => ackDirectoryOutbox(sql, upTo),
+      ackDirectoryOutbox: async (_a, upTo, _ref, keep) => ackDirectoryOutbox(sql, upTo, keep),
     }) as Partial<HostAdmin> as HostAdmin;
   const actor = platformActorId.parse('01JCSYSTEM0000000000000000');
   const report = (): DirectoryLakeSweepReport => ({ capture: null, shipped: 0, acked: 0, ref: null });
@@ -275,6 +279,31 @@ describe('the pass phase', () => {
       sink: { ship: async () => { throw new Error('stream down'); } }, capture: ['access_log'],
     }, report())).rejects.toThrow('stream down');
     expect(readDirectoryOutbox(d.sql, 10).map((r) => r.rowKey)).toEqual(['A4']);
+  });
+
+  it('keeps a row the sink refused queued and counted, and ships the rows behind it', async () => {
+    const d = directory();
+    const admin = adminOver(d.sql);
+    const shipped: string[] = [];
+    const sink = {
+      ship: async (rows: DirectoryLakeRow[]) => {
+        const refused = rows.filter((r) => r.rowKey === 'A1');
+        shipped.push(...rows.filter((r) => r.rowKey !== 'A1').map((r) => r.rowKey));
+        return { ref: 'r', ...(refused.length > 0 ? { refused } : {}) };
+      },
+    };
+    const pass = async () => {
+      const out = report();
+      await sweepDirectoryLake(admin, actor, { sink, capture: ['access_log'], batch: 2, batchesPerPass: 5 }, out);
+      return out;
+    };
+    await pass();
+    for (const id of ['A1', 'A2', 'A3']) d.access(id);
+    expect(await pass()).toMatchObject({ shipped: 2, acked: 2, refused: 1 });
+    expect(shipped).toEqual(['A2', 'A3']);
+    expect(readDirectoryOutbox(d.sql, 10).map((r) => r.rowKey)).toEqual(['A1']);
+    // Alone in the outbox it is still said on every pass.
+    expect(await pass()).toMatchObject({ shipped: 0, acked: 0, refused: 1 });
   });
 
   it('a pass whose ship fails prunes nothing, not even an ops failure the lake already holds', async () => {

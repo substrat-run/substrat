@@ -2026,8 +2026,11 @@ export { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary, type AccessSum
 // K-74: the Pipelines event sink, shared by the control plane's drain and a script-side lake writer.
 export {
   createPipelinesEventSink,
+  OUTBOX_LAKE_COLUMNS,
   MAX_REQUEST_BYTES as PIPELINES_MAX_REQUEST_BYTES,
+  pipelineMisfit,
   byteLength as pipelineRowBytes,
   sendPacked,
   type EventRowShape,
+  type PipelineColumn,
 } from './pipelines-sink.js';

@@ -2414,6 +2414,21 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(report.errors).toEqual([]);
   });
 
+  it('stamps every event but the one the sink refused, and counts it as skipped', async () => {
+    const scope = sid();
+    const [first, unfit, behind] = [drained(scope), drained(scope), drained(scope)];
+    const h = eventHost(scope, () => [first, unfit, behind]);
+    const sinkRefusing = (refused: string[]) => ({ ...h, eventSink: { ship: async () => ({ ref: 'lake', refused }) } });
+    const skipped = (...eventIds: string[]) => [{ tenantId: T, scopeId: scope, count: eventIds.length, eventIds }];
+
+    expect((await sweep(sinkRefusing([unfit!.id]))).eventDrain).toMatchObject({ shipped: 2, skipped: skipped(unfit!.id) });
+    expect(h.marked).toEqual([[first!.id, behind!.id]]);
+
+    const all = [first!.id, unfit!.id, behind!.id];
+    expect((await sweep(sinkRefusing(all))).eventDrain).toMatchObject({ shipped: 0, skipped: skipped(...all) });
+    expect(h.marked).toHaveLength(1);
+  });
+
   it('K-69 check mode: leaves a young batch to its scope, ships one its wake missed', async () => {
     const scope = sid();
     const graceMs = 60 * 60_000;
@@ -2460,10 +2475,17 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(await run(3)).toEqual({ scopes: 1, shipped: 2, incomplete: 0 });
     expect(calls).toEqual(['resume true']);
 
+    // Still a full batch when the sink refuses one event of it: the rest behind it is handed over.
+    const ship = h.eventSink.ship;
+    h.eventSink.ship = (async (...args: Parameters<typeof ship>) => ({ ...(await ship(...args)), refused: [batch[0]!.id] })) as never;
+    expect(await run(2)).toMatchObject({ scopes: 1, shipped: 1, incomplete: 1, behindSince: at(2), skipped: [{ count: 1 }] });
+    expect(calls).toEqual(['resume true', 'handOver true stamped=3']);
+    h.eventSink.ship = ship;
+
     running = true;
     expect(await run(2)).toEqual({ scopes: 0, shipped: 0, incomplete: 0, backlogRunning: 1, behindSince: at(1) });
     expect(calls).toEqual(['resume true']);
-    expect([h.shipped.length, h.marked.length]).toEqual([2, 2]);
+    expect([h.shipped.length, h.marked.length]).toEqual([3, 3]);
     // A scope with no events is never asked about.
     expect(await run(2, [])).toEqual({ scopes: 0, shipped: 0, incomplete: 0 });
     expect(calls).toEqual([]);

@@ -5739,8 +5739,9 @@ export interface HostAdmin {
   /**
    * Delete the queued rows up to `upToSeq`, **only after the sink confirmed them**. Records one
    * `drainDirectoryOutbox` admin row with `ref` in the same transaction when anything was deleted.
+   * `keep`: the rows among them the sink refused, which stay queued.
    */
-  ackDirectoryOutbox?(actor: PlatformActorId, upToSeq: number, ref: string): Promise<number>;
+  ackDirectoryOutbox?(actor: PlatformActorId, upToSeq: number, ref: string, keep?: readonly number[]): Promise<number>;
 
   /**
    * One page of the rows a data set held before its capture began, read by rowid after `after`,
