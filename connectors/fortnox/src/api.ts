@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { ConnectorConnection } from '@substrat-run/kernel';
-import { decodeSie } from './sie4.js';
+import type { ConnectorConnection, ConnectorResponse } from '@substrat-run/kernel';
+import { decodeSie, decodeSieStream } from './sie4.js';
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
 // connector pulls in no platform typings, exactly as `connector-scrive` does.
@@ -372,6 +372,25 @@ function asJson(body: string, what: string): unknown {
   }
 }
 
+/** A response's bytes as they arrive, or in one piece from a stand-in that has no stream. */
+async function* chunksOf(res: ConnectorResponse): AsyncGenerator<Uint8Array> {
+  if (!res.body) {
+    yield new Uint8Array(await res.arrayBuffer());
+    return;
+  }
+  const reader = res.body.getReader();
+  let finished = false;
+  try {
+    for (let read = await reader.read(); !read.done; read = await reader.read()) {
+      if (read.value) yield read.value;
+    }
+    finished = true;
+  } finally {
+    // A consumer that stopped early, or a failed read: let the connection go.
+    if (!finished) await reader.cancel().catch(() => {});
+  }
+}
+
 export class FortnoxApi {
   private readonly conn: ConnectorConnection;
   private readonly apiBase: string;
@@ -665,6 +684,17 @@ export class FortnoxApi {
    * which owns the charset decision for the whole connector.
    */
   async sieFile(financialYearId: number): Promise<string> {
+    const res = await this.sieResponse(financialYearId);
+    // PC8/CP437, not latin1 — see `decodeSie`. Fortnox declares it in `#FORMAT`.
+    return decodeSie(await res.arrayBuffer());
+  }
+
+  /** {@link sieFile} as it arrives, decoded and in order, so a year need not be held whole (#4189). */
+  async *sieText(financialYearId: number): AsyncGenerator<string> {
+    yield* decodeSieStream(chunksOf(await this.sieResponse(financialYearId)));
+  }
+
+  private async sieResponse(financialYearId: number): Promise<ConnectorResponse> {
     const res = await this.request(`/sie/4?financialyear=${financialYearId}`);
     if (!res.ok) {
       const body = await res.text();
@@ -674,7 +704,6 @@ export class FortnoxApi {
         body,
       );
     }
-    // PC8/CP437, not latin1 — see `decodeSie`. Fortnox declares it in `#FORMAT`.
-    return decodeSie(await res.arrayBuffer());
+    return res;
   }
 }

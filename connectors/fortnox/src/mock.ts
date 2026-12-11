@@ -315,7 +315,14 @@ export class FortnoxMock {
         status: 200,
         text: async () => text,
         arrayBuffer: async () => bytes.buffer as ArrayBuffer,
-      } as Awaited<ReturnType<FetchLike>>;
+        // Cut where no line ends, as a network does.
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let at = 0; at < bytes.length; at += 997) controller.enqueue(bytes.slice(at, at + 997));
+            controller.close();
+          },
+        }),
+      } as unknown as Awaited<ReturnType<FetchLike>>;
     }
     return this.json({ ErrorInformation: { message: `unmocked path ${path}` } }, 404);
   };
