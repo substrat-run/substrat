@@ -1,0 +1,160 @@
+/** What overlapping pushes of one tenant cost its one builder agent in memory (submitted-source.ts). */
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+import { BuilderAgent } from '../src/agent.js';
+import { MemoryTurns, MEMORY_TURN_MS, stageSnapshot } from '../src/submitted-source.js';
+
+vi.mock('cloudflare:workers', () => ({
+	DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} },
+	RpcTarget: class {}, WorkerEntrypoint: class {}, env: {},
+}));
+/** The build containers, by the name the agent gives them. */
+const containers = vi.hoisted(() => ({ open: (_name: string): unknown => undefined }));
+vi.mock('@cloudflare/sandbox', () => ({ getSandbox: (_ns: unknown, name: string) => containers.open(name), Sandbox: class {} }));
+
+const TENANT = '01J0000000000000000000000T';
+const REVISION = 'a'.repeat(40);
+const buildId = (n: number) => `01J000000000000000000000B${n}`;
+const ok = { stdout: '', stderr: '', exitCode: 0 };
+
+function agent(artifacts: unknown) {
+	const kept = new Map<string, unknown>();
+	const storage = {
+		get: async (key: string) => kept.get(key),
+		put: async (key: string, value: unknown) => void kept.set(key, value),
+		delete: async (keys: string | string[]) => [keys].flat().filter((k) => kept.delete(k)).length,
+		list: async () => new Map(), getAlarm: async () => null, setAlarm: async () => undefined,
+	};
+	return new BuilderAgent({ storage } as never, { ARTIFACTS: artifacts, Sandbox: {} } as never);
+}
+
+/** A build request whose body says when it is first read. */
+function push(n: number, request: object, read: () => void): Request {
+	let body: Uint8Array | undefined = new TextEncoder().encode(JSON.stringify({ slug: 'todo', request: { version: '1.0.0', ...request } }));
+	return new Request('https://builder/internal/build', {
+		method: 'POST',
+		headers: { 'x-substrat-tenant': TENANT, 'x-substrat-build-id': buildId(n) },
+		body: new ReadableStream({
+			pull: (c) => { read(); c.enqueue(body); body = undefined; c.close(); },
+		}, { highWaterMark: 0 }),
+		duplex: 'half',
+	} as RequestInit);
+}
+
+const source = (bytes: number) => ({
+	snapshot: {
+		directory: '.',
+		files: [
+			{ path: 'package.json', base64: btoa('{}') },
+			...Array.from({ length: bytes / 100_000 }, (_, i) => ({ path: `src/f${i}.ts`, base64: 'QUJD'.repeat(25_000) })),
+		],
+	},
+});
+
+setFlagsFromString('--expose-gc');
+const gc = runInNewContext('gc') as () => void;
+const live = () => { gc(); gc(); return process.memoryUsage().heapUsed; };
+
+describe('overlapping pushes of one tenant', () => {
+	it('are read one at a time, each let go once it is on its container, and none waits for a build', async () => {
+		const events: string[] = [];
+		containers.open = (name) => ({
+			exec: async (cmd: string) => {
+				if (cmd.startsWith('cat ')) events.push(`staged ${name.at(-1)}`);
+				return ok;
+			},
+			writeFile: async () => undefined, readFile: async () => '', destroy: async () => undefined,
+		});
+		// No build gets past the first one's checkout, so every other waits in the queue behind it.
+		const builder = agent({ create: () => new Promise(() => undefined), get: () => new Promise(() => undefined) });
+		const SIZE = 10_000_000;
+		// The first to ask builds a pinned revision: it has no source to hand over, so its turn ends as it queues.
+		void builder.fetch(push(0, { revision: REVISION }, () => events.push('read 0')));
+		await vi.waitFor(() => expect(events).toEqual(['read 0']));
+		const before = live();
+		const pushes = [1, 2, 3].map((n) => push(n, source(SIZE), () => events.push(`read ${n}`)));
+		for (const request of pushes.splice(0)) void builder.fetch(request);
+		await vi.waitFor(() => expect(events).toContain('staged 3'), 20_000);
+		expect(events).toEqual(['read 0', 'read 1', 'staged 1', 'read 2', 'staged 2', 'read 3', 'staged 3']);
+		// Three builds wait, and what they hold is less than one source: each source held is at least SIZE.
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(live() - before).toBeLessThan(SIZE / 2);
+	}, 60_000);
+
+	it('are not read while a release is collected', async () => {
+		const events: string[] = [];
+		let collected!: () => void;
+		const reading = new Promise<void>((resolve) => { collected = resolve; });
+		const release: Record<string, string> = { 'index.json': JSON.stringify({ parts: ['origin', 'manifest'].map((name) => ({ name, bytes: 2, chunks: 1 })), dataLoss: null }) };
+		containers.open = () => ({
+			exec: async (cmd: string) => {
+				// The runner left no refusal, and the checkout is a clean repository at REVISION.
+				if (cmd.includes('surface-refusal')) return { ...ok, exitCode: 1 };
+				return { ...ok, stdout: cmd.includes('package.json') ? '{}' : cmd.includes('rev-parse') ? REVISION : '' };
+			},
+			writeFile: async () => undefined, destroy: async () => undefined,
+			readFile: async (path: string) => {
+				if (path.endsWith('index.json')) {
+					events.push('collecting');
+					await reading;
+					events.push('collected');
+				}
+				return release[path.split('/').at(-1)!] ?? btoa('{}');
+			},
+		});
+		const repository = { name: 'project-1', remote: 'https://acct.artifacts.cloudflare.net/project-1.git' };
+		const builder = agent({
+			create: async () => repository,
+			get: async () => ({ info: async () => repository, createToken: async () => ({ plaintext: 'token' }), [Symbol.dispose]: () => undefined }),
+		});
+		const built = builder.fetch(push(1, source(0), () => events.push('read 1')));
+		await vi.waitFor(() => expect(events).toContain('collecting'), 20_000);
+		const next = builder.fetch(push(2, source(0), () => events.push('read 2')));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		collected();
+		expect((await built).status).toBe(200);
+		await next;
+		expect(events.slice(0, 4)).toEqual(['read 1', 'collecting', 'collected', 'read 2']);
+	}, 60_000);
+});
+
+describe('a turn', () => {
+	it('that is never given back ends by itself, and the order asked is kept', async () => {
+		expect(MEMORY_TURN_MS).toBe(60_000);
+		const turns = new MemoryTurns(20);
+		const order: number[] = [];
+		await turns.take(); // never ended: a client that stopped sending
+		await Promise.all([1, 2].map(async (n) => { const end = await turns.take(); order.push(n); end(); end(); }));
+		expect(order).toEqual([1, 2]);
+	});
+});
+
+describe('a staged snapshot', () => {
+	it('is the exact JSON of the tree, in bounded parts that never split a surrogate pair', async () => {
+		const files = new Map<string, string>();
+		const longest: number[] = [];
+		// A sandbox's disk holds UTF-8, where half a surrogate pair becomes U+FFFD.
+		const asWritten = (text: string) => new TextDecoder().decode(new TextEncoder().encode(text));
+		const sandbox = {
+			writeFile: async (path: string, content: string) => { longest.push(content.length); files.set(path, asWritten(content)); },
+			exec: async (cmd: string) => {
+				const [, from, to] = /^cat (.+) > '([^']+)' && rm -f /.exec(cmd)!;
+				const parts = [...from!.matchAll(/'([^']*)'/g)].map((m) => m[1]!);
+				files.set(to!, parts.map((p) => files.get(p)!).join(''));
+				for (const p of parts) files.delete(p);
+				return ok;
+			},
+		};
+		const snapshot = {
+			files: Array.from({ length: 40 }, (_, i) => ({ path: `src/𝔣"${i}.ts`, base64: btoa(`export const v${i} = ${i};`), executable: i % 2 === 0, sha256: undefined })),
+			directory: '.',
+		};
+		for (const part of [7, 8, 500, 1_000_000]) {
+			longest.length = 0;
+			await stageSnapshot(sandbox as never, '/build/snapshot.json', snapshot, part);
+			expect(files).toEqual(new Map([['/build/snapshot.json', JSON.stringify(snapshot)]]));
+			expect(Math.max(...longest)).toBeLessThanOrEqual(part);
+		}
+	});
+});

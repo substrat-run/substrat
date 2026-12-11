@@ -102,18 +102,6 @@ describe('the hosted agent uses it', () => {
 		expect(build).not.toMatch(/if \(this\.#busy\) return refuse/);
 	});
 
-	it('a waiting build has already let go of the submitted snapshot', () => {
-		// Tens of MB per monorepo: held across the wait, every queued build would keep one in
-		// this DO's memory. It goes to the build's sandbox, and out of `request`, first.
-		const build = between('async #build(', 'async #cachedSnapshot(');
-		const queued = build.indexOf('this.#builds.run(');
-		const dropped = build.indexOf('request = { ...request, snapshot: undefined }');
-		expect(dropped).toBeGreaterThan(build.indexOf("writeSandboxFile(sb, '/build/snapshot.json'"));
-		expect(dropped).toBeGreaterThan(-1);
-		expect(dropped).toBeLessThan(queued);
-		expect(build.slice(queued)).not.toMatch(/request\.snapshot/);
-	});
-
 	it('no busy refusal goes out without its occupant', () => {
 		expect(agent).not.toMatch(/refuse\(409, '?project operation already in progress/);
 		expect(agent).not.toMatch(/refuse\(409, BUILD_BUSY\)/);
