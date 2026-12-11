@@ -53,6 +53,19 @@ re-provisioned; the target rechecks peer admission, the operation allowlist and 
 switch on each call. Cutting off the peer takes effect on its next call and survives
 re-provisioning.
 
+**A call may name the scope it means.** Where the target app has several installs in the tenant, or
+child scopes under one, pass the scope's id:
+
+```ts
+await peerClient('acme/crm').invoke('customer/list', { limit: 50 }, { scopeId: storeId });
+```
+
+The call reaches that scope or is refused with `not_found`, and is never answered by another scope.
+The refusal reads the same whether the scope does not exist, is another app's, or is outside the
+caller's peer binding: a bound app may name the install it is bound to and the scopes under it. A
+call without `scopeId` reaches the bound install, or the app's home scope. `door.peerAs` takes the
+same option. A queued request names no scope.
+
 **Two scopes still mean two commits.** A successful CRM write is not undone if the
 board-room's later write fails. Design a multi-app workflow around durable requests and
 observable outcomes; do not treat a chain of calls as one transaction.
