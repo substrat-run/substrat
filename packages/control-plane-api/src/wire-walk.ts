@@ -169,7 +169,7 @@ export interface WireWalkDeps {
    */
   readonly downChannel?: WireDownChannelVerdict;
   /**
-   * What a script's own cutover counts and their window hold against `signed-only` (`wireScriptCutoverHolds`, `wireScriptWindowHolds`), asked of
+   * What a script's own cutover counts and their window hold against `signed-only` (`wireScriptCutoverHolds`, `wireScriptWindow`), asked of
    * each script not `signed-only` yet, and only while the pass gives it. One already `signed-only` is
    * not judged on its counts again: taking it back is the setting, a person's act.
    */

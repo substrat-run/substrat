@@ -502,8 +502,10 @@ up-channel still uses it, and only step 7 withdraws it.
   script that wrote no line is not held by its lines. Test and production write to one log store, and a version id
   belongs to one of them, so neither holds the other.
 - **The window must say something about the script.** The version it runs has to have run for the whole
-  window (counted from its last promote, or its push for a script nothing promotes), and no schedule the
-  app declares may run less often than the window is long. So after a rebuild round a day's window waits a
+  window on that script: counted from the last serve that put it there (a promote, a release into an
+  earlier major, or a named environment's serve, which may name a version pushed long before), or from its
+  push for a version's own script. And no schedule the app declares may run less often than the window is
+  long; a script whose stored manifest does not parse is held by name, since its schedules are not known. So after a rebuild round a day's window waits a
   day, and an app with a weekly job waits for a pass over the week, held by name meanwhile.
 - **The window is read by the hour.** The log store estimates a long window's counts and answers an hour's
   exactly, so the gate reads each hour and adds them up; an hour still estimated is read in halves, and

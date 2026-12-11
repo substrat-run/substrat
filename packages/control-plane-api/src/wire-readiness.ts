@@ -39,7 +39,7 @@
 import { instant, z, WIRE_UP_CALLS, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindowHolds, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
+import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
@@ -461,6 +461,7 @@ export async function wireReadinessReport(
     return records.held.get(script.deploymentRef);
   };
 
+  const windowOf = wireScriptWindow(admin, actor, new Date(), cutover.hours);
   const judge = async (script: InventoryScript): Promise<WireReadinessScript> => {
     const stored = await recordOf(script);
     const named = (reason: string): WireBlocker => ({ kind: 'script', deploymentRef: script.deploymentRef, vertical: script.vertical, reason });
@@ -499,7 +500,7 @@ export async function wireReadinessReport(
     const countHolds =
       record.state === 'signed-only'
         ? []
-        : [...wireScriptCutoverHolds(counts, script, cutover.hours), ...(verifies && usable ? await wireScriptWindowHolds(admin, actor, script, new Date(), cutover.hours) : [])];
+        : [...wireScriptCutoverHolds(counts, script, cutover.hours), ...(verifies && usable ? await windowOf(script) : [])];
     if (verifies && (flipped || usable)) for (const reason of countHolds) signedOnly.push(named(reason));
     // What a walk gives it now, judged on what its record says its bundle carries and on those counts.
     const given = await wireUploadGiven(

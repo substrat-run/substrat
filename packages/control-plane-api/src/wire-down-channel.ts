@@ -18,7 +18,7 @@
  * Then each script not yet `signed-only`, in every pass, and never again once it is:
  *
  * - its own bundle can serve it (`wireSignedOnlyHolds`);
- * - the window says something about it (`wireScriptWindowHolds`): its version has run for all of it, and no
+ * - the window says something about it (`wireScriptWindow`): its version has run for all of it, and no
  *   schedule of its is slower;
  * - the cutover criterion (§8) over its own lines (`wireScriptCutoverHolds`): in the window, no legacy
  *   acceptance, no `dual-mismatch`, no `fault` and no refusal, read on `reason` whatever the outcome,
@@ -36,10 +36,11 @@
  *
  * Every sentence here is fixed, naming at most a setting or a count; never a key, a key id or a tenant.
  */
-import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type AdminLogEntry, type PlatformActorId } from '@substrat-run/contracts';
+import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type AdminLogEntry, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import { WIRE_OUTCOMES, wireVerificationKeys } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { wireKeysRolloutOf, wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
+import type { InventoryScript } from './wire-walk.js';
 
 /** What the down-channel setting asks for. */
 export type WireDownChannel = 'dual' | 'signed-only';
@@ -261,40 +262,68 @@ export const WIRE_SCRIPT_WINDOW_HOLDS = {
   noVersion: 'the version it runs is not known, so how long it has run is not either',
   young: 'the version it runs has run for less than the window the counts cover',
   schedule: 'a schedule of its runs less often than the window the counts cover, so the window may hold no run of it',
+  manifest: 'the manifest stored for the version it runs does not parse, so how often its schedules run is not known',
 } as const;
 
 /**
  * What the window itself holds against one script (K-58 as amended): its version has to have run for all
  * of it, and it has to be as long as the app's slowest schedule, up to the longest window. Without these
  * a script pushed an hour ago, or a weekly job that has not run, would pass on counts that say nothing.
+ *
+ * A version's own script runs it from its push. Any other is served one, and a serve may name a version
+ * pushed or promoted long before: a named environment's does, and so does a release into an earlier
+ * major, which no channel records. So the admin rows of the serves themselves are read, which the
+ * directory writes with the serving record in one transaction: a row in the window that put this version
+ * on this script says it is young, and none says it was there before the window began. Each tenant's rows,
+ * and the platform's, are read once for the whole pass.
  */
-export async function wireScriptWindowHolds(
+export function wireScriptWindow(
   admin: HostAdmin,
   actor: PlatformActorId,
-  script: { readonly vertical: string; readonly versionId: string | null; readonly kind: 'serving' | 'version' },
   now: Date,
   hours: number,
-): Promise<string[]> {
+): (script: Pick<InventoryScript, 'vertical' | 'deploymentRef' | 'versionId' | 'kind' | 'tenantId'>) => Promise<string[]> {
   const H = WIRE_SCRIPT_WINDOW_HOLDS;
-  const { vertical, versionId } = script;
-  if (versionId === null) return [H.noVersion];
-  const [promotes, version, manifest] = await Promise.all([
-    script.kind === 'serving' ? admin.listChannelHistory(actor, vertical, 'prod', { limit: WIRE_PROMOTES_READ }) : [],
-    admin.getVersion(actor, versionId, vertical),
-    admin.versionManifest(actor, vertical, versionId),
-  ]);
-  // Newest first: when it last went live. An earlier major's or an environment's has no promote here, and is as old as its push.
-  const since = promotes.find((p) => p.versionId === versionId)?.at ?? version?.createdAt;
-  if (!since) return [H.noVersion];
-  const slowest = Math.max(0, ...(manifest ? (storedDeployManifest.parse(JSON.parse(manifest)).schedules ?? []).map((s) => s.cadence.everyMinutes / 60) : []));
-  return [
-    ...(now.getTime() - Date.parse(since) < hours * 3_600_000 ? [H.young] : []),
-    ...(Math.min(slowest, WIRE_CUTOVER_WINDOW_HOURS_MAX) > hours ? [H.schedule] : []),
-  ];
+  const began = now.getTime() - hours * 3_600_000;
+  const key = (ref: unknown, versionId: unknown) => JSON.stringify([ref, versionId]);
+  const reads = new Map<TenantId | null, Promise<Set<string>>>();
+  const servedSince = (tenantId: TenantId | null): Promise<Set<string>> => {
+    const read =
+      reads.get(tenantId) ??
+      admin
+        .auditLog(actor, { ...(tenantId ? { tenantId, action: 'setEnvironmentServing' } : { action: 'setVerticalServing' }), since: new Date(began).toISOString() })
+        .then((rows) => new Set(rows.map((r) => servedRow.safeParse(r.after)).flatMap((p) => (p.success ? [key(p.data.ref, p.data.versionId)] : []))));
+    reads.set(tenantId, read);
+    return read;
+  };
+  return async ({ vertical, deploymentRef, versionId, kind, tenantId }) => {
+    if (versionId === null) return [H.noVersion];
+    const [version, manifest, served] = await Promise.all([
+      admin.getVersion(actor, versionId, vertical),
+      admin.versionManifest(actor, vertical, versionId),
+      kind === 'serving' ? servedSince(tenantId ?? null) : null,
+    ]);
+    if (!version) return [H.noVersion];
+    const schedules = manifest === null ? [] : schedulesOf(manifest);
+    const slowest = Math.max(0, ...(schedules ?? []).map((s) => s.cadence.everyMinutes / 60));
+    return [
+      ...(Date.parse(version.createdAt) > began || served?.has(key(deploymentRef, versionId)) ? [H.young] : []),
+      ...(schedules === null ? [H.manifest] : []),
+      ...(Math.min(slowest, WIRE_CUTOVER_WINDOW_HOURS_MAX) > hours ? [H.schedule] : []),
+    ];
+  };
 }
 
-/** How many promotes back the running version is looked for. */
-const WIRE_PROMOTES_READ = 20;
+const servedRow = z.object({ ref: z.string(), versionId: z.string() });
+
+/** The schedules a stored manifest declares, or `null` for one that does not parse: it holds its own script, never the page. */
+function schedulesOf(manifest: string) {
+  try {
+    return storedDeployManifest.parse(JSON.parse(manifest)).schedules ?? [];
+  } catch {
+    return null;
+  }
+}
 
 /** How many walk rows are read for the newest applied pass. */
 export const WIRE_DOWN_CHANNEL_ROWS = 50;

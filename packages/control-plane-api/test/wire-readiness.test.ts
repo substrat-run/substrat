@@ -15,7 +15,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { LIST_PAGE_MAX, platformActorId, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import { WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { createWfpUploader, deploymentRefFor, DEV_ACTOR_HEADER, stableDeploymentRefFor, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import {
@@ -31,7 +31,7 @@ import {
 import type { ScriptBinding, WireSettingsApi } from '../src/wire-settings.js';
 import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
 import { WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUploadSettings } from '../src/wire-upload.js';
-import { WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow } from '../src/wire-down-channel.js';
+import { wireScriptWindow, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow } from '../src/wire-down-channel.js';
 import type { ObservabilityReader } from '../src/observability.js';
 import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
@@ -195,9 +195,9 @@ describe('the readiness report', () => {
   const hoursPass = (hours: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + hours * 3_600_000 + 1_000 });
 
   /** A live scope bound to a version, as a preview of it is: what makes that version's script live. */
-  const bindTo = async (tenant: TenantId, vertical: string, versionId: string) => {
+  const bindTo = async (tenant: TenantId, vertical: string, versionId: string, tag = ulid().toLowerCase()) => {
     const id = scopeId.parse(ulid());
-    await host.provisionScope(person, { tenantId: tenant, scopeId: id, vertical, kind: 'preview', slug: id.toLowerCase() });
+    await host.provisionScope(person, { tenantId: tenant, scopeId: id, vertical, kind: 'preview', slug: previewScopeSlug(vertical, tag) });
     await host.admin.activateScope(person, tenant, id);
     await host.admin.bindScopeVersion(person, tenant, id, versionId);
     return id;
@@ -681,6 +681,34 @@ describe('the readiness report', () => {
     const held = async (hours: string) => ((await (await post(over(hours), '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass).scripts.map((s) => s.signedOnlyHeld);
     expect(await held('2')).toEqual(v.scripts.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.schedule]));
     expect(await held('3')).toEqual(v.scripts.map(() => undefined));
+  });
+
+  it('a version is as old on a script as the serve that put it there, however long ago it was pushed or promoted', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'flip-served');
+    const [servingRef, servedRef] = v.scripts as [string, string];
+    const versionId = (await recordOf(v.slug, servingRef)).versionId!;
+    const environment = { tenantId: tenants.at(-1)!, vertical: v.slug, name: 'staging' };
+    await bindTo(environment.tenantId, v.slug, versionId, 'staging');
+    await host.admin.defineEnvironment(person, environment);
+    const own = { vertical: v.slug, versionId, kind: 'serving' } as const;
+    const all = [{ ...own, deploymentRef: servingRef }, { ...own, deploymentRef: `${servingRef}_e1`, tenantId: environment.tenantId }, { ...own, deploymentRef: servedRef, kind: 'version' as const }];
+    const held = async () => {
+      const windowOf = wireScriptWindow(host.admin, person, new Date(), 2);
+      return Promise.all(all.map((script) => windowOf(script)));
+    };
+    // Ten hours on, the version is served again into both: no promote, and a push long past.
+    hoursPass(10);
+    const state = { versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' };
+    await host.admin.setEnvironmentServing(person, environment, { ...state, ref: `${servingRef}_e1` }, null);
+    await host.admin.setVerticalServing(person, v.slug, { ...state, ref: servingRef });
+    hoursPass(1);
+    expect(await held()).toEqual([[WIRE_SCRIPT_WINDOW_HOLDS.young], [WIRE_SCRIPT_WINDOW_HOLDS.young], []]);
+    hoursPass(1);
+    expect(await held()).toEqual([[], [], []]);
+    // A stored manifest that does not parse holds its scripts by name, and fails no page.
+    vi.spyOn(host.admin, 'versionManifest').mockResolvedValue('{');
+    expect(await held()).toEqual(all.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.manifest]));
   });
 
   it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {

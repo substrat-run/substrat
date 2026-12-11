@@ -557,7 +557,7 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireUploadFor, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindowHolds, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -20536,6 +20536,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const counts =
       wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await readWireCounts(wireCountsOf(options), new Date(), hours) : undefined;
     const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
+    const windowOf = wireScriptWindow(c.var.admin, actor, new Date(), hours);
     const downChannel = {
       asked: flip.asked,
       admitted: flip.admitted,
@@ -20555,7 +20556,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           settings: options.wireUpload,
           downChannel: flip.verdict,
           ...(counts
-            ? { scriptHolds: async (script) => [...wireScriptCutoverHolds(counts, script, hours), ...(await wireScriptWindowHolds(c.var.admin, actor, script, new Date(), hours))] }
+            ? { scriptHolds: async (script) => [...wireScriptCutoverHolds(counts, script, hours), ...(await windowOf(script))] }
             : {}),
           api,
           ...(options.fetchVerticalModules ? { fetchModules: options.fetchVerticalModules } : {}),
