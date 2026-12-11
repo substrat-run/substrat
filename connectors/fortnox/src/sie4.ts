@@ -41,6 +41,9 @@ export const CP437_HIGH =
   '\u03b1\u00df\u0393\u03c0\u03a3\u03c3\u00b5\u03c4\u03a6\u0398\u03a9\u03b4\u221e\u03c6\u03b5\u2229' +
   '\u2261\u00b1\u2265\u2264\u2320\u2321\u00f7\u2248\u00b0\u2219\u00b7\u221a\u207f\u00b2\u25a0\u00a0';
 
+/** How many bytes {@link decodeSie} turns into text at a time: few enough to be one call's arguments. */
+export const DECODE_BLOCK_BYTES = 8192;
+
 /**
  * Decode a SIE file's bytes, honouring the charset it declares in `#FORMAT`.
  *
@@ -81,13 +84,16 @@ export function decodeSie(bytes: ArrayBuffer | Uint8Array): string {
     );
   }
 
-  let out = '';
-  for (const byte of view) {
-    // The index is provably in range (0x00–0x7F took the other branch), so the
-    // fallback is unreachable; it is here only because the compiler cannot see that.
-    out += byte < 0x80 ? String.fromCharCode(byte) : (CP437_HIGH[byte - 0x80] ?? '\ufffd');
+  // In blocks, never `out += character`: V8 links a node per append, all of them alive until the
+  // string is flattened, so a 2 MB file held 40 MB of a Worker's 128 MB (#4189).
+  const blocks: string[] = [];
+  for (let at = 0; at < view.length; at += DECODE_BLOCK_BYTES) {
+    const codes = Uint16Array.from(view.subarray(at, at + DECODE_BLOCK_BYTES), (byte) =>
+      byte < 0x80 ? byte : CP437_HIGH.charCodeAt(byte - 0x80),
+    );
+    blocks.push(String.fromCharCode(...codes));
   }
-  return out;
+  return blocks.join('');
 }
 
 /** A parsed `#KONTO` — the chart of accounts. */

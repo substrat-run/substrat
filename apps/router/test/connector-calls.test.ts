@@ -124,13 +124,19 @@ describe('ConnectorCalls', () => {
   it.each([
     ['probe', { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }],
     ['sweep-connection (#3376)', { role: 'sweep-connection', provider: 'acme.docbox', connection: CONNECTION, bindings: [BINDING], state: [] }],
-  ])('dispatches a connection-level %s on the probe path with an empty scope, so egress gives it no scope identity', async (_, request) => {
+  ])('dispatches a connection-level %s on the probe path with an empty scope and the connection it is for, its only identity at egress', async (_, request) => {
     const ns = dispatch(() => new Response('upstream exploded', { status: 500 }));
     const out = await call({ DISPATCH: ns }, target({ scopeId: null }), request);
     // Status passes through; a body that is not JSON comes back as null.
     expect(out).toEqual({ status: 500, body: null });
-    expect((ns.seen()[0]!.outbound!.OUTBOUND_POLICY as { scope: string }).scope).toBe('');
+    expect(ns.seen()[0]!.outbound!.OUTBOUND_POLICY).toMatchObject({ scope: '', connection: CONNECTION.id });
     expect(new URL(ns.seen()[0]!.request!.url).pathname).toBe(CONNECTOR_PROBE_PATH);
+  });
+
+  it('names no connection for a probe-candidate, which is made before one exists (#3476)', async () => {
+    const ns = dispatch();
+    await call({ DISPATCH: ns }, target({ scopeId: null }), { role: 'probe-candidate', provider: 'acme.docbox', secret: { user: 'u' } });
+    expect(ns.seen()[0]!.outbound!.OUTBOUND_POLICY).not.toHaveProperty('connection');
   });
 });
 

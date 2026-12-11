@@ -108,33 +108,3 @@ export function declaredCallState(input: {
   if (entry.calls === 'off') return { state: 'switched-off', vertical, scopeId, switchedOff: entry.switchedOff };
   return { state: 'allowed', vertical, scopeId };
 }
-
-/** The one-line sentence each state is shown as — a tenant's words, never the tuple store's. */
-export function declaredCallLine(entry: DeclaredCallState): string {
-  switch (entry.state) {
-    case 'not-installed':
-      return `Not installed here — this app declares it calls ${entry.vertical}, and you do not run one.`;
-    case 'ambiguous':
-      return `${entry.count} active instances of ${entry.vertical} — calls are refused until one target can be resolved.`;
-    case 'bound-unavailable':
-      return `The bound instance of ${entry.vertical} is unavailable — rebind or clear the choice.`;
-    case 'not-declared':
-      return `The current version does not declare calls to ${entry.vertical}; its old binding can be cleared.`;
-    case 'allowed':
-      return `Grants are active at ${entry.vertical}. Its manifest separately decides which operations this app may invoke.`;
-    case 'switched-off':
-      return `Switched off — ${entry.vertical} refuses this app's calls until you let it back in.`;
-    case 'no-grant':
-      return `${entry.vertical} grants this app nothing — its calls are refused at the door. Either its version does not declare this app as a peer, or its install predates the version that does and is reconciled on the platform's regular pass after a promote (\`substrat scope provision\` does it now).`;
-    case 'unreadable':
-      return `Could not read where this stands at ${entry.vertical}: ${entry.message}`;
-  }
-}
-
-/**
- * Ambiguous targets, missing grants and unreadable positions need attention. An absent
- * target is an ordinary install state and does not — see the module comment.
- */
-export function declaredCallNeedsAttention(entry: DeclaredCallState): boolean {
-  return entry.state === 'ambiguous' || entry.state === 'bound-unavailable' || entry.state === 'no-grant' || entry.state === 'unreadable';
-}
