@@ -194,6 +194,7 @@ import type {
   TenantStatus,
   Page,
   CountedPage,
+  PositionedPage,
   FreshnessSpec,
   EntityHistoryInput,
   EventFacetInput,
@@ -314,6 +315,8 @@ export interface PageParams {
   readonly filters?: Readonly<Record<string, unknown>>;
   /** Also count the filtered set — the declaration's `total`, passed through. */
   readonly total?: boolean;
+  /** Also answer `position` (K-75) — the declaration's `position`, passed through. */
+  readonly position?: boolean;
   /**
    * Which rows of an archivable entity (#119): `active` when unset, `archived` to read the
    * archive. Refused for an entity that declares no archive. The bin is `ctx.pageTrashed`.
@@ -634,7 +637,7 @@ export interface OperationContext {
    * already applied by `operationInputsOf`. A cursor replayed under another sort
    * or order throws `CursorMismatch` (`reason: 'cursor_restart'`) — #2001, K-44.
    */
-  page<T>(entityType: string, params: PageParams): Page<T> | CountedPage<T>;
+  page<T>(entityType: string, params: PageParams): Page<T> | CountedPage<T> | PositionedPage<T>;
   /**
    * Read one of the tenant's currently-held entitlements at request time (#304) — the
    * sanctioned way a hosted vertical gates a feature or enforces its own quota WITHOUT a
@@ -801,7 +804,7 @@ export interface OperationContext {
    * short; the walk still ends only at a null `nextCursor`. No `total`: a count over rows the
    * caller cannot see would disclose them.
    */
-  pageTrashed<T>(entityType: string, params: Omit<PageParams, 'view' | 'total'>): Promise<Page<T>>;
+  pageTrashed<T>(entityType: string, params: Omit<PageParams, 'view' | 'total' | 'position'>): Promise<Page<T>>;
   /** `ctx.search` over the trash, the declared trash key checked per hit (#119). */
   searchTrashed(entityType: string, term: string, options?: Omit<SearchOptions, 'view'>): Promise<SearchHit[]>;
   /**

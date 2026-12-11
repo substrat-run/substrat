@@ -175,6 +175,7 @@ import {
   type SwitchSql,
   type OutboxSubscriber,
   OUTBOX_PRUNED_DDL,
+  streamPosition,
   outboxSubscribersOf,
   pruneDrainedOutbox,
   type SwitchedOff,
@@ -13351,11 +13352,13 @@ function scopeClass(
           // `pageOf`'s rule, and each row's own cursor when asked (#2073).
           const mint = (row: T) =>
             cursorOf(row as Record<string, unknown>, q.sortColumn, plan.idColumn, q.order, q.view);
-          if (!params.total) return pageOf(rows as T[], limit, mint, params.rowCursors);
+          // K-75: read in the same synchronous step as the rows, so no event falls between them.
+          const at = params.position ? { position: streamPosition({ sql: doSpineSql(sql) }, params) } : {};
+          if (!params.total) return { ...pageOf(rows as T[], limit, mint, params.rowCursors), ...at };
           const counted = sql
             .exec(q.countSql, ...q.countParams)
             .toArray() as unknown as { n: number }[];
-          return countedPageOf(rows as T[], limit, mint, counted[0]?.n ?? 0, params.rowCursors);
+          return { ...countedPageOf(rows as T[], limit, mint, counted[0]?.n ?? 0, params.rowCursors), ...at };
         },
         /**
          * Delegate a permission this caller holds onto one entity — see the

@@ -1471,6 +1471,7 @@ export const INDEX_VALUE_EXPORTS = [
   'storeOnBehalfUnverifiable',
   'storesFencedRefusal',
   'strandJudgmentsOf',
+  'streamPosition',
   'subjectErasureClaimParams',
   'subjectGrantState',
   'sumCostDayRows',

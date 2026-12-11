@@ -136,6 +136,7 @@ nextCursor }` out. `ListPage` (`limit`, `cursor`, `order` — the kernel-side pa
 unset limit meaning *unbounded* for an internal caller), `listPageQuery` /
 `ListPageQuery` (the HTTP query, which always defaults a page), `Page<T>` and
 `CountedPage<T>` (`total`, opt-in per operation because it is a second query),
+`PositionedPage<T>` (`position`, opt-in: where the event stream stood at the first page, K-75),
 `pageOf` / `countedPageOf` / `mapPage` / `isPage` / `pageSchema`, `listLimitOf`
 (`LIST_PAGE_DEFAULT` 20, `LIST_PAGE_MAX` 200 — one resolution for the HTTP layer,
 `ctx.page` and handler-composed reads), the `Link` and `X-Total-Count` headers
