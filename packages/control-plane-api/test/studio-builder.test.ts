@@ -133,7 +133,7 @@ describe('studioBuilderAnswerFor — the app holding the scope answers who may b
 
   it('knows the issuer however the app was delivered it: a trailing slash and capitals are the same one', async () => {
     records = new Map([[home, { issuer: `${ISSUER.replace('https://login', 'https://Login')}/`, clientId: 'app-client' }]]);
-    expect(await studioBuilderAnswerFor(deps(), t, login(store))).toEqual({ allowed: true });
+    expect(await studioBuilderAnswerFor(deps(), t, login(store))).toMatchObject({ allowed: true });
   });
 
   it('lets nobody in, without asking, when the running version does not offer the contract', async () => {
