@@ -14,10 +14,6 @@ tracking: ["#3161", "#3436"]
 > **Proposed 2026-12-11**, from [rfc/one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md) §5.6.
 > The questions below are the owner's. What is built is in
 > [target-architecture.md](../target-architecture.md) §3, and only there.
->
-> **Owner decision 2026-12-11: a call that carries the person's own token may write directly.** It amends
-> [D-90](./D-090-a-write-in-another-app-is-queued-in-the-caller-s-transaction-and-a-command-answers-done-accepted-or-refused.md),
-> and it stands whatever the answers to the questions are.
 
 **An app calls another as itself, or as the person signed in to it.** The dependency says which, per
 contract, and as itself is the default (D-89). Both work the same way whichever app is the plugin and
@@ -36,9 +32,11 @@ its own server, and could trade it while the person is away, for as long as thei
 Only a schedule with no session behind it is ruled out by the token. What bounds a caller that breaks
 the rule is the keys the receiving app delegates to it.
 
-**Such a call may write directly.** It is made by the app's host code, with no transaction open. It
-rests on the rule above and on the delegated keys. A write from module code, or as the app, stays queued
-(D-90).
+**Such a call may write directly, except from a plugin by another author.** D-90 queues a write between
+apps. A call with the person's token is made by host code with no transaction open, so it may write
+without the queue (Q5). A plugin whose owner is not its host's may only read in the host as the person.
+It writes there as itself, through the queue. That limit stands until the platform can prove that the
+person is present. A write from module code, or as the app, stays queued.
 
 **The receiving app decides who the person is, and what they may do.** It verifies the token itself. An
 app that owns its people reads its own directory. An app that takes its people from a host asks the
@@ -92,10 +90,14 @@ that one can be asked without a setting.
 there, store B's would take away the roles store A's gave, and two calls at once could each run with the
 other's.
 
-**A queue is the wrong place for a person's token.** A queued write would have to keep a person's token, or write
-without the person. What remains is the trust above: the calling app holds the means to act for someone
-who is away. The receiving app's `delegations` is where that is limited, and it is in the permission
-diff.
+**A queue is the wrong place for a person's token.** A queued write would have to keep the token, or
+write without the person. So a direct write is the only one that is theirs in the host's own checks.
+
+**A direct write rests on trusting the calling app's code.** That app can act for someone who is away. A
+host and its plugin by one owner already share that trust, and a host decides who its plugin's people
+are anyway. A plugin by another author does not have it, and under D-89 the host does not name its
+plugins, so its declaration cannot tell one author from another. The owner of the app is a fact the
+registry holds. The limit can be lifted later without breaking an app. Adding it later would break them.
 
 **A fall-back to another scope is a silent wrong answer.** The caller named a scope because it means the
 data in it. Data from another install of the same app has the right shape and belongs to someone else.
@@ -110,6 +112,8 @@ data in it. Data from another install of the same app has the right shape and be
   receiving app would take a role from the body of a request.
 - **A person is admitted by the plugin once, for all installs of the host.** It is simpler, and it
   gives a person removed in one store the answer another store gave.
+- **Any app may write directly as the person.** It is one rule instead of two, and it lets an
+  author the host does not know write as a person who is away.
 - **The scope is part of the operation's input.** Then each app checks it by hand, and one that
   forgets reads the wrong scope.
 
@@ -122,7 +126,8 @@ data in it. Data from another install of the same app has the right shape and be
   person contract's questions to that install. Today it passes on a depth and no scope.
 - A dependent keeps answers, erasures included, per calling install. The scope host takes a call's
   roles with the call, where today it reads only seated ones.
-- D-90's refusal of a synchronous command lets a call with a person's verified token through.
+- D-90's refusal of a synchronous command lets a call with a person's verified token through, unless the
+  caller is a plugin whose owner is not its host's.
 - `demos/notes` reads a list of `demos/todo` as the person, in place of the question it asks as itself.
 - All of it is off for an app until it declares a use. No app changes by upgrading.
 
@@ -134,3 +139,4 @@ data in it. Data from another install of the same app has the right shape and be
 | Q2 | Is what one install of a host says about a person kept for calls from its other installs? | No. The answer holds for calls from that install, and its roles for the one call. They are not seated, which amends K-63 |
 | Q3 | May a bound caller name another install than the one it is bound to? | No. The binding is the tenant's choice of install. The one exception is the question above: who the person is, asked of the install whose call it is serving |
 | Q4 | Is a person the same principal in a plugin whichever of the host's installs called it? (#3436) | Only where the host gives them the same id in each. The plugin takes the id it is answered and does not match people across installs itself: with two ids they own separate rows, and each install's erasure reaches its own |
+| Q5 | May a call that carries the person's own token write directly, where D-90 queues a write between apps? The token proves that the person signed in to the calling app and that their session there still lives. It does not prove that they are at the screen: an app that breaks the rule could write for someone who is away, within the keys the receiving app delegates to it | Yes between a host and a plugin by one owner, and from a host to its plugins. A plugin by another author gets reads only as the person, until the platform can prove presence. This amends D-90 |
