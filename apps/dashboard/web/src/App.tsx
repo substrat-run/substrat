@@ -596,6 +596,8 @@ export function App() {
   } | null>(null);
   const promoteRound = useRef(0);
 
+  // A deleted app whose data the plane kept: it stays up until closed, since the team has an id to quote.
+  const [dataKept, setDataKept] = useState<{ app: AppRow; why: string } | null>(null);
   const deletingRef = useRef(false);
   const deleteApp = useCallback(
     async (app: AppRow) => {
@@ -605,8 +607,13 @@ export function App() {
       try {
         if (DEV_MOCK) setApps((a) => a.filter((x) => x.id !== app.id));
         else {
-          await teamClient().removeApp({ id: app.id });
+          const { dataKept: why } = await teamClient().removeApp({ id: app.id });
           await reloadApps();
+          if (why !== undefined) {
+            go('/apps');
+            setDataKept({ app, why });
+            return;
+          }
         }
         go('/apps');
         setToast({ status: 'success', title: `${app.name} deleted`, detail: 'Its hostname is offline; audit history is retained.' });
@@ -1341,6 +1348,16 @@ export function App() {
           <Input label="Team name" placeholder="Acme Inc" value={newTeamName} onChange={(e) => setNewTeamName(e.target.value)} />
         </div>
       </Dialog>
+
+      <Dialog
+        open={dataKept !== null}
+        title={dataKept ? `${dataKept.app.name} is offline, but its data is kept` : ''}
+        {...(dataKept ? { description: dataKept.why } : {})}
+        confirmLabel="Copy app id"
+        cancelLabel="Close"
+        onConfirm={() => void navigator.clipboard?.writeText(dataKept?.app.app_scope_id ?? '')}
+        onCancel={() => setDataKept(null)}
+      />
 
       {choiceAsk && (
         <InstallChoiceDialog
