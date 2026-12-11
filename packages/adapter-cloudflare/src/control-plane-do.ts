@@ -121,6 +121,11 @@ import {
   connectionsLiveIndexHasOwner,
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
+  contractBindingTargetsIn,
+  contractBindingsToIn,
+  contractsColumnAfter,
+  type ContractBindingTo,
+  type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
   ENVIRONMENT_SECRETS_DDL,
   environmentSecretsIn,
@@ -250,6 +255,7 @@ import {
   ulid,
   isPrimaryScopeRow,
   peerBindingFor,
+  peerBindingHeldMessage,
   peerBindingWrite,
   samePeerVertical,
   peerVerticalSpellings,
@@ -310,6 +316,7 @@ import {
   SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
+import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
@@ -327,7 +334,7 @@ import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.j
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
-import { durableMirrorSender } from './directory-objects.js';
+import { durableMirrorSender, durableRegistryReads } from './directory-objects.js';
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
@@ -402,6 +409,7 @@ import {
   listConnectorStateIn,
   putConnectorStateFencedIn,
   putConnectorStateIn,
+  mailAddressTenantIn,
   readConnectionIn,
   readConnectionKeysIn,
   readLiveConnectionIn,
@@ -1957,6 +1965,9 @@ export const SIGN_IN_HOLD_MS = 60_000;
  * delivery's own deadline (45 s) bounds the request; this bounds an instance that applies it late.
  */
 export const SIGN_IN_TAINT_MS = 10 * 60_000;
+
+/** How long a hostname stays bound after its scope is archived: the quarter hour the scheduled pass took at most. */
+const ORPHAN_HOSTNAME_GRACE_MS = 15 * 60_000;
 /**
  * #4134: the mark of a detached hold, the one `beginScopeSignIn` answers a delivery into a version the
  * scope does not serve. It holds nobody back; its row (`scope_sign_in_detached`) only makes that version,
@@ -2233,10 +2244,11 @@ export class ControlPlaneDO extends DurableObject {
 
   /** After the directory commits, the pass can recover a failed handoff. */
   private async handOverTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): Promise<void> {
-    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string };
+    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string; HOSTNAME_OWNER?: string };
     const ns = env.TENANT_DUE_WORK;
     if (!ns || items.length === 0) return;
-    if (items[0]!.kind !== 'copies' && env.REAP_OWNER !== 'tenant') return;
+    const { kind } = items[0]!;
+    if (kind !== 'copies' && (kind === 'hostname' ? env.HOSTNAME_OWNER : env.REAP_OWNER) !== 'tenant') return;
     try {
       const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
       await owner.ensure(tenantId, items);
@@ -2268,6 +2280,23 @@ export class ControlPlaneDO extends DurableObject {
 
   private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
     this.ctx.waitUntil(this.handOverTenantDueWork(tenantId, items));
+  }
+
+  /**
+   * K-69 (#3540): the hostnames still bound to scopes just archived, each due on the tenant's alarm,
+   * which unbinds it. A quarter hour on, as late as the pass would have, so a forced archive that
+   * unbinds them itself, or is undone at once, finds the alarm with nothing to do.
+   */
+  private armOrphanHostnames(tenantId: string, scopeIds: readonly string[]): void {
+    if (Reflect.get(this.env as object, 'HOSTNAME_OWNER') !== 'tenant') return;
+    const dueAt = Date.now() + ORPHAN_HOSTNAME_GRACE_MS;
+    this.ctx.waitUntil((async () => {
+      const bound: string[] = [];
+      for (const scopeId of scopeIds) {
+        for (const row of await this.listHostnames({ tenantId, scopeId })) bound.push(row.hostname);
+      }
+      await this.handOverTenantDueWork(tenantId, bound.map((unit) => ({ kind: 'hostname', unit, dueAt })));
+    })().catch((err: unknown) => console.error('directory could not arm orphan hostnames', { tenantId, err })));
   }
 
   private autoReapAt(setting: 'SCOPE_RETENTION_DAYS' | 'TENANT_RETENTION_DAYS', at: number): number | undefined {
@@ -3250,6 +3279,9 @@ export class ControlPlaneDO extends DurableObject {
     // D-93 Q3: the connector recordings an environment holds (`APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS`);
     // NULL reads as none.
     this.addColumn('app_environments', 'connector_recordings TEXT');
+    // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or
+    // people binding.
+    this.addColumn('peer_bindings', 'contracts TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -4876,19 +4908,18 @@ export class ControlPlaneDO extends DurableObject {
     action: string,
   ): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> {
     const at = new Date().toISOString();
-    const armRetention = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome => {
+    const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome => {
       if (!outcome.ok) return outcome;
+      const archived = [scopeId, ...outcome.children.map((child) => child.scopeId)];
       const dueAt = this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
-      if (dueAt !== undefined) {
-        this.armTenantDueWork(tenantId, [scopeId, ...outcome.children.map((child) => child.scopeId)]
-          .map((unit) => ({ kind: 'retention', unit, dueAt })));
-      }
+      if (dueAt !== undefined) this.armTenantDueWork(tenantId, archived.map((unit) => ({ kind: 'retention', unit, dueAt })));
+      this.armOrphanHostnames(tenantId, archived);
       return outcome;
     };
     if (this.scopesCutOver(tenantId)) {
-      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at })).then(armRetention);
+      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at })).then(armArchived);
     }
-    return armRetention(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
+    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
   }
 
   /**
@@ -5359,14 +5390,24 @@ export class ControlPlaneDO extends DurableObject {
   peerBinding(tenantId: string, callerScopeId: string, vertical: string) {
     const tenant = this.peerTenant(tenantId);
     const row = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical);
-    return row && { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0 };
+    return row && { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0, contracts: row.contracts };
   }
 
   peerBindings(tenantId: string, callerScopeId: string) {
     return this.sql.exec(
-      'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+      'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
       tenantId, callerScopeId,
-    ).toArray() as { vertical: string; target_scope_id: string; invalidated: number }[];
+    ).toArray() as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
+  }
+
+  /** App contracts step 5: the live contract bindings pointing at a scope, which its provision seats. */
+  contractBindingsTo(tenantId: string, targetScopeId: string): ContractBindingTo[] {
+    return contractBindingsToIn(this.kernelSql, tenantId, targetScopeId);
+  }
+
+  /** The same for every install that holds one: what the provision reconcile compares each receipt with. */
+  contractBindingTargets(): ContractBindingsOfTarget[] {
+    return contractBindingTargetsIn(this.kernelSql);
   }
 
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
@@ -5617,7 +5658,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null) {
+  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false) {
     const caller = this.sql.exec(
       'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?', callerScopeId,
     ).toArray()[0] as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
@@ -5638,18 +5679,24 @@ export class ControlPlaneDO extends DurableObject {
       this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId as ScopeId | null,
     );
     const previous = write.held?.target_scope_id ?? null;
+    if (keepHeld && previous !== null && previous !== targetScopeId) {
+      return { ok: false as const, code: 'conflict' as const, message: peerBindingHeldMessage(previous) };
+    }
+    // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
+    const held = contractsColumnAfter(contracts, write.held?.contracts);
+    const changed = write.changed || (targetScopeId !== null && held !== (write.held?.contracts ?? null));
     for (const name of write.drop) {
       this.sql.exec('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?', tenantId, callerScopeId, name);
     }
-    if (write.changed && targetScopeId !== null) {
+    if (changed && targetScopeId !== null) {
       this.sql.exec(
-        `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
-         VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-         DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0`,
-        tenantId, callerScopeId, vertical, targetScopeId,
+        `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
+         DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0, contracts = excluded.contracts`,
+        tenantId, callerScopeId, vertical, targetScopeId, held,
       );
     }
-    return { ok: true as const, changed: write.changed, previous };
+    return { ok: true as const, changed, previous };
   }
 
   /**
@@ -7289,25 +7336,26 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput): void | Promise<void> {
+    audit?: AdminEntryInput, contracts?: string[]): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
     // #2185: in the same write, the version whose retirements finished — this receipt's, or none.
     // #2184: and the binding shapes it reported bound, paired with this receipt's version.
+    // App contracts step 5b: and the contract bindings it delivered, which the sweep compares with the rows now.
     const cut = this.scopeCutOverTenant(scopeId, 'markScopeProvisioned', audit?.tenantId);
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
       return this.scopeStep(cut, () => {
         const receipt = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
-          kind: 'provisioned', scopeId, versionId: receipt, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null,
+          kind: 'provisioned', scopeId, versionId: receipt, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined);
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
-    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null), audit);
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts), audit);
   }
 
   /**
@@ -8110,6 +8158,38 @@ export class ControlPlaneDO extends DurableObject {
       return this.connectionRead<ConnectionDoRow[]>(filter.tenantId, { kind: 'connections', filter });
     }
     return listConnectionsIn(this.sql, filter);
+  }
+
+  /**
+   * K-68: the tenant a provider's callback (a connection id) or a delivered mail (its address's minted
+   * tag) is for (`HostAdmin.connectionTenant`). Each tenant's object claims both in the registry
+   * (`directory-mirror-claims.ts`), so the lookup needs no copy of any tenant's connections once 3f
+   * drops this directory's. `DIRECTORY_CONNECTION_LOOKUP` says who answers: unset or `off`, this copy;
+   * `compare`, this copy, with a line where the registry says otherwise; `registry`, the registry, and
+   * this copy where it has no claim or cannot be asked, since a message turned away is lost.
+   */
+  async connectionTenant(by: ConnectionNamedBy): Promise<string | null> {
+    const here = () =>
+      'connectionId' in by
+        ? this.directoryCutover ? connectionTenantIn(this.sql, by.connectionId) : (readConnectionIn(this.sql, by.connectionId)?.tenant_id ?? null)
+        : mailAddressTenantIn(this.sql, by.mailAddress);
+    const lookup = Reflect.get(this.env as object, 'DIRECTORY_CONNECTION_LOOKUP') as string | undefined;
+    const registry = lookup === 'compare' || lookup === 'registry' ? durableRegistryReads(this.env) : null;
+    if (!registry) return here();
+    let claimed: string | null;
+    try {
+      claimed = await registry.connectionTenant(by);
+    } catch (err) {
+      console.error('directory: the registry could not be asked for a connection’s tenant', err);
+      return here();
+    }
+    if (lookup === 'registry' && claimed !== null) return claimed;
+    const held = here();
+    if (held !== claimed) {
+      // Neither the id nor the tag: a tag is an address somebody can write to.
+      console.warn(JSON.stringify({ msg: 'directory: the registry and the directory name different tenants for a connection', by: Object.keys(by)[0], directory: held, registry: claimed }));
+    }
+    return held;
   }
 
   readConnection(id: string, tenantId?: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {

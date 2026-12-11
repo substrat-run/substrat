@@ -275,7 +275,7 @@ export const SCOPE_RPC_METHODS = [
   'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'redrainEvents', 'redrainCount', 'facetEvents',
   'entityHistory', 'eventCause', 'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow',
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
-  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'grantEntityShape',
+  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
   'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess', 'readTogether',
   'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
@@ -314,7 +314,7 @@ export const SCOPE_RPC_METHODS = [
   'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity', 'moveCheck', 'scopeClassHere', 'setScopeClassHere', 'requestFacetMove',
+  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
   'facetMoveState', 'claimScopeTransition', 'releaseScopeTransition',
 ] as const;
 
@@ -332,6 +332,7 @@ export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
  */
 export const SCOPE_CALL_TENANT_ARG = {
   admission: 0,
+  applyContractBindingsFor: 0,
   applyDeliveryMode: 0,
   assignScopeRoleBoundedFor: 0,
   attachmentAdd: 2,

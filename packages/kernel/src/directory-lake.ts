@@ -595,6 +595,20 @@ export function parseDirectoryLakeCapture(
  */
 export const DIRECTORY_LAKE_WINDOW_DAYS = 35;
 
+/**
+ * The start of a data set's window: rows at or after it are the directory's to answer and to keep, and
+ * the prune, the census and the history reads all cut here. `DIRECTORY_LAKE_WINDOW_DAYS` back, except
+ * for meter days, which K-70 keeps for the current and the previous billing period: a calendar month of
+ * UTC days each, so from the first of the month before.
+ */
+export function directoryLakeWindowStart(dataset: DirectoryLakeDataset, nowMs: number, windowDays = DIRECTORY_LAKE_WINDOW_DAYS): string {
+  if (dataset === 'meter_days') {
+    const now = new Date(nowMs);
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString();
+  }
+  return new Date(nowMs - windowDays * 86_400_000).toISOString();
+}
+
 /** How many outbox rows one batch ships by default, and how many batches one pass may drain. */
 export const DIRECTORY_LAKE_BATCH = 500;
 export const DIRECTORY_LAKE_BATCHES_PER_PASS = 8;
@@ -609,7 +623,7 @@ export interface DirectoryLakeSweepOptions {
    * be listed: one whose history readers do not read the lake yet must not be.
    */
   prune?: readonly DirectoryLakeDataset[];
-  /** The window, in days; `DIRECTORY_LAKE_WINDOW_DAYS` by default. */
+  /** The window, in days; `DIRECTORY_LAKE_WINDOW_DAYS` by default. Meter days keep their billing periods. */
   windowDays?: number;
   /** The pass's clock, for the window's start. */
   nowMs?: number;
@@ -654,9 +668,9 @@ export async function sweepDirectoryLake(
   }
   // After the drain, so rows it just acknowledged count as shipped.
   if (options.prune && options.prune.length > 0 && admin.pruneDirectoryLakeWindow) {
-    const before = new Date((options.nowMs ?? Date.now()) - (options.windowDays ?? DIRECTORY_LAKE_WINDOW_DAYS) * 86_400_000).toISOString();
     out.pruned = {};
     for (const dataset of options.prune) {
+      const before = directoryLakeWindowStart(dataset, options.nowMs ?? Date.now(), options.windowDays);
       let total = 0;
       let refused: DirectoryLakePruneRefusal | null = null;
       for (let i = 0; i < batches; i++) {

@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.10.0",
   "description": "A test fixture, pushed to TEST by hand: one end of an edge between two apps, bound per environment (D-83, #3530). It answers edge-ask and exports one event for each answer. Not a workspace member, and not an example to copy",
   "substrat": {
     "slug": "edge-answer",

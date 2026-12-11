@@ -44,7 +44,7 @@ import {
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
-import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, refusedForGood, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
+import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
 import { dropSource, dropUnfinished, keepSource, SourceNotKept, stagedDirectory, stageKeptSource } from './kept-source.js';
@@ -92,7 +92,7 @@ import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js'
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { associationPlan, repositoryStatus } from './project-repository.js';
-import { STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -222,7 +222,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			this.#tenant ||= build.tenant;
 			await this.#queueCheckRuns(build);
 			try {
-				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, submitted: build.submitted });
+				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted });
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
 				if (!release.ok) {
 					void this.#flushCheckRuns();
@@ -542,7 +542,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; submitted?: { directory?: string } }): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string } }): Promise<Response> {
 		/**
 		 * Whether the source is a submitted snapshot rather than a pinned revision. An accepted build's
 		 * is not in `request`: it is kept in storage under the build's id (kept-source.ts).
@@ -693,7 +693,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					await log.finish('built');
 				}
 				return new Response(form);
-			});
+			}, accepted && queueWaitMs(accepted.startBy, Date.now()));
 		} catch (error) {
 			// A command's failure already carries its own output; any other failure gets the tail.
 			// Who held the vertical, read before any await: the studio operation may end meanwhile.
@@ -730,9 +730,9 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * deploy path's checks and admission and meters its minutes (#2951). A 2xx is the version it
 	 * became, a repeat included (the control plane answers it with the version the first published);
 	 * a 4xx is a refusal, recorded with the control plane's sentence. Anything else is tried again by
-	 * the next alarm from the same kept release, so nothing is built twice. A 409 is tried again too:
-	 * a store hold or a hand-over racing its own repeat answers one, and a refusal that stays a 409
-	 * ends in the record after `ACCEPTED_DELIVERIES` tries, with its sentence.
+	 * the next alarm from the same kept release, so nothing is built twice. So is a 409
+	 * that names no code, which a store hold answers; one that stays ends in the record after
+	 * `ACCEPTED_DELIVERIES` tries. A 409 coded `conflict` is a refusal (`refusedForGood`).
 	 */
 	async #deliverAccepted(build: AcceptedBuild): Promise<DeliveryOutcome> {
 		this.#tenant ||= build.tenant;
@@ -753,7 +753,12 @@ export class BuilderAgent extends DurableObject<Env> {
 		try {
 			response = await this.env.CONTROL_PLANE_SVC.fetch(path, {
 				method: 'POST',
-				headers: { 'content-type': release.contentType, 'x-service-token': this.env.CP_SERVICE_TOKEN ?? '' },
+				headers: {
+					'content-type': release.contentType,
+					'x-service-token': this.env.CP_SERVICE_TOKEN ?? '',
+					...(build.builtForScope ? { [BUILT_FOR_SCOPE_HEADER]: build.builtForScope } : {}),
+					...(build.pushedBy ? { [PUSHED_BY_HEADER]: build.pushedBy } : {}),
+				},
 				body: release.body,
 			});
 		} catch (error) {
@@ -1248,7 +1253,9 @@ export class BuilderAgent extends DurableObject<Env> {
 				// A submitted snapshot is kept before the build is stored, so the answer below means the
 				// tree is durable here: no start, a restart after a reset included, needs the caller again.
 				try {
-					await this.#accepted.accept({ buildId, tenant: this.#tenant, ...build }, streamed);
+					const builtForScope = req.headers.get(BUILT_FOR_SCOPE_HEADER) ?? undefined;
+					const pushedBy = req.headers.get(PUSHED_BY_HEADER) ?? undefined;
+					await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...build }, streamed);
 				} catch (error) {
 					if (error instanceof StreamedSourceRefused) return refuse(400, sourceBuildFailure(error));
 					if (error instanceof SourceNotKept) return refuse(413, sourceBuildFailure(error));

@@ -25,8 +25,8 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
 
 /**
  * What a due row is for. Run in this order within one alarm. `hostname` (#3540) is one custom
- * domain's issuance step, its unit the hostname: before the reaps, so a scope reaped in the same
- * alarm has had its last poll, and the run finds an unbound row and does nothing. `hostname-heal`
+ * domain's issuance step, or the unbind of a hostname whose scope was archived, its unit the
+ * hostname: before the reaps, so a scope reaped in the same alarm has had its last poll. `hostname-heal`
  * (#3540) is one platform hostname's heal back to `active` (#423), its unit the hostname, a kind of
  * its own so a deployment can hand it to the tenants apart from issuance. `lifecycle` (#3540) is the
  * retry of one scope's failed lifecycle delivery (#1713, #3119), its first delivery after a

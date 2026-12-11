@@ -25,9 +25,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
-import { foldDependencies } from '@substrat-run/contracts';
+import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
-import { assertNoSupervisedBroker, deployConfigIfAny, importBundledAsData } from './push.js';
+import { assertNoSupervisedBroker, declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -64,9 +64,11 @@ export interface EntryDeclaration {
   signUp?: { role?: string; record?: string; setting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
-   * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
+   * facet (#3466, Track B), for an app with no scopes yet. `"new-supervised"`: both classes, so every
+   * scope the app holds stays as one object and a new one starts behind the supervisor. Absent: the
+   * scope class as one object.
    */
-  scopes?: 'supervised';
+  scopes?: 'supervised' | 'new-supervised';
   /**
    * `"supervised"`: the delivery broker is served through the platform's supervisor too, its facet the
    * packaged broker (#3466). Off by default, only beside `scopes: "supervised"`, and local only: a
@@ -403,13 +405,13 @@ export async function emitEntry(
     signUp = { role, ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
   }
 
-  // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the
-  // app's slug, so a supervised entry needs the slug the push deploys under.
-  let supervisor: { app: string; broker?: boolean } | undefined;
+  // Track B (#3466): the supervisor serves scopes that started behind it, and names its facet's isolate
+  // by the app's slug, so a supervised entry needs the slug the push deploys under.
+  let supervisor: { app: string; broker?: boolean; newScopesOnly?: boolean } | undefined;
   if (decl.scopes !== undefined) {
-    if (decl.scopes !== 'supervised') throw new CannotRun(`substrat.entry.scopes is "supervised" or absent`);
-    if (typeof s.slug !== 'string' || !s.slug) throw new CannotRun(`substrat.entry.scopes: "supervised" names the facet's isolate by the app, and substrat.slug declares none`);
-    supervisor = { app: s.slug };
+    if (!SUPERVISED_SCOPES.has(decl.scopes)) throw new CannotRun(`substrat.entry.scopes is "supervised", "new-supervised" or absent`);
+    if (typeof s.slug !== 'string' || !s.slug) throw new CannotRun(`substrat.entry.scopes: "${decl.scopes}" names the facet's isolate by the app, and substrat.slug declares none`);
+    supervisor = { app: s.slug, ...(decl.scopes === 'new-supervised' ? { newScopesOnly: true } : {}) };
   }
   const brokerWhy = supervisedBrokerDeclarationRefusal(decl);
   if (brokerWhy) throw new CannotRun(brokerWhy);
@@ -497,6 +499,13 @@ export async function emitEntry(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.scopes.\n  Remedy: upgrade it to a release that serves scopes through the supervisor.`,
     );
   }
+  // And one that knows the supervisor but not the second class would make it the only one: every scope
+  // the app already holds would be refused.
+  if (supervisor?.newScopesOnly && !content.includes(SUPERVISED_SCOPE_CLASS) && !content.includes('"newScopesOnly":true')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.scopes: "new-supervised".\n  Remedy: upgrade it to a release that runs both scope classes.`,
+    );
+  }
 
   // An older emitter ignores the field: the app would run its broker as before while its declaration says otherwise.
   if (supervisor?.broker && !content.includes('defineDeliveryBrokerSupervisorDO')) {
@@ -537,7 +546,7 @@ function declaredEntry(dir: string): EntryDeclaration | undefined {
 
 /** Whether the project's `substrat.entry` serves its scopes through the supervisor (#3466). */
 export function servesScopesSupervised(dirArg: string): boolean {
-  return declaredEntry(resolve(dirArg))?.scopes === 'supervised';
+  return declaresSupervisedScopes(dirArg);
 }
 
 /**
@@ -655,9 +664,10 @@ export async function assertGeneratedEntryCurrent(dirArg: string, verb: 'push' |
  * platform build, which cannot ask, refuse.
  */
 export function supervisedScopesRefusal(decl: EntryDeclaration | undefined): string | null {
-  if (decl?.scopes !== 'supervised') return null;
+  if (decl?.scopes === undefined || !SUPERVISED_SCOPES.has(decl.scopes)) return null;
   return (
-    'substrat.entry.scopes is "supervised": the app\'s scope code ships as a facet the supervisor loads through ' +
+    `substrat.entry.scopes is "${decl.scopes}": ` +
+    'the app\'s scope code ships as a facet the supervisor loads through ' +
     'the SCOPE_LOADER binding, which a control plane uploads only behind a switch it is deployed with, off by ' +
     'default (scope-facets.md §7). Nothing here can tell that this platform ships it, and without it the release ' +
     'would deploy and every call on a scope would fail.'
@@ -787,7 +797,7 @@ export async function entryVerdict(
   const supervised = options.scopeFacets ? null : supervisedScopesRefusal(decl);
   if (supervised) {
     return {
-      line: 'entry: refused\n  ✗ substrat.entry.scopes is "supervised", and this build is not told the platform ships it',
+      line: `entry: refused\n  ✗ substrat.entry.scopes is "${decl.scopes}", and this build is not told the platform ships it`,
       refusal: `the release's worker entry serves its scopes through the supervisor: ${supervised} Remove substrat.entry.scopes, run \`substrat entry\`, commit the result and push again.`,
     };
   }

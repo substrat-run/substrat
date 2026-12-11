@@ -646,6 +646,7 @@ export {
   readAdminLogHistory,
   readWholeAdminLog,
   type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
 // #1334 — the lake's query engine seam, and its R2 SQL row. The gateway that scopes every
 // read to one tenant stays inside the API; a host only chooses the engine.
@@ -727,6 +728,7 @@ export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialR
 
 // Track D (#3476): the resolver credential injection in the fence asks, opening the caller's own connection.
 export { resolveInjectedCredential, type CredentialResolverDeps } from './credential-resolver.js';
+export { CREDENTIAL_CANDIDATE_TTL_MS, openCredentialCandidate, sealCredentialCandidate, type CredentialCandidate } from './credential-candidate.js';
 
 // #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima's sweep-connection call, Fortnox's poll of one scope, Scrive's return path).
 export {

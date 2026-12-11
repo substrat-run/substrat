@@ -10,7 +10,7 @@
  *   as the decision and its admin row. Its id is also the claim's id, so every later step is keyed by
  *   it and a retry repeats a step rather than doubling it.
  * - `_substrat_directory_claims`, in the registry: one row per key that must be unique across every
- *   tenant (a tenant id, a tenant slug, a hostname). A claim is `leased` until its crossing confirms
+ *   tenant (`CLAIM_NAMESPACES`: a tenant id, a slug, a hostname, a connection id). A claim is `leased` until its crossing confirms
  *   it, `confirmed` after, and `tombstone` for a key that may never be claimed again (a reaped
  *   tenant's id).
  *
@@ -80,8 +80,12 @@ export const DIRECTORY_CROSSINGS_DDL = `
     ON _substrat_directory_crossings (owner, updated_at) WHERE state IN ('intent', 'claimed');
 `;
 
-/** What must be unique across every tenant, and so is claimed in the registry. */
-export const CLAIM_NAMESPACES = ['tenant-id', 'tenant-slug', 'hostname'] as const;
+/**
+ * What must be unique across every tenant, and so is claimed in the registry. The last two are what a
+ * message from outside names instead of a tenant: a provider's callback names a connection id, and mail
+ * names the minted tag of a receiving address. Their claim is how such a call finds its tenant.
+ */
+export const CLAIM_NAMESPACES = ['tenant-id', 'tenant-slug', 'hostname', 'connection', 'mail-address'] as const;
 export type ClaimNamespace = (typeof CLAIM_NAMESPACES)[number];
 
 /** The registry's owner name, and a tenant directory object's (the `owner` column, rfc §7.1). */
