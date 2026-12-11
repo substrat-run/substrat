@@ -243,6 +243,59 @@ export function sameContracts(held: readonly string[] | undefined, wanted: reado
   return a.length === b.length && a.every((c, i) => c === b[i]);
 }
 
+/**
+ * The choice a caller's own rows already make, for the backfill of installs made before an install bound its
+ * contracts: the host among a plugin's that one of its live rows names, or that install per use of an app.
+ * Nothing where no row says, so the plan then binds only what has one candidate.
+ */
+export function choiceHeld(plan: ContractBindingPlan, rows: readonly HeldBinding[]): ContractBindingChoice {
+  const live = new Set<string>(rows.filter((b) => b.active && !b.invalidated).map((b) => b.targetScopeId));
+  const one = (candidates: readonly string[]) => {
+    const held = candidates.filter((id) => live.has(id));
+    return held.length === 1 ? held[0] : undefined;
+  };
+  if (plan.plugin) {
+    const host = one(plan.hosts);
+    return host === undefined ? {} : { host };
+  }
+  const uses = plan.uses.flatMap((u) => {
+    const to = one(u.candidates.filter((c) => c.misfits.length === 0).map((c) => c.scopeId));
+    return to === undefined ? [] : [[u.contract, to] as const];
+  });
+  return uses.length === 0 ? {} : { uses: Object.fromEntries(uses) };
+}
+
+/** A row a contract binding writes: its target, the name it stands under, and whether it was held and had stopped working. */
+export interface ContractBindingWrite extends ContractBindingTarget {
+  readonly name: string;
+  readonly stopped: boolean;
+}
+
+/** Installs one backfill call reads at most: each may be a write and a reconcile of the install it binds. */
+export const CONTRACT_BACKFILL_PAGE_MAX = 50;
+
+/**
+ * One install of the app being backfilled. `current`: its rows carry its contracts already. `would-bind`
+ * (dry run) and `bound`: the rows written, `seated` saying where each target's markers stand. `undecided`:
+ * nothing was written, and `reason` says what the tenant has to choose. `failed`: the directory refused a row.
+ */
+export interface ContractBackfillEntry {
+  readonly tenantId: string;
+  readonly scopeId: string;
+  readonly outcome: 'current' | 'would-bind' | 'bound' | 'undecided' | 'failed';
+  readonly bindings?: readonly ContractBindingTarget[];
+  readonly seated?: readonly ContractTargetSeat[];
+  readonly reason?: string;
+}
+
+/** What `POST /contract-bindings/backfill` answers; `nextCursor` is null on the last page. An install that uses no contract is left out. */
+export interface ContractBackfillPage {
+  readonly vertical: string;
+  readonly dryRun: boolean;
+  readonly nextCursor: string | null;
+  readonly installs: readonly ContractBackfillEntry[];
+}
+
 /** A plan's refusal in words, naming what a person needs to act on. */
 export function refusalText(r: ContractBindingRefusal): string {
   switch (r.code) {
