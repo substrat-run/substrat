@@ -227,6 +227,7 @@ import type {
   VerticalTraceSampling,
   StoreProof,
   OutsideConnectorReleaseAudit,
+  OutsideConnectorSelection,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
@@ -3026,6 +3027,25 @@ export interface HostAdmin {
    * Absent ⇒ the control plane keeps no outside connector releases.
    */
   recordOutsideConnectorRelease?(actor: PlatformActorId, entry: OutsideConnectorReleaseAudit): Promise<void>;
+  /**
+   * A normal revoke of an outside connector release (RFC §3): the same row
+   * {@link recordOutsideConnectorRelease} writes, written only while no live connection of that provider
+   * holds the digest, read and written in one directory unit. Answers the connections that hold it, at
+   * most {@link OUTSIDE_RELEASE_HOLDERS_MAX}; an empty answer is a revoke that was written. An emergency
+   * revoke is not asked here.
+   */
+  revokeOutsideConnectorReleaseUnlessSelected?(
+    actor: PlatformActorId,
+    entry: Extract<OutsideConnectorReleaseAudit, { action: 'revoke' }>,
+  ): Promise<ConnectionId[]>;
+  /**
+   * Move a connection to an outside connector release (RFC §3, Q2), audited as
+   * `selectOutsideConnectorRelease` in the unit that writes it. A compare-and-set: `false`, and nothing
+   * written, when the connection is not live or does not hold `from`. Whether the release is approved
+   * and compatible is the caller's, judged before it asks (`control-plane-api`'s `outside-connectors.ts`);
+   * every use of the release asks again.
+   */
+  selectOutsideConnectorRelease?(actor: PlatformActorId, selection: OutsideConnectorSelection): Promise<boolean>;
   /**
    * Point a scope's ROUTING at the serving script its data now lives in. Per-scope
    * truth, deliberately not derived from the vertical: rerouting a scope whose DOs

@@ -58,6 +58,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'recordStoreDriverReleaseAndAudit', 'beginStoreDriverRolloutAndAudit', 'finishStoreDriverRolloutAndAudit',
   'importDumpAndAudit', 'commitStagedRestoreAndAudit', 'registerIdentityPoolAndAudit',
   'insertConnectionAndAudit', 'updateConnectionSecretAndAudit', 'revokeConnectionAndAudit',
+  'selectConnectorReleaseAndAudit', 'revokeOutsideReleaseUnlessSelected',
   // #3917: the secret box's canary row and its first-wrapped-secret probe.
   'readSecretBoxCanary', 'insertSecretBoxCanary', 'oldestWrappedSecret',
   'linkIdentityAndAudit', 'unlinkIdentityAndAudit', 'markAccessLogDrainedAndAudit', 'pruneAccessLogAndAudit',

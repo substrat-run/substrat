@@ -199,6 +199,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   uploadOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
   approveOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
   revokeOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
+  selectOutsideConnectorRelease: both(['digest'], ['id', 'provider', 'digest', 'approvalId']),
   uploadStoreKindRelease: NONE,
   rollOutStoreKind: NONE,
   rollBackStoreKind: NONE,

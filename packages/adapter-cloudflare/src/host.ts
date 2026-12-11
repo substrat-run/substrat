@@ -351,6 +351,8 @@ import {
   type StoredScopeLifecycle,
   storeDriverDumpPageBytes,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  OUTSIDE_RELEASE_HOLDERS_MAX,
+  connectionId,
 } from '@substrat-run/contracts';
 import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
@@ -875,6 +877,7 @@ const toConnection = (r: ConnectionDoRow): Connection =>
     createdAt: r.created_at,
     revokedAt: r.revoked_at,
     ownerScopeId: r.owner_scope_id,
+    releaseDigest: r.release_digest ?? null,
   });
 
 export interface ControlPlaneStub {
@@ -1710,6 +1713,9 @@ export interface ControlPlaneStub {
   insertConnectionAndAudit: AuditRequired<ControlPlaneStub['insertConnection']>;
   updateConnectionSecretAndAudit: AuditRequired<ControlPlaneStub['updateConnectionSecret']>;
   revokeConnectionAndAudit: AuditRequired<ControlPlaneStub['revokeConnection']>;
+  // #2614: an outside connector release chosen by a connection, and revoked while none holds it.
+  selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntry): Promise<boolean>;
+  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntry): Promise<string[]>;
   linkIdentityAndAudit: AuditRequired<ControlPlaneStub['linkIdentity']>;
   unlinkIdentityAndAudit: AuditRequired<ControlPlaneStub['unlinkIdentity']>;
   markAccessLogDrainedAndAudit: AuditRequired<ControlPlaneStub['markAccessLogDrained']>;
@@ -11634,6 +11640,19 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       recordOutsideConnectorRelease: async (actor, entry) => {
         await this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry);
+      },
+      revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
+        const holders = await this.directory('revokeOutsideReleaseUnlessSelected', entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX,
+          this.adminEntry(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry));
+        return holders.map((id) => connectionId.parse(id));
+      },
+      selectOutsideConnectorRelease: async (actor, selection) => {
+        const row = await this.cp.readConnection(selection.connectionId);
+        if (!row) throw new Error(`connection not found: ${selection.connectionId}`);
+        return this.directory('selectConnectorReleaseAndAudit', selection.connectionId, selection.from, selection.to,
+          this.adminEntry(actor, 'selectOutsideConnectorRelease', { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
+            { digest: selection.from },
+            { id: selection.connectionId, provider: row.provider, digest: selection.to, approvalId: selection.approvalId }));
       },
       listScopeTables: async (actor, tenantId, scopeId): Promise<ScopeTable[]> => {
         // K-3 cross-check on the shared directory BEFORE reaching the scope DO: a pair

@@ -295,6 +295,9 @@ export const adminAction = z.enum([
   'uploadOutsideConnectorRelease',
   'approveOutsideConnectorRelease',
   'revokeOutsideConnectorRelease',
+  // #2614 (outside-connectors.md §3, Q2) — a connection chose the release it runs, or moved between
+  // two approved ones. Before names the digest it held, after the one it holds and that one's approval.
+  'selectOutsideConnectorRelease',
   // #2314 — the platform's pass over one scope's attachment bytes found objects no row names, and
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.

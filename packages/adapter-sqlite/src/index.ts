@@ -298,6 +298,8 @@ import {
   type AccessLogMethod,
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  OUTSIDE_RELEASE_HOLDERS_MAX,
+  connectionId,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -2050,6 +2052,7 @@ interface ConnectionRow {
   created_at: string;
   revoked_at: string | null;
   owner_scope_id: string | null;
+  release_digest: string | null;
 }
 
 /** Row → contract shape. Never reads the secrets table — that is the point of the split. */
@@ -2071,6 +2074,7 @@ const toConnection = (r: ConnectionRow): Connection =>
     createdAt: r.created_at,
     revokedAt: r.revoked_at,
     ownerScopeId: r.owner_scope_id,
+    releaseDigest: r.release_digest,
   });
 
 interface TenantRow {
@@ -3433,7 +3437,8 @@ export class SqliteScopeHost implements ScopeHost {
         created_by           TEXT NOT NULL,
         created_at           TEXT NOT NULL,
         revoked_at           TEXT,
-        owner_scope_id       TEXT
+        owner_scope_id       TEXT,
+        release_digest       TEXT
       );
       -- One LIVE connection per (tenant, vertical, provider, account, owner): see the
       -- kernel's fragment. On a directory that already has the index this is a no-op
@@ -14276,6 +14281,36 @@ export class SqliteScopeHost implements ScopeHost {
       recordOutsideConnectorRelease: async (actor, entry) => {
         this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());
       },
+      revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
+        let holders: ConnectionId[] = [];
+        this.directoryWriteAndAudit(
+          () => {
+            const rows = this.directory
+              .prepare('SELECT id FROM _substrat_connections WHERE provider = ? AND release_digest = ? AND revoked_at IS NULL ORDER BY id LIMIT ?')
+              .all(entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX) as { id: string }[];
+            holders = rows.map((r) => connectionId.parse(r.id));
+            return holders.length === 0;
+          },
+          () => this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry, this.clock()),
+        );
+        return holders;
+      },
+      selectOutsideConnectorRelease: async (actor, selection) => {
+        const row = this.connectionRow(selection.connectionId);
+        return this.directoryWriteAndAudit(
+          () => this.directory
+            .prepare('UPDATE _substrat_connections SET release_digest = ? WHERE id = ? AND revoked_at IS NULL AND release_digest IS ?')
+            .run(selection.to, selection.connectionId, selection.from).changes > 0,
+          () => this.recordAdmin(
+            actor,
+            'selectOutsideConnectorRelease',
+            { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
+            { digest: selection.from },
+            { id: selection.connectionId, provider: row.provider, digest: selection.to, approvalId: selection.approvalId },
+            this.clock(),
+          ),
+        );
+      },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
         const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as
           | ScopeRow
@@ -17022,6 +17057,9 @@ export class SqliteScopeHost implements ScopeHost {
     // existing row, which is a tenant-owned connection, keyed exactly as before.
     this.ensureColumn(this.directory, '_substrat_connections', 'owner_scope_id', 'owner_scope_id TEXT');
     this.ensureConnectionsLiveIndex();
+    // #2614: the outside connector release a connection chose. Null on every existing row, which runs
+    // the connector compiled into the platform.
+    this.ensureColumn(this.directory, '_substrat_connections', 'release_digest', 'release_digest TEXT');
     const existing = new Set(
       (this.directory.prepare('PRAGMA table_info(scopes)').all() as { name: string }[]).map(
         (c) => c.name,

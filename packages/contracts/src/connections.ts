@@ -93,6 +93,13 @@ export const connection = z.object({
    * `null`, so a row or answer from before the field is the tenant-owned connection it was.
    */
   ownerScopeId: scopeId.nullable().default(null),
+  /**
+   * The outside connector release this connection runs, by its digest (#2614, outside-connectors.md
+   * §3, Q2): set and moved only by `HostAdmin.selectOutsideConnectorRelease`, never by connecting.
+   * `null` is a compiled connector's connection, or an outside one that has chosen no release yet.
+   * Absent reads as `null`.
+   */
+  releaseDigest: z.string().regex(/^[0-9a-f]{64}$/).nullable().default(null),
 });
 export type Connection = z.infer<typeof connection>;
 

@@ -398,6 +398,7 @@ import {
   revokeConnectionIn,
   swapConnectorStateIn,
   tombstoneConnectionGrantsIn,
+  selectConnectorReleaseIn,
   updateConnectionSecretIn,
   type ConnectionAdminEntry,
   type ConnectionFilter,
@@ -565,6 +566,7 @@ export interface ConnectionDoRow {
   created_at: string;
   revoked_at: string | null;
   owner_scope_id: string | null;
+  release_digest: string | null;
 }
 
 /** `grantToConnection`'s directory half, as the coordinator hands it in (#2526). */
@@ -1486,7 +1488,8 @@ const DIRECTORY_DDL = `
     created_by           TEXT NOT NULL,
     created_at           TEXT NOT NULL,
     revoked_at           TEXT,
-    owner_scope_id       TEXT
+    owner_scope_id       TEXT,
+    release_digest       TEXT
   );
   -- One LIVE connection per (tenant, vertical, provider, account, owner): see the
   -- kernel's fragment. Held back by planDirectoryDdl until owner_scope_id exists; on a
@@ -2065,6 +2068,8 @@ export const REPLIED_METHODS = [
   'insertConnectionAndAudit',
   'updateConnectionSecretAndAudit',
   'revokeConnectionAndAudit',
+  'selectConnectorReleaseAndAudit',
+  'revokeOutsideReleaseUnlessSelected',
   'linkIdentityAndAudit',
   'unlinkIdentityAndAudit',
   'markAccessLogDrainedAndAudit',
@@ -3153,6 +3158,9 @@ export class ControlPlaneDO extends DurableObject {
     // existing row, which is a tenant-owned connection, keyed exactly as before.
     this.addColumn('_substrat_connections', 'owner_scope_id TEXT');
     this.ensureConnectionsLiveIndex();
+    // #2614: the outside connector release a connection chose. Null on every existing row, which runs
+    // the connector compiled into the platform.
+    this.addColumn('_substrat_connections', 'release_digest TEXT');
     // builder-plane.md: which tenant owns a vertical (NULL = platform-owned).
     this.addColumn('verticals', 'owner_tenant TEXT');
     // The vertical's declared env-spec (moduleManifest.envSpec) as JSON, for config forms.
@@ -8017,6 +8025,36 @@ export class ControlPlaneDO extends DurableObject {
       updateConnectionSecretIn({ sql: this.sql }, id, keyId, ciphertext, expiresAt, at);
       return true;
     }, audit);
+  }
+
+  /**
+   * #2614 (outside-connectors.md §3, Q2): a connection's move to a release, when it is live and still
+   * holds `from`. False writes nothing, the admin row included. A cut-over tenant's moves in its object.
+   */
+  selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntryInput): boolean | Promise<boolean> {
+    const cut = this.connectionCutOverTenant(id);
+    if (cut !== null) {
+      return this.connectionFirst(cut, { kind: 'selectConnectorRelease', id, from, to, audit: audit as unknown as ConnectionAdminEntry })
+        .then((r) => 'changed' in r && r.changed);
+    }
+    return this.writeAndAudit(() => selectConnectorReleaseIn({ sql: this.sql }, id, from, to), audit);
+  }
+
+  /**
+   * A normal revoke of an outside release (§3): its row, only while no live connection holds the digest,
+   * judged and written in one unit. Answers the holders, at most `max`; none is a written revoke. For a
+   * cut-over tenant this reads the directory's copy of its connections, behind by at most a write still
+   * owed: a selection that slips past it is refused at every use, since the digest has no live approval.
+   */
+  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntryInput): string[] {
+    let holders: string[] = [];
+    this.writeAndAudit(() => {
+      holders = (this.sql
+        .exec('SELECT id FROM _substrat_connections WHERE provider = ? AND release_digest = ? AND revoked_at IS NULL ORDER BY id LIMIT ?', provider, digest, max)
+        .toArray() as { id: string }[]).map((r) => r.id);
+      return holders.length === 0;
+    }, audit);
+    return holders;
   }
 
   /**

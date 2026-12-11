@@ -1001,6 +1001,12 @@ describe('directory cut-over, connections (K-68 step 3e)', () => {
     expect(await directory.putConnectorStateFenced(C.fresh, 'cursor', '"b"', [{ key: 'page', value: '2' }], NOW)).toBe(true);
     expect(await directory.putConnectorStateFenced(C.fresh, 'cursor', '"a"', [{ key: 'page', value: '3' }], NOW)).toBe(false);
     expect(await adminIds(directory, [resealed.id])).toEqual([resealed.id]);
+    // #2614: moved to an outside release by compare-and-set, its admin row with it; a move from a digest it does not hold writes neither.
+    const [chosen, stale] = [entry(t, 'select'), entry(t, 'select')];
+    expect(await directory.selectConnectorReleaseAndAudit(C.fresh, null, 'a'.repeat(64), chosen as never)).toBe(true);
+    expect(await directory.selectConnectorReleaseAndAudit(C.fresh, null, 'b'.repeat(64), stale as never)).toBe(false);
+    expect(await directory.readConnection(C.fresh)).toMatchObject({ release_digest: 'a'.repeat(64) });
+    expect(await adminIds(directory, [chosen.id, stale.id])).toEqual([chosen.id]);
     expect(await connectionRowsIn(directory, t)).toEqual(await connectionRowsIn(tenantObject(t), t));
     // A directory path that would write a cut-over connection's rows first, its state's included, is refused.
     await expect(

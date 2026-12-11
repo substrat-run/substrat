@@ -1,8 +1,8 @@
-import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
-import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
+import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
@@ -19764,6 +19764,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     upload: { write: 'an outside connector release upload', person: 'an outside connector release is uploaded by a person' },
     approve: { write: 'an outside connector release approval', person: 'an outside connector release is approved by a person' },
     revoke: { write: 'an outside connector release revoke', person: 'an outside connector release is revoked by a person' },
+    select: { write: "a connection's outside connector release", person: "a connection's release is chosen by a person" },
     status: { write: 'outside connector release status', person: 'outside connector release status is read by a person' },
   };
   const outsideApprovalBody = z.object({
@@ -19827,6 +19828,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       admin: c.var.admin, actor, provider, digest, reason: parsed.data.reason, emergency: parsed.data.emergency === true,
     });
     return c.json({ provider, digest, revoked: revoked.approvalId });
+  });
+
+  // Choose the release a connection runs, or move it between two approved ones (RFC §3, Q2). The body
+  // names both the digest the caller read on the connection and the one it wants, so two moves at once
+  // cannot both land. A rollback is the same call.
+  app.put('/connectors/outside/:provider/connections/:id/release', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.select);
+    const bytes = outsideBytes();
+    const id = connectionId.safeParse(c.req.param('id'));
+    const digest = z.string().regex(/^[0-9a-f]{64}$/);
+    const parsed = z.object({ from: digest.nullable(), to: digest }).strict().safeParse(await readCappedJson(c.req.raw, 8 * 1024));
+    if (!id.success || !parsed.success) {
+      throw new ControlPlaneError(422, "a move names a connection, `from` (the digest it holds, or null) and `to`, each digest 64 lowercase hex characters");
+    }
+    const { moved, approvalId } = await selectOutsideConnectorRelease({ admin: c.var.admin, actor, bytes, provider, connectionId: id.data, ...parsed.data });
+    return c.json({ provider, connectionId: id.data, digest: parsed.data.to, moved, approvalId });
   });
 
   // Roll a stored, approved release out: the canary, then every vertical that ever declared the

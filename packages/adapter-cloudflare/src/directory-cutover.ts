@@ -32,7 +32,7 @@
  * - a connection's record, sealed credential, sealing keys and connector state (`_substrat_connections`,
  *   `_substrat_connection_secrets`, `_substrat_connection_keys`, `_substrat_connector_state`,
  *   `directory-tenant-connections.ts`): every unit that writes them (`insertConnection`,
- *   `updateConnectionSecret`, `revokeConnection`, `insertConnectionKey`, `recordConnectionUse`, and the
+ *   `updateConnectionSecret`, `selectConnectorReleaseAndAudit`, `revokeConnection`, `insertConnectionKey`, `recordConnectionUse`, and the
  *   three connector-state writes) runs first in the object, and every read of one tenant's (`readConnection`,
  *   `readConnectionKeys`, `listConnections` naming a tenant, `readLiveConnection`, the connector-state
  *   reads) is answered there. They are addressed by connection id: the directory routes an id to its
