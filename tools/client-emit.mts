@@ -4,11 +4,12 @@
  * model instead of written beside it.
  *
  * This file is the repo entry point: it finds the verticals that opted in, resolves the
- * exports their `package.json` names, writes or diffs the artifact. The rendering —
- * every Zod schema turned into a TypeScript type — lives in `@substrat-run/model-emit`
- * as `renderClient`, where it can be tested against schemas directly. `--check` catches
- * a client that fell behind its model; only a test catches a printer that has been
- * mis-spelling a union inside an array since the day it was written.
+ * exports their `package.json` names, writes or diffs the artifact. An app outside this
+ * repository runs `substrat client` for the same job. Finding the named exports, and the
+ * rendering, live in `@substrat-run/model-emit` (`renderClientFrom`, `renderClient`), where
+ * they can be tested against schemas directly. `--check` catches a client that fell behind
+ * its model; only a test catches a printer that has been mis-spelling a union inside an
+ * array since the day it was written.
  *
  * ## What this replaces
  *
@@ -58,11 +59,8 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from '
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import {
-  ClientEmitError,
-  renderClient,
-  type ClientConfig,
-} from '../packages/model-emit/src/emit-client.js';
+import { clientConfigs, clientModels, isModelFile, renderClientFrom, type ClientModule } from '../packages/model-emit/src/client-source.js';
+import { ClientEmitError, type ClientConfig } from '../packages/model-emit/src/emit-client.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -73,9 +71,14 @@ function cannot(message: string): never {
   process.exit(2);
 }
 
-/** What the emitter reads off an operation — a `defineOperations` entry or an `ApiCatalog` doc. */
-interface HttpOp {
-  readonly http?: { readonly method: string; readonly path: string };
+/** The library refuses whatever the author must fix, and has no opinion about exit codes. */
+function orCannot<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (err) {
+    if (err instanceof ClientEmitError) cannot(err.message);
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -97,29 +100,11 @@ for (const group of ['demos', 'apps']) {
     if (!statSync(dir).isDirectory()) continue;
     const pkgPath = join(dir, 'package.json');
     if (!existsSync(pkgPath)) continue;
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
-      substrat?: { client?: Partial<ClientConfig> | Partial<ClientConfig>[] };
-    };
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { client?: unknown } };
     const declared = pkg.substrat?.client;
     if (!declared) continue;
-    // A list when the app serves more than one base URL — the dashboard's team routes under
-    // `/api/teams/{teamId}` and its team-less ones under `/api` (#2170) — since one generated
-    // client answers one base.
-    const clients = Array.isArray(declared) ? declared : [declared];
-    if (clients.length === 0) cannot(`${group}/${n}: substrat.client is an empty list`);
-    for (const client of clients) {
-      // `entities` is optional: a declared route set (#2170) stores nothing of its own to name.
-      for (const field of ['model', 'operations', 'out', 'name'] as const) {
-        if (!client[field]) cannot(`${group}/${n}: substrat.client is missing \`${field}\``);
-      }
-      if (Array.isArray(client.operations) && client.operations.length === 0) {
-        cannot(`${group}/${n}: substrat.client.operations is an empty list`);
-      }
-      if (opted.some((o) => o.dir === dir && o.config.out === client.out)) {
-        cannot(`${group}/${n}: two substrat.client entries write ${client.out}`);
-      }
-      opted.push({ rel: `${group}/${n}`, dir, config: client as ClientConfig });
-    }
+    const rel = `${group}/${n}`;
+    for (const config of orCannot(() => clientConfigs(rel, declared))) opted.push({ rel, dir, config });
   }
 }
 
@@ -132,17 +117,14 @@ if (opted.length === 0) {
 
 const drifted: string[] = [];
 for (const { rel, dir, config } of opted) {
-  const models = typeof config.model === 'string' ? [config.model] : config.model;
-  /** Each model module, kept SEPARATE — see `resolve` below for why. */
-  const loadedModules: { label: string; exports: Record<string, unknown> }[] = [];
-  for (const relPath of models) {
+  const loadedModules: ClientModule[] = [];
+  for (const relPath of clientModels(config)) {
     // A relative path is a file in this vertical; anything else is a package specifier,
     // which is how an engine's published schemas are reached. An engine declares its own
     // types and a vertical restating them is the defect this tool exists to remove, so
     // importing them is the only honest option.
-    const isPath = relPath.startsWith('.') || relPath.startsWith('/') || /\.[mc]?tsx?$/.test(relPath);
     let loaded: Record<string, unknown>;
-    if (isPath) {
+    if (isModelFile(relPath)) {
       const modelPath = join(dir, relPath);
       if (!existsSync(modelPath)) {
         cannot(`${rel}: substrat.client.model names ${relPath}, which does not exist`);
@@ -166,90 +148,13 @@ for (const { rel, dir, config } of opted) {
     }
     loadedModules.push({ label: relPath, exports: loaded });
   }
-  const modelLabel = models.join(' + ');
 
-  /**
-   * One configured export, found across the model modules.
-   *
-   * Deliberately NOT a merged namespace. Five modules share plenty of incidental
-   * names — a vertical and engine-protocol can both export an `instantiateProtocolInput`,
-   * and they are genuinely different objects (the vertical's pins `entityType` to the
-   * literal `'workorder'`; the engine takes an `EntityRef`). A merge would have to
-   * pick a winner for a name nobody asked about. So only the names the config
-   * actually NAMES are resolved, and only those are refused when ambiguous — which
-   * is where an ambiguity would really change the output.
-   */
-  const resolve = (name: string): unknown => {
-    const hits = loadedModules.filter((m) => name in m.exports);
-    if (hits.length === 0) return undefined;
-    const first = hits[0]!;
-    const conflicting = hits.slice(1).filter((m) => m.exports[name] !== first.exports[name]);
-    if (conflicting.length) {
-      cannot(
-        `${rel}: '${name}' is exported by ${[first, ...conflicting].map((m) => m.label).join(' and ')}, ` +
-          `with different values.\n` +
-          `  Remedy: import it from one place, or rename one — a generated client must not\n` +
-          `  depend on which module was read last.`,
-      );
-    }
-    return first.exports[name];
-  };
-  const mod = new Proxy({} as Record<string, unknown>, { get: (_t, k: string) => resolve(k) });
-  const entityBags = config.entities === undefined ? [] : typeof config.entities === 'string' ? [config.entities] : config.entities;
-  const entities: Record<string, unknown> = {};
-  for (const bagName of entityBags) {
-    const bag = mod[bagName] as Record<string, unknown> | undefined;
-    if (!bag || typeof bag !== 'object') cannot(`${rel}: ${modelLabel} exports no \`${bagName}\``);
-    for (const [name, def] of Object.entries(bag)) {
-      if (entities[name] !== undefined && entities[name] !== def) {
-        cannot(
-          `${rel}: entity '${name}' is declared by two bags in substrat.client.entities.\n` +
-            `  Remedy: name it once — an interface generated from whichever was read last is\n` +
-            `  not a type anyone can rely on.`,
-        );
-      }
-      entities[name] = def;
-    }
-  }
-
-  // One bag or several, merged in declaration order. A name claimed twice is refused
-  // rather than resolved: two bags disagreeing about one operation is a fact about the
-  // model, and picking a winner here would hide it.
-  const bags = typeof config.operations === 'string' ? [config.operations] : config.operations;
-  const operations: Record<string, unknown> = {};
-  const from = new Map<string, string>();
-  for (const bagName of bags) {
-    const bag = mod[bagName] as Record<string, unknown> | undefined;
-    if (!bag || typeof bag !== 'object') cannot(`${rel}: ${modelLabel} exports no \`${bagName}\``);
-    for (const [operation, op] of Object.entries(bag)) {
-      const claimed = from.get(operation);
-      if (claimed) {
-        cannot(
-          `${rel}: '${operation}' appears in both \`${claimed}\` and \`${bagName}\`.\n` +
-            `  Remedy: bind it in one of them — two bindings for one operation is a route\n` +
-            `  table that depends on which bag was read last.`,
-        );
-      }
-      from.set(operation, bagName);
-      operations[operation] = op;
-    }
-  }
-
-  let content: string;
-  try {
-    content = renderClient(rel, config, modelLabel, entities, operations, mod);
-  } catch (err) {
-    // The library raises for anything the caller must fix — an unprintable schema, a
-    // colliding method name, a stale override. It has no opinion about exit codes.
-    if (err instanceof ClientEmitError) cannot(err.message);
-    throw err;
-  }
+  const { content, operations } = orCannot(() => renderClientFrom(rel, config, loadedModules));
   const artifact = join(dir, config.out);
 
   if (!check) {
     writeFileSync(artifact, content);
-    const count = Object.values(operations).filter((op) => (op as HttpOp)?.http).length;
-    console.log(`client-emit: wrote ${rel}/${config.out} (${count} operations)`);
+    console.log(`client-emit: wrote ${rel}/${config.out} (${operations} operations)`);
     continue;
   }
   if (!existsSync(artifact)) {

@@ -4609,9 +4609,10 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     schemaVersion: string,
     failure: { version: string; error: string } | null,
+    tenantId?: string,
   ): void | Promise<void> {
     const at = new Date().toISOString();
-    const cut = this.scopeCutOverTenant(scopeId);
+    const cut = this.scopeCutOverTenant(scopeId, 'setMigrationState', tenantId);
     if (cut !== null) {
       return this.scopeStep(cut, () => this.scopeFirst<null>(cut, { kind: 'migrationState', scopeId, schemaVersion, failure, at })).then(() => undefined);
     }
@@ -4874,12 +4875,30 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover?.cutOverFor(tenantId, SCOPES) ?? false;
   }
 
-  /** The cut-over tenant scope `scopeId` is routed to, or null when its tenant's scopes are written here. */
-  private scopeCutOverTenant(scopeId: string): string | null {
+  /**
+   * The cut-over tenant scope `scopeId` is routed to, or null when its tenant's scopes are written here.
+   *
+   * K-68: a caller that names the scope's tenant (`named`) is held to it. A scope's tenant never changes,
+   * so a name that disagrees with the directory's copy is a caller's bug and is refused before anything is
+   * written, whichever store holds the scope. That is what lets 3f route by the name and drop the lookup;
+   * until then a call that names none is logged once per method in this instance.
+   */
+  private scopeCutOverTenant(scopeId: string, method: string, named: string | null | undefined): string | null {
+    if (named) {
+      const held = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0]?.tenant_id
+        ?? (this.directoryCutover ? scopeTenantIn(this.sql, scopeId) : null);
+      if (held !== null && held !== named) throw new Error(`scope ${scopeId} does not belong to tenant ${named}`);
+    } else if (!this.unnamedScopeCalls.has(method)) {
+      this.unnamedScopeCalls.add(method);
+      console.warn(JSON.stringify({ msg: 'directory: a scope call named no tenant', method }));
+    }
     if (!this.directoryCutover) return null;
     const tenantId = scopeTenantIn(this.sql, scopeId);
     return tenantId !== null && this.scopesCutOver(tenantId) ? tenantId : null;
   }
+
+  /** The scope methods that were called naming no tenant in this instance (`scopeCutOverTenant`). */
+  private readonly unnamedScopeCalls = new Set<string>();
 
   /** This directory as a `ScopeStore`: its rows, its admin log, and what it writes beside a scope's row, at once. */
   private scopeStore(): ScopeStore {
@@ -6197,7 +6216,7 @@ export class ControlPlaneDO extends DurableObject {
       if (written) this.armSnapshotReap(scopeId, expiresAt);
       return written;
     };
-    const cut = this.scopeCutOverTenant(scopeId);
+    const cut = this.scopeCutOverTenant(scopeId, 'setScopeExpiresAt', audit.tenantId);
     if (cut !== null) {
       return this.scopeStep(cut, () =>
         this.scopeFirst<boolean>(cut, { kind: 'expiresAt', scopeId, expiresAt, audit: audit as unknown as ScopeAdminEntry }),
@@ -6680,7 +6699,7 @@ export class ControlPlaneDO extends DurableObject {
     /** Judged first, in the write's own transaction, with the scope's tenant: a throw refuses the move with nothing written. */
     judge?: (tenantId: string | undefined) => void,
   ): Promise<boolean> {
-    const cut = this.scopeCutOverTenant(scopeId);
+    const cut = this.scopeCutOverTenant(scopeId, 'moveScopeRow', audit?.tenantId);
     if (cut !== null) return this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge);
     const now = new Date().toISOString();
     const { sql: setSql, args: setArgs } = scopeMoveSetSql(set);
@@ -7147,7 +7166,7 @@ export class ControlPlaneDO extends DurableObject {
     // reconcile ran, after its re-assert had read none.
     // #2185: in the same write, the version whose retirements finished — this receipt's, or none.
     // #2184: and the binding shapes it reported bound, paired with this receipt's version.
-    const cut = this.scopeCutOverTenant(scopeId);
+    const cut = this.scopeCutOverTenant(scopeId, 'markScopeProvisioned', audit?.tenantId);
     if (cut !== null) {
       // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
       return this.scopeStep(cut, () => {
@@ -7169,8 +7188,8 @@ export class ControlPlaneDO extends DurableObject {
    * #2555: with `onlyWhile`, only a scope still in that status is removed, judged in the same unit,
    * so a scope another call activated in between keeps its row; answers whether it was removed.
    */
-  deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning'): boolean | Promise<boolean> {
-    const cut = this.scopeCutOverTenant(scopeId);
+  deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning', tenantId?: string): boolean | Promise<boolean> {
+    const cut = this.scopeCutOverTenant(scopeId, 'deleteScopeDirectory', tenantId);
     if (cut !== null) {
       return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut) }));
     }
