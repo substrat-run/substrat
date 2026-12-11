@@ -143,7 +143,8 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
   it('switched on, the fork stays unrouted with its stores staged until the call naming it finishes it on the pinned version, with the source erasure made meanwhile replayed', async () => {
     const w = world();
     const { s, fork } = await started(w);
-    expect(await statusOf(fork)).toBe('provisioning');
+    // Asked for with no expiry, it carries one for as long as it is half-made.
+    expect(await host.admin.getScopeRecord(staff, t, fork)).toMatchObject({ status: 'provisioning', expiresAt: expect.any(String) });
     const [job] = [...w.jobs.jobs.values()];
     expect(job?.spec).toMatchObject({ kind: 'store-snapshot', place: { tenantId: t, scopeId: fork }, snapshot: { sourceScopeId: s, versionId } });
     // Asked while it stages: where it got to, and nothing finished.
@@ -161,7 +162,7 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     const done = await snapshot(w, s, { snapshotId: fork });
     expect(done.status, await done.clone().text()).toBe(201);
     const answer = (await done.json()) as { id: string; status: string; verticalVersionId: string; storeErasuresReplayed?: number };
-    expect(answer).toMatchObject({ id: fork, status: 'active', verticalVersionId: versionId });
+    expect(answer).toMatchObject({ id: fork, status: 'active', verticalVersionId: versionId, expiresAt: null });
     expect(answer.storeErasuresReplayed).toBeGreaterThan(0);
     expect(w.driver.idsOf(store(fork, 'GRAPH'))).toEqual(Array.from({ length: 24 }, (_, i) => `n${i + 1}`));
     expect(w.driver.idsOf(store(fork, 'DOCS'))).toEqual(['n1', 'n2']);

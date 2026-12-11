@@ -791,7 +791,9 @@ refuses them. Linking the two is a follow-up.
    (`PRE_PROMOTE_SNAPSHOT_TTL_MS`) and the same sweep reaps it. Without one they never went:
    a fleet with frequent migrating promotes had a full copy of each tenant's data for every
    promote it ever made. Staff pin one worth keeping with `PUT …/scopes/:s/expires-at`
-   `{ "expiresAt": null }`.
+   `{ "expiresAt": null }`. A copy made through an app's deployment carries that expiry while
+   it is half-made, whatever its caller asked for, so one that never finishes is reaped too; a
+   manual snapshot asked for without an expiry has it cleared once the copy is whole.
 2. Masking: declarative per-app redaction rules, or a generic PII-column sweep?
    **Partly answered (#1034):** the sweep stays generic and name-based, but it now
    *pseudonymizes* rather than blanks — a PII cell gets a deterministic fake value of

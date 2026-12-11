@@ -9420,7 +9420,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Directory row FIRST, as `provisioning` (K-31's two-phase shape, used as
     // intended): a crash between the row and the data copy leaves an inert
     // provisioning row — which, carrying provenance and an expiry, the GC sweep
-    // eventually reaps — never copied data with no record.
+    // eventually reaps — never copied data with no record. A snapshot asked to be kept
+    // (no `expiresAt`) is born with one too, cleared once the copy is whole.
+    const kept = opts.expiresAt === undefined;
     await c.var.host.provisionScope(actor, {
       tenantId,
       scopeId: snapId,
@@ -9430,7 +9432,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       jurisdiction: scope.jurisdiction,
       forkedFrom: scope.id,
       forkedAt: new Date().toISOString(),
-      expiresAt: opts.expiresAt,
+      expiresAt: opts.expiresAt ?? prePromoteSnapshotExpiresAt(Date.now()),
     });
     const moveId = ref ? ulid() : null;
     let replay: StoreErasureReplay | undefined;
@@ -9462,6 +9464,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               move: moveId && ref
                 ? { moveId, ref, servingRef: deployment.via === 'bound-version' ? null : ref, leaseMs: copyLeaseMs }
                 : null,
+              ...(kept ? { kept: true as const } : {}),
             };
             const record = newStoreMoveJob(
               { id: storeMoveJobId('store-snapshot', tenantId, snapId), kind: 'store-snapshot', place: to, actor, snapshot: pin },
@@ -9506,6 +9509,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       throw e;
     }
+    if (kept) await c.var.admin.setScopeExpiresAt(actor, tenantId, snapId, null);
     return { snapId, replay };
   };
 
@@ -9597,6 +9601,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw e;
     }
     await options.storeMoveJobs?.forget(spec.id).catch(() => undefined);
+    if (pin.kept) await c.var.admin.setScopeExpiresAt(actor, tenantId, fork, null);
     return replay;
   };
 
@@ -12319,7 +12324,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             // Asked again after the carry: a promote landing since the first question would
             // otherwise leave an archive behind for a bind the host then refuses.
             await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, versionId, { acknowledge });
-            await orchestratedSnapshot(c, tenantId, scope, {});
+            await orchestratedSnapshot(c, tenantId, scope, { expiresAt: prePromoteSnapshotExpiresAt(Date.now()) });
           } catch (e) {
             // #1722: no bind follows, so the copy the carry restored is reached by nothing.
             if (carried) await dropUnboundCopy(c, scope, versionId, carried);
