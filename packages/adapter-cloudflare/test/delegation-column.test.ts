@@ -22,7 +22,7 @@ const delegation = { actor: 'client-todo', scope: ['ceiling:a'] };
 
 beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
 
-it('a DO that predates the delegation column gets it on wake, records into it, and wakes again unchanged', async () => {
+it('a DO that predates the delegation and entity_seq columns gets them on wake, records into it, and wakes again unchanged', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,
@@ -82,10 +82,10 @@ it('a DO that predates the delegation column gets it on wake, records into it, a
     expect(history.entries[0]?.delegation).toEqual({ actor: 'client-todo' });
     const denials = await host.admin.listDenials(staff, t, s, { operation: 'ceiling/b' });
     expect(denials.filter((d) => d.invocationId === invocationId).map((d) => d.delegation)).toEqual([{ actor: 'client-todo' }]);
-    // K-75: three events about `n0` have no number, and the three after them go on from there.
+    // K-75: the four events about `n0` (two, each echoed by a consumer) have no number, and the next four go on from there.
     await stub.invoke('ceiling/note', { id: 'n0' });
     const numbered = await host.admin.entityHistory(staff, t, s, { entityType: 'ceiling_note', entityId: 'n0' });
-    expect(numbered.entries.map((e) => e.entitySeq)).toEqual([null, null, null, 4, 5, 6]);
+    expect(numbered.entries.map((e) => e.entitySeq)).toEqual([null, null, null, null, 5, 6, 7, 8]);
 
     // The second wake re-runs the same ALTERs against columns already there: tolerated, rows kept.
     await evict('evicted for #3176 test — second wake');

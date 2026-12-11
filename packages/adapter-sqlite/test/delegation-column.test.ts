@@ -83,10 +83,10 @@ it('a scope that predates the delegation and entity_seq columns gets them on wak
   expect(history.entries[0]?.delegation).toEqual({ actor: 'client-todo' });
   const denials = await woken.admin.listDenials(staff, t, s, { operation: 'ceiling/b' });
   expect(denials.filter((d) => d.invocationId === invocationId).map((d) => d.delegation)).toEqual([{ actor: 'client-todo' }]);
-  // K-75: three events about `n0` have no number, and the three after them go on from there.
+  // K-75: the four events about `n0` (two, each echoed by a consumer) have no number, and the next four go on from there.
   await stub.invoke('ceiling/note', { id: 'n0' });
   const numbered = await woken.admin.entityHistory(staff, t, s, { entityType: 'ceiling_note', entityId: 'n0' });
-  expect(numbered.entries.map((e) => e.entitySeq)).toEqual([null, null, null, 4, 5, 6]);
+  expect(numbered.entries.map((e) => e.entitySeq)).toEqual([null, null, null, null, 5, 6, 7, 8]);
   await woken.close();
 
   // The second wake meets a table that already has the column, and must leave the rows as they are.
