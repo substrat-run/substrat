@@ -308,8 +308,10 @@ signature and issuer. What else it checks depends on whose issuer it is.
   when the app's own client is the one it was issued to. A token carrying `act` (another app acting
   for the user) is a `401` too, unless the app has opted in to [delegated
   calls](/concepts/mcp#a-call-made-for-a-user-by-another-app), and the token exchange's
-  intermediate assertion is a `401` on every issuer. A plugin also takes one on a peer call from
-  the app it takes its people from, and nowhere else ([below](#calling-a-plugin-as-the-person)). The
+  intermediate assertion is a `401` on every issuer. An app also takes one on a peer call: a plugin
+  from the app it takes its people from ([below](#calling-a-plugin-as-the-person)), an app that owns
+  its people from an app it delegates to
+  ([below](#taking-a-call-for-a-person-in-the-app-that-owns-them)), and nowhere else. The
   dashboard tells the app its issuer is shared (the `substrat:auth:shared-issuer` delivery) at
   install and on every Identity change. Apps installed earlier are told the next time anyone on the
   team opens the Apps list.
@@ -526,6 +528,31 @@ with no session behind it. How long it can act for someone who did:
 - **Signing out at the auth server alone does not.** The refresh token outlives that session, and
   the calling app's own session still acts for them there anyway.
 
-Nothing proves the person is behind each request. Nothing yet records in the plugin which app made a
-call. Its history shows the person.
+Nothing proves the person is behind each request. The history names both: the person who acted, and
+the app that acted for them.
+
+### Taking a call for a person in the app that owns them
+
+A plugin, or any other app of the tenant, can call the app that owns the people as the person signed
+in to it. The calling side is the same as above (`refreshTokens` and `door.peerAs`). The owning app
+declares three things, and an app that declares none of them refuses every such call:
+
+- **Who may call for a person, and with which keys**: an entry in its manifest's `delegations` for the
+  calling app, with `channels: ['peer']`.
+- **The calling app as a peer**, in `peers`. Switching that peer off stops these calls too.
+- **The calling app in `substrat.calls`**. The door asks it which sign-in client it is, so that a token
+  minted for another app is not taken from it.
+
+The generated entry then hands the door the declared delegations. A hand-written worker passes them
+itself: `workerDoor({ delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []) })`.
+
+Two things differ from a call to a plugin:
+
+- **The owning app's own directory says who the person is.** Someone who never signed in to it is
+  refused. The call creates no account, and takes no owner seat that is still open.
+- **The call can only read.** An operation that changes a row or emits an event is refused
+  (`forbidden`) and rolled back, whatever keys were delegated. To write, the calling app acts as
+  itself, as a peer. [D-96](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md)
+  lets two apps of one owner write as the person; the door is not told who owns the calling app yet,
+  so today every such call is held to reads.
 

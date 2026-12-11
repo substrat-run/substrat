@@ -375,10 +375,15 @@ export interface VerticalScopeHost {
     entitlements?: EntitlementGrant[];
     /** App contracts step 5b: as on `provisionScopeLocal`. */
     contractBindings?: readonly z.infer<typeof contractBindingTo>[];
+    /** D-83: a named environment's sealing keys, in place of what the scope holds. Passed for an
+     *  environment alone; a host built before it ignores the field and answers no `sealingKeys`. */
+    connectionKeys?: ProjectedConnectionKey[];
   }): Promise<void | {
     switchedOff?: SwitchedOff[];
     skippedConnectionGrants?: { connectionId: string; permission: string }[];
     contractBindings?: { bound: number; unbound: number };
+    /** D-83: how many of `connectionKeys` the scope now holds. */
+    sealingKeys?: number;
   }>;
   /** `opts.switchedOff` (#1742): as on `provisionScopeLocal`, applied in the restore's own event.
    *  `opts.sourceScopeId` (#1869): the scope the dump was captured from, whose grants move, and
@@ -1048,9 +1053,17 @@ const reconcileBody = z.object({
    * nothing else (`seatScopeLocal`). Answered with `owner: null` and no
    * retirement or bound-shape report, which the platform's receipt reads as not finished. A caller
    * that needs the projection itself (an entitlements delivery) omits it and keeps the 501. A
-   * vertical that keeps an owner of record and finds none for the scope answers 409 either way.
+   * vertical that keeps an owner of record and finds none for the scope answers 409 either way,
+   * unless the scope is an environment's (`environment`).
    */
   ownerless: z.literal('seat').optional(),
+  /**
+   * D-83: the platform read this scope as a named environment's, given connections of its own. Beside
+   * production, such a scope runs on a script whose owner record nobody wrote, so with `ownerless` a
+   * record that is missing is no refusal here: the scope is seated ownerless, with its own connection's
+   * sealing keys, and no owner is invented. Never sent for an install, whose missing record stays a 409.
+   */
+  environment: z.literal(true).optional(),
 });
 
 /**
@@ -1460,7 +1473,7 @@ const lifecycleBody = z.object({
  * nothing else. The body names no principal, session or capability, and one that tries is
  * refused. The only way a peer call runs as a person is `onBehalf` (#3161): a delegated token
  * the caller obtained at the issuer, which THIS app verifies itself (`delegatedPeer`) — its
- * audience must be this app and its actor the app this one takes its people from. Nothing in the
+ * audience must be this app and its actor an app this one takes such calls from. Nothing in the
  * body is believed for identity; a token that does not verify runs nothing.
  */
 const verticalInvokeBody = z
@@ -1722,9 +1735,10 @@ export interface PlatformSurfaceDeps<Env> {
   peerClient?: (env: Env, node: { tenantId: TenantId; scopeId: ScopeId }) => Promise<PeerClientAnswer>;
   /**
    * Who a peer call carrying `onBehalf` is made for (#3161): the token verified by this app, and
-   * the person it names admitted as their own sign-in would be. `workerDoor`'s `platform`
-   * supplies it when the worker names `people`. Omit ⇒ every such call is refused (403): this
-   * app takes no calls for a person. The caller is the platform's, never the body's.
+   * the person it names admitted as their own sign-in would be, or found bound here by an app that
+   * owns its people (D-96). `workerDoor`'s `platform` supplies it when the worker names `people` or
+   * `delegations`. Omit ⇒ every such call is refused (403): this app takes no calls for a person.
+   * The caller is the platform's, never the body's.
    */
   delegatedPeer?: (
     env: Env,
@@ -1744,10 +1758,13 @@ export interface PlatformSurfaceDeps<Env> {
 /**
  * `PlatformSurfaceDeps.delegatedPeer`'s answer: the person, the keys the token delegates (a
  * ceiling over what they hold, never a grant), and the app acting for them — or why not.
+ * `readOnly` holds the call to reads (D-96). `not-delegated`: no delegation of an app that owns its
+ * people names the caller on the `peer` channel. `caller-conflict`: the platform cannot tell which
+ * instance of the caller to ask for its client.
  */
 export type DelegatedPeerAnswer =
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string }
-  | { admitted: false; reason: DelegatedRefusal };
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true }
+  | { admitted: false; reason: DelegatedRefusal | 'not-delegated' | 'caller-conflict' };
 
 /** What a refused call for a person is told, whatever the reason: the reason is the operator's. */
 const ON_BEHALF_REFUSED = 'this call for a person was refused';
@@ -3248,8 +3265,17 @@ export function mountPlatformSurface<Env extends object>(
         // `via`: the calling vertical must also pass this scope's peer admission (declared in
         // `peers`, switched on), so the operator's peer switch stops calls made for people too.
         const stub = await host.getScope(admitted.principal, body.tenantId, body.scopeId, {
-          delegation: { actor: admitted.actor, scope: admitted.scope, via: body.caller },
+          delegation: {
+            actor: admitted.actor,
+            scope: admitted.scope,
+            via: body.caller,
+            ...(admitted.readOnly ? { readOnly: true as const } : {}),
+          },
         });
+        // A host older than the field would run the call with no such hold (D-96).
+        if (admitted.readOnly && stub.readOnly !== true) {
+          throw substratError('unavailable', 'this deployment cannot hold a call for a person to reads (D-96) — redeploy it');
+        }
         principalKind = stub.subjectKind ?? principalKind;
         result = await stub.invoke(body.operation, externalInput(body.input), options);
       }
@@ -3471,17 +3497,19 @@ export function mountPlatformSurface<Env extends object>(
   // revoked stays revoked — except the owner's seat on a scope no one else can act in.
   app.post('/internal/reconcile', async (c) => {
     const body = reconcileBody.parse(await c.req.json());
-    if (!deps.resolveOwner) {
+    const owner = deps.resolveOwner ? await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }) : null;
+    if (!owner) {
       // #2263: a vertical that keeps NO owner of record can never have a full reconcile, so a caller
       // that accepts it gets the ownerless one — what this version declares, seated — rather than
       // nothing at all, which left every scope provisioned before a declaration without it for
       // good. `owner: null` says no owner was re-sourced, so no lockout was repaired.
       //
-      // Only here. A vertical that keeps one and found none for this scope (an unclaimed seat, say)
-      // stays the 409 below: it is owed the FULL reconcile once the record exists, and a seat
-      // answered as a success would let the platform record the version as reconciled.
+      // A vertical that keeps one and found none for an INSTALL (an unclaimed seat, say) stays the 409
+      // below: it is owed the FULL reconcile once the record exists, and a seat answered as a success
+      // would let the platform record the version as reconciled. D-83: a named environment's scope is
+      // not owed one. Its script never ran the install that writes the record, so it is seated too.
       const host = deps.hostFor(c.env);
-      if (body.ownerless === 'seat' && host.seatScopeLocal) {
+      if (body.ownerless === 'seat' && (!deps.resolveOwner || body.environment) && host.seatScopeLocal) {
         const seated = await host.seatScopeLocal({
           tenantId: body.tenantId,
           scopeId: body.scopeId,
@@ -3494,6 +3522,8 @@ export function mountPlatformSurface<Env extends object>(
           // #3721: a key granted after provision reaches the scope here, or nowhere.
           ...(body.entitlements ? { entitlements: body.entitlements } : {}),
           ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
+          // D-83: what the environment's own connection seals with. An install's keys stay as they are.
+          ...(body.environment && body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         return c.json({
@@ -3503,12 +3533,10 @@ export function mountPlatformSurface<Env extends object>(
           ...switchedOffAnswer(seated?.switchedOff),
           ...skippedConnectionGrantsAnswer(seated?.skippedConnectionGrants),
           ...contractBindingsAnswer(seated?.contractBindings),
+          ...(seated?.sealingKeys === undefined ? {} : { sealingKeys: seated.sealingKeys }),
         });
       }
-      throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });
-    }
-    const owner = await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId });
-    if (!owner) {
+      if (!deps.resolveOwner) throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });
       throw new HTTPException(409, {
         message: `no owner of record for scope ${body.scopeId} — cannot reconcile; re-run the full install`,
       });

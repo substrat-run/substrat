@@ -167,6 +167,23 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect((await post(door, call('peer/list'))).status).toBe(200);
   });
 
+  it('a person this app admits read-only reads, and a write in their name is refused and leaves nothing (D-96)', async () => {
+    answer = { admitted: true, principal: ada, scope: [READ, WRITE], actor: 'notes-client', readOnly: true };
+    expect((await post(door, call('peer/list'))).status).toBe(200);
+    const write = await post(door, call('peer/note', { id: 'read-only', body: 'x' }));
+    expect(write.status).toBe(403);
+    expect(await write.json()).toMatchObject({ code: 'forbidden', detail: expect.stringContaining('may only read here') });
+    expect(await actorOf('read-only')).toBeUndefined();
+  });
+
+  it('a host that does not say it holds the call to reads runs nothing (D-96)', async () => {
+    answer = { admitted: true, principal: ada, scope: [READ], actor: 'notes-client', readOnly: true };
+    const invoke = vi.fn();
+    const older = { ...host, getScope: async () => ({ subjectKind: 'principal', invoke }) } as unknown as VerticalScopeHost;
+    expect((await post(appWith({ delegatedPeer }, older), call('peer/list'))).status).toBe(503);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   describe("the calling vertical passes this scope's peer admission too", () => {
     const peerSwitch = { vertical: PEER_CALLER, node: { tenantId: t, scopeId: s }, reason: 'incident' };
 
@@ -201,6 +218,8 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     ['unknown', 403],
     ['invited', 403],
     ['blocked', 403],
+    ['not-delegated', 403],
+    ['caller-conflict', 403],
     ['unavailable', 503],
     ['master-conflict', 409],
   ] as const)('refused as %s: %i, a body that does not say why, and the reason on the operator’s line', async (reason, status) => {

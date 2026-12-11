@@ -269,6 +269,30 @@ describe('reconciling one install', () => {
     expect(relay.leases.size).toBe(0);
   });
 
+  it('calls through the relay’s own door with no credential, and the old way while there is no door', async () => {
+    const { fetch, platformSecret } = relay.options;
+    const overDoor: string[] = [];
+    const credentials: (string | null)[] = [];
+    // What the relay's entrypoint does: the binding is the proof, so the call is admitted as it is.
+    const door: typeof fetch = async (input, init) => {
+      overDoor.push(new URL(input).pathname);
+      credentials.push(new Headers(init?.headers).get(PLATFORM_SECRET_HEADER));
+      return fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string>), [PLATFORM_SECRET_HEADER]: platformSecret! } });
+    };
+    relay.options = { origin: relay.options.origin, fetch, door: async () => door };
+    expect(await run(['acme.global.substrat.run'])).toMatchObject({ status: 'delivered', created: true });
+    expect(overDoor).toContain('/internal/clients/by-ref/scope%3As1');
+    expect(new Set(credentials)).toEqual(new Set([null]));
+
+    relay.options = { ...relay.options, door: async () => null, platformSecret };
+    overDoor.length = 0;
+    expect(await run(['acme.global.substrat.run'])).toMatchObject({ status: 'delivered', created: false });
+    expect(overDoor).toEqual([]);
+
+    relay.options = { ...relay.options, platformSecret: undefined };
+    await expect(run(['acme.global.substrat.run'])).rejects.toThrow('no door');
+  });
+
   it('on a later run replaces the redirect URIs and delivers no secret, so the held one stays', async () => {
     await run(['acme.global.substrat.run']);
     const secret = install.held!.secret;

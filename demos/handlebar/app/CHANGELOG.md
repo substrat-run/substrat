@@ -1,5 +1,30 @@
 # @substrat-run/demo-handlebar-app
 
+## 0.0.167
+
+### Patch Changes
+
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [a325431]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [8c78b04]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [ce2b854]
+- Updated dependencies [c334e0d]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [00060eb]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+  - @substrat-run/contracts@0.254.0
+
 ## 0.0.166
 
 ### Patch Changes

@@ -251,6 +251,24 @@ describe('#2263 — the ownerless reconcile seats the declarations and nothing e
   });
 
   /**
+   * D-83: a named environment's scope gets its own connection's sealing key here, in place of the one
+   * it held. Keys alone move: the test above holds that a seat handed none leaves them as they were.
+   */
+  it("replaces the sealing keys with an environment's own when they are handed over, and no other projection", async () => {
+    const s = await provision(true);
+    await hostFor().seatScopeLocal({ tenantId: t, scopeId: s });
+    const before = await snapshot(s);
+    const own = { connectionId: 'conn-own', provider: 'acme', keyId: 'k2', publicKey: 'pk2' };
+    expect(await hostFor().seatScopeLocal({ tenantId: t, scopeId: s, connectionKeys: [own] })).toEqual({ sealingKeys: 1 });
+    const after = await snapshot(s);
+    expect(after.spine._substrat_connection_keys?.map((r) => JSON.parse(r))).toEqual([
+      expect.objectContaining({ connection_id: 'conn-own', provider: 'acme', key_id: 'k2', public_key: 'pk2' }),
+    ]);
+    expect({ ...after.spine, _substrat_connection_keys: [] }).toEqual({ ...before.spine, _substrat_connection_keys: [] });
+    expect(after.tuples).toEqual(before.tuples);
+  });
+
+  /**
    * #3721: a key granted after provision reaches an ownerless vertical's scope only through this
    * reconcile. It refreshes the entitlements of a scope that already enforces them, and never
    * switches enforcement on in one still trusting upstream (the twin).

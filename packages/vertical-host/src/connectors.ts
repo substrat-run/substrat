@@ -45,6 +45,7 @@ import {
   deadlineFetch,
   globalFetch,
   isConnectorRefusal,
+  recordedConnectorFetch,
   settleConnectionUse,
   type ConnectionContext,
   type ConnectionSweepContext,
@@ -288,7 +289,11 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     uses.push(u.ok ? u : { ...u, error: u.error.slice(0, ERROR_MAX) });
     if (uses.length > CONNECTOR_CALL_MAX_USES) uses.shift();
   };
-  const bounded = deadlineFetch(deps.fetch, deps.timeoutMs ?? 30_000);
+  // D-93 Q4: a named environment's connection answered from a recording sends nothing. The platform puts
+  // the recording in the call, and admits the call no egress host either.
+  const recorded = 'connection' in req ? req.connection.recorded : undefined;
+  const network = recorded ? recordedConnectorFetch(recorded, req.provider) : deps.fetch;
+  const bounded = deadlineFetch(network, deps.timeoutMs ?? 30_000);
   // D-81: a request carrying a secret field's value goes only where that field's `sentTo` admits.
   // A refusal throws a `ConnectorRefusal` before anything is sent, and is recorded below as a
   // failed use of the connection. A field this version declared no host for is not watched: a push
@@ -340,7 +345,7 @@ async function runRole(
   // Cut here too, whatever the call carried: a field this version has injected reaches no hook.
   if (req.role === 'probe-candidate') return probeAnswer(await def.probeCandidate(credentialForCode(def, req.secret), { fetch }));
 
-  const { secret: carried, ...connection } = req.connection;
+  const { secret: carried, recorded: _, ...connection } = req.connection;
   const secret = credentialForCode(def, carried);
   const base: ConnectionContext = {
     connection,

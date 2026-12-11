@@ -1,5 +1,6 @@
-import { appContractsOfManifestJson, importsOfManifestJson, type PlatformActorId, type Scope, type ScopeId, type TenantId, type Vertical } from '@substrat-run/contracts';
-import type { HostAdmin } from '@substrat-run/kernel';
+import { appContractsOfManifestJson, importsOfManifestJson, type PlatformActorId, type Scope, type ScopeId, type SourceBuildService, type TenantId, type Vertical } from '@substrat-run/contracts';
+import { isPrimaryScope, type HostAdmin } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { useMisfits } from './contract-binding.js';
 import { namedAppsOf } from './install-preflight.js';
 import { runningVersionOf } from './platform-scope-stores.js';
@@ -83,4 +84,51 @@ export async function scopeBuildRefusal(
     }
   }
   return null;
+}
+
+/** A reaped scope's studio workspace, asked about before anything of the scope goes ({@link reapedWorkspaceOf}). */
+export interface ReapedWorkspace {
+  /**
+   * Delete it, with its source and chats. The last step before the directory ends the scope, because it
+   * cannot be undone and everything before it may still refuse; a failure leaves the scope archived and
+   * its reap to be repeated. `commit` is the reap's mark (`markScopeStoresFenced`, D-71), which refuses
+   * a scope restored meanwhile, so its workspace is kept.
+   */
+  remove(commit: () => Promise<void>): Promise<void>;
+}
+
+/**
+ * The studio workspace kept for the people `scope`'s app let build there (D-94), which its reap deletes,
+ * or undefined where there can be none. Called before the reap backs up or wipes anything, and it throws
+ * while a turn or a build runs there or the studio does not answer, so an ordinary running build stops
+ * a reap that has touched nothing. The builder is asked only about a scope somebody was let into: each
+ * admission is written to the admin log, which is never swept, before it is answered, so a scope without
+ * one has no workspace, and its reap does not wait for the builder. Nor has a copy of a scope. The log
+ * is read again at the removal: an admission already on its way when the scope was archived lands late.
+ */
+export async function reapedWorkspaceOf(
+  { admin, actor }: { admin: Pick<HostAdmin, 'auditLog'>; actor: PlatformActorId },
+  builds: Pick<SourceBuildService, 'scopeWorkspace'> | undefined,
+  scope: Scope,
+): Promise<ReapedWorkspace | undefined> {
+  const studio = builds?.scopeWorkspace;
+  if (!studio || !isPrimaryScope(scope)) return undefined;
+  const admitted = async () =>
+    (await admin.auditLog(actor, { tenantId: scope.tenantId, scopeId: scope.id, action: 'admitStudioBuilder', limit: 1 })).length > 0;
+  const failed = (e: unknown, what: string) =>
+    new ControlPlaneError(e instanceof ControlPlaneError ? e.status : 502, `scope ${scope.id} is not reaped yet: ${what} (${e instanceof Error ? e.message : String(e)})`);
+  if (await admitted()) {
+    await studio.assertIdle(scope.tenantId, scope.id).catch((e: unknown) => {
+      throw failed(e, 'its studio workspace cannot be removed now. This try has backed up and wiped nothing; reap it again');
+    });
+  }
+  return {
+    async remove(commit) {
+      if (!(await admitted())) return;
+      await commit();
+      await studio.remove(scope.tenantId, scope.id).catch((e: unknown) => {
+        throw failed(e, 'its data is wiped, but its studio workspace could not be removed. Reap it again to finish');
+      });
+    },
+  };
 }

@@ -1681,13 +1681,35 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
      */
     it('resolveOwner finds none: 409 with or without ownerless, and nothing seated or provisioned', async () => {
       const { host, seen } = seatingHost();
-      for (const extra of [{ ownerless: 'seat' }, {}]) {
+      // The last: an environment whose caller did not accept the ownerless reconcile.
+      for (const extra of [{ ownerless: 'seat' }, {}, { environment: true }]) {
         const res = await reconcile(host, { resolveOwner: async () => null }, extra);
         expect(res.status).toBe(409);
         expect(((await res.json()) as { error: string }).error).toMatch(/re-run the full install/);
       }
       expect(seen).toEqual([]);
       expect(host.calls).not.toContain('provisionScopeLocal');
+    });
+
+    /**
+     * D-83: an environment's script holds no owner record, because nothing installed the app there.
+     * Its scope is seated with its own connection's sealing keys, and no owner is made up: the
+     * provision, which seats one, never runs. An app that keeps no record gets the keys there too.
+     */
+    it('an environment with no owner of record: seated ownerless, with its own sealing keys', async () => {
+      const key = { connectionId: 'conn-own', provider: 'acme', keyId: 'k1', publicKey: 'pk' };
+      const seen: Parameters<NonNullable<VerticalScopeHost['seatScopeLocal']>>[0][] = [];
+      const host = fakeHost({ seatScopeLocal: async (input) => (seen.push(input), { sealingKeys: input.connectionKeys?.length }) });
+      const hooked: unknown[] = [];
+      const onProvision = async (_e: unknown, b: unknown) => void hooked.push(b);
+      for (const deps of [{ resolveOwner: async () => null, onProvision }, { onProvision }]) {
+        const res = await reconcile(host, deps, { ownerless: 'seat', environment: true, connectionKeys: [key] });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ scopeId: SCOPE, owner: null, sealingKeys: 1 });
+      }
+      expect(seen.map((s) => s.connectionKeys)).toEqual([[key], [key]]);
+      expect(host.calls).not.toContain('provisionScopeLocal');
+      expect(hooked).toEqual([]);
     });
 
     it('twin: without ownerless, no resolveOwner is the 501 it always was', async () => {

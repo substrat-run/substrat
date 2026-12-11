@@ -455,7 +455,7 @@ export const appEnvironmentRow = z.object({
   versionId: z.string().nullable(),
   hostname: z.string().nullable(),
   url: z.string().nullable(),
-  /** What a named environment may cause outside: `none` or `own-connections`; null for production, which causes everything. */
+  /** What a named environment may cause outside: `none`, `own-connections` or `recorded-connections`; null for production, which causes everything. */
   effects: z.string().nullable(),
   /** Whether a named environment serves from a script of its own (`substrat environment serve`). */
   ownScript: z.boolean(),
@@ -1447,6 +1447,8 @@ export const dashboardRoutes = defineRoutes({
       lastSweepAt: z.string().nullable(),
       // #3462: a setting the app cannot run without and does not have, beside the verdict.
       setup: z.object({ setting: z.enum(['sign-in']), reason: z.string(), remedy: z.string() }).nullable(),
+      // D-84: the app this one is a plugin of, which the list shows it under.
+      hostScopeId: z.string().nullable(),
     })) }),
     http: { method: 'GET', path: '/fleet-health' },
   },
