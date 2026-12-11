@@ -2080,6 +2080,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   EMAIL_FROM?: string;
   /** #4374, step B: the mail service's quota a day for this account. Unset: no part is kept for sign-in mail. */
   PLATFORM_MAIL_DAILY_QUOTA?: string;
+  /** #4374, step C: each tenant's app's daily share of that quota (`appMailSharesOf`). Unset: no shares. */
+  PLATFORM_MAIL_APP_SHARE?: string;
   /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
   /**
@@ -3150,10 +3152,16 @@ function connectionUpsertOptionsFor(
   };
 }
 
-/** The platform's sender for one app's mail, counted towards the daily quota (#4374, `mail-quota.ts`). */
-function platformMailFor(env: Env, host: CloudflareScopeHost, vertical: string): EmailTransport {
-  return countedTransport(env, transportFor(env), async () =>
-    mailClassOf((await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === vertical)),
+/**
+ * The platform's sender for one app's mail, counted towards the daily quota (#4374, `mail-quota.ts`),
+ * and towards that tenant's app's share of it when the mail says whose it is (step C).
+ */
+function platformMailFor(env: Env, host: CloudflareScopeHost, vertical: string, tenantId?: TenantId): EmailTransport {
+  return countedTransport(
+    env,
+    transportFor(env),
+    async () => mailClassOf((await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === vertical)),
+    tenantId ? { tenantId, app: vertical } : undefined,
   );
 }
 
@@ -3171,7 +3179,7 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
   const mail = sendEmailDepsOf({
     host,
     actor: SWEEP_ACTOR,
-    transportOf: (vertical) => platformMailFor(env, host, vertical),
+    transportOf: (vertical, tenantId) => platformMailFor(env, host, vertical, tenantId),
     platformFrom: (name) => senderFor(env, name),
     senders: mailSendersFor(env),
   });
@@ -5856,7 +5864,7 @@ async function drainOneScope(
           sendEmailDepsOf({
             host,
             actor: SWEEP_ACTOR,
-            transportOf: (vertical) => platformMailFor(env, host, vertical),
+            transportOf: (vertical, tenantId) => platformMailFor(env, host, vertical, tenantId),
             platformFrom: (name) => senderFor(env, name),
             senders: mailSendersFor(env),
           }),
@@ -7237,7 +7245,7 @@ export default {
       }
       if (!from) {
         try {
-          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered)).send({
+          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered), { tenantId: t, app: rec.vertical }).send({
             to,
             from: senderFor(c.env, fromName),
             subject,

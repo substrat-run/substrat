@@ -1,13 +1,22 @@
 /**
  * #4374, step B (`src/mail-quota.ts`): the platform's mail is counted over the last 24 hours, and an
- * app's mail stops at its share of the quota so that sign-in mail still goes. Step D: staff read that
- * count, and are told once a day when it reaches 80%.
+ * app's mail stops at its share of the quota so that sign-in mail still goes. Step C: each tenant's app
+ * has a share below that. Step D: staff read that count, and are told once a day when it reaches 80%.
  */
 import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { MockEmailTransport, type EmailMessage } from '@substrat-run/adapter-email';
-import { MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota, type MailClass, type MailQuotaDO } from '../src/mail-quota.js';
+import {
+  MailQuotaHeld,
+  appMailSharesOf,
+  countedTransport,
+  mailClassOf,
+  mailQuotaAlertOf,
+  readMailQuota,
+  type MailClass,
+  type MailQuotaDO,
+} from '../src/mail-quota.js';
 
 const objects = Reflect.get(env, 'MAIL_QUOTA') as DurableObjectNamespace<MailQuotaDO>;
 /** The namespace with its one name kept apart per test. */
@@ -83,6 +92,43 @@ describe('the part of the daily mail quota kept for sign-in mail (#4374)', () =>
     await quota.take(null, at + 23 * hour);
     expect(await quota.seen(1, at + 23 * hour)).toEqual({ used: 2, alert: false });
     expect(await quota.seen(1, at + 25 * hour)).toEqual({ used: 1, alert: true });
+  });
+
+  it('step C: reads the shares the setting names, and refuses a value that does not parse', () => {
+    for (const off of [undefined, '', ' off ']) expect(appMailSharesOf(off)).toBeNull();
+    expect(appMailSharesOf('0.25, acme/todo=0.5,acme/notes=1')).toEqual({
+      fallback: 0.25,
+      apps: new Map([['acme/todo', 0.5], ['acme/notes', 1]]),
+    });
+    expect(appMailSharesOf('acme/todo=.1')).toEqual({ fallback: null, apps: new Map([['acme/todo', 0.1]]) });
+    for (const bad of ['0', '0.0', '1.5', 'half', '0.2,0.3', 'acme/todo=0.5,acme/todo=0.4', 'Acme/Todo=0.5', 'acme/todo=']) {
+      expect(appMailSharesOf(bad)).toHaveProperty('refused');
+    }
+  });
+
+  it("step C: a tenant's app waits at its share; other tenants, other apps and sign-in mail go on", async () => {
+    const MAIL_QUOTA = fresh();
+    const service = new MockEmailTransport();
+    const quotaEnv = { MAIL_QUOTA, PLATFORM_MAIL_DAILY_QUOTA: '10', PLATFORM_MAIL_APP_SHARE: '0.2' };
+    const send = (tenantId: string | null, app = 'acme/todo', who: MailClass = 'app', transport = service) =>
+      countedTransport(quotaEnv, transport, async () => who, tenantId ? { tenantId, app } : undefined).send(mail);
+    const down = { send: async () => Promise.reject(new Error('connection lost')) } as unknown as MockEmailTransport;
+
+    // A send that fails takes no place in the share either.
+    await expect(send('t-a', 'acme/todo', 'app', down)).rejects.toThrow('connection lost');
+    await send('t-a');
+    await send('t-a');
+    const held = await send('t-a').catch((e: unknown) => e);
+    expect(held).toBeInstanceOf(MailQuotaHeld);
+    expect(held).toMatchObject({ code: 'E_DAILY_LIMIT_EXCEEDED', message: expect.stringContaining("app 'acme/todo' has sent its share") });
+    await send('t-b');
+    await send('t-a', 'acme/notes');
+    await send('t-a', 'acme/login', 'kept');
+    await send('t-a', 'acme/login', 'kept');
+    await send(null);
+    expect(service.sent).toHaveLength(7);
+    // The platform's own line is still the one over all of them.
+    expect(await readMailQuota(quotaEnv)).toMatchObject({ used: 7 });
   });
 
   it('knows sign-in mail by the app that sends it', () => {
