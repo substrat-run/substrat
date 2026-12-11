@@ -17,6 +17,10 @@ tracking: ["#4025", "#3475"]
 > What is built is in [target-architecture.md](../target-architecture.md) §3, and only there.
 >
 > **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
+>
+> **Owner decision 2026-12-11, recorded in [D-96](./D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md):** a synchronous call that carries the person's
+> own token may write directly. It is made by host code while answering that person's request, with no
+> transaction open. Every other write across apps is queued, as below.
 
 **A write in another app is always queued.** Module code asks for it in its own transaction, as a
 request on the scope's outbox, so a rollback leaves no request. The platform delivers it at least once,
