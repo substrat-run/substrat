@@ -110,10 +110,8 @@ describe('the signal socket of GET /api/reads', () => {
       ],
     });
     expect(await page.next(marks)).toEqual({ stranger: 'poll', count: 'full', list: 'full', clock: 'partly', shuffled: 'poll' });
-    // The page holds no answer to `list` and `clock` yet; it holds `count`'s.
-    expect((await page.next(stale)).sort()).toEqual(['clock', 'list']);
-
-    // The page asks, and names what it now holds: remembered, so nothing runs and nothing is said.
+    // The page holds `count`'s answer, and none yet to `list` and `clock`: its ask is on the way, so the
+    // scope says nothing of those. The answers come, and the page names them: remembered, so nothing runs.
     const answers = await stub.readTogether!([
       { id: 'list', operation: 'together/list', input: { limit: 2 }, pages: 2 },
       { id: 'clock', operation: 'together/clock' },
