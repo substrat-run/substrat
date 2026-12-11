@@ -187,7 +187,7 @@ describe('POST /sign-in-records/adopt (K-67, W5b)', () => {
   const value = JSON.stringify({ mode: 'oidc', issuer: 'https://auth.acme.test', clientId: 'app-client', clientSecret: 'never-recorded' });
   let dir: string;
   let host: SqliteScopeHost;
-  const planes = {} as Record<'on' | 'off', ReturnType<typeof createControlPlaneApi>>;
+  let plane: ReturnType<typeof createControlPlaneApi>;
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-sign-in-adopt-'));
@@ -202,15 +202,12 @@ describe('POST /sign-in-records/adopt (K-67, W5b)', () => {
       readPreviewConfig: async (input: { scopeId: string; keys: string[] }) =>
         input.scopeId === holds && input.keys.includes('substrat:auth') ? [{ key: 'substrat:auth', value }] : [],
     } as unknown as VerticalClient;
-    for (const on of [true, false]) {
-      planes[on ? 'on' : 'off'] = createControlPlaneApi({
-        host,
-        authenticate: UNSAFE_devPlatformActorAuth(),
-        humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
-        verticals: { 'demo-vert': vertical },
-        recordSignIns: on,
-      });
-    }
+    plane = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
+      verticals: { 'demo-vert': vertical },
+    });
     await host.admin.createTenant(person, { id: t, slug: 'acme', name: 'Acme' });
     for (const s of [holds, holdsNone]) {
       await host.provisionScope(person, { tenantId: t, scopeId: s, vertical: 'demo-vert' });
@@ -223,8 +220,8 @@ describe('POST /sign-in-records/adopt (K-67, W5b)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const adopt = (plane: 'on' | 'off', body: unknown) =>
-    planes[plane].request('/sign-in-records/adopt', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const adopt = (body: unknown) =>
+    plane.request('/sign-in-records/adopt', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const outcomes = async (res: Response) => {
     expect(res.status).toBe(200);
     const text = await res.text();
@@ -232,12 +229,11 @@ describe('POST /sign-in-records/adopt (K-67, W5b)', () => {
     return Object.fromEntries((JSON.parse(text) as { scopes: { scopeId: string; outcome: string }[] }).scopes.map((s) => [s.scopeId, s.outcome]));
   };
 
-  it('is dry by default; applied, it records what the instance holds and only that; refused while recording is off', async () => {
-    expect((await adopt('off', { vertical: 'demo-vert', apply: true })).status).toBe(409);
-    expect(await outcomes(await adopt('on', { vertical: 'demo-vert' }))).toEqual({ [holds]: 'would-record', [holdsNone]: 'no-sign-in' });
+  it('is dry by default; applied, it records what the instance holds and only that', async () => {
+    expect(await outcomes(await adopt({ vertical: 'demo-vert' }))).toEqual({ [holds]: 'would-record', [holdsNone]: 'no-sign-in' });
     expect(records.size).toBe(0);
-    expect(await outcomes(await adopt('on', { vertical: 'demo-vert', apply: true }))).toEqual({ [holds]: 'recorded', [holdsNone]: 'no-sign-in' });
+    expect(await outcomes(await adopt({ vertical: 'demo-vert', apply: true }))).toEqual({ [holds]: 'recorded', [holdsNone]: 'no-sign-in' });
     expect([...records]).toEqual([[holds, { issuer: 'https://auth.acme.test', clientId: 'app-client' }]]);
-    expect(await outcomes(await adopt('on', { vertical: 'demo-vert', apply: true }))).toEqual({ [holds]: 'recorded-already', [holdsNone]: 'no-sign-in' });
+    expect(await outcomes(await adopt({ vertical: 'demo-vert', apply: true }))).toEqual({ [holds]: 'recorded-already', [holdsNone]: 'no-sign-in' });
   });
 });

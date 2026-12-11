@@ -86,7 +86,7 @@ import { scopeIssuerOf, type ScopeIssuer, type StudioSignInDeps } from './studio
  * and the person's next version goes to that.
  */
 
-export interface StudioInstallDeps extends Pick<InstallSignInDeps, 'hostnameDomain' | 'recordSignIns'> {
+export interface StudioInstallDeps extends Pick<InstallSignInDeps, 'hostnameDomain'> {
   admin: HostAdmin;
   actor: StudioBuilderDeps['actor'];
   /** The deployment serving a scope: the auth-server's, and the plugin's own. */
@@ -245,7 +245,7 @@ async function openAt(
   issuer: ScopeIssuer,
 ): Promise<{ hostname: string | null; signsIn: boolean }> {
   const { admin, actor } = deps;
-  const at: InstallSignInDeps = { host: { admin }, actor, hostnameDomain: deps.hostnameDomain, recordSignIns: deps.recordSignIns };
+  const at: InstallSignInDeps = { host: { admin }, actor, hostnameDomain: deps.hostnameDomain };
   const [tenant, scope] = await Promise.all([admin.getTenant(actor, tenantId), admin.getScopeRecord(actor, tenantId, scopeId)]);
   const vertical = scope && (await deps.resolveVerticalForScope(scope));
   if (!tenant || !vertical) throw new ControlPlaneError(503, `no deployment is bound for '${app.slug}'`);

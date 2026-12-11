@@ -1458,16 +1458,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONFIGURE_REQUIRE_ISSUER_CLAIM?: string;
   /**
-   * K-67: `on` records in the directory the sign-in each delivery of `substrat:auth` names (issuer
-   * and client, never the secret), which the router verifies a person's token on a store call
-   * against. Unset (off): nothing is recorded, and a delivery of `substrat:auth` clears a record
-   * instead. Turning it off is not a revocation switch: the router does not read it, so a record made
-   * while it was on stays trusted until the instance's next delivery clears it (and the route cache's
-   * lag after that). With no record, a store call naming a person is refused. Nothing is backfilled:
-   * an instance is recorded at its next delivery.
-   */
-  SCOPE_SIGN_IN_RECORD?: string;
-  /**
    * Keys the pseudonymizer behind a MASKED scope export (#1034). Not a decryption key —
    * it never reaches the dump and no mapping is stored — so what it buys is stability:
    * with it set, two pulls of the same scope read the same, which is what makes a masked
@@ -2042,9 +2032,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
    * its routes reach takes a person (a store built since W9 does) and every scope it serves has a
-   * recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
-   * refuses the person's call rather than making it as the app. Takes effect at the app's next upload,
-   * and only for an entry rendered by a model-emit that writes the door's `storeCalls`: an older one's
+   * recorded sign-in: either missing refuses the person's call rather than making it as the app.
+   * Takes effect at the app's next upload, and only for an entry rendered by a model-emit that writes the door's `storeCalls`: an older one's
    * calls stay the app's.
    */
   VERTICAL_STORE_CALL_PERSON?: string;
@@ -5874,7 +5863,6 @@ async function drainOneScope(
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
     hostnameDomain: platformHostnameDomain(env),
-    recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
   };
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
@@ -7201,7 +7189,6 @@ export default {
             ask: askStudioBuilder(c.env),
             resolveVerticalForScope: resolveVerticalForScopeFor(c.env),
             hostnameDomain: platformHostnameDomain(c.env),
-            recordSignIns: c.env.SCOPE_SIGN_IN_RECORD === 'on',
             asTenant: async (tenant, path, init) =>
               app.fetch(
                 new Request(new URL(`/api${path}`, c.req.url), {
@@ -8094,7 +8081,6 @@ export default {
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
-        recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
         verticals: verticalsFor(env),

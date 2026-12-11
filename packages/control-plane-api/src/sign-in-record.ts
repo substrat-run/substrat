@@ -13,18 +13,15 @@ import type { HostAdmin } from '@substrat-run/kernel';
  * person against an issuer the instance no longer signs in at. A delivery without the key leaves
  * the record as it is.
  *
- * One delivery at a time per scope (`deliverSignIn`): with recording on, a delivery of
- * `substrat:auth` holds the scope from before it is sent until its record, so the directory never
- * records an older sign-in over a newer one the instance applied after it. Another delivery is
- * refused with a 409 meanwhile. A delivery that fails, or outlives its hold, leaves what the instance
+ * One delivery at a time per scope (`deliverSignIn`): a delivery of `substrat:auth` holds the scope
+ * from before it is sent until its record, so the directory never records an older sign-in over a
+ * newer one the instance applied after it. Another delivery is refused with a 409 meanwhile. A delivery that fails, or outlives its hold, leaves what the instance
  * holds unknown, and the next delivery records null: a person's store call is then refused until a
  * delivery records again, which is what the router does with no record at all.
  *
- * Behind a control-plane setting, off by default. Nothing is backfilled: an instance delivered
- * before the setting was on is recorded at its next delivery, and until then a store call naming a
- * person is refused, as it is today. With the setting off, a delivery of `substrat:auth` clears any
- * record instead, so turning it off does not leave an old issuer trusted. A reap clears the record
- * with the scope.
+ * Nothing is backfilled by itself: an instance last delivered before recording existed is recorded at
+ * its next delivery, or by a person's adopt pass (`sign-in-readiness.ts`), and until then a store call
+ * naming a person is refused. A reap clears the record with the scope.
  */
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
@@ -66,12 +63,6 @@ function verifiableIssuer(issuer: string): boolean {
 export interface SignInRecordDeps {
   readonly admin: HostAdmin;
   readonly actor: PlatformActorId;
-  /**
-   * The control-plane setting. Off (or absent), nothing is recorded, and a delivery of
-   * `substrat:auth` clears what an earlier one recorded, so turning it off stops trust in a record
-   * at the instance's next sign-in delivery rather than leaving it standing.
-   */
-  readonly enabled?: boolean;
 }
 
 /** The 409's detail while another delivery holds the scope. */
@@ -82,18 +73,17 @@ export const SIGN_IN_DELIVERY_DEADLINE_MS = 45_000;
 
 /**
  * Deliver `entries` to the scope's instance (`deliver`), then record the sign-in they delivered,
- * if they deliver `substrat:auth`: the sign-in with recording on, and a clear with it off, so a
- * record is never kept past a delivery that replaced it. A host that does not record sign-ins
- * records nothing. A failure to record is thrown: the delivery stands, and repeating it records again.
+ * if they deliver `substrat:auth`, so a record is never kept past a delivery that replaced it. A host
+ * that does not record sign-ins records nothing, and one with no hold records in the order deliveries
+ * arrive. A failure to record is thrown: the delivery stands, and repeating it records again.
  *
- * With recording on, the delivery and its record run under the scope's hold
+ * The delivery and its record run under the scope's hold
  * (`HostAdmin.beginScopeSignIn`), so two deliveries cannot record out of the order the instance
  * applied them: while one holds the scope, another is refused with a 409 (`SIGN_IN_BUSY`) before it
  * delivers anything. A delivery that changes the record clears it as the hold is taken, and is
  * aborted after `SIGN_IN_DELIVERY_DEADLINE_MS` (handed to `deliver`). A delivery that fails abandons
  * its hold, and one whose hold lapsed or was taken over records null, since what the instance holds
- * is then not known; so does every delivery for ten minutes after a hold left unreleased. With
- * recording off no hold is taken, no deadline set, and nothing is refused.
+ * is then not known; so does every delivery for ten minutes after a hold left unreleased.
  *
  * #4134: `versionId` names the version whose own deployment `deliver` reaches, for a delivery that goes
  * there rather than to whatever the scope serves (a preview's push). The directory judges it against
@@ -110,16 +100,14 @@ export async function deliverSignIn(
   versionId?: string,
 ): Promise<void> {
   const { admin, actor } = deps;
-  const signIn = admin.recordScopeSignIn ? deliveredSignIn(entries) : undefined;
+  const signIn = deliveredSignIn(entries);
   if (signIn === undefined || !admin.recordScopeSignIn) {
     await deliver();
     return;
   }
-  if (deps.enabled !== true || !admin.beginScopeSignIn) {
+  if (!admin.beginScopeSignIn) {
     await deliver();
-    // Off, the delivery still replaced the sign-in the instance uses, so a record an earlier delivery
-    // left is cleared. With none recorded, the host writes nothing and leaves no admin row.
-    await admin.recordScopeSignIn(actor, tenantId, scopeId, deps.enabled === true ? signIn : null, undefined, versionId);
+    await admin.recordScopeSignIn(actor, tenantId, scopeId, signIn, undefined, versionId);
     return;
   }
   const hold = await admin.beginScopeSignIn(actor, tenantId, scopeId, signIn, versionId);

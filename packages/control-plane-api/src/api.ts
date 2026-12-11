@@ -1304,13 +1304,6 @@ export interface ControlPlaneApiOptions {
    */
   requireIssuerConfigClaim?: boolean;
   /**
-   * K-67: record in the directory the sign-in each delivery of `substrat:auth` names (its issuer and
-   * the app's own client, never the secret), which the router verifies a person's token on a store
-   * call against (`sign-in-record.ts`). Off by default: nothing is recorded, nothing backfilled, and
-   * a store call naming a person is refused. Turned on, each instance is recorded at its next delivery.
-   */
-  recordSignIns?: boolean;
-  /**
    * Keys the pseudonymizer behind a masked export (#1034, `pseudonymize.ts`). The salt
    * never reaches the dump and no mapping is stored, so it is not a decryption key —
    * what it buys is STABILITY: with one configured, two pulls of the same scope read
@@ -9622,7 +9615,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
-      await deliverSignIn({ admin: c.var.admin, actor: c.get('actor'), enabled: options.recordSignIns }, tenantId, scopeId, input.entries,
+      await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
         (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }, { deadlineMs }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
@@ -17978,7 +17971,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const values = await retryTransient(() => sourceClient.readPreviewConfig({ tenantId, scopeId: parent.id, keys }));
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
-        await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
+        await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, entries,
           (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })),
           deliveredVersion);
       }
@@ -18025,7 +18018,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           deliver: async (entries) => {
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
-            await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
+            await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, entries,
               (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })),
               deliveredVersion);
           },
@@ -18076,7 +18069,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
-      await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, seededAuth,
+      await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, seededAuth,
         (deadline) => retryUnlessHeld(deadline, (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs })),
         deliveredVersion);
       const offered = personas.filter((p) => p.sub);
@@ -21070,12 +21063,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   // K-67 (W5b): record, for each of a page of an app's scopes with none, the sign-in its instance
   // already holds, read from the instance; nothing is delivered. Dry by default: `apply: true` writes.
-  // Refused while recording is off, where a record would be a clear. A staff sign-in, never a token.
+  // A staff sign-in, never a token.
   app.post('/sign-in-records/adopt', async (c) => {
     const actor = await byAPerson(c, { write: 'adopting an instance’s sign-in', person: 'an instance’s sign-in is adopted by a person' });
     const admin = c.var.admin;
     if (!admin.scopeSignIn || !admin.recordScopeSignIn || !admin.beginScopeSignIn) throw new ControlPlaneError(501, 'this control plane records no sign-ins');
-    if (options.recordSignIns !== true) throw new ControlPlaneError(409, 'SCOPE_SIGN_IN_RECORD is not on: a sign-in adopted now would be recorded as none');
     const body = z
       .object({
         vertical: z.string().min(1).max(128),

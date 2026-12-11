@@ -1,8 +1,8 @@
 /**
  * K-67 (W5b): which of an app's instances have a recorded sign-in. A person's store call is verified
  * against the issuer the directory records for the instance's scope (`HostAdmin.recordScopeSignIn`),
- * and that record is written only by a delivery of `substrat:auth` made while `SCOPE_SIGN_IN_RECORD`
- * is on: nothing backfills it. An app listed in `VERTICAL_STORE_CALL_PERSON` makes its store calls as
+ * and that record is written only by a delivery of `substrat:auth`, or by the adopt pass below:
+ * nothing else backfills it. An app listed in `VERTICAL_STORE_CALL_PERSON` makes its store calls as
  * the signed-in person, and every such call from an instance with no record is refused. So the app is
  * listed only once this read, over every page, names no instance without one.
  *
