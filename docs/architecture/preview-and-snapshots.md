@@ -639,7 +639,7 @@ what §6 already gates.
 | auto-snapshot on migration-bind | same, before the pointer flip | **no** |
 | `deleteSnapshot` / GC reap | one app call to the fork's deployment | **no** |
 | **cross-version preview** (fork bound to a **new** version) | export in source's deployment → dump via control plane → import in the new version's deployment | **yes** — gated (§6) |
-| `scope pull` to a laptop (§8) | export → out of the platform | **yes** — break-glass (§6) |
+| `scope pull` to a laptop (§8) | export, read a page at a time and held to 32 MiB of data per file (a larger app is backed up instead) → out of the platform | **yes** — break-glass (§6) |
 
 The first three are the safe common core: they add only "do this locally" verbs to the app
 harness, and the platform orchestrates without seeing data. The **cross-version preview** — the

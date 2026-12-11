@@ -668,6 +668,48 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
     expect(scripts.get(stable)?.get(legacy)?.[0]?.rows).toEqual([['Acme AB']]);
   });
 
+  it('a promote that is live but could not copy or move an install says which, and never that the serve failed', async () => {
+    const pin = `copy-${ulid().slice(-6).toLowerCase()}`;
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: pin, name: pin });
+    const v1 = await push(pin, manifest('0.1.0', false));
+    const slug = v1.verticalSlug;
+    expect((await promote(slug, v1.id)).status).toBe(200);
+    const stable = stableDeploymentRefFor(slug);
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.bindScopeVersion(staff, t, s, v1.id);
+    const v2 = await push(pin, manifest('0.2.0', false, 'g2'));
+    const failed = async () => {
+      const res = await promote(slug, v2.id, { permissionChange: true, migrationChange: true, review: await reviewFor(slug, v2.id) });
+      expect(res.status).toBe(502);
+      const { error, reference } = (await res.json()) as { error: string; reference: string };
+      expect(error).toMatch(/^promoted and live, but /);
+      expect((await host.admin.getScopeRecord(staff, t, s))?.verticalVersionId).toBe(v1.id);
+      const row = await vi.waitFor(async () => {
+        const rows = await host.admin.listOpsFailures(staff, { operation: 'promote.serve', vertical: slug });
+        const found = rows.find((r) => r.reference === reference);
+        expect(found).toBeDefined();
+        return found!;
+      });
+      return { error, stage: row.stage };
+    };
+
+    // The script holds nothing for the install, so its copy fails.
+    expect(await failed()).toMatchObject({ stage: 'pre-promote-copy', error: expect.stringContaining('no copy of it from before this version exists') });
+    // The copy lands, and the install's version record does not move.
+    ensure(stable).set(s, [{ name: 'customers', ddl: 'CREATE TABLE customers(name TEXT)', columns: ['name'], rows: [] }]);
+    const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (_a, _t, scope) => {
+      if (scope === s) throw new Error('the directory did not answer');
+    });
+    try {
+      expect(await failed()).toMatchObject({ stage: 'adopt', error: expect.stringContaining('moving the installed apps onto it did not finish') });
+    } finally {
+      bind.mockRestore();
+    }
+  });
+
   // An owned install still on a version that exports TYPE, beside an app that imports it, while the
   // channel (and an install on the serving script) are on a version that exports nothing.
   const laggingWorld = async (opts: { gateBreak?: boolean } = {}) => {

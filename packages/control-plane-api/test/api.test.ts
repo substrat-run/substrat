@@ -3396,6 +3396,27 @@ describe('control-plane API', () => {
     expect(fullDump.tables.find((t) => t.name === 'customers')!.rows).toEqual(customerRows);
   });
 
+  it("exports read an app's scope in pages, never whole", async () => {
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `paged-export-${ulid().toLowerCase()}`, name: 'Paged Export Co' });
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t, s);
+    const jobs = { name: 'jobs', ddl: 'CREATE TABLE jobs (title TEXT)', columns: ['title'] };
+    const paged = {
+      exportScope: async () => { throw new Error('the whole scope was asked for'); },
+      exportScopePage: async (_s: string, cursor: string | null) => ({
+        tables: [{ ...jobs, rows: [[cursor === null ? 'first' : 'second']] }],
+        next: cursor === null ? 'p2' : null, loadStamp: null, revision: 'r0',
+      }),
+    } as unknown as VerticalClient;
+    const delegated = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': paged } });
+    const read = async (path: string) => (await delegated.request(path, { headers: auth })).json();
+    const whole = { ...jobs, rows: [['first'], ['second']] };
+    expect(await read(`/tenants/${t}/scopes/${s}/export?full=true`)).toMatchObject({ tables: [whole] });
+    expect(await read(`/tenants/${t}/export?full=true`)).toMatchObject({ data: [{ tables: [whole] }] });
+  });
+
   it('refuses to export a jurisdiction-pinned scope (K-32)', async () => {
     const sJ = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t1, scopeId: sJ, jurisdiction: 'eu' });
