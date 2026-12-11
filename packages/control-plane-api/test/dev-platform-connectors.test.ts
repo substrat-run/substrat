@@ -43,6 +43,7 @@ let a: ScopeId;
 let b: ScopeId;
 let landed: { scopeId: string; input: unknown }[];
 let live: ReturnType<typeof vi.fn>;
+let held: { entered: () => void; until: Promise<void>; left: () => void };
 let lines: string[];
 const t = tenantId.parse(ulid());
 
@@ -61,6 +62,12 @@ const docs: ModuleRegistration = {
     'docs/land': (async (ctx, input: unknown) => {
       assertAllowed(await ctx.check(LAND));
       landed.push({ scopeId: ctx.scopeId, input });
+    }) as OperationHandler<never, unknown>,
+    'docs/hold': (async (ctx) => {
+      assertAllowed(await ctx.check(LAND));
+      held.entered();
+      await held.until;
+      held.left();
     }) as OperationHandler<never, unknown>,
     'docs/complete': (async (ctx, payload: { orderId: string }) => {
       assertAllowed(await ctx.check(LAND));
@@ -186,6 +193,68 @@ describe('a platform connector in a local run, against a mock profile', () => {
     expect(shop.writes).toEqual([{ path: '/wp-json/wc/v3/orders/10', body: { status: 'completed' } }]);
     expect(landed).toEqual([{ scopeId: a, input: expect.objectContaining({ record: 'order', orderId: '10', providerStatus: 'completed', connectionId }) }]);
     expect(live).not.toHaveBeenCalled();
+  });
+
+  const clerkAt = async (s: ScopeId) => {
+    const clerk = principalId.parse(ulid());
+    await host.admin.defineRole(staff, t, { key: 'clerk', permissions: [LAND], source: 'vertical' });
+    await host.admin.assignRole(staff, { principalId: clerk, roleKey: 'clerk', node: { tenantId: t, scopeId: s } });
+    return host.getScope(clerk, t, s);
+  };
+  const box = (over: Partial<DevPlatformConnector> = {}): DevPlatformConnector => ({
+    provider: 'box', label: 'Box', grants: [], serve: async () => ({ ok: true, result: { ok: true, accountRef: 'acme-box' }, uses: [], state: [] }), ...over,
+  });
+  const networkFor = () => live as unknown as FetchLike;
+
+  it("reads a deferred delivery's attachment in a turn of its own, after what another call holds open", async () => {
+    await host.provisionBlobStore(staff, { tenantId: t, vertical: SLUG, binding: 'ATTACHMENTS' });
+    const order: string[] = [];
+    let entered!: () => void;
+    const otherHolds = new Promise<void>((resolve) => (entered = resolve));
+    let reading!: () => void;
+    const atRead = new Promise<void>((resolve) => (reading = resolve));
+    const platform = platformOf({
+      connectors: [box({
+        dispatch: {
+          events: WOOCOMMERCE_DISPATCHED_EVENTS,
+          handler: () => async (ctx) => {
+            const conn = await ctx.connection('box');
+            await otherHolds;
+            const read = conn.openAttachment(ulid()).then(() => order.push('read'));
+            reading();
+            await read;
+          },
+        },
+      })],
+      networkFor,
+    });
+    await platform.connect({ tenantId: t, scopeId: a, provider: 'box', secret: { token: 'x' } });
+    const door = await clerkAt(a);
+    let release!: () => void;
+    held = { entered, until: new Promise((resolve) => (release = resolve)), left: () => order.push('the other call ended') };
+    await door.invoke('docs/complete', { orderId: '10' });
+    const other = door.invoke('docs/hold', {});
+    await atRead;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await Promise.all([other, platform.settled()]);
+    expect(order).toEqual(['the other call ended', 'read']);
+  });
+
+  it("refuses a credential for another account than the one named, and takes back a binding's key when the bind fails", async () => {
+    const platform = platformOf({ connectors: [planima, box()], networkFor });
+    const connect = (externalAccountRef: string) => platform.connect({ tenantId: t, scopeId: a, provider: 'box', secret: { token: 'x' }, externalAccountRef });
+    await expect(connect('other-box')).rejects.toThrow('belongs to box account acme-box, not other-box');
+    const { connectionId } = await connect('acme-box');
+
+    const keys = async () => (await host.connectionGrantsInScope(t, a)).filter((g) => g.connectionId === connectionId).map((g) => g.permission);
+    const bind = () => platform.bind(connectionId, { scopeId: a, operation: 'docs/land', permission: LAND });
+    await expect(bind()).rejects.toThrow(/binds no scope/);
+    expect(await keys()).toEqual([]);
+    // A key it already held is not this call's to take.
+    await host.admin.grantToConnection(staff, { connectionId, permission: LAND, node: { tenantId: t, scopeId: a }, grantedBy: staff });
+    await expect(bind()).rejects.toThrow(/binds no scope/);
+    expect(await keys()).toEqual([LAND]);
   });
 
   it('refuses a provider the run does not name, and one the app declares as its own', async () => {

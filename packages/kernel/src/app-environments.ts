@@ -72,7 +72,6 @@ import {
   replayRecording,
   scrubPeerRecording,
   scrubRecording,
-  scrubUrl,
   verticalSlug,
   substratError,
   type AppEnvironment,
@@ -853,15 +852,18 @@ export function openedRecorded(open: OpenConnection, recorded: RecordedConnector
 /**
  * The network of a connection whose calls are answered from a recording (D-93 Q4): the recording's
  * answers, each call's run from the start, and a refusal for a request it has none for. Nothing is sent.
+ * The refusal names the method and the host alone: it is kept as the connection's health, and a path or
+ * a query may be the credential itself (a calendar's private address).
  */
 export function recordedConnectorFetch(recorded: RecordedConnector, provider: string): FetchLike {
   const { environment, recording } = recorded;
   const advice = `Give it a recording that has one (\`substrat environment connector-recording ${environment} ${provider} <file>\`).`;
-  const answer = recording && replayRecording(recording, `the environment '${environment}'s recording for ${provider}`, advice);
+  const named = (method: string, url: string) => `a ${method.toUpperCase()} to ${/^https?:\/\/([^/?#]+)/i.exec(url)?.[1]?.split('@').pop() ?? 'an address that is no URL'}`;
+  const answer = recording && replayRecording(recording, `the environment '${environment}'s recording for ${provider}`, advice, named);
   return async (input, init) => {
     const method = init?.method ?? 'GET';
     if (!answer) {
-      throw new ConnectorRefusal(`the environment '${environment}' holds no recording for ${provider}, so ${method.toUpperCase()} ${scrubUrl(input)} is not sent anywhere. ${advice}`);
+      throw new ConnectorRefusal(`the environment '${environment}' holds no recording for ${provider}, so ${named(method, input)} is not sent anywhere. ${advice}`);
     }
     try {
       return answer(method, input) as unknown as ConnectorResponse;

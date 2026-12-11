@@ -227,7 +227,7 @@ describe('runConnectorCall', () => {
     const probe = (recorded: unknown) => run({ role: 'probe', provider: P, connection: { ...connection, recorded }, state: [] });
     expect(await probe(answeredBy('Acme'))).toMatchObject({ ok: true, result: { accountLabel: 'Acme' }, uses: [{ ok: true, status: 200 }] });
     expect(seen).not.toHaveProperty('recorded');
-    expect(await probe(answeredBy('twice'))).toMatchObject({ ok: false, refused: true, error: expect.stringContaining('has no recorded answer for POST https://docbox.example/files') });
+    expect(await probe(answeredBy('twice'))).toMatchObject({ ok: false, refused: true, error: expect.stringContaining('has no recorded answer for a POST to docbox.example. ') });
     expect(await probe({ environment: 'sandbox', recording: null })).toMatchObject({ ok: false, refused: true, error: expect.stringContaining(`holds no recording for ${P}`) });
     expect(sent).toEqual([]);
   });

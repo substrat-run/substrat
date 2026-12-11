@@ -690,6 +690,12 @@ export interface ConnectionInspector {
    */
   prepareCandidate?: ConnectionCandidatePrepare;
   /**
+   * D-93 Q4: the half of `prepareCandidate` that asks the provider nothing, run in its place for an
+   * environment whose connector calls are answered from recordings (`relayConnectionUpsert`'s
+   * `prepareOffline`). Register it where the connector makes no call without what it adds.
+   */
+  prepareOffline?: ConnectionCandidatePrepare;
+  /**
    * #3211: this provider's connections are keyed on the account `probeCandidate` names, not on a
    * field of the pasted credential: a key for the same account rotates its connection, a key for
    * another account becomes a second one (`ConnectionAccountFromProbe`). Set only where the probe
@@ -3577,6 +3583,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'POST', re: /\/verticals\/[^/]+\/environments\/[^/]+\/serve$/ },
     // #3530 step 6: an environment given connections of its own, or that taken back; owner-checked too.
     { method: 'PUT', re: /\/verticals\/[^/]+\/environments\/[^/]+\/effects$/ },
+    // D-93 Q3: an environment's connector recordings, owner-checked in the handler like the rest.
+    { method: 'PUT', re: /\/verticals\/[^/]+\/environments\/[^/]+\/connector-recordings\/[^/]+$/ },
+    { method: 'DELETE', re: /\/verticals\/[^/]+\/environments\/[^/]+\/connector-recordings\/[^/]+$/ },
     // The open changes of the builder's OWN vertical (`substrat changes`): its pull requests or
     // hosted chat branches, checks and previews. Owner-checked in the handler like the previews.
     { method: 'GET', re: /\/verticals\/[^/]+\/changes$/ },

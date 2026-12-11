@@ -95,7 +95,13 @@ export type SetEnvironmentConnectorRecordingBody = z.infer<typeof setEnvironment
  * the order they were recorded, the last again once they run out, and throws for a request it has no
  * call for. Nothing is sent. `label` names the recording and `advice` says how to record more.
  */
-export function replayRecording(recording: ConnectorRecording, label: string, advice: string): (method: string, url: string) => Response {
+export function replayRecording(
+  recording: ConnectorRecording,
+  label: string,
+  advice: string,
+  /** The request as the refusal names it; the method and the whole URL when absent. */
+  named?: (method: string, url: string) => string,
+): (method: string, url: string) => Response {
   const byKey = new Map<string, RecordedCall[]>();
   for (const call of recording.calls) {
     const key = `${call.request.method.toUpperCase()} ${recording.scrubbed ? scrubUrl(call.request.url) : call.request.url}`;
@@ -105,7 +111,7 @@ export function replayRecording(recording: ConnectorRecording, label: string, ad
   return (method, url) => {
     const key = `${method.toUpperCase()} ${recording.scrubbed ? scrubUrl(url) : url}`;
     const calls = byKey.get(key);
-    if (!calls) throw new Error(`${label} has no recorded answer for ${key}. ${advice}`);
+    if (!calls) throw new Error(`${label} has no recorded answer for ${named?.(method, url) ?? key}. ${advice}`);
     const n = served.get(key) ?? 0;
     served.set(key, n + 1);
     return recordedResponse(calls[Math.min(n, calls.length - 1)]!.response);
@@ -124,6 +130,10 @@ export function recordedResponse({ status, headers, body }: RecordedCall['respon
 
 /** What stands in for a value the scrub removed. */
 export const REDACTED = '<redacted>';
+/** {@link REDACTED} as markup writes it, so a scrubbed XML body still parses. */
+const REDACTED_MARKUP = '&lt;redacted&gt;';
+/** A value the scrub already replaced, in any spelling it is written in. */
+const IS_REDACTED = /^(?:<|&lt;|%3C)redacted(?:>|&gt;|%3E)$/i;
 /** What stands in for an e-mail address the scrub removed. */
 export const REDACTED_EMAIL = 'redacted@example.invalid';
 
@@ -184,7 +194,7 @@ const sensitiveOnWire = (name: string): boolean => SENSITIVE_NAME.test(name) || 
  * Web Token, a private key, an address that is itself the secret. Each is linear in the text it reads.
  */
 const CREDENTIAL_SHAPES: readonly RegExp[] = [
-  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[^-]*(?:-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----)?/g,
+  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[^-]*(?:-(?!----)[^-]*)*(?:-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----)?/g,
   /(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g,
   /(?<=\bBearer\s)[\w.~+/=-]{16,}/gi,
   /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{35}|ya29\.[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{50,}|npm_[A-Za-z0-9]{36}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[\w-]{20,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[\w+/=]{16,}|shp(?:at|ca|pa|ss)_[0-9a-f]{32}|c[ks]_[0-9a-f]{40})/g,
@@ -196,15 +206,64 @@ const CREDENTIAL_SHAPES: readonly RegExp[] = [
 const QUERY_PAIR = /([?&;])([^=&?;\s"'<>\\]{1,64})=([^&;\s"'<>\\#]+)/g;
 const URL_USER = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,20}:\/\/)[^\s/?#@"'<>]+@/gi;
 const XML_ELEMENT = /<([\w:.-]{1,64})((?:\s[^<>]*)?)>([^<]+)(?=<)/g;
+/** An element whose text holds a CDATA section, up to where the section opens. */
+const CDATA_ELEMENT = /<([\w:.-]{1,64})(?:\s[^<>]*)?>[^<]*<!\[CDATA\[/g;
 const ATTRIBUTE = /(?<![\w:.-])([\w:.-]{1,64})=(["'])([^"'<>]+)\2/g;
+
+const ENTITIES: Readonly<Record<string, string>> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&amp;': '&' };
+const markupDecoded = (text: string): string => text.replace(/&(?:lt|gt|quot|apos|amp);/g, (entity) => ENTITIES[entity]!);
+
+/** A link in an answer, and an address relative to the host that gave it. */
+const LINK = /https?:\/\/[^\s"'<>]+/gi;
+/** `/token/<value>` in a URL's path: the segment after one that names a credential. */
+const PATH_VALUE = /(\/(token|secret|password|api[-_]?key)\/)([^/]+)/gi;
+
+/** The path of a URL or a link without the credential a segment of it names; its host, query and the rest stand. */
+function scrubPath(path: string, removed: ScrubRules['removed']): string {
+  return path.replace(PATH_VALUE, (_whole, kept: string, name: string, value: string) => {
+    removed?.(name, formDecoded(value.replaceAll('+', '%2B')));
+    return `${kept}${REDACTED}`;
+  });
+}
+
+function scrubLinkPath(link: string, removed: ScrubRules['removed']): string {
+  const at = /^https?:\/\/[^/?#]*/i.exec(link)?.[0].length ?? 0;
+  const end = link.slice(at).search(/[?#]/);
+  const to = end < 0 ? link.length : at + end;
+  return link.slice(0, at) + scrubPath(link.slice(at, to), removed) + link.slice(to);
+}
+
+/** Every element `named` takes, without what its CDATA section held. Read once from start to end. */
+function scrubCdata(text: string, named: (name: string) => boolean, removed: ScrubRules['removed']): string {
+  let out = '';
+  let from = 0;
+  CDATA_ELEMENT.lastIndex = 0;
+  for (let m: RegExpExecArray | null; (m = CDATA_ELEMENT.exec(text)); ) {
+    if (!named(m[1]!)) continue;
+    const opened = m.index + m[0].length;
+    const close = text.indexOf(']]>', opened);
+    const end = close < 0 ? text.length : close;
+    removed?.(m[1]!, text.slice(opened, end).trim());
+    out += text.slice(from, m.index + m[0].indexOf('>') + 1) + REDACTED;
+    from = close < 0 ? text.length : close + 3;
+    CDATA_ELEMENT.lastIndex = from;
+  }
+  return out + text.slice(from);
+}
 
 /** The rules of a connector's recording. `secrets` are the values to remove wherever they stand, longest first. */
 function wireRules(secrets: readonly string[], removed?: ScrubRules['removed']): ScrubRules {
-  const byName = (whole: string, name: string, value: string, kept: string): string => {
+  const inQuery = (whole: string, separator: string, name: string, value: string): string => {
     const plain = formDecoded(name);
-    // `Key` in markup is a file's name in a storage listing, or a setting's.
-    if (!sensitiveOnWire(plain) || PAGE_TOKEN.test(plain) || (/^key$/i.test(plain) && !/^[?&;]/.test(whole))) return whole;
+    if (!sensitiveOnWire(plain) || PAGE_TOKEN.test(plain)) return whole;
     removed?.(plain, formDecoded(value));
+    return `${separator}${name}=${REDACTED}`;
+  };
+  // `Key` in markup is a file's name in a storage listing, or a setting's.
+  const inMarkup = (name: string): boolean => sensitiveOnWire(name) && !PAGE_TOKEN.test(name) && !/^key$/i.test(name);
+  const element = (whole: string, name: string, value: string, kept: string): string => {
+    if (!inMarkup(name)) return whole;
+    removed?.(name, markupDecoded(value));
     return kept;
   };
   return {
@@ -214,17 +273,15 @@ function wireRules(secrets: readonly string[], removed?: ScrubRules['removed']):
     text: (text) => {
       let out = text.replace(URL_USER, '$1');
       for (const shape of CREDENTIAL_SHAPES) out = out.replace(shape, REDACTED);
-      out = out
-        .replace(QUERY_PAIR, (whole, sep: string, name: string, value: string) => byName(whole, name, value, `${sep}${name}=${REDACTED}`))
-        .replace(XML_ELEMENT, (whole, name: string, attributes: string, value: string) => byName(whole, name, value, `<${name}${attributes}>${REDACTED}`))
-        .replace(ATTRIBUTE, (whole, name: string, quote: string, value: string) => byName(whole, name, value, `${name}=${quote}${REDACTED}${quote}`));
-      return scrubText(out, secrets);
+      out = /^\/[^\s]*$/.test(out) ? scrubLinkPath(out, removed) : out.replace(LINK, (link) => scrubLinkPath(link, removed));
+      out = scrubCdata(out.replace(QUERY_PAIR, inQuery), inMarkup, removed)
+        .replace(XML_ELEMENT, (whole, name: string, attributes: string, value: string) => element(whole, name, value, `<${name}${attributes}>${REDACTED}`))
+        .replace(ATTRIBUTE, (whole, name: string, quote: string, value: string) => element(whole, name, value, `${name}=${quote}${REDACTED}${quote}`));
+      out = scrubText(out, secrets);
+      return /^\s*<[?!A-Za-z]/.test(text) && !text.trimStart().startsWith(REDACTED) ? out.replaceAll(REDACTED, REDACTED_MARKUP) : out;
     },
   };
 }
-
-/** `/token/<value>` in a URL's path: the segment after one that names a credential. */
-const PATH_VALUE = /(\/(?:token|secret|password|api[-_]?key)\/)[^/]+/gi;
 
 function scrubUrlWith(url: string, rules: ScrubRules): string {
   let parsed: URL;
@@ -236,7 +293,7 @@ function scrubUrlWith(url: string, rules: ScrubRules): string {
   parsed.username = '';
   parsed.password = '';
   parsed.hash = '';
-  parsed.pathname = parsed.pathname.replace(PATH_VALUE, `$1${REDACTED}`);
+  parsed.pathname = scrubPath(parsed.pathname, rules.removed);
   for (const key of [...parsed.searchParams.keys()]) {
     if (!rules.sensitive(key)) continue;
     rules.removed?.(key, parsed.searchParams.get(key));
@@ -358,15 +415,16 @@ export function digestScrubJsonValue(value: unknown, options: ScrubOptions = {})
   return digestScrubJson(value, [...(options.secrets ?? [])].sort((a, b) => b.length - a.length));
 }
 
-/** Every spelling a secret may be recorded in, longest first: as it is, and as a URL and a form write it. */
+/** Every spelling a secret may be recorded in, longest first: as it is, and as a URL, a form and markup write it. */
 function spellingsOf(secrets: readonly string[]): string[] {
-  const all = secrets.flatMap((secret) => [secret, encodeURIComponent(secret), new URLSearchParams([['', secret]]).toString().slice(1)]);
+  const all = secrets.flatMap((secret) => [secret, encodeURIComponent(secret), new URLSearchParams([['', secret]]).toString().slice(1), secret.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')]);
   return [...new Set(all)].sort((a, b) => b.length - a.length);
 }
 
-/** A name whose value is the credential itself, not something about it (`token_type`, `secret_id`), nor a record's bare `key`. */
-const CREDENTIAL_NAME = /token|secret|passw|passphrase|pwd|cookie|authorization|.key/i;
-const ABOUT_IT = /(?:id|at|type|url|uri|endpoint|expir\w*)$/i;
+/** A removed value under one of these names is no credential: a record's bare `key`, and who wrote or may do something. */
+const NO_CREDENTIAL = /^key$|author(?!i[sz])|authority/i;
+/** Nor is one under a name for something about the credential (`token_type`, `secret_id`), but a session's id is the session. */
+const ABOUT_IT = /(?:(?<!sess(?:ion)?[-_]?)id|at|type|url|uri|endpoint|expir\w*)$/i;
 /** The most values {@link scrubRecording} takes up as secrets from the recording itself. */
 const LEARNED_MAX = 200;
 
@@ -381,12 +439,18 @@ function cookieValues(value: string): string[] {
   });
 }
 
-/** The credentials in a removed value: what is long, holds a digit, and is no date, address or e-mail. */
+/**
+ * The credentials in a removed value: what is long and is no date, address or e-mail. The value itself,
+ * alone or behind its scheme (`Bearer …`), needs no more, as its name says what it is; a piece of a
+ * longer one (`Digest realm="…", nonce="…"`) also holds a digit, or it would be any long word.
+ */
 function credentialsIn(name: string, value: unknown): string[] {
-  if (typeof value !== 'string' || !CREDENTIAL_NAME.test(name) || ABOUT_IT.test(name) || PAGE_TOKEN.test(name)) return [];
-  const parts = /cookie/i.test(name) ? cookieValues(value) : [value, ...value.split(/[\s;,="']+/)];
+  if (typeof value !== 'string' || !sensitiveOnWire(name) || NO_CREDENTIAL.test(name) || ABOUT_IT.test(name) || PAGE_TOKEN.test(name)) return [];
+  const parts = /cookie/i.test(name)
+    ? cookieValues(value)
+    : [value, value.replace(/^[\w-]{1,32}\s+/, ''), ...value.split(/[\s;,="']+/).filter((piece) => /\d/.test(piece))];
   return parts.filter(
-    (part) => part.length >= 16 && part.length <= 4096 && /\d/.test(part) && !/[\s@<>]|:\/\/|^\d{4}-\d\d-\d\d/.test(part),
+    (part) => part.length >= 16 && part.length <= 4096 && !IS_REDACTED.test(part) && !/[\s@<>]|:\/\/|^\d{4}-\d\d-\d\d/.test(part),
   );
 }
 

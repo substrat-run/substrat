@@ -93,16 +93,21 @@ export function devPlatformDriver(
   };
 }
 
-/** Run one routed event through a platform connector, its delivery's connection held to the run's network. */
+/**
+ * Run one routed event through a platform connector, its delivery's connection held to the run's network.
+ * Through `dispatchConnector`, as the platform's drain does: the delivery that brought the event ran inside
+ * the scope's turn, which has ended, and its context still reads attachments as if it had not. This one's
+ * reads take a turn of their own, so they see only what the scope committed.
+ */
 export async function dispatchDevPlatformEvent(
   host: ScopeHost,
   connector: DevPlatformConnector & { dispatch: NonNullable<DevPlatformConnector['dispatch']> },
   networkFor: DevPlatformConnectors['networkFor'],
-  ctx: ConnectorContext,
+  at: Pick<ConnectorContext, 'tenantId' | 'scopeId' | 'vertical'>,
   event: Parameters<ConnectorHandler>[1],
 ): Promise<void> {
-  const fetch = networkFor({ slug: ctx.vertical, tenantId: ctx.tenantId, scopeId: ctx.scopeId });
-  const held: ConnectorContext = {
+  const fetch = networkFor({ slug: at.vertical, tenantId: at.tenantId, scopeId: at.scopeId });
+  const heldTo = (ctx: ConnectorContext): ConnectorContext => ({
     admin: ctx.admin,
     tenantId: ctx.tenantId,
     scopeId: ctx.scopeId,
@@ -111,6 +116,7 @@ export async function dispatchDevPlatformEvent(
       const opened = await ctx.connection(provider, options);
       return { ...opened, fetch: recordingFetch(host.admin, provider, opened.id, fetch) };
     },
-  };
-  await connector.dispatch.handler({ host, fetch })(held, event);
+  });
+  const handler = connector.dispatch.handler({ host, fetch });
+  await host.dispatchConnector(at.tenantId, at.scopeId, (ctx, delivered) => handler(heldTo(ctx), delivered), event);
 }

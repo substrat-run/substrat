@@ -276,6 +276,17 @@ describe("an environment's own connections, and never production's (#3530 step 6
     expect(await to(env)).toMatchObject({ connectionId: made.connectionId, created: false });
     await expect(to(install)).rejects.toThrow('the provider was asked');
 
+    // Nobody asks whose account a credential is: naming none rotates the one there is, and picks none of two.
+    const named = async (externalAccountRef?: string) =>
+      relayConnectionUpsert(host, actor, { tenantId: t, scopeId: env, provider: 'woocommerce', secret: { key: externalAccountRef ?? 'none' }, grants: [], createdBy: person, owner: 'scope', ...(externalAccountRef ? { externalAccountRef } : {}) },
+        { ...options, scopeOwned: { ...options.scopeOwned, scopeOwnable: () => false, environmentOwnable: () => true }, prepareOffline: () => async (candidate, previous) => ({ secret: { ...candidate, kept: previous?.['key'] ?? 'nothing' } }) });
+    const shop = await named('shop.example.com');
+    expect(await named()).toMatchObject({ connectionId: shop.connectionId, created: false });
+    // What the connector needs before its first call is made here, shown the credential it replaces.
+    expect((await host.admin.openConnection(t, SLUG, 'woocommerce', 'shop.example.com', env, { recorded: true }))?.secret).toEqual({ key: 'none', kept: 'shop.example.com' });
+    await named('other.example.com');
+    expect(await refusal(named())).toEqual([409, expect.stringContaining('name externalAccountRef')]);
+
     expect(await refusal(connectUrl(env, 'scope'))).toEqual([409, expect.stringContaining('starts no consent round')]);
     expect(await refusal(connectUrl(install))).toEqual([200, '']);
     expect(await refusal(upsert(env))).toEqual([403, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL]);

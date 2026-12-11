@@ -3045,6 +3045,7 @@ function connectionUpsertOptionsFor(
     },
     // #2100: the provider's own half of the credential (a generated keypair).
     prepareCandidate: (provider) => connectionInspectorsFor(env)[provider]?.prepareCandidate,
+    prepareOffline: (provider) => connectionInspectorsFor(env)[provider]?.prepareOffline,
     // #3211: a provider keyed on the account its probe names, the same on both doors.
     accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
     // A vertical-defined provider's standing grants come from its serving declaration.

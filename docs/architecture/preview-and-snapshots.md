@@ -686,10 +686,10 @@ defaults. A clean-room preview has no parent settings to carry.
 A named environment also holds **connector recordings** (D-93): a scrubbed recording of a connector's
 calls per provider, in `app_environments.connector_recordings`, at most 128 KiB each and eight to an
 environment. The app's builders give one (`substrat environment connector-recording`, `PUT
-/verticals/:slug/environments/:name/connector-recordings/:provider`), the directory scrubs it again
-whatever its mark says, the headers and bodies the connector sent are dropped, since a replay matches
-on method and URL alone (kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider,
-never the recording. Production holds none.
+/verticals/:slug/environments/:name/connector-recordings/:provider`). One not marked `scrubbed` is refused,
+by the CLI and by the directory; one that is marked the directory scrubs again, so the mark is not taken on
+trust. The headers and bodies the connector sent are dropped, since a replay matches on method and URL alone
+(kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider, never the recording. Production holds none.
 
 A person who chooses `recorded-connections` as the environment's effects has its connector calls
 answered from those recordings, and none sent (D-93 Q4). Everything else is as with `own-connections`:
@@ -700,9 +700,11 @@ was never taught this fails instead of reaching the provider. A platform connect
 the kernel's `recordedConnectorFetch`; an app's own connector is sent the recording in the call, with no
 egress host admitted, and the app's host answers from it. An app deployed with a host from before this
 refuses the call, unread. Each call replays its recording from the start: a request is matched by method
-and scrubbed URL, answered in recorded order, and refused when the recording has no answer for it. A
-credential given there is stored as it is, since asking the provider about it would be a call, and no
-consent round is started. The choice is refused unless the control plane has
+and scrubbed URL, answered in recorded order, the last answer again once they run out, and refused when the
+recording has no answer for it; the refusal names the method and the host, never the path, which may hold a
+credential. A credential given there is stored unchecked, since asking the provider about it would be a
+call, with only what the connector makes without one (a certificate's keypair), and no consent round is
+started. The choice is refused unless the control plane has
 `ENVIRONMENT_RECORDED_CONNECTIONS` on (the API's `environmentRecordedConnections`); leaving it never is.
 A control plane from before the choice reads the row as `none`, so a rollback leaves the environment inert.
 

@@ -1421,6 +1421,16 @@ const BOLAGSVERKET: ConnectorRegistration = {
   sweep: () => sweepBolagsverket,
 };
 
+/** The platform's half of a Microsoft 365 credential, its refusal in the connector's words. */
+async function microsoft365Prepared(env: ConnectorEnv, fetch: FetchLike, candidate: Record<string, string>, previous: Record<string, string> | undefined) {
+  try {
+    return await prepareMicrosoft365({ ...microsoft365Options(env), fetch, commonName: 'Substrat' })(candidate, previous);
+  } catch (err) {
+    if (err instanceof Microsoft365CertificateRefusal) throw new ConnectionRelayError(err.message, err.status);
+    throw err;
+  }
+}
+
 /**
  * Microsoft 365 (#2100) — a tenant's own mailbox, as a `MailSender` behind the email relay
  * (#2098), and one Teams channel's folder of its SharePoint site (#2101). App-only Graph in the
@@ -1541,16 +1551,13 @@ const MICROSOFT365: ConnectorRegistration = {
     },
     // #3281: an owner's own pair the connector will not store (not their key's certificate, an
     // encrypted key, …) is a 422 in the connector's words, which never quote what was given.
-    prepareCandidate: async (candidate, previous) => {
-      try {
-        // The sign-in here checks the candidate merged over what is stored, so the guard watches both.
-        const fetch = candidateFetch(env, MICROSOFT365_PROVIDER, { ...previous, ...candidate });
-        return await prepareMicrosoft365({ ...microsoft365Options(env), fetch, commonName: 'Substrat' })(candidate, previous);
-      } catch (err) {
-        if (err instanceof Microsoft365CertificateRefusal) throw new ConnectionRelayError(err.message, err.status);
-        throw err;
-      }
-    },
+    // The sign-in here checks the candidate merged over what is stored, so the guard watches both.
+    prepareCandidate: (candidate, previous) =>
+      microsoft365Prepared(env, candidateFetch(env, MICROSOFT365_PROVIDER, { ...previous, ...candidate }), candidate, previous),
+    // D-93 Q4: the keypair with no sign-in, without which the connector refuses before its first call. A
+    // successor waiting for Entra's word is never promoted here.
+    prepareOffline: (candidate, previous) =>
+      microsoft365Prepared(env, () => Promise.reject(new Error('answered from a recording: Microsoft is not asked')), candidate, previous),
     certificate: async (h, row) => microsoft365Certificate((await openMicrosoft365(env, h, row)).secret),
   }),
   environmentOwned: true,

@@ -503,13 +503,13 @@ export function appEnvironmentsContractSuite(adapterName: string, makeFixture: (
       await host.dispatchConnector(t, replayed, async (ctx) => {
         const conn = await ctx.connection(provider, { own: true });
         for (let i = 0; i < 2; i++) answers.push(await (await conn.fetch(me)).text());
-        await conn.fetch('https://box.example/other').catch((e: Error) => answers.push(e.message));
+        await conn.fetch('https://box.example/s/opaque-1/feed').catch((e: Error) => answers.push(e.message));
         await (await ctx.connection('acme.mail', { own: true })).fetch('https://mail.example/send', { method: 'post' }).catch((e: Error) => answers.push(e.message));
       }, event);
       expect(answers).toEqual([
         'first', 'second',
-        expect.stringContaining("the environment 'replayed's recording for acme.box has no recorded answer for GET https://box.example/other"),
-        expect.stringContaining("the environment 'replayed' holds no recording for acme.mail, so POST https://mail.example/send is not sent anywhere"),
+        expect.stringContaining("the environment 'replayed's recording for acme.box has no recorded answer for a GET to box.example. Give it"),
+        expect.stringContaining("the environment 'replayed' holds no recording for acme.mail, so a POST to mail.example is not sent anywhere"),
       ]);
 
       // Archived, it reaches nothing, and its connection still does not go live.

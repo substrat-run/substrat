@@ -191,6 +191,12 @@ export async function relayConnectionUpsert(
     probeCandidate?: ConnectionCandidateProbe;
     prepareCandidate?: ConnectionCandidatePreparer;
     /**
+     * D-93 Q4: the half of `prepareCandidate` that asks the provider nothing, run in its place for an
+     * environment whose connector calls are answered from recordings: what the connector needs before its
+     * first call (a certificate's keypair). Absent, such a credential is stored as it was given.
+     */
+    prepareOffline?: ConnectionCandidatePreparer;
+    /**
      * #3211: the providers whose connection is keyed on the account their probe names
      * ({@link ConnectionAccountFromProbe}). Absent, or false for a provider, keeps the account leg
      * the caller sends.
@@ -319,8 +325,8 @@ export async function relayConnectionUpsert(
   }
 
   // D-93 Q4: an environment whose connector calls are answered from recordings sends nothing to the
-  // provider, the check of a new credential included, so the credential is stored as it was given,
-  // unchecked and with no part the provider would have added. No call is ever made with it.
+  // provider, the check of a new credential included, so the credential is stored unchecked and with no
+  // part the provider would have added. No call is ever made with it.
   const recorded = owner !== null && reach === 'own' && (await host.admin.recordedConnector(actor, input.tenantId, owner, input.provider)) !== null;
   const probeOf = (candidate: Record<string, string>) =>
     recorded ? undefined : options.probeCandidate?.(input.provider, candidate, { tenantId: input.tenantId, vertical, scopeId: input.scopeId });
@@ -382,6 +388,19 @@ export async function relayConnectionUpsert(
     ownerScopeId: owner,
   });
   let live = held.filter((c) => c.externalAccountRef === (accountRef ?? null));
+  // D-93 Q4: the provider is not asked whose account a recorded environment's credential is, so one that
+  // names none rotates the connection there is. A second, beside it and naming no account, would leave
+  // every read that names none with two.
+  if (recorded && accountRef === undefined && live.length === 0 && held.length > 0 && options.accountFromProbe?.(input.provider)) {
+    if (held.length > 1) {
+      throw new ConnectionRelayError(
+        `this environment holds ${held.length} live '${input.provider}' connections, and the provider is not asked which one this credential is for: name externalAccountRef to pick one`,
+        409,
+      );
+    }
+    live = held;
+    accountRef = held[0]!.externalAccountRef ?? undefined;
+  }
   // #3211: a connection made before its provider keyed on the probe holds no account, and is left
   // as it is: the upsert rotates it as it always did, and the provider's preparation, shown it as
   // `previous`, is what refuses a key for another account (Stripe's does). No account's connection
@@ -399,11 +418,11 @@ export async function relayConnectionUpsert(
   // probed is exactly what is stored.
   let secret = input.secret;
   let expiresAt: string | null | undefined = input.expiresAt;
-  const prepare = recorded ? undefined : options.prepareCandidate?.(input.provider);
+  const prepare = (recorded ? options.prepareOffline : options.prepareCandidate)?.(input.provider);
   if (prepare) {
     const previous =
       live.length === 1
-        ? (await host.admin.openConnection(input.tenantId, vertical, input.provider, accountRef, owner ?? undefined))?.secret
+        ? (await host.admin.openConnection(input.tenantId, vertical, input.provider, accountRef, owner ?? undefined, recorded ? { recorded: true } : undefined))?.secret
         : undefined;
     const prepared = await prepare(input.secret, previous);
     secret = prepared.secret;

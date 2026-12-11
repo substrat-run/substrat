@@ -128,6 +128,34 @@ describe('an app\'s environments over the API (D-83)', () => {
     expect(await held()).toEqual(['acme.box']);
     expect(await (await call(at('staging'), { method: 'DELETE' })).json()).toEqual({ name: 'staging', provider: 'acme.box', recorded: false, changed: true });
     expect(await held()).toBeUndefined();
+
+    // The app's own builder keeps and drops one; another team's is told of no such app.
+    const own = { slug: 'acme/board', scope: scopeId.parse(ulid()) };
+    await host.admin.registerVertical(staff, { slug: own.slug, name: 'board', source: 'cli', ownerTenant: t });
+    await host.provisionScope(staff, { tenantId: t, scopeId: own.scope, vertical: own.slug, kind: 'preview', slug: 'board--staging' });
+    await host.admin.activateScope(staff, t, own.scope);
+    const ownVersion = ulid();
+    await host.admin.publishVersion(staff, {
+      id: ownVersion, verticalSlug: own.slug, version: '1.0.0',
+      manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+    });
+    await host.admin.admitVersion(staff, ownVersion);
+    await host.admin.bindScopeVersion(staff, t, own.scope, ownVersion);
+    await host.admin.defineEnvironment(staff, { tenantId: t, vertical: own.slug, name: 'staging' });
+    const rival = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: rival, slug: 'rival', name: 'rival' });
+    const statuses = async (team: typeof t, slug: string) => {
+      const api = createControlPlaneApi({
+        host,
+        authenticate: UNSAFE_devPlatformActorAuth(),
+        authenticateBuilder: async () => ({ actor: platformActorId.parse(ulid()), tenantId: team, tenantSlug: slug }),
+        verticals: { desk: fakeVertical },
+      });
+      const as = (init: RequestInit) => api.request(at('staging').replace('/desk/', '/board/'), { headers: { 'content-type': 'application/json' }, ...init });
+      return [(await as({ method: 'PUT', body: JSON.stringify({ recording }) })).status, (await as({ method: 'DELETE' })).status];
+    };
+    expect(await statuses(t, 'acme')).toEqual([200, 200]);
+    expect(await statuses(rival, 'rival')).toEqual([404, 404]);
   });
 
   it('pairs a named environment with another of a target app only on a plane switched to, and undoes one on any (D-83, #3530)', async () => {

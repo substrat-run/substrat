@@ -417,6 +417,20 @@ describe('connector registry', () => {
     expect(err!.message).not.toContain('QUJDRA');
   });
 
+  it('makes a Microsoft 365 keypair for an environment answered from recordings without asking Microsoft, and keeps it on a save (D-93 Q4)', async () => {
+    const { prepareOffline } = connectionInspectorsFor(ENV)['microsoft365']!;
+    const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Microsoft was asked'));
+    try {
+      const candidate = { tenantId: 't', clientId: 'c', senders: 'a@acme.example', signInWith: 'certificate' };
+      const made = await prepareOffline!(candidate, undefined);
+      expect(made.secret).toMatchObject({ tenantId: 't', clientId: 'c', privateKey: expect.any(String), certificate: expect.any(String) });
+      expect((await prepareOffline!(candidate, made.secret)).secret).toMatchObject({ privateKey: made.secret['privateKey'], certificate: made.secret['certificate'] });
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      network.mockRestore();
+    }
+  });
+
   it("names the connection's tenant on every state call of a connector's sweep, bindings list and unbind (K-68)", async () => {
     const row = { id: connectionId.parse(ulid()), tenantId: tenantId.parse(ulid()), vertical: 'acme', externalAccountRef: null, ownerScopeId: null };
     const calls: { provider: string; method: string; tenantId: string | undefined }[] = [];

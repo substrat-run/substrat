@@ -240,6 +240,10 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
       const driver = driverOf(provider);
       const probe = await driver.probeCandidate(tenantId, secret);
       if (!probe.ok) throw new Error(`the ${provider} connector refused the credential: ${probe.error ?? 'its probe did not pass'}`);
+      // A platform connector's connection is keyed on the account, and its probe says whose the credential is.
+      if (platformConnectors.has(provider) && externalAccountRef !== undefined && probe.accountRef && probe.accountRef !== externalAccountRef) {
+        throw new Error(`this credential belongs to ${provider} account ${probe.accountRef}, not ${externalAccountRef}; nothing was stored`);
+      }
       const live = (await host.admin.listConnections(actor, { tenantId, vertical, provider, ownerScopeId: null })).filter(
         (r) => r.externalAccountRef === (externalAccountRef ?? null),
       );
@@ -271,10 +275,19 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
 
     async bind(connectionId, target) {
       const row = await connectionOf(connectionId);
-      if (platformConnectors.has(row.provider)) {
-        await host.admin.grantToConnection(actor, { connectionId: row.id, permission: permissionKey.parse(target.permission), node: { tenantId: row.tenantId, scopeId: target.scopeId }, grantedBy: actor });
+      const bind = () => driverOf(row.provider).bind(row, { ...target, tenantId: row.tenantId, vertical });
+      if (!platformConnectors.has(row.provider)) return bind();
+      const landing = { connectionId: row.id, permission: permissionKey.parse(target.permission), node: { tenantId: row.tenantId, scopeId: target.scopeId } };
+      const held = (await host.connectionGrantsInScope(row.tenantId, target.scopeId)).some((g) => g.connectionId === row.id && g.permission === landing.permission);
+      if (held) return bind();
+      await host.admin.grantToConnection(actor, { ...landing, grantedBy: actor });
+      try {
+        return await bind();
+      } catch (err) {
+        // As the hosted door: a key this call added has nothing to land for, so it is taken back.
+        await host.admin.revokeFromConnection(actor, { ...landing, revokedBy: actor });
+        throw err;
       }
-      return driverOf(row.provider).bind(row, { ...target, tenantId: row.tenantId, vertical });
     },
 
     async settled() {

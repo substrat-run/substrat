@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { REDACTED, REDACTED_EMAIL, replayRecording, scrubRecording, type ConnectorRecording } from '../src/index.js';
 
+/** How the marker stands in a body that is markup, so it still parses. */
+const MARKUP = '&lt;redacted&gt;';
+/** A credential no shape gives away. */
+const OPAQUE = 'zq81'.repeat(5);
+
 describe('scrubRecording (#3379)', () => {
   it('removes credentials, named secrets, e-mail addresses and files, and keeps the rest', () => {
     const raw: ConnectorRecording = {
@@ -99,7 +104,31 @@ describe('scrubRecording (#3379)', () => {
       [{ mail: 'https://box.example?to=ada@example.com' }, { mail: `https://box.example?to=${REDACTED_EMAIL}` }],
     ] as const) expect(JSON.parse(scrubbedCall('https://box.example/', {}, JSON.stringify(data)).response.body!.data)).toEqual(clean);
     expect(scrubbedCall('https://box.example/', {}, '<r password="p1"><AccessToken type="a">t1</AccessToken><Key>a.pdf</Key></r>').response.body!.data)
-      .toBe(`<r password="${REDACTED}"><AccessToken type="a">${REDACTED}</AccessToken><Key>a.pdf</Key></r>`);
+      .toBe(`<r password="${MARKUP}"><AccessToken type="a">${MARKUP}</AccessToken><Key>a.pdf</Key></r>`);
+    const legacy = ['-----BEGIN RSA PRIVATE', ' KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\nq7w8e9\n-----END RSA PRIVATE', ' KEY-----'].join('');
+    expect(scrubbedCall('https://box.example/', {}, `a ${legacy} b`).response.body!.data).toBe(`a ${REDACTED} b`);
+  });
+
+  it.each([
+    // [where the credential is named, what that leaves, what it is when nothing names it]
+    ['a CDATA section', `<r><access_token><![CDATA[${OPAQUE}]]></access_token><note><![CDATA[a & b]]></note></r>`, `<r><access_token>${MARKUP}</access_token><note><![CDATA[a & b]]></note></r>`, OPAQUE],
+    ['an attribute with a plus sign', `<r password="${OPAQUE}+x/y"/>`, `<r password="${MARKUP}"/>`, `${OPAQUE}+x/y`],
+    ['an element with an entity', `<r><secret>${OPAQUE}&amp;x</secret></r>`, `<r><secret>${MARKUP}</secret></r>`, `${OPAQUE}&x`],
+    ['the path of a link', JSON.stringify({ next: `https://files.example/token/${OPAQUE}/files?page=2`, rel: `/secret/${OPAQUE}` }), JSON.stringify({ next: `https://files.example/token/${REDACTED}/files?page=2`, rel: `/secret/${REDACTED}` }), OPAQUE],
+    ['a session field', JSON.stringify({ session: OPAQUE }), JSON.stringify({ session: REDACTED }), OPAQUE],
+    ['a signature field', JSON.stringify({ sig: OPAQUE }), JSON.stringify({ sig: REDACTED }), OPAQUE],
+    ['a token of letters alone', JSON.stringify({ access_token: 'QrstUvwxYzabCdefGhij' }), JSON.stringify({ access_token: REDACTED }), 'QrstUvwxYzabCdefGhij'],
+  ])('removes a credential named in %s, there and where another answer repeats it', (_where, body, clean, credential) => {
+    const once = scrubRecording({ version: 1, scrubbed: false, calls: [call('https://box.example/a', {}, body), call('https://box.example/b', {}, `echo ${credential}`)] });
+    expect(once.calls.map((c) => c.response.body!.data)).toEqual([clean, `echo ${REDACTED}`]);
+    expect(scrubRecording(once)).toEqual(once);
+  });
+
+  it('removes a credential a called path names where the answer repeats it, and leaves who wrote a record alone', () => {
+    const body = JSON.stringify({ author: 'internationalization', by: 'internationalization', via: OPAQUE });
+    const { request, response } = scrubbedCall(`https://box.example/token/${OPAQUE}/files`, {}, body);
+    expect(request.url).toBe(`https://box.example/token/${encodeURIComponent(REDACTED)}/files`);
+    expect(JSON.parse(response.body!.data)).toEqual({ author: REDACTED, by: 'internationalization', via: REDACTED });
   });
 
   it('removes a token one answer hands out from every later call, and leaves an id or a date alone', () => {
@@ -140,7 +169,7 @@ describe('scrubRecording (#3379)', () => {
   it('reads the largest body in linear time, whatever it repeats', () => {
     const size = 128 * 1024;
     const started = performance.now();
-    for (const unit of ['a', 'eyJ', 'eyJa.', '?token=', '<token>', '<token', 'a="', '-----BEGIN PRIVATE KEY-----', 'https://', 'Bearer ', 'a@', 'sk-', '&a', 'key=']) {
+    for (const unit of ['a', 'eyJ', 'eyJa.', '?token=', '<token>', '<token', 'a="', '-----BEGIN PRIVATE KEY-----', 'https://', 'Bearer ', 'a@', 'sk-', '&a', 'key=', '<token><![CDATA[', '<a><![CDATA[', '/token/', 'https://a/token/b/', '-----BEGIN PRIVATE KEY-----\\n-a']) {
       scrubbedCall('https://box.example/', {}, unit.repeat(Math.ceil(size / unit.length)));
     }
     // Quadratic work on one of these takes many seconds.

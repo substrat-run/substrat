@@ -478,11 +478,16 @@ Usage:
                                               provider's sandbox, say) or take that back. It never
                                               uses production's; without its own it is inert
   substrat environment record <name> <app> <file>|--remove [--slug <s>]
-  substrat environment connector-recording <name> <provider> <file>|--remove [--slug <s>]
                                               answer the environment's calls to <app> from a
                                               recording while <app> has no environment <name>;
                                               scrubbed before it is sent. Answered only while the
                                               router is switched to (D-83)
+  substrat environment connector-recording <name> <provider> <file>|--remove [--slug <s>]
+                                              keep a recording of a connector's calls for the
+                                              environment. Scrub it first ('substrat recording
+                                              scrub'): one that was not is refused. Its
+                                              connections answer from it once its effects are
+                                              recorded-connections (D-93)
   substrat environment pair <name> <app> <env>|--remove [--slug <s>]
                                               send the environment's calls to <app> to <app>'s
                                               environment <env> in place of the one named <name>,
