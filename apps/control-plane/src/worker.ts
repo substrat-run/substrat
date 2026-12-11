@@ -437,6 +437,14 @@ import {
   SCOPE_WAKE_KICK,
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
+import {
+  SCHEDULED_PASS_OBJECT,
+  claimScheduledPass,
+  decideScheduledPass,
+  type ScheduledPassClaim,
+  type ScheduledPassClaims,
+  type ScheduledPassState,
+} from './scheduled-pass.js';
 import { lakePayloadSealOf } from './lake-seal.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
@@ -548,6 +556,29 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   async scopeWokeAt(): Promise<string | null> {
     return (await this.ctx.storage.get<string>(SCOPE_WOKE_AT_KEY)) ?? null;
   }
+
+  /**
+   * #4189: the scheduled pass's claim, kept by the one instance named `SCHEDULED_PASS_OBJECT`, which
+   * drains nothing. No other call is delivered between the read and the write.
+   */
+  async claimScheduledPass(holder: string, slot: number | null): Promise<ScheduledPassClaim> {
+    const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
+    const { claim, state } = decideScheduledPass(held, { holder, slot, now: Date.now() });
+    if (claim === 'claimed') await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, state);
+    return claim;
+  }
+
+  /** Ends the claim, if `holder` still has it: one that ran past its claim must not end the next pass's. */
+  async releaseScheduledPass(holder: string): Promise<void> {
+    const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
+    if (held?.running?.holder === holder) await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, { ...held, running: null });
+  }
+}
+
+/** Where the scheduled pass is claimed, or undefined where the object is not bound. */
+export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as ScheduledPassClaims) : undefined;
 }
 
 /**
@@ -899,6 +930,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * or anything else, refuses such a push. Set in no environment.
    */
   SCOPE_FACETS?: string;
+  /**
+   * K-74, H (#3473): `on` refuses a push whose version would still need the drain (`brokerHandOffRequired`):
+   * no platform broker, or scopes that do not hand a sweeper's report to it. Unset, or anything else,
+   * accepts it, and it keeps the drain. Set in no environment.
+   */
+  BROKER_HANDOFF_REQUIRED?: string;
   /**
    * D-83 (#3530): `on` lets a person pair a named environment with an environment of another name of a
    * target app (`environmentPeerPairs`). Unset, or anything else, refuses making one, so every environment
@@ -5593,6 +5630,9 @@ export default {
    * never outlives the bytes either way.
    */
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    // #4189: a slot can be delivered again beside a later one, and two passes do the same work twice.
+    const pass = await claimScheduledPass(scheduledPassClaimsFor(env), _controller.scheduledTime);
+    if (!pass) return;
     // #3395: the routing read model's drift repair, FIRST: it is a few hundred directory reads, and
     // a pass that exhausts the isolate later on must not take it down with it. A failure is logged
     // and left to the next pass; the directory's own publishing does not depend on this.
@@ -6181,6 +6221,7 @@ export default {
       } catch (err) {
         console.error('access-summary failed', err instanceof Error ? err.message : String(err));
       }
+      await pass.release();
     }
   },
 
@@ -7377,6 +7418,7 @@ export default {
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+        ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),

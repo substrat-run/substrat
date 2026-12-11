@@ -1,5 +1,19 @@
 # @substrat-run/cli
 
+## 0.87.1
+
+### Patch Changes
+
+- b9b452c: `substrat serve` no longer now and then fails to start with `EADDRINUSE`: the port it picks for a worker is never one it serves on, a peer's, or the issuer's.
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/model-view@0.12.0
+  - @substrat-run/control-plane-client@0.15.0
+
 ## 0.87.0
 
 ### Minor Changes

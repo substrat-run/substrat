@@ -546,7 +546,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
   });
 
   /** A deployment behind the verifier; its `/internal/*` gate is the legacy one. */
-  function deployment(env: Env, nonceCache?: (env: Env, scopeId: string) => { claim: () => boolean }) {
+  function deployment(env: Env, nonceCache?: (env: Env, scopeId: string) => { claim: () => boolean | Promise<boolean> }, claimTimeoutMs?: number) {
     const lines: WireVerificationLine[] = [];
     const handed: Request[] = [];
     const gate = withWireGate<Env>(
@@ -563,6 +563,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         platformSecret: (e) => e['CALL_SECRET'],
         log: (line) => lines.push(JSON.parse(line) as WireVerificationLine),
         ...(nonceCache ? { nonceCache } : {}),
+        ...(claimTimeoutMs !== undefined ? { claimTimeoutMs } : {}),
       },
     );
     const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => gate.fetch!(new Request(input, init), env, {})) as typeof globalThis.fetch;
@@ -660,6 +661,33 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     } as never);
     expect(ack).toMatchObject({ tenantId: T, scopeId: S });
     expect(noStore.lines).toEqual([expect.objectContaining({ outcome: 'fault', fault: 'no-nonce-store', legacy: 'valid' })]);
+  });
+
+  it('a nonce store that throws once, or a cold object’s that is past its limit once, costs one resend and the vertical runs once; one that keeps failing is asked twice and answered 503', async () => {
+    const reap = async (claims: (() => boolean | Promise<boolean>)[]) => {
+      const nonces: string[] = [];
+      const signs: unknown[] = [];
+      const d = deployment(deploymentEnv('dual'), () => ({ claim: () => claims.shift()!() }), 20);
+      const send = (async (input: RequestInfo | URL) => (nonces.push(claimsOf(input as Request).nonce), d.fetch(input))) as typeof globalThis.fetch;
+      const client = new VerticalClient({ fetch: signed(send, active.privateKey, (l) => signs.push(JSON.parse(l))), platformSecret: SECRET });
+      const status = await client.deleteScope({ tenantId: T, scopeId: S }).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { status, handed: d.handed.length, outcomes: d.lines.map((l) => l.fault ?? l.outcome), nonces: new Set(nonces).size, resent: signs.map((l) => (l as { resent?: true }).resent ?? false) };
+    };
+    const down = () => {
+      throw new Error('no such table');
+    };
+    const cold = () => new Promise<boolean>(() => {});
+    const servedOnce = { status: 200, handed: 1, outcomes: ['nonce-store', 'signed-accepted'], nonces: 2, resent: [false, true] };
+    expect(await reap([down, () => true])).toEqual(servedOnce);
+    expect(await reap([cold, () => true])).toEqual(servedOnce);
+    expect(await reap([down, down])).toEqual({ status: 503, handed: 0, outcomes: ['nonce-store', 'nonce-store'], nonces: 2, resent: [false, true] });
+  });
+
+  it('a 503 of the vertical’s own is its answer, never resent', async () => {
+    let calls = 0;
+    const send = (async () => (calls++, Response.json({ detail: 'busy' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }))) as unknown as typeof globalThis.fetch;
+    await expect(new VerticalClient({ fetch: signed(send), platformSecret: SECRET }).deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
+    expect(calls).toBe(1);
   });
 
   it('signed-only: a signed read is served on its envelope alone; unsigned, it is refused and never reaches the vertical', async () => {
