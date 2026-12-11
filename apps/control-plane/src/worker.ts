@@ -4909,9 +4909,9 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
 /**
  * Track D (#3476): the resolver credential injection asks, as an RPC entrypoint for the egress
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
- * connection, of a vertical-defined connector its running version declares, and answers the value
- * with the field's D-81 binding and the scheme the field declares (`injectAs`), or a refusal naming
- * no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
+ * connection, or the one a connection-level connector call is made for, of a vertical-defined
+ * connector its running version declares, and answers the value with the field's D-81 binding and the
+ * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
@@ -4923,6 +4923,9 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
         open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
+        // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
+        connection: async (tenantId, vertical, provider, id) =>
+          (await host.admin.listConnections(CREDENTIAL_RESOLVER_ACTOR, { tenantId, vertical, provider })).find((c) => c.id === id),
         now: () => new Date().toISOString(),
       },
       caller,

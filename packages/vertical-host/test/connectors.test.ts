@@ -318,7 +318,7 @@ describe('injectedConnector (Track D, #3476)', () => {
     });
     expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', sweeps: true, fields: injectedFields });
     const { run, calls } = harness(c);
-    // A connection-level call serves no scope, so nothing can be injected for it: the probe holds the credential.
+    // Without injectsConnectionCalls the probe holds the credential.
     expect(await run({ role: 'probe', provider: P, connection, state: [] })).toMatchObject({ ok: true });
     // A platform that still sends the credential on a scoped call: the hook is not handed it.
     expect(await run(sweepReq())).toMatchObject({ ok: true, result: { landed: 1 } });
@@ -326,6 +326,28 @@ describe('injectedConnector (Track D, #3476)', () => {
     expect(seen.sweep).toBeDefined();
     expect(seen.sweep).not.toContain('secret');
     expect(calls).toEqual([['invoke', CONN, TENANT, SCOPE, 'docs/land', { file: 'a.pdf' }]]);
+  });
+
+  it('with injectsConnectionCalls, hands the probe and the whole-connection sweep no secret either', async () => {
+    const seen: Record<string, string[]> = {};
+    const c = injectedConnector({
+      label: 'docbox',
+      description: 'A document box.',
+      fields: injectedFields,
+      injectsConnectionCalls: true,
+      probeCandidate: async () => PROBED,
+      probe: async (ctx) => ((seen.probe = Object.keys(ctx)), PROBED),
+      sweep: async () => {},
+      sweepConnection: async (ctx) => ((seen.sweepConnection = Object.keys(ctx)), { scopes: [] }),
+    });
+    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', injectsConnectionCalls: true });
+    const { run } = harness(c);
+    expect(await run({ role: 'probe', provider: P, connection, state: [] })).toMatchObject({ ok: true });
+    expect(await run({ role: 'sweep-connection', provider: P, connection, bindings: [binding], state: [] })).toMatchObject({ ok: true });
+    for (const hook of ['probe', 'sweepConnection']) {
+      expect(seen[hook]).toContain('connection');
+      expect(seen[hook]).not.toContain('secret');
+    }
   });
 
   it('refuses to declare a secret field that is not injected', () => {
