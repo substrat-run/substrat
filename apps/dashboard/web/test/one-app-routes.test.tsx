@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { settle } from './settle';
 
 vi.mock('../src/lib/version', () => ({ APP_VERSION: 'test', APP_SHA: 'test' }));
 vi.mock('../src/lib/mock', async (importOriginal) => ({ ...(await importOriginal<typeof import('../src/lib/mock')>()), DEV_MOCK: true }));
@@ -41,6 +42,7 @@ afterEach(() => {
 const open = async (path: string) => {
   window.history.replaceState(null, '', path);
   await act(async () => root.render(<App />));
+  await settle();
 };
 const text = () => container.textContent ?? '';
 const headings = () => [...container.querySelectorAll('h2')].map((h) => h.textContent);
