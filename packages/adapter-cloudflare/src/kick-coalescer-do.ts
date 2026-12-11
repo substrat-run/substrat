@@ -42,8 +42,9 @@ export interface KickCoalescerConfig<Env> {
    * `sweep`, since a Durable Object cannot receive a closure over RPC. It is where the
    * authority lives: the deployment runs `runCrossVerticalFrom` here with the same reach and
    * gates as its sweep, so this object decides only WHEN, never what or for whom.
+   * `returns`: which return in a row (`later`) this pass is, or 0 when a kick asked for it.
    */
-  run(env: Env, producer: KickProducer, wants: KickWants): Promise<void | { more?: boolean | readonly string[] }>;
+  run(env: Env, producer: KickProducer, wants: KickWants, returns: number): Promise<void | { more?: boolean | readonly string[]; later?: false }>;
   /**
    * #3365: every pass runs from the alarm, never inside the kick. A kick only marks the producer
    * dirty and arms the alarm (at once when no pass started within the window), so a pass is never
@@ -52,6 +53,16 @@ export interface KickCoalescerConfig<Env> {
    * cross-vertical kick always has.
    */
   passesFromAlarm?: boolean;
+  /**
+   * K-74: work a pass may have to leave for a later one that no kick will ask for (a provider's
+   * `Retry-After`, a person who has not answered yet). `of` names what to ask for then, from what a
+   * pass was asked; null where that pass leaves nothing. It is stored before the pass runs, so a pass
+   * cut off or one that threw is come back for too, and `run` answering `later: false` drops it. The
+   * n-th return in a row waits the n-th of `waitsMs`, the last one from there on. A kick's pass starts
+   * them when none is stored and leaves a stored one as it is, so a busy producer's kicks do not bring
+   * back the early ones.
+   */
+  later?: { waitsMs: readonly number[]; of(wants: KickWants): readonly string[] | null };
   /** A pass that threw. Never rethrown: a lost kick costs latency, and the sweep is the backstop. */
   onError?(err: unknown, env: Env): void;
 }
@@ -72,6 +83,8 @@ interface KickState {
    * kicks could name anything) is everything; a list is the union of the names given.
    */
   wants?: string[] | null;
+  /** K-74: the pass this object runs by itself (`later`): when, what it asks for, and how many in a row before it. */
+  later?: { at: number; wants: readonly string[]; returns: number };
 }
 
 /** Fold one kick's ask into what the next pass is asked for. Everything absorbs any list. */
@@ -147,17 +160,37 @@ export function defineKickCoalescerDO<Env>(
         await this.#pass(state);
         return;
       }
+      if (state.later) {
+        if (state.later.at <= Date.now()) await this.#pass({ ...state, wants: [...state.later.wants] }, true);
+        else await this.ctx.storage.setAlarm(state.later.at);
+        return;
+      }
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.delete('state');
     }
 
-    async #pass(state: KickState): Promise<void> {
+    async #pass(state: KickState, isReturn = false): Promise<void> {
       const startedAt = Date.now();
       const wants: KickWants = state.wants === null || state.wants === undefined ? null : new Set(state.wants);
-      await this.ctx.storage.put('state', { ...state, lastStartedAt: startedAt, dirty: false, wants: [] });
+      const left = config.later?.of(wants);
+      const held = state.later;
+      let later = held;
+      // A return that is due is done by this pass, a kick's included; one that is not keeps its time.
+      if (left && (!held || held.at <= startedAt)) {
+        const returns = held ? held.returns + 1 : 0;
+        later = { at: startedAt + config.later!.waitsMs[Math.min(returns, config.later!.waitsMs.length - 1)]!, wants: left, returns };
+      }
+      await this.ctx.storage.put<KickState>('state', { ...state, lastStartedAt: startedAt, dirty: false, wants: [], ...(later ? { later } : {}) });
       this.#running = (async () => {
         try {
-          const outcome = await config.run(this.env, state.producer, wants);
+          const outcome = await config.run(this.env, state.producer, wants, isReturn ? (later?.returns ?? 0) : 0);
+          if (left && outcome?.later === false) {
+            const now = await this.ctx.storage.get<KickState>('state');
+            if (now) {
+              const { later: _done, ...rest } = now;
+              await this.ctx.storage.put('state', rest);
+            }
+          }
           // #3365: the pass stopped with work left (a deadline, its last round). Dirty again, so
           // the alarm at this window's end runs the next one, and so on until a pass finishes.
           // K-69: `more` may name the part that had more, and the next pass is asked for that part
