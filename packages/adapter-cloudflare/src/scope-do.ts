@@ -5630,9 +5630,9 @@ function scopeClass(
         // that broker's, and (K-74) whether its events go to the relay as well.
         if (answered) {
           const wentLive = await this.applyDeliveryMode(state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay);
-          // K-74: asked for once. One that does not land leaves them to the control plane's hold.
+          // K-74: asked for once. One that does not land leaves them to the wake's next look, armed below.
           if (wentLive && this.wakeWork().pendingIntents) {
-            await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true });
+            await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true }).catch(() => null);
           }
         }
         // The object took other calls while the kick was out: keep what a commit stored meanwhile.
