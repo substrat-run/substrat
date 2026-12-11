@@ -604,6 +604,7 @@ import {
   type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
   undrainedEventsOf,
+  undrainedOffsetOf,
   type UndrainedEvents,
   type UndrainedRead,
   type OutboxSubscriber,
@@ -2761,7 +2762,7 @@ interface ScopeStubRpc {
     cursor?: string;
   }): Promise<Page<HistoryEntry>>;
   /** The Tier-2 read, and what it stepped over (#1636) — an object, because it crosses the RPC. */
-  undrainedEventsRead(limit: number): Promise<UndrainedRead>;
+  undrainedEventsRead(limit: number, offset?: number): Promise<UndrainedRead>;
   markEventsDrained(eventIds: readonly string[], at: string): Promise<number>;
   /** #1334: the retention prune; executors are the coordinator's to name. */
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
@@ -2822,7 +2823,7 @@ interface ScopeStubRpc {
   introspectTablesIfHeld(): Promise<ScopeTable[] | null>;
   introspectTableIfHeld(table: string, limit: number, offset: number): Promise<DoReply<ScopeTablePage> | null>;
   introspectQueryIfHeld(sql: string): Promise<DoReply<ScopeQueryResult> | null>;
-  undrainedEventsReadIfHeld(limit: number): Promise<UndrainedRead | null>;
+  undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null>;
   redrainCountIfHeld(drainedBefore: string): Promise<number | null>;
   /** #1705 PR 3: the replay lever, on the scope's queue, in one transaction. */
   importCursorMove(input: ImportCursorMoveAt & { now: number }): Promise<ImportCursorMoved>;
@@ -3286,6 +3287,8 @@ export interface EventDrainDelegation {
     scopeId: ScopeId;
     vertical: string;
     limit: number;
+    /** #4479: start this many undrained rows in; the answer's `offset` says the deployment took it. */
+    offset?: number;
   }): Promise<UndrainedEvents>;
   /** Stamp `drained_at` on shipped events in the serving deployment; returns how many changed. */
   markDrained(args: {
@@ -5904,9 +5907,9 @@ export class CloudflareScopeHost implements ScopeHost {
    * the control plane's `EventDrainDelegation`. Bounded the same way the audited verb is,
    * so a caller cannot ask this side for more than the other would.
    */
-  async undrainedEventsLocal(scopeId: ScopeId, limit: number): Promise<UndrainedEvents> {
+  async undrainedEventsLocal(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents> {
     const bounded = Math.min(Math.max(limit, 1), 1000);
-    return undrainedEventsOf(heldOrRefused(scopeId, await this.scopeStub(scopeId).undrainedEventsReadIfHeld(bounded)));
+    return undrainedEventsOf(heldOrRefused(scopeId, await this.scopeStub(scopeId).undrainedEventsReadIfHeld(bounded, undrainedOffsetOf(offset))));
   }
 
   /**
@@ -11929,9 +11932,11 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       moveImportCursor: async (actor, tenantId, scopeId, raw): Promise<ImportCursorMoved> =>
         this.moveImportCursorAt(actor, tenantId, scopeId, raw),
-      readUndrainedEvents: async (actor, tenantId, scopeId, limit): Promise<UndrainedEvents> => {
+      readUndrainedEvents: async (actor, tenantId, scopeId, limit, options): Promise<UndrainedEvents> => {
         const record = await this.scopeRecordForRead(tenantId, scopeId);
         const bounded = Math.min(assertRowLimit('limit', limit ?? 200), 1000);
+        const offset = undrainedOffsetOf(options?.offset);
+        const from = offset > 0 ? { offset } : {};
         // #1334: on the shared control plane the scope's outbox is in its vertical's
         // deployment, and this host's own namespace is the module-less placeholder —
         // reading it would construct an empty DO and answer "nothing to ship". The
@@ -11944,9 +11949,10 @@ export class CloudflareScopeHost implements ScopeHost {
                 scopeId,
                 vertical: record.vertical,
                 limit: bounded,
+                ...from,
               })
-            : undrainedEventsOf(await this.scopeStub(scopeId).undrainedEventsRead(bounded));
-        await this.recordAccess(actor, 'readUndrainedEvents', { tenantId, scopeId }, { limit }, events.length);
+            : undrainedEventsOf(await this.scopeStub(scopeId).undrainedEventsRead(bounded, offset));
+        await this.recordAccess(actor, 'readUndrainedEvents', { tenantId, scopeId }, { limit, ...from }, events.length);
         return events;
       },
       markEventsDrained: async (actor, tenantId, scopeId, eventIds): Promise<number> => {

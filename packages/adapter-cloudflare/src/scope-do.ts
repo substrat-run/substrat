@@ -2927,17 +2927,18 @@ function scopeClass(
      * neither returned nor stamped, and the rows behind it still come back. An object
      * rather than an array because it crosses the RPC — a property on an array would not.
      */
-    undrainedEventsRead(limit: number): UndrainedRead {
+    undrainedEventsRead(limit: number, offset?: number): UndrainedRead {
       return readUndrainedOutbox(
-        (offset, count) =>
+        (at, count) =>
           this.sql
             .exec(
               `SELECT * FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT ? OFFSET ?`,
               count,
-              offset,
+              at,
             )
             .toArray() as unknown as OutboxRow[],
         limit,
+        offset,
       );
     }
 
@@ -3174,8 +3175,8 @@ function scopeClass(
       return this.ifHeld(() => this.introspectQueryReply(sql));
     }
 
-    undrainedEventsReadIfHeld(limit: number): Promise<UndrainedRead | null> {
-      return this.ifHeld(() => this.undrainedEventsRead(limit));
+    undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null> {
+      return this.ifHeld(() => this.undrainedEventsRead(limit, offset));
     }
 
     redrainCountIfHeld(drainedBefore: string): Promise<number | null> {

@@ -504,6 +504,18 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(await cleanAnswer.json()).toEqual({ events });
   });
 
+  it('#4479: hands the offset to the host and echoes what the read started at', async () => {
+    const asked: unknown[] = [];
+    const host = fakeHost({
+      undrainedEventsLocal: async (_s: unknown, _limit: unknown, offset?: unknown) => (asked.push(offset), Object.assign([{ id: 'e3' }], { offset })) as never,
+    });
+    const answer = await appWith(host).request(`/internal/undrained-events?scopeId=${SCOPE}&limit=2&offset=2&withSkipped=1`, { headers: authed() }, ENV);
+    expect(await answer.json()).toEqual({ events: [{ id: 'e3' }], offset: 2 });
+    const refused = await appWith(host).request(`/internal/undrained-events?scopeId=${SCOPE}&offset=-1`, { headers: authed() }, ENV);
+    expect(refused.status).toBe(400);
+    expect(asked).toEqual([2]);
+  });
+
   // #1334: the stamp's inverse. The instant is the guard against reopening rows that already
   // reached a rebuilt table, so a body without one is refused HERE rather than reaching a
   // host that would reopen everything.

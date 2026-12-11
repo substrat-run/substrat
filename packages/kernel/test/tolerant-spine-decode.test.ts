@@ -34,7 +34,7 @@ import {
   type OutboxDrainRow,
   type ScopedSql,
 } from '../src/index.js';
-import { drainedEventOf, UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS } from '../src/outbox-event.js';
+import { drainedEventOf, UNDRAINED_MAX_OFFSET, UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS } from '../src/outbox-event.js';
 import { mapDenialBucketRow } from '../src/denial-query.js';
 import { UNDECODED_ACTOR, UNDECODED_PERMISSION } from '../src/row-decode.js';
 
@@ -551,6 +551,17 @@ describe('readUndrainedOutbox — the Tier-2 read, contained per row (#1636)', (
       [0, 2],
       [2, 2],
     ]);
+  });
+
+  it('#4479: starts at an offset, pages on from it, and echoes it; a bad offset is refused', () => {
+    const { page, reads } = pageOver([good(1), good(2), bad(3), good(4), good(5)]);
+    const read = readUndrainedOutbox(page, 2, 1);
+    expect(read.events.map((e) => e.id)).toEqual([ULID(2), ULID(4)]);
+    expect(read).toMatchObject({ offset: 1, skipped: { count: 1 } });
+    expect(reads).toEqual([[1, 2], [3, 2]]);
+    // No offset asked, none echoed: a reader that steps can tell this from a host that took one.
+    expect(readUndrainedOutbox(page, 2)).not.toHaveProperty('offset');
+    for (const offset of [-1, 1.5, UNDRAINED_MAX_OFFSET + 1]) expect(() => readUndrainedOutbox(page, 2, offset)).toThrow(RangeError);
   });
 
   it('is bounded — and says so: past limit × factor bad rows in a row, a pass ships nothing', () => {

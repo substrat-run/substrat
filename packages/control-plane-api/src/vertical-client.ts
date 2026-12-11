@@ -2848,11 +2848,14 @@ export class VerticalClient {
    * Asks for what the read stepped over too (#1636, `withSkipped=1`), and takes either
    * answer: a vertical deployed before that parameter ignores it and sends the bare array,
    * which reads as a read that said nothing about skips — never as one that skipped none.
+   * The same holds for `offset` (#4479): a vertical that predates it reads from the start and
+   * echoes nothing, and the drain stops stepping rather than count the first rows twice.
    */
-  async undrainedEvents(scopeId: ScopeId, limit: number): Promise<UndrainedEvents> {
+  async undrainedEvents(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents> {
     const answer = await this.getInternal<DrainedEvent[] | UndrainedRead>(
       `/internal/undrained-events?scopeId=${encodeURIComponent(scopeId)}` +
-        `&limit=${encodeURIComponent(String(limit))}&withSkipped=1`,
+        `&limit=${encodeURIComponent(String(limit))}&withSkipped=1` +
+        (offset ? `&offset=${encodeURIComponent(String(offset))}` : ''),
     );
     return Array.isArray(answer) ? answer : undrainedEventsOf(answer);
   }

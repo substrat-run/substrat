@@ -2016,6 +2016,11 @@ export function scopeHostContractSuite(
           // A larger budget reaches past it.
           const wider = await host.admin.readUndrainedEvents(staff, t1, s, 2);
           expect(wider.map((e) => e.id)).toEqual([event.id]);
+          // So does a read started past them (#4479), which says where it started.
+          const stepped = await host.admin.readUndrainedEvents(staff, t1, s, 1, { offset: 10 });
+          expect(stepped.map((e) => e.id)).toEqual([event.id]);
+          expect(stepped.offset).toBe(10);
+          expect(stepped.skipped).toBeUndefined();
         });
       });
     });
