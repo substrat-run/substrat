@@ -1102,6 +1102,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * stays paired by name. Set in no environment.
    */
   ENVIRONMENT_PAIRED_PEER_CALLS?: string;
+  /**
+   * D-93 Q4: `on` lets a person have a named environment's connector calls answered from its recordings
+   * (`recorded-connections`, the API's `environmentRecordedConnections`). Unset, or anything else,
+   * refuses the choice. Set in no environment.
+   */
+  ENVIRONMENT_RECORDED_CONNECTIONS?: string;
   /** The staff roster's D1 store (#42). Absent in the workerd test (dev-actor path only). */
   AUTH_DB?: D1Database;
   /**
@@ -3075,6 +3081,7 @@ function connectionUpsertOptionsFor(
     },
     // #2100: the provider's own half of the credential (a generated keypair).
     prepareCandidate: (provider) => connectionInspectorsFor(env)[provider]?.prepareCandidate,
+    prepareOffline: (provider) => connectionInspectorsFor(env)[provider]?.prepareOffline,
     // #3211: a provider keyed on the account its probe names, the same on both doors.
     accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
     // A vertical-defined provider's standing grants come from its serving declaration.
@@ -7861,6 +7868,7 @@ export default {
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
+        ...(env.ENVIRONMENT_RECORDED_CONNECTIONS === 'on' ? { environmentRecordedConnections: true } : {}),
         builderTurns: builderTurnsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         builderSandboxObjects: builderSandboxObjectsService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         githubRepositoryAccess: async (_tenantId, owner, repo, installationId, scope) => {

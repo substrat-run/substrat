@@ -23,7 +23,7 @@
  * `ambiguous` names a placement the RFC leaves open or does not cover, and what this PR assumed.
  * The PR lists every one of them for the owner.
  */
-import { APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_PEER_PAIRS_COLUMNS, APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, APP_ENVIRONMENT_SETTINGS_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
+import { APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS, APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_PEER_PAIRS_COLUMNS, APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, APP_ENVIRONMENT_SETTINGS_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
 import { DIRECTORY_DDL_PLAN } from './control-plane-do.js';
 
 export type DirectoryObjectKind = 'registry' | 'tenant';
@@ -315,6 +315,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ...APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS.map((c) => ['app_environments', c] as const),
   ...APP_ENVIRONMENT_PEER_PAIRS_COLUMNS.map((c) => ['app_environments', c] as const),
   ...APP_ENVIRONMENT_SETTINGS_COLUMNS.map((c) => ['app_environments', c] as const),
+  ...APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS.map((c) => ['app_environments', c] as const),
   // App contracts step 5: the contracts a contract binding was made for.
   ['peer_bindings', 'contracts TEXT'],
 ];

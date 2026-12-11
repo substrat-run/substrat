@@ -553,7 +553,9 @@ function EnvironmentOverview({ app, env }: { app: AppRow; env: AppEnvironmentRow
         <KV label="Outside effects">
           {env.effects === 'own-connections'
             ? 'Through connections of its own. It never reaches production’s, and sends to a broker of its own.'
-            : 'None: it sends no mail, calls no connection and runs no schedule.'}
+            : env.effects === 'recorded-connections'
+              ? 'Through connections of its own, answered from recordings. Nothing is sent to a provider, and it never reaches production’s.'
+              : 'None: it sends no mail, calls no connection and runs no schedule.'}
         </KV>
         <KV label="Scope"><MonoTag>{env.scopeId}</MonoTag></KV>
         <KV label="Created" last>{env.createdAt ? shortDate(env.createdAt) : '—'}</KV>

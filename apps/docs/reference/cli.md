@@ -56,7 +56,7 @@ whatever the setting says.
 | `substrat status [slug]` | One app at a glance: what prod serves, the promote waiting for a person and what it needs, recent versions, live previews and recent failures. `--json` for a script. |
 | `substrat changes [slug]` | The open changes: GitHub pull requests, or a hosted repository's studio chat branches, each with its checks and preview. |
 | `substrat installs <slug>` | This workspace's installs of an app, with each one's directory status and served hostname. |
-| `substrat environment ls\|add\|rm\|serve\|effects\|record\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
+| `substrat environment ls\|add\|rm\|serve\|effects\|record\|connector-recording\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
 | `substrat review upload [dir]` / `review list` / `review <id>` | Upload a committed branch for the hosted code review, list your reviews, and print one in the checklist's report shape (`--wait` polls until it has run). Needs the `review` entitlement on the workspace. |
 | `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
 | `substrat preview create [dir] --tag <t>` | Run a version against a fork of prod (or `--empty` clean room) at its own URL — the non-prod environment primitive. |
@@ -636,8 +636,9 @@ substrat recording scrub <recording.json> <out.json> [--secret-env <NAME>]…
 
 It writes a copy of a recording fit to keep outside `.data/`. Credential headers, query parameters
 and body fields are removed, and so are the values of the named environment variables, e-mail
-addresses and binary bodies. It cannot tell which other strings are a person's data, so read the
-copy before you commit it.
+addresses, binary bodies, and tokens it knows by their shape. A credential under a name that does not
+say so needs its `--secret-env`, and it cannot tell which other strings are a person's data, so read
+the copy before you commit it.
 
 ### `whoami`
 
@@ -982,7 +983,7 @@ a long-lived test environment, the release candidate — in
 substrat environment ls                          # production, then each named environment
 substrat environment add test                    # name the pinned preview tagged 'test'
 substrat environment serve test --version <id>   # serve a version on the environment's own script
-substrat environment effects test own-connections   # or 'none': connections of its own, or inert
+substrat environment effects test own-connections   # or 'recorded-connections', or 'none': inert
 substrat environment rm test                     # take the name off; the preview stays
 substrat environment rm test --delete-data       # reap it, and delete its own script
 ```
@@ -1004,7 +1005,13 @@ cannot go after the reap (storage that could not be wiped) is kept, and the answ
 `effects` gives the environment connections of its own (a provider's sandbox account) or takes that
 back; it never uses production's. `record <name> <app> <file>|--remove` and
 `pair <name> <app> <env>|--remove` decide what the environment's calls to another app reach when
-that app has no environment of the same name; both are answered only once the platform switches them on. Every
+that app has no environment of the same name; both are answered only once the platform switches them on.
+`connector-recording <name> <provider> <file>|--remove` keeps a
+[scrubbed recording](#recording-scrub) of a connector's calls with the environment, one per
+provider and at most 128 KiB each. The headers and bodies your connector sent are not kept, since
+nothing reads them back. A recording that was not scrubbed is refused, and production holds
+none. With `effects <name> recorded-connections` those recordings answer the environment's connector
+calls and nothing is sent to a provider; it too works only once the platform switches it on. Every
 subcommand takes `--slug <s>`, defaulting to the project's. The workflow is in [Environments &
 previews](/guide/environments-and-previews#named-environments).
 

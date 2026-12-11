@@ -123,6 +123,8 @@ import type {
   EnvironmentEffects,
   PeerRecording,
   ConnectionReach,
+  ConnectorRecording,
+  RecordedConnector,
   PeerInstanceResolution,
   CreateOrgInput,
   Node,
@@ -3643,6 +3645,19 @@ export interface HostAdmin {
     recording: PeerRecording | null,
   ): Promise<{ changed: boolean; had: boolean }>;
   /**
+   * Give a named environment a scrubbed recording of the connector `provider`'s calls, or take it away
+   * with `null` (D-93 Q3, kernel `setEnvironmentConnectorRecordingIn`): a choice a person makes per
+   * environment. `prod` and a name that is no environment are `not_found`; a recording that is not
+   * scrubbed, or is over its limit, is `validation_failed`. Audited when it changed, naming the provider
+   * and never the recording; `changed: false` writes nothing.
+   */
+  setEnvironmentConnectorRecording(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    provider: string,
+    recording: ConnectorRecording | null,
+  ): Promise<{ changed: boolean; had: boolean }>;
+  /**
    * Pair a named environment's peer calls to `target` with `target`'s environment `pair`, whatever its
    * name, or pair them by name again with `null` (D-83, #3530, kernel `setEnvironmentPeerPairIn`): a
    * choice a person makes per environment. `prod` and a name that is no environment are `not_found`;
@@ -5077,6 +5092,10 @@ export interface HostAdmin {
    * tenant-owned connection is opened: a scope-owned one is never what a
    * tenant-level read meant, and counting it would make an unchanged caller throw
    * on "several live" the moment a scope connected the same account.
+   *
+   * A scope's own connection whose environment answers connector calls from recordings (D-93 Q4) is
+   * refused, unless `options.recorded` says the caller will: it is then handed on with `recorded` set,
+   * and no request may be sent with its credential (`recordedConnectorFetch`).
    */
   openConnection(
     tenantId: TenantId,
@@ -5084,7 +5103,15 @@ export interface HostAdmin {
     provider: string,
     externalAccountRef?: string,
     ownerScopeId?: ScopeId,
+    options?: { recorded?: true },
   ): Promise<OpenConnection | undefined>;
+
+  /**
+   * What answers calls to `provider` made through this scope's own connections (D-93 Q4): the recording
+   * of the named environment it is the scope of, when that environment answers connector calls from
+   * recordings; null when they go to the provider. Asked by a door before a connection exists.
+   */
+  recordedConnector(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, provider: string): Promise<RecordedConnector | null>;
 
   /**
    * Record that a connection worked, or did not (§3.7). Written by the connector

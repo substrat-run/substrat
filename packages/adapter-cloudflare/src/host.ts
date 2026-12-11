@@ -330,6 +330,8 @@ import {
   type ConnectionReach,
   environmentEffects as environmentEffectsSchema,
   connectionReach as connectionReachSchema,
+  type ConnectorRecording,
+  type RecordedConnector,
   type PeerRecording,
   verticalSlug,
   entityObjectRef,
@@ -594,6 +596,8 @@ import {
   globalFetch,
   fetchLikeOf,
   deadlineFetch,
+  openedRecorded,
+  recordedConnectorFetch,
   assertRedrainWindow,
   platformRequestOf,
   type PendingPlatformRequestRawPage,
@@ -1213,6 +1217,10 @@ export interface ControlPlaneStub {
   setEnvironmentPeerRecordingAndAudit(
     input: { tenantId: string; vertical: string; name: string }, target: string, recording: PeerRecording | null, audit: AdminEntry,
   ): Promise<{ changed: boolean; had: boolean }>;
+  /** D-93 Q3: a connector recording an environment holds; called through `reply`. */
+  setEnvironmentConnectorRecordingAndAudit(
+    input: { tenantId: string; vertical: string; name: string }, provider: string, recording: ConnectorRecording | null, audit: AdminEntry,
+  ): Promise<{ changed: boolean; had: boolean }>;
   /** D-83 (#3530): an environment paired with an environment of another name of a target app; called through `reply`. */
   setEnvironmentPeerPairAndAudit(
     input: { tenantId: string; vertical: string; name: string }, target: string, pair: string | null, audit: AdminEntry,
@@ -1229,6 +1237,7 @@ export interface ControlPlaneStub {
   environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
+  recordedConnector(tenantId: string, scopeId: string, provider: string): Promise<RecordedConnector | null>;
   /** #2526: the guard, the demotion, the bind and its row, one unit; called through `reply`. */
   bindHostnameInDirectory(h: {
     hostname: string; tenantId: string; scopeId: string;
@@ -4307,7 +4316,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         // #3530 step 6: `own` opens this scope's own connection, and never the tenant's.
         const open = options?.own
-          ? await admin.openConnection(tenantId, vertical, provider, undefined, scopeId)
+          ? await admin.openConnection(tenantId, vertical, provider, undefined, scopeId, { recorded: true })
           : await admin.openConnection(tenantId, vertical, provider);
         if (!open) {
           throw new Error(
@@ -4316,6 +4325,7 @@ export class CloudflareScopeHost implements ScopeHost {
               : `no live '${provider}' connection for tenant ${tenantId} / app '${vertical}'`,
           );
         }
+        const network = open.recorded ? recordedConnectorFetch(open.recorded, provider) : fetchImpl;
         return {
           ...open,
           // The outbound read (#711), on THIS connection — authorized as the
@@ -4346,7 +4356,7 @@ export class CloudflareScopeHost implements ScopeHost {
             // #1691: timed where the call is made, so the data point carries a duration.
             const started = Date.now();
             try {
-              const res = await fetchImpl(input, init);
+              const res = await network(input, init);
               await admin.recordConnectionUse(
                 open.id,
                 settleConnectionUse(provider, Date.now() - started, { response: res }),
@@ -10651,6 +10661,14 @@ export class CloudflareScopeHost implements ScopeHost {
         return this.directory('setEnvironmentEffectsAndAudit', { ...input, vertical }, environmentEffectsSchema.parse(effects),
           this.adminEntry(actor, 'setEnvironmentEffects', { tenantId: input.tenantId, vertical }, null, null));
       },
+      // D-93 Q3: a recording of a connector an environment holds.
+      setEnvironmentConnectorRecording: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
+        provider: string, recording: ConnectorRecording | null) => {
+        const vertical = verticalSlug.parse(input.vertical);
+        // Scrubbed and judged in the directory's write (kernel `setEnvironmentConnectorRecordingIn`), in the pure host's words.
+        return this.directory('setEnvironmentConnectorRecordingAndAudit', { ...input, vertical }, provider, recording,
+          this.adminEntry(actor, 'setEnvironmentConnectorRecording', { tenantId: input.tenantId, vertical }, null, null));
+      },
       // D-83 (#3530): a recording an environment's calls to an app with no pair are answered from.
       setEnvironmentPeerRecording: async (actor: PlatformActorId, input: { tenantId: TenantId; vertical: string; name: string },
         target: string, recording: PeerRecording | null) => {
@@ -10694,6 +10712,9 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       connectionReach: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId) =>
         connectionReachSchema.parse(await this.cp.connectionReach(tenantId, scopeId)),
+
+      recordedConnector: async (_actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, provider: string) =>
+        this.cp.recordedConnector(tenantId, scopeId, provider),
       resolveHostname: async (raw: string) =>
         // The router's per-request read. No actor, not logged — the same machine-path
         // carve-out resolveIdentity has (K-24). Shares its mapping with the router's
@@ -13033,6 +13054,7 @@ export class CloudflareScopeHost implements ScopeHost {
         provider: string,
         externalAccountRef?: string,
         ownerScopeId?: ScopeId,
+        options?: { recorded?: true },
       ) => {
         const row = await this.cp.readLiveConnection(tenantId, vertical, provider, externalAccountRef, ownerScopeId);
         if (!row) return undefined;
@@ -13041,14 +13063,16 @@ export class CloudflareScopeHost implements ScopeHost {
             await this.secretBox.open({ keyId: row.key_id, ciphertext: row.ciphertext }),
           ),
         );
-        return {
+        // D-93 Q4: read after the credential, so a choice made meanwhile is the one that holds.
+        const recorded = ownerScopeId === undefined ? null : await this.cp.recordedConnector(tenantId, ownerScopeId, provider);
+        return openedRecorded({
           id: row.id as ConnectionId,
           tenantId: row.tenant_id,
           vertical: row.vertical,
           provider: row.provider,
           secret,
           expiresAt: row.expires_at,
-        };
+        }, recorded, options);
       },
 
       recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome, of?: ConnectionOfTenant) => {
