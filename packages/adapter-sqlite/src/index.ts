@@ -1065,8 +1065,10 @@ import {
   jobRunOf,
   runDueJobRuns,
   startJobRun,
+  assertWaitsNameProcesses,
   createJobVerbs,
   declaredJobsOf,
+  processRunStatusFor,
   jobRunEndedOutbox,
   closeJobPass,
   loseSettledJobPasses,
@@ -1540,6 +1542,11 @@ interface ScopeRuntime {
    * dispatch does not.
    */
   logTally: { logLines: number } | null;
+  /**
+   * D-90: where the `invoke` now running notes the process runs it starts, or null outside one or
+   * when its caller did not ask (`onProcessStarted`) — set and cleared beside `logTally`.
+   */
+  jobsStarted: { job: string; runId: string }[] | null;
 }
 
 /** One `_substrat_attachments` row (#473), as SELECTed. */
@@ -4152,6 +4159,8 @@ export class SqliteScopeHost implements ScopeHost {
     const erasure = moduleErasurePlan(registration);
     // D-85: the module's jobs, refused before anything is recorded (a name taken, an undeclared key).
     const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
+    // D-90: an operation declared to wait names a process of its own module.
+    assertWaitsNameProcesses(manifest.id, registration.operations, registration.jobs);
     const migrations = registration.migrations ?? [];
     const seen = new Set<string>();
     for (const m of migrations) {
@@ -8184,6 +8193,24 @@ export class SqliteScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // D-90: a person following a process they may read. Not an impersonation session's or a
+      // delegated stub's: neither starts a process (`process_start_not_own`).
+      ...(authority.kind === 'principal' && sessionId === undefined && delegation === undefined && !purge && processPass === undefined
+        ? {
+            runStatus: (runId: string) =>
+              rt.actor.enqueue(() =>
+                processRunStatusFor(
+                  {
+                    sql: spineSql(rt.db),
+                    jobs: this.declaredJobs,
+                    subject: authority,
+                    check: (permission, entity) => this.checker.check(authority, permission, { tenantId, scopeId }, entity),
+                  },
+                  runId,
+                ),
+              ),
+          }
+        : {}),
       ...(authority.kind === 'principal' && !purge && processPass === undefined
         ? {
             readTogether: (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions) =>
@@ -8310,6 +8337,10 @@ export class SqliteScopeHost implements ScopeHost {
         const executorOutcomes: ExecutorOutcome[] | undefined = invokeOptions?.onExecutorOutcomes ? [] : undefined;
         // #2762: this call's `ctx.log` lines, reported whether it committed or not.
         const logTally = { logLines: 0 };
+        // D-90: the process runs this call starts, reported only once it commits — and recorded
+        // with a keyed call's result, so its replay reports the same runs.
+        const jobsStarted: { job: string; runId: string }[] | null =
+          invokeOptions?.onProcessStarted || idempotencyKey !== undefined ? [] : null;
         const invoked = await rt.actor.enqueue(async () => {
           // #1237: the invocation this call belongs to, for the duration of it. Set
           // INSIDE the actor task — the actor serializes invoke and dispatch alike, so
@@ -8321,6 +8352,7 @@ export class SqliteScopeHost implements ScopeHost {
           rt.traceId = callTraceIdOf(invokeOptions?.traceId);
           // #2762: counted for the same span, for the same reason.
           rt.logTally = logTally;
+          rt.jobsStarted = jobsStarted;
           // #2358: this call's trace, when `substrat dev` has installed a sink; undefined otherwise.
           const trace = invocationTrace(rt.invocationId);
           // #1672: the secrets this invocation mints — withheld from its idempotency recording,
@@ -8430,6 +8462,8 @@ export class SqliteScopeHost implements ScopeHost {
                 // one recorded null and must stay silent rather than announce it.
                 if (guarded) committedVersion = replay.entityVersion;
                 replayed = true;
+                // D-90: the runs the original call started, so a retry follows them as it would have.
+                jobsStarted?.push(...replay.jobsStarted);
                 return replay.result as O;
               }
             }
@@ -8542,6 +8576,7 @@ export class SqliteScopeHost implements ScopeHost {
                 committedVersion ?? null,
                 at,
                 delegation,
+                jobsStarted ?? [],
               );
               rt.db.prepare(record.sql).run(...record.params);
               const prune = idempotencyPruneStatement(at);
@@ -8621,6 +8656,7 @@ export class SqliteScopeHost implements ScopeHost {
             rt.invocationId = null;
             rt.traceId = null;
             rt.logTally = null;
+            rt.jobsStarted = null;
           }
         }).finally(() => invokeOptions?.onLogLines?.(logTally.logLines));
         if (signals.platformRequests > 0) options?.onPlatformRequests?.(signals.platformRequests, scopeId);
@@ -8628,6 +8664,8 @@ export class SqliteScopeHost implements ScopeHost {
         if (committedVersion !== undefined) invokeOptions?.onEntityVersion?.(committedVersion);
         if (replayed) invokeOptions?.onIdempotentReplay?.();
         if (emittedReport) invokeOptions?.onEmitted?.(emittedReport);
+        // A replay reports the runs its recording holds: the original call's, never a new one.
+        if (jobsStarted) for (const started of jobsStarted) invokeOptions?.onProcessStarted?.(started);
         if (executorOutcomes && !replayed && session?.mode !== 'read-only') invokeOptions?.onExecutorOutcomes?.(executorOutcomes);
         return invoked;
       },
@@ -17992,7 +18030,13 @@ export class SqliteScopeHost implements ScopeHost {
       },
       // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
       // discarded, so a held entity's watch counts only what the operation kept.
-      atomic: createAtomic(runSub, { passed, signals, ...(answers ? { changes: { tally: answers, total: () => totalChanges(spineSql(rt.db)) } } : {}) }),
+      atomic: createAtomic(runSub, {
+        passed,
+        signals,
+        ...(answers ? { changes: { tally: answers, total: () => totalChanges(spineSql(rt.db)) } } : {}),
+        // D-90: a rolled-back sub-transaction's process starts are not the call's.
+        started: () => rt.jobsStarted,
+      }),
       noteTransition: noteTransitionInto(signals),
       // #3540: the schedule named is due no later than `at`, written in this operation's transaction.
       scheduleDue: (operation: string, due: Instant) => noteScheduleDue(spineSql(rt.db), this.dueSchedules, operation, due),
@@ -18057,6 +18101,8 @@ export class SqliteScopeHost implements ScopeHost {
         processResume: this.processResume,
         // §6 row 30: the call's trace, recorded on a run it starts.
         traceId: rt.traceId,
+        // D-90: noted for the call's `onProcessStarted`, when it asked.
+        onProcessStarted: (started) => rt.jobsStarted?.push(started),
       }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),
@@ -18649,6 +18695,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'hold_terms', 'hold_terms TEXT');
     // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
     this.ensureColumn(db, '_substrat_job_runs', 'trace_id', 'trace_id TEXT');
+    // D-90: the runs a keyed call started, replayed with it. NULL = none recorded, right for every row there.
+    this.ensureColumn(db, '_substrat_idempotency', 'jobs_started', 'jobs_started TEXT');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
     // `COPY_ORIGIN_DDL`).
     this.ensureColumn(db, '_substrat_copy_origin', 'is_copy', 'is_copy INTEGER');
@@ -18735,6 +18783,7 @@ export class SqliteScopeHost implements ScopeHost {
       traceId: null,
       logTally: null,
       rowTally: null,
+      jobsStarted: null,
     };
     this.scopes.set(key, created);
     this.scopesById.set(scopeId, created);

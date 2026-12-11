@@ -60,6 +60,23 @@ describe('an MCP hint the bound method contradicts', () => {
   });
 });
 
+describe('an operation declared to wait, bound as GET (D-90)', () => {
+  it('is refused when the vertical binds the route, where the method is first known', () => {
+    const waiting = defineOperations(entities, ['order:close'] as const)({
+      'engine/review': {
+        summary: 'Review it',
+        permission: 'order:close',
+        input: z.object({ orderId: z.string() }),
+        output: z.object({ id: z.string() }),
+        waits: { job: 'review' },
+      },
+    });
+    expect(() => defineEngineRoutes(waiting)({ 'engine/review': { method: 'GET', path: '/orders/{orderId}/review' } })).toThrow(
+      /'engine\/review' declares `waits` and is served as GET/,
+    );
+  });
+});
+
 describe('what it merges', () => {
   const routes = defineEngineRoutes(engineOps)({
     'engine/get': { method: 'GET', path: '/orders/{orderId}' },

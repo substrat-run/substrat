@@ -69,6 +69,13 @@ export interface AtomicMarks {
    * watches (consumer dispatch).
    */
   changes?: { tally: ProcessAnswerTally; total(): number };
+  /**
+   * D-90: the process runs this invocation has heard start (`onProcessStarted`), read when the
+   * sub-transaction begins. A rolled-back one's starts are gone with its rows, so the list is cut back
+   * to where it stood: a route declared to wait would otherwise follow a run that never existed, and a
+   * keyed call record it. Null or absent = nobody is listening.
+   */
+  started?: () => unknown[] | null | undefined;
 }
 
 /**
@@ -105,6 +112,8 @@ export function createAtomic(
     const totalMark = changes?.total();
     const discardedMark = changes?.tally.discarded ?? 0;
     const answeredMark = changes?.tally.rows ?? 0;
+    const started = marks.started?.();
+    const startedMark = started?.length ?? 0;
     const token = {};
     stack.push(token);
     const depth = stack.length;
@@ -117,6 +126,7 @@ export function createAtomic(
       marks.passed.length = passedMark;
       if (marks.signals) marks.signals.platformRequests = platformRequestMark;
       if (marks.signals?.transitions) marks.signals.transitions.length = transitionMark;
+      if (started) started.length = startedMark;
       if (changes && totalMark !== undefined) {
         // Set, not added: a nested sub-transaction that rolled back first is inside this span already.
         try {

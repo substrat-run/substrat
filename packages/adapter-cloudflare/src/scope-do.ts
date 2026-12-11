@@ -45,6 +45,7 @@ import {
   type EventAuthorization,
   type PermissionKey,
   type PrincipalId,
+  type ProcessRunStatus,
   type ScopeId,
   type ScopeDumpTable,
   type ScopeDumpChange,
@@ -540,6 +541,7 @@ import {
   readScheduleDue,
   scheduleDueAt,
   type DueSchedule,
+  assertWaitsNameProcesses,
   createJobVerbs,
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
@@ -552,6 +554,7 @@ import {
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
+  processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
   closeJobPass,
@@ -2597,6 +2600,8 @@ function scopeClass(
       );
       // D-85: refused before anything else is recorded (a name taken, an undeclared key).
       const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
+      // D-90: an operation declared to wait names a process of its own module.
+      assertWaitsNameProcesses(manifest.id, registration.operations, registration.jobs);
       if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
       this.declaredJobs = jobs;
       this.purgeOnlyKeys.set(manifest.id, purgeOnlyKeysOf(manifest.schedules ?? []));
@@ -4457,6 +4462,8 @@ function scopeClass(
        * recorded".
        */
       logLines?: number;
+      /** D-90: the process runs this call started, when the caller asked (`onProcessStarted`). */
+      jobsStarted?: { job: string; runId: string }[];
     }> {
       // #2762: filled by `ctx.log` while the queued body runs. Only reported when asked, so the
       // envelope of a caller that did not ask is what it was, and only once the queued body ran:
@@ -4738,6 +4745,11 @@ function scopeClass(
           invokeOptions?.onEmitted !== undefined && impersonation?.mode !== 'read-only'
             ? (exportMark ?? this.outboxMark())
             : null;
+        // D-90: the process runs this call starts, when the caller asked (`onProcessStarted`): the
+        // callback's presence is the request, and the runs travel back in the envelope. A keyed
+        // call collects them too, to record them with its result for its replay.
+        this.jobsStarted = invokeOptions?.onProcessStarted !== undefined || idempotencyKey !== undefined ? [] : null;
+        const jobsStarted = this.jobsStarted;
         let result: unknown;
         let committedVersion: string | null = null;
         // #116: set when this invocation was answered from a recording rather
@@ -4818,6 +4830,8 @@ function scopeClass(
                 // Only a guarded operation may report a tag (#129).
                 if (guardedRef) committedVersion = replay.entityVersion;
                 replayed = true;
+                // D-90: the runs the original call started, so a retry follows them as it would have.
+                jobsStarted?.push(...replay.jobsStarted);
                 return;
               }
             }
@@ -4892,6 +4906,7 @@ function scopeClass(
                 committedVersion,
                 at,
                 delegated,
+                jobsStarted ?? [],
               );
               this.sql.exec(record.sql, ...record.params);
               const prune = idempotencyPruneStatement(at);
@@ -4982,6 +4997,8 @@ function scopeClass(
           // the envelope of a deployment that exports nothing is byte-for-byte what it was.
           ...(exported > 0 ? { exported } : {}),
           ...(emitted ? { emitted } : {}),
+          // A replay carries the runs its recording holds: the original call's, never a new one.
+          ...(jobsStarted && jobsStarted.length > 0 && invokeOptions?.onProcessStarted !== undefined ? { jobsStarted } : {}),
           ...(impersonation ? { impersonation: { honoured: true } } : {}),
           // #3161: the same, for a delegated person's ceiling.
           ...(delegation !== undefined ? { delegation: { honoured: true } } : {}),
@@ -5017,6 +5034,7 @@ function scopeClass(
           this.invocationId = null;
           this.traceId = null;
           this.logTally = null;
+          this.jobsStarted = null;
         }
       });
     }
@@ -8495,6 +8513,27 @@ function scopeClass(
       return this.processResume();
     }
 
+    /**
+     * `ScopeStub.runStatus` on this object (D-90): the kernel's `processRunStatusFor`, as the person, in
+     * the queue so it reads what the last committed call left. A method of its own, never an option on
+     * another: an object running older code refuses it rather than answering something else.
+     */
+    async processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
+      await this.ensureMigrations();
+      const subject = { kind: 'principal' as const, id: principal };
+      return this.queue.enqueue(() =>
+        processRunStatusFor(
+          {
+            sql: doSpineSql(this.sql),
+            jobs: this.declaredJobs,
+            subject,
+            check: (permission, entity) => this.checker.check(subject, permission, { tenantId, scopeId }, entity),
+          },
+          runId,
+        ),
+      );
+    }
+
     async principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null> {
       if (!this.checker.holdings) return null;
       await this.ensureMigrations();
@@ -11308,6 +11347,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
         // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN trace_id TEXT',
+        // D-90: the runs a keyed call started, replayed with it. NULL = none recorded.
+        'ALTER TABLE _substrat_idempotency ADD COLUMN jobs_started TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
         // right for every row already there: each is a completed delivery or a
         // consumer dead-letter.
@@ -12987,6 +13028,8 @@ function scopeClass(
      * alarm-driven drain does not. Handed out through `invoke`'s tally, not read off here.
      */
     private logTally: { logLines: number } | null = null;
+    /** D-90: where the `invoke` now running notes the process runs it starts, or null. Set and cleared beside `logTally`. */
+    private jobsStarted: { job: string; runId: string }[] | null = null;
 
     private async dispatch(
       tenantId: TenantId,
@@ -13688,7 +13731,13 @@ function scopeClass(
         },
         // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
         // discarded, so a held entity's watch counts only what the operation kept.
-        atomic: createAtomic(runSub, { passed, signals, ...(answers ? { changes: { tally: answers, total: () => totalChanges(doSpineSql(this.sql)) } } : {}) }),
+        atomic: createAtomic(runSub, {
+          passed,
+          signals,
+          ...(answers ? { changes: { tally: answers, total: () => totalChanges(doSpineSql(this.sql)) } } : {}),
+          // D-90: a rolled-back sub-transaction's process starts are not the call's.
+          started: () => this.jobsStarted,
+        }),
         noteTransition: noteTransitionInto(signals),
         // #3540: the schedule named is due no later than `due`, written in this operation's transaction.
         scheduleDue: (operation: string, due: Instant) => noteScheduleDue(doSpineSql(sql), this.dueSchedules, operation, due),
@@ -13750,6 +13799,8 @@ function scopeClass(
           processResume: this.processResume(),
           // §6 row 30: the call's trace, recorded on a run it starts.
           traceId: this.traceId,
+          // D-90: noted for the call's `onProcessStarted`, when it asked.
+          onProcessStarted: (started) => this.jobsStarted?.push(started),
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),

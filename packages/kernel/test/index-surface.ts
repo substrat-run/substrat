@@ -578,6 +578,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSessionUsable',
   'assertSpineTablesBuilt',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
+  // D-90: an operation declared to wait names a process of its own module.
+  'assertWaitsNameProcesses',
   'assertWireAuthFilter',
   'asyncInvocationId',
   'asyncLinePass',
@@ -1180,6 +1182,8 @@ export const INDEX_VALUE_EXPORTS = [
   'processDeadlineOf',
   'processDueBy',
   'processPassHolds',
+  // D-90: a process run's status, for the person following it (the status address of a declared wait).
+  'processRunStatusFor',
   'processStepRefusal',
   'projectDirectoryLakeRow',
   'projectLakeColumn',

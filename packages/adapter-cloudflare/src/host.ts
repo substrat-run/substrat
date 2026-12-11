@@ -247,6 +247,7 @@ import {
   type CapabilityRecord,
   type MintedCapability,
   type PrincipalId,
+  type ProcessRunStatus,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -549,6 +550,7 @@ import {
   runDueJobRuns,
   SYSTEM_DOOR_WAIT,
   startJobRun,
+  assertWaitsNameProcesses,
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
   type ProcessPass,
@@ -2074,6 +2076,8 @@ interface ScopeStubRpc {
      * Advisory, like `emitted`: an older DO omits it and the invocation line reads "not recorded".
      */
     logLines?: number;
+    /** D-90: the process runs the call started, when `onProcessStarted` asked. An older DO omits it. */
+    jobsStarted?: { job: string; runId: string }[];
   }>;
   /** Trade a capability secret for a session or a principal (#1672) — the kernel's
    *  `exchangeCapability`, run in this scope's own storage. */
@@ -2202,6 +2206,8 @@ interface ScopeStubRpc {
   peerGrantsStatus(): Promise<PeerGrantsRow[]>;
   /** #3360: the checker's `holdings` for a principal, inside the scope's queue; null when it cannot answer. */
   principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null>;
+  /** D-90: a process run's status, as the person (`processRunStatusFor`), or null. */
+  processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
   /** `grantToSystem`'s scope-level write (#1666): `false`, and nothing written, while the
    *  module's schedule kill switch is off on this scope. */
   writeSystemGrant(moduleId: string, relation: string, object: string, expiresAt: string | null): Promise<boolean>;
@@ -6142,6 +6148,8 @@ export class CloudflareScopeHost implements ScopeHost {
     moduleErasurePlan(registration);
     // D-85: the module's jobs, refused here as the scope object refuses them (a name taken, an undeclared key).
     const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
+    // D-90: an operation declared to wait names a process of its own module.
+    assertWaitsNameProcesses(manifest.id, registration.operations, registration.jobs);
     const migrations = registration.migrations ?? [];
     const seen = new Set<string>();
     for (const m of migrations) {
@@ -9001,6 +9009,11 @@ export class CloudflareScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // D-90: a person following a process they may read, acting as themselves: neither an
+      // impersonation session nor a delegated call starts one (`process_start_not_own`).
+      ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
+        ? { runStatus: (runId: string) => stub.processRunStatus(principal, tenantId, scopeId, runId) }
+        : {}),
       ...(principal !== undefined && processPass === undefined
         ? {
             readTogether: async (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions): Promise<TogetherAnswer[]> => {
@@ -9236,6 +9249,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (envelope.concurrency) invokeOptions?.onEntityVersion?.(envelope.concurrency.version);
         if (envelope.idempotency?.replayed) invokeOptions?.onIdempotentReplay?.();
         if (envelope.emitted) invokeOptions?.onEmitted?.(envelope.emitted);
+        for (const started of envelope.jobsStarted ?? []) invokeOptions?.onProcessStarted?.(started);
         if (executorOutcomes && session?.mode !== 'read-only' && !envelope.idempotency?.replayed) {
           invokeOptions?.onExecutorOutcomes?.(executorOutcomes);
         }

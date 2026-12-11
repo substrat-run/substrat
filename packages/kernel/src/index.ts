@@ -1354,6 +1354,7 @@ export {
   replayFor,
   type IdempotencyRow,
   type IdempotentReplay,
+  type StartedRun,
 } from './idempotency.js';
 export {
   JOB_RUN_DDL,
@@ -1418,8 +1419,10 @@ export type {
 } from './job-run.js';
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
 export {
+  assertWaitsNameProcesses,
   createJobVerbs,
   declaredJobsOf,
+  processRunStatusFor,
   JOB_LEDGER_READ_SQL,
   JOB_STEP_RECORDS_MAX,
   JOB_STEPS_DROP_SQL,
