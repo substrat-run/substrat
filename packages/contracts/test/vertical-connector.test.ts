@@ -23,6 +23,7 @@ import {
   connectorScriptName,
   connectorsOfManifestJson,
   callConnectionFor,
+  candidateFieldsFor,
   connectorCallConnection,
   credentialBindingAdmits,
   injectionSchemeOf,
@@ -224,6 +225,16 @@ describe('vertical-defined connectors', () => {
       }
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [user, injected], injectsConnectionCalls: true }).error?.issues[0]?.path).toEqual(['injectsConnectionCalls']);
       expect(callConnectionFor({}, 'bind', opened)).toBe(opened);
+    });
+
+    it('a connector that tries a typed credential without holding it (injectsCandidate) is handed its open fields alone', () => {
+      const injected = { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'bearer' } };
+      const base = { ...DECL, credential: 'injected', fields: [user, injected] };
+      expect(verticalConnectorDeclaration.safeParse({ ...base, injectsCandidate: true }).error?.issues[0]?.path).toEqual(['injectsCandidate']);
+      const decl = verticalConnectorDeclaration.parse({ ...base, injectsConnectionCalls: true, injectsCandidate: true });
+      const typed = { user: 'u', password: 'hunter2', undeclared: 'x' };
+      expect(candidateFieldsFor(decl, typed)).toEqual({ user: 'u' });
+      expect(candidateFieldsFor(verticalConnectorDeclaration.parse({ ...base, injectsConnectionCalls: true }), typed)).toEqual(typed);
     });
 
     it.each([
