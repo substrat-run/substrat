@@ -311,6 +311,4 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
    the control plane seating that marker and the offered keys when it binds, and taking both back
    when it unbinds or retires the caller, with Todo offering and Notes using
    `@substrat/identity.person@1`.
-6. **The install review row** (#3613). After 3. Built 2026-12-10: the review shows the contracts a
-   version defines, offers and uses, in its digest (`install-review/2`), and a tenant's read adds the
-   binding plan over its active installs, outside the digest.
+6. **The install review row** (#3613). After 3.
