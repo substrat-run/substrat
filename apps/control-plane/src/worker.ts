@@ -5053,7 +5053,7 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
  * connection, or the one a connection-level connector call is made for, of a vertical-defined
  * connector its running version declares, and answers the value with the field's D-81 binding and the
- * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by no environment yet.
+ * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by the egress worker in TEST only.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
