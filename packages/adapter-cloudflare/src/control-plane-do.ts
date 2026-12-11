@@ -255,7 +255,8 @@ import {
   peerBindingFor,
   peerBindingHeldMessage,
   peerBindingWrite,
-  samePeerVertical,
+  contractListOf,
+  isBoundPeerTarget,
   peerVerticalSpellings,
   type PeerTenant,
   type VerticalInstanceCandidate,
@@ -5369,7 +5370,7 @@ export class ControlPlaneDO extends DurableObject {
     if (perEnvironment) return perEnvironment;
     const candidates = this.peerCandidates(tenant, vertical);
     const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
-    return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated);
+    return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated, contractListOf(binding?.contracts).length > 0);
   }
 
   /** The caller's rows, as the kernel's name rule reads them. */
@@ -5627,25 +5628,23 @@ export class ControlPlaneDO extends DurableObject {
     if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
       return { ok: false as const, code: 'not_found' as const, message: 'calling app is not a live primary scope in this tenant' };
     }
+    const tenant = this.peerTenant(tenantId);
+    const scopes = this.peerCandidates(tenant, vertical);
+    const write = peerBindingWrite(this.heldPeerBindings(tenantId, callerScopeId), scopes, tenant, vertical, targetScopeId as ScopeId | null);
+    // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
+    const held = contractsColumnAfter(contracts, write.held?.contracts);
     if (targetScopeId !== null) {
-      const target = this.sql.exec(
-        'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?', targetScopeId,
-      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null; parent_scope_id: string | null } | undefined;
-      // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
-      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
+      // The rule a call resolves the binding by, with the contracts the row will hold, so none is
+      // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
+      const target = scopes.find((s) => s.id === targetScopeId);
+      if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
         return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this app in this tenant' };
       }
     }
-    const tenant = this.peerTenant(tenantId);
-    const write = peerBindingWrite(
-      this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId as ScopeId | null,
-    );
     const previous = write.held?.target_scope_id ?? null;
     if (keepHeld && previous !== null && previous !== targetScopeId) {
       return { ok: false as const, code: 'conflict' as const, message: peerBindingHeldMessage(previous) };
     }
-    // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
-    const held = contractsColumnAfter(contracts, write.held?.contracts);
     const changed = write.changed || (targetScopeId !== null && held !== (write.held?.contracts ?? null));
     for (const name of write.drop) {
       this.sql.exec('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?', tenantId, callerScopeId, name);

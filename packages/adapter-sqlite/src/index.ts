@@ -672,7 +672,8 @@ import {
   peerBindingFor,
   peerBindingHeldMessage,
   peerBindingWrite,
-  samePeerVertical,
+  contractListOf,
+  isBoundPeerTarget,
   type PeerTenant,
   type VerticalInstanceCandidate,
   type OfferDeclarations,
@@ -12263,7 +12264,7 @@ export class SqliteScopeHost implements ScopeHost {
         if (perEnvironment) return perEnvironment;
         const candidates = this.peerCandidates(tenant, vertical);
         const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
-        return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated);
+        return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated, (binding?.contracts?.length ?? 0) > 0);
       },
       peerBinding: async (actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string) => {
         const tenant = this.peerTenant(tenantId);
@@ -12413,26 +12414,23 @@ export class SqliteScopeHost implements ScopeHost {
           if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
             throw substratError('not_found', 'calling app is not a live primary scope in this tenant');
           }
-          if (targetScopeId !== null) {
-            const target = this.directory.prepare(
-              'SELECT tenant_id, vertical, status, kind, forked_from, parent_scope_id FROM scopes WHERE scope_id = ?',
-            ).get(targetScopeId) as {
-              tenant_id: string; vertical: string | null; status: string;
-              kind: string | null; forked_from: string | null; parent_scope_id: string | null;
-            } | undefined;
-            // As a call resolves one (`isPeerInstanceOf`): a child scope is reached through its parent only (K-64).
-            if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target) || target.parent_scope_id !== null) {
-              throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
-            }
-          }
           const tenant = this.peerTenant(tenantId);
           const rows = this.heldPeerBindings(tenantId, callerScopeId);
-          const write = peerBindingWrite(rows, this.peerCandidates(tenant, vertical), tenant, vertical, targetScopeId);
-          const previous = write.held?.targetScopeId ?? null;
-          if (how?.keepHeld && previous !== null && previous !== targetScopeId) throw substratError('conflict', peerBindingHeldMessage(previous));
+          const scopes = this.peerCandidates(tenant, vertical);
+          const write = peerBindingWrite(rows, scopes, tenant, vertical, targetScopeId);
           // App contracts step 5: absent keeps the row's contracts, so moving a binding keeps what it was made for.
           const before = contractsColumnOf(write.held?.contracts);
           const held = contractsColumnAfter(contractsColumnOf(contracts), before);
+          if (targetScopeId !== null) {
+            // The rule a call resolves the binding by, with the contracts the row will hold, so none is
+            // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
+            const target = scopes.find((s) => s.id === targetScopeId);
+            if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
+              throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
+            }
+          }
+          const previous = write.held?.targetScopeId ?? null;
+          if (how?.keepHeld && previous !== null && previous !== targetScopeId) throw substratError('conflict', peerBindingHeldMessage(previous));
           const changed = write.changed || (targetScopeId !== null && held !== before);
           const drop = this.directory.prepare('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?');
           for (const name of write.drop) drop.run(tenantId, callerScopeId, name);
