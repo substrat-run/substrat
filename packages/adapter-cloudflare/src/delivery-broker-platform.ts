@@ -14,8 +14,8 @@
  * - the recorder (`shadow`), always: a message handed off in shadow goes nowhere else;
  * - the live receiver for intents (`liveIntentReceiver`): it reads the intent's state from its scope
  *   (`intentDeliveryState`, an object in this script's `SCOPE` namespace) and asks the control plane
- *   to drain that scope (`/internal/drain-scope` with `broker: true`, the platform secret the upload
- *   injects), as the scope's own wake asks; the drain engine runs the intent, as it always has;
+ *   to drain that scope (`/internal/drain-scope` with `broker: true`, over `scopePromptOf`), as the
+ *   scope's own wake asks; the drain engine runs the intent, as it always has;
  * - the lake receiver (A6, #3472): it reads whether an event is in the lake from its scope
  *   (`eventLakeState`) and asks the control plane to ship that scope's events (`/internal/drain-scope`
  *   with `events`, `broker` and `lake`); the control plane's drain runner ships them, sealed, as it
@@ -48,20 +48,18 @@ import {
   type WitnessReader,
 } from '@substrat-run/kernel';
 import { PLATFORM_DELIVERY_BROKER_KEY, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
-import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { defineDeliveryBrokerDO, type DeliveryBrokerDOClass } from './delivery-broker-do.js';
 // A runtime cycle (host.ts reaches scope-do.ts, which registers this broker): safe because the host
 // is only constructed inside a broker's constructor, never while the modules are evaluated.
 import { CloudflareScopeHost } from './host.js';
 import { supervisorRelayRouter, type SupervisorRelayBinding } from './supervisor-relay-router.js';
+import { scopePromptOf, type ScopePrompt, type ScopePromptEnv } from './scope-prompt.js';
 import { lakeWriterBound, shipLakeFromScript, type LakeWriterEnv } from './lake-writer.js';
 
 /** What the platform's broker reads from the script's env. */
-export interface PlatformBrokerEnv extends LakeWriterEnv {
+export interface PlatformBrokerEnv extends LakeWriterEnv, ScopePromptEnv {
   /** The vertical's scopes, as its scope host names them (`SCOPE.idFromName(scopeId)`). */
   SCOPE?: DurableObjectNamespace;
-  CONTROL_PLANE_URL?: string;
-  PLATFORM_SECRET?: string;
   /**
    * #3491: the relay's hosted transport, a service binding to the router's `SupervisorRelayCalls`
    * that the uploader gives a script carrying this broker, only with the control plane's
@@ -111,20 +109,20 @@ function scopeOf(env: PlatformBrokerEnv, scopeId: string): ScopeDeliveryRpc {
   return ns.get(ns.idFromName(scopeId)) as unknown as ScopeDeliveryRpc;
 }
 
+/** This script's ask (`scopePromptOf`), or the failure its broker retries. */
+function askOf(env: PlatformBrokerEnv): ScopePrompt {
+  const ask = scopePromptOf(env);
+  if (!ask) throw new DeliveryFailure('this script has no control plane to ask', { status: 503 });
+  return ask;
+}
+
 /**
  * Ask the control plane to drain one scope's intents now, as the broker's delivery of one of them.
  * `not-live` when the control plane says the tenant is not live: the intent is the drain's again.
  * `kept` when it says it comes back for what the drain leaves pending; one from before never says so.
  */
 export async function askControlPlaneToDrain(env: PlatformBrokerEnv, m: Pick<BrokerMessage, 'tenantId' | 'scopeId'>): Promise<DriveAnswer> {
-  if (!env.CONTROL_PLANE_URL || !env.PLATFORM_SECRET) {
-    throw new DeliveryFailure('this script has no control plane to ask (CONTROL_PLANE_URL, PLATFORM_SECRET)', { status: 503 });
-  }
-  const res = await fetch(new URL('/internal/drain-scope', env.CONTROL_PLANE_URL), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: env.PLATFORM_SECRET },
-    body: JSON.stringify({ tenantId: m.tenantId, scopeId: m.scopeId, platformRequests: true, events: false, broker: true }),
-  });
+  const res = await askOf(env)({ tenantId: m.tenantId, scopeId: m.scopeId, platformRequests: true, events: false, broker: true });
   if (!res.ok) {
     await res.body?.cancel();
     throw new DeliveryFailure(`the control plane answered ${res.status} to the broker's drain`, { status: res.status });
@@ -143,14 +141,7 @@ export async function askControlPlaneToDrain(env: PlatformBrokerEnv, m: Pick<Bro
  * no such field), leaves the event to the drain.
  */
 export async function askControlPlaneToShip(env: PlatformBrokerEnv, m: Pick<BrokerMessage, 'tenantId' | 'scopeId'>): Promise<LakeShipAnswer> {
-  if (!env.CONTROL_PLANE_URL || !env.PLATFORM_SECRET) {
-    throw new DeliveryFailure('this script has no control plane to ask (CONTROL_PLANE_URL, PLATFORM_SECRET)', { status: 503 });
-  }
-  const res = await fetch(new URL('/internal/drain-scope', env.CONTROL_PLANE_URL), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: env.PLATFORM_SECRET },
-    body: JSON.stringify({ tenantId: m.tenantId, scopeId: m.scopeId, platformRequests: false, events: true, broker: true, lake: true }),
-  });
+  const res = await askOf(env)({ tenantId: m.tenantId, scopeId: m.scopeId, platformRequests: false, events: true, broker: true, lake: true });
   if (!res.ok) {
     await res.body?.cancel();
     throw new DeliveryFailure(`the control plane answered ${res.status} to the broker's lake ship`, { status: res.status });

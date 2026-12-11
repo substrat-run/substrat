@@ -8,6 +8,7 @@ import {
   PAGE_LINK_HEADER,
   PAGE_TOTAL_HEADER,
 } from './pagination.js';
+import { oneSchemaShape } from './schema-shape.js';
 import { RATE_LIMIT_HEADER, RATE_LIMIT_POLICY_HEADER, RETRY_AFTER_HEADER } from './rate-limit.js';
 import {
   DOCUMENTED_ERROR_CODES,
@@ -282,10 +283,9 @@ const jsonSchema = (
   owner: string,
   sink: Record<string, unknown>,
 ): Record<string, unknown> => {
-  const { $schema: _, $defs, ...rest } = z.toJSONSchema(schema, { io, target: 'draft-2020-12' }) as Record<
-    string,
-    unknown
-  > & { $defs?: Record<string, unknown> };
+  const { $schema: _, $defs, ...rest } = oneSchemaShape(
+    z.toJSONSchema(schema, { io, target: 'draft-2020-12' }),
+  ) as Record<string, unknown> & { $defs?: Record<string, unknown> };
   const root = `${owner}.${io}`;
   let selfReferring = false;
   const rewrite = (value: unknown): unknown => {

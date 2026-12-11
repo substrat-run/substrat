@@ -190,6 +190,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
+  'ENVIRONMENT_SECRETS_DDL',
   'EXPORT_HOPS_SQL',
   'EXTRACTION_STRIDE',
   'FINDINGS_DDL',
@@ -526,6 +527,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertAttachmentExtractors',
   'assertBecomeLinkStateIds',
   'assertBoundOperations',
+  'assertEnvironmentSetting',
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
   'assertIdempotencyKey',
   'assertIfMatch',
@@ -801,8 +803,10 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  'environmentSecretsIn',
   'environmentServeChangeAudit',
   'environmentServedVersionIn',
+  'environmentSettingAudit',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
   'eraseSubjectFromModules',
@@ -1073,6 +1077,7 @@ export const INDEX_VALUE_EXPORTS = [
   'openAttachmentByteStream',
   // K-68 (directory split), step 3a: what the safety net resumes, read by both directory objects.
   'openCrossingsIn',
+  'openEnvironmentSecretRows',
   'openSealed',
   'openVerticalOwnerRow',
   'operationKeyOf',
@@ -1432,6 +1437,7 @@ export const INDEX_VALUE_EXPORTS = [
   'setEnvironmentEffectsIn',
   'setEnvironmentPeerPairIn',
   'setEnvironmentPeerRecordingIn',
+  'setEnvironmentSecretIn',
   // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
   'setEnvironmentServingIn',
   // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
