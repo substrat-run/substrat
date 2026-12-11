@@ -927,6 +927,9 @@ export interface ControlPlaneStub {
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
   setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
   servingHoldOf(tenantId: string): Promise<string | null>;
+  claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null } | null>;
+  servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
+  recordServingNotice(payer: string, notice: string): Promise<boolean>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -1225,7 +1228,7 @@ export interface ControlPlaneStub {
   ): Promise<HostnameRow[]>;
   readVertical(slug: string): Promise<VerticalRow | undefined>;
   insertVertical(slug: string, name: string, source: string, ownerTenant: string | null, envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
-    audit: AdminEntry): Promise<void>;
+    audit: AdminEntry, builtForScope?: string | null): Promise<void>;
   /** #2501: every period of a slug's ownership, oldest first. */
   listVerticalOwners(slug: string): Promise<VerticalOwnerPeriod[]>;
   updateVerticalManifestMeta(slug: string, envSpec: string | null, installSpec: string | null, listed?: number | null): Promise<void>;
@@ -1425,9 +1428,9 @@ export interface ControlPlaneStub {
     ownerScopeId?: string | null;
     includeRevoked?: boolean;
   }): Promise<ConnectionDoRow[]>;
-  readConnection(id: string): Promise<ConnectionDoRow | undefined>;
+  readConnection(id: string, tenantId?: string): Promise<ConnectionDoRow | undefined>;
   /** #687: this connection's sealing-key rows — current and retired alike. */
-  readConnectionKeys(connectionId: string): Promise<
+  readConnectionKeys(connectionId: string, tenantId?: string): Promise<
     {
       key_id: string;
       public_key: string;
@@ -1444,7 +1447,7 @@ export interface ControlPlaneStub {
     wrappedKeyId: string;
     wrappedPrivate: string;
     createdAt: string;
-  }): Promise<{ key_id: string; public_key: string } | undefined>;
+  }, tenantId?: string): Promise<{ key_id: string; public_key: string } | undefined>;
   readLiveConnection(
     tenantId: string,
     vertical: string,
@@ -4292,14 +4295,14 @@ export class CloudflareScopeHost implements ScopeHost {
               .filter((g) => g.connectionId === open.id)
               .map((g) => g.permission),
           openAttachment: async (attachmentId: string) =>
-            (await this.getConnectorAttachments(open.id, scopeId, { eventId })).open(attachmentId),
+            (await this.getConnectorAttachments(open.id, scopeId, { eventId }, { tenantId })).open(attachmentId),
           openAttachmentStream: async (attachmentId: string) =>
-            (await this.getConnectorAttachments(open.id, scopeId, { eventId })).openStream(attachmentId),
+            (await this.getConnectorAttachments(open.id, scopeId, { eventId }, { tenantId })).openStream(attachmentId),
           // #687: open a cell the scope sealed TO this connection. The keyId-indexed
           // map goes in, never out — a connector receives the plaintext of one cell,
           // not a private key it could mislay. Retired keys are in the map too, so a
           // request pending across a rotation still opens.
-          unseal: async (sealed) => openSealed(await this.openSealingKeys(open.id), sealed),
+          unseal: async (sealed) => openSealed(await this.openSealingKeys(open.id, tenantId), sealed),
           fetch: async (input, init) => {
             // #1691: timed where the call is made, so the data point carries a duration.
             const started = Date.now();
@@ -6690,11 +6693,12 @@ export class CloudflareScopeHost implements ScopeHost {
     connectionId: ConnectionId,
     scopeId: ScopeId,
     forEvent?: { eventId: string },
+    of?: ConnectionOfTenant,
   ): Promise<ScopeAttachments> {
     // The exact door `getConnectorScope` opens — same (tenant, vertical) gate — but it
     // returns the attachment surface instead of the invoke stub, gated as the connection
     // rather than a principal (#476).
-    const conn = await this.cp.readConnection(connectionId);
+    const conn = await this.cp.readConnection(connectionId, of?.tenantId);
     if (!conn) throw new Error(`connection not found: ${connectionId}`);
     if (conn.revoked_at) throw new Error(`connection ${connectionId} is revoked`);
     const scope = await this.cp.getScopeRecord(conn.tenant_id, scopeId);
@@ -7760,8 +7764,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * What it may then DO is an ordinary permission check against
    * `connection:<id>` grants — one enforcement path, one way to revoke.
    */
-  async getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId): Promise<ScopeStub> {
-    const conn = await this.cp.readConnection(connectionId);
+  async getConnectorScope(connectionId: ConnectionId, scopeId: ScopeId, of?: ConnectionOfTenant): Promise<ScopeStub> {
+    const conn = await this.cp.readConnection(connectionId, of?.tenantId);
     if (!conn) throw new Error(`connection not found: ${connectionId}`);
     if (conn.revoked_at) throw new Error(`connection ${connectionId} is revoked`);
     const scope = await this.cp.getScopeRecord(conn.tenant_id, scopeId);
@@ -9202,6 +9206,7 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(r.serving_ref ? { servingRef: r.serving_ref } : {}),
         ...(r.serving_version_id ? { servingVersionId: r.serving_version_id } : {}),
         ...(r.earlier_majors ? { earlierMajors: earlierMajorsOf(r.earlier_majors) } : {}),
+        ...(r.built_for_scope ? { builtForScope: r.built_for_scope } : {}),
         createdAt: r.created_at,
       });
     // A listed version carries its surfaces as lifted JSON text, not its manifest (#1677):
@@ -10141,20 +10146,15 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       grantToConnection: async (actor: PlatformActorId, raw: ConnectionGrant) => {
         const grant = connectionGrant.parse(raw);
-        const conn = await this.cp.readConnection(grant.connectionId);
+        const conn = await this.cp.readConnection(grant.connectionId, grant.node.tenantId);
         if (!conn) throw new Error(`connection not found: ${grant.connectionId}`);
         if (conn.revoked_at) {
           throw new Error(`connection ${grant.connectionId} is revoked — grant nothing to it`);
         }
         // A grant may not reach outside what the connection already is: it is
         // keyed (tenant, vertical, provider), and letting it hold a permission
-        // elsewhere would make that key decorative.
-        if (conn.tenant_id !== grant.node.tenantId) {
-          throw new Error(
-            `connection ${grant.connectionId} belongs to tenant ${conn.tenant_id} and cannot ` +
-              `be granted anything in ${grant.node.tenantId}`,
-          );
-        }
+        // elsewhere would make that key decorative. Another tenant's is refused by the
+        // directory, which the read above names the node's tenant to.
         if (grant.node.scopeId) {
           const scope = await this.cp.getScopeRecord(grant.node.tenantId, grant.node.scopeId);
           if (!scope) {
@@ -10230,11 +10230,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
       revokeFromConnection: async (actor: PlatformActorId, raw: ConnectionRevoke) => {
         const revoke = connectionRevoke.parse(raw);
-        const conn = await this.cp.readConnection(revoke.connectionId);
+        const conn = await this.cp.readConnection(revoke.connectionId, revoke.node.tenantId);
         if (!conn) throw new Error(`connection not found: ${revoke.connectionId}`);
-        if (conn.tenant_id !== revoke.node.tenantId) {
-          throw new Error(`connection ${revoke.connectionId} belongs to tenant ${conn.tenant_id}, not ${revoke.node.tenantId}`);
-        }
         if (!(await this.cp.getScopeRecord(revoke.node.tenantId, revoke.node.scopeId))) {
           throw substratError('not_found', `unknown scope ${revoke.node.scopeId} in tenant ${revoke.node.tenantId}`);
         }
@@ -10640,6 +10637,12 @@ export class CloudflareScopeHost implements ScopeHost {
         const installSpecJson = Object.keys(installSpec).length ? JSON.stringify(installSpec) : null;
         const existing = await this.cp.readVertical(parsed.slug);
         if (existing) {
+          // D-94: a scope builder's push writes only to an app recorded as built for its scope. Judged
+          // here, on the row this write is for: the app may have been registered by its tenant while
+          // the push's bundle was uploading.
+          if (parsed.builtForScope && existing.built_for_scope !== parsed.builtForScope) {
+            throw substratError('conflict', `app '${parsed.slug}' was not built for scope ${parsed.builtForScope}`);
+          }
           // Idempotent on an identical registration; a changed source OR owner conflicts —
           // claim-on-first-push (builder-plane.md): a slug's owner is fixed at first push.
           if (
@@ -10670,7 +10673,7 @@ export class CloudflareScopeHost implements ScopeHost {
           throw substratError('conflict', `app '${parsed.slug}' is already registered as ${existing.source}`);
         }
         await this.cp.insertVertical(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
-          this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed));
+          this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed), parsed.builtForScope ?? null);
       },
       listVerticals: async (actor, page) => {
         const rows = await this.cp.listVerticals(page);
@@ -11571,6 +11574,13 @@ export class CloudflareScopeHost implements ScopeHost {
         return { payer: held.payer as TenantId, tenants: held.tenants.map((t) => t as TenantId) };
       },
       servingHoldOf: async (_actor, tenantId) => this.cp.servingHoldOf(tenantId),
+      claimServingCheck: async (_actor, tenantId, at: string, notBefore: string) => {
+        const claim = await this.cp.claimServingCheck(tenantId, at, notBefore);
+        return claim && { ...claim, payer: claim.payer as TenantId };
+      },
+      servingPayersDue: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
+        (await this.cp.servingPayersDue(tenantIds, notBefore)).map((t) => t as TenantId),
+      recordServingNotice: async (_actor, payer, notice: string) => this.cp.recordServingNotice(payer, notice),
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
@@ -12777,7 +12787,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // here could never be removed.
       },
 
-      connectionSealingKey: async (id: ConnectionId) => this.ensureSealingKey(id),
+      connectionSealingKey: async (id: ConnectionId, of?: ConnectionOfTenant) => this.ensureSealingKey(id, of?.tenantId),
 
       connectionSealingKeys: async (tenantId: TenantId, vertical: string, scopeId?: ScopeId) => {
         // LIVE connections only. A revoked connection's key is KEPT (its pending
@@ -12786,7 +12796,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // scope's own connection is not projected into every scope of the vertical.
         const rows = await this.cp.listConnections({ tenantId, vertical, ownerScopeId: null });
         const out: ProjectedConnectionKey[] = [];
-        for (const r of rows) out.push(await this.ensureSealingKey(r.id as ConnectionId));
+        for (const r of rows) out.push(await this.ensureSealingKey(r.id as ConnectionId, tenantId));
         if (!scopeId) return out;
         // #3530 step 6: the scope of an environment given connections of its own seals to its own
         // connection of a provider in place of the tenant's (`sealingKeysForReach`), the oldest per provider.
@@ -12800,7 +12810,7 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const r of owned) {
           if (seen.has(r.provider)) continue;
           seen.add(r.provider);
-          own.push(await this.ensureSealingKey(r.id as ConnectionId));
+          own.push(await this.ensureSealingKey(r.id as ConnectionId, tenantId));
         }
         return sealingKeysForReach(reach, out, own);
       },
@@ -12838,9 +12848,9 @@ export class CloudflareScopeHost implements ScopeHost {
         id: ConnectionId,
         secret: ConnectionSecret,
         expiresAt?: string | null,
-        opts?: { rotatedBy?: string },
+        opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
       ) => {
-        const row = await this.cp.readConnection(id);
+        const row = await this.cp.readConnection(id, opts?.tenantId);
         if (!row) throw new Error(`connection not found: ${id}`);
         const sealed = await this.secretBox.seal(JSON.stringify(connectionSecret.parse(secret)));
         const now = new Date().toISOString();
@@ -12860,8 +12870,8 @@ export class CloudflareScopeHost implements ScopeHost {
         );
       },
 
-      revokeConnection: async (actor, id: ConnectionId) => {
-        const row = await this.cp.readConnection(id);
+      revokeConnection: async (actor, id: ConnectionId, of?: ConnectionOfTenant) => {
+        const row = await this.cp.readConnection(id, of?.tenantId);
         if (!row) throw new Error(`connection not found: ${id}`);
         const now = new Date().toISOString();
         const changed = await this.directory('revokeConnectionAndAudit', id, now,
@@ -14206,10 +14216,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * Minted HERE, on the coordinator, for the reason the credential is: the DO has
    * never held a `SecretBox` and must never see an unsealed private half.
    */
-  private async ensureSealingKey(connectionId: ConnectionId): Promise<ProjectedConnectionKey> {
-    const conn = await this.cp.readConnection(connectionId);
+  private async ensureSealingKey(connectionId: ConnectionId, tenantId?: TenantId): Promise<ProjectedConnectionKey> {
+    const conn = await this.cp.readConnection(connectionId, tenantId);
     if (!conn) throw new Error(`connection not found: ${connectionId}`);
-    const rows = await this.cp.readConnectionKeys(connectionId);
+    const rows = await this.cp.readConnectionKeys(connectionId, conn.tenant_id);
     const current = rows.find((r) => r.retired_at === null);
     if (current) {
       return projectedConnectionKey.parse({
@@ -14228,7 +14238,7 @@ export class CloudflareScopeHost implements ScopeHost {
       wrappedKeyId: wrapped.keyId,
       wrappedPrivate: wrapped.ciphertext,
       createdAt: new Date().toISOString(),
-    });
+    }, conn.tenant_id);
     return projectedConnectionKey.parse({
       connectionId,
       provider: conn.provider,
@@ -14246,8 +14256,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * goes and the open fails loudly, which is the intended erasure (D-5), not an
    * accident.
    */
-  private async openSealingKeys(connectionId: ConnectionId): Promise<Record<string, string>> {
-    const rows = await this.cp.readConnectionKeys(connectionId);
+  private async openSealingKeys(connectionId: ConnectionId, tenantId: TenantId): Promise<Record<string, string>> {
+    const rows = await this.cp.readConnectionKeys(connectionId, tenantId);
     const out: Record<string, string> = {};
     for (const r of rows) {
       out[r.key_id] = await this.secretBox.open({
