@@ -667,7 +667,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     const reap = async (claims: (() => boolean | Promise<boolean>)[]) => {
       const nonces: string[] = [];
       const signs: unknown[] = [];
-      const d = deployment(deploymentEnv('dual'), () => ({ claim: () => claims.shift()!() }), 20);
+      const d = deployment(deploymentEnv('signed-only'), () => ({ claim: () => claims.shift()!() }), 20);
       const send = (async (input: RequestInfo | URL) => (nonces.push(claimsOf(input as Request).nonce), d.fetch(input))) as typeof globalThis.fetch;
       const client = new VerticalClient({ fetch: signed(send, active.privateKey, (l) => signs.push(JSON.parse(l))), platformSecret: SECRET });
       const status = await client.deleteScope({ tenantId: T, scopeId: S }).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);

@@ -567,42 +567,39 @@ describe('dual, a call to the internal surface', () => {
       expect(g.wire()[0]).toMatchObject({ outcome: 'legacy-accepted', reason: 'replay' });
     });
 
-    it('a store that throws is the platform’s fault in every state: the fixed 503, never the legacy path', async () => {
-      for (const state of ['dual', 'signed-only']) {
-        const { res, g } = await scopedCall(envOf(state), {
-          nonceCache: () => ({
-            claim() {
-              throw new Error(`store detail ${CALL_VALUE}`);
-            },
-          }),
-        });
-        expect(res.status).toBe(503);
-        expect(await res.text()).toBe(WIRE_FAULT_BODY);
-        expect(g.seen).toEqual([]);
-        expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-        expect(g.lines.join('\n')).not.toContain('store detail');
-      }
+    const failingStores: [string, Partial<WireGateOptions<Env>>][] = [
+      ['throws', { nonceCache: () => ({ claim: () => { throw new Error(`store detail ${CALL_VALUE}`); } }) }],
+      ['never answers', { nonceCache: () => ({ claim: () => new Promise<boolean>(() => {}) }), claimTimeoutMs: 20 }],
+      ['cannot be reached', { nonceCache: () => { throw new Error('store detail: no binding'); } }],
+    ];
+
+    it.each(failingStores)('a store that %s: dual counts it and serves a valid legacy credential, signed-only answers the fixed 503', async (_, options) => {
+      const dual = await scopedCall(envOf('dual'), options);
+      expect(dual.res.status).toBe(200);
+      expect(await bodyOf(dual.res)).toBe('{"x":1}');
+      expect(dual.g.wire()).toEqual([
+        expect.objectContaining({ outcome: 'fault', fault: 'nonce-store', reason: null, legacy: 'valid', issuer: 'platform', tenantId: TENANT, scopeId: SCOPE }),
+      ]);
+      const signedOnly = await scopedCall(envOf('signed-only'), options);
+      expect(signedOnly.res.status).toBe(503);
+      expect(await signedOnly.res.text()).toBe(WIRE_FAULT_BODY);
+      expect(signedOnly.g.seen).toEqual([]);
+      expect(signedOnly.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
+      expect([...dual.g.lines, ...signedOnly.g.lines].join('\n')).not.toContain('store detail');
     });
 
-    it('a claim that never settles times out as the store’s failure', async () => {
-      const { res, g } = await scopedCall(envOf('dual'), { nonceCache: () => ({ claim: () => new Promise<boolean>(() => {}) }), claimTimeoutMs: 20 });
+    it.each([
+      ['invalid', { [PLATFORM_SECRET_HEADER]: 'wrong' }],
+      ['absent', {}],
+    ])('a failing store beside an %s legacy credential is the 503 in dual: an unproven envelope is never served', async (legacy, credential) => {
+      const g = gated(failingStores[0]![1]);
+      const body = '{"x":1}';
+      const headers = { ...credential, ...(await callEnvelope(PROVISION, body, { tenantId: TENANT, scopeId: SCOPE })) };
+      const res = await g.fetch(new Request(PROVISION, { method: 'POST', headers, body }), envOf('dual'));
       expect(res.status).toBe(503);
-      expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-      expect(WIRE_CLAIM_TIMEOUT_MS).toBe(1000);
-    });
-
-    it('a store that cannot even be reached, for an envelope that passed every other check, is the store’s failure in every state', async () => {
-      for (const state of ['dual', 'signed-only']) {
-        const { res, g } = await scopedCall(envOf(state), {
-          nonceCache: () => {
-            throw new Error('no binding');
-          },
-        });
-        expect(res.status).toBe(503);
-        expect(await res.text()).toBe(WIRE_FAULT_BODY);
-        expect(g.seen).toEqual([]);
-        expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-      }
+      expect(await res.text()).toBe(WIRE_FAULT_BODY);
+      expect(g.seen).toEqual([]);
+      expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store', legacy });
     });
 
     it.each([
@@ -944,7 +941,7 @@ describe('time, and the counter, as the gate holds them', () => {
     try {
       const g = gated({ nonceCache: () => ({ claim: () => (reached(), new Promise<boolean>(() => {})) }) });
       let settled = false;
-      const pending = g.fetch(new Request(PROVISION, { method: 'POST', headers: await scopedHeaders(), body: '{}' }), envOf('dual'));
+      const pending = g.fetch(new Request(PROVISION, { method: 'POST', headers: await scopedHeaders(), body: '{}' }), envOf('signed-only'));
       void pending.then(() => (settled = true));
       await claimed;
       await vi.advanceTimersByTimeAsync(WIRE_CLAIM_TIMEOUT_MS - 1);
@@ -1283,7 +1280,7 @@ describe('the nonce store the entry claims in (RFC wire-signing §4)', () => {
         throw new Error('no host here');
       }),
     });
-    const res = await g.fetch(call({ ...callHeaders(true), ...(await signed()) }), envOf('dual'));
+    const res = await g.fetch(call({ ...callHeaders(true), ...(await signed()) }), envOf('signed-only'));
     expect(res.status).toBe(503);
     expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
   });
