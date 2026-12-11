@@ -37,6 +37,7 @@
  * guarantees are the ones above; the caller's liveness and tenancy are the platform's gate.
  */
 import {
+  PLATFORM_CALLED_CONTRACTS,
   substratError,
   type CheckSubject,
   type Node,
@@ -141,6 +142,43 @@ export function collectOffers(manifests: Iterable<{ offers?: readonly OfferSpec[
     }
   }
   return out;
+}
+
+/**
+ * The keys a module's offers of a contract the platform itself calls (`PLATFORM_CALLED_CONTRACTS`)
+ * check, which its system principal holds on every scope of a type that runs the module, seated at
+ * provision as its schedules' keys are (D-94). The platform is the caller of such a contract, so
+ * there is no install to admit and no binding: the offer is the opt-in, and PERMISSIONS.md renders
+ * its keys. An offer of any other contract seats nothing here.
+ */
+export function platformCalledOfferKeysOf(offers: readonly OfferSpec[] | undefined): string[] {
+  const keys = new Set<string>();
+  for (const offer of offers ?? []) {
+    if (!PLATFORM_CALLED_CONTRACTS.includes(offer.contract)) continue;
+    for (const p of offer.permissions) keys.add(p);
+  }
+  return [...keys].sort();
+}
+
+/**
+ * D-94: the module whose offer of a contract the platform itself calls serves `operation` — the one
+ * whose system principal the platform's ask runs as, holding the keys `platformCalledOfferKeysOf`
+ * seated for it — or null. Null for a contract outside `PLATFORM_CALLED_CONTRACTS` whatever is
+ * offered: the platform's door reaches only what the platform is the caller of, never another app's
+ * contract, which runs only for a bound install through the peer door.
+ */
+export function platformCalledOffererOf(
+  modules: Iterable<{ readonly id: string; readonly offers?: readonly OfferSpec[] | undefined }>,
+  contract: string,
+  operation: string,
+): string | null {
+  if (!PLATFORM_CALLED_CONTRACTS.includes(contract)) return null;
+  for (const module of modules) {
+    for (const offer of module.offers ?? []) {
+      if (offer.contract === contract && offer.operations.includes(operation)) return module.id;
+    }
+  }
+  return null;
 }
 
 /**

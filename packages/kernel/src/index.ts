@@ -1178,6 +1178,8 @@ export {
   contractsToInstalls,
   peerBindingOf,
   seatedContractsOf,
+  platformCalledOfferKeysOf,
+  platformCalledOffererOf,
   peerGrantsStatus,
   peerSeats,
   boundToPeerDeclarations,

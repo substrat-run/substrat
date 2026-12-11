@@ -131,6 +131,7 @@ import type {
   OrgMembership,
   PermissionKey,
   PlatformActorId,
+  StudioBuilderAdmission,
   ChannelName,
   ExportBreak,
   ChannelHistoryEntry,
@@ -2998,6 +2999,13 @@ export interface HostAdmin {
    */
   recordMigrationsExtracted?(actor: PlatformActorId, verticalSlug: string, versionId: string, digest: string): Promise<void>;
   /**
+   * D-94: write one studio admission to the admin log of the tenant holding the scope — the platform
+   * let a login build there because the app answered `@substrat/studio.builder@1` with `allowed`.
+   * Refuses a scope that is not that tenant's. The caller admits nobody whose row was not written.
+   * Optional: a host without it admits nobody.
+   */
+  admitStudioBuilder?(actor: PlatformActorId, admission: StudioBuilderAdmission): Promise<void>;
+  /**
    * Record what one upload gave the script it went to (RFC wire-signing §7, Q8): the capability
    * record, written by the uploader from what it built and injected, never declared by the
    * vertical. It replaces that script's earlier record, so it is always the last upload's. Audited.
@@ -4985,8 +4993,10 @@ export interface HostAdmin {
    * exactly as before). Each host hands the call, alongside the line, to its
    * `ConnectorCallRecorder` — one data point per call, fire-and-forget; see
    * `connector-calls.ts`.
+   *
+   * `of` names the connection's tenant (`ConnectionOfTenant`, K-68), as on the connector state calls below.
    */
-  recordConnectionUse(id: ConnectionId, outcome: ConnectionUseOutcome): Promise<void>;
+  recordConnectionUse(id: ConnectionId, outcome: ConnectionUseOutcome, of?: ConnectionOfTenant): Promise<void>;
 
   /**
    * Durable, connection-scoped state a connector keeps for itself — the home a

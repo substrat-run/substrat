@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type PendingPlatformRequest } from '@substrat-run/kernel';
-import { ARCHIVE_SCOPE_KIND, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ARCHIVE_SCOPE_KIND, migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { boundUseBreakRefusal, boundUseBreaksOf } from '../src/install-preflight.js';
 import {
   archiveScopeHandler,
@@ -287,6 +287,41 @@ describe('the install preflight (#3611)', () => {
     })]);
     const dropped = await push(undefined);
     expect([dropped.status, JSON.stringify(await dropped.json())]).toEqual([409, expect.stringContaining('the new version no longer offers it')]);
+    // The studio's release and an accepted build's are staff calls for a workspace, which reads the
+    // refusal: another workspace's install is a count there, never named.
+    const deployVertical = vi.fn(async () => {});
+    const digests = { manifest: 'm', permission: 'p', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) };
+    const result = { projectId: 'p1', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 } } as const;
+    const release = () => {
+      const form = new FormData();
+      form.set('manifest', JSON.stringify({
+        version: '9.0.0', entry: 'worker.js', compatibilityDate: '2026-06-01', doClasses: [], bindings: [], migrations: [],
+        registry: { permissions: [], roles: [], entityGrants: [] }, digests,
+        build: { id: 'b1', projectId: 'p1', revision: result.revision, toolchain: 't' },
+      }));
+      return form;
+    };
+    const accepted = release();
+    accepted.set('tenant', publisher);
+    accepted.set('buildResult', JSON.stringify(result));
+    const platform = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical,
+      sourceBuilds: { build: async () => ({ form: release(), ...result }), projects: vi.fn(), record: vi.fn(), changes: vi.fn() },
+    });
+    const json = { ...asStaff, 'content-type': 'application/json' };
+    for (const [path, init] of [
+      ['deploy', { headers: json, body: JSON.stringify({ version: '9.0.0', revision: result.revision, tenant: publisher }) }],
+      ['builds/b1/release', { headers: asStaff, body: accepted }],
+    ] as const) {
+      const refused = await platform.request(`/verticals/shelf/${path}`, { method: 'POST', ...init });
+      const told = await refused.json();
+      expect([path, refused.status, told]).toEqual([path, 409, expect.objectContaining({
+        detail: expect.stringContaining('bound uses in 1 other workspace'), contractBreaks: { affected: [], otherTenants: 1 },
+      })]);
+      expect(JSON.stringify(told)).not.toContain(label);
+    }
+    expect(deployVertical).not.toHaveBeenCalled();
+
     const unchanged = { [person]: { operations: { resolve: { operation: 'shelf/resolve', ...resolve } } } };
     expect((await push(unchanged)).status).toBe(201);
 

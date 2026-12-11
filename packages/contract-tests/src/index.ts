@@ -162,6 +162,8 @@ export { scheduleEntitlementContractSuite } from './schedule-entitlement-suite.j
 export { schedulePlatformRequestsContractSuite } from './schedule-platform-requests-suite.js';
 export { jobRunContractSuite } from './job-run-suite.js';
 export { jobStartContractSuite } from './job-start-suite.js';
+export { platformContractSuite } from './platform-contract-suite.js';
+export { PLATFORM_CONTRACT_MODULE_ID, platformContractMod } from './platform-contract-module.js';
 export { processContractSuite } from './process-suite.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
 export { containerPassContractSuite } from './container-pass-suite.js';
