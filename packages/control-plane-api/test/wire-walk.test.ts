@@ -60,9 +60,12 @@ describe('the fleet walk', () => {
   let mcpLine: Set<string>;
   /** The vertical's own module as a push uploads it: by default one whose scope host keeps no nonces. */
   let workerSource: string;
+  /** The pushed manifest declares `substrat.usesModels` (#1054). */
+  let declaresModels: boolean;
 
   beforeEach(async () => {
     workerSource = 'export default {}';
+    declaresModels = false;
     dir = mkdtempSync(join(tmpdir(), 'cp-wire-walk-'));
     host = new SqliteScopeHost({ dir });
     scripts = new Map();
@@ -170,6 +173,7 @@ describe('the fleet walk', () => {
       bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
       digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
+      ...(declaresModels ? { usesModels: true } : {}),
     });
     fd.set('manifest', JSON.stringify(manifest));
     fd.set('tenant', tenant);
@@ -392,9 +396,11 @@ describe('the fleet walk', () => {
 
   it('the staff re-wrap: a dry run names a never-rebuilt serving script; applied, it is re-served with values of its own (#3374 (c), Q10)', async () => {
     workerSource = KEEPS_NONCES;
+    // The version declares the model runtime, which its push does not bind on its own script (#1054).
+    declaresModels = true;
     const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
     const deployVertical = createWfpUploader({
-      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared, bindAi: true,
       legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
     });
     const app = (on: boolean) => appWith(fleet(), { deployVertical, ...(on ? { versionRewrap: 'on' as const } : {}) });
@@ -422,6 +428,9 @@ describe('the fleet walk', () => {
     ]);
     expect((await rewrap(false, { apply: true })).status).toBe(501);
     const servedVersion = (await host.admin.getVersion(person, dry.body.scripts[2]!.versionId as string, v.slug))!;
+    const bindingNames = (script: string) => (scripts.get(script) ?? []).map((b) => `${b.type}:${b.name}`).sort();
+    const versionBindingsBefore = bindingNames(version);
+    expect(versionBindingsBefore).not.toContain('ai:AI');
     const servingBefore = await host.admin.verticalServing(person, v.slug);
     const applied = await rewrap(true, { apply: true });
     expect(applied.body.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied.body)).toEqual([
@@ -449,6 +458,8 @@ describe('the fleet walk', () => {
       platformDigest: await deploymentCredentialDigest(versionSecret('PLATFORM_SECRET')),
     });
     expect(migrationsSent.get(version)).toEqual([{ new_tag: 'v1', new_sqlite_classes: ['ScopeDO'] }, null]);
+    // The same bindings its push gave it, values aside: no model runtime its push never bound.
+    expect(bindingNames(version)).toEqual(versionBindingsBefore);
     expect(await host.admin.getVersion(person, servedVersion.id, v.slug)).toEqual(servedVersion);
     expect(await host.admin.verticalServing(person, v.slug)).toMatchObject({ ref: servingBefore!.ref, versionId: servingBefore!.versionId });
     // Done once: the next dry run says so. The values reach no answer and no admin row.

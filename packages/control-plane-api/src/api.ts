@@ -20923,7 +20923,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ],
         }),
         versionId,
-        ...(manifest.usesModels ? { usesModels: true } : {}),
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         ...(supplyBroker ? { supplyBroker: true } : {}),
         ...(manifest.calls ? { calls: manifest.calls } : {}),
