@@ -87,11 +87,19 @@ it('the router’s read reaches a child scope only through a binding made for a 
     const r = await dir.peerCallTarget(tenant, caller, 'acme/store-plugin', 'acme/shop');
     return r.target?.scope_id ?? r.outcome;
   };
+  // D-96: a call that names the child reaches it unbound, and a bound one only within its binding.
+  const named = async (scope: string) => {
+    const r = await dir.peerCallTarget(tenant, caller, 'acme/store-plugin', 'acme/shop', { scopeId: scope });
+    return r.target?.scope_id ?? r.outcome;
+  };
   expect(await read()).toBe(home);
+  expect([await named(child), await named(home), await named(caller)]).toEqual([child, home, 'not-installed']);
   await host.admin.setPeerBinding(actor, tenant, caller, 'acme/shop', child, ['@acme/shop.hooks@1']);
   expect(await read()).toBe(child);
+  expect([await named(child), await named(home)]).toEqual([child, 'not-installed']);
   await host.admin.suspendScope(actor, tenant, home);
   expect(await read()).toBe('bound-unavailable');
+  expect(await named(child)).toBe('not-installed');
 });
 
 it('a bare declared name reaches this tenant\'s pinned install (`<tenantSlug>/<slug>`) and nothing else (#2252)', async () => {
@@ -223,6 +231,10 @@ it('a named environment\'s call reaches its own pair, on that environment\'s scr
 
   // An environment with no pair reaches nothing; a preview no environment names is refused as before.
   expect(await read(deskQa)).toMatchObject({ caller: { state: 'ok', environment: 'qa' }, outcome: 'not-installed', target: null });
+  // D-96: an environment may name its pair, and naming production's install reaches nothing.
+  const naming = (scope: string) => dir.peerCallTarget(tenant, deskStaging, desk, crm, { environments: true, scopeId: scope });
+  expect((await naming(crmStaging)).target).toMatchObject({ scope_id: crmStaging, deployment_ref: stagingRef });
+  expect(await naming(crmProd)).toMatchObject({ outcome: 'not-installed', target: null });
   expect((await read(scratch)).caller.state).toBe('not-primary');
 
   // D-83 (#3530): an environment with no pair is handed the recording it was given for the target app,

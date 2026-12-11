@@ -21,6 +21,7 @@ import {
   PEER_BINDINGS_DDL,
   peerGrantsStatus,
   peerSeats,
+  resolveNamedPeerScopeFrom,
   resolvePeerInstanceFrom,
   samePeerVertical,
   peerVerticalSpellings,
@@ -438,6 +439,32 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     expect(resolvePeerInstanceFrom([row({ ...chosen, status: 'active', kind: 'preview' }), other], exact, 'acme/crm', chosen.id)).toEqual(expected);
     expect(resolvePeerInstanceFrom([row({ ...chosen, status: 'active' }), other], exact, 'acme/crm', chosen.id).outcome).toBe('resolved');
     expect(resolvePeerInstanceFrom([row({ ...chosen, status: 'active' }), other], exact, 'acme/crm', chosen.id, true)).toEqual(expected);
+  });
+
+  it('a call that names a scope reaches that scope or nothing, with one answer for every refusal (D-96)', () => {
+    const home = row();
+    const second = row();
+    const child = row({ parentScopeId: home.id, scopeType: 'project' });
+    const suspended = row({ status: 'suspended' });
+    const orphan = row({ parentScopeId: suspended.id, scopeType: 'project' });
+    const unreachable = [row({ tenantId: U }), row({ vertical: 'acme/other' }), row({ kind: 'preview' }), suspended, orphan];
+    const all = [home, second, child, ...unreachable];
+    const reach = (named: string, bound: string | null = null, invalidated = false, name = 'acme/crm', scopes = all) => {
+      const r = resolveNamedPeerScopeFrom(scopes, { id: T, slug: 'acme' }, name, named, bound, invalidated);
+      if (r.outcome !== 'resolved') expect(r).toEqual({ outcome: 'not-installed', tenantId: T, vertical: name });
+      return r.outcome === 'resolved' ? r.instance.scopeId : null;
+    };
+    // Unbound: any live install and a live child of one, though a call by name would reach the home scope.
+    expect([home, second, child].map((s) => reach(s.id))).toEqual([home.id, second.id, child.id]);
+    expect([...unreachable.map((s) => s.id), ulid()].map((id) => reach(id))).toEqual([null, null, null, null, null, null]);
+    // Bound: that install and what is under it, and nothing once the binding ended.
+    expect([home, child, second].map((s) => reach(s.id, home.id))).toEqual([home.id, child.id, null]);
+    expect([home, child].map((s) => reach(s.id, child.id))).toEqual([null, child.id]);
+    expect(reach(home.id, home.id, true)).toBeNull();
+    // The bare name reaches the tenant's pinned install, until an app registered as exactly that name is live.
+    const bare = row({ vertical: 'crm' });
+    expect(reach(home.id, null, false, 'crm')).toBe(home.id);
+    expect([home, bare].map((s) => reach(s.id, null, false, 'crm', [...all, bare]))).toEqual([null, bare.id]);
   });
 });
 

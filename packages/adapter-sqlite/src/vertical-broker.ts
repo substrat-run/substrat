@@ -35,6 +35,7 @@
  * without the token, which is never logged or echoed in an error.
  */
 import {
+  namedScopeRefusedMessage,
   PEER_CLIENT_OPERATION,
   peerOnBehalf,
   platformActorId,
@@ -48,7 +49,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { isPrimaryScope, resolvePeerInstanceFrom, type InvokeOptions } from '@substrat-run/kernel';
+import { isPrimaryScope, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, type InvokeOptions } from '@substrat-run/kernel';
 import type { SqliteScopeHost } from './index.js';
 
 /** The platform actor the broker reads the directory as — the platform, on the pure host. */
@@ -66,6 +67,8 @@ export interface LocalVerticalCallerRef {
 export interface LocalVerticalInvokeOptions extends InvokeOptions {
   /** A delegated token for the target, as `peerCallRequest.onBehalf` carries it. */
   onBehalf?: { token: string };
+  /** The scope of the target the call means, as `peerCallRequest.scopeId` (D-96): that scope or a refusal. */
+  scopeId?: ScopeId;
 }
 
 /** What a calling harness holds: calls out as ONE scope of ONE vertical, and nothing else. */
@@ -197,7 +200,7 @@ export function createLocalVerticalBroker(
       };
       return {
         async invoke<O>(target: string, operation: string, input?: unknown, options?: LocalVerticalInvokeOptions): Promise<O> {
-          const { onBehalf, ...invokeOptions } = options ?? {};
+          const { onBehalf, scopeId: named, ...invokeOptions } = options ?? {};
           // 1. The caller, re-read from ITS host's directory on every call (`assertLiveCaller`).
           //    This is the router's per-call gate; nothing downstream re-checks it.
           await assertLiveCaller(hostOf(caller.vertical), caller);
@@ -219,9 +222,14 @@ export function createLocalVerticalBroker(
           }
           // Exact names (`slug: null`): local verticals register under their bare slug and each
           // has its own host keyed by it, so no tenant-pinned spelling exists to reach (#2252).
-          const resolution = resolvePeerInstanceFrom(
-            scopes, { id: caller.tenantId, slug: null }, target_, binding?.targetScopeId ?? null, binding?.invalidated ?? false,
-          );
+          const at_ = [scopes, { id: caller.tenantId, slug: null }, target_] as const;
+          const bound = [binding?.targetScopeId ?? null, binding?.invalidated ?? false] as const;
+          const resolution = named === undefined
+            ? resolvePeerInstanceFrom(...at_, ...bound)
+            : resolveNamedPeerScopeFrom(...at_, named, ...bound);
+          if (named !== undefined && resolution.outcome !== 'resolved') {
+            throw substratError('not_found', namedScopeRefusedMessage(target_));
+          }
           if (resolution.outcome === 'not-installed') {
             throw substratError('not_found', `app '${target_}' is not installed in this tenant`);
           }

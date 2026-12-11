@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handlePeerCall, type Env } from '../src/worker.js';
-import { SERVING_HELD_DETAIL } from '@substrat-run/contracts';
+import { namedScopeRefusedMessage, SERVING_HELD_DETAIL } from '@substrat-run/contracts';
 
 /**
  * The router's peer entrypoint (#1706) — the hop that says WHO is calling.
@@ -47,7 +47,7 @@ interface DirectoryShape {
 
 /** A control-plane namespace answering one `peerCallTarget`, recording what it was asked. */
 function directory(shape: DirectoryShape = {}) {
-  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string; recorded?: boolean }[] = [];
+  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string; recorded?: boolean; scopeId?: string }[] = [];
   const outcome = shape.outcome ?? 'resolved';
   const ns = {
     idFromName: () => 'id',
@@ -57,9 +57,12 @@ function directory(shape: DirectoryShape = {}) {
         callerScopeId: string,
         callerVertical: string,
         vertical: string,
-        opts?: { recorded?: boolean },
+        opts?: { recorded?: boolean; scopeId?: string },
       ) => {
-        asked.push({ tenantId, callerScopeId, callerVertical, vertical, ...(opts?.recorded ? { recorded: true } : {}) });
+        asked.push({
+          tenantId, callerScopeId, callerVertical, vertical,
+          ...(opts?.recorded ? { recorded: true } : {}), ...(opts?.scopeId ? { scopeId: opts.scopeId } : {}),
+        });
         return {
           caller: {
             state: shape.callerState ?? 'ok',
@@ -210,6 +213,22 @@ describe('the calling request’s trace reaches the target, continued (#3368)', 
     const sent = d.seen()[0]!.request!.headers.get('traceparent')!;
     expect(sent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(sent).not.toContain(TRACE);
+  });
+});
+
+describe('a synchronous call is held to queries behind PEER_CALLS_QUERY_ONLY (D-90)', () => {
+  const HELD = { PEER_CALLS_QUERY_ONLY: 'on' };
+  it.each([
+    ['on, a call made as the app', HELD, {}, undefined, 'query'],
+    ['unset', {}, {}, undefined, null],
+    ['any other value', { PEER_CALLS_QUERY_ONLY: 'true' }, {}, undefined, null],
+    ['on, a call that carries a person’s token', HELD, { onBehalf: { token: 't' } }, undefined, null],
+    ['on, a queued call the control plane places', HELD, {}, { queued: true }, null],
+  ])('%s', async (_name, env, over, context, mark) => {
+    const d = dispatch();
+    const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ...env }).invoke(caller(), request(over), context);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-hold')).toBe(mark);
   });
 });
 
@@ -505,6 +524,22 @@ describe('the router’s peer entrypoint (#1706)', () => {
       expect(await entrypoint({ ...env, CONTROL_PLANE: directory() }).invoke(caller(), request())).toMatchObject({ ok: true });
       expect(d.seen()).toHaveLength(2);
     });
+  });
+
+  it('a call that names a scope is dispatched to it, or refused in one answer whatever the directory said (D-96)', async () => {
+    const d = dispatch();
+    const cp = directory();
+    const ok = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never }).invoke(caller(), request({ scopeId: TARGET_SCOPE }));
+    expect(ok).toMatchObject({ ok: true });
+    expect(cp.asked()[0]).toMatchObject({ scopeId: TARGET_SCOPE });
+    expect(d.seen()).toHaveLength(1);
+    // A directory from before `scopeId` answers the scope a call by name reaches: never dispatched.
+    const elsewhere = '01JZ0000000000000000000000';
+    for (const shape of [{}, { outcome: 'not-installed' }, { outcome: 'ambiguous', count: 2 }, { outcome: 'bound-unavailable' }, { environment: 'qa', outcome: 'not-installed' }] as const) {
+      const outcome = await entrypoint({ CONTROL_PLANE: directory(shape), DISPATCH: d as never }).invoke(caller(), request({ scopeId: elsewhere }));
+      expect(outcome).toEqual({ ok: false, status: 404, code: 'not_found', message: namedScopeRefusedMessage('acme/crm') });
+    }
+    expect(d.seen()).toHaveLength(1);
   });
 
   it('refuses a target that is not installed in this tenant', async () => {

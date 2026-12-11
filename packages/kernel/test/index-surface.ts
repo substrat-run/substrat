@@ -1373,6 +1373,7 @@ export const INDEX_VALUE_EXPORTS = [
   'resolveByteRange',
   'resolveCapabilitySession',
   'resolveDownloadLink',
+  'resolveNamedPeerScopeFrom',
   'resolvePeerInstanceFrom',
   'resolveRetryPolicy',
   'resolveScopeRecord',

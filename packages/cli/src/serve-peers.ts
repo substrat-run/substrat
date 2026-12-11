@@ -51,6 +51,7 @@ import {
   substratError,
   toProblem,
   traceIdOf,
+  namedScopeRefusedMessage,
   undeclaredCallMessage,
   type ErrorCode,
   type Problem,
@@ -152,6 +153,10 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
         `app '${call.vertical}' is not installed in this tenant — locally, serve it beside this one: ` +
           `substrat serve --peer <its directory>`,
       );
+    }
+    // D-96: each app served here has the one scope of this run, so a call may name that one alone.
+    if (call.scopeId !== undefined && call.scopeId !== deps.node.scopeId) {
+      return byCode('not_found', namedScopeRefusedMessage(call.vertical));
     }
     const trace = nextTraceparent(incoming);
     const parent = parentRequestIdOf(request.headers.get(PARENT_REQUEST_ID_HEADER));

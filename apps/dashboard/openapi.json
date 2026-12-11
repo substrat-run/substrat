@@ -27758,7 +27758,7 @@
     "/api/teams/{teamId}/billing/allowance": {
       "get": {
         "operationId": "dashboard-read-billing-allowance",
-        "summary": "This team's month against its free allowance, at the platform's price (owner or admin). Price only, never charged yet",
+        "summary": "This team's month against its free allowance, at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027",
         "parameters": [
           {
             "name": "teamId",
@@ -29017,7 +29017,7 @@
     "/api/teams/{teamId}/platform-usage": {
       "get": {
         "operationId": "dashboard-read-platform-usage",
-        "summary": "What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only, never charged yet",
+        "summary": "What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027",
         "parameters": [
           {
             "name": "teamId",

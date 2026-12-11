@@ -934,3 +934,31 @@ export function resolvePeerInstanceFrom(
     ? { outcome: 'resolved', instance: { tenantId, scopeId: target.id, vertical } }
     : { outcome: 'bound-unavailable', tenantId, vertical, targetScopeId: boundScopeId };
 }
+
+/**
+ * Resolve a peer call that names the scope it means (D-96): that scope, or nothing. It must be a live
+ * instance of `vertical` in the tenant, or a live child of one (`isBoundPeerTarget`), and of the app
+ * the name means: where an app registered under exactly that name is live, the pinned spelling's is
+ * another app's, as for a call by name. A bound caller may name the install it is bound to and the
+ * scopes under it. Every other case is the one `not-installed`, so the answer does not say which rule
+ * refused, and no caller of this falls back to another scope.
+ */
+export function resolveNamedPeerScopeFrom(
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  vertical: string,
+  named: string,
+  boundScopeId: string | null,
+  invalidated = false,
+): VerticalResolution {
+  const all = [...scopes];
+  const target = all.find((s) => s.id === named);
+  const exact = all.some((s) => s.vertical === vertical && isPeerInstanceOf(s, tenant, vertical));
+  const mayName = target !== undefined &&
+    isBoundPeerTarget(target, all, tenant, vertical, true) &&
+    (!exact || target.vertical === vertical) &&
+    (boundScopeId === null || (!invalidated && (target.id === boundScopeId || target.parentScopeId === boundScopeId)));
+  return mayName
+    ? { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: target.id, vertical } }
+    : { outcome: 'not-installed', tenantId: tenant.id, vertical };
+}

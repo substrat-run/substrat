@@ -286,8 +286,7 @@ its own URL (`settings/environment` …) so deep links survive:
 ## Billing: what the team has used {#billing}
 
 **Billing** in the left menu shows what the team has used over its last **30 closed UTC days**
-(today is not included). It meters usage and does not charge for it: the page says nothing here
-is charged yet, and carries no prices or payments. It is for a team **owner or admin**; anyone else
+(today is not included), at the platform's price. Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged. It is for a team **owner or admin**; anyone else
 sees "Ask a team owner or admin to view usage", as does a caller the platform refuses.
 
 At the top, a summary of four figures: **Requests** (estimated from sampled router datapoints,

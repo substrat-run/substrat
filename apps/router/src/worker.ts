@@ -72,6 +72,8 @@ import {
   PLATFORM_REQUEST_HEADER,
   PLATFORM_SECRET_HEADER,
   PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_HOLD_HEADER,
+  PEER_CALL_HOLD_QUERY,
   parentRequestIdOf,
   nextTraceparent,
   TRACEPARENT_HEADER,
@@ -119,6 +121,13 @@ export interface Env {
    * Either way nothing but production calls production.
    */
   ENVIRONMENT_RECORDED_PEER_CALLS?: string;
+  /**
+   * D-90: `on` marks every synchronous call one app makes to another as itself, so the target's door
+   * answers only an operation it declares a query (`PEER_CALL_HOLD_HEADER`). A queued call and one that
+   * carries a person's token are never marked. Unset (the default) or anything else, none is. An app
+   * built before the mark ignores it.
+   */
+  PEER_CALLS_QUERY_ONLY?: string;
   /**
    * #3360: `on` opens the internal MCP line (`handleMcpLine`): a master app's forwarded MCP call is
    * delivered to another app of its tenant. Unset (the default) or anything else, every call on the
@@ -1213,7 +1222,8 @@ export async function handlePeerCall(
   /**
    * #2192: what egress passes beside the caller — the calling request's id, the caller's own
    * claim. Read only as one ULID and only ever written onto the target's line as its parent;
-   * it decides nothing here. #3368: and the calling request's `traceparent`, continued below.
+   * it decides nothing here. #3368: and the calling request's `traceparent`, continued below. D-90:
+   * the control plane adds `queued: true` for a call it places from a scope's queue.
    */
   rawContext?: unknown,
 ): Promise<PeerCallOutcome> {
@@ -1227,7 +1237,7 @@ export async function handlePeerCall(
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
   const request = peerCallRequest.parse(rawRequest);
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(caller, request.vertical);
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(caller, request.vertical, request.scopeId);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -1261,6 +1271,10 @@ export async function handlePeerCall(
     rawContext !== null && typeof rawContext === 'object' ? (rawContext as { parentInvocationId?: unknown }).parentInvocationId : undefined,
   );
   const traceparent = traceparentFor(rawContext);
+  // D-90. `queued` is the control plane's word, for a named environment's queued call it has this
+  // router place; egress builds its own context and never says it.
+  const queued = rawContext !== null && typeof rawContext === 'object' && (rawContext as { queued?: unknown }).queued === true;
+  const heldToQueries = env.PEER_CALLS_QUERY_ONLY === 'on' && !queued && request.onBehalf === undefined;
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
     new Request('https://vertical/internal/vertical-invoke', {
@@ -1275,6 +1289,7 @@ export async function handlePeerCall(
         // fields, so a target built before them ignores them where its strict body would refuse.
         'x-substrat-vertical': decision.vertical,
         ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
+        ...(heldToQueries ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
         [TRACEPARENT_HEADER]: traceparent,
       },
       body: JSON.stringify({

@@ -53,6 +53,37 @@ re-provisioned; the target rechecks peer admission, the operation allowlist and 
 switch on each call. Cutting off the peer takes effect on its next call and survives
 re-provisioning.
 
+**A call may name the scope it means.** Where the target app has several installs in the tenant, or
+child scopes under one, pass the scope's id:
+
+```ts
+await peerClient('acme/crm').invoke('customer/list', { limit: 50 }, { scopeId: storeId });
+```
+
+The call reaches that scope or is refused with `not_found`, and is never answered by another scope.
+The refusal reads the same whether the scope does not exist, is another app's, or is outside the
+caller's peer binding: a bound app may name the install it is bound to and the scopes under it. A
+call without `scopeId` reaches the bound install, or the app's home scope. `door.peerAs` takes the
+same option. A queued request names no scope.
+
+**A synchronous call reads.** An operation another app calls directly is a *query*: one you serve
+by `GET`, or one that says so because it has no route, or is a search served by `POST`:
+
+```ts
+'crm/customer-summary': {
+  summary: 'A customer, for another app of this workspace',
+  query: true,
+  permission: 'customer:read',
+  input: z.object({ id: z.string() }),
+  output: customerSummary,
+},
+```
+
+A write in another app is queued, as below. Today an operation that is no query still answers a
+direct call. The platform will refuse it with `forbidden`, once the apps that rely on it have moved,
+so declare your queries and queue your writes now. A call that carries a signed-in person's own token
+is not held to queries.
+
 **Two scopes still mean two commits.** A successful CRM write is not undone if the
 board-room's later write fails. Design a multi-app workflow around durable requests and
 observable outcomes; do not treat a chain of calls as one transaction.
@@ -94,6 +125,21 @@ const answer = request && peerInvokeAnswerOf(request);
 A refusal is not retried: the same call would be refused the same way. A call that could not
 be delivered (the CRM's deployment was down, say) is tried again and reads as accepted until it
 is delivered, or until the platform gives up, which reads as refused.
+
+You need not poll. When the call ends, the platform writes an event into your scope: `peer-call.done`, or
+`peer-call.refused` with the code. Declare it under `events.consumes` and act on it in a consumer:
+
+```ts
+consumers: {
+  [PEER_CALL_REFUSED]: async (ctx, event) => {
+    const { request, operation, code, gaveUp } = peerCallOutcomePayload.parse(event.payload);
+    // Undo what your own operation assumed, or tell somebody.
+  },
+},
+```
+
+The event names the call and not its answer, which can hold personal data: read that from the request,
+as above. Every queued call your app makes ends in one of the two, so check `request` or `operation`.
 
 For the manifests, host call and runnable two-host example, follow
 [peer setup](/guide/architecture#calling-another-vertical-the-peer-door). The same page
