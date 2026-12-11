@@ -36,6 +36,16 @@ export const verticalCaller = z.object({
   vertical: verticalSlug,
   scope: scopeId,
   tenantSlug: z.string().min(1).optional(),
+  /**
+   * D-96 (#3436): this call is a dependent asking the install whose call it is serving who a person
+   * is. The router sets it, from the caller it verified and the install that caller is serving, never
+   * from anything the dependent sends. The door admits such a call to the person contract's questions
+   * this app offers and nothing more, with that offer's keys for this one call, and seats nothing.
+   * Never on the wire inside a caller: the router sends it as a field of the strict invoke body, which a
+   * door that predates it refuses whole, and the door sets it here. One read inside a caller would be
+   * dropped by such a door, and the call judged by its `peers` entry instead.
+   */
+  asks: z.literal('person').optional(),
 });
 export type VerticalCaller = z.infer<typeof verticalCaller>;
 
@@ -139,6 +149,11 @@ export const verticalResolution = z.discriminatedUnion('outcome', [
      * (#3625). An event edge's ends and its replay lever take the home scope as a peer call does.
      */
     among: z.number().int().min(2).optional(),
+    /**
+     * D-96 (#3436): reached as the install whose call the caller is serving, which the caller may ask
+     * the person contract's questions and nothing more, whatever install it is bound to.
+     */
+    via: z.literal('serving').optional(),
   }),
   z.object({ outcome: z.literal('not-installed'), tenantId, vertical: verticalSlug }),
   z.object({

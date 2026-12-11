@@ -74,6 +74,12 @@ export interface PeerCallTargetRow {
    * say why the answer is the directory's. `readPeerCallTarget` never sets it: the read model's rows stay as they were.
    */
   pinned?: true;
+  /**
+   * D-96 (#3436): the target was reached only as the install whose call the caller is serving
+   * (`serving`), so the caller may ask it the person contract's questions and nothing more. Never
+   * published: the read model holds no serving answer.
+   */
+  asks?: 'person';
 }
 
 /**
@@ -137,6 +143,11 @@ export function readPeerCallTarget(
      * production by naming it.
      */
     scopeId?: string;
+    /**
+     * D-96 (#3436): the install whose call the caller is serving, as the router recorded it. A call
+     * naming exactly it reaches it as a person question (`asks`) when nothing else lets the caller name it.
+     */
+    serving?: string;
   },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
@@ -231,7 +242,7 @@ export function readPeerCallTarget(
         contractListOf(binding?.contracts).length > 0,
       )
     : perEnvironment === null
-      ? resolveNamedPeerScopeFrom(scopes, tenant, vertical, named, binding?.targetScopeId ?? null, binding?.invalidated)
+      ? resolveNamedPeerScopeFrom(scopes, tenant, vertical, named, binding?.targetScopeId ?? null, binding?.invalidated, opts?.serving ?? null)
       : perEnvironment.outcome === 'resolved' && perEnvironment.instance.scopeId === named
         ? perEnvironment
         : { outcome: 'not-installed' as const, tenantId: tenant.id, vertical };
@@ -280,6 +291,7 @@ export function readPeerCallTarget(
       outcome: resolution.outcome,
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,
       target,
+      ...(resolution.outcome === 'resolved' && resolution.via === 'serving' ? { asks: 'person' as const } : {}),
       ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
     },
     source: {

@@ -97,6 +97,12 @@ it('the router’s read reaches a child scope only through a binding made for a 
   await host.admin.setPeerBinding(actor, tenant, caller, 'acme/shop', child, ['@acme/shop.hooks@1']);
   expect(await read()).toBe(child);
   expect([await named(child), await named(home)]).toEqual([child, 'not-installed']);
+  // D-96 (#3436): serving a call from the home install, it may ask that install alone, as a person question.
+  const asking = async (scope: string, serving: string) => {
+    const r = await dir.peerCallTarget(tenant, caller, 'acme/store-plugin', 'acme/shop', { scopeId: scope, serving });
+    return `${r.target?.scope_id ?? r.outcome}${r.asks ? `:${r.asks}` : ''}`;
+  };
+  expect([await asking(home, home), await asking(child, child), await asking(home, child)]).toEqual([`${home}:person`, child, 'not-installed']);
   await host.admin.suspendScope(actor, tenant, home);
   expect(await read()).toBe('bound-unavailable');
   expect(await named(child)).toBe('not-installed');

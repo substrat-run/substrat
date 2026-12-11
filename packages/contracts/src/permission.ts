@@ -104,7 +104,10 @@ export const checkSubject = z.union([
   // provisioning. `scope` names the calling INSTANCE — it is what the spine records beside
   // the slug — and takes no part in the tuple ref: every live instance of the caller holds
   // the same grants. No memberships (§ the checker expands membership for principals only).
-  z.object({ kind: z.literal('vertical'), id: verticalSlug, scope: scopeId }),
+  // `asks` (D-96, #3436): admitted only to ask who a person is, by the install it is serving a call
+  // from. It holds the keys of the person contract this app offers for that one call, read from the
+  // running offer rather than from tuples, and nothing else.
+  z.object({ kind: z.literal('vertical'), id: verticalSlug, scope: scopeId, asks: z.literal('person').optional() }),
 ]);
 export type CheckSubject = z.infer<typeof checkSubject>;
 

@@ -464,6 +464,7 @@ import {
   admitPeer,
   applyContractBindings,
   boundOfferedKeys,
+  PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
   collectOffers,
   collectPeers,
@@ -2568,6 +2569,8 @@ function scopeClass(
         () => this.peers,
         // App contracts step 5: a bound install holds the keys its live markers open here.
         (caller) => boundOfferedKeys(this.switchSql(), this.offers, caller),
+        // D-96 (#3436): a person question holds the keys of the person contract this code offers.
+        () => this.offers.get(PERSON_CONTRACT_OFFER)?.permissions ?? new Set<string>(),
       );
     }
 
