@@ -144,6 +144,11 @@ export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
   scopeId: scopeId.parse(DEV_NODE_SCOPE_ID),
 };
 
+/** The sign-in door a browser starts at (`oidcRpAuthProvider`), asked to tell which node answers. */
+const LOGIN_PATH = '/api/auth/login';
+/** How `@substrat-run/vertical-auth` refuses on an instance no sign-in was delivered to. */
+const UNCONFIGURED_SIGN_IN = /no sign-in configured|no identity provider configured/;
+
 /** The binding the host reads the dev node's attachment bytes through (`ATTACHMENTS__<tenant>`). */
 export const LOCAL_ATTACHMENT_BINDING = blobStoreBindingName(ATTACHMENT_BLOB_BINDING, LOCAL_NODE.tenantId);
 
@@ -491,6 +496,43 @@ export function localPlatform(deps: LocalPlatformDeps) {
     return text ? JSON.parse(text) : null;
   };
 
+  /**
+   * Whether the node an un-routed request reaches is the one just configured (#4592), or what to
+   * say when it is not. `/internal/configure` names its node and answers 200 whichever node the
+   * entry answers other requests from, so a worker that carries a dev node of its own (written
+   * before `DEV_NODE_*` existed) takes the sign-in and then answers every request 503 from a node
+   * nobody configured. The sign-in door shows which it is, as a browser meets it: the configured
+   * node redirects to the issuer as this run's client. Any other client, or the 503 of an
+   * instance with no sign-in, is another node. An entry without that door says nothing either way.
+   */
+  const unroutedNodeDiffers = async (clientId: string): Promise<string | null> => {
+    let response: Response;
+    try {
+      response = await doFetch(`${deps.origin}${LOGIN_PATH}?returnTo=%2F`, { redirect: 'manual' });
+    } catch {
+      return null;
+    }
+    const location = response.headers.get('location');
+    const text = await response.text().catch(() => '');
+    let met: string;
+    if (response.status >= 300 && response.status < 400 && location) {
+      const to = new URL(location, deps.origin);
+      // The client alone: an issuer's discovery may name its endpoint under another loopback alias.
+      if (to.searchParams.get('client_id') === clientId) return null;
+      met = `sends sign-in to ${to.origin} as client '${to.searchParams.get('client_id') ?? ''}'`;
+    } else if (response.status === 503 && UNCONFIGURED_SIGN_IN.test(text)) {
+      // Only the refusal of an instance nobody configured: an issuer not up yet is another matter.
+      met = 'answers 503, an instance with no sign-in configured';
+    } else {
+      return null;
+    }
+    return (
+      `the entry answers un-routed requests from a different node than DEV_NODE_* (${LOCAL_NODE.tenantId}/${LOCAL_NODE.scopeId}): ` +
+      `sign-in was delivered there, but ${LOGIN_PATH} ${met}. A worker that names its own dev node should take ` +
+      'DEV_NODE_TENANT_ID and DEV_NODE_SCOPE_ID from @substrat-run/contracts.'
+    );
+  };
+
   return {
     /**
      * Steps 1 to 4: provision, mark, seat, sign in. Answers the personas the world offers, or
@@ -527,6 +569,8 @@ export function localPlatform(deps: LocalPlatformDeps) {
       // Always delivered, so a data directory a peered run left is not left holding the marker.
       const shared = { key: SHARED_ISSUER_CONFIG_KEY, value: input.sharedIssuer ? 'true' : '' };
       await call('POST', '/internal/configure', { ...LOCAL_NODE, entries: [{ key: AUTH_CONFIG_KEY, value: JSON.stringify(auth) }, shared] });
+      const other = await unroutedNodeDiffers(input.clientId);
+      if (other) log(other);
       return personas;
     },
 
