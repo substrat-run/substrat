@@ -335,7 +335,9 @@ export function delegationNote(c: RegistryDiff['delegationChanges'][number]): st
 export function offerNote(c: RegistryDiff['offerChanges'][number]): string {
   const holding = (keys: readonly string[]) => (keys.length ? `holding ${keys.join(', ')}` : 'holding no key');
   if (c.isGone) return `${c.contract} is no longer offered: an app bound for it may no longer call here`;
-  if (c.isNew) return `${c.contract} is now offered: an app a tenant binds for it may call ${c.addedOperations.join(', ')} here, ${holding(c.added)}`;
+  // An events-only offer names no operation: it says the app may call nothing, rather than an empty list.
+  const calls = c.addedOperations.length ? `may call ${c.addedOperations.join(', ')} here` : 'may call nothing here';
+  if (c.isNew) return `${c.contract} is now offered: an app a tenant binds for it ${calls}, ${holding(c.added)}`;
   const parts = [
     ...(c.addedOperations.length ? [`now also calls ${c.addedOperations.join(', ')}`] : []),
     ...(c.removedOperations.length ? [`no longer calls ${c.removedOperations.join(', ')}`] : []),
