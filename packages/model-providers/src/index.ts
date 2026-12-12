@@ -51,6 +51,7 @@ export { MODEL_PAIRS, pairFor, resolveAutoSpec, samplingFor, type ModelPair, typ
 export {
 	listCostOf,
 	listCostOfSteps,
+	listCostAtUnitRate,
 	listCostOfUnits,
 	rateFor,
 	unitRateFor,

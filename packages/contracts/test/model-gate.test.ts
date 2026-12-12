@@ -3,7 +3,18 @@
  * and a verified object name may say about the caller.
  */
 import { describe, expect, it } from 'vitest';
-import { EMBED_MAX_TEXT_BYTES, EMBED_MAX_TEXTS, embedRequest, modelGateClaim, modelGateProps } from '../src/model-gate.js';
+import {
+  EMBED_MAX_TEXT_BYTES,
+  EMBED_MAX_TEXTS,
+  EMBED_REFUSAL_STATUS,
+  embedRequest,
+  MODEL_GATE_DAILY_BYTES_DEFAULT,
+  modelBudgetFigure,
+  modelGateClaim,
+  modelGateProps,
+  modelGateRecordAnswer,
+  modelGateScope,
+} from '../src/model-gate.js';
 
 describe('embedRequest', () => {
   it('holds a call to 1–100 non-empty texts of at most 32 KiB of UTF-8 each, refused rather than cut', () => {
@@ -52,5 +63,51 @@ describe('the caller: props an upload sets, a claim from the verified object nam
     expect(modelGateProps.safeParse({ app: 'todo', driver: 'graph', tenantId: claim.tenantId }).success).toBe(false);
     expect(modelGateClaim.safeParse(claim).success).toBe(true);
     expect(modelGateClaim.safeParse({ ...claim, driver: 'graph' }).success).toBe(false);
+  });
+});
+
+describe('what the control plane answers the exit (ModelGateCalls)', () => {
+  it('says a scope is on record with its jurisdiction and hold, or why not, and nothing else', () => {
+    expect(modelGateScope.safeParse({ ok: true, jurisdiction: 'global', heldUntil: null }).success).toBe(true);
+    expect(modelGateScope.parse({ ok: true, jurisdiction: 'eu', heldUntil: '2027-01-01T00:00:00Z' })).toEqual({
+      ok: true,
+      jurisdiction: 'eu',
+      heldUntil: '2027-01-01T00:00:00.000Z',
+    });
+    expect(modelGateScope.safeParse({ ok: false, detail: 'not a scope of todo in that tenant' }).success).toBe(true);
+    expect(modelGateScope.safeParse({ ok: true, jurisdiction: 'mars', heldUntil: null }).success).toBe(false);
+    expect(modelGateScope.safeParse({ ok: true, jurisdiction: 'global', heldUntil: null, vertical: 'todo' }).success).toBe(false);
+  });
+
+  it('names the standing figure beside a raise and its end, in whole bytes, null for the exit default', () => {
+    expect(MODEL_GATE_DAILY_BYTES_DEFAULT).toBe(4_000_000_000);
+    const raise = { bytesPerDay: 8_000_000_000, until: '2026-12-19T00:00:00Z' };
+    for (const [why, figure, ok] of [
+      ['the exit default', { standingBytes: null, raise: null }, true],
+      ['a standing figure', { standingBytes: 1_000, raise: null }, true],
+      ['a raise over the default', { standingBytes: null, raise }, true],
+      ['a raise over a standing figure', { standingBytes: 1_000, raise }, true],
+      ['a raise with no end', { standingBytes: null, raise: { bytesPerDay: 1_000, until: null } }, false],
+      ['a raise with no figure', { standingBytes: null, raise: { bytesPerDay: null, until: raise.until } }, false],
+      ['no bytes', { standingBytes: 0, raise: null }, false],
+      ['part of a byte', { standingBytes: 1.5, raise: null }, false],
+      ['a raise of part of a byte', { standingBytes: null, raise: { ...raise, bytesPerDay: 1.5 } }, false],
+      ['the old flat shape', { bytesPerDay: null, until: null }, false],
+      ['another field', { standingBytes: null, raise: null, app: 'todo' }, false],
+      ['another field in the raise', { standingBytes: null, raise: { ...raise, app: 'todo' } }, false],
+    ] as const) {
+      expect(modelBudgetFigure.safeParse(figure).success, why).toBe(ok);
+    }
+  });
+
+  it('says whether a line was recorded, or why it was refused', () => {
+    expect(modelGateRecordAnswer.safeParse({ ok: true, recorded: false }).success).toBe(true);
+    expect(modelGateRecordAnswer.safeParse({ ok: false, detail: 'not a usage line' }).success).toBe(true);
+    expect(modelGateRecordAnswer.safeParse({ ok: true }).success).toBe(false);
+  });
+
+  it('answers a gate that could not reach what it checks with a 503 of its own, apart from the switch', () => {
+    expect(EMBED_REFUSAL_STATUS.unavailable).toBe(503);
+    expect(EMBED_REFUSAL_STATUS['not-offered']).toBe(503);
   });
 });

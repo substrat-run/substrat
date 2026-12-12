@@ -595,7 +595,18 @@ the caller.
 - `EmbedAnswer` — answered: the `model` that ran (its catalog id), its `dimensions`, one
   float32 vector per text in a `Float32Array`, and the call's `usage`; or refused, with the
   status `EMBED_REFUSAL_STATUS` gives its `code`, a `detail` the app can show, `retryAfter`
-  past the daily budget, and `replacedBy` past a replaced model's sunset.
+  past the daily budget, and `replacedBy` past a replaced model's sunset. `not-offered` (503) is
+  the gate switched off or a model it cannot call and price; `unavailable` (503) is the gate
+  unable to reach the budget or the directory, and a call may try again. Both are 503: a driver
+  tells them apart by `code`, never by the status.
+- `ModelGateCallsBinding` — the control plane's door for the gate
+  (`MODEL_GATE_CALLS_ENTRYPOINT`), which no upload binds to a script: `scope(claim)` answers
+  `modelGateScope` (on record as the app's, active, in an active tenant, with its
+  `jurisdiction` and the payer's `heldUntil`, or why not); `record(line, requestId)` answers `modelGateRecordAnswer` (the
+  line parsed and recorded once per request id, or refused); `budget(tenantId, app)` answers
+  `modelBudgetFigure` (whole bytes a day: `standingBytes`, null for the exit's default,
+  `MODEL_GATE_DAILY_BYTES_DEFAULT`, 4 GB, beside a `raise` with the `until` that ends it, or
+  null). A method throws when the control plane could not answer.
 
 ## MCP image content (`mcp-image.ts`)
 

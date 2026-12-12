@@ -1,6 +1,8 @@
 import { z } from 'zod';
-import { isWellFormedText, scopeId, tenantId, verticalSlug } from './ids.js';
+import { instant, isWellFormedText, scopeId, tenantId, verticalSlug, type TenantId } from './ids.js';
 import { storeDriverId, utf8Length } from './deploy.js';
+import type { ModelUsageLine } from './model-usage.js';
+import { jurisdiction } from './tenancy.js';
 
 // D-97, D-98, D-99: the model gate in the platform's one exit, and what a store driver asks it.
 //
@@ -85,8 +87,10 @@ export type EmbedRequest = z.input<typeof embedRequest>;
 /**
  * Each refusal the gate answers, with its status. `jurisdiction` is K-80's (no model serves the
  * scope's jurisdiction, and the detail says so for the app to show); `held` is D-88's serving hold;
- * `not-offered` is the gate switched off; `bad-request` also covers a text the provider refuses as
- * longer than its context.
+ * `not-offered` is the gate switched off, or a model it cannot call and price; `unavailable` is
+ * the gate unable to reach what it checks (the budget, the directory), and a call may try again. Both
+ * are 503: a driver tells them apart by `code`, never by the status;
+ * `bad-request` also covers a text the provider refuses as longer than its context.
  */
 export const EMBED_REFUSAL_STATUS = {
   'bad-request': 400,
@@ -98,6 +102,7 @@ export const EMBED_REFUSAL_STATUS = {
   budget: 429,
   provider: 502,
   'not-offered': 503,
+  unavailable: 503,
 } as const;
 export type EmbedRefusalCode = keyof typeof EMBED_REFUSAL_STATUS;
 
@@ -141,3 +146,57 @@ export interface EmbedAnswered {
 }
 
 export type EmbedAnswer = EmbedAnswered | EmbedRefusal;
+
+/** The control plane's entrypoint the exit's `MODEL_GATE_CALLS` binding names. No upload binds it to a script. */
+export const MODEL_GATE_CALLS_ENTRYPOINT = 'ModelGateCalls';
+
+/** The bytes of text a `(tenant, app)` may send through the gate in a UTC day when nothing else is set (D-97): 4 GB. */
+export const MODEL_GATE_DAILY_BYTES_DEFAULT = 4_000_000_000;
+
+/**
+ * What the directory says of the scope a call claims: on record as the claimed app's, in the claimed
+ * tenant and active, with its jurisdiction (immutable, K-7) and the end of its payer's serving hold
+ * (D-88), or null when it is not held; or not, with why.
+ */
+export const modelGateScope = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), jurisdiction, heldUntil: instant.nullable() }).strict(),
+  z.object({ ok: z.literal(false), detail: z.string().min(1) }).strict(),
+]);
+export type ModelGateScope = z.infer<typeof modelGateScope>;
+
+const wholeBytesPerDay = z.number().int().positive();
+
+/**
+ * A `(tenant, app)`'s daily figures as the control plane holds them (D-97), in whole bytes: the
+ * standing figure, null for the exit's own default, and a temporary raise with its end, or null. Both
+ * travel together, so the exit stops applying a raise at its end, however recently it read it, and
+ * falls back to the standing figure without asking again.
+ */
+export const modelBudgetFigure = z
+  .object({
+    standingBytes: wholeBytesPerDay.nullable(),
+    raise: z.object({ bytesPerDay: wholeBytesPerDay, until: instant }).strict().nullable(),
+  })
+  .strict();
+export type ModelBudgetFigure = z.infer<typeof modelBudgetFigure>;
+
+/**
+ * What recording one gate call's line came to: recorded, or already recorded under that request id
+ * (`recorded: false`); or refused, with why, which no retry changes.
+ */
+export const modelGateRecordAnswer = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), recorded: z.boolean() }).strict(),
+  z.object({ ok: z.literal(false), detail: z.string().min(1) }).strict(),
+]);
+export type ModelGateRecordAnswer = z.infer<typeof modelGateRecordAnswer>;
+
+/**
+ * The control plane's door for the gate (`MODEL_GATE_CALLS_ENTRYPOINT`): the directory's word on a
+ * scope, the ledger write for a call, and a `(tenant, app)`'s daily figure. A method throws when the
+ * control plane could not answer, so the caller can tell a refusal from a failure.
+ */
+export interface ModelGateCallsBinding {
+  scope(claim: ModelGateClaim): Promise<ModelGateScope>;
+  record(line: ModelUsageLine, requestId: string): Promise<ModelGateRecordAnswer>;
+  budget(tenantId: TenantId, app: string): Promise<ModelBudgetFigure>;
+}

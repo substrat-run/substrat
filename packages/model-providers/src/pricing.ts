@@ -198,6 +198,14 @@ export function unitRateFor(model: string): UnitRate | null {
 export function listCostOfUnits(model: string, unit: ModelUsageUnit, quantity: number): string | null {
 	const rate = unitRateFor(model);
 	if (!rate || rate.unit !== unit) return null;
+	return listCostAtUnitRate(rate, quantity);
+}
+
+/**
+ * USD list price of `quantity` of a rate's own unit, as `listCostOfUnits` prices it: for a caller that
+ * already holds the rate, as the model gate does from `embeddingModel`.
+ */
+export function listCostAtUnitRate(rate: UnitRate, quantity: number): string {
 	if (!Number.isInteger(quantity) || quantity < 0) throw new RangeError(`quantity must be a non-negative integer, got ${quantity}`);
 	const [perMillion, bytesPerOne] =
 		rate.unit === 'audio-byte' ? [rate.perMillionAudioSeconds, rate.bytesPerSecond] : [rate.perMillionInputTokens, rate.bytesPerToken];

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { addDecimal } from '@substrat-run/contracts';
-import { listCostOf, listCostOfSteps, listCostOfUnits, normalizeModelSpec, rateFor } from '../src/index.js';
+import { listCostAtUnitRate, listCostOf, listCostOfSteps, listCostOfUnits, normalizeModelSpec, rateFor, UNIT_RATE_CARD } from '../src/index.js';
 
 describe('rateFor', () => {
 	it('longest-prefix matches dated snapshots to their base model', () => {
@@ -137,4 +137,15 @@ describe('listCostOfUnits (#3321)', () => {
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'text-byte', 2_000)).toBeNull();
 		expect(listCostOfUnits('cloudflare:@cf/baai/bge-large-en-v1.5', 'text-byte', 2_000)).toBeNull();
 	});
+});
+
+describe('listCostAtUnitRate (D-97)', () => {
+  it('prices a quantity at a resolved rate exactly as listCostOfUnits prices it by id', () => {
+    for (const rate of UNIT_RATE_CARD) {
+      for (const quantity of [0, 169, 170, 2_000, 4_000_000_000]) {
+        expect(listCostAtUnitRate(rate, quantity), `${rate.modelId} ${quantity}`).toBe(listCostOfUnits(`${rate.provider}:${rate.modelId}`, rate.unit, quantity));
+      }
+    }
+    expect(() => listCostAtUnitRate(UNIT_RATE_CARD[0]!, -1)).toThrow(RangeError);
+  });
 });

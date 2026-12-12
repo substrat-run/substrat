@@ -76,6 +76,9 @@ import {
   type LakeSealItem,
   type CredentialResolution,
   type CredentialResolver,
+  type ModelGateCallsBinding,
+  type ModelGateClaim,
+  type ModelUsageLine,
   CONNECT_PROVIDER_KIND,
   CONNECT_LINK_SEND_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
@@ -493,6 +496,7 @@ import {
 import { lakePayloadSealOf } from './lake-seal.js';
 import { answerScopePrompt, scopePromptsUploadOptions } from './scope-prompts.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
+import { gateBudgetFigure, gateRecord, gateScope, type ModelGateCallsDeps } from './model-gate-calls.js';
 import { boxCanaryOf } from './box-canary.js';
 import {
   BROKER_KICK,
@@ -3097,6 +3101,9 @@ const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ0000000000000000000
 // The actor a script-side lake writer's seals run as (K-74): the subject-key reads land in the access
 // log under this id, apart from the drain's own seals.
 const LAKE_SEALER_ACTOR = platformActorId.parse('01JZ00000000000000000000WR');
+// The actor the exit's model gate reads the directory as (D-97): its scope and tenant reads land in the
+// access log under this id. Its serving-hold read is not logged: `servingHoldOf` records no access.
+const MODEL_GATE_ACTOR = platformActorId.parse('01JZ00000000000000000000MG');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
@@ -5535,6 +5542,41 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
       ref,
     );
   }
+}
+
+/**
+ * D-97: the exit's model gate's door (`MODEL_GATE_CALLS_ENTRYPOINT`), reached only over the exit's
+ * own service binding; no upload binds it to a script. Everything it decides is
+ * `model-gate-calls.ts`: the directory's word on a claimed scope, one parsed ledger line per call
+ * followed by D-88's ceiling check, and a `(tenant, app)`'s daily figure.
+ */
+export class ModelGateCalls extends WorkerEntrypoint<Env> implements ModelGateCallsBinding {
+  scope(claim: ModelGateClaim) {
+    return gateScope(modelGateCallsDepsOf(this.env), claim);
+  }
+
+  record(line: ModelUsageLine, requestId: string) {
+    return gateRecord(modelGateCallsDepsOf(this.env), line, requestId);
+  }
+
+  budget(tenantId: TenantId, app: string) {
+    return gateBudgetFigure(modelGateCallsDepsOf(this.env), tenantId, app);
+  }
+}
+
+function modelGateCallsDepsOf(env: Env): ModelGateCallsDeps {
+  const admin = hostFor(env).admin;
+  return {
+    record: (t, s) => admin.getScopeRecord(MODEL_GATE_ACTOR, t, s),
+    tenant: (t) => admin.getTenant(MODEL_GATE_ACTOR, t),
+    holdUntil: async (t) => (admin.servingHoldOf ? await admin.servingHoldOf(MODEL_GATE_ACTOR, t) : null),
+    recordUsage: (input) => admin.recordModelUsage(input),
+    // D-88: the call's team, against the serving ceiling, as every other writer of model usage runs it.
+    afterUsage: async (t) => {
+      await servingCeilingOf(servingCeilingOptionsFor(env))?.afterUsage(admin, SWEEP_ACTOR, t);
+    },
+    now: () => new Date(),
+  };
 }
 
 /**

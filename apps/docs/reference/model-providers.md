@@ -114,6 +114,8 @@ A model that reports no token count is priced from `unit-rate-card.generated.ts`
 `listCostOfUnits(model, unit, quantity)` prices the bytes a host sent at a basis the card
 states beside the rate — seconds of audio for speech-to-text (`audio-byte`), tokens of
 text for an embedding model (`text-byte`). Each basis is an estimate, reviewed with the rate.
+`listCostAtUnitRate(rate, quantity)` prices the same way from a rate the caller already holds,
+as the model gate does with the one `embeddingModel` resolved.
 A line too small to reach $0.000001 rounds to 0; pricing a window from its summed quantity is
 the remedy if that ever matters.
 

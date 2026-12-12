@@ -55,6 +55,22 @@ Two decisions per subrequest, by **destination hostname**:
   this worker's service (`PASS_PUBLIC_READS_SERVICE`); the box calls `admit` before each hop and
   `settle` once it is done. The app comes from the props alone, the tenant and scope from the
   box's run. Not behind `PUBLIC_READ`, and nothing is metered here: the box writes the line.
+- **A store script's embeddings** (D-97) go through the model gate, the `ModelGate` entrypoint
+  (`MODEL_GATE_ENTRYPOINT`, `src/model-gate-entry.ts`, exported from `src/index.ts`). Its binding's
+  props name the app and the driver; the store entry passes the tenant and scope it verified. Only
+  with `MODEL_GATE=on`, which no environment sets yet: otherwise every call is `503 not-offered`
+  and no provider is called. In order: the model (`embeddingModel`; only Workers AI models priced
+  by the bytes sent), then one call to the pair's `ModelBudget` Durable Object (`src/model-budget.ts`),
+  which checks the scope on record in an active tenant, its jurisdiction (K-80), its payer's
+  serving hold (D-88) and the day's bytes. The daily figure per (tenant, app) is the control
+  plane's (`ModelGateCalls.budget`, a raise until its end, else the standing figure), else
+  `MODEL_GATE_DAILY_BYTES`, else 4 GB; past it a call is `429 budget` until UTC midnight. The
+  call goes to Workers AI over the `AI` binding, through the gateway with the five attribution
+  keys, and answers one `Float32Array`. After the answer the gate offers the call's ledger line to
+  the control plane (`MODEL_GATE_CALLS`, the `ModelGateCalls` entrypoint) once; a line it did not
+  take rides in the settle to the budget object, which records it at a later admit. A driver tells
+  `unavailable` (the budget or the directory could not be reached; try again) from `not-offered`
+  (switched off, or a model the gate does not call) by `code`: both are 503.
 
 Every verdict — `platform`, `allowed`, `unenforced`, `refused` — writes one Analytics
 Engine datapoint (`substrat_egress`: index = vertical slug, blobs = [hostname, verdict,

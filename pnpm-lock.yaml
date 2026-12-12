@@ -696,6 +696,9 @@ importers:
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../packages/contracts
+      '@substrat-run/model-providers':
+        specifier: workspace:^
+        version: link:../../packages/model-providers
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
