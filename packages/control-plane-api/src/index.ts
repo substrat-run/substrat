@@ -427,6 +427,7 @@ export {
   decodeStoreDriverRelease,
   findStoreDriverDeployAttestation,
   readStoreDriverApprovals,
+  runningStoreSettingsOf,
   runStoreDriverRollout,
   STORE_DEPLOY_ATTESTATION_SCAN,
   storeDriverDeployVerdict,

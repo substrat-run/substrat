@@ -565,16 +565,23 @@ export const STORE_CANARY_FIXTURE_FILE = 'substrat_canary.json';
 
 /**
  * What a canary fixture holds: a small dump of the store, `{ tables }` in the scope-dump table
- * shape, as a chain of `substrat.export-page` merges to (D-69).
+ * shape, as a chain of `substrat.export-page` merges to (D-69). A release that takes settings
+ * namespaces (D-100) gives one document per namespace its approval records in `settings`: only the
+ * driver can judge what a valid document is, so the canary writes the release's own.
  */
-export const storeCanaryFixture = z.object({ tables: z.array(scopeDumpTable) });
+export const storeCanaryFixture = z.object({
+  tables: z.array(scopeDumpTable),
+  settings: z.record(storeSettingsNamespace, z.string()).optional(),
+});
 
 /**
  * The most rows a canary fixture holds (D-69). The canary stages a fixture a row a page and reads it
  * back the same way, so a fixture of N rows is a store move of N pages: a write and a read each,
  * inside a rollout's request. It is sized to the most one request moves of any store,
  * `STORE_REQUEST_BUDGET.pages` (300) in control-plane-api, which D-69 keeps well inside a Worker
- * invocation's subrequests; the canary's other calls are a fixed dozen. That holds a real graph
+ * invocation's subrequests; the canary's other calls are a fixed dozen. A release whose approval
+ * records settings namespaces (D-100) adds about eight calls a namespace and ten more, so at most
+ * about 140 for `STORE_SETTINGS_MAX_NAMESPACES`, never another pass over the fixture. That holds a real graph
  * repository: 240 foundation rows and its first write are 241 (#2854).
  */
 export const STORE_CANARY_FIXTURE_MAX_ROWS = 300;

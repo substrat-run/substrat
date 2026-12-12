@@ -69,7 +69,10 @@ moves the apps' scripts in bounded batches. The canary object takes the release'
 fixture, `driver_<package>/substrat_canary.json`: a small store dump, `{ tables }`, holding at
 most 300 rows. The canary stages it a row a page and must read it back unchanged, a page at a time,
 before `substrat.selfcheck` builds the runtime over it. A release
-without the fixture is not rolled out. The fixture is part of the approved bytes and is not
+without the fixture is not rolled out. A release whose approval records settings namespaces also
+gives `settings` in the fixture, one document per namespace and none for another; the canary writes
+each, reads it back, and checks that the store's export carries it in the `_substrat_settings` table
+and that a commit replaces the documents with the stage's. The fixture is part of the approved bytes and is not
 uploaded into the store script. A paused rollout resumes when posted again,
 from the apps it has not reached yet, however many apps declare the driver.
 A rollback also needs an approved release; it cannot lower the stored schema version. A failure

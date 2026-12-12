@@ -43,6 +43,8 @@ import {
   storeDriverServesVertical,
   storeCatalogOperation,
   storeDriverBasisAdmits,
+  storeSettingsNamespace,
+  STORE_SETTINGS_MAX_NAMESPACES,
   channelName,
   connectLinkId,
   connectionActivity,
@@ -347,7 +349,7 @@ import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
-import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
+import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runningStoreSettingsOf, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
@@ -566,6 +568,7 @@ import {
   snapshotEnds,
   StoreLandFailure,
   storeHoldsRows,
+  withoutStoreSettings,
   type RestoreStore,
   type StorePlace,
 } from './store-move-ends.js';
@@ -11925,6 +11928,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const jobs = options.storeMoveJobs;
     const jobId = storeMoveJobId('store-restore', tenantId, scopeId);
     let staged: MovedStore[] | undefined;
+    let stagedSettingsDropped: readonly string[] | undefined;
     let finishing = false;
     if (jobs) {
       const found = await jobs.get(jobId);
@@ -11955,13 +11959,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return refuseStatus(c, 409, `the stores staged for the restore of backup ${capturedAt} were left too long and their stages lapse; restore again`);
         }
         staged = claimed.moved ?? [];
+        stagedSettingsDropped = claimed.spec.restore?.settingsDropped;
         finishing = true;
       }
     }
     const handOff = jobs && !staged
-      ? async (place: StorePlace, plan: StoreMovePlan) => {
+      ? async (place: StorePlace, plan: StoreMovePlan, settingsDropped: readonly string[]) => {
           const record = newStoreMoveJob({
-            id: jobId, kind: 'store-restore', place, actor: c.get('actor'), restore: { sourceScopeId, capturedAt },
+            id: jobId, kind: 'store-restore', place, actor: c.get('actor'), restore: { sourceScopeId, capturedAt, settingsDropped: [...settingsDropped] },
           }, plan);
           const started = await jobs.start(record);
           if (started.spec.restore?.capturedAt !== capturedAt || started.spec.restore.sourceScopeId !== sourceScopeId || started.status !== 'copying') {
@@ -11970,7 +11975,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return started;
         }
       : undefined;
-    const jobInput = { ...(staged ? { staged } : {}), ...(handOff ? { handOff } : {}) };
+    const jobInput = {
+      ...(staged ? { staged, stagedSettingsDropped: stagedSettingsDropped ?? [] } : {}),
+      ...(handOff ? { handOff } : {}),
+    };
     /** A restore handed to a job answers 202; one that finished a job lets the job go, whatever its end. */
     const answer = async (load: () => Promise<Record<string, unknown> | { job: StoreMoveJobRecord }>) => {
       try {
@@ -12049,11 +12057,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       pagedStores?: readonly RestoreStore[];
       /** The stores already staged at the scope by a job (D-69, #2854): committed here, not moved again. */
       staged?: readonly MovedStore[];
+      /** With `staged`: the bindings the job staged without the reserved settings table (D-100). */
+      stagedSettingsDropped?: readonly string[];
       /**
        * Where a store move past one request's budget goes on (#2854). Without it such a move refuses.
-       * With it, the stages made so far and the plan go to the job, and this answers `{ job }`.
+       * With it, the stages made so far and the plan go to the job, with the bindings the move stages
+       * without the reserved settings table (D-100) for the job to go on alike, and this answers `{ job }`.
        */
-      handOff?: (place: StorePlace, plan: StoreMovePlan) => Promise<StoreMoveJobRecord>;
+      handOff?: (place: StorePlace, plan: StoreMovePlan, settingsDropped: readonly string[]) => Promise<StoreMoveJobRecord>;
     },
   ): Promise<Record<string, unknown> | { job: StoreMoveJobRecord }> => {
     const actor = c.get('actor');
@@ -12082,7 +12093,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // With a route to the stores, an inline store moves as a paged one does; without one the host carries it.
     const stores = platform ? [...inlineStoreSources(header.stores), ...pagedStores] : [];
-    const sources = new Map(stores.map((store) => [store.binding, store.source]));
+    // D-100: a store whose running release has no settings fact takes the data without the reserved
+    // settings table. Judged before the first page, so every chain stages the same tables; a job goes
+    // on with the same judgement, and the call that commits its stages takes it from the job.
+    const settingsDropped = input.staged ? [...(input.stagedSettingsDropped ?? [])] : await settingsDroppedOf(c, stores);
+    const sources = new Map(stores.map((store) => [store.binding, settingsDropped.includes(store.binding) ? withoutStoreSettings(store.source) : store.source]));
     const storeEnds = platform && restoreEnds(platform.caller, platform.place, (binding) => sources.get(binding)!);
     if (input.staged && !platform) {
       throw new ControlPlaneError(409, `scope ${scopeId}'s stores were staged for this restore, and it has no route to its stores to commit them`);
@@ -12096,7 +12111,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const step = await moveStoresOrHandOff(storeEnds, declared, options.storeMoveBudget);
         if ('plan' in step) {
           // Nothing is loaded or committed yet: the scope's load and the commits wait for the job.
-          const job = await input.handOff(platform.place, step.plan).catch(async (e: unknown) => {
+          const job = await input.handOff(platform.place, step.plan, settingsDropped).catch(async (e: unknown) => {
             await discardMoves(storeEnds, movesOf(step.plan));
             throw e;
           });
@@ -12107,13 +12122,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         movedStores = await moveStores(storeEnds, declared, `the backup's stores for scope ${scopeId}`, options.storeMoveBudget);
       }
     }
+    // D-100: a rollout or a rollback while the stores were staged may have moved a store that kept the
+    // settings table to a release that records no settings fact. Judged again before anything is
+    // loaded or committed, and the stages are discarded then.
+    if (storeEnds && movedStores.length > 0) {
+      const changed = await settingsDroppedOf(c, stores.filter((store) => !settingsDropped.includes(store.binding)));
+      if (changed.length > 0) {
+        await discardMoves(storeEnds, movedStores);
+        throw new ControlPlaneError(409, `the store's release changed while the restore ran (${changed.join(', ')}); restore again`);
+      }
+    }
     let staged: Awaited<ReturnType<NonNullable<typeof input.stage>>> | undefined;
     let committing = false;
     try {
       staged = input.stage && vertical ? await input.stage(vertical) : undefined;
       const tables = staged?.tables ?? input.tables;
       const landing = { ...header, tables, stores: platform ? [] : header.stores };
-      const hostReplay = await c.var.host.restoreScope(actor, tenantId, scopeId, landing, sourceHint ? { sourceScopeId: sourceHint } : undefined);
+      const hostOptions = {
+        ...(sourceHint ? { sourceScopeId: sourceHint } : {}),
+        ...(settingsDropped.length > 0 ? { settingsDropped } : {}),
+      };
+      const hostReplay = await c.var.host.restoreScope(actor, tenantId, scopeId, landing, Object.keys(hostOptions).length > 0 ? hostOptions : undefined);
       // #1742: the recorded OFF positions ride the restore, so the deployment switches them
       // off in the replay's own event — its own sweeper cannot land in between.
       const restored = vertical
@@ -12151,6 +12180,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // #2820: what the deployment serving the scope did with the dump's own indexes and triggers.
         ...(restored ? { moduleObjects: restored.moduleObjects } : {}),
         ...storeReplayFields(replays),
+        // D-100: the stores staged without the reserved settings table, as the audit row records them.
+        ...(settingsDropped.length > 0 ? { settingsDropped } : {}),
       };
     } catch (e) {
       // A stage the refused load left at the deployment goes now rather than waiting for a wipe,
@@ -12159,6 +12190,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (storeEnds && !committing) await discardMoves(storeEnds, movedStores);
       throw e;
     }
+  };
+
+  /**
+   * The bindings of `stores` whose driver's running release records no settings fact (D-100,
+   * `runningStoreSettingsOf`): a restore stages them without the reserved settings table. One read
+   * per driver.
+   */
+  const settingsDroppedOf = async (c: ReqCtx, stores: readonly RestoreStore[]): Promise<string[]> => {
+    const facts = new Map<string, readonly string[] | null>();
+    for (const { driver } of stores) {
+      if (!facts.has(driver)) facts.set(driver, await runningStoreSettingsOf(c.var.admin, c.get('actor'), driver));
+    }
+    return stores.filter((store) => facts.get(store.driver) === null).map((store) => store.binding);
   };
 
   /** A dump's inline stores as restore sources, each cut at its driver's page size (D-69). */
@@ -20546,12 +20590,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     foundation: z.number().int().min(0).optional(),
     className: approvalClassName,
     operations: z.array(approvalOperation).max(256),
+    // D-100: the settings namespaces the release takes, a set. Left out by a release that implements
+    // neither settings operation nor the table; `[]` for one that implements them and takes none.
+    // Fixed at the first approval of the bytes, like the catalog.
+    settings: z.array(storeSettingsNamespace).max(STORE_SETTINGS_MAX_NAMESPACES)
+      .refine((names) => new Set(names).size === names.length, { message: 'a settings namespace is named once' })
+      .optional(),
   }).strict();
   const revokeBody = z.object({ reason: auditText, emergency: z.boolean().optional() }).strict();
   const approvalPathParts = new Set([
     'reason', 'sourceReferences', 'repository', 'commit', 'isolationReview', 'separateScriptPerTenant',
     'noOutboundAccess', 'envelopeVerifiedOutsideDriver', 'envelopeChecked', 'reservedOperationsChecked',
-    'noModuleStateChecked', 'met', 'checked', 'evidence', 'schema', 'foundation', 'className', 'operations', 'emergency',
+    'noModuleStateChecked', 'met', 'checked', 'evidence', 'schema', 'foundation', 'className', 'operations', 'settings', 'emergency',
     'egressLimitedToDeclaredHosts', 'credentialBehindRelay', 'resourceLimitsEnforced',
   ]);
   const issueCodes: Record<string, string> = {

@@ -244,11 +244,22 @@ principal kind too, so publishing refuses a service actor rather than admitting 
 The rollout's canary runs on a platform-owned canary object that holds no tenant data and
 is never a tenant's scope. It calls every reserved operation (`substrat.size`, `substrat.export-page`, `substrat.stage-page`, `substrat.commit-stage`,
 `substrat.discard-stage`, `substrat.selfcheck`, `substrat.erase`, `substrat.wipe`) and asserts each
-answer before the rollout continues. The two settings operations (D-100) are not among them: a
-release whose approval records no settings fact is sent neither. Since #2814 the object does not stay
+answer before the rollout continues. A release whose approval records a settings fact (D-100) is held
+to the two settings operations and the reserved `_substrat_settings` table too: every chain holds the
+table with its two columns and no other `_substrat_*` table, every recorded namespace reads no document
+on the fresh object, a namespace no release takes is refused `settings_unknown`, `substrat.selfcheck`
+names exactly the recorded namespaces. Before the fixture is loaded, while the object holds nothing
+else, the fixture's document for each is written and read back byte for byte, and the object's export
+is taken: it carries exactly those documents. A committed stage without settings rows must leave no
+document, that export staged and committed must bring each back byte for byte, and the wipe must
+remove them, so a commit that ignores the table or keeps documents its stage does not hold is
+refused, at a few calls a namespace. A fixture that gives a document for a namespace the approval
+does not record is refused before anything is called. A release whose approval records no settings
+fact is sent neither operation. Since #2814 the object does not stay
 empty: it loads the release's own canary fixture, `driver_<package>/substrat_canary.json`
-(a small store dump, `{ tables }`, holding at most 200 rows, covered by the release digest and never
-uploaded into a script), a row a page between two heading-only pages through the kernel's `writeStoreDumpPages`, must read it back unchanged through
+(a small store dump, `{ tables }`, holding at most 300 rows, and for a release with a settings fact
+`settings`, a document per recorded namespace, covered by the release digest and never uploaded into a
+script), a row a page between two heading-only pages through the kernel's `writeStoreDumpPages`, must read it back unchanged through
 `readStoreDump`, and must then build its runtime over it and serve
 exactly the catalog the release's approval records. A release with no fixture is refused. A rollback goes to the immediately previous good
 release. The module names in a release are validated, and the names the platform's entry

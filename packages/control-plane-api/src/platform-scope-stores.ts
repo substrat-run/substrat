@@ -296,9 +296,14 @@ export async function scopeStoresOf(
   return (await scopeStoreReachOf(admin, actor, scope, drivers, running)).all;
 }
 
+/**
+ * A store's refusal as the plane answers it: the store's status and the message. The store's error
+ * rides as the cause, so a caller that judges a refusal by the store's code (the canary's
+ * `settings_unknown`, D-100) reads it there.
+ */
 function asControlPlane(error: unknown): never {
   if (error instanceof StoreError) {
-    throw new ControlPlaneError(error.storeStatus, error.message);
+    throw new ControlPlaneError(error.storeStatus, error.message, undefined, { cause: error });
   }
   throw error;
 }

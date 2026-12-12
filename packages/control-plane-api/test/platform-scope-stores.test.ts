@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { STORE_CALL_MAX_BYTES, STORE_DUMP_PAGE_MAX_BYTES, scopeStoreBodyBytes, scopeStoreScriptName } from '@substrat-run/contracts';
+import { STORE_CALL_MAX_BYTES, STORE_DUMP_PAGE_MAX_BYTES, STORE_SETTINGS_REFUSAL, StoreError, scopeStoreBodyBytes, scopeStoreScriptName } from '@substrat-run/contracts';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { verifyScopeStoreCall } from '@substrat-run/contracts/scope-store-envelope';
 import { callPlatformScopeStore, callPlatformScopeStoreAt, exportStoreDumps, platformScopeStoresFor } from '../src/platform-scope-stores.js';
 
@@ -187,5 +188,21 @@ describe('the platform refuses a call body over the limit before it signs (#2811
       callPlatformScopeStoreAt(dispatchOf(sent), target, 'substrat.stage-page', { stageId: 's', seq: 0, tables: [{ name: 't', ddl: 'd', columns: ['a'], rows: [[pad]] }] }),
     ).rejects.toMatchObject({ status: 413 });
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe("a store's refusal reaches the control plane with the store's error as its cause (D-100)", () => {
+  it("hands on settings_unknown as a ControlPlaneError at the store's status, its cause the StoreError", async () => {
+    const dispatch = {
+      platformKey: vector.privateKeyPkcs8,
+      fetch: async () => Response.json({ error: { ...STORE_SETTINGS_REFUSAL.unknown, message: "this release takes no namespace 'index'" } }),
+    };
+    const refused = await callPlatformScopeStoreAt(dispatch, { scriptName: 'substrat-store-graph--canary', objectName: 'o' }, 'substrat.read-settings', { namespace: 'index' })
+      .then(() => undefined, (e: unknown) => e);
+    expect(refused).toBeInstanceOf(ControlPlaneError);
+    expect((refused as ControlPlaneError).status).toBe(STORE_SETTINGS_REFUSAL.unknown.status);
+    const cause = (refused as ControlPlaneError).cause;
+    expect(cause).toBeInstanceOf(StoreError);
+    expect({ code: (cause as StoreError).storeCode, status: (cause as StoreError).storeStatus }).toEqual(STORE_SETTINGS_REFUSAL.unknown);
   });
 });

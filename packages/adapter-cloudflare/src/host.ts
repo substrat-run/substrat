@@ -996,7 +996,8 @@ export interface ControlPlaneStub {
     driver: string; sha256: string; reason: string;
     sourceReferences: StoreDriverApprovalRecord['sourceReferences'];
     isolationReview: StoreDriverApprovalRecord['isolationReview'];
-    schema: number; foundation?: number; className: string; operations: readonly string[]; actor: string; at: string;
+    schema: number; foundation?: number; className: string; operations: readonly string[]; settings?: readonly string[];
+    actor: string; at: string;
   }, audit: AdminEntry): Promise<StoreDriverApprovalRecord>;
   storeDriverRevokeWalk(approvalId: string): Promise<StoreDriverRevokeWalkRecord | undefined>;
   recordStoreDriverRevokeWalk(input: {
@@ -7151,7 +7152,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; settingsDropped?: readonly string[] },
   ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
@@ -7202,6 +7203,8 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(ownStore ? { moduleObjects } : {}),
         ...replay,
         ...(reprojected ? { reprojected } : {}),
+        // D-100: the stores the platform staged without the reserved settings table.
+        ...(opts?.settingsDropped?.length ? { settingsDropped: [...opts.settingsDropped] } : {}),
       },
     );
     if (carry) {

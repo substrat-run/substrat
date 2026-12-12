@@ -68,7 +68,11 @@ export const STORE_DRIVER_RELEASES_DDL = `
     revoked_emergency INTEGER,
     -- #3175: the level-0 foundation version the release brings; NULL for a driver with none, and
     -- on every approval written before the column. Added by ALTER on a directory that predates it.
-    foundation        INTEGER
+    foundation        INTEGER,
+    -- D-100: the settings namespaces the release takes, a JSON array, sorted. NULL when the approval
+    -- records no settings fact: the release implements neither settings operation nor the table, as
+    -- on every approval written before the column. Added by ALTER on a directory that predates it.
+    settings          TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS store_driver_approvals_one_live
     ON store_driver_approvals (driver, sha256) WHERE revoked_at IS NULL;
@@ -289,6 +293,13 @@ export interface StoreDriverApprovalRecord {
   readonly foundation: number | null;
   readonly className: string;
   readonly operations: readonly string[];
+  /**
+   * The settings namespaces the release takes (D-100), sorted: `[]` for a release that implements
+   * both settings operations and the `_substrat_settings` table and takes no namespace. Null when
+   * the approval records no settings fact: the release implements neither, and is never sent either
+   * operation. Null on every approval written before the field existed.
+   */
+  readonly settings: readonly string[] | null;
   readonly revokedBy: string | null;
   readonly revokedAt: string | null;
   readonly revokedReason: string | null;
@@ -417,12 +428,12 @@ interface ApprovalRow {
   approved_by: string; approved_at: string; reason: string; source_references: string;
   isolation_review: string; schema: number; class_name: string; operations: string;
   revoked_by: string | null; revoked_at: string | null; revoked_reason: string | null;
-  revoked_emergency: number | null; foundation: number | null;
+  revoked_emergency: number | null; foundation: number | null; settings: string | null;
 }
 
 const APPROVAL_COLUMNS = `approval_id, driver, sha256, source_commit, approved_by, approved_at, reason,
   source_references, isolation_review, schema, class_name, operations,
-  revoked_by, revoked_at, revoked_reason, revoked_emergency, foundation`;
+  revoked_by, revoked_at, revoked_reason, revoked_emergency, foundation, settings`;
 
 const approvalOf = (row: ApprovalRow): StoreDriverApprovalRecord => ({
   approvalId: row.approval_id,
@@ -438,6 +449,7 @@ const approvalOf = (row: ApprovalRow): StoreDriverApprovalRecord => ({
   foundation: row.foundation === null ? null : Number(row.foundation),
   className: row.class_name,
   operations: JSON.parse(row.operations) as string[],
+  settings: row.settings === null ? null : (JSON.parse(row.settings) as string[]),
   revokedBy: row.revoked_by,
   revokedAt: row.revoked_at,
   revokedReason: row.revoked_reason,
@@ -454,14 +466,20 @@ export function liveStoreDriverApprovalIn(db: SwitchSql, driver: string, sha256:
   return row ? approvalOf(row) : undefined;
 }
 
-/** The first approval fixes schema, foundation, class and catalog for these bytes forever. */
+/**
+ * The first approval fixes schema, foundation, class, catalog and settings for these bytes forever.
+ * The settings fact is a set, kept sorted, so two approvals naming the same namespaces in another
+ * order record the same fact; leaving it out is a different fact from an empty list (D-100).
+ */
 export function approveStoreDriverReleaseIn(db: SwitchSql, input: {
   driver: string; sha256: string; approvalId: string; actor: string; at: string; reason: string;
   sourceReferences: StoreDriverApprovalRecord['sourceReferences'];
   isolationReview: StoreDriverApprovalRecord['isolationReview'];
   schema: number; foundation?: number; className: string; operations: readonly string[];
+  settings?: readonly string[];
 }): StoreDriverApprovalRecord {
   const foundation = input.foundation ?? null;
+  const settings = input.settings === undefined ? null : JSON.stringify([...input.settings].sort());
   const stored = storeDriverReleaseIn(db, input.driver, input.sha256);
   if (!stored) throw substratError('not_found', `release ${input.sha256} of '${input.driver}' is not stored`);
   if (liveStoreDriverApprovalIn(db, input.driver, input.sha256)) {
@@ -470,14 +488,14 @@ export function approveStoreDriverReleaseIn(db: SwitchSql, input: {
   const [first] = db.all(`SELECT ${APPROVAL_COLUMNS} FROM store_driver_approvals
     WHERE driver = ? AND sha256 = ? ORDER BY approved_at, approval_id LIMIT 1`, input.driver, input.sha256) as unknown as ApprovalRow[];
   if (first && (Number(first.schema) !== input.schema || approvalOf(first).foundation !== foundation ||
-    first.class_name !== input.className || first.operations !== JSON.stringify(input.operations))) {
-    throw substratError('conflict', `release ${input.sha256} of '${input.driver}' has fixed schema, foundation, class and operations from its first approval`);
+    first.class_name !== input.className || first.operations !== JSON.stringify(input.operations) || first.settings !== settings)) {
+    throw substratError('conflict', `release ${input.sha256} of '${input.driver}' has fixed schema, foundation, class, operations and settings from its first approval`);
   }
   db.run(`INSERT INTO store_driver_approvals (${APPROVAL_COLUMNS})
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)`,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
   input.approvalId, input.driver, input.sha256, stored.sourceCommit, input.actor, input.at,
   input.reason, JSON.stringify(input.sourceReferences), JSON.stringify(input.isolationReview),
-  input.schema, input.className, JSON.stringify(input.operations), foundation);
+  input.schema, input.className, JSON.stringify(input.operations), foundation, settings);
   return liveStoreDriverApprovalIn(db, input.driver, input.sha256)!;
 }
 

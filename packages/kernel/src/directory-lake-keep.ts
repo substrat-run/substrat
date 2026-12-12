@@ -39,7 +39,7 @@ const LINK = ['id', 'provider', 'status'] as const;
 const DRIVER = ['driver', 'sha256', 'sourceCommit', 'seq', 'action'] as const;
 /** A store-driver release and its approval: never a reason, the review's evidence text or a repository. */
 const RELEASE = [
-  ...DRIVER, 'uploadedAt', 'uploadedBy', 'approvalId', 'approvedAt', 'approvedBy', 'className', 'foundation', 'operations', 'schema',
+  ...DRIVER, 'uploadedAt', 'uploadedBy', 'approvalId', 'approvedAt', 'approvedBy', 'className', 'foundation', 'operations', 'schema', 'settings',
   'revokedAt', 'revokedBy', 'revokedEmergency', 'sourceReferences.commit',
   ...['envelopeChecked', 'noModuleStateChecked', 'reservedOperationsChecked'].map((k) => `isolationReview.${k}.checked`),
   ...['envelopeVerifiedOutsideDriver', 'noOutboundAccess', 'separateScriptPerTenant'].map((k) => `isolationReview.${k}.met`),

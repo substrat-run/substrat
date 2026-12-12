@@ -1,4 +1,4 @@
-import { storeDriverDumpPageBytes, type ScopeDumpPageTable, type ScopeDumpTable } from '@substrat-run/contracts';
+import { STORE_SETTINGS_TABLE, storeDriverDumpPageBytes, type ScopeDumpPageTable, type ScopeDumpTable } from '@substrat-run/contracts';
 import { storeDumpPages, storesFencedRefusal, type ReservedStoreCall } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { ScopeBackupWriter } from './backups.js';
@@ -54,6 +54,17 @@ export interface StoreSource {
 export interface RestoreStore extends DeclaredScopeStore {
   source: StoreSource;
 }
+
+/**
+ * A source with the reserved settings table taken out of every page (D-100): what a restore
+ * stages into a store whose running release has no settings fact. Such a release knows nothing of
+ * the table and would judge it its own way, so it gets the data alone, and its store is left with no
+ * settings, as a backup taken before them leaves it. A page that held only that table is staged empty.
+ */
+export const withoutStoreSettings = (source: StoreSource): StoreSource => ({
+  ...source,
+  page: async (seq) => (await source.page(seq)).filter((table) => table.name !== STORE_SETTINGS_TABLE),
+});
 
 /** An inline store (an older backup's, or an uploaded dump's) as a source: cut at its driver's page size. */
 export const inlineStoreSource = (store: { driver: string; tables: readonly ScopeDumpTable[] }): StoreSource => {

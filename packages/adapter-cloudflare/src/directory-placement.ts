@@ -326,6 +326,9 @@ const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [
   // #3321: a model-usage line counting something other than tokens.
   ['_substrat_model_usage', 'unit TEXT'],
   ['_substrat_model_usage', 'quantity INTEGER'],
+  // #3175 and D-100: the foundation and the settings a store-driver release's approval records.
+  ['store_driver_approvals', 'foundation INTEGER'],
+  ['store_driver_approvals', 'settings TEXT'],
 ];
 /** The indexes `ensureDirectoryColumns` creates after its columns (a copy, held as the columns are). */
 const INDEXES_ADDED: readonly string[] = [

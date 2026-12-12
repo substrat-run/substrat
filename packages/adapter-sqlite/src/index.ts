@@ -5686,7 +5686,7 @@ export class SqliteScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; settingsDropped?: readonly string[] },
   ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
@@ -5729,6 +5729,8 @@ export class SqliteScopeHost implements ScopeHost {
         capturedAt: dump.capturedAt,
         moduleObjects: dumpObjectsAudit(objects),
         ...replay,
+        // D-100: the stores the platform staged without the reserved settings table.
+        ...(opts?.settingsDropped?.length ? { settingsDropped: [...opts.settingsDropped] } : {}),
       },
     );
     return replay;
@@ -17324,6 +17326,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, '_substrat_model_usage', 'quantity', 'quantity INTEGER');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.ensureColumn(this.directory, 'store_driver_approvals', 'foundation', 'foundation INTEGER');
+    // D-100: the settings namespaces a store-driver release takes; NULL on every older approval.
+    this.ensureColumn(this.directory, 'store_driver_approvals', 'settings', 'settings TEXT');
     // builder-plane.md Phase 1b: who owns a vertical (NULL = platform-owned).
     this.ensureColumn(this.directory, 'verticals', 'owner_tenant', 'owner_tenant TEXT');
     this.ensureColumn(this.directory, 'verticals', 'env_spec', 'env_spec TEXT');

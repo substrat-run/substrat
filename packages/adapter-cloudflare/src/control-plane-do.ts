@@ -3226,6 +3226,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('_substrat_model_usage', 'quantity INTEGER');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.addColumn('store_driver_approvals', 'foundation INTEGER');
+    // D-100: the settings namespaces a store-driver release takes; NULL on every older approval.
+    this.addColumn('store_driver_approvals', 'settings TEXT');
   }
 
   /**
@@ -4663,7 +4665,8 @@ export class ControlPlaneDO extends DurableObject {
     driver: string; sha256: string; reason: string;
     sourceReferences: StoreDriverApprovalRecord['sourceReferences'];
     isolationReview: StoreDriverApprovalRecord['isolationReview'];
-    schema: number; foundation?: number; className: string; operations: readonly string[]; actor: string; at: string;
+    schema: number; foundation?: number; className: string; operations: readonly string[]; settings?: readonly string[];
+    actor: string; at: string;
   }, audit: AdminEntryInput): StoreDriverApprovalRecord {
     let record!: StoreDriverApprovalRecord;
     this.writeAndAudit(() => {

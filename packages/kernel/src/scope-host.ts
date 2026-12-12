@@ -3914,6 +3914,11 @@ export interface HostAdmin {
     isolationReview: StoreDriverApprovalRecord['isolationReview'];
     /** #3175: the foundation version the release brings; left out by a driver with none. */
     schema: number; foundation?: number; className: string; operations: readonly string[];
+    /**
+     * D-100: the settings namespaces the release takes; `[]` for one that implements the settings
+     * operations and takes none, left out by one that implements neither.
+     */
+    settings?: readonly string[];
   }): Promise<StoreDriverApprovalRecord>;
   /** One paged revoke's cursor, or undefined before it starts. */
   storeDriverRevokeWalk(actor: PlatformActorId, approvalId: string): Promise<StoreDriverRevokeWalkRecord | undefined>;
@@ -6762,6 +6767,10 @@ export interface ScopeHost {
    * uploaded file says it came from, when the dump's own `scopeId` was set to something else.
    * The dump's `tenantId`/`scopeId` are left exactly as they are for everything else.
    *
+   * `opts.settingsDropped` (D-100) names the store bindings the platform staged without the reserved
+   * settings table, because the release their store runs records no settings fact. The host moves no
+   * store for it; it is recorded on the audit row as given.
+   *
    * A host with scope stores then re-erases every tombstoned subject (#2207,
    * `replayStoreErasures`): the target's marks, and the source's (`sourceScopeId`, else the
    * dump's `scopeId`) when the source is a scope of this tenant on this host. An unknown
@@ -6774,7 +6783,7 @@ export interface ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; settingsDropped?: readonly string[] },
   ): Promise<StoreErasureReplay | void>;
 
   /**

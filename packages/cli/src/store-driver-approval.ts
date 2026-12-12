@@ -1,6 +1,6 @@
 /** Scriptable, person-only approval commands for already uploaded store-driver releases (D-65). */
 import { readFileSync, statSync } from 'node:fs';
-import { storeCatalogOperation } from '@substrat-run/contracts';
+import { STORE_SETTINGS_MAX_NAMESPACES, storeCatalogOperation, storeSettingsNamespace } from '@substrat-run/contracts';
 import {
   ControlPlaneError,
   type StoreDriverApprovalBody,
@@ -42,9 +42,11 @@ export function storeDriverReviewText(value: unknown, field: string): string {
 /** Validate the full body before the client sends it; no text is silently normalised. */
 export function validateStoreDriverApproval(value: unknown): StoreDriverApprovalBody {
   const body = record(value, 'approval');
-  // `foundation` (#3175) is stated by a driver that has one and left out by one that does not.
+  // `foundation` (#3175) is stated by a driver that has one and left out by one that does not;
+  // `settings` (D-100) by a release that implements the settings operations, `[]` when it takes no namespace.
   exactKeys(body, ['reason', 'sourceReferences', 'isolationReview', 'schema',
-    ...(Object.hasOwn(body, 'foundation') ? ['foundation'] : []), 'className', 'operations'], 'approval');
+    ...(Object.hasOwn(body, 'foundation') ? ['foundation'] : []), 'className', 'operations',
+    ...(Object.hasOwn(body, 'settings') ? ['settings'] : [])], 'approval');
   const reason = storeDriverReviewText(body.reason, 'reason');
   if (!Array.isArray(body.sourceReferences) || body.sourceReferences.length < 1 || body.sourceReferences.length > 64) {
     throw new Error('sourceReferences: expected 1–64 repository and commit pairs');
@@ -104,10 +106,16 @@ export function validateStoreDriverApproval(value: unknown): StoreDriverApproval
       body.operations.some((name) => typeof name !== 'string' || nonPrinting.test(name) || !storeCatalogOperation.safeParse(name).success)) {
     throw new Error('operations: expected at most 256 fixed catalog labels');
   }
+  const settings = body.settings;
+  if (settings !== undefined && (!Array.isArray(settings) || settings.length > STORE_SETTINGS_MAX_NAMESPACES ||
+      settings.some((name) => !storeSettingsNamespace.safeParse(name).success) || new Set(settings).size !== settings.length)) {
+    throw new Error(`settings: expected at most ${STORE_SETTINGS_MAX_NAMESPACES} settings namespaces ([a-z][a-z0-9-]{0,31}), each named once`);
+  }
   return {
     reason, sourceReferences, isolationReview, schema: body.schema,
     ...(foundation === undefined ? {} : { foundation: foundation as number }),
     className: body.className, operations: body.operations as string[],
+    ...(settings === undefined ? {} : { settings: settings as string[] }),
   };
 }
 
@@ -125,6 +133,11 @@ export function approvalFromFiles(input: {
   /** The release's foundation version (#3175); left out for a driver with none. */
   foundation?: string;
   className: string; operations: string[];
+  /**
+   * The settings namespaces the release takes (D-100): `[]` for one that implements the settings
+   * operations and takes none; left out for one that implements neither.
+   */
+  settings?: string[];
 }): StoreDriverApprovalBody {
   const integer = /^(?:0|[1-9][0-9]*)$/;
   if (!integer.test(input.schema)) throw new Error('schema: expected a non-negative integer');
@@ -136,11 +149,19 @@ export function approvalFromFiles(input: {
     schema: Number(input.schema),
     ...(input.foundation === undefined ? {} : { foundation: Number(input.foundation) }),
     className: input.className, operations: input.operations,
+    ...(input.settings === undefined ? {} : { settings: input.settings }),
   });
 }
 
 /** A foundation version as a listing prints it: `none` for a driver with none (#3175). */
 const foundationText = (foundation: number | null | undefined) => (foundation ?? 'none').toString();
+
+/**
+ * A settings fact as a listing prints it (D-100): the namespaces, `no namespace` for an empty list,
+ * and `none` for a release that records no settings fact.
+ */
+const settingsText = (settings: readonly string[] | null | undefined) =>
+  settings == null ? 'none' : settings.length === 0 ? 'no namespace' : settings.join(', ');
 
 export function approvalLines(result: StoreDriverApprovalResultView): string[] {
   const { approval, currentSchema, currentFoundation } = result;
@@ -148,6 +169,7 @@ export function approvalLines(result: StoreDriverApprovalResultView): string[] {
     `✓ approved ${approval.driver} ${approval.sha256} (approval ${approval.approvalId})`,
     `  schema ${approval.schema}; current good schema ${currentSchema ?? 'none'}`,
     `  foundation ${foundationText(approval.foundation)}; current good foundation ${foundationText(currentFoundation)}`,
+    `  settings ${settingsText(approval.settings)}`,
   ];
 }
 
@@ -156,7 +178,7 @@ export function approvalStatusLines(view: StoreDriverView): string[] {
   if (view.approvals.length === 0) return ['  approvals: none'];
   const lines = view.approvals.map((approval) => approval.revokedAt
     ? `  approval ${approval.approvalId} ${approval.sha256}: revoked ${approval.revokedAt} by ${approval.revokedBy}${approval.revokedEmergency ? ' (emergency)' : ''}; reason: ${approval.revokedReason}`
-    : `  approval ${approval.approvalId} ${approval.sha256}: live, approved ${approval.approvedAt} by ${approval.approvedBy}; schema ${approval.schema}, foundation ${foundationText(approval.foundation)}, class ${approval.className}, operations ${approval.operations.join(', ') || 'none'}`);
+    : `  approval ${approval.approvalId} ${approval.sha256}: live, approved ${approval.approvedAt} by ${approval.approvedBy}; schema ${approval.schema}, foundation ${foundationText(approval.foundation)}, class ${approval.className}, operations ${approval.operations.join(', ') || 'none'}, settings ${settingsText(approval.settings)}`);
   // The facts a move is judged against: a release with a lower schema or foundation is refused.
   const current = view.current && view.approvals.find((a) => a.sha256 === view.current!.sha256);
   if (current) lines.push(`  current good release ${current.sha256}: schema ${current.schema}, foundation ${foundationText(current.foundation)}`);
@@ -166,7 +188,8 @@ export function approvalStatusLines(view: StoreDriverView): string[] {
 export function uploadApprovalLine(driver: string, sha256: string): string {
   return `  upload alone does not make these bytes runnable; a staff person approves them with: ` +
     `substrat store-driver approve --driver ${driver} --sha256 ${sha256} --reason <reason> ` +
-    '--source-references <json-file> --isolation-review <json-file> --schema <n> [--foundation <n>] --class-name <Class> [--operation <name> ...]';
+    '--source-references <json-file> --isolation-review <json-file> --schema <n> [--foundation <n>] --class-name <Class> [--operation <name> ...] ' +
+    '[--settings <namespace> ... | --no-settings-namespaces]';
 }
 
 /** Resume every server page; a busy or lost hold can be retried with the same command. */

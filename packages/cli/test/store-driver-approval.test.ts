@@ -47,6 +47,10 @@ describe('store-driver approval CLI input', () => {
       // #3175: a driver with a foundation states it beside the schema; one without leaves it out.
       expect(approvalFromFiles({ ...files, foundation: '4' })).toEqual({ ...body(), foundation: 4 });
       for (const foundation of ['', '-1', '1.5', '04']) expect(() => approvalFromFiles({ ...files, foundation })).toThrow(/foundation/);
+      // D-100: the namespaces a release takes, `[]` for one that takes none; left out, it records no settings fact.
+      expect(approvalFromFiles({ ...files, settings: ['index', 'cap'] })).toEqual({ ...body(), settings: ['index', 'cap'] });
+      expect(approvalFromFiles({ ...files, settings: [] })).toEqual({ ...body(), settings: [] });
+      for (const settings of [['Index'], ['index', 'index']]) expect(() => approvalFromFiles({ ...files, settings })).toThrow(/settings/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -86,6 +90,12 @@ describe('store-driver approval CLI input', () => {
       expect(() => validateStoreDriverApproval({ ...body(), foundation })).toThrow(/foundation/);
     }
     expect(() => validateStoreDriverApproval({ ...body(), isolationReview: { ...body().isolationReview, extra: true } })).toThrow();
+    expect(validateStoreDriverApproval({ ...body(), settings: [] })).toEqual({ ...body(), settings: [] });
+    expect(validateStoreDriverApproval({ ...body(), settings: ['index'] })).toEqual({ ...body(), settings: ['index'] });
+    const tooMany = Array.from({ length: 17 }, (_, i) => `n${i}`);
+    for (const settings of [null, 'index', ['Index'], ['index', 'index'], [1], ['a'.repeat(33)], tooMany]) {
+      expect(() => validateStoreDriverApproval({ ...body(), settings }), JSON.stringify(settings)).toThrow(/settings/);
+    }
   });
 });
 
@@ -96,7 +106,10 @@ describe('store-driver approval CLI output and revoke continuation', () => {
     expect(approvalLines({ approval: approval(), currentSchema: null })).toEqual([
       `✓ approved graph ${sha256} (approval approval-1)`, '  schema 0; current good schema none',
       '  foundation none; current good foundation none',
+      '  settings none',
     ]);
+    expect(approvalLines({ approval: { ...approval(), settings: [] }, currentSchema: null })[3]).toBe('  settings no namespace');
+    expect(approvalLines({ approval: { ...approval(), settings: ['cap', 'index'] }, currentSchema: null })[3]).toBe('  settings cap, index');
     expect(approvalLines({ approval: { ...approval(), foundation: 3 }, currentSchema: 0, currentFoundation: 2 })[2])
       .toBe('  foundation 3; current good foundation 2');
     const lines = approvalStatusLines({ driver: 'graph', pins: [], current: { sha256, seq: 1, previousGoodSha256: null },
@@ -104,6 +117,7 @@ describe('store-driver approval CLI output and revoke continuation', () => {
     expect(lines).toHaveLength(3);
     expect(lines[0]).toContain('live');
     expect(lines[0]).toContain('schema 0, foundation 3');
+    expect(lines[0]).toContain('settings none');
     // The facts a move is judged against: the current good release's.
     expect(lines[2]).toBe(`  current good release ${sha256}: schema 0, foundation 3`);
     expect(lines[1]).toContain('revoked');

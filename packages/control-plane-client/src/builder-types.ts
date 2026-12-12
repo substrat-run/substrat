@@ -317,6 +317,11 @@ export interface StoreDriverApprovalBody {
   foundation?: number;
   className: string;
   operations: string[];
+  /**
+   * The settings namespaces the release takes (D-100); `[]` for one that implements the settings
+   * operations and takes none, left out by one that implements neither.
+   */
+  settings?: string[];
 }
 
 export interface StoreDriverApprovalView {
@@ -337,6 +342,12 @@ export interface StoreDriverApprovalView {
   foundation?: number | null;
   className: string;
   operations: string[];
+  /**
+   * The settings namespaces the release takes (D-100), sorted. Null when the approval records no
+   * settings fact, and on an approval written before the field existed; absent from an older control
+   * plane's answer.
+   */
+  settings?: string[] | null;
   revokedBy: string | null;
   revokedAt: string | null;
   revokedReason: string | null;

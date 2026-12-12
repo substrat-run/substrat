@@ -1,4 +1,5 @@
 import {
+  checkSettingsDocument,
   classifyPythonStoreModule,
   SCOPE_STORE_CANARY,
   STORE_CANARY_FIXTURE_FILE,
@@ -69,9 +70,9 @@ export function liveApprovalOf(approvals: StoreDriverApprovals, sha256: string):
 
 /**
  * A release's canary fixture (#2814), parsed: a store dump (`{ tables }`) that holds rows, at most
- * `STORE_CANARY_FIXTURE_MAX_ROWS` of them. A release that
- * ships none, or one that is not that, is refused (422): by the canary ensurer before it uploads
- * anything, and by the canary before it calls anything.
+ * `STORE_CANARY_FIXTURE_MAX_ROWS` of them, and the settings documents it gives (D-100), each one the
+ * platform would send. A release that ships none, or one that is not that, is refused (422): by the
+ * canary ensurer before it uploads anything, and by the canary before it calls anything.
  */
 export function canaryFixtureOf(bytes: Uint8Array | undefined): StoreCanaryFixture {
   const where = `driver_<package>/${STORE_CANARY_FIXTURE_FILE}`;
@@ -83,11 +84,15 @@ export function canaryFixtureOf(bytes: Uint8Array | undefined): StoreCanaryFixtu
     json = undefined;
   }
   const parsed = storeCanaryFixture.safeParse(json);
-  if (!parsed.success) throw new ControlPlaneError(422, `canary refused: ${where} is not a store dump ({ tables })`);
+  if (!parsed.success) throw new ControlPlaneError(422, `canary refused: ${where} is not a store dump ({ tables }, and settings documents by namespace)`);
   const rows = parsed.data.tables.reduce((n, t) => n + t.rows.length, 0);
   if (rows === 0) throw new ControlPlaneError(422, `canary refused: ${where} holds no rows`);
   if (rows > STORE_CANARY_FIXTURE_MAX_ROWS) {
     throw new ControlPlaneError(422, `canary refused: ${where} holds more than ${STORE_CANARY_FIXTURE_MAX_ROWS} rows`);
+  }
+  for (const [namespace, document] of Object.entries(parsed.data.settings ?? {})) {
+    const checked = checkSettingsDocument(document);
+    if (!checked.ok) throw new ControlPlaneError(422, `canary refused: ${where} gives namespace '${namespace}' a settings document the platform would not send: ${checked.reason}`);
   }
   return parsed.data;
 }
