@@ -8271,6 +8271,8 @@ export default {
         // platform mint under one of these base domains rides the wildcard.
         provisionHostname: provisionHostnameFor(env),
         platformBaseDomains: platformBaseDomains(env),
+        // A clean-room preview's hostname: only where PLATFORM_HOSTNAME_DOMAIN is set (TEST); unset, as before.
+        ...(env.PLATFORM_HOSTNAME_DOMAIN?.trim() ? { platformHostnameDomain: env.PLATFORM_HOSTNAME_DOMAIN.trim().toLowerCase() } : {}),
         // K-69 (#3540): a bind or a verify that leaves a custom domain owed a step makes it due on
         // the tenant's alarm, a minute on. Off, the scheduled pass takes the step.
         ...(tenantOwnsDueWork(env, 'hostname')

@@ -3322,6 +3322,17 @@ describe('control-plane API', () => {
     const del = await cj('/verticals/cleanroom/previews/pr-1', 'DELETE');
     expect(((await del.json()) as { deleted: string | null }).deleted).toBe(created.scopeId);
 
+    // TEST names its own hostname domain, and the preview is minted under it: under the base domain
+    // instead, the name belongs to production's router, which answers it 404.
+    const tapp = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run'],
+      platformHostnameDomain: 'test.substrat.run',
+    });
+    const inTest = await tapp.request('/verticals/cleanroom/previews', {
+      method: 'POST', headers: auth, body: JSON.stringify({ tag: 'pr-3', versionId: vId, empty: true }),
+    });
+    expect(((await inTest.json()) as { hostname: string }).hostname).toBe(`cleanroom-${tSlug}--pr-3.global.test.substrat.run`);
+
     // `empty` and a sourceScopeId are mutually exclusive — the request is refused, not guessed.
     const bad = await cj('/verticals/cleanroom/previews', 'POST', {
       tag: 'pr-2', versionId: vId, empty: true, sourceScopeId: scopeId.parse(ulid()),
