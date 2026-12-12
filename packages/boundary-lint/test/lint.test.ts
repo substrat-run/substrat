@@ -2064,3 +2064,62 @@ describe('R13 — a CSV joined by hand', () => {
     expect(r13([], { 'src/seed.ts': shape, 'test/module.test.ts': shape })).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// R14 — an app's pages call its own API through the generated client (D-95)
+// ---------------------------------------------------------------------------
+
+describe('R14 — a hand-written call to the app’s own API', () => {
+  const declaring = (out = 'app/src/api.generated.ts') =>
+    JSON.stringify({ name: '@acme/desk', type: 'module', substrat: { client: { model: 'spec/model.ts', operations: 'ops', out, name: 'Desk' } } });
+  const r14 = (files: Record<string, string>) => lint(project({ 'src/module.ts': 'export {};\n', ...files })).filter((v) => v.rule === 'R14');
+
+  it('refuses fetch, a socket and an event stream to /api in an app that declares a client, and reads nothing else', () => {
+    const found = r14({
+      'package.json': declaring(),
+      'app/src/screens.ts': [
+        "const a = await fetch('/api/tickets');",
+        'const b = new WebSocket(`/api/live?x=1`);',
+        "const c = new EventSource('/api/stream');",
+        "// fetch('/api/in-a-comment') is prose, not a call",
+        'const d = await fetch(url); const e = await fetch("/apiary"); const f = await fetch(\'/auth/login\');',
+        "const g = await myfetch('/api/not-fetch');",
+      ].join('\n'),
+      'app/src/api.generated.ts': "export const x = () => fetch('/api/tickets');\n",
+      'app/src/screens.test.ts': "await fetch('/api/tickets');\n",
+      'web/src/other.ts': "await fetch('/api/tickets');\n",
+    });
+    expect(found.map((v) => [v.file, v.line, v.warning])).toEqual([
+      ['app/src/screens.ts', 1, undefined],
+      ['app/src/screens.ts', 2, undefined],
+      ['app/src/screens.ts', 3, undefined],
+    ]);
+    expect(found[0]!.message).toContain('call it through the client generated in app/src/api.generated.ts');
+  });
+
+  it('only warns in an app that declares no client, under app/src', () => {
+    const found = r14({ 'package.json': VERTICAL_PKG, 'app/src/main.tsx': "fetch('/api/me');\n" });
+    expect(found).toEqual([expect.objectContaining({ file: 'app/src/main.tsx', line: 1, warning: true })]);
+    expect(found[0]!.message).toContain('declare `substrat.client`');
+  });
+
+  it('reads the source a client is written into, up to its src: web/src for web/src/lib', () => {
+    const found = r14({ 'package.json': declaring('web/src/lib/api.generated.ts'), 'web/src/views/List.tsx': "fetch('/api/x');\n" });
+    expect(found.map((v) => v.file)).toEqual(['web/src/views/List.tsx']);
+  });
+
+  it('admits a call in an allow block that says why, and refuses an allow line with no reason', () => {
+    const found = r14({
+      'package.json': declaring(),
+      'app/src/me.ts': [
+        '// boundary-lint-allow R14 /api/me is the host’s session read, not a declared operation',
+        "const me = await fetch('/api/me');",
+        '// boundary-lint-end R14',
+        '// boundary-lint-allow R14 —',
+        "const other = await fetch('/api/other');",
+        '// boundary-lint-end R14',
+      ].join('\n'),
+    });
+    expect(found.map((v) => [v.line, v.message.slice(0, 40)])).toEqual([[4, '`boundary-lint-allow R14` says no reason']]);
+  });
+});
