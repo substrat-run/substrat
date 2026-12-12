@@ -1183,6 +1183,10 @@ export const INDEX_VALUE_EXPORTS = [
   'peerSubjectRef',
   'peerVerticalSpellings',
   'pendingCopyKeepAliveParams',
+  // K-63: the people-master record on a peer binding, written by both adapters' `setPeerBinding`, and the
+  // rule an enforcing directory refuses an unbound master's call by (adapter-cloudflare's `readPeerCallTarget`).
+  'peopleColumnAfter',
+  'peopleMasterUnbound',
   // #3108: the principal a persona is seated as in a deployed preview, stable across pushes.
   'personaPrincipal',
   // #3316: whether a statement split is the whole call — the scope-work meter splits a batch
