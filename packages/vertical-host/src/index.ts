@@ -153,6 +153,8 @@ import {
   PARENT_REQUEST_ID_HEADER,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
+  PEER_CALL_ONE_OWNER,
+  PEER_CALL_OWNER_HEADER,
   TRACEPARENT_HEADER,
   type ScopeId,
   type TenantId,
@@ -1766,13 +1768,14 @@ export interface PlatformSurfaceDeps<Env> {
    * the person it names admitted as their own sign-in would be, or found bound here by an app that
    * owns its people (D-96). `workerDoor`'s `platform` supplies it when the worker names `people` or
    * `delegations`. Omit ⇒ every such call is refused (403): this app takes no calls for a person.
-   * The caller is the platform's, never the body's.
+   * The caller is the platform's, never the body's, and so is `facts`.
    */
   delegatedPeer?: (
     env: Env,
     node: { tenantId: TenantId; scopeId: ScopeId },
     caller: VerticalCaller,
     token: string,
+    facts?: DelegatedPeerFacts,
   ) => Promise<DelegatedPeerAnswer>;
 
   /**
@@ -1781,6 +1784,15 @@ export interface PlatformSurfaceDeps<Env> {
    * own domain errors; the platform routes here never need it.
    */
   mapError?: (err: unknown) => { status: number; message: string } | undefined;
+}
+
+/**
+ * What the router says about a call for a person beside it, read off its request (D-96). `oneOwner`:
+ * the registry says one owner holds the calling app and this one (`PEER_CALL_OWNER_HEADER`), so an
+ * app that owns its people may let the call write. Absent from a router from before: the call reads.
+ */
+export interface DelegatedPeerFacts {
+  oneOwner?: true;
 }
 
 /**
@@ -3297,7 +3309,9 @@ export function mountPlatformSurface<Env extends object>(
         result = await host.verticalInvokeLocal!(caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
       } else {
         if (!deps.delegatedPeer) throw substratError('forbidden', 'this app does not take calls for a person');
-        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token);
+        // D-96: the router's word, on the request it built; only `one` is a fact, anything else none.
+        const oneOwner = c.req.header(PEER_CALL_OWNER_HEADER) === PEER_CALL_ONE_OWNER;
+        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token, oneOwner ? { oneOwner: true } : {});
         if (!admitted.admitted) {
           // The reason is for the operator, on this line; the caller learns only that it was refused.
           console.warn(JSON.stringify({ host: 'peer-on-behalf-refused', ...node, caller: body.caller.vertical, reason: admitted.reason }));
