@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -3054,8 +3055,14 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly readSignalLimits: ReadSignalLimits;
   /** #4591: the directory's connection as signals watch it, and the raw one; null with signals off. */
   private directoryWatch: { readonly connection: WatchedConnection; readonly raw: Database.Database } | null = null;
-  /** #4591: the read being recorded now, for the directory's statements (one scope's run at a time records). */
-  private directoryRecorder: ReadRecord | null = null;
+  /**
+   * #4591: the read being recorded now, for the statements of the run that records it — on the
+   * directory and on the scope alike. It follows the run's async context rather than sitting in a
+   * field, because watched runs of different scopes interleave across an `await` (each scope's actor
+   * serialises only its own), and one host-wide slot would hand one scope's directory reads to
+   * another's record, or to none.
+   */
+  private readonly recordingRead = new AsyncLocalStorage<ReadRecord>();
   /** #4591: the read tables sockets were opened with, by hash. */
   private readonly readTables = new Map<string, ReadTable>();
   /**
@@ -3144,10 +3151,11 @@ export class SqliteScopeHost implements ScopeHost {
       // #4591: before anything holds the directory, so every statement on it is seen.
       if (this.readSignals) {
         const connection = watchConnection(directory, DIRECTORY_TABLES, {
-          wrote: (tables) => {
+          // Outside the recorded read: the pass a write queues is not part of it.
+          wrote: (tables) => this.recordingRead.exit(() => {
             for (const rt of this.scopes.values()) if (rt.signals) noteScopeWrite(rt.signals, tables);
-          },
-          recording: () => this.directoryRecorder,
+          }),
+          recording: () => this.recordingRead.getStore() ?? null,
         });
         this.directoryWatch = { connection, raw: directory };
         this.directory = connection.db;
@@ -8895,17 +8903,13 @@ export class SqliteScopeHost implements ScopeHost {
         const record = emptyRecord();
         (record.tables as Set<string>).add(DIRECTORY_ROLES);
         records.set(read.id, record);
-        const was = { current, scope: signals!.recorder, directory: this.directoryRecorder };
+        const was = current;
         current = { record, stop: watch!.stop };
-        signals!.recorder = record;
-        this.directoryRecorder = record;
         const before = tally.rows;
         try {
-          return await fn();
+          return await this.recordingRead.run(record, fn);
         } finally {
-          current = was.current;
-          signals!.recorder = was.scope;
-          this.directoryRecorder = was.directory;
+          current = was;
           rows.set(read.id, tally.rows - before);
         }
       };
@@ -9080,14 +9084,13 @@ export class SqliteScopeHost implements ScopeHost {
       notes: new WriteNotes(crypto.randomUUID()),
       raw,
       sockets: new Set<NodeSignalSocket>(),
-      recorder: null,
       quiet: 0,
       wroteWhileQuiet: false,
     } as Omit<ScopeSignals, 'session' | 'connection'> as ScopeSignals;
     const mutable = signals as { -readonly [K in keyof ScopeSignals]: ScopeSignals[K] };
     mutable.connection = watchConnection(raw, '', {
-      wrote: (tables) => noteScopeWrite(signals, tables),
-      recording: () => signals.recorder,
+      wrote: (tables) => this.recordingRead.exit(() => noteScopeWrite(signals, tables)),
+      recording: () => this.recordingRead.getStore() ?? null,
     });
     mutable.session = new ReadSignalSession({
       on: () => this.readSignals,
@@ -19148,8 +19151,6 @@ interface ScopeSignals {
   /** The connection the notes do not wrap. */
   readonly raw: Database.Database;
   readonly sockets: Set<NodeSignalSocket>;
-  /** The read being recorded now, for this scope's statements. */
-  recorder: ReadRecord | null;
   /** Inside a run of reads rolled back, whose writes queue no pass. */
   quiet: number;
   /** A write met while quiet: one pass is queued when it ends, a spare pass and never a missed one. */
