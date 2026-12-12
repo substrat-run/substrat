@@ -66,7 +66,22 @@ A purge horizon's grant is scope-wide, and narrower than it reads: a key the sys
 principal holds only for a purge is refused to it everywhere except the purge sweep's own
 call of that operation, one entity at a time, on an entity still in the bin past its horizon.
 
-## 6. Offered to bound installs — what an app using a contract may do here
+## 6. Other apps — what each may do here
+
+Each is another app of the SAME tenant, calling through the platform as
+`vertical:<slug>`. It holds the permissions
+shown on every instance of this app from provisioning on, and no others: a key
+removed here stops being held on every instance at the first call after the promote
+(#2263). It may invoke only the operations shown (none: it may only receive). A tenant
+switches one off per scope with `revokeFromPeer`. A call it makes for a person, with a
+token this app verifies itself, runs as that person within the Delegations section
+below, and is admitted only while this app is admitted here and switched on (#3161).
+
+| App | Declared by | May invoke | Holds |
+| --- | --- | --- | --- |
+| `notes` | `@substrat-run/demo-todo` | — none (name only) — | nothing |
+
+## 7. Offered to bound installs — what an app using a contract may do here
 
 Each is a contract this app offers. Which app calls is not decided here: a tenant binds an
 install of an app that USES the contract to an instance of this one, and that install, calling
@@ -79,7 +94,7 @@ switches a bound app off per scope with `revokeFromPeer`, as it does a peer.
 | `@substrat/identity.person@1` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person` | `people:resolve` |
 | `@todo/lists@1` | `@substrat-run/demo-todo` | `todo/vouch-access` | `people:vouch` |
 
-## 7. Delegations — which apps may act for a person here
+## 8. Delegations — which apps may act for a person here
 
 Each is another app of the SAME tenant, calling as a person signed in to it, with a token
 the team's auth-server exchanged for that person. The call runs as the person: the keys
@@ -94,7 +109,7 @@ contract may act with its keys, on a peer call, and only while that binding stan
 | --- | --- | --- | --- |
 | an install bound here for `@todo/lists@1` | `@substrat-run/demo-todo` | `list:contribute` | `peer` |
 
-## 8. Operations — which key each checks
+## 9. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
 proof walk lists this module's keys only; a composed module's key it reaches is declared by
@@ -137,7 +152,7 @@ shapes.
 | `todo/unarchive-list` | `list:archive` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/vouch-access` | `people:vouch` | the scope | `@substrat-run/demo-todo` |
 
-## 9. Not covered by this artifact
+## 10. Not covered by this artifact
 
 - **The grants themselves** — per-principal, per-entity, minted at runtime with
   random ULIDs. Only their shapes above are representable deterministically.
