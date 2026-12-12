@@ -4225,6 +4225,23 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover?.scopesBehind(tenantId) ? this.scopeStep(tenantId, async () => read()) : read();
   }
 
+  /**
+   * K-68 step 3f: the tenant's own row as a judgment in a scope step reads it. Where the row is its object's
+   * (the eighteenth family) it is read there, so no judgment of a cut-over tenant needs this directory's copy
+   * of it, which 3f drops; else from this copy. Level either way: the step drained what the object owed.
+   */
+  private async tenantJudged(tenantId: string): Promise<Tenant | undefined> {
+    if (!this.tenantRowCutOver(tenantId)) return this.readTenant(tenantId);
+    const row = await this.tenantRowRead(tenantId);
+    return row ? this.mapTenant(row) : undefined;
+  }
+
+  /** K-68 step 3f: one tenant's scopes as a judgment in a scope step reads them: its object's where they are its object's, else this copy's. */
+  private async scopesJudged(tenantId: string, filter: { status?: string[] } = {}): Promise<ScopeRow[]> {
+    if (!this.scopesCutOver(tenantId)) return listScopesIn(this.sql, { ...filter, tenantId });
+    return this.scopeRead<ScopeRow[]>(tenantId, { kind: 'scopes', filter: { ...filter, tenantId } });
+  }
+
   /** Throw if absent; else UPDATE and return the previous status, which `audit`'s `before` records. */
   setTenantStatus(tenantId: string, status: TenantStatus, audit?: AdminEntryInput): string | Promise<string> {
     const armDeleting = (before: string, now: number): string => {
@@ -4240,7 +4257,12 @@ export class ControlPlaneDO extends DurableObject {
     if (this.lifecycleCutOver(tenantId)) {
       // K-68: counted in the tenant's object first, judged here in the same exclusive step; the row is written there too, or rides the write.
       return this.scopeStep(tenantId, async () => {
-        const before = this.judgeTenantStatus(tenantId, status);
+        // K-68 step 3f: judged on the rows its object holds, where they are its object's.
+        const held = await this.tenantJudged(tenantId);
+        const fenced = held?.status === 'deleting' && status !== 'deleting' && this.scopesCutOver(tenantId)
+          ? (await this.scopesJudged(tenantId)).find((s) => (s as ScopeRow & { stores_fenced_at?: string | null }).stores_fenced_at && s.status !== 'reaped') ?? null
+          : undefined;
+        const before = this.judgeTenantStatus(tenantId, status, held, fenced);
         const now = Date.now();
         await this.lifecycleFirst(tenantId, {
           kind: 'tenantStatus', status, deletingAt: deletingAt(now), row: this.tenantRowCutOver(tenantId),
@@ -4259,9 +4281,18 @@ export class ControlPlaneDO extends DurableObject {
     return armDeleting(before, now);
   }
 
-  /** Whether the tenant may take `status` now: its status as it stands, or the refusal thrown. */
-  private judgeTenantStatus(tenantId: string, status: TenantStatus): string {
-    const before = this.readTenant(tenantId);
+  /**
+   * Whether the tenant may take `status` now: its status as it stands, or the refusal thrown. A cut-over
+   * tenant's step hands in its row and its first fenced scope as its object holds them (`held`, `fenced`;
+   * K-68 step 3f); otherwise both are read from this copy.
+   */
+  private judgeTenantStatus(
+    tenantId: string,
+    status: TenantStatus,
+    held: Tenant | undefined = this.readTenant(tenantId),
+    fenced?: { scope_id: string } | null,
+  ): string {
+    const before = held;
     if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
     // `reaped` is terminal and destroys data — unreachable here, only ever set by
     // reapTenant, so a plain status flip cannot forge a tombstone over live data
@@ -4272,13 +4303,16 @@ export class ControlPlaneDO extends DurableObject {
       );
     }
     if (before.status === 'deleting' && status !== 'deleting') {
-      // K-68 step 3e: fenced on the scopes' stores fence, read from this copy.
-      this.refuseWhileScopesBehind(tenantId);
-      const fenced = this.sql.exec(
-        "SELECT scope_id FROM scopes WHERE tenant_id = ? AND stores_fenced_at IS NOT NULL AND status <> 'reaped' LIMIT 1",
-        tenantId,
-      ).toArray()[0] as { scope_id: string } | undefined;
-      if (fenced) throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: ${storesFencedRefusal(fenced.scope_id)}`);
+      // K-68 step 3e: fenced on the scopes' stores fence, read from this copy unless the step handed it in.
+      let found = fenced;
+      if (found === undefined) {
+        this.refuseWhileScopesBehind(tenantId);
+        found = (this.sql.exec(
+          "SELECT scope_id FROM scopes WHERE tenant_id = ? AND stores_fenced_at IS NOT NULL AND status <> 'reaped' LIMIT 1",
+          tenantId,
+        ).toArray()[0] as { scope_id: string } | undefined) ?? null;
+      }
+      if (found) throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: ${storesFencedRefusal(found.scope_id)}`);
     }
     if (before.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and cannot change status`);
     return before.status;
@@ -4370,15 +4404,14 @@ export class ControlPlaneDO extends DurableObject {
    * the name read here.
    */
   setTenantName(tenantId: string, name: string, audit?: AdminEntryInput): string | Promise<string> {
-    const held = (): Tenant => {
-      const before = this.readTenant(tenantId);
+    const held = (before: Tenant | undefined = this.readTenant(tenantId)): Tenant => {
       if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
       return before;
     };
     const entry = (before: Tenant) => audit && { ...audit, before: { name: before.name } };
     if (this.tenantRowCutOver(tenantId)) {
       return this.scopeStep(tenantId, async () => {
-        const before = held();
+        const before = held(await this.tenantJudged(tenantId));
         if (before.name !== name) await this.tenantRowFirst(tenantId, { kind: 'name', name, audit: cutoverEntryOf(entry(before)) });
         return before.name;
       });
@@ -4596,8 +4629,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   private putStore(table: StoreTable, what: string, row: StoreInsert, audit?: AdminEntryInput): { kind: string; ref: string } | Promise<{ kind: string; ref: string }> {
-    const judge = () => {
-      const tenant = this.sql.exec('SELECT status FROM tenants WHERE tenant_id = ?', row.tenantId).toArray()[0] as { status: string } | undefined;
+    const judge = (tenant: { status: string } | undefined = this.readTenant(row.tenantId)) => {
       if (!tenant) throw substratError('not_found', `cannot provision ${what} under unknown tenant: ${row.tenantId}`);
       if (tenant.status !== 'active') {
         throw substratError('conflict', `cannot provision ${what} under non-active tenant (status: ${tenant.status}): ${row.tenantId}`);
@@ -4607,7 +4639,7 @@ export class ControlPlaneDO extends DurableObject {
     if (this.recordsCutOver(row.tenantId, table)) {
       // One step: the status judged here still holds when the object records the store.
       return this.scopeStep(row.tenantId, async () => {
-        judge();
+        judge(await this.tenantJudged(row.tenantId));
         return this.recordFirst<{ kind: string; ref: string }>(row.tenantId, { kind: 'store', table, row, audit: entry });
       });
     }
@@ -4841,11 +4873,9 @@ export class ControlPlaneDO extends DurableObject {
     return holder !== null && holder !== tenantId;
   }
 
-  /** A scope is provisioned under an active tenant only (the tenant's record is this directory's). */
-  private judgeProvisionTenant(tenantId: string): void {
-    const tenantRow = this.sql
-      .exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId)
-      .toArray()[0] as { status: string } | undefined;
+  /** A scope is provisioned under an active tenant only: `held` is its row (this copy's, or for a cut-over tenant its object's). */
+  private judgeProvisionTenant(tenantId: string, held: { status: string } | undefined = this.readTenant(tenantId)): void {
+    const tenantRow = held;
     if (!tenantRow) {
       throw substratError('conflict', `cannot provision scope under unknown tenant: ${tenantId}`);
     }
@@ -4883,7 +4913,7 @@ export class ControlPlaneDO extends DurableObject {
    */
   private provisionScopeFirst(tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string): Promise<boolean> {
     return this.scopeStep(tenantId, async () => {
-      this.judgeProvisionTenant(tenantId);
+      this.judgeProvisionTenant(tenantId, await this.tenantJudged(tenantId));
       // The object holds only this tenant's scopes, so an id another tenant holds is judged here.
       if (this.scopeIdHeldElsewhere(tenantId, scopeId)) return false;
       const servingRef = this.inheritedServingRef(record);
@@ -5216,6 +5246,9 @@ export class ControlPlaneDO extends DurableObject {
   private scopeCutOverTenant(scopeId: string, method: string, named: string | null | undefined): string | null {
     this.holdScopeToTenant(scopeId, method, named);
     if (!this.directoryCutover) return null;
+    // K-68 step 3f: a call naming a tenant whose scopes are its object's is routed by the name. The object
+    // answers only for a scope of its own tenant, so nothing here needs this copy's row of it.
+    if (named && this.scopesCutOver(named)) return named;
     const tenantId = scopeTenantIn(this.sql, scopeId);
     return tenantId !== null && this.scopesCutOver(tenantId) ? tenantId : null;
   }
@@ -5292,10 +5325,14 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover?.cutOverFor(tenantId, HOSTNAMES) ?? false;
   }
 
-  /** The cut-over tenant `hostname` is bound in, or null when its binding is written here. */
-  private hostnameCutOverTenant(hostname: string): string | null {
+  /**
+   * The cut-over tenant `hostname` is bound in, or null when its binding is written here. K-68 step 3f: a
+   * name this copy neither holds nor routes is routed by the tenant the call names (`named`), where that
+   * tenant's bindings are its object's; the object answers only for a name of its own.
+   */
+  private hostnameCutOverTenant(hostname: string, named?: string | null): string | null {
     if (!this.directoryCutover) return null;
-    const tenantId = hostnameTenantIn(this.sql, hostname);
+    const tenantId = hostnameTenantIn(this.sql, hostname) ?? (named && this.hostnamesCutOver(named) ? named : null);
     return tenantId !== null && this.hostnamesCutOver(tenantId) ? tenantId : null;
   }
 
@@ -6136,8 +6173,9 @@ export class ControlPlaneDO extends DurableObject {
       if (routed !== null && routed !== h.tenantId) await this.directoryCutover!.catchUpScopes(routed);
       const copy = this.readHostname(h.hostname);
       if (copy && copy.tenant_id !== h.tenantId) await this.directoryCutover!.catchUpScopes(copy.tenant_id);
-      // This copy of the binding tenant's scopes is level (`scopeStep`): an unknown scope releases nothing.
-      if (!readScopeRecordIn(this.sql, h.tenantId, h.scopeId)) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
+      // The binding tenant's scope, as its object holds it where its scopes are cut over (3f), else this copy,
+      // level here (`scopeStep`): an unknown scope releases nothing.
+      if (!(await this.getScopeRecord(h.tenantId, h.scopeId))) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
       const release = this.hostnameHolderToRelease(h);
       if (release) {
         const owner = { tenantId: release.tenant_id, scopeId: release.scope_id };
@@ -6175,7 +6213,7 @@ export class ControlPlaneDO extends DurableObject {
    */
   setHostnameStatus(hostname: string, status: string, note: string | null, audit?: AdminEntryInput): boolean | Promise<boolean> {
     const entry = (audit ?? null) as unknown as HostnameAdminEntry | null;
-    const cut = this.hostnameCutOverTenant(hostname);
+    const cut = this.hostnameCutOverTenant(hostname, audit?.tenantId);
     if (cut !== null) return this.scopeStep(cut, () => this.hostnameFirst<boolean>(cut, { kind: 'status', hostname, status, note, audit: entry }));
     return this.auditedHostnameUpdate(() => setHostnameStatusIn(this.hostnameStore(), hostname, status, note, entry), audit);
   }
@@ -6218,7 +6256,7 @@ export class ControlPlaneDO extends DurableObject {
     // A poll that changes nothing is not an event, so the reconcile sweep does not flood the
     // admin log with no-op rows every interval (`setHostnameIssuanceIn`). No records are stored as NULL.
     const entry = (audit ?? null) as unknown as HostnameAdminEntry | null;
-    const cut = this.hostnameCutOverTenant(hostname);
+    const cut = this.hostnameCutOverTenant(hostname, audit?.tenantId);
     if (cut !== null) return this.scopeStep(cut, () => this.hostnameFirst<boolean>(cut, { kind: 'issuance', hostname, fields, audit: entry }));
     return this.auditedHostnameUpdate(() => setHostnameIssuanceIn(this.hostnameStore(), hostname, fields as HostnameIssuance, entry), audit);
   }
@@ -6234,7 +6272,7 @@ export class ControlPlaneDO extends DurableObject {
     owner?: { tenantId: string; scopeId: string },
     audit?: AdminEntryInput,
   ): RemovedHostname | null | Promise<RemovedHostname | null> {
-    const cut = this.hostnameCutOverTenant(hostname);
+    const cut = this.hostnameCutOverTenant(hostname, owner?.tenantId ?? audit?.tenantId);
     if (cut !== null) {
       return this.scopeStep(cut, () => this.hostnameFirst<RemovedHostname | null>(cut, {
         kind: 'delete', hostname, owner: owner ?? null, audit: (audit ?? null) as unknown as HostnameAdminEntry | null,
@@ -7978,12 +8016,17 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   private async meterRowsOf(tenantId: string, rows: MeterRows): Promise<MeterRows> {
-    const [held, storage] = await Promise.all([
+    const [held, storage, tenant, scopes] = await Promise.all([
       this.directoryCutover!.tupleRead<EntitlementRow[]>(tenantId, { kind: 'entitlements' }),
       this.storageCutOver(tenantId) ? this.storageRead<StorageMeterRows>(tenantId, { kind: 'meter' }) : null,
+      // K-68 step 3f: its own row and its scopes from its object too, where they are its object's.
+      this.tenantRowCutOver(tenantId) ? this.tenantRowRead(tenantId) : undefined,
+      this.scopesCutOver(tenantId) ? this.scopeRead<ScopeRow[]>(tenantId, { kind: 'scopes', filter: { tenantId } }) : null,
     ]);
     return {
       ...rows,
+      ...(tenant !== undefined ? { tenants: tenant ? [{ tenant_id: tenant.tenant_id, slug: tenant.slug, status: tenant.status }] : [] } : {}),
+      ...(scopes ? { scopes: scopes.map((s) => ({ tenant_id: tenantId, status: s.status, archived_from_status: s.archived_from_status ?? null })) } : {}),
       entitlements: held.map((e) => ({ tenant_id: tenantId, entitlement_key: e.entitlement_key, plan: e.plan, expires_at: e.expires_at })),
       ...storage,
     };
@@ -8340,6 +8383,9 @@ export class ControlPlaneDO extends DurableObject {
       console.warn(JSON.stringify({ msg: 'directory: a connection call named no tenant', method }));
     }
     if (!this.directoryCutover) return null;
+    // K-68 step 3f: a call naming a tenant whose connections are its object's is routed by the name. The
+    // object answers only for a connection of its own tenant, so nothing here needs this copy's row of it.
+    if (named !== undefined && this.connectionsCutOver(named)) return named;
     const tenantId = connectionTenantIn(this.sql, id);
     return tenantId !== null && this.connectionsCutOver(tenantId) ? tenantId : null;
   }
@@ -8717,8 +8763,9 @@ export class ControlPlaneDO extends DurableObject {
    * K-68 step 3e, the eighth family: a grant of a tenant whose flip froze its connection grants in (and
    * with them its connections and tuples, which moved before them), judged and written first in its
    * object: the connection as the object holds it, the record, at a tenant node the tuple, and the admin
-   * row, in one transaction there, then the fallback here. Only a scope node's scope is still this
-   * directory's: it is read here and handed in, in one exclusive step (`exclusive`), so no move of the
+   * row, in one transaction there, then the fallback here. A scope node's scope is read where its
+   * tenant's scopes are held (the object's once its scopes are, K-68 step 3f) and handed in, in one
+   * exclusive step (`exclusive`), so no move of the
    * scope lands between the read and the object's write. A connection this directory routes to another
    * tenant is refused here, in the words the object would use if it held it.
    */
@@ -8730,9 +8777,8 @@ export class ControlPlaneDO extends DurableObject {
       }
       let scopeVertical: string | null = null;
       if (row.scopeId) {
-        // The ninth family: a cut-over tenant's scopes are its object's; this copy is brought level first.
-        if (this.scopesCutOver(row.tenantId)) await this.directoryCutover!.catchUpScopes(row.tenantId);
-        const scope = readScopeRecordIn(this.sql, row.tenantId, row.scopeId);
+        // The ninth family: a cut-over tenant's scopes are its object's, read there (3f), not on this copy.
+        const scope = await this.getScopeRecord(row.tenantId, row.scopeId);
         if (!scope) throw substratError('not_found', `unknown scope ${row.scopeId} in tenant ${row.tenantId}`);
         scopeVertical = scope.vertical ?? null;
       }
