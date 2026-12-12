@@ -61,6 +61,18 @@ describe('a create is not a field bag (#4610)', () => {
     expect(() => define({ 'app/create-organization': { ...CREATE, derive: 'create' } })).not.toThrow();
   });
 
+  it('loads a derived create over a natural key, which answers the row holding it rather than writing over it', () => {
+    const labelCreate = {
+      permission: 'app:use',
+      input: z.object({ name: z.string(), colour: z.string().optional(), note: z.string().optional() }),
+      output: entities.label.fields,
+      emits: emits('label', 'app.label-created'),
+      http: { method: 'POST', path: '/labels' },
+      derive: 'create',
+    } as const;
+    expect(() => define({ 'app/create-label': labelCreate })).not.toThrow();
+  });
+
   it.each([
     ['one required column', CREATE],
     [

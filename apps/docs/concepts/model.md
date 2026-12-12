@@ -475,7 +475,10 @@ Every one of these is a compile error, not a lint:
 - **a field-bag update declares `concurrency`** — an input with one required field naming
   the row and every other field optional over that entity's own columns is the shape that
   loses updates, and one with no `concurrency` is refused at module load, the same way a
-  bare-array list output is
+  bare-array list output is. "Naming the row" means the entity's id (`id`, `<entity>Id`, or the
+  `idFrom` of a permission narrowed to it) or its natural key. A create has the same shape and
+  is not refused: a `derive: 'create'`, or an input carrying neither, adds a row whose id the
+  platform mints, so there is no earlier version to overwrite
 - **an entity-narrowed check takes its id once**: an operation whose `permission` is
   `{ entity, idFrom }` may not take a second input field that spells the same id, so
   `{ dealId, deal_id }` beside `idFrom: 'dealId'` is refused at module load, and so is `dealId`
