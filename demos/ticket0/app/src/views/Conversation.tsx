@@ -11,7 +11,7 @@
  *   3. the assistant is staff — `MessageRow` treats it like a person, and only its
  *      DRAFT gets the special card (`DraftCard`).
  */
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { Capabilities, View } from '../App.js';
 import type { Session } from '../api.js';
 import {
@@ -20,51 +20,28 @@ import {
   type AgentProfile,
   type Contact,
   type Conversation,
-  type Message,
   type Ticket0Client,
 } from '../api.js';
 import { agentName, agents, assignableStaff } from '../agents.js';
 import { everyPage } from '../staff.js';
-import { contactsWith, isAnonymous, nameOf } from '../contacts.js';
-import { useLiveReload } from '../live.js';
-import { PACE } from '../pace.js';
-import { latestOnly } from '../sequence.js';
+import { isAnonymous, nameOf } from '../contacts.js';
+import { LIVE_MODE } from '../live-mode.js';
 import { Avatar, EventDivider, OwnerPicker, StateBadge, Unassigned, ago, clock } from '../ui.js';
+import {
+  useConversationData,
+  type ConversationTag,
+  type Csat,
+  type DeskTag,
+  type MessageWithCitations,
+  type Participant,
+  type Turn,
+  type Usage,
+  type WidgetSession,
+} from './conversation-data.js';
+import { useLegacyConversationData } from './legacy/conversation-data.js';
 
-interface Turn {
-  id: string;
-  message_id: string | null;
-  model: string;
-  confidence: number | null;
-  outcome: 'drafted' | 'answered' | 'escalated' | 'failed';
-  /** Why, when `outcome` is `failed`. */
-  error: string | null;
-  citations: { id: string; title: string; url: string; headingPath: string }[];
-}
-
-/** What `list-messages` actually returns: the row plus its resolved citations. */
-type MessageWithCitations = Message & {
-  citations: { id: string; title: string; url: string; headingPath: string }[];
-};
-
-interface Usage {
-  total: string;
-  currency: string;
-  lines: { meterKey: string; qty: string; unitPrice: string; amount: string }[];
-}
-
-/** What `widget-session` returns: the browser behind a widget conversation, or nothing. */
-type WidgetSession = Awaited<ReturnType<typeof api.widgetSession>>['session'];
-
-/** The tags on this conversation, and the desk's whole vocabulary behind the input. */
-type ConversationTag = Awaited<ReturnType<typeof api.listConversationTags>>['tags'][number];
-type DeskTag = Awaited<ReturnType<typeof api.listTags>>['tags'][number];
-
-/** The rating the customer left, read back by the people it is about. */
-type Csat = Awaited<ReturnType<typeof api.getCsat>>['csat'];
-
-/** Who is on the conversation (#1086): ids and roles, named through the directories. */
-type Participant = Awaited<ReturnType<typeof api.listParticipants>>['participants'][number];
+/** Chosen once: a page never changes path while it is open (`live-mode.ts`). */
+const useConversation = LIVE_MODE === 'feed' ? useLegacyConversationData : useConversationData;
 
 export function ConversationView({
   id,
@@ -77,79 +54,17 @@ export function ConversationView({
   session: Session;
   go: (v: View) => void;
 }) {
-  const [conv, setConv] = useState<Conversation | null>(null);
-  const [messages, setMessages] = useState<MessageWithCitations[]>([]);
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [usage, setUsage] = useState<Usage | null>(null);
-  const [visitor, setVisitor] = useState<WidgetSession>(null);
-  const [tags, setTags] = useState<ConversationTag[]>([]);
-  const [vocabulary, setVocabulary] = useState<DeskTag[]>([]);
-  const [csat, setCsat] = useState<Csat>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { conv, messages, turns, usage, visitor, tags, vocabulary, csat, who, participants, people, error: readError, after } =
+    useConversation(id, caps?.money);
+  /** Why the last thing done here was refused. A failed read says so through `readError`. */
+  const [actError, setActError] = useState<string | null>(null);
+  const error = actError ?? readError;
   const [busy, setBusy] = useState(false);
-  const [who, setWho] = useState<Contact | undefined>(undefined);
-  const [participants, setParticipants] = useState<Participant[]>([]);
-  /** The contact directory, so a CC's or a third party's id has a name (#1086). */
-  const [people, setPeople] = useState<Map<string, Contact>>(new Map());
   /**
    * The desk's staff — what turns a ULID into a name. The owner picker is offered
    * `assignableStaff` of it, which is the same map minus the assistant.
    */
   const [staff, setStaff] = useState<Map<string, AgentProfile>>(new Map());
-
-  // A poll and a push can both be reading; only the latest may write (`sequence.ts`).
-  const reads = useRef(latestOnly()).current;
-  const load = useCallback(async () => {
-    const isLatest = reads();
-    try {
-      const [c, m, t, tg, vocab, rating, on] = await Promise.all([
-        api.getConversation({ conversationId: id }),
-        api.listMessages({ conversationId: id }),
-        api.listTurns({ conversationId: id }),
-        api.listConversationTags({ conversationId: id }),
-        api.listTags(),
-        // The staff half of `submit-csat`. Null for an unrated conversation, which
-        // is most of them — the card is simply absent rather than empty.
-        api.getCsat({ conversationId: id }),
-        api.listParticipants({ conversationId: id }),
-      ]);
-      if (!isLatest()) return;
-      setConv(c);
-      // Everyone this conversation names, resolved even when the directory's page missed
-      // them: the customer, every participant, and whoever wrote or was forwarded to.
-      const directory = await contactsWith([
-        c.contact_id,
-        ...on.participants.map((p) => p.contact_id),
-        ...m.entries.flatMap((x) => [x.author_contact_id, x.third_party_contact_id]),
-      ]);
-      if (!isLatest()) return;
-      setWho(directory.get(c.contact_id));
-      // A copy: the directory is one shared, growing Map, and React compares by reference.
-      setPeople(new Map(directory));
-      setParticipants(on.participants);
-      setMessages(m.entries as MessageWithCitations[]);
-      setTurns(t.entries as Turn[]);
-      setTags(tg.tags);
-      setVocabulary(vocab.tags);
-      setCsat(rating.csat);
-      // Only a widget conversation has a browser behind it; an email one is not asked.
-      const visitor = c.channel === 'widget' ? (await api.widgetSession({ conversationId: id })).session : null;
-      if (!isLatest()) return;
-      setVisitor(visitor);
-      // Constraint 2: the cost read is only attempted when the caller holds the key,
-      // and a refusal leaves `usage` null — which is what makes the card absent.
-      if (caps?.money) {
-        const usage = (await api.usageSummary({ conversationId: id })) as Usage;
-        if (isLatest()) setUsage(usage);
-      }
-    } catch (e) {
-      if (isLatest()) setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [id, caps?.money, reads]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   // The directory, once. It is not part of `load()` because it does not change when
   // the conversation does, and a five-second poll re-reading the staff list would be
@@ -158,24 +73,14 @@ export function ConversationView({
     void agents().then(setStaff);
   }, []);
 
-  // Faster than the inbox: somebody reading one conversation is waiting on this one.
-  // A frame about ANOTHER conversation is skipped. A message or an assistant turn names
-  // only its own id, which says nothing about whose thread it is on, so those always
-  // count: one extra read is cheaper than a reply that shows up a minute late.
-  useLiveReload(
-    () => void load(),
-    PACE.conversation,
-    { hears: (frame) => frame.kind !== 'change' || frame.entityType !== 'conversation' || frame.entityId === id },
-  );
-
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
-    setError(null);
+    setActError(null);
     try {
-      await fn();
-      await load();
+      // Everything on the screen is read again once the write has ended (#4361 row 8).
+      await after(fn);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
+      setActError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }

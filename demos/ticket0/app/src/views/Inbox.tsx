@@ -29,76 +29,40 @@
  *    312" versus "Showing 50, more available" is the difference said out loud rather
  *    than papered over with a `?? entries.length` that invents a number;
  *  - a refresh RE-WALKS to the depth the agent asked for instead of snapping back to
- *    one page. The tick is every 10s (`live.ts`), so a list that collapsed on it would
+ *    one page (`inbox-data.ts`). A list that collapsed on every re-read would
  *    make "Load more" a control you cannot keep the result of — and `reassign` reloads
  *    through the same path, so a triage pass on page 3 would be thrown to the top by
  *    its own click.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Capabilities, View } from '../App.js';
 import {
   api,
   type AgentProfile,
   type Contact,
   type Conversation,
-  type Paged,
   type Session,
 } from '../api.js';
 import { agentName, agents, assignableStaff } from '../agents.js';
 import { contacts, isAnonymous, nameOf } from '../contacts.js';
-import { useLiveReload } from '../live.js';
-import { PACE } from '../pace.js';
+import { LIVE_MODE } from '../live-mode.js';
 import { SEARCH_MIN, SEARCH_TOO_LONG_HINT, searchRequestFor, searchTermFits } from '../search.js';
 import { slaMissedLabel } from '../sla.js';
 import { Avatar, Empty, OwnerPicker, Priority, StateBadge, Unassigned, ago } from '../ui.js';
+import { useInboxData, type Filters } from './inbox-data.js';
+import { useLegacyInboxData } from './legacy/inbox-data.js';
 
 // Owner is 150px rather than the 44px an avatar needed: since #1079 the cell is a
 // control, and a picker crushed to an avatar's width is one nobody can read.
 const COLUMNS = '220px 1fr 84px 96px 150px 72px 56px';
 
-/**
- * Each chip is one declared filter column.
- *
- * `''` means "do not send it" — the operation's inputs are optional, and an undefined
- * column is the difference between "every state" and "no state at all".
- */
-interface Filters {
-  state: string;
-  assignee: string;
-  channel: string;
-  priority: string;
-  /** Not a chip — set by picking a person out of the search results (#1081). */
-  contact_id: string;
-}
-
 /** How long the box waits for typing to stop. A request per keystroke is not a search. */
 const SEARCH_DEBOUNCE_MS = 200;
 
-/** Drop the empties; the rest is exactly the operation's declared input. */
-const asked = (f: Filters) =>
-  Object.fromEntries(Object.entries(f).filter(([, v]) => v !== '')) as Parameters<
-    typeof api.listConversations
-  >[0];
-
-/**
- * The same narrowings, minus the one the search read does not declare.
- *
- * `contact_id` is a filter on the WALK — one person's history — and the search is
- * free text across the desk. Picking a person clears the box and typing clears the
- * person, so the two never both apply; this cast is what keeps that true at the
- * type level rather than by hoping.
- */
-const askedForSearch = (f: Filters, q: string) => {
-  const { contact_id: _person, ...rest } = f;
-  return { q, ...asked({ ...rest, contact_id: '' }) } as Parameters<
-    typeof api.searchConversations
-  >[0];
-};
-
 const EMPTY: Filters = { state: '', assignee: '', channel: '', priority: '', contact_id: '' };
 
-/** One entry of the desk's tag vocabulary, as `list-tags` hands it back. */
-type DeskTag = Awaited<ReturnType<typeof api.listTags>>['tags'][number];
+/** Chosen once: a page never changes path while it is open (`live-mode.ts`). */
+const useInbox = LIVE_MODE === 'feed' ? useLegacyInboxData : useInboxData;
 
 const OPTIONS: { key: keyof Filters; label: string; values: [string, string][] }[] = [
   {
@@ -161,8 +125,6 @@ export function Inbox({
    * column it does not declare.
    */
   const [tag, setTag] = useState('');
-  /** The desk's tag vocabulary — what the tag chip may offer, most-used first. */
-  const [vocabulary, setVocabulary] = useState<DeskTag[]>([]);
   /**
    * People whose email or name matches the term — the "who is this" half of #1081,
    * stamped with the term they answer.
@@ -177,34 +139,14 @@ export function Inbox({
     term: '',
     entries: [],
   });
-  /**
-   * The list, as the read actually hands it over: entries, the walk's continuation, and
-   * a total ONLY where the read declares one.
-   *
-   * `next` and `total` are both nullable and they mean different things — `next: null`
-   * is "this is the end", `total: null` is "this read does not count". Collapsing
-   * either into the entry count is how the footer came to claim "Showing 50 of 50" over
-   * a match set of 300.
-   */
-  const [page, setPage] = useState<Paged<Conversation> | null>(null);
-  /**
-   * How many pages deep the list is walked, kept in a ref rather than in state.
-   *
-   * A refresh re-walks to it, so it has to be readable inside `load` — and it must not
-   * be a dependency of `load`, or appending a page would re-run the filter effect and
-   * blank the very list it just grew.
-   */
-  const depth = useRef(1);
-  /** A "Load more" in flight. Also what holds the background tick off (see below). */
-  const [loadingMore, setLoadingMore] = useState(false);
-  /** A page that did not arrive, said beside the button rather than over the list. */
-  const [moreError, setMoreError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [soonWindow, setSoonWindow] = useState<15 | 60 | 240>(60);
-  const [soon, setSoon] = useState<Awaited<ReturnType<typeof api.breachingSoon>> | null>(null);
-  const [soonError, setSoonError] = useState<string | null>(null);
-  const latestSoon = useRef(0);
   const [cursor, setCursor] = useState(0);
+  // What this screen shows, named (#4361 row 8). A different question moves the cursor to the top;
+  // a re-read of the same one leaves it where the agent put it.
+  const toTop = useCallback(() => setCursor(0), []);
+  const { page, error, more, loadingMore, moreError, vocabulary, soon, soonError, after } = useInbox({
+    filters, term, tag, inbox: caps?.inbox === true, soonWindow, onNewList: toTop,
+  });
   const [people, setPeople] = useState<Map<string, Contact>>(new Map());
   /**
    * The desk's staff — the owner column's names. The picker gets `assignableStaff` of
@@ -224,162 +166,10 @@ export function Inbox({
    */
   const [assigning, setAssigning] = useState<string | null>(null);
 
-  /**
-   * The newest request wins.
-   *
-   * Two filter changes in quick succession are two requests, and nothing orders their
-   * responses — so the slower first one could land last and repaint the list with the
-   * filter the user had already moved off. A sequence number is enough: a response
-   * that is not the latest is dropped rather than applied.
-   */
-  const latest = useRef(0);
-
-  const load = useCallback(
-    (fromFilters = false) => {
-      // A term over the ceiling asks for nothing, and the list on screen stays as it is:
-      // falling through to the unfiltered read would replace the search with the whole
-      // inbox, and the search itself would come back a 400. The hint says why.
-      if (searchRequestFor(term) === 'none') return;
-      if (fromFilters) {
-        setPage(null);
-        setMoreError(null);
-        // A different question is a different list, so the walk starts over. Without
-        // this a filter change would re-walk pages of the read it just left.
-        depth.current = 1;
-      }
-      const seq = ++latest.current;
-      const searching = term.length >= SEARCH_MIN;
-      const want = depth.current;
-      // A tag is its own read, and the exclusive one: picking it put the filters and
-      // the box down (see `choose`), so there is nothing else to send with it.
-      const first = () =>
-        tag !== ''
-          ? api.listConversationsByTag({ tag })
-          : searching
-            ? api.searchConversations(askedForSearch(filters, term))
-            : api.listConversations(asked(filters));
-
-      // Re-walk to `want`, one `follow` per page the agent had already asked for. The
-      // total belongs to the read, not to the page, so the head's is the one kept —
-      // and it stays `null` for the two reads that do not declare one.
-      const walked = async (): Promise<Paged<Conversation>> => {
-        let p = await first();
-        for (let i = 1; i < want && p.next !== null; i++) {
-          // Stop the moment this read is superseded. The guard below would drop the
-          // result anyway; without this, a filter change mid-walk still pays for every
-          // remaining page of a list nobody is going to see.
-          if (seq !== latest.current) break;
-          const more = await api.follow<Conversation>(p.next);
-          p = { entries: [...p.entries, ...more.entries], next: more.next, total: p.total };
-        }
-        return p;
-      };
-
-      walked()
-        .then((p) => {
-          if (seq !== latest.current) return;
-          setPage(p);
-          // Only a deliberate filter change moves the cursor. A background refresh
-          // that reset it would drag the selection back to the top mid-keystroke.
-          if (fromFilters) setCursor(0);
-          // A success means whatever failed before is over; leaving the banner up
-          // makes a working screen look broken.
-          setError(null);
-        })
-        .catch((e: Error) => {
-          if (seq !== latest.current) return;
-          setError(e.message);
-        });
-    },
-    [filters, term, tag],
-  );
-
-  /**
-   * The page after the ones on screen, appended.
-   *
-   * Appended rather than swapped: an inbox is read top to bottom, and a second page
-   * that replaced the first would make the walk a thing you navigate instead of a list
-   * you scroll. `follow` takes the cursor the read handed back — filters, term and page
-   * size all travel inside it, so there is nothing to restate and no second pagination
-   * to invent.
-   */
-  const more = useCallback(() => {
-    const cursorUrl = page?.next;
-    if (cursorUrl == null || loadingMore) return;
-    /*
-     * An append is a read like any other, so it takes the next sequence number rather
-     * than borrowing the current one.
-     *
-     * Two things fall out, and the second is the reason. It is still dropped if a
-     * filter moves under it — those rows would belong to a list nobody is looking at.
-     * And it SUPERSEDES a background tick that was already in flight when the click
-     * happened: `loadingMore` holds the next tick off, but not one that had already
-     * gone out, and that one would have landed a moment later carrying `depth - 1`
-     * pages and quietly taken the appended page back off the screen.
-     */
-    const seq = ++latest.current;
-    setLoadingMore(true);
-    api
-      .follow<Conversation>(cursorUrl)
-      .then((p) => {
-        if (seq !== latest.current) return;
-        depth.current += 1;
-        setPage((current) =>
-          current === null
-            ? current
-            : { entries: [...current.entries, ...p.entries], next: p.next, total: current.total },
-        );
-        setMoreError(null);
-      })
-      // Its own message, not `error`: that one draws the "Could not load the inbox"
-      // wall INSTEAD of the list, and a page that failed to arrive is no reason to
-      // take away the pages that did.
-      .catch((e: Error) => {
-        if (seq !== latest.current) return;
-        setMoreError(e.message);
-      })
-      .finally(() => setLoadingMore(false));
-  }, [page, loadingMore]);
-
-  /**
-   * The vocabulary behind the tag chip. The same key as the inbox
-   * (`conversation:read`), so whoever can see this screen can see its tags — and a
-   * failed read leaves the chip out rather than putting a banner over a working list.
-   */
-  const loadTags = useCallback(() => {
-    api
-      .listTags()
-      .then((r) => setVocabulary(r.tags))
-      .catch(() => setVocabulary([]));
-  }, []);
-
-  const loadSoon = useCallback(() => {
-    if (!caps?.inbox) return;
-    const seq = ++latestSoon.current;
-    api.breachingSoon({ withinMinutes: soonWindow })
-      .then((r) => { if (seq === latestSoon.current) { setSoon(r); setSoonError(null); } })
-      .catch((e: Error) => { if (seq === latestSoon.current) setSoonError(e.message); });
-  }, [caps?.inbox, soonWindow]);
-
-  // A filter change blanks the list; a background tick must not.
-  useEffect(() => load(true), [load]);
-  useEffect(() => { setSoon(null); setSoonError(null); loadSoon(); }, [loadSoon]);
-  // The vocabulary rides the same tick as the list: a tag added in the rail is
-  // pickable here on the next one, without a reload.
-  useLiveReload(() => {
-    // Held off mid-append: a tick bumps the sequence number, and the page in flight
-    // was asked for against the read before it — so the click would be swallowed.
-    // `false` says so, and a pushed refresh is retried once the append has settled.
-    if (loadingMore) return false;
-    load();
-    loadTags();
-    loadSoon();
-  }, PACE.inbox);
   useEffect(() => {
     void contacts().then(setPeople);
     void agents().then(setStaff);
-    loadTags();
-  }, [loadTags]);
+  }, []);
 
   /** Typing settles into a term. Everything downstream hangs off `term`, never `q`. */
   useEffect(() => {
@@ -428,15 +218,13 @@ export function Inbox({
     (conversationId: string, assignee: string | null) => {
       setAssignError(null);
       setAssigning(conversationId);
-      api
-        .assign({ conversationId, assignee })
-        .then(() => { load(); loadSoon(); })
+      after(() => api.assign({ conversationId, assignee }))
         // The client already turns this vertical's problem+json into `message`, so a
         // refusal reads as the sentence the handler wrote rather than a status code.
         .catch((e: Error) => setAssignError(e.message))
         .finally(() => setAssigning(null));
     },
-    [load, loadSoon],
+    [after],
   );
 
   /**
@@ -492,7 +280,7 @@ export function Inbox({
    */
   const shown = page?.entries.length ?? 0;
   const counted = page?.total ?? null;
-  const hasMore = page?.next != null;
+  const hasMore = page?.hasMore === true;
   const countChip =
     page === null ? '—' : counted !== null ? String(counted) : hasMore ? `${shown}+` : String(shown);
 
