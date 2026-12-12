@@ -25,6 +25,7 @@
  */
 import {
   delegationNote,
+  offerNote,
   scopeTypeNote,
   scopeTypesRunning,
   diffRegistries,
@@ -292,6 +293,8 @@ export function formatRegistryDiff(from: PermissionRegistry | null, to: Permissi
     ]),
     // #3161: another app acting for the people here, by actor.
     ...diff.delegationChanges.map((c) => `${c.isGone ? '-' : c.isNew ? '+' : '~'} delegation ${delegationNote(c)}`),
+    // App contracts §6: what an app a tenant binds for a contract may call and hold here.
+    ...diff.offerChanges.map((c) => `${c.isGone ? '-' : c.isNew ? '+' : '~'} offer ${offerNote(c)}`),
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '-' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
   ];
