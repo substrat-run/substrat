@@ -581,7 +581,7 @@ import {
   MigrationLoaderUnavailable,
   type ExtractMigrationsFn,
 } from './migration-extract.js';
-import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
@@ -16279,7 +16279,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // dropped — the URL keeps resolving (routing never keys on the declaration), it just
     // serves whatever the vertical does for an unknown surface. A push declaring nothing
     // opts out of the check entirely.
-    const warnings: string[] = [];
+    // #4347's rebuild round: a bundle older than what the control plane's settings ask of it is named.
+    const warnings: string[] = wireUploadWarnings(options.wireUpload, wire.record);
     if (manifest.surfaces?.length) {
       const declared = new Set(manifest.surfaces.map((s) => s.name));
       // Narrowed to THIS vertical's bindings in the query. It used to read every
