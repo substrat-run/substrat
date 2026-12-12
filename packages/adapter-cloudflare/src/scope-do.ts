@@ -85,6 +85,7 @@ import {
   REDRAIN_BATCH,
   storeOperationKeyOf,
   SCOPE_DUE_HOST_KEY,
+  FRESHNESS_HEARTBEAT_MINUTES,
 } from '@substrat-run/contracts';
 import {
   ulid,
@@ -718,6 +719,7 @@ import {
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
+import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
@@ -897,6 +899,13 @@ export interface PurgeAlarmState {
    * retry itself, and two runners would be one too many.
    */
   readonly retries?: true;
+  /**
+   * K-69: a pass left this scope's freshness checks to the alarm (`freshnessByAlarm`), with the windows
+   * it judges by, in hours per event type: the alarm runs the check through the vertical's own host
+   * when a verdict can change or its heartbeat is due, and a commit that emits a type last judged
+   * stale wakes it. Only a pass's word sets it, as `retries`; the pass sends the windows each time.
+   */
+  readonly freshness?: Readonly<Record<string, number>>;
 }
 
 const earliestOf = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
@@ -5860,7 +5869,7 @@ function scopeClass(
      * sweeper takes `runScopeDue` (`schedules`), the `due: 'event'` schedules that have run under
      * that form (`scheduleDueAt`). Earliest wins.
      */
-    private dueAtNow(now: number, schedules: boolean, retries = false): number | null {
+    private dueAtNow(now: number, schedules: boolean, retries = false, freshness: Readonly<Record<string, number>> | null = null): number | null {
       const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
       const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
       // D-85: a declared job's live runs, on the same condition as the schedules: the due work the
@@ -5869,7 +5878,9 @@ function scopeClass(
       // K-69: the executor retries a pass left to the alarm (`retriesOnAlarm`). Read by the alarm's
       // own run only: a commit adds no retry, and `recordExecutorAttempt` arms the one it writes.
       const retried = retries ? this.executorRetryDueAt() : null;
-      const due = [purges, events, jobs, retried].filter((at): at is number => at !== null);
+      // K-69: the freshness records the alarm runs (`freshnessOnAlarm`), read by its own run only.
+      const fresh = freshness !== null ? this.freshnessDueAt(now, freshness) : null;
+      const due = [purges, events, jobs, retried, fresh].filter((at): at is number => at !== null);
       return due.length === 0 ? null : Math.min(...due);
     }
 
@@ -5892,13 +5903,84 @@ function scopeClass(
      * one missing, the pass drains every retry, as before: turning the switch off is the rollback.
      */
     private retriesOnAlarm(state: PurgeAlarmState | null): boolean {
+      return state?.retries === true && this.alarmTakesPassWork(state);
+    }
+
+    /** K-69: the condition `retries` and `freshness` share: the alarm runs the pass's due work, with the vertical's own host. */
+    private alarmTakesPassWork(state: PurgeAlarmState | null): boolean {
       return (
         runtime !== 'facet' &&
-        state?.retries === true &&
-        state.passDefers === true &&
+        state?.passDefers === true &&
         this.cadenceDueByAlarm() &&
         typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function'
       );
+    }
+
+    /** K-69: the windows the alarm judges freshness by, where a pass left the checks to it (`freshness`), else null. */
+    private freshnessOnAlarm(state: PurgeAlarmState | null): Readonly<Record<string, number>> | null {
+      return state?.freshness !== undefined && this.alarmTakesPassWork(state) ? state.freshness : null;
+    }
+
+    /** K-69: when a freshness record is next due under these windows (`freshnessNextDue`), or null for none. */
+    private freshnessDueAt(now: number, windows: Readonly<Record<string, number>>): number | null {
+      const probe = this.readFreshnessProbe(Object.keys(windows));
+      let earliest: number | null = null;
+      for (const [eventType, hours] of Object.entries(windows)) {
+        const at = freshnessNextDue(probe[eventType]!, hours, now);
+        if (earliest === null || at < earliest) earliest = at;
+      }
+      return earliest;
+    }
+
+    /**
+     * K-69: `freshnessProbe` for a pass that leaves the checks to this scope's alarm, with the windows
+     * its host judges by. The alarm takes them on `leavesExecutorRetries`'s terms: it runs the pass's due
+     * work already, with the vertical's own host, under `SUBSTRAT_CADENCE_DUE`, and no wait is open on
+     * it. Then the windows are remembered (`freshness`), the alarm is armed for the next record due, and
+     * the answer says so; the pass records nothing. Otherwise the probe, and the pass judges as before.
+     */
+    async freshnessByAlarm(windows: Record<string, number>): Promise<
+      | { byAlarm: true }
+      | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
+    > {
+      const probe = () => ({ probe: this.readFreshnessProbe(Object.keys(windows)) });
+      if (runtime === 'facet' || !this.dueAlarmApplies() || this.isCopyRead()) return probe();
+      const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+      if (!held || !this.alarmTakesPassWork(held)) return probe();
+      if (held.notBefore !== undefined && held.notBefore > Date.now()) return probe();
+      if (JSON.stringify(held.freshness) !== JSON.stringify(windows)) {
+        await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, freshness: { ...windows } } satisfies PurgeAlarmState);
+      }
+      const at = this.freshnessDueAt(Date.now(), windows);
+      if (at !== null) await this.armAlarmBy(at);
+      return { byAlarm: true };
+    }
+
+    /**
+     * K-69: after a commit, where the alarm runs the freshness checks, wake it if a type it last judged
+     * other than `ok` may be fresh now: the commit may have emitted it, and the pass that noticed within
+     * its interval no longer looks. One read of the scope's few freshness records otherwise. Never fails
+     * the commit: the heartbeat records the verdict within the hour anyway.
+     */
+    private async noteFreshnessDue(): Promise<void> {
+      if (runtime === 'facet' || !this.cadenceDueByAlarm()) return;
+      try {
+        const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        const windows = this.freshnessOnAlarm(held);
+        if (windows === null || !this.dueAlarmApplies() || this.isCopyRead()) return;
+        const stale = this.sql
+          .exec(
+            `SELECT 1 FROM _substrat_schedule_state
+              WHERE kind = 'freshness' AND last_status <> 'ok' AND schedule_op IN (SELECT value FROM json_each(?)) LIMIT 1`,
+            JSON.stringify(Object.keys(windows).map((t) => `freshness:${t}`)),
+          )
+          .toArray();
+        if (stale.length === 0) return;
+        const at = this.freshnessDueAt(Date.now(), windows);
+        if (at !== null) await this.armAlarmBy(at);
+      } catch (err) {
+        console.error('substrat: freshness not armed after a commit; its heartbeat records it', err);
+      }
     }
 
     /**
@@ -5988,6 +6070,7 @@ function scopeClass(
           ...(schedules ? { schedules: true as const } : {}),
           ...(defers ? { passDefers: true as const } : {}),
           ...(samePair && held?.retries ? { retries: true as const } : {}),
+          ...(samePair && held?.freshness ? { freshness: held.freshness } : {}),
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
@@ -6001,7 +6084,10 @@ function scopeClass(
      * latency, and the sweeper's pass re-arms it (the safety net).
      */
     private async notePurgeDue(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-      if (this.#purgeAlarmRunning || !this.commitMakesDue()) return;
+      if (this.#purgeAlarmRunning) return;
+      // K-69: a type this commit emitted may be fresh again, where the alarm runs the checks.
+      await this.noteFreshnessDue();
+      if (!this.commitMakesDue()) return;
       try {
         await this.armPurgeAlarm(tenantId, scopeId);
       } catch (err) {
@@ -6111,6 +6197,7 @@ function scopeClass(
         const schedules = state.schedules === true;
         // K-69: dropped when this run has no host to drain the retries with, so the pass takes them back.
         let retriesKept = state.retries === true;
+        let freshnessKept = state.freshness !== undefined;
         const keep = (notBefore?: number, untilPass = false): PurgeAlarmState => ({
           tenantId: state.tenantId,
           scopeId: state.scopeId,
@@ -6118,6 +6205,7 @@ function scopeClass(
           ...(schedules ? { schedules: true as const } : {}),
           ...(state.passDefers ? { passDefers: true as const } : {}),
           ...(retriesKept ? { retries: true as const } : {}),
+          ...(freshnessKept && state.freshness ? { freshness: state.freshness } : {}),
         });
         // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
         const settle = async () => {
@@ -6126,8 +6214,10 @@ function scopeClass(
         };
         // K-69: the executor retries, where a pass left them here (`leavesExecutorRetries`).
         const retries = this.retriesOnAlarm(state);
+        // K-69: the freshness checks, where a pass left them here (`freshnessByAlarm`).
+        const freshness = this.freshnessOnAlarm(state);
         const now = Date.now();
-        const eventAt = this.dueAtNow(now, schedules, retries);
+        const eventAt = this.dueAtNow(now, schedules, retries, freshness);
         const at = earliestOf(eventAt, this.cadenceDueAtNow(now, schedules));
         if (at === null) {
           await settle();
@@ -6151,11 +6241,14 @@ function scopeClass(
               versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
               cadence: this.cadenceDueByAlarm(),
               ...(retries ? { retries: true } : {}),
+              ...(freshness !== null ? { freshness: true } : {}),
               kickPlatformDrain: () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {})),
             });
           } else {
-            // The sweeper's call drains no retry: the next pass does, once the record says so.
+            // The sweeper's call drains no retry and judges no freshness: the next pass does both,
+            // once the record says so.
             retriesKept = false;
+            freshnessKept = false;
             answer = await this.sweepVia(state.tenantId, state.scopeId, schedules);
           }
         } catch (err) {
@@ -6165,7 +6258,7 @@ function scopeClass(
           this.#alarmByCadence = false;
         }
         const after = Date.now();
-        const nextEvent = this.dueAtNow(after, schedules, retries);
+        const nextEvent = this.dueAtNow(after, schedules, retries, freshness);
         const next = earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules));
         if (next === null) {
           await settle();
@@ -6173,6 +6266,8 @@ function scopeClass(
         }
         const timed = schedules ? (this.cadenceDueByAlarm() ? this.cadenceSchedules : this.dueSchedules).values() : [];
         const minutes = [...this.purgeSchedules.values(), ...timed].map((p) => p.everyMinutes);
+        // K-69: a failed or held ask with freshness checks on the alarm waits at most their heartbeat.
+        if (freshness !== null) minutes.push(FRESHNESS_HEARTBEAT_MINUTES);
         // D-85: while a job run is due, a failed or held ask waits a job's deferral, not a schedule's
         // cadence, and a scope whose only due work is its runs does not wait forever.
         if (schedules && jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) !== null) minutes.push(JOB_DEFER_MS / 60_000);
@@ -9414,6 +9509,13 @@ function scopeClass(
     async freshnessProbe(types: string[]): Promise<
       Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }>
     > {
+      return this.readFreshnessProbe(types);
+    }
+
+    /** `freshnessProbe`'s read, which the due alarm also reads (K-69, `freshnessDueAt`). */
+    private readFreshnessProbe(
+      types: string[],
+    ): Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> {
       const out: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> =
         {};
       for (const t of types) out[t] = { observedAt: null, stateAt: null, stateOutcome: null };
