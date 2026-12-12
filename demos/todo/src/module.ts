@@ -182,8 +182,7 @@ const bound = operationsFor(todoOperations)({
   },
 
   'todo/invited': async (ctx) => {
-    assertAllowed(await ctx.check(TODO_PERM.listCreate));
-    // The issuer's word for the address (K-61), never one the caller typed. An invite to a binned list
+    // Checks nothing by declaration: the newcomer asking holds no role yet. The issuer's word for the address (K-61), never one the caller typed. An invite to a binned list
     // waits with the list, as `shareInvitedLists` lets it, so it lets nobody in meanwhile.
     const email = ctx.verifiedEmail;
     const invite =

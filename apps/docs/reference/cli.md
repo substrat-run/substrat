@@ -189,9 +189,11 @@ module's `envSpec` declares, each install closes or reopens it for itself in its
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
 
-With `admits`, an operation that takes no input, the door runs it as the newcomer before `record`,
-and a refusal (`permission_denied` or `forbidden`) lets them not in, as if sign-up were closed: the
-role is taken back and the request is answered 401. That opens sign-up only to the people your own
+With `admits`, an operation that takes no input, the door runs it as the newcomer before it seats
+the role or runs `record`, and a refusal (`permission_denied` or `forbidden`) lets them not in, as if
+sign-up were closed: nothing is written and the request is answered 401. The newcomer holds no role
+when it runs, so it checks nothing that needs one: declare it `narrows: { reason, checks: [],
+unchecked: true }` and read only what is theirs, such as `ctx.verifiedEmail`. That opens sign-up only to the people your own
 records expect. Todo's `todo/invited` refuses everyone no pending invite names, so its invite mail,
 "sign in with this address", is true and nobody else can let themselves in.
 

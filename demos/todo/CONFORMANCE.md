@@ -96,8 +96,9 @@ as an assessment rather than as silence.
 
 | Kind | Count | Operations |
 | --- | --- | --- |
-| Node-level check | 9 | `todo/create-list`, `todo/grant-plugin-access`, `todo/invited`, `todo/join`, `todo/list-members`, `todo/person-profile`, `todo/resolve-person`, `todo/revoke-plugin-access`, `todo/vouch-access` |
+| Node-level check | 8 | `todo/create-list`, `todo/grant-plugin-access`, `todo/join`, `todo/list-members`, `todo/person-profile`, `todo/resolve-person`, `todo/revoke-plugin-access`, `todo/vouch-access` |
 | Per-entity proof walk (`narrows`) | 4 | `todo/my-lists`, `todo/search-items`, `todo/search-lists`, `todo/trashed-lists` |
+| Declared no check (`narrows.unchecked`) | 1 | `todo/invited` |
 
 ## 5. Not covered by this artifact
 

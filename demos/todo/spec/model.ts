@@ -232,7 +232,14 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
    */
   'todo/invited': {
     summary: 'Whether an invite here names your address',
-    permission: 'list:create',
+    narrows: {
+      reason:
+        'Asked of a newcomer who holds nothing yet, before sign-up seats a role, so a refusal writes ' +
+        'nothing (#4578). The issuer-verified address is the authority, and the answer says only ' +
+        'whether an open invite names that address: nothing of the list, the invite or anyone else.',
+      checks: [],
+      unchecked: true,
+    },
     query: true,
     output: z.object({ invited: z.literal(true) }),
   },

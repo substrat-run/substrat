@@ -185,8 +185,9 @@ export interface EntrySignUp {
   /** The operation run once as the newcomer, with no input, answering the record made for them. */
   readonly record?: string;
   /**
-   * The operation run once as the newcomer, with no input, before the record (#4578): a refusal admits
-   * nobody, so sign-up is open only to whom the vertical's own records expect, as Todo's invites do.
+   * The operation run once as the newcomer, with no input, before anything is written for them
+   * (#4578): they hold no role yet, so it checks nothing that needs one. A refusal admits nobody, so
+   * sign-up is open only to whom the vertical's own records expect, as Todo's invites do.
    */
   readonly admits?: string;
   /**

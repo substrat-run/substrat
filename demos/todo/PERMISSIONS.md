@@ -126,7 +126,7 @@ shapes.
 | `todo/get-list` | `list:contribute` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/grant-plugin-access` | `people:manage` | the scope | `@substrat-run/demo-todo` |
 | `todo/invite` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
-| `todo/invited` | `list:create` | the scope | `@substrat-run/demo-todo` |
+| `todo/invited` | — none — | nothing: Asked of a newcomer who holds nothing yet, before sign-up seats a role, so a refusal writes nothing (#4578). The issuer-verified address is the authority, and the answer says only whether an open invite names that address: nothing of the list, the invite or anyone else. | `@substrat-run/demo-todo` |
 | `todo/join` | `list:create` | the scope | `@substrat-run/demo-todo` |
 | `todo/list-invites` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/list-items` | `list:contribute` | one `list`, id from `listId` | `@substrat-run/demo-todo` |

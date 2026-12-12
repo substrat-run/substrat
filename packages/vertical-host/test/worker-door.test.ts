@@ -894,10 +894,11 @@ describe('open sign-up (#3378)', () => {
   });
 
   it.each([
-    // #4578: the vertical's own word on whom sign-up is open to, asked as the newcomer before the record.
-    ['admits them, then makes their record', 'yes', 200, ['seat shopper as person', 'admits', 'record', 'shapes', 'bind']],
-    ['refuses them: nobody is admitted, and the role is taken back', 'no', 401, ['seat shopper as person', 'admits', 'unseat shopper']],
-    ['fails: the failure is the answer, and the role is taken back', 'broken', 500, ['seat shopper as person', 'admits', 'unseat shopper']],
+    // #4578: the vertical's own word on whom sign-up is open to, asked as the newcomer before anything
+    // is written for them: a stranger's refusal, every request they make, leaves no row behind.
+    ['admits them, then seats them and makes their record', 'yes', 200, ['admits', 'seat shopper as person', 'record', 'shapes', 'bind']],
+    ['refuses them: nothing is written, and nobody is admitted', 'no', 401, ['admits']],
+    ['fails: the failure is the answer, and nothing is written', 'broken', 500, ['admits']],
   ] as const)('a sign-up whose admits %s', async (_label, admits, status, steps) => {
     subject = signedIn({ sub: 'nykund', email: 'Ny@Kund.example' });
     const { app, calls, host } = signingUp({ admits });
@@ -905,8 +906,10 @@ describe('open sign-up (#3378)', () => {
     expect((await app.request('/')).status).toBe(status);
     for (const l of logs) l.mockRestore();
     expect(calls).toEqual(steps);
-    // Asked as the newcomer, with the address their issuer verified.
-    expect(host.getScope.mock.calls[0]).toEqual([host.assignScopeRole.mock.calls[0]![1], node.tenantId, node.scopeId, { verifiedEmail: 'Ny@Kund.example' }]);
+    // Asked as the newcomer, with the address their issuer verified; the one seated, once admitted.
+    const asked: unknown[] = host.getScope.mock.calls[0]!;
+    expect(asked.slice(1)).toEqual([node.tenantId, node.scopeId, { verifiedEmail: 'Ny@Kund.example' }]);
+    expect(host.assignScopeRole.mock.calls.map((call) => call[1])).toEqual(status === 200 ? [asked[0]] : []);
   });
 
   it('a first request that loses the binding to a concurrent one is the winner, and its own role is taken back', async () => {
