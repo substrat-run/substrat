@@ -14,7 +14,9 @@ tracking: ["#1073", "#2500"]
 > **Proposed 2026-12-12**, recording the owner's decisions of that day for semantic search (K-57,
 > #2500), whose first consumer is a store driver that needs embeddings. Embeddings are the first
 > slice of what #1073 described; #1073 was closed as parked "until a real inference consumer", and
-> this is that consumer. Only that first slice is decided here. Moving chat to the gate, and what
+> this is that consumer. The owner answered the open questions on 2026-12-12: how a call is priced
+> when the provider reports no usage, and the daily budget with its temporary raise. Only that first
+> slice is decided here. Moving chat to the gate, and what
 > becomes of the `env.AI` binding and the usage apps report today, stay open and undated. Nothing of it
 > is built.
 > [D-98](./D-098-an-embedding-answer-names-its-model-and-dimensions-and-a-replaced-model-is-accepted-until-a-dated-sunset.md)
@@ -31,11 +33,11 @@ upload sets, whose props name the caller. For each call it:
   embeddings (D-98), and the model's row serves the scope's jurisdiction (K-80);
 - **checks the budget before the call**: a budget per `(tenant, app)` for the day, which the gate holds
   as the exit holds a public read's (D-86), and D-88's serving hold, applied as D-88 says it: a team the
-  ceiling holds has its apps stop answering, and the gate makes no call for it either. The daily figure
-  is open (Q2 below);
+  ceiling holds has its apps stop answering, and the gate makes no call for it either. The budget is
+  counted in bytes, as set out below;
 - **calls the provider**, and
 - **meters the call**: it counts what it sent and what the provider reported, prices it from the rate
-  card, and writes the `ModelUsageLine` to the ledger itself, one line per call as D-59 says.
+  card (as set out below when the provider reports no token count), and writes the `ModelUsageLine` to the ledger itself, one line per call as D-59 says.
 
 **Because the gate calls the provider, the caller waits for the gate's answer.** A call through the gate
 is a hop to the platform that returns the vectors, the shape the owner chose; it is not an intent the
@@ -45,6 +47,33 @@ caller raises and a result it consumes later.
 `model-usage` intent and cannot change what is recorded. The line names the five attribution keys
 D-59 fixed, taken from what the gate verified. D-88's serving ceiling runs on the gate's write as on any
 other usage write, and the call is priced at D-88's model-call percent like any other model call.
+
+**A call is priced from the provider's token count when it reports one, and from bytes when it
+does not.** `@cf/baai/bge-m3` declares no token count in its output. For such a model the gate counts the
+UTF-8 bytes of the texts it sends, an exact count of its own request, and prices them at a
+bytes-per-token basis that the rate card states beside the per-token rate. The price is an estimate, as
+the speech-to-text price is (#3321). Each day the gate's totals are reconciled against the provider's own
+usage statistics, and the basis is adjusted when they diverge.
+
+**The daily budget per `(tenant, app)` for model calls through the gate is counted in UTF-8 bytes of
+the texts sent.** It is the unit the call is priced in, and the form of D-86's public-read budget (bytes
+per day per `(tenant, app)`).
+
+- **The default is 4 GB, that is 4 000 000 000 bytes a day.** That re-embeds roughly two million chunks
+  of 2 000 bytes in a day, about USD 12 at the provider's list price for the default model.
+- **The control plane sets the figure per `(tenant, app)`.**
+- **Past the budget, a call is refused with a 429 that says when the budget opens again.**
+- **A team's owner or admin may raise an app's daily budget for a large re-indexing, for a limited
+  time.** The raise carries an end date at most 7 days ahead and ends by itself at that date. It is set
+  with `PUT /tenants/:t/apps/:app/model-budget` (`{ bytesPerDay, until }`) and read with `GET` on the
+  same path, on the tenant credential's route list and absent from `BUILDER_ROUTES`, as D-100's routes
+  are. The route names the app, not a scope, because the budget is held per `(tenant, app)`. It needs a
+  new key, `dashboard:model-budget`, held by `owner` and `admin` as `dashboard:restore-app-data` is, and
+  checked by a check-only dashboard operation before the plane is called. Every raise is one row on the
+  admin log, under the name of the member who made it: the tenant, the app, the figure before and after,
+  the end date, and the staff stamp when there is one.
+- **A raise cannot spend past what the team pays for.** D-88's ceiling and serving hold apply to a call
+  under a raised budget as to any other, and the gate checks the hold before it checks the budget.
 
 **How the gate reaches a provider follows D-91.** The first slice reaches Workers AI through an `ai`
 binding on the exit worker. A binding is not a credential, so nothing is injected and nothing can be
@@ -94,6 +123,8 @@ call is one more thing that leaves.
 - **Run the call in the control plane.** It puts provider code, and every tenant's inference, in the
   process that administers every tenant.
 - **Run the gate in the app's own script.** D-91: the platform does not trust what a deployment holds.
+- **An exact tokenizer in the gate, to count tokens.** It is heavy, and it changes with every model.
+- **A flat price per call.** A short text would cost as much as a hundred long ones.
 
 ## What it leaves open
 
@@ -106,17 +137,15 @@ call is one more thing that leaves.
 
 ## Consequences
 
-- **The exit holds the `ai` binding and a budget per `(tenant, app)` for model calls**, beside the one
-  for public reads.
+- **The exit holds the `ai` binding and a budget per `(tenant, app)` for model calls**, in bytes, beside
+  the one for public reads. The control plane holds the figure, a raise and its end date, and the exit
+  reads them.
+- **The rate card states a bytes-per-token basis** beside the per-token rate of a model that reports no
+  token count, and a daily reconciliation compares the gate's totals with the provider's statistics.
+- **The control plane gains the model-budget routes**, the key `dashboard:model-budget`, its check-only
+  operation, a dashboard control, and an admin-log row for each raise.
 - **The ledger's writes come from the exit**, through an entrypoint of the control plane's that records a
   line for a caller the exit names, as the relay and the credential resolver are reached today.
 - **What a caller in an app's own script can claim** stays limited as D-86 and D-91 record: until no app
   code runs in a script's isolate (broker RFC §6.4), the tenant and scope such a caller names are a claim,
   checked against the directory. A store script runs no app code, which D-99 relies on.
-
-## Questions for the owner
-
-| | Question | Recommendation |
-|---|---|---|
-| Q1 | How is a call priced when the provider reports no usage? `@cf/baai/bge-m3` declares no token count in its output (its published output schema, and the runtime's types, carry the vectors and their shape only) | Count the UTF-8 bytes of the texts sent, an exact count of the platform's own request, as a unit line, priced at a bytes-per-token basis the rate card states beside the per-token rate: an estimate, as #3321's speech-to-text is. Check the basis against the provider's figures in the reconciliation |
-| Q2 | What is the default daily budget per `(tenant, app)` for model calls through the gate? | A figure set on the control plane, high enough that a re-embedding of a large index finishes in a day, refused with a 429 that says when it opens. It bounds what a runaway caller costs before the ceiling's throttled check (D-88) sees it |

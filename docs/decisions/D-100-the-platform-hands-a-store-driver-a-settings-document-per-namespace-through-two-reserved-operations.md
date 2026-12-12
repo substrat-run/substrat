@@ -15,8 +15,9 @@ tracking: ["#2500"]
 > settings are set by the control plane through a platform path, and a driver's catalog of caller
 > operations gets no administration operation. The first need is a search index in a store driver
 > (K-57), which must be told from which revision of the store to index and how much it may hold.
-> The shape below (the operation names, what they take and answer, the limits, the roles) is this
-> record's proposal, not the owner's words. Nothing of it is built.
+> The owner answered the open question on 2026-12-12: settings travel with the store's data. The shape
+> below (the operation names, what they take and answer, the limits, the roles) is this record's
+> proposal, not the owner's words. Nothing of it is built.
 
 **The platform, and only the platform, hands a store driver a settings document for one of its
 namespaces.** A *namespace* is a name a driver release gives one group of its settings, such as the
@@ -95,7 +96,9 @@ store's error at the store's status, and only a malformed answer or a `substrat.
 - **What a commit does without settings, said plainly.** A stage with no `_substrat_settings` rows,
   because its backup was taken before this record, under a release that took no namespace, or before
   anyone set one, leaves the store with no documents after its commit: every namespace is back at the
-  driver's default, and an index is off until a team sets it again.
+  driver's default, and an index is off until a team sets it again. **The dashboard's restore says so before it runs.** For each
+  namespace the release takes, it warns when the backup holds no settings, or other settings than the
+  live ones, so the team sees what the restore will leave switched off or changed before it confirms.
 - **A namespace a release no longer takes.** A release whose approval records namespaces keeps the row
   of one it no longer takes, exports it, and stops acting on it. A release approved before this record
   knows nothing of the table and promises neither, so a backup taken while it runs may lack the
@@ -196,7 +199,9 @@ the document is the store's, where a restore, a wipe and the scope's deletion re
   the entry would hold state for each driver.
 - **The control plane keeps the document of record and applies it again after a restore, a move or a
   copy.** It is a new directory table per store and namespace, a step after every path that changes a
-  store's data, and two copies that can disagree.
+  store's data, and two copies that can disagree. A start revision names the store's own data and may
+  not exist in an older backup, so a setting kept apart from the data could name a point the restored
+  store never had, and the plane would have a second copy to keep in step.
 - **Namespaces in the registration, where D-99 puts capabilities.** A capability reaches a platform
   service; a namespace reaches nothing outside the object. It is part of what a release serves, like
   its catalog, and in the registration every new one would be a change to this repo as well as an
@@ -236,13 +241,9 @@ the document is the store's, where a restore, a wipe and the scope's deletion re
   suites hold every host to the two operations.
 - **The control plane** gains the three routes and a `HostAdmin` write that records the admin log row;
   the dashboard gains the key, its check-only operation and the section.
+- **The dashboard's restore** reads each namespace's settings from the backup and from the live store
+  before it runs, and warns when the backup holds none or other settings than the live ones.
 - **A local run** sends the two operations through the dev host's platform caller, as the hosted one
   does (D-93).
 - **The lists of the platform's store operations** in `apps/docs/concepts/scope-stores.md` and
   `docs/rfc/scope-stores.md` gain the two when this is built.
-
-## Questions for the owner
-
-| | Question | Recommendation |
-|---|---|---|
-| Q1 | Do settings travel with the store's data, so a restore brings back the settings its backup held, and a backup that held none (taken before this record, or before anyone set one) turns an index off until it is set again? Or does the control plane keep the document of record and apply it again after each restore, move and copy? | With the data, as written. A start revision names the store's own data, and keeping them together needs no new table and no second path. The cost is the restore of an older backup, which the dashboard's restore says before it runs |

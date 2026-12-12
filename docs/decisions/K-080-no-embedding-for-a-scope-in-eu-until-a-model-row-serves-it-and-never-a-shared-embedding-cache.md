@@ -16,7 +16,8 @@ tracking: ["#2500"]
 > asks of the model gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md):
 > K-57 has model calls stay within the scope's jurisdiction, and says the index is never a shared
 > multi-tenant service, since a shared index across tenants makes every path that erases, exports or
-> wipes a scope a filter rather than a boundary. The paragraphs marked as this record's own rules are
+> wipes a scope a filter rather than a boundary. The owner answered the open question on 2026-12-12: no
+> embedding cache beyond a scope's own index. The paragraphs marked as this record's own rules are
 > technical defaults proposed with it, not the owner's words. Nothing of it is built. No scope can be
 > provisioned in `eu` or `us` yet (K-32), so today the rule refuses nobody; it holds from the day one can.
 
@@ -45,6 +46,12 @@ so a scope's index is built with the model its jurisdiction allows from the star
 **No embedding is cached across tenants.** The gate keeps no cache of texts or vectors that one tenant's
 call could fill and another's read.
 
+**There is no embedding cache beyond what a scope's own index already keeps.** A scope's search index
+keeps each vector under the hash of its text, so a text it has already embedded is never sent again.
+That is the only reuse, and it lives in the scope's own store. If a cache is wanted later, it lives per
+scope in the scope's own store, where erasure, export and wipe reach it, and it is decided in a record
+of its own.
+
 ## Why
 
 **Jurisdiction is a promise about where a scope's data goes, and a text sent to a model has gone
@@ -59,9 +66,3 @@ is unchanged.
 from another's call, its hits would tell a caller which texts another tenant embedded, and no erasure of
 one tenant's subject would reach it. K-57 refused a shared multi-tenant index for those reasons, and
 they hold for a cache.
-
-## Questions for the owner
-
-| | Question | Recommendation |
-|---|---|---|
-| Q1 | Is any cache of embeddings wanted at all, and if so, where? | Not now. If one is wanted later, it lives per scope, in the scope's own store, where erasure, export and wipe reach it, and it is decided in a record of its own |
