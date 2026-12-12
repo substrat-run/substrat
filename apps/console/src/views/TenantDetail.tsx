@@ -16,6 +16,7 @@ import { KNOWN_SKUS } from '../lib/skus';
 import { d1DatabaseUrl, r2BucketUrl, type PlatformRuntime, type TenantStores } from '../lib/cf-links';
 import type { Api } from '../lib/api';
 import { StorageCard } from './StorageCard';
+import { RoleAssignmentCard } from './RoleAssignmentCard';
 
 /** One row of the store inventory below — the two ledgers flattened into the one
  *  question staff actually ask: what holds this tenant's bytes, and where is it? */
@@ -415,6 +416,8 @@ export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, run
           </div>
         )}
       </Card>
+
+      <RoleAssignmentCard api={api} tenantId={tenant.id} onToast={onToast} />
 
       {/* The tenant's platform-minted stores. Provisioning mints these per (tenant,
           vertical, binding) and they are invisible everywhere else in the console — an
