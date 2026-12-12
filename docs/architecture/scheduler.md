@@ -337,6 +337,13 @@ over every site, which is what retirement is judged on) and the named tenants. T
 answers 501 on a control plane with no index. It is a read: retiring the reserve is a person's call
 on it.
 
+**Now (K-69, #3540): every tenant's copy cleanup is its alarm's, with no switch.** The pass sweeps no
+copies and only checks each tenant's alarm is armed (`checkTenantCopyAlarms`). `SCOPE_COPY_OWNER` is
+gone, and `SCOPE_COPY_OWNER_TENANTS` and `SCOPE_COPY_OWNER_PROBE` now choose only which tenants and
+scope leave receipts (`copy-handoff`, `copy-alarm`). The pass's `copy-pass` and `copy-pass-handoff`
+receipts are no longer written. The rest of this section is the probe as it ran before the switch
+went on for every tenant.
+
 **The copy probe (#3540): one tenant's copies on its alarm, with receipts.** `SCOPE_COPY_OWNER=tenant`
 hands every tenant's copy cleanup to its alarm at once. To verify the direct handoff on one tenant
 first, `SCOPE_COPY_OWNER_TENANTS` (unset by default) names tenant ids, separated by commas or
