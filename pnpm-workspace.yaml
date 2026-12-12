@@ -57,9 +57,9 @@ catalog:
   # PEER (permissive range); internally everyone builds against this one.
   # Its version is also a worker's startup cost: every worker builds its schemas at module
   # scope, and 4.6 builds one in about a third of the CPU and a fifth of the heap 4.4 did.
-  # On 4.4.3, plus a second zod the AI SDK resolved, the dashboard's startup went over
-  # Cloudflare's limit and the upload was refused (validation 10021); `lint:dashboard-startup`
-  # now holds its startup heap to a budget.
+  # On 4.4.3 the dashboard's and meridian's startup went over Cloudflare's limit and their
+  # uploads were refused (validation 10021); `lint:worker-startup` now holds their startup
+  # heap to a budget.
   zod: ^4.6.7
 
   # Test and deploy tooling. Here because drift BETWEEN workspace packages is

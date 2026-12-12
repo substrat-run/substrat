@@ -807,13 +807,13 @@ every export of an entry as an entrypoint, so one exported constant stops `wrang
 accepts the bundle and no suite runs a module as an entry. It imports each bundled entry inside workerd and
 reads what every export is. Declare a value another module needs outside the entry
 (`apps/control-plane/src/constants.ts`), #3495),
-`lint:dashboard-startup` (`tools/dashboard-startup.mjs`: the dashboard's bundle, as `wrangler deploy`
-uploads it, imported in Node, and the heap its module scope leaves allocated held to a budget.
-Cloudflare refuses a Worker whose startup takes too much CPU (validation 10021), nothing else runs a
-bundle that way, and CPU time is not steady enough in CI to gate on, so the heap stands in for it:
-building schemas is most of a startup, and the collector's share grows with what they allocate.
-Release 0.262's dashboard deploy was refused at 84 MB; zod 4.6 and one zod in the bundle brought it to
-36 MB),
+`lint:worker-startup` (`tools/worker-startup.mjs`: the dashboard's and meridian's bundles, as
+`wrangler deploy` and `substrat push` build them, imported in Node, and the heap each module scope
+leaves allocated held to a budget. Cloudflare refuses a Worker whose startup takes too much CPU
+(validation 10021), nothing else runs a bundle that way, and CPU time is not steady enough in CI to
+gate on, so the heap stands in for it: building schemas is most of a startup, and the collector's
+share grows with what they allocate. Release 0.262's uploads of both were refused at 84 and 77 MB;
+zod 4.6 brought them to 36 and 47 MB. A worker grown near the limit joins its `WORKERS` table),
 `lint:publish-manifests` (`tools/publish-manifests.mjs`: the package.json each public package
 SHIPS — read out of the tarball `pnpm pack` writes, not the source file, because `pnpm publish`
 rewrites `workspace:` and `catalog:` at pack time — names no specifier npm cannot resolve, only

@@ -1,5 +1,5 @@
 /**
- * Module hooks for `tools/dashboard-startup.mjs`: each `cloudflare:*` import is answered by a stub
+ * Module hooks for `tools/worker-startup.mjs`: each `cloudflare:*` import is answered by a stub
  * exporting the names its importer asks for, so a worker bundle imports in Node. The classes do
  * nothing, which is all module scope needs: it defines subclasses and never constructs them.
  */
