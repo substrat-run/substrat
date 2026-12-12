@@ -559,6 +559,12 @@ export interface PersonaSeatHost {
   assignScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string, door?: 'person' | 'platform'): Promise<void>;
   grantEntityShapeLocal?(scopeId: ScopeId, principal: PrincipalId, entity: EntityRef, permissions: readonly PermissionKey[]): Promise<void>;
   hasScopeRoleLocal?(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<boolean>;
+  /**
+   * #2993: whether `roleKey` exists on `scopeId`'s type — true on a host that declares no types, and for
+   * a role no type names. The service accounts are minted and seated only for the roles that do. A host
+   * without it predates the question, and every service role is seated as before.
+   */
+  scopeTypeHasRole?(scopeId: ScopeId, roleKey: string): Promise<boolean>;
 }
 
 /**
@@ -1276,17 +1282,23 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * Recorded FIRST: the directory and the scope are two stores, and a principal granted with no
    * record would hold its key forever while a retry, finding nothing, minted another. A role
    * granted again is a no-op, so every recorded one is granted on every pass.
+   *
+   * Only the roles the scope's type has (#2993): a role the app declares on other scope types only
+   * does not exist here, and seating it is refused, which failed the whole provision and every
+   * reconcile of such a scope. Its account is neither minted nor seated here; a recorded one is kept.
    */
   const mintServices = async (env: E, node: DoorNode, services: DoorServices): Promise<void> => {
+    const host = deps.hostFor(env);
+    if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
+    const has = host.scopeTypeHasRole;
+    const roles = has ? (await Promise.all(services.roles.map(async (role) => ((await has.call(host, node.scopeId, role)) ? [role] : [])))).flat() : services.roles;
     const existing = (await servicesOf(env, node)) ?? {};
-    const missing = services.roles.filter((role) => !existing[role]);
+    const missing = roles.filter((role) => !existing[role]);
     const all = { ...existing, ...Object.fromEntries(missing.map((role) => [role, principalId.parse(ulid())])) };
     if (missing.length > 0) {
       await deps.directory(env, node).setScopeConfig(node.scopeId, [{ key: services.record, value: JSON.stringify(all) }]);
     }
-    const host = deps.hostFor(env);
-    if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
-    for (const role of services.roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
+    for (const role of roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
   };
 
   /** The host's invite-link verb, or a refusal naming it: a host without it was deployed before #1686. */

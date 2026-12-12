@@ -885,6 +885,12 @@ export interface VerticalScopeHost {
    * seated. Optional: a host without it predates owner roles per type, and seats `ownerRoleKey`.
    */
   ownerRoleOf?(scopeId: ScopeId, fallback: string): Promise<string>;
+  /**
+   * #2993: whether `roleKey` exists on `scopeId`'s type — true on a host that declares no types. A
+   * vertical's service accounts are seated only in the roles it has. Optional: a host without it seats
+   * every service role, as it did before scope types.
+   */
+  scopeTypeHasRole?(scopeId: ScopeId, roleKey: string): Promise<boolean>;
   /** Does `principal` hold a role the scope can expand? The hand-over's check on `to` (#1665). */
   hasScopeRoleLocal?(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<boolean>;
   /**

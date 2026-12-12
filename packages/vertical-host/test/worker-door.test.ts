@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { capabilityId, principalId, scopeId, substratError, tenantId, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
+import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
 import {
   bytesStream,
   mintCapabilitySecret,
@@ -49,6 +49,8 @@ vi.mock('@substrat-run/vertical-auth/session-route', async () => ({
 }));
 
 const { workerDoor } = await import('../src/worker-door.js');
+const { mountPlatformSurface } = await import('../src/index.js');
+const { reportScopeMembers } = await import('@substrat-run/vertical-auth');
 const { mountSession } = await import('@substrat-run/vertical-auth/session-route');
 const { mountOwnerClaim } = await import('@substrat-run/vertical-auth/owner-claim-routes');
 
@@ -748,7 +750,8 @@ describe('sites', () => {
 /** A vertical's service accounts (#3524): minted at provision, recorded first, acted as by a public door. */
 describe('service accounts', () => {
   const SERVICES = { roles: ['widget', 'relay'], record: 'desk:services' };
-  function serviceDoor(recorded?: Record<string, string>) {
+  /** `lacks`: the roles the scope's type does not have (#2993) — a host that can answer, when given. */
+  function serviceDoor(recorded?: Record<string, string>, lacks?: string[]) {
     const calls: string[] = [];
     const config: Record<string, string> = recorded ? { [SERVICES.record]: JSON.stringify(recorded) } : {};
     const directory = {
@@ -761,12 +764,20 @@ describe('service accounts', () => {
     };
     const getScope = vi.fn(async (principal: string) => ({ principal }));
     const assignScopeRole = vi.fn(async (_scope: string, _principal: string, role: string) => {
+      // As a host refuses a role the scope's type does not have.
+      if (lacks?.includes(role)) throw substratError('forbidden', `role '${role}' does not exist on this scope's type`);
       calls.push(`grant ${role}`);
     });
     const built = workerDoor<object>({
       directory: () => directory as never,
       nodeFor: () => node,
-      hostFor: () => ({ getScope, grantSelfShapesLocal: async () => [], assignScopeRole }) as never,
+      hostFor: () =>
+        ({
+          getScope,
+          grantSelfShapesLocal: async () => [],
+          assignScopeRole,
+          ...(lacks ? { scopeTypeHasRole: async (_scope: string, role: string) => !lacks.includes(role) } : {}),
+        }) as never,
       envSpec: [],
       services: SERVICES,
     });
@@ -795,6 +806,49 @@ describe('service accounts', () => {
     calls.length = 0;
     await provision(built);
     expect(calls).toEqual(['grant widget', 'grant relay']);
+  });
+
+  it('mints and seats only the roles the scope’s type has, and finishes the provision (#2993)', async () => {
+    const { built, calls, recordNow } = serviceDoor(undefined, ['widget']);
+    // The seat is the last thing the hook answers, after the members report: the provision finished.
+    expect(await provision(built)).toEqual({ ownerAddressReserved: false });
+    expect(calls).toEqual(['record', 'grant relay']);
+    expect(Object.keys(recordNow()!)).toEqual(['relay']);
+  });
+
+  it('keeps a recorded account the scope’s type has no role for, and does not seat it', async () => {
+    const widget = ulid();
+    const { built, calls, recordNow } = serviceDoor({ widget }, ['widget']);
+    await provision(built);
+    expect(calls).toEqual(['record', 'grant relay']);
+    expect(recordNow()!.widget).toBe(widget);
+  });
+
+  it('provisions and reconciles a typed scope lacking one service role, and the sweeper notes it each time', async () => {
+    const { built, calls } = serviceDoor(undefined, ['widget']);
+    vi.mocked(reportScopeMembers).mockClear();
+    const told: string[] = [];
+    const env = {
+      SUBSTRAT_SCOPE_SWEEPER: 'SWEEPER',
+      SWEEPER: { idFromName: (name: string) => name, get: () => ({ noteScope: async (t: string, s: string) => void told.push(`note ${t} ${s}`) }) },
+    };
+    const owner = principalId.parse(ulid());
+    const app = new Hono<{ Bindings: typeof env }>();
+    mountPlatformSurface(app, {
+      platformSecret: () => 'sekret',
+      hostFor: () => ({ provisionScopeLocal: async () => undefined }) as never,
+      roles: [],
+      ownerRoleKey: 'admin',
+      onProvision: built.platform.onProvision as never,
+      resolveOwner: async () => owner,
+    });
+    const post = (path: string, body: object) =>
+      app.request(path, { method: 'POST', headers: { [PLATFORM_SECRET_HEADER]: 'sekret', 'content-type': 'application/json' }, body: JSON.stringify(body) }, env);
+    expect((await post('/internal/provision', { ...node, owner })).status).toBe(201);
+    expect((await post('/internal/reconcile', node)).status).toBe(200);
+    expect(calls).toEqual(['record', 'grant relay', 'grant relay']);
+    expect(reportScopeMembers).toHaveBeenCalledTimes(2);
+    expect(told).toEqual([`note ${node.tenantId} ${node.scopeId}`, `note ${node.tenantId} ${node.scopeId}`]);
   });
 
   it('acts as a recorded one, null for one not minted yet, and tells the host every one', async () => {
