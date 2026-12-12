@@ -14,7 +14,9 @@ import {
 import { ulid, webCryptoSecretBox, type ScopeStub } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PROTOCOL_PERM as PERM, protocolModule } from '@substrat-run/engine-protocol';
+import { devConnectorPlatform } from '@substrat-run/control-plane-api';
 import {
+  SCRIVE_EVENTS,
   ScriveMock,
   scriveConnector,
   scriveCallbackPath,
@@ -191,5 +193,40 @@ describe('scrive connector — platform-side dispatch of a routed delivery', () 
     await host.dispatchConnector(t, s, connector, routed[0]!);
     await host.dispatchConnector(t, s, connector, routed[0]!);
     expect(scrive.documents.size).toBe(1);
+  });
+
+  // D-93 Q2: the same connector named in a local run's `platform`. The delivery's connection is the
+  // host's, so its `fetch` would be the live one; the run's own network is what it must reach.
+  it('a local run dispatches on the network it was handed, never the host\'s', async () => {
+    const mock = new ScriveMock();
+    const lines: string[] = [];
+    const platform = devConnectorPlatform({
+      host,
+      actor: staff,
+      vertical: 'meridian',
+      declarations: [],
+      outbound: [],
+      call: async () => Promise.reject(new Error('no connector of the app is called')),
+      log: (line) => lines.push(line),
+      platform: {
+        connectors: [
+          {
+            provider: 'scrive',
+            label: 'Scrive',
+            grants: [],
+            serve: async () => Promise.reject(new Error('nothing is probed')),
+            dispatch: { events: SCRIVE_EVENTS, handler: () => platformConnector() },
+          },
+        ],
+        networkFor: () => mock.fetch,
+      },
+    });
+    const sent = await issue();
+    await platform.settled();
+
+    expect(lines).toEqual([expect.stringContaining('connectors: scrive dispatched protocol.signatures-requested')]);
+    expect(mock.documents.size).toBe(1);
+    expect(scrive.documents.size).toBe(0);
+    expect(await dispatchState(sent.instance.id)).toBeDefined();
   });
 });

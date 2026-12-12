@@ -22,7 +22,7 @@ export const connectorCallTarget = z
     scopeId: scopeId.nullable(),
     hosts: z.array(outboundHost).max(32),
     /**
-     * #3476: on a `probe-candidate` whose connector holds no typed credential (`injectsCandidate`), that
+     * #3476: on a `probe-candidate` whose connector has a field injected (`injectAs`), the typed
      * credential sealed by the control plane. The router puts it on the dispatch's egress policy and
      * never in the request, so the app cannot read it, and it opens only in the control plane.
      */

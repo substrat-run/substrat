@@ -22,8 +22,8 @@ export interface Session {
 }
 
 export async function me(): Promise<Session | null> {
-  const res = await fetch('/api/me', { credentials: 'same-origin' });
-  return res.ok ? ((await res.json()) as Session) : null;
+  // Any refusal but a 401 is read as nobody too, as before the client had the read.
+  return (await api.me().catch(() => null)) as Session | null;
 }
 
 export const auth = {
@@ -90,12 +90,14 @@ export interface CountResult {
  * The caller's rules ride it exactly as they ride a single pass.
  */
 export async function countAll(runId: string, rules?: Parameters<TockClient['countRun']>[0]['rules']): Promise<CountResult> {
+  // boundary-lint-allow R14 count-all is the host loop that calls the declared countRun until no chunk remains; the client has the one chunk
   const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/count-all`, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(rules ? { rules } : {}),
   });
+  // boundary-lint-end R14
   const body = (await res.json().catch(() => ({}))) as Partial<CountResult> & { error?: string };
   if (!res.ok) throw new ApiError(res.status, body.error ?? res.statusText ?? `${res.status}`, body);
   return body as CountResult;

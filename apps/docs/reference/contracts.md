@@ -136,6 +136,7 @@ nextCursor }` out. `ListPage` (`limit`, `cursor`, `order` — the kernel-side pa
 unset limit meaning *unbounded* for an internal caller), `listPageQuery` /
 `ListPageQuery` (the HTTP query, which always defaults a page), `Page<T>` and
 `CountedPage<T>` (`total`, opt-in per operation because it is a second query),
+`PositionedPage<T>` (`position`, opt-in: where the event stream stood at the first page, K-75),
 `pageOf` / `countedPageOf` / `mapPage` / `isPage` / `pageSchema`, `listLimitOf`
 (`LIST_PAGE_DEFAULT` 20, `LIST_PAGE_MAX` 200 — one resolution for the HTTP layer,
 `ctx.page` and handler-composed reads), the `Link` and `X-Total-Count` headers
@@ -231,6 +232,12 @@ record its refusal is about. Read through `HostAdmin.listRefusals`. See
   made *for* a person, `actor` stays the person and the envelope's `delegation` stamp names
   the app; a history entry and a denial carry the same stamp.
 
+A stored event also carries `entitySeq` (K-75): its place in its entity's own stream, the count of
+every event about that entity so far. An `exportedEvent`, what another app receives, carries it as
+`sequence.number`, with `sequence.previous`: the number of the last event before it that app was due
+([keeping a copy](/concepts/cross-vertical#keeping-a-copy-of-an-entity)). Both are absent on an event
+written before the count existed.
+
 The schema enforces the crypto-shredding invariant: a PII-classed event without a
 `subjectId` fails validation. See [Events & audit](/concepts/events).
 
@@ -252,7 +259,9 @@ kernel derives a per-scope FTS5 index from the result), UI contributions, `envSp
 `schedules` (`scheduleSpec[]` — recurring work: `{ operation, cadence: { everyMinutes },
 input?, permissions }` the platform sweep runs on every live scope under a system actor),
 `peers` (other apps that may call this one, and the keys each holds), `delegations`
-(apps that may act for a person here, and the keys each is capped to),
+(apps that may act for a person here, and the keys each is capped to), `offers` (`offerSpec[]` —
+the [contracts](#app-contracts-app-contracts-ts) this module serves, each with its operations and
+the keys they check; a caller is admitted by a tenant's binding, so an offer names none),
 and `freshness` (`freshnessSpec[]` — freshness expectations: `{ eventType, within: { hours } }`,
 hours by design; the `eventType` must be in the module's own `events.emits ∪ consumes`, or
 `moduleManifest.parse` refuses it, since an expectation on a type that can never arrive would
@@ -296,6 +305,81 @@ the running app selects its provider.
 | 'system' | 'capability', id }`, or `{ kind: 'vertical', id, scope }`. `systemGrant` grants a permission to a module's system principal
 (`{ moduleId, permission, node, … }`), the scheduler analogue of `connectionGrant`.
 
+## Peer calls (`peer.ts`, `peer-transport.ts`)
+
+One app of a tenant calling another. `peerSpec` is the receiving app's side, a `peers` entry: the
+caller, at most `PEER_OPERATIONS_MAX` operations and `PEER_PERMISSIONS_MAX` keys. `verticalCaller`
+is the caller as the platform states it. `peerCallRequest` / `peerCallResponse` are the call: it
+names the target and the operation and never the caller, and a body that names one is refused.
+`peerOnBehalf` carries a person's token, which only the target verifies. `PEER_CALL_DEPTH_MAX` (4)
+bounds a chain of synchronous calls. `peerBinding` is the tenant's choice of instance, with the
+contracts it was made for, and `peerSwitch` cuts a peer off. See
+[App-to-app communication](/concepts/cross-vertical).
+
+## Dependencies, people and delegations
+
+- `appDependencies` (`dependencies.ts`) — package.json `substrat.dependencies`, one entry per other
+  app. A push folds each entry into `calls`, and into `people` when the entry says so
+  (`foldDependencies`). Both spellings stay valid, at most `PEER_CALLS_MAX` apps in all.
+- `people.ts` — the person contract (K-63), `@substrat/identity.person@1`: `personResolveInput` →
+  `personResolveOutput` (an id, a status and role keys, never a name or an address) and the optional
+  `personProfileInput` → `personProfileOutput`. `peopleDeclaration` names the app asked and how long
+  an answer is kept, at most `PEOPLE_TTL_SECONDS` (300).
+- `delegations.ts` — `delegationGrant`: the app that may act for a person, the `delegationChannels`
+  it may use (`mcp`, `peer`) and its ceiling, which is either a list of keys or `OWN_KEYS` (`'own'`),
+  whatever the person holds here. `own` reaches the `mcp` channel only. `delegationStamp` is what an
+  event or a denial written during such a call carries beside its actor.
+
+See [Authentication & identity](/concepts/identity).
+
+## App contracts (`app-contracts.ts`) {#app-contracts-app-contracts-ts}
+
+A contract is a named set of operations, events and entities with their shapes, so two apps can fit
+without naming each other. `parseContractName` reads `@<owner>/<name>@<major>` and gives the one `canonical`
+spelling; the bare `<name>@<major>` is the platform's own (`PLATFORM_CONTRACT_OWNER`). `model.json`
+carries what an app defines (`contracts`), serves (`offers`) and relies on (`uses`), and
+`plugin: true` for one that binds to a single host. `appContractsOfManifestJson` reads them back
+from a stored version.
+
+`contract-shape.ts` is the one comparison: `contractOperationFits` and `contractEventFits` answer a
+list of `ContractMisfit`, a field path and a reason, empty when the offer fits the use.
+`contractUseMisfits` runs it over every member of a use, and is what both the control plane and
+`substrat serve` decide a binding by. A schema
+outside the comparable subset is refused at push, with the keyword named
+(`contractSchemaOutsideSubset`).
+
+An **entity** in a contract is one other apps may keep a copy of (K-75). The offer names the app's own
+entity, the list a copy starts from and the event types that carry it on:
+
+```ts
+offers: {
+  '@crm/account@1': {
+    entities: {
+      account: {
+        entity: 'account',
+        list: 'crm/list-accounts', // paged: { over: { entity: 'account', … }, position: true }
+        events: { created: 'crm.account-created', changed: ['crm.account-renamed', 'crm.account-moved'], deleted: 'crm.account-deleted' },
+      },
+    },
+  },
+}
+```
+
+`appContractsOf` then takes the app's entities as its third argument, and refuses an offer whose
+copies could go wrong: a list that hands out no stream position or cannot be called without input, an
+event about another entity, an entity that can be archived or trashed, and a field the entity
+declares `erasable` or `outsideText`. `emitModel` refuses one whose events the app does not export, and
+`moduleManifest` one whose events are not keyed on the entity (`delivery: { key: 'entity' }` through
+`deliveryDeclaredBy`; `offersDeclaredBy` lists them as the offer's `copied`). An
+entity that can merge names `merged`, the event on the one that goes, and `absorbed`, the one on the
+one that stays.
+
+A use states the row and payload fields it reads, and `handles: { merge: true, erasure: true }`. An
+install whose use does not say so is refused: a copy that cannot follow a removal would keep what
+the other app removed. `erasure` says the copy reads an entity again when
+an event of it did not arrive: an event about a person is never sent to another app, erased or not. The
+events reach the app through its `imports`, as any exported event does.
+
 ## App & version registry (`registry.ts`)
 
 The registry shapes (#31): `vertical` / `Vertical` (slug, `source`, `ownerTenant`,
@@ -305,7 +389,9 @@ records promotion moves a scope between, and `verticalOwnerPeriod` — one perio
 ownership (#2501), which is what bills a past period to the builder who owned it then. An
 app record also carries the `connectors` its latest push declared, and
 `verticalTraceSampling` the owner's Workers trace rates (#3358), which `effectiveTraceSampling`
-never lets fall below the environment's default. This is what turns the scope's nullable
+never lets fall below the environment's default. `builtForScope` names the one scope a plugin was
+built for in the studio, and an install into any other scope is refused (D-94). `admissionReview`
+ties a staff approval of a listed version to the digest of the install review it was made on. This is what turns the scope's nullable
 `vertical` string into a pinnable record. See [The platform layer](/concepts/platform).
 
 ## Deploy manifest (`deploy.ts`)
@@ -324,7 +410,9 @@ of #2446 will verify known published module manifests; third-party modules remai
 The registry also carries `delegations` (`permissionRegistryDelegation`, #3161): a widening is a
 permission change the promote checkpoint acknowledges, and `pushedDelegationProblems` refuses a
 copy that says other than the modules declare. `delegationsOf` reads them back from a stored
-version, `null` when the version cannot say.
+version, `null` when the version cannot say. A push that declares `dependencies` carries them as
+written, beside the `calls` and `people` they fold into, and `pushedDependencyProblems` refuses a
+manifest where the two disagree.
 One schema, two parses, no drift.
 
 ## Connections (`connections.ts`)
@@ -347,7 +435,10 @@ The vocabulary an app's own connector shares with the platform (D-64): the decla
 (`verticalConnectorDeclaration`, a `<namespace>.<name>` provider), the call the platform makes
 into the app's worker (`connectorCallRequest`) and the app's answer
 (`connectorCallResponse`), each parsed on both ends. The platform keeps the sealed credential,
-the bindings and the connector state, and hands the app one connection's worth per call.
+the bindings and the connector state, and hands the app one connection's worth per call. A field
+declared with `injectAs` is never part of it (D-91, `credentialForCode`): the code names the field by
+reference and the platform adds the value as the request leaves. `credentialsTheAppSees` lists the
+secret fields that are handed over, which is what an install review shows.
 `connectorCallTarget` (`connector-call-target.ts`) is where the router dispatches one such call.
 A connector deployed as its own platform script (`firstPartyConnectorProvider`, a
 plain slug) takes the same call as `connectorScriptCallRequest`, with the deployment's
@@ -355,7 +446,8 @@ plain slug) takes the same call as `connectorScriptCallRequest`, with the deploy
 `connectorScriptCallTarget` with the connector's declared egress as the outbound policy.
 A failed answer (`connectorCallFailure`) may say what the platform reads off a throw: the HTTP
 status, who refused, and for the platform's own refusal its error code and the permission key it
-names. `connectorCallFailureOf` reads those off a caught error, so a connector spreads its result
+names, and `retryAfterSeconds`, how long a throttling provider asked to be left alone.
+`connectorCallFailureOf` reads those off a caught error, so a connector spreads its result
 into the `ok: false` answer rather than throwing.
 
 ## Inbound mail (`mail-in.ts`)
@@ -375,6 +467,8 @@ source rather than client-built uploads (D-66, `PLATFORM_FEATURE_SOURCE_BUILDS`)
 repository-relative; credential and generated paths are excluded by `excludedSourcePath`, and a
 snapshot is bounded by `SOURCE_BYTES_MAX` and `SOURCE_FILES_MAX`. `sourceBuilderToolchain` names the
 CLI and contracts a hosted build runs with, which are the builder's, never the commit's (#3503).
+A `sourceFile` carries its content as `base64`, or as a `sha256` when the builder already holds a
+file with that content (`heldSourceIndex`, #4196).
 
 ## Scope introspection (`introspection.ts`)
 
@@ -410,7 +504,8 @@ request's outcome reaches its K-62 record operation as `relayResumeInput`.
 
 The hostname map (K-26): `RouteTarget` (`hostname → (tenant, scope, app, surface,
 region)` — what the environment router resolves), `hostnameBinding` / `HostnameStatus`
-and its issuance/DNS records, plus `declaredSurface` and `surfaceName` (a scope fronts
+and its issuance/DNS records, `servingHeldUntil` (until then the router answers that the app is
+temporarily unavailable, D-88), plus `declaredSurface` and `surfaceName` (a scope fronts
 many surfaces — storefront + back office — from one database).
 
 ## OpenAPI (`openapi.ts`)

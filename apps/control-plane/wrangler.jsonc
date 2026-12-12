@@ -341,6 +341,7 @@
 	"services": [
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
+		{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay", "entrypoint": "PlatformCalls" },
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
 		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" },
 		// D-88 (#3186): the dashboard mails a team's owners its serving warning or stop from its own
@@ -479,6 +480,9 @@
 			// TEST talks to Scrive's testbed — stated, not defaulted, for the reason above.
 			"vars": {
 				"PLATFORM_BASE_DOMAINS": "substrat.run",
+				// Platform hostnames are <label>.global.test.substrat.run, the name the TEST router answers;
+				// absent in prod, which mints under the first base domain.
+				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
 				"PLATFORM_CP_URL": "https://console-test.substrat.net",
 				"PLATFORM_CONNECT_URL": "https://app-test.substrat.net", // differs
 				"SCRIVE_BASE_URL": "https://api-testbed.scrive.com",
@@ -492,6 +496,14 @@
 				// #4038 makes them the only path.
 				"ENVIRONMENT_OWN_MAIL": "on", // differs
 				"ENVIRONMENT_OWN_CONNECTION_RECONCILE": "on", // differs
+				// #4361 row 6, TEST only: every app pushed here gets SUBSTRAT_READ_SIGNALS=on at its next upload,
+				// so its scopes open the signal socket and run the shadow counters. Production leaves it unset
+				// (off) until the TEST proof is in (docs/rfc/live-client.md §14).
+				"VERTICAL_READ_SIGNALS": "all", // differs
+				// K-69: a promote warms the installs in use, and the reconciles no install asks for run from
+				// the tenants' alarms. Production leaves both unset (off) until this has run here.
+				"PROVISION_RECONCILE_WARMUP": "on", // differs
+				"RECONCILE_OWNER": "tenant", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
@@ -543,6 +555,10 @@
 				"BILLING_SERVING_CEILING": "on", // differs
 				"BILLING_SERVING_CEILING_USD": "6", // differs
 				"BILLING_OVERAGE": "on", // differs
+				// D-94, TEST only: the studio's hostname, which lets a person build in the studio for one scope with
+				// their sign-in at its issuer. Set together with the builder's STUDIO_TENANT_SIGN_IN. Production leaves
+				// both unset until TEST has proven it. Off again: remove both lines.
+				"STUDIO_TENANT_SIGN_IN": "builder-test.substrat.net", // differs
 				// D-73, #3377, TEST only: Scrive's calls carry the connector state they read and answer their writes,
 				// and its dispatch carries what this process opened for it, rather than being handed both live.
 				// Still in this process. Production leaves both unset until TEST has shown every Scrive path once
@@ -626,6 +642,7 @@
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
+				{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay-test", "entrypoint": "PlatformCalls" },
 				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },
 				{ "binding": "PEER_CALLS", "service": "substrat-router-test", "entrypoint": "PeerCalls" },
 				{ "binding": "BILLING_NOTICES", "service": "substrat-dashboard-test", "entrypoint": "BillingNotices" }

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-start",
-  "version": "0.1.4",
+  "version": "0.2.3",
   "private": true,
   "description": "The dialog on www.substrat.net: a visitor describes how they work and leaves with a draft specification, before signing in",
   "license": "Apache-2.0",

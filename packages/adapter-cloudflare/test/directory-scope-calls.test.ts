@@ -44,7 +44,7 @@ describe('a directory write on a scope names its tenant (K-68)', () => {
       const cp = instance as unknown as ControlPlaneDO;
       for (const id of [own, other]) insertOf(storage.sql, 'tenants', { tenant_id: id, slug: `r-${id.toLowerCase()}`, name: 'R', status: 'active', created_at: NOW });
       insertOf(storage.sql, 'scopes', { scope_id: scope, tenant_id: own, status: 'active', vertical: 'acme', created_at: NOW });
-      cp.insertSubjectKey({ scopeId: scope, subjectId: 'sub', tenantId: own, keyId: 'k1', wrappedDek: 'w', createdAt: NOW });
+      await cp.insertSubjectKey({ scopeId: scope, subjectId: 'sub', tenantId: own, keyId: 'k1', wrappedDek: 'w', createdAt: NOW });
       const held = () => ['scope_tenant_asks', 'scope_lifecycle_receipts', 'scope_lifecycle_failures'].map((t) => storage.sql.exec(`SELECT COUNT(*) AS n FROM ${t}`).one().n);
       const reads: ((t: string) => unknown)[] = [(t) => cp.readSubjectKey(scope, 'sub', t), (t) => cp.readSubjectKeys(scope, ['sub'], t)];
       for (const read of reads) {
@@ -64,8 +64,8 @@ describe('a directory write on a scope names its tenant (K-68)', () => {
         expect(held(), method).toEqual(after);
       }
       // A support session another tenant's door asks for is unknown to it, as it will be to that tenant's object.
-      cp.writeImpersonation([session, 'staff:test', 'p', own, scope, 'why', 'read', NOW, NOW, null]);
-      expect([cp.readImpersonation(session, other), cp.readImpersonation(session, own)?.id]).toEqual([undefined, session]);
+      await cp.writeImpersonation([session, 'staff:test', 'p', own, scope, 'why', 'read', NOW, NOW, null]);
+      expect([await cp.readImpersonation(session, other), (await cp.readImpersonation(session, own))?.id]).toEqual([undefined, session]);
     });
   });
 

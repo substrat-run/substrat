@@ -47,6 +47,7 @@ import type {
   PeerSwitchResult,
   PermissionDenial,
   PermissionRegistry,
+  PrincipalId,
   PlatformRequestBacklog,
   PromotionAcknowledgement,
   PromotionReviewBinding,
@@ -173,6 +174,21 @@ export interface ObservedEgressRow {
   undeclared: boolean;
   /** The version declares nothing, so the egress worker meters but does not enforce. */
   unenforced: boolean;
+}
+
+/**
+ * #4374: the platform's mail over the last 24 hours against its daily quota, as `GET /api/mail-quota`
+ * answers it. Counts only. The read answers `null` while no quota is set, since nothing is counted then.
+ */
+export interface PlatformMailQuota {
+  /** The account's mails a day, as the control plane's setting names it. */
+  quota: number;
+  /** Mails the control plane sent as the platform over the last 24 hours, every app's and sign-in mail. */
+  used: number;
+  /** Where an app's mail stops and waits; the rest is kept for sign-in mail. */
+  appLine: number;
+  /** Where staff are told, once a day, in the failure digest. */
+  alertAt: number;
 }
 
 export interface EgressReport {
@@ -441,6 +457,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // tenant is charged for, over `days` closed UTC days (default 30) ending `until` (default yesterday).
   readPlatformCosts = (q: { days?: number; until?: string } = {}): Promise<StaffPlatformCosts> =>
     this.call(`/meters/platform-costs${query({ ...q })}`);
+  // #4374: the platform's mail over the last 24 hours against its daily quota; `null` while none is set.
+  readMailQuota = (): Promise<PlatformMailQuota | null> => this.call('/mail-quota');
   // The daily stale-scopes report (#3313): every scope nothing will clean up, as the latest daily
   // pass found it, with when each finding was first and last seen, and that report's record.
   readStaleScopes = (q: { tenantId?: TenantId; finding?: StaleScopeFindingKind; limit?: number } = {}): Promise<StaleScopesReading> =>
@@ -652,10 +670,20 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId }> =>
     this.json('DELETE', `/tenants/${t}/scopes/${s}`);
 
-  // Read only — there is no route that writes a role, by design.
+  // No route DEFINES a role, by design: what a role means is the permission checkpoint.
   // Cursor is the composite `${tenantId}|${roleKey}` sort key (scope-host.ts listRoles).
   listRoles = (filter?: { tenantId?: TenantId; source?: string } & PageQuery): Promise<Page<TenantRole>> =>
     this.call(`/roles${query({ ...filter })}`);
+  /**
+   * #4576: give a person a role the team already defines, at the team's node, so every scope of the
+   * team holds it. Recorded in the admin log; a role holding a key reserved to a system principal is
+   * refused (`forbidden`).
+   */
+  assignRole = (t: TenantId, assignment: { principalId: PrincipalId; roleKey: string }): Promise<void> =>
+    this.post(`/tenants/${t}/role-assignments`, assignment);
+  /** #4576: take it back. Tombstoned (K-21) and idempotent, so a repeat is a no-op. Recorded in the admin log. */
+  unassignRole = (t: TenantId, assignment: { principalId: PrincipalId; roleKey: string }): Promise<void> =>
+    this.json('DELETE', `/tenants/${t}/role-assignments`, assignment);
 
   // The hostname map (§4.7). `resolveHostname` is absent on purpose — that is the
   // router's per-request path, not a staff action, and it is not on this surface.

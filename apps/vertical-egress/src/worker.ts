@@ -160,6 +160,8 @@ export interface OutboundPolicy {
   /** Scope stores the dispatched version declares (#2207). Absent refuses a store call. */
   stores?: { binding: string; driver: string }[] | null;
   depth?: number;
+  /** D-96 (#3436): the install whose call this dispatch serves, on a call made for a person. Passed to the router unread. */
+  serving?: { vertical: string; scopeId: string };
   /**
    * #2005: whether that scope is the real install. `false` — a fork, a snapshot or a preview
    * of either kind — refuses every third-party subrequest: those scopes cause no outbound
@@ -782,6 +784,8 @@ async function peerCall(request: Request, hostname: string, env: Env): Promise<R
       scopeId: policy.scope,
       calls: policy.calls ?? null,
       depth: policy.depth ?? 0,
+      // D-96 (#3436): the router's own word, handed back to it unread.
+      ...(policy.serving === undefined ? {} : { serving: policy.serving }),
     },
     parsed.data,
     ...(Object.keys(context).length > 0 ? [context] : []),

@@ -517,6 +517,23 @@ describe('the relay holds a proven caller to its own scope', () => {
       for (let i = 0; i < 5; i++) expect((await call(`not-held-${i}`, t0 + 5_001 + i))?.status).toBe(403);
       expect(reads).toEqual({ held: 2, scope: 2 });
     });
+
+    // After the case above, whose window it moves past again.
+    it('a held set cut at its page cap is no proof: a miss reads the named scope’s script alone, and admits the value it holds (row 11 step 1)', async () => {
+      const reads = { held: 0, scope: 0, record: 0 };
+      const script = { vertical, deploymentRef: 'late-script' };
+      const values: DeploymentValues = {
+        held: async () => (reads.held++, Object.assign(new Map(), { truncated: true as const })),
+        servingScript: async () => (reads.scope++, script),
+        platformDigestOf: async (s) => (reads.record++, s.deploymentRef === script.deploymentRef ? await deploymentCredentialDigest('late-value') : undefined),
+      };
+      const call = (v: string, at: number) =>
+        platformCallRefusalFor(new Request('https://cp.test/x', { headers: { 'x-substrat-platform': v } }), { PLATFORM_SECRET: SECRET }, { proofSuffices: false }, { tenantId: tA, scopeId: sA }, values, at);
+      const t0 = Date.now() + 30 * 60_000;
+      expect(await call('late-value', t0)).toBeUndefined();
+      expect((await call('another-value', t0 + 1))?.status).toBe(403);
+      expect(reads.record).toBe(2);
+    });
   });
 });
 

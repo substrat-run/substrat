@@ -118,6 +118,13 @@ export interface EntryConfig {
    */
   readonly people?: EntryPeople;
   /**
+   * An app that owns its people takes a call another app makes for one of them (D-96): the door is
+   * handed the `delegations` the registered modules declare, and a caller one of them names on the
+   * `peer` channel may read as a person this app knows. Set when such an entry is declared; absent,
+   * the entry is byte for byte as before. Not with `people`, whose door takes them itself.
+   */
+  readonly delegations?: boolean;
+  /**
    * Keep each session's refresh token in the tenant's identity directory (#3161), so a route can
    * call another app as the signed-in person with `door.peerAs`: a master's half of the person
    * contract.
@@ -135,7 +142,9 @@ export interface EntryConfig {
    * Open sign-up (#3378, `substrat.entry.signUp`): someone signed in whom neither the owner seat nor
    * an invite admits, with a verified address, is admitted holding `role`, and `record`, the
    * vertical's operation run once as them with no input, answers the record made for them, on which
-   * the door gives the declared bootstrap shapes nobody holds yet. Absent, nobody is admitted so.
+   * the door gives the declared bootstrap shapes nobody holds yet. `admits`, another operation run
+   * once as them with no input before the record, narrows who it is open to (#4578): its refusal
+   * admits nobody. Absent, nobody is admitted so.
    * Written by the entry alone: a door module may not set it.
    */
   readonly signUp?: EntrySignUp;
@@ -175,6 +184,12 @@ export interface EntrySignUp {
   readonly role: string;
   /** The operation run once as the newcomer, with no input, answering the record made for them. */
   readonly record?: string;
+  /**
+   * The operation run once as the newcomer, with no input, before anything is written for them
+   * (#4578): they hold no role yet, so it checks nothing that needs one. A refusal admits nobody, so
+   * sign-up is open only to whom the vertical's own records expect, as Todo's invites do.
+   */
+  readonly admits?: string;
   /**
    * A setting the provision module's `envSpec` declares, which opens (`open`, or no value) or closes
    * (`closed`) sign-up on one install. Absent, sign-up is open on every install.
@@ -258,11 +273,13 @@ export function renderEntry(config: EntryConfig): string {
     }
     if (config.join !== undefined) fail('people: an app that takes its people from another app owns none, so it declares no join');
   }
+  if (config.delegations && people !== undefined) fail("delegations: an app that takes its people from another app hands its door the master's delegations there");
   const signUp = config.signUp;
   if (signUp !== undefined) {
     if (!signUp.role) fail('signUp: name the role a newcomer is given');
     if (signUp.role === config.ownerRole) fail(`signUp: '${signUp.role}' is the owner seat's role; a newcomer never takes it`);
     if (signUp.record !== undefined && !OPERATION.test(signUp.record)) fail(`signUp: "${signUp.record}" is not an operation name (<namespace>/<name>)`);
+    if (signUp.admits !== undefined && !OPERATION.test(signUp.admits)) fail(`signUp: "${signUp.admits}" is not an operation name (<namespace>/<name>)`);
     if (people !== undefined) fail('signUp: an app that takes its people from another app owns none, so it opens no sign-up');
     if (signUp.setting !== undefined && !SETTING.test(signUp.setting)) fail(`signUp: "${signUp.setting}" is not a setting key (A_KEY_LIKE_THIS)`);
     if (signUp.setting !== undefined && !config.envSpec) fail(`signUp: the setting '${signUp.setting}' is one the provision module's envSpec declares, and it exports none`);
@@ -465,11 +482,11 @@ export function renderEntry(config: EntryConfig): string {
     line();
   }
   if (config.door !== undefined) {
-    // `people` and `refreshTokens` are the entry's to write from the declaration, never the module's.
+    // `people`, `delegations` and `refreshTokens` are the entry's to write from the declaration, never the module's.
     // A dependent owns no people (#3161), so its module may name no invite and no member verb either:
     // a compile error here, rather than `workerDoor` throwing as the worker starts.
     // `signUp` too (#3378): who may let themselves in is the reviewed declaration's to say, never a module's.
-    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'refreshTokens', 'signUp'];
+    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'delegations', 'refreshTokens', 'signUp'];
     if (people !== undefined) omitted.push('invites', 'inviteLinks', 'members');
     // Who a route's store call is for follows the platform's switch, never a module (K-67).
     if (config.storeCalls) omitted.push('storeCalls');
@@ -560,13 +577,20 @@ export function renderEntry(config: EntryConfig): string {
     line('    delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
     line('  },');
   }
+  if (config.delegations) {
+    line('  // A call another app makes for a person (D-96): who may make one, and for which keys, as the modules');
+    line('  // declare it. The person is who this app\'s own directory knows, and the call only reads.');
+    line('  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
+  }
   if (signUp !== undefined) {
     line('  // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in');
     line(`  // holding this role${signUp.record !== undefined ? ', and given the declared shapes on the record this operation makes for them' : ''}.`);
+    if (signUp.admits !== undefined) line(`  // Open only to whom ${signUp.admits} admits: its refusal lets nobody in (#4578).`);
     if (signUp.setting !== undefined) line(`  // Each install opens or closes it with its ${signUp.setting} setting: \`open\` (or no value) or \`closed\`.`);
+    const admits = signUp.admits !== undefined ? `, admits: (scope) => scope.invoke(${lit(signUp.admits)})` : '';
     const record = signUp.record !== undefined ? `, record: (scope) => scope.invoke(${lit(signUp.record)})` : '';
     const setting = signUp.setting !== undefined ? `, setting: ${lit(signUp.setting)}` : '';
-    line(`  signUp: { role: ${lit(signUp.role)}${record}${setting} },`);
+    line(`  signUp: { role: ${lit(signUp.role)}${admits}${record}${setting} },`);
   }
   if (config.refreshTokens) {
     line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');

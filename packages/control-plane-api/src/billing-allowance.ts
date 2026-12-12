@@ -198,7 +198,7 @@ function dollars(usd: string): string {
 
 /**
  * The gate's sentence for a team past its month's allowance, or null when it is not past it (or the
- * month has no allowance). It says what was used, that apps keep serving, and where to add a card.
+ * month has no allowance). It says what was used, that apps keep serving up to the ceiling, and where to add a card.
  * `managed` words it for a change made for a tenant the team provisioned (D-80).
  */
 export function paymentRequiredDetail(allowance: TeamBillingAllowance, managed = false): string | null {
@@ -210,13 +210,13 @@ export function paymentRequiredDetail(allowance: TeamBillingAllowance, managed =
     return (
       `the team that manages this tenant has used ${used} of its ${dollars(allowance.allowanceUsd)} free allowance for ` +
       `${allowance.month} and has no card on file, so changes are paused until that team adds a card in its Billing. ` +
-      'Apps already running keep serving.'
+      'Apps already running keep serving, up to the limit for teams with no card on file.'
     );
   }
   return (
     `this team has used ${used} of its ${dollars(allowance.allowanceUsd)} free allowance for ${allowance.month} ` +
     'and has no card on file, so changes are paused: add a card in Billing to make changes again. ' +
-    'Apps already running keep serving.'
+    'Apps already running keep serving, up to the limit for teams with no card on file.'
   );
 }
 

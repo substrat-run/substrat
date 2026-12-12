@@ -4,7 +4,7 @@
  * nothing those fields do not.
  */
 import { describe, expect, it } from 'vitest';
-import { deployManifest, foldDependencies, pushedDependencyProblems } from '../src/index.js';
+import { appDependenciesOfManifestJson, deployManifest, foldDependencies, pushedDependencyProblems } from '../src/index.js';
 
 describe('foldDependencies', () => {
   it('leaves an app that declares none exactly as it was', () => {
@@ -68,5 +68,37 @@ describe('pushedDependencyProblems', () => {
       "app 'todo' is not in calls",
       "app 'todo' takes this app's people, and people says otherwise",
     ]);
+  });
+});
+
+describe('appDependenciesOfManifestJson (D-89: the one reader)', () => {
+  it.each([
+    ['the old spellings', { calls: ['todo', 'billing'], people: { master: 'todo', ttlSeconds: 30 } }],
+    ['the dependency alone', { dependencies: [{ app: 'todo', people: { ttlSeconds: 30 } }, { app: 'billing' }] }],
+    ['both, folded as a push folds them', { calls: ['todo'], dependencies: [{ app: 'todo', people: { ttlSeconds: 30 } }, { app: 'billing' }], people: { master: 'todo', ttlSeconds: 30 } }],
+  ])('reads one answer from %s', (_, declared) => {
+    const read = appDependenciesOfManifestJson(JSON.stringify(declared));
+    expect(read?.calls).toEqual(['todo', 'billing']);
+    expect(read?.people).toEqual({ master: 'todo', ttlSeconds: 30 });
+  });
+
+  it('reads what a version consumes, who may act for a person, and what it needs, and calls null when it declares none', () => {
+    const read = appDependenciesOfManifestJson(
+      JSON.stringify({
+        requires: ['oidc-issuer', 'scrive'],
+        registry: {
+          imports: [{ from: 'todo', type: 'todo.item-added', schemaVersion: 1, declaredBy: ['notes'] }],
+          delegations: [{ actor: 'helper', permissions: ['item:read'], declaredBy: ['notes'] }, { actor: 'helper' }],
+        },
+      }),
+    );
+    expect(read).toEqual({
+      calls: null,
+      people: null,
+      consumes: { kind: 'imports', rows: [{ from: 'todo', type: 'todo.item-added', schemaVersion: 1 }] },
+      delegations: { kind: 'unreadable', reason: "a row of the manifest's registry.delegations is malformed" },
+      needs: ['oidc-issuer', 'scrive'],
+    });
+    expect(appDependenciesOfManifestJson('{')).toBeNull();
   });
 });

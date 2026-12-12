@@ -33,7 +33,7 @@ export const routeKvKey = (hostname: string): string => `${PREFIX}h/${hostname}`
 /** The KV key of a vertical's serving policy. A slug may itself hold a `/` (`<tenant>/<slug>`). */
 export const servingPolicyKvKey = (slug: string): string => `${PREFIX}v/${slug}`;
 
-/** The four facts a peer-call answer is keyed by, as the router has them from the dispatch. */
+/** The facts a peer-call answer is keyed by: the caller's, as the router has them from the dispatch, and what the call names. */
 export interface PeerCallKey {
   tenantId: string;
   callerScopeId: string;
@@ -41,15 +41,18 @@ export interface PeerCallKey {
   callerVertical: string;
   /** The target as the call names it. */
   vertical: string;
+  /** D-96: the scope the call names; absent for a call that names none. */
+  scopeId?: string;
 }
 
 /**
- * `<tenant>/<caller scope>/<caller vertical>/<target>`. A vertical may hold a `/` (`<tenant>/<slug>`),
+ * `<tenant>/<caller scope>/<caller vertical>/<target>`, and `/<scope>` after it for a call that names
+ * one (D-96), which is another answer than the same call without it. A vertical may hold a `/` (`<tenant>/<slug>`),
  * so the two names are percent-encoded; ids never need it. The tenant comes first, so every answer
  * of one tenant is one key range: what the publisher's triggers re-dirty when the tenant changes.
  */
 export const peerCallKeyPart = (k: PeerCallKey): string =>
-  `${k.tenantId}/${k.callerScopeId}/${encodeURIComponent(k.callerVertical)}/${encodeURIComponent(k.vertical)}`;
+  `${k.tenantId}/${k.callerScopeId}/${encodeURIComponent(k.callerVertical)}/${encodeURIComponent(k.vertical)}${k.scopeId === undefined ? '' : `/${k.scopeId}`}`;
 /** The KV key of one peer-call answer (#3395 follow-up). */
 export const peerCallKvKey = (k: PeerCallKey): string => `${PREFIX}c/${peerCallKeyPart(k)}`;
 

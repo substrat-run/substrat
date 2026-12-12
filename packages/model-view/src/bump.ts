@@ -664,6 +664,11 @@ function classifyAppContracts(push: Push, b: Record<string, unknown>, h: Record<
           compareSchema(push, 'matched', `${path}.events.${m}.payload`, resolveRefs(be.payload), resolveRefs(he.payload));
         },
       });
+      keyed(recordOf(recordOf(bo).entities), recordOf(recordOf(ho).entities), {
+        removed: (m) => push('major', `${path}.entities.${m}`, 'entity no longer offered — the copies other apps keep of it stop'),
+        added: (m) => push('minor', `${path}.entities.${m}`, 'entity offered'),
+        both: (m, bm, hm) => classifyOfferedEntity(push, `${path}.entities.${m}`, recordOf(bm), recordOf(hm)),
+      });
     },
   });
   keyed(recordOf(b.uses), recordOf(h.uses), {
@@ -680,6 +685,26 @@ function classifyAppContracts(push: Push, b: Record<string, unknown>, h: Record<
     both: (name, bd, hd) => {
       if (canon(bd, false) !== canon(hd, false)) push('minor', `contracts.${name}`, 'definition changed');
     },
+  });
+}
+
+/**
+ * An entity other apps keep copies of (K-75). A copying app imports its events by type, so a type
+ * gained is as major as one lost: the copies made before it do not hear it.
+ */
+function classifyOfferedEntity(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
+  for (const k of ['entity', 'identity'] as const) {
+    if (b[k] !== h[k]) push('major', `${path}.${k}`, `${k} changed from ${String(b[k])} to ${String(h[k])}`);
+  }
+  const [bl, hl] = [recordOf(b.list), recordOf(h.list)];
+  if (bl.operation !== hl.operation) push('minor', `${path}.list`, `served by ${String(hl.operation)} in place of ${String(bl.operation)}`);
+  compareSchema(push, 'matched', `${path}.list.row`, resolveRefs(bl.row), resolveRefs(hl.row));
+  const typesOf = (events: unknown) =>
+    Object.fromEntries(Object.entries(recordOf(events)).flatMap(([kind, list]) => (list as { type: string; payload: unknown }[]).map((e) => [`${kind}.${e.type}`, e.payload])));
+  keyed(typesOf(b.events), typesOf(h.events), {
+    removed: (t) => push('major', `${path}.events.${t}`, 'event no longer part of the entity'),
+    added: (t) => push('major', `${path}.events.${t}`, 'event joined the entity — a copy kept by an install made before does not hear it'),
+    both: (t, bp, hp) => compareSchema(push, 'matched', `${path}.events.${t}.payload`, resolveRefs(bp), resolveRefs(hp)),
   });
 }
 

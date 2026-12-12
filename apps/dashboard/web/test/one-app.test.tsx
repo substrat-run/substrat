@@ -1,10 +1,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type AppDeployments, type AppRow, type Deployment } from '../src/lib/api';
+import { teamApi, type AppDeployments, type AppRow, type Deployment } from '../src/lib/api';
+import { goLive } from '../src/lib/live';
 import { MOCK_APP_DEPLOYMENTS } from '../src/lib/mock-deployments';
 import { installsOf, ownedVerticalOf, uninstalledVerticals } from '../src/lib/app-objects';
 import { Deployments } from '../src/views/AppDetail';
+import { settle } from './settle';
 import { buttons } from './wa';
 
 /**
@@ -16,7 +18,7 @@ import { buttons } from './wa';
 
 // Every team read the tab and its panels make stays in flight unless a case answers it, so
 // nothing settles into text an assertion could trip on.
-const client = vi.hoisted(() => ({ listAppBookmarks: vi.fn(), listAppMigrations: vi.fn(), getAppReleaseComparison: vi.fn() }));
+const client = vi.hoisted(() => ({ getAppDeployments: vi.fn(), listAppBookmarks: vi.fn(), listAppMigrations: vi.fn(), getAppReleaseComparison: vi.fn() }));
 vi.mock('../src/lib/api', async (importOriginal) => {
   const pending = new Proxy(client as Record<string, unknown>, {
     get: (t, key) => (key === 'then' ? undefined : key in t ? t[key as string] : () => new Promise(() => {})),
@@ -41,6 +43,7 @@ describe('the Deployments tab, by who reads it', () => {
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
+    goLive(teamApi('T1'));
     client.listAppBookmarks.mockResolvedValue([]);
     client.listAppMigrations.mockResolvedValue({ available: true, migrations: [] });
     client.getAppReleaseComparison.mockReturnValue(new Promise(() => {}));
@@ -52,8 +55,9 @@ describe('the Deployments tab, by who reads it', () => {
   });
 
   const render = async (dep: AppDeployments, props: Partial<Parameters<typeof Deployments>[0]> = {}) => {
-    vi.spyOn(api, 'appDeployments').mockResolvedValue(dep);
+    client.getAppDeployments.mockResolvedValue(dep);
     await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp {...props} />));
+    await settle();
   };
   const labelled = (text: string) => buttons(container).filter((b) => b.textContent?.trim() === text);
 

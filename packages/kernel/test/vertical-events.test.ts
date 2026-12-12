@@ -133,7 +133,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
   const wanted = new Map([['m.made', 1]]);
 
   it('releases the domain fact and never the producer\'s authority record', () => {
-    const out = planExportBatch({ rows: [row(1)], wanted, hopsBefore: () => 0, after: null, limit: 10 });
+    const out = planExportBatch({ rows: [row(1)], wanted, hopsBefore: () => 0, previousDue: null, after: null, limit: 10 });
     expect(out.events).toEqual([
       {
         id: row(1).id,
@@ -152,7 +152,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
     const out = planExportBatch({
       rows: [row(1, { pii_class: 'direct', subject_id: '01JSUBJECT0000000000000000', schema_version: 2 })],
       wanted,
-      hopsBefore: () => 0,
+      hopsBefore: () => 0, previousDue: null,
       after: null,
       limit: 10,
     });
@@ -165,7 +165,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
     const out = planExportBatch({
       rows: [row(1, { schema_version: 2 }), row(2, { caused_by: 'x' }), row(3, { payload: '{not json' }), row(4)],
       wanted,
-      hopsBefore: (r) => (r.caused_by ? 8 : 0),
+      hopsBefore: (r) => (r.caused_by ? 8 : 0), previousDue: null,
       after: null,
       limit: 10,
     });
@@ -177,7 +177,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
     const out = planExportBatch({
       rows: [row(1, { pii_class: 'direct', subject_id: '01JSUBJECT0000000000000000' }), row(2, { pii_class: 'direct', subject_id: '01JSUBJECT0000000000000000' })],
       wanted,
-      hopsBefore: () => 0,
+      hopsBefore: () => 0, previousDue: null,
       after: null,
       limit: 2,
     });
@@ -186,7 +186,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
   });
 
   it('with nothing walked, the watermark stays where it was', () => {
-    const out = planExportBatch({ rows: [], wanted, hopsBefore: () => 0, after: row(9).id as never, limit: 10 });
+    const out = planExportBatch({ rows: [], wanted, hopsBefore: () => 0, previousDue: null, after: row(9).id as never, limit: 10 });
     expect(out).toMatchObject({ events: [], withheld: [], next: row(9).id, more: false });
   });
 });

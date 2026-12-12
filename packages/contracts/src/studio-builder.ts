@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { scopeId, tenantId } from './ids.js';
+import { admissionReview, promotionAcknowledgement } from './registry.js';
 
 /**
  * Who may build in the studio for one scope (D-94): the platform contract an app OFFERS when the
@@ -72,3 +73,41 @@ export const studioBuilderAdmission = z.object({
   sub: z.string().min(1),
 });
 export type StudioBuilderAdmission = z.infer<typeof studioBuilderAdmission>;
+
+/**
+ * What a person confirmed when they installed a plugin in the studio (D-94), as the control plane's
+ * answer gave it: the digest of the version's install review, and the binding of the promote review
+ * over the version it replaces (`promote.base`, null for the first one). A version that went live
+ * since changes the second, so the person is asked again. `entitlements` are the keys the app needs
+ * that the tenant does not hold, which neither digest covers: they are the app's, not the version's.
+ * Whoever runs the tenant adds them first: an install that names any is refused. The plugin's own
+ * name is not among them while no other app goes by it: the install adds that key.
+ */
+export const studioInstallReview = admissionReview
+  .extend({ promote: promotionAcknowledgement.shape.review.unwrap(), entitlements: z.array(z.string().min(1)).max(200) })
+  .strict();
+export type StudioInstallReview = z.infer<typeof studioInstallReview>;
+
+/**
+ * What the studio asks to install a plugin a login built for a scope (D-94): the login and the scope
+ * as {@link studioBuilderInput} has them, and one version of the plugin. `review` is what the person
+ * confirmed. Absent, the review is answered and nothing is made.
+ */
+export const studioInstallRequest = studioBuilderInput.extend({
+  vertical: z.string().min(1),
+  versionId: z.string().min(1),
+  review: studioInstallReview.optional(),
+});
+export type StudioInstallRequest = z.infer<typeof studioInstallRequest>;
+
+/**
+ * One install a login confirmed in the studio (D-94), written to the admin log of the tenant holding
+ * the scope (`confirmStudioInstall`) before it is made. `scopeId` is the scope the plugin was built
+ * for, `installScopeId` the plugin's own. As {@link studioBuilderAdmission}, the login's address is
+ * not written.
+ */
+export const studioInstallConfirmation = studioBuilderAdmission.extend({
+  installScopeId: scopeId,
+  reviewDigest: admissionReview.shape.digest,
+});
+export type StudioInstallConfirmation = z.infer<typeof studioInstallConfirmation>;

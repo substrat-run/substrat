@@ -37,7 +37,7 @@ import {
 } from '@substrat-run/kernel';
 import { withCarriedState, type CarriedStateSelection } from './carried-connector-state.js';
 import { ConnectorCallFailed } from './failure-attribution.js';
-import { openKeyedConnection, recordingFetch, type CredentialGuard } from './keyed-connector-calls.js';
+import { egressOfConnection, openKeyedConnection, recordingFetch, type CredentialGuard } from './keyed-connector-calls.js';
 
 /**
  * One connection's worth of a host, for a first-party connector (#3377).
@@ -88,6 +88,8 @@ export function connectionStateOf(admin: HostAdmin, id: ConnectionId, of?: Conne
 /** A connection opened top-level (a probe, a sweep, a callback, a console read), with doors into its scopes. */
 export interface FirstPartyConnection extends ConnectionContext {
   readonly state: FirstPartyConnectionState;
+  /** Its environment answers it from a recording (D-93 Q4): `fetch` sends nothing, and the credential goes to no other process. */
+  readonly recorded?: true;
   /**
    * The same egress as `fetch`, bounded the same, and NOT recorded, with the recorder beside it: for a
    * connector that records one use for several requests (Microsoft 365's sign-in, which may try the
@@ -141,11 +143,12 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
     account: at.externalAccountRef ?? null,
     owner: at.ownerScopeId ?? null,
     ...(at.connectionId !== undefined ? { expected: connectionIdSchema.parse(at.connectionId) } : {}),
+    recorded: true,
   });
   const id = open.id;
   // Opened by `tenant`'s key just above, so the connection is that tenant's (K-68).
   const of = { tenantId: tenant };
-  const deadline = deadlineFetch(io.fetch, io.timeoutMs ?? 30_000);
+  const deadline = deadlineFetch(egressOfConnection(open, io.fetch), io.timeoutMs ?? 30_000);
   const bounded = io.guard ? io.guard(deadline, { provider: at.provider, connectionId: id, secret: open.secret }) : deadline;
   return {
     connection: {
@@ -157,6 +160,7 @@ export async function openFirstPartyConnection(host: ScopeHost, at: FirstPartyCo
       expiresAt: open.expiresAt,
     },
     secret: open.secret,
+    ...(open.recorded ? { recorded: true as const } : {}),
     // Bounded by the call's timeout, and each call recorded as a use of this connection (health, #1691).
     fetch: recordingFetch(host.admin, at.provider, id, bounded, of),
     unrecordedFetch: bounded,
@@ -286,7 +290,7 @@ export async function deliveryConnectionOf(ctx: ConnectorContext, provider: stri
 /** The live connection a delivery would open, without opening its doors: the scope's own, or the tenant's. */
 const ownOrTenants = (ctx: ConnectorContext, provider: string, own: boolean) =>
   own
-    ? ctx.admin.openConnection(ctx.tenantId, ctx.vertical, provider, undefined, scopeIdSchema.parse(ctx.scopeId))
+    ? ctx.admin.openConnection(ctx.tenantId, ctx.vertical, provider, undefined, scopeIdSchema.parse(ctx.scopeId), { recorded: true })
     : ctx.admin.openConnection(ctx.tenantId, ctx.vertical, provider);
 
 /** A first-party connector a host runs itself, as {@link registerFirstPartyConnector} registers it. */
@@ -398,6 +402,8 @@ export interface FirstPartyConnectionBinding {
 export interface FirstPartyConnectionSweepIo {
   /** The opened connection's egress: bounded, guarded, and each call recorded as a use of the connection. */
   fetch: FetchLike;
+  /** `fetch` answers from a recording (D-93 Q4), so the call is served in this process, never by a script that would reach the provider. */
+  recorded?: true;
 }
 
 /**
@@ -497,7 +503,7 @@ export async function sweepFirstPartyConnection<R extends { scopes: readonly unk
     }
     let response: ConnectorCallResponse;
     try {
-      response = await connector.serve(request, { fetch: conn.fetch });
+      response = await connector.serve(request, { fetch: conn.fetch, ...(conn.recorded ? { recorded: true as const } : {}) });
     } catch (e) {
       failAll(carried, e instanceof Error ? e.message : String(e));
       continue;

@@ -160,7 +160,7 @@ interface McpDecl {
   readonly input?: z.ZodObject<z.ZodRawShape>;
   readonly output?: z.ZodType;
   readonly http?: { readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; readonly path: string };
-  readonly paged?: { readonly sortKey?: string; readonly order?: 'asc' | 'desc'; readonly total?: boolean };
+  readonly paged?: { readonly sortKey?: string; readonly order?: 'asc' | 'desc'; readonly total?: boolean; readonly position?: boolean };
   /** `false` ⇒ never a tool. An object may enrich what the model is told, name image fields, or hint what a write does. */
   readonly mcp?:
     | false
@@ -439,8 +439,9 @@ function answerSchemaOf(op: McpDecl): Record<string, unknown> | undefined {
       entries: { type: 'array', items: declared },
       nextCursor: { type: ['string', 'null'] },
       ...(op.paged.total ? { total: { type: 'integer' } } : {}),
+      ...(op.paged.position ? { position: { type: ['string', 'null'] } } : {}),
     },
-    required: ['entries', 'nextCursor', ...(op.paged.total ? ['total'] : [])],
+    required: ['entries', 'nextCursor', ...(op.paged.total ? ['total'] : []), ...(op.paged.position ? ['position'] : [])],
   };
 }
 

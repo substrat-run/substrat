@@ -47,12 +47,14 @@ function errorOf(body: unknown): string | undefined {
 }
 
 async function invoke<T>(op: string, input?: unknown): Promise<T> {
+  // boundary-lint-allow R14 meridian's generic operation route; it has no app model to generate a client from yet (#4572)
   const res = await fetch('/api/invoke', {
     method: 'POST',
     credentials: 'same-origin',
     headers: headers(),
     body: JSON.stringify({ op, input }),
   });
+  // boundary-lint-end R14
   const body = (await res.json()) as T & { error?: string };
   if (!res.ok) throw new ApiError(errorOf(body) ?? `${res.status}`, res.status);
   return body;

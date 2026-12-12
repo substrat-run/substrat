@@ -382,6 +382,9 @@ of all this — test copies, fearless upgrades, real data pulled to a laptop —
 Because every app is one scope with its own database, recovery is a per-tenant primitive, not an
 environment-wide runbook — one tenant's rewind is a clean, self-contained blast radius.
 
+- **A copy before a release that changes the database.** The platform copies each install of a private
+  app before the new code is served, keeps the copy for 30 days, and refuses the release when a copy
+  cannot be taken. See [the deploy guide](/guide/deploying#copy-before-the-release).
 - **PITR rewind — the first-hours backout.** Right before an upgrade migrates, the scope DO
   bookmarks the instant (Durable-Object point-in-time recovery, ~30 days of history). If a
   promotion goes wrong, an **audited rewind** rolls the scope's data back to that bookmark,

@@ -14,8 +14,8 @@ export { ControlPlaneTransport, ControlPlaneError, ControlPlaneUsageError, prove
 export type { ControlPlaneTransportOptions, ControlPlaneErrorDetail } from './transport.js';
 export { ControlPlaneClient } from './client.js';
 export type { ControlPlaneClientOptions, ClientProvisionScopeInput } from './client.js';
-export { identityTenant, identityTenantsResponse, studioBuilderResponse, studioSignInResponse } from './identity-tenants.js';
-export type { IdentityTenant, StudioBuilderResponse, StudioSignInResponse } from './identity-tenants.js';
+export { identityTenant, identityTenantsResponse, studioBuilderResponse, studioInstallResponse, studioSignInResponse } from './identity-tenants.js';
+export type { IdentityTenant, StudioBuilderResponse, StudioInstallResponse, StudioSignInResponse } from './identity-tenants.js';
 export { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, TENANT_HEADER } from './headers.js';
 export { ControlPlaneBuilderClient, WALK_PAGE_LIMIT, walkPages } from './builder-client.js';
 export type { PageRequest } from './builder-client.js';

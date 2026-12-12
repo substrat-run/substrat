@@ -41,7 +41,7 @@ When this is built, D-67's lift is withdrawn under its own revisit clause, and t
 
 ## Measured
 
-From two sets of three runs of the spike (`spikes/store-facets/RUNBOOK.md`), on 2026-11-04 and 2026-11-08, each about five minutes apart, on a test account with Workers for Platforms, with graph release `678ab0f4…` (1 324 files, 7.6 MB). The runs are in [FINDINGS.md](../../spikes/store-facets/FINDINGS.md#deployed). Each figure was required before ratification, and each is now measured.
+From two sets of three runs of the spike (`spikes/store-facets/RUNBOOK.md`), on 2026-11-04 and 2026-11-08, each about five minutes apart, on a test account with Workers for Platforms, with graph release `678ab0f4…` (1 324 files, 7.6 MB). The runs are in the spike's findings, in the history at commit `f9a9ef5b74` (`spikes/store-facets/FINDINGS.md`, "Deployed"). Each figure was required before ratification, and each is now measured.
 
 | Question | Result |
 | --- | --- |

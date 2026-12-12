@@ -146,6 +146,27 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect(await actorOf('no-hook')).toBeUndefined();
   });
 
+  it('a person question (D-96) carried for a person is refused 403 before the token is read, the client hook included, and runs nothing', async () => {
+    for (const body of [call('peer/note', { id: 'asks-for', body: 'x' }, { asks: 'person' }), call(PEER_CLIENT_OPERATION, undefined, { asks: 'person' })]) {
+      const res = await post(door, body);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/asked as the app, never for a person/) });
+    }
+    expect(delegatedPeer).not.toHaveBeenCalled();
+    expect(peerCalls).toHaveLength(0);
+    expect(await actorOf('asks-for')).toBeUndefined();
+  });
+
+  it('a person question (D-96) is read off the body, and reaches the person offer alone', async () => {
+    // As the router sends it: admitted only to the person contract's questions, which this app does not offer.
+    const asked = await post(door, { ...call('peer/note', { id: 'asks-body', body: 'x' }, { asks: 'person' }), onBehalf: undefined });
+    expect(asked.status).toBe(403);
+    expect(await asked.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/only the person contract's questions/) });
+    expect(await actorOf('asks-body')).toBeUndefined();
+    expect((peerCalls as unknown[][]).map((args) => args[0])).toEqual([{ vertical: PEER_CALLER, scope: callerScope, asks: 'person' }]);
+    peerCalls.length = 0;
+  });
+
   it('an admitted call runs as the person, never the peer, and the line names a principal', async () => {
     answer = { admitted: true, principal: ada, scope: [READ, WRITE], actor: 'todo-client' };
     const res = await post(door, call('peer/note', { id: 'as-ada', body: 'x' }));
@@ -165,6 +186,32 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect(await actorOf('over-ceiling')).toBeUndefined();
     // Twin: inside the ceiling, the same person reads.
     expect((await post(door, call('peer/list'))).status).toBe(200);
+  });
+
+  it('the roles the calling install answered hold for the call alone: a person with none seated passes on them (D-96)', async () => {
+    const bob = principalId.parse(ulid());
+    answer = { admitted: true, principal: bob, scope: [READ], actor: 'todo-client', roles: ['owner'] };
+    const carried = await post(door, call('peer/list'));
+    answer = { admitted: true, principal: bob, scope: [READ], actor: 'todo-client' };
+    const none = await post(door, call('peer/list'));
+    expect([carried.status, none.status]).toEqual([200, 403]);
+  });
+
+  it('a person this app admits read-only reads, and a write in their name is refused and leaves nothing (D-96)', async () => {
+    answer = { admitted: true, principal: ada, scope: [READ, WRITE], actor: 'notes-client', readOnly: true };
+    expect((await post(door, call('peer/list'))).status).toBe(200);
+    const write = await post(door, call('peer/note', { id: 'read-only', body: 'x' }));
+    expect(write.status).toBe(403);
+    expect(await write.json()).toMatchObject({ code: 'forbidden', detail: expect.stringContaining('may only read here') });
+    expect(await actorOf('read-only')).toBeUndefined();
+  });
+
+  it('a host that does not say it holds the call to reads runs nothing (D-96)', async () => {
+    answer = { admitted: true, principal: ada, scope: [READ], actor: 'notes-client', readOnly: true };
+    const invoke = vi.fn();
+    const older = { ...host, getScope: async () => ({ subjectKind: 'principal', invoke }) } as unknown as VerticalScopeHost;
+    expect((await post(appWith({ delegatedPeer }, older), call('peer/list'))).status).toBe(503);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   describe("the calling vertical passes this scope's peer admission too", () => {
@@ -201,6 +248,8 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     ['unknown', 403],
     ['invited', 403],
     ['blocked', 403],
+    ['not-delegated', 403],
+    ['caller-conflict', 403],
     ['unavailable', 503],
     ['master-conflict', 409],
   ] as const)('refused as %s: %i, a body that does not say why, and the reason on the operator’s line', async (reason, status) => {

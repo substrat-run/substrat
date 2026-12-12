@@ -40,6 +40,7 @@ import {
   type ReceiverDelivery,
   type ExportedBatch,
   type ExportedEvent,
+  type ExportReadInput,
   type WantedEvent,
   type WithheldEvent,
 } from '@substrat-run/contracts';
@@ -175,6 +176,18 @@ export const EXPORT_HOPS_SQL = `
    ORDER BY c.depth LIMIT 1
 `;
 
+/**
+ * The number of the newest event before this one about the same entity, among the types the consumer is
+ * due (`sequence.previous`, K-75). Binds the entity's type and id, the event's id, and the due types as
+ * one JSON array. Walks `_substrat_outbox_entity` back from the event to the first match; the `+` keeps
+ * the planner off the type index, which would walk every entity's events of a type.
+ */
+export const EXPORT_PREVIOUS_SQL = `
+  SELECT entity_seq AS number FROM _substrat_outbox
+   WHERE entity_type = ? AND entity_id = ? AND id < ? AND +type IN (SELECT value FROM json_each(?))
+   ORDER BY id DESC LIMIT 1
+`;
+
 /** A stored outbox row, as the export read sees it: the envelope, plus the cause column. */
 export type ExportRow = OutboxEnvelopeRow & { caused_by?: string | null };
 
@@ -195,6 +208,11 @@ export function planExportBatch(input: {
   wanted: ReadonlyMap<string, number>;
   /** How many boundaries a row's cause chain already crossed (0 = none). */
   hopsBefore: (row: ExportRow) => number;
+  /**
+   * The row `EXPORT_PREVIOUS_SQL` answers for this one, over `exportDue`'s types. `null`: what the
+   * consumer is due is not known, so no event carries its `sequence`.
+   */
+  previousDue: ((row: ExportRow) => { number: number | null } | undefined) | null;
   after: string | null;
   limit: number;
   hopCap?: number;
@@ -239,6 +257,9 @@ export function planExportBatch(input: {
       withhold(row, 'undecodable');
       continue;
     }
+    const previous = decoded.entitySeq === undefined ? undefined : input.previousDue?.(row);
+    // An earlier event with no number (from before the column) leaves nothing to compare with.
+    const numbered = input.previousDue !== null && decoded.entitySeq !== undefined && previous?.number !== null;
     events.push({
       id: decoded.id,
       type: decoded.type,
@@ -247,6 +268,7 @@ export function planExportBatch(input: {
       entity: decoded.entity,
       payload: decoded.payload,
       hops,
+      ...(numbered ? { sequence: { number: decoded.entitySeq!, previous: previous?.number ?? null } } : {}),
     });
   }
   const last = input.rows[input.rows.length - 1];
@@ -285,6 +307,15 @@ export function exportReadPlan(
     keys.add(e.readPermission);
   }
   return { types: types.sort(), keys: [...keys].sort(), wanted, unexported };
+}
+
+/**
+ * The exported types this consumer is due (`EXPORT_PREVIOUS_SQL`'s last parameter), or null when the
+ * request says they are not known. A type it lacks the key for counts: it was due and not sent.
+ */
+export function exportDue(exports: ReadonlyMap<string, EventExport>, input: Pick<ExportReadInput, 'wants' | 'due'>): string | null {
+  if (input.due === null) return null;
+  return JSON.stringify((input.due ?? input.wants.map((w) => w.type)).filter((type) => exports.has(type)));
 }
 
 /**

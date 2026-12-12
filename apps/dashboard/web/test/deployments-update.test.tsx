@@ -2,14 +2,17 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type AppDeployments, type AppRow } from '../src/lib/api';
+import { goLive } from '../src/lib/live';
 import { MOCK_APP_DEPLOYMENTS } from '../src/lib/mock-deployments';
 import { shortDate } from '../src/lib/format';
 import { updatePlacement } from '../src/lib/release-ledger';
 import { Deployments } from '../src/views/AppDetail';
+import { settle } from './settle';
 import { buttons } from './wa';
 
 // The team client the cards reach through `teamApi(teamId)` (#2170); the wire is `deployments-client.test.ts`.
 const client = vi.hoisted(() => ({
+  getAppDeployments: vi.fn(),
   getDeploymentReleases: vi.fn(),
   listChannelHistory: vi.fn(),
   getPromotionReview: vi.fn(),
@@ -57,6 +60,7 @@ describe('Deployments tab — the Update action', () => {
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
+    goLive(client as never, { retryAfterMs: 0 });
     // Every secondary read fails: the Update action must not depend on any of them.
     const refuse = () => Promise.reject(new Error('not served'));
     client.listAppBookmarks.mockImplementation(refuse);
@@ -76,8 +80,9 @@ describe('Deployments tab — the Update action', () => {
   });
 
   const render = async (dep: AppDeployments, canManageApp = true) => {
-    vi.spyOn(api, 'appDeployments').mockResolvedValue(dep);
+    client.getAppDeployments.mockResolvedValue(dep);
     await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp={canManageApp} onPromote={promote} />));
+    await settle();
   };
   const updateButtons = () => buttons(container).filter((b) => /^Update (this app|to latest)$/.test(b.textContent ?? ''));
   const comparisonHeader = () => [...container.querySelectorAll('span')].find((s) => s.textContent === 'Release comparison')!.parentElement!;
@@ -198,17 +203,19 @@ describe('Deployments tab — the Update action', () => {
     const page2: AppDeployments = { ...RELEASED, boundVersionId: V300, nextCursor: null };
 
     it('walks older pages until an admitted version is found, then offers the promotion', async () => {
-      const spy = vi.spyOn(api, 'appDeployments').mockImplementation((_t, _s, o) => Promise.resolve(o?.cursor === 'c1' ? page2 : page1));
+      client.getAppDeployments.mockImplementation(({ cursor }) => Promise.resolve(cursor === 'c1' ? page2 : page1));
       await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp onPromote={promote} />));
-      expect(spy).toHaveBeenCalledTimes(2);
+      await settle();
+      expect(client.getAppDeployments.mock.calls.map(([input]) => input.cursor)).toEqual([undefined, 'c1']);
       const header = comparisonHeader();
       expect(header.textContent).toContain('0.4.0');
       expect(buttons(header).map((b) => b.textContent)).toEqual(['Promote to prod']);
     });
 
     it('when the look fails, says it does not know rather than claiming the latest', async () => {
-      vi.spyOn(api, 'appDeployments').mockImplementation((_t, _s, o) => (o?.cursor === 'c1' ? Promise.reject(new Error('down')) : Promise.resolve(page1)));
+      client.getAppDeployments.mockImplementation(({ cursor }) => (cursor === 'c1' ? Promise.reject(new Error('down')) : Promise.resolve(page1)));
       await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp />));
+      await settle();
       expect(container.textContent).toContain('Could not check whether a newer version is waiting for prod.');
       expect(container.textContent).not.toContain('Running the latest version');
       expect(updateButtons()).toHaveLength(0);

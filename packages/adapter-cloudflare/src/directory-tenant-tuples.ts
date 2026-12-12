@@ -61,8 +61,16 @@ import {
   type ConnectionOpResult,
   type ConnectionRead,
 } from './directory-tenant-connections.js';
-import { runScopeOp, runScopeRead, type ScopeOp, type ScopeOpResult, type ScopeRead } from './directory-tenant-scopes.js';
+import { clearScopeReceiptIn, runScopeOp, runScopeRead, type ScopeOp, type ScopeOpResult, type ScopeRead } from './directory-tenant-scopes.js';
 import { runHostnameOp, runHostnameRead, type HostnameOp, type HostnameOpResult, type HostnameRead } from './directory-tenant-hostnames.js';
+import { runLifecycleOp, type LifecycleOp, type LifecycleOpResult } from './directory-tenant-lifecycle.js';
+import { runSwitchOp, runSwitchRead, type SwitchOp, type SwitchOpResult, type SwitchRead, type SwitchReadResult } from './directory-tenant-switches.js';
+import { runRecordOp, runRecordRead, type RecordOp, type RecordOpResult, type RecordRead, type RecordReadResult } from './directory-tenant-records.js';
+import { runCopyOp, runCopyRead, type CopyOp, type CopyOpResult, type CopyRead } from './directory-tenant-copies.js';
+import { runEnvironmentOpFor, runEnvironmentRead, type EnvironmentOp, type EnvironmentOpResult, type EnvironmentRead, type EnvironmentReadResult } from './directory-tenant-environments.js';
+import { runLedgerOp, runLedgerRead, type LedgerOp, type LedgerOpResult, type LedgerRead, type LedgerReadResult } from './directory-tenant-ledgers.js';
+import { readTenantRowIn, runTenantRowOp, type TenantRowOp, type TenantRowOpResult } from './directory-tenant-row.js';
+import { runStorageOp, runStorageRead, type StorageOp, type StorageOpResult, type StorageRead, type StorageReadResult } from './directory-tenant-storage.js';
 import type { HostnameRow, ScopeRow } from './control-plane-do.js';
 import type { CarriedWrite } from './directory-cutover.js';
 
@@ -298,7 +306,23 @@ export type TupleOp =
   | { kind: 'scope'; op: ScopeOp }
   // The tenth family: a hostname binding (`directory-tenant-hostnames.ts`); whether the name is free was
   // judged in the directory's exclusive step, and the object records the registry claim with the row.
-  | { kind: 'hostname'; op: HostnameOp };
+  | { kind: 'hostname'; op: HostnameOp }
+  // The eleventh family: a lifecycle write (`directory-tenant-lifecycle.ts`).
+  | { kind: 'lifecycle'; op: LifecycleOp }
+  // The twelfth family: a store, a subject's key, a support session (`directory-tenant-records.ts`).
+  | { kind: 'record'; op: RecordOp }
+  // The thirteenth family: a kill switch's record, an owed erasure (`directory-tenant-switches.ts`).
+  | { kind: 'switch'; op: SwitchOp }
+  // The fourteenth family: an entry of a scope's script copies (`directory-tenant-copies.ts`).
+  | { kind: 'copy'; op: CopyOp }
+  // The fifteenth family: an app's named environment (`directory-tenant-environments.ts`).
+  | { kind: 'environment'; op: EnvironmentOp }
+  // The sixteenth family: the tenant's failures, runs, usage, markup and findings (`directory-tenant-ledgers.ts`).
+  | { kind: 'ledger'; op: LedgerOp }
+  // The seventeenth family: what its scopes take up, and the objects they are in (`directory-tenant-storage.ts`).
+  | { kind: 'storage'; op: StorageOp }
+  // The eighteenth family: the tenant's own row and its apps' bindings (`directory-tenant-row.ts`).
+  | { kind: 'tenantRow'; op: TenantRowOp };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
@@ -326,7 +350,15 @@ export type TupleOpResult =
   | { consumed: ConnectLinkConsume }
   | ConnectionOpResult
   | ScopeOpResult
-  | HostnameOpResult;
+  | HostnameOpResult
+  | LifecycleOpResult
+  | RecordOpResult
+  | SwitchOpResult
+  | CopyOpResult
+  | EnvironmentOpResult
+  | LedgerOpResult
+  | StorageOpResult
+  | TenantRowOpResult;
 
 /** A connect-link unit names its tenant in its key: one of another tenant's is not this object's to run. */
 function sameTenant(tenantId: string, named: string): void {
@@ -416,6 +448,27 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
     }
     case 'hostname':
       return runHostnameOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'lifecycle': {
+      const carry = store.carry;
+      if (!carry) throw new Error('a lifecycle unit runs only where its carried writes are kept');
+      return runLifecycleOp({ sql: store.sql, admin: (entry) => store.admin(entry), carry, touched: store.touched }, tenantId, op.op);
+    }
+    case 'record':
+      return runRecordOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'switch': {
+      const own = { sql: store.sql, admin: (entry: TupleAdminEntry) => store.admin(entry), touched: store.touched };
+      return runSwitchOp(own, tenantId, op.op, (scopeId) => clearScopeReceiptIn(own, scopeId));
+    }
+    case 'copy':
+      return runCopyOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'environment':
+      return runEnvironmentOpFor({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'ledger':
+      return runLedgerOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'storage':
+      return runStorageOp({ sql: store.sql, touched: store.touched }, tenantId, op.op);
+    case 'tenantRow':
+      return runTenantRowOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
     case 'connection':
       return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op, (subject, relation, object, expiresAt) =>
         writeTenantTupleIn(store, tenantId, subject, relation, object, expiresAt),
@@ -442,7 +495,14 @@ export type TupleRead =
   | { kind: 'connectLinks'; filter: ConnectLinkFilter; now: string }
   | { kind: 'connectionRead'; q: ConnectionRead }
   | { kind: 'scopeRead'; q: ScopeRead }
-  | { kind: 'hostnameRead'; q: HostnameRead };
+  | { kind: 'hostnameRead'; q: HostnameRead }
+  | { kind: 'recordRead'; q: RecordRead }
+  | { kind: 'switchRead'; q: SwitchRead }
+  | { kind: 'copyRead'; q: CopyRead }
+  | { kind: 'environmentRead'; q: EnvironmentRead }
+  | { kind: 'ledgerRead'; q: LedgerRead }
+  | { kind: 'storageRead'; q: StorageRead }
+  | { kind: 'tenantRow' };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -464,6 +524,13 @@ export function runTupleRead(
   | ScopeRow
   | ScopeRow[]
   | HostnameRow[]
+  | RecordReadResult
+  | SwitchReadResult
+  | ReturnType<typeof runCopyRead>
+  | EnvironmentReadResult
+  | LedgerReadResult
+  | StorageReadResult
+  | ReturnType<typeof readTenantRowIn>
   | boolean
   | null {
   switch (q.kind) {
@@ -501,5 +568,19 @@ export function runTupleRead(
       return runScopeRead(sql, tenantId, q.q);
     case 'hostnameRead':
       return runHostnameRead(sql, tenantId, q.q);
+    case 'recordRead':
+      return runRecordRead(sql, tenantId, q.q);
+    case 'switchRead':
+      return runSwitchRead(sql, tenantId, q.q);
+    case 'copyRead':
+      return runCopyRead(sql, tenantId, q.q);
+    case 'environmentRead':
+      return runEnvironmentRead(sql, tenantId, q.q);
+    case 'ledgerRead':
+      return runLedgerRead(sql, tenantId, q.q);
+    case 'storageRead':
+      return runStorageRead(sql, tenantId, q.q);
+    case 'tenantRow':
+      return readTenantRowIn(sql, tenantId);
   }
 }

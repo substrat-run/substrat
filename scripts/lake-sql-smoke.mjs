@@ -90,15 +90,16 @@ const load = async (file) => {
 const { createR2SqlEngine } = await load('r2-sql-engine.js');
 const { compileContainerPasses, compileLakeCausedEvents, compileLakeEvents, compileLakeTraceEvents, compileLakeTraceIdEvents, queryLakeEvents } =
   await load('lake-gateway.js');
-const { compileDirectoryLakeQuery, queryDirectoryLake, adminLogEntryOfLakeRow, directoryWindowStart } = await load('directory-lake-reads.js');
-const { DIRECTORY_LAKE_DATASET_NAMES } = await import(pathToFileURL(join(ROOT, 'packages/kernel/dist/index.js')).href);
+const { compileDirectoryLakeQuery, queryDirectoryLake, adminLogEntryOfLakeRow } = await load('directory-lake-reads.js');
+// #4420 moved the window's start into the kernel, per data set (a month-keyed one starts on a calendar month).
+const { DIRECTORY_LAKE_DATASET_NAMES, directoryLakeWindowStart } = await import(pathToFileURL(join(ROOT, 'packages/kernel/dist/index.js')).href);
 
 const engine = createR2SqlEngine({ accountId: account, bucket, token });
 
 // Values no tenant, kind or key has, inside the lake alphabet, so every shape below matches nothing.
 const NONE = 'lake-smoke-matches-nothing';
 const nowMs = Date.now();
-const windowStart = directoryWindowStart(nowMs);
+const windowStart = directoryLakeWindowStart('admin_log', nowMs);
 const weekBefore = new Date(Date.parse(windowStart) - 7 * 86_400_000).toISOString();
 
 console.log(`Lake query smoke test  (bucket ${bucket})${sample ? '  [sample]' : ''}\n`);
@@ -165,8 +166,10 @@ await check(`${table}: the oldest-first walk`, async () =>
   none(await engine.query(compileDirectoryLakeQuery('sweep_runs', { tenantId: NONE, cursor: NONE, until: windowStart, order: 'asc', limit: 1 }))),
 );
 // A day-keyed data set's `at` is that day's UTC midnight: compared with an instant like the rest.
+const meterWindowStart = directoryLakeWindowStart('meter_days', nowMs);
+const meterWeekBefore = new Date(Date.parse(meterWindowStart) - 7 * 86_400_000).toISOString();
 await check(`${table}: a day-keyed data set's window`, async () =>
-  none(await engine.query(compileDirectoryLakeQuery('meter_days', { tenantId: NONE, since: weekBefore, until: windowStart, order: 'desc', limit: 1 }))),
+  none(await engine.query(compileDirectoryLakeQuery('meter_days', { tenantId: NONE, since: meterWeekBefore, until: meterWindowStart, order: 'desc', limit: 1 }))),
 );
 
 if (sample) {

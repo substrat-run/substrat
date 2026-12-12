@@ -234,9 +234,10 @@ It is used whenever the serving version declares `sweepsConnection`, whether the
 the connection's own alarm ([scheduler.md §3.2.2](scheduler.md)) runs the sweep. The call carries
 only the bindings of scopes on the serving script. A scope on another one, such as an install on an
 earlier major (K-65), runs other code, so it gets its own `sweep` call in its own deployment, and so
-does every binding of a connector without the role, of a connection with more than 100 bindings, and
-of one a named environment owns (D-83: it serves that one scope, whose version is not the serving
-one), which is why `defineConnectors` refuses a `sweepConnection` without a `sweep`.
+does every binding of a connector without the role, of a connection with more than 100 bindings, of
+one a named environment owns (D-83: it serves that one scope, whose version is not the serving one),
+and a poll of one scope asked for between sweeps. That is why `defineConnectors` refuses a
+`sweepConnection` without a `sweep`.
 
 Bindings come from the same two doors a platform connector's do: the landing pass, from a
 module's declared `connections` (#2316), and the staff binding door
@@ -275,7 +276,7 @@ One request/response, `connectorCallRequest` → `connectorCallResponse` in `@su
 
 | role | path | sent to | carries | answers |
 |---|---|---|---|---|
-| `probe-candidate` | `/internal/connector-probe` | the app's serving deployment | what the tenant typed; its fields that are not secret when the version declares `injectsCandidate` | `connectionProbe` |
+| `probe-candidate` | `/internal/connector-probe` | the app's serving deployment | what the tenant typed, without the fields the version declares `injectAs` for | `connectionProbe` |
 | `probe` | `/internal/connector-probe` | the app's serving deployment | connection, connection state | `connectionProbe` |
 | `bind` | `/internal/connector-call` | the scope's deployment | connection, scope, raw options | normalised options |
 | `sweep` | `/internal/connector-call` | the scope's deployment | connection, binding, scope state | `{ landed, more }` |

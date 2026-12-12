@@ -101,7 +101,12 @@ substrat connection bind <connection-id> --tenant <tenant-id> --scope <scope-id>
   --operation maintenance/record-plan --permission plan:record \
   --organization-id null --currency SEK --horizon-years 50
 substrat connection bindings <connection-id> --tenant <tenant-id>
+substrat connection unbind <connection-id> --tenant <tenant-id> --scope <scope-id>
 ```
+
+`unbind` takes one scope off the connection: its landing key there and its binding. The connection,
+its other bindings and everything the scope received stay. It is refused while the app declares the
+landing for every install, because the platform would bind the scope again.
 
 The API is `PUT /tenants/:tenantId/connections/:id/bindings/:scopeId`; the body contains
 `operation`, `permission`, and optionally `organizationId`, `currency`, `window` and
@@ -135,6 +140,64 @@ Each poll writes one row per connection, shown in Health › Connections:
 The platform checks landings on every quarter-hour pass. Planima is polled only when its two-hour
 interval is due; a pass waiting for that interval writes no new row, leaving the last poll outcome
 visible.
+
+## Run it locally, against a mock
+
+A local dev server has no control plane, so nothing sweeps there. `devConnectorPlatform` is the
+control plane's own code over your dev server's host, and it takes the platform's connectors beside
+[the ones your app defines](/connectors/your-own#running-it-locally). Name Planima in `platform`,
+with the network that answers it:
+
+```ts
+// src/server.ts: the dev entrypoint, never the worker
+import { devConnectorPlatform, sweepFirstPartyConnection, type DevPlatformConnector } from '@substrat-run/control-plane-api';
+import { PLANIMA_CONNECTION_GRANTS, PlanimaMock, bindPlanimaScope, planimaConnectionBindings, runPlanimaCall } from '@substrat-run/connector-planima';
+
+const planima: DevPlatformConnector = {
+  provider: 'planima',
+  label: 'Planima',
+  grants: PLANIMA_CONNECTION_GRANTS,
+  serve: async (request, { fetch }) => {
+    const answer = await runPlanimaCall(request, { fetch });
+    if (answer.status !== 200) throw new Error(answer.body.error);
+    return answer.body;
+  },
+  bind: (door, target) => bindPlanimaScope(door, target),
+  sweep: ({ host, fetch }, row) =>
+    sweepFirstPartyConnection(host, row.id, 'planima', { fetch }, { bindings: planimaConnectionBindings, config: {}, serve: planima.serve }),
+};
+
+const mock = new PlanimaMock({
+  facilities: [{ id: 10, name: 'Kvarteret', organizationId: 1 }],
+  actions: [{ id: 1, name: 'Roof', facility_id: 10, year: 2027, status: 'planned' }],
+});
+
+const platform = devConnectorPlatform({
+  host,                       // the dev server's SqliteScopeHost
+  actor: staffActor,          // the local platform actor
+  vertical: 'acme-facilities',
+  declarations: [],           // the connectors your app defines, when it has any
+  outbound: [],
+  call: async () => { throw new Error('this app defines no connector'); },
+  platform: { connectors: [planima], networkFor: () => mock.fetch },
+});
+
+const { connectionId } = await platform.connect({ tenantId, scopeId, provider: 'planima', secret: { token: 'planima-test-token' } });
+await platform.bind(connectionId, { scopeId, operation: 'maintenance/record-plan', permission: 'plan:record' });
+await platform.sweep();
+```
+
+The connector, the sweep and the landing are the ones that run hosted: your operation is invoked as
+the connection, with the key you bound it by. `bind` grants that key first, as the dashboard does.
+
+`networkFor` is asked for every call and has no default, so a local run never sends Planima a
+request. To answer from a recording instead of the mock, pass the `networkFor` of
+[`devConnectorProfiles`](/connectors/your-own#recorded-calls), keyed with `scopeId: null`: a probe
+and a sweep read the provider once for the whole connection. A request the recording lacks is
+refused, and the error names it.
+
+Every platform connector fits the same slot. One that also writes to its provider, such as
+WooCommerce or Scrive, adds `dispatch`: the events routed to it, and the handler that runs one.
 
 ## The credential
 

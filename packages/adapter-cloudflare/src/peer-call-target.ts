@@ -1,4 +1,5 @@
 import {
+  contractListOf,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentPeerPairIn,
   environmentPeerRecordingIn,
@@ -8,6 +9,7 @@ import {
   peerBindingFor,
   peerVerticalSpellings,
   type HeldPeerBinding,
+  resolveNamedPeerScopeFrom,
   resolvePeerInstanceFrom,
   samePeerVertical,
   SCRIPT_SERVING_VERSION_SQL,
@@ -72,6 +74,12 @@ export interface PeerCallTargetRow {
    * say why the answer is the directory's. `readPeerCallTarget` never sets it: the read model's rows stay as they were.
    */
   pinned?: true;
+  /**
+   * D-96 (#3436): the target was reached only as the install whose call the caller is serving
+   * (`serving`), so the caller may ask it the person contract's questions and nothing more. Never
+   * published: the read model holds no serving answer.
+   */
+  asks?: 'person';
 }
 
 /**
@@ -129,6 +137,17 @@ export function readPeerCallTarget(
      * it, such a caller is refused as before, so a directory or a router from before answers nothing new.
      */
     recorded?: boolean;
+    /**
+     * D-96: the scope the call names. The answer is that scope or `not-installed`, never another one:
+     * a named environment's caller may name its pair and nothing else, so no environment reaches
+     * production by naming it.
+     */
+    scopeId?: string;
+    /**
+     * D-96 (#3436): the install whose call the caller is serving, as the router recorded it. A call
+     * naming exactly it reaches it as a person question (`asks`) when nothing else lets the caller name it.
+     */
+    serving?: string;
   },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
@@ -136,7 +155,7 @@ export function readPeerCallTarget(
       `SELECT s.tenant_id, s.vertical, s.status, s.kind, s.forked_from, s.jurisdiction,
               ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
               t.status AS tenant_status, t.serving_held_until,
-              (SELECT json_group_array(json_object('vertical', vertical, 'targetScopeId', target_scope_id, 'invalidated', json(iif(invalidated = 1, 'true', 'false'))))
+              (SELECT json_group_array(json_object('vertical', vertical, 'targetScopeId', target_scope_id, 'invalidated', json(iif(invalidated = 1, 'true', 'false')), 'contracts', contracts))
                  FROM (SELECT * FROM peer_bindings WHERE tenant_id = s.tenant_id AND caller_scope_id = s.scope_id ORDER BY vertical)) AS bindings_json,
               (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug
          FROM scopes s
@@ -211,16 +230,25 @@ export function readPeerCallTarget(
     ...(r.scope_type ? { scopeType: r.scope_type } : {}),
     createdAt: r.created_at,
   }));
-  const binding = peerBindingFor(JSON.parse(caller?.bindings_json ?? '[]') as HeldPeerBinding[], scopes, tenant, vertical);
-  const resolution = perEnvironment ?? resolvePeerInstanceFrom(
-    scopes,
-    tenant,
-    vertical,
-    (binding?.targetScopeId as ScopeId | undefined) ?? null,
-    binding?.invalidated,
-  );
+  const binding = peerBindingFor(JSON.parse(caller?.bindings_json ?? '[]') as (HeldPeerBinding & { contracts: string | null })[], scopes, tenant, vertical);
+  const named = opts?.scopeId;
+  const resolution = named === undefined
+    ? perEnvironment ?? resolvePeerInstanceFrom(
+        scopes,
+        tenant,
+        vertical,
+        (binding?.targetScopeId as ScopeId | undefined) ?? null,
+        binding?.invalidated,
+        contractListOf(binding?.contracts).length > 0,
+      )
+    : perEnvironment === null
+      ? resolveNamedPeerScopeFrom(scopes, tenant, vertical, named, binding?.targetScopeId ?? null, binding?.invalidated, opts?.serving ?? null)
+      : perEnvironment.outcome === 'resolved' && perEnvironment.instance.scopeId === named
+        ? perEnvironment
+        : { outcome: 'not-installed' as const, tenantId: tenant.id, vertical };
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
-  const recorded = opts?.recorded === true && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
+  // Never for a call that names a scope: a recording is the answer of no scope at all.
+  const recorded = opts?.recorded === true && named === undefined && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
     ? environmentPeerRecordingIn(readSql(sql), tenant, callerScopeId, vertical)
     : null;
   const resolved =
@@ -263,6 +291,7 @@ export function readPeerCallTarget(
       outcome: resolution.outcome,
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,
       target,
+      ...(resolution.outcome === 'resolved' && resolution.via === 'serving' ? { asks: 'person' as const } : {}),
       ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
     },
     source: {

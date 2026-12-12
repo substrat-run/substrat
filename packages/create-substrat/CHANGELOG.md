@@ -1,5 +1,48 @@
 # create-substrat
 
+## 0.21.3
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.263.0`
+  - `@substrat-run/contracts`: `^0.257.0`
+  - `@substrat-run/boundary-lint`: `^0.11.0`
+  - `@substrat-run/dev-issuer`: `^0.15.1`
+  - `@substrat-run/attachment-extractors`: `^0.2.124`
+  - `@substrat-run/model-emit`: `^0.29.0`
+  - `@substrat-run/cli`: `^0.91.0`
+
+## 0.21.2
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.262.0`
+  - `@substrat-run/contracts`: `^0.256.0`
+  - `@substrat-run/dev-issuer`: `^0.15.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.123`
+  - `@substrat-run/model-emit`: `^0.28.1`
+  - `@substrat-run/cli`: `^0.90.1`
+
+## 0.21.1
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.261.0`
+  - `@substrat-run/contracts`: `^0.255.0`
+  - `@substrat-run/dev-issuer`: `^0.14.11`
+  - `@substrat-run/attachment-extractors`: `^0.2.122`
+  - `@substrat-run/model-emit`: `^0.28.0`
+  - `@substrat-run/cli`: `^0.90.0`
+
+## 0.21.0
+
+### Minor Changes
+
+- d7003e9: The generated entry serves `POST /api/reads`, many of the app's own declared reads in one request. An app with a route of its own at that path moves it.
+
 ## 0.20.38
 
 ### Patch Changes

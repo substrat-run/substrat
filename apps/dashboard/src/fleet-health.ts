@@ -32,6 +32,8 @@ export interface FleetApp {
    * or null when nothing is unmet, or when it could not be judged.
    */
   setup?: UnmetSetup | null;
+  /** The app this one is a plugin of, by its scope (D-84). Absent or null for an app of its own. */
+  hostScopeId?: string | null;
 }
 
 /** What an app needs set up before it works, and what its owner does about it. */
@@ -67,6 +69,8 @@ export interface AppHealthRow {
    * what the sweep record says about it stays true. The web side shows it first.
    */
   setup: UnmetSetup | null;
+  /** The app this one is a plugin of, which the list shows it under (D-84). Null for an app of its own. */
+  hostScopeId: string | null;
 }
 
 /** Worst first: the ordering IS the feature. */
@@ -124,7 +128,7 @@ export function deriveFleetHealth(input: {
   const coverage = input.coverage ?? { failures: true, sweeps: true };
 
   const rows = apps.map((app): AppHealthRow => {
-    const id = { scopeId: app.scopeId, name: app.name, vertical: app.vertical, setup: app.setup ?? null };
+    const id = { scopeId: app.scopeId, name: app.name, vertical: app.vertical, setup: app.setup ?? null, hostScopeId: app.hostScopeId ?? null };
     const blank = { failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null };
     if (!available) {
       return { ...id, state: 'unknown', reason: 'Health signals are unavailable.', ...blank };

@@ -328,6 +328,18 @@ describe('what the dashboard does to a client', () => {
     expect(authorize.headers.get('location') ?? '').toMatch(/error=/);
   });
 
+  it('does not turn on one the platform turned off with its archived app, and still edits the rest of it (D-94)', async () => {
+    const admin = await signInAs(ADMIN);
+    const client = await register('Archived', admin);
+    db.prepare("INSERT INTO managed_client (app_scope_id, app_tenant_id, client_id, paused_disabled_before) VALUES ('app-scope', 'app-tenant', ?, 0)").run(client.client_id);
+    const patch = (body: object) => adminCall(`/clients/${client.client_id}`, admin, { method: 'PATCH', body: JSON.stringify(body) });
+
+    const refused = await patch({ disabled: false });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain('restoring the app');
+    expect((await patch({ client_name: 'Archived shop' })).status).toBeLessThan(300);
+  });
+
   it('rotates the secret through the plugin, which is the only thing that touches one', async () => {
     // Rotation stays the library's: it mints and HASHES the secret with whatever
     // `storeClientSecret` says, and reimplementing that here is exactly the coupling this

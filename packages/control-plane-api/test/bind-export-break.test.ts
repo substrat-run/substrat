@@ -669,7 +669,7 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
     expect(scripts.get(stable)?.get(legacy)?.[0]?.rows).toEqual([['Acme AB']]);
   });
 
-  it('a promote that is live but could not copy or move an install says which, and never that the serve failed', async () => {
+  it('a promote that is live but could not move an install says so, and never that the serve failed', async () => {
     const pin = `copy-${ulid().slice(-6).toLowerCase()}`;
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: pin, name: pin });
@@ -694,12 +694,10 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
         expect(found).toBeDefined();
         return found!;
       });
-      return { error, stage: row.stage, origin: row.origin };
+      return { error, stage: row.stage };
     };
 
-    // The script holds nothing for the install, so its copy fails.
-    expect(await failed()).toMatchObject({ stage: 'pre-promote-copy', origin: 'platform', error: expect.stringContaining('no copy of it from before this version exists') });
-    // The copy lands, and the install's version record does not move.
+    // The copy lands and the new code is served, and the install's version record does not move.
     ensure(stable).set(s, [{ name: 'customers', ddl: 'CREATE TABLE customers(name TEXT)', columns: ['name'], rows: [] }]);
     const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (_a, _t, scope) => {
       if (scope === s) throw new Error('the directory did not answer');

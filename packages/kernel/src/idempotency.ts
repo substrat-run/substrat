@@ -84,6 +84,10 @@ export const IDEMPOTENCY_DDL = `
     -- the client's next conditional write has nothing to send.
     entity_version TEXT,
     recorded_at TEXT NOT NULL,
+    -- D-90: the process runs the call started, as a JSON list of { job, runId }, or NULL for
+    -- none. Replayed with the body, so a retry of a call that waits follows the same run
+    -- rather than being told the work is done (an ALTER on a scope created before it).
+    jobs_started TEXT,
     PRIMARY KEY (subject, key)
   );
   CREATE INDEX IF NOT EXISTS _substrat_idempotency_recorded
@@ -97,12 +101,37 @@ export interface IdempotencyRow {
   readonly result: string | null;
   readonly oversized: number;
   readonly entity_version: string | null;
+  /** D-90: absent on a row a scope's older lookup read, null when the call started no run. */
+  readonly jobs_started?: string | null;
 }
 
 /** What a replay answers with: the recorded return value and the recorded tag. */
 export interface IdempotentReplay {
   readonly result: unknown;
   readonly entityVersion: string | null;
+  /** D-90: the process runs the original call started, reported again on its replay. */
+  readonly jobsStarted: readonly StartedRun[];
+}
+
+/** A process run a call started (D-90): the job, and the run's id. */
+export interface StartedRun {
+  readonly job: string;
+  readonly runId: string;
+}
+
+/** The recorded runs, read defensively: a malformed list reports none rather than failing a replay. */
+function jobsStartedOf(text: string | null | undefined): StartedRun[] {
+  if (!text) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r): r is StartedRun =>
+        r !== null && typeof r === 'object' && typeof (r as StartedRun).job === 'string' && typeof (r as StartedRun).runId === 'string',
+    ).map((r) => ({ job: r.job, runId: r.runId }));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -147,7 +176,7 @@ export function idempotencyLookupQuery(
 ): { sql: string; params: [string, string] } {
   return {
     sql:
-      'SELECT operation, fingerprint, result, oversized, entity_version ' +
+      'SELECT operation, fingerprint, result, oversized, entity_version, jobs_started ' +
       'FROM _substrat_idempotency WHERE subject = ? AND key = ?',
     params: [idempotencySubject(subject, delegation), key],
   };
@@ -202,7 +231,7 @@ export function replayFor(
       { reason: IDEMPOTENCY_REPLAY_UNAVAILABLE },
     );
   }
-  return { result, entityVersion: row.entity_version };
+  return { result, entityVersion: row.entity_version, jobsStarted: jobsStartedOf(row.jobs_started) };
 }
 
 /**
@@ -228,14 +257,16 @@ export function idempotencyRecordStatement(
   at: string,
   /** #3161: the delegated call's keyspace — see `idempotencySubject`. */
   delegation?: ScopeDelegation,
-): { sql: string; params: [string, string, string, string, string | null, number, string | null, string] } {
+  /** D-90: the process runs this call started, replayed with its body. */
+  jobsStarted: readonly StartedRun[] = [],
+): { sql: string; params: [string, string, string, string, string | null, number, string | null, string, string | null] } {
   const serialised = result === undefined ? null : JSON.stringify(result) ?? null;
   const oversized = serialised !== null && serialised.length > IDEMPOTENCY_RESULT_LIMIT;
   return {
     sql:
       'INSERT INTO _substrat_idempotency ' +
-      '(subject, key, operation, fingerprint, result, oversized, entity_version, recorded_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      '(subject, key, operation, fingerprint, result, oversized, entity_version, recorded_at, jobs_started) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     params: [
       idempotencySubject(subject, delegation),
       key,
@@ -245,6 +276,7 @@ export function idempotencyRecordStatement(
       oversized ? 1 : 0,
       entityVersion,
       at,
+      jobsStarted.length > 0 ? JSON.stringify(jobsStarted.map(({ job, runId }) => ({ job, runId }))) : null,
     ],
   };
 }

@@ -4,8 +4,8 @@ import type { SealedSecret, SecretBox } from '@substrat-run/kernel';
 /**
  * A credential a person typed, sealed for the one call that tries it (broker RFC §8, D-91, #3476).
  *
- * A connector whose version declares `injectsCandidate` is not handed what was typed: its
- * `probeCandidate` names the credential by reference and the fence injects it, as for a stored one. But
+ * A field whose version declares `injectAs` is not handed to the connector's code, typed or stored: its
+ * `probeCandidate` names it by reference and the fence injects it, as for a stored one. But
  * nothing is stored yet, and storing it first would put an untried credential in a live connection, or
  * overwrite the working one a rotation must leave alone until the provider has accepted the new. So the
  * control plane seals it here, the router carries the token on the dispatch's egress policy (out of the
