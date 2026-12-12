@@ -18,7 +18,8 @@ tracking: ["#1073", "#2500"]
 > when the provider reports no usage, and the daily budget with its temporary raise. Only that first
 > slice is decided here. Moving chat to the gate, and what
 > becomes of the `env.AI` binding and the usage apps report today, stay open and undated. The gate, its
-> daily budget and its ledger line are on `main`, behind the exit's switch `MODEL_GATE`, which is off;
+> daily budget, its ledger line, the standing figure, a team's raise and the dashboard's model-budget
+> card are on `main`, behind the exit's switch `MODEL_GATE`, which is off;
 > what is built is in [target-architecture.md](../target-architecture.md) §8, and only there.
 > [D-98](./D-098-an-embedding-answer-names-its-model-and-dimensions-and-a-replaced-model-is-accepted-until-a-dated-sunset.md)
 > says what an embedding call answers, [D-99](./D-099-a-store-driver-may-be-handed-named-platform-capabilities-its-reviewed-registration-declares.md)

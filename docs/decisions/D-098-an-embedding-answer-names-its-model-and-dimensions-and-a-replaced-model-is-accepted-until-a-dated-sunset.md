@@ -16,8 +16,13 @@ tracking: ["#2500"]
 > The owner settled its open questions the same day: the sunset length, and that an app may name its
 > own default embedding model. The paragraphs marked as this record's own rules are technical defaults
 > proposed with this record and ratified with it. The catalog's embedding models, the platform's
-> default and the answer are on `main`, behind the model gate's switch, which is off; an app's own
-> default and a choice per install are not built. What is built is in
+> default and the answer are on `main`, behind the model gate's switch, which is off. So are a model
+> setting's `purpose`, the dashboard's purpose-aware picker, and the declared-default check at push
+> and at admit, which is how an app's own default and a choice per install are declared and kept
+> to the catalog. A store driver gets the model in its app's call: the app names the model in the
+> input of the store operations that embed, and the platform adds nothing to the store path for
+> this. Not built: an app that declares an embedding setting and names its resolved model in its
+> calls, since no app declares one. What is built is in
 > [target-architecture.md](../target-architecture.md) §8, and only there.
 
 **Embeddings run on Workers AI.** The platform hosts no model of its own.
