@@ -4864,10 +4864,15 @@ export interface HostAdmin {
    * one (it returns the session as it stands), because "stop that session" must
    * not fail because somebody else already did. Never deletes the row: a session
    * that once existed is why some rows carry the stamp they do (K-21).
+   *
+   * `of` names the session's tenant (K-68), for a caller that has it: a hosted directory reads the
+   * session where that tenant's records are kept rather than looking it up by id. A session of another
+   * tenant is then unknown, as an id that names none is.
    */
   endImpersonation(
     actor: PlatformActorId,
     session: ImpersonationSessionId,
+    of?: { tenantId: TenantId },
   ): Promise<ImpersonationSession>;
 
   /**
