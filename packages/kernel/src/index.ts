@@ -502,10 +502,15 @@ export {
 export type { DerivedPlans } from './derived-objects.js';
 export { createTrashedReads, searchStateWhere, uncheckedView } from './entity-state-reads.js';
 export type { TrashedReadDeps, TrashedReads } from './entity-state-reads.js';
-export { assertReadsTogether, READ_TOGETHER_LIMITS, runReadsTogether } from './read-together.js';
+export { answerToken, assertReadsTogether, READ_TOGETHER_LIMITS, runReadsTogether } from './read-together.js';
 export type {
   HeldCursors, ReadTogetherDoor, ReadTogetherLimits, ReadTogetherOptions, TogetherAnswer, TogetherFailure, TogetherRead,
 } from './read-together.js';
+export {
+  EVERY_TABLE, OutsideStopped, WriteNotes, emptyRecord, isRefusalCode, markOf, recordStatement, refusalText, schemaOf,
+  stillClean, tablesNamed, tablesWritten, textMarks,
+} from './read-filter.js';
+export type { AnswerKind, CheckedAt, LiveMark, ReadRecord, SchemaRow, ScopeSchema, TableSet, TextMarks } from './read-filter.js';
 export { createAtomic } from './sub-transaction.js';
 export type { RunSub, AtomicMarks } from './sub-transaction.js';
 export {
@@ -677,7 +682,7 @@ export {
   type WorldSeating,
 } from './seed-world.js';
 export { assertReadOnlyQuery } from './read-only-sql.js';
-export { guardSpine, piecesReproduce } from './spine-guard.js';
+export { changesSchema, guardSpine, piecesReproduce } from './spine-guard.js';
 export {
   DO_SQL_LIMITS,
   tooManyResultColumns,

@@ -593,10 +593,13 @@ import {
   noteUncheckedCompletion,
   assertReadsTogether,
   READ_TOGETHER_LIMITS,
+  answerToken,
   runReadsTogether,
   type HeldCursors,
+  type ReadTogetherLimits,
   type ReadTogetherOptions,
   type TogetherAnswer,
+  type TogetherFailure,
   type TogetherRead,
   type CheckTally,
   registerTrashTargets,
@@ -648,6 +651,11 @@ import {
 } from '@substrat-run/kernel';
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileAt } from '@substrat-run/kernel';
+import {
+  EVERY_TABLE, OutsideStopped, WriteNotes, changesSchema, emptyRecord, isRefusalCode, markOf, recordStatement, refusalText, schemaOf, tablesNamed,
+  tablesWritten, textMarks, type AnswerKind, type CheckedAt, type LiveMark, type ReadRecord, type SchemaRow, type ScopeSchema,
+  type TableSet, type TextMarks,
+} from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
 import type {
@@ -1734,6 +1742,9 @@ function decodeDumpCursor(cursor: string): DumpCursor {
  * the bump with it) or a commit the next write bumps again. Clearing more often only over-counts,
  * and over-counting only refuses a restore that could have landed.
  */
+/** The table the revision bump writes, as the write notes name it (#4361 row 6). */
+const REVISION_TABLE: ReadonlySet<string> = new Set(['_substrat_meta']);
+
 class WriteRevision {
   /** Whether the current run, in the current transaction scope, already holds a bump. */
   private covered = false;
@@ -1756,6 +1767,19 @@ class WriteRevision {
   private bypass = false;
   /** The cursors a batched read opened, for the rows they read (`rowsRead` grows as one is drained); null outside one. */
   private cursors: { readonly rowsRead: number }[] | null = null;
+  /**
+   * Which tables each write could change, since the notes were started (#4361 row 6, RFC live-client
+   * §4 step 1). Null until something watches a read: before that nothing would read them.
+   */
+  private notes: WriteNotes | null = null;
+  /** The read being recorded now, or null: the tables every statement names, and its text marks. */
+  private recorder: ReadRecord | null = null;
+  /** The schema the notes and the recorder judge names by, until a statement changes it. */
+  private schemaNow: ScopeSchema | null = null;
+  /** A statement's tables and marks, by its text (bounded, cleared with the schema). */
+  private readonly named = new Map<string, { read: TableSet; written: TableSet; marks: TextMarks }>();
+  /** Schema-changing statements run so far: a transaction that ran one and rolled back forgets the schema. */
+  private schemaChanges = 0;
   readonly sql: SqlStorage;
   /** The handle every statement runs on: the runtime's, under the scope-work meter when there is one (#3316). */
   private readonly raw: SqlStorage;
@@ -1777,6 +1801,12 @@ class WriteRevision {
     const raw = counted ? counted(runtime) : runtime;
     this.raw = raw;
     const run = (query: string, ...bindings: unknown[]) => {
+      if (this.isWrite(query)) {
+        const ddl = changesSchema(query);
+        if (ddl) this.schemaChanges += 1;
+        if (this.notes !== null) this.note(query, ddl);
+        else if (ddl) this.forgetSchema();
+      }
       if (this.bypass) {
         // Enforced, not trusted, as `bookkeeping` is: a write here that is not the capture's own
         // would be one the revision never saw.
@@ -1807,6 +1837,10 @@ class WriteRevision {
       return raw.exec(query, ...bindings);
     };
     const exec = (query: string, ...bindings: unknown[]) => {
+      if (this.recorder !== null) {
+        const seen = this.statement(query);
+        recordStatement(this.recorder, seen.read, seen.marks, bindings);
+      }
       const cursor = run(query, ...bindings);
       this.cursors?.push(cursor);
       return cursor;
@@ -1860,8 +1894,12 @@ class WriteRevision {
   /** `storage.transactionSync`, at a transaction boundary. */
   transactionSync<T>(run: () => T): T {
     this.covered = false;
+    const changes = this.schemaChanges;
     try {
       return this.storage.transactionSync(run);
+    } catch (err) {
+      this.forgetRolledBackSchema(changes);
+      throw err;
     } finally {
       this.covered = false;
     }
@@ -1870,11 +1908,23 @@ class WriteRevision {
   /** `storage.transaction`, at a transaction boundary. */
   async transaction<T>(run: () => Promise<T>): Promise<T> {
     this.covered = false;
+    const changes = this.schemaChanges;
     try {
       return await this.storage.transaction(run);
+    } catch (err) {
+      this.forgetRolledBackSchema(changes);
+      throw err;
     } finally {
       this.covered = false;
     }
+  }
+
+  /**
+   * A rolled-back transaction (`ctx.atomic`'s included) that changed the schema leaves the cached one
+   * describing a schema SQLite no longer has. Only then: a batched read always rolls back.
+   */
+  private forgetRolledBackSchema(changes: number): void {
+    if (this.schemaChanges !== changes) this.forgetSchema();
   }
 
   private bump(): void {
@@ -1884,6 +1934,8 @@ class WriteRevision {
        ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`,
       WRITE_REVISION_KEY,
     );
+    // The bump runs on `raw`, past the notes: a read of the revision row must still see it move.
+    this.notes?.wrote(REVISION_TABLE);
     this.covered = true;
     queueMicrotask(() => {
       this.covered = false;
@@ -1906,6 +1958,80 @@ class WriteRevision {
     return this.written;
   }
 
+  /** The write notes, started on first use (#4361 row 6). A check takes `at` before it runs anything. */
+  startNotes(): WriteNotes {
+    this.notes ??= new WriteNotes(crypto.randomUUID());
+    return this.notes;
+  }
+
+  /** The durable write revision as this transaction sees it. Never leaves the scope. */
+  revisionNow(): number {
+    const row = this.raw.exec('SELECT value FROM _substrat_meta WHERE key = ?', WRITE_REVISION_KEY).toArray()[0] as { value?: string } | undefined;
+    return Number(row?.value ?? 0);
+  }
+
+  /** Run `fn` with every statement it sends through this handle recorded into `record`. One at a time. */
+  async recording<T>(record: ReadRecord, fn: () => Promise<T>): Promise<T> {
+    const was = this.recorder;
+    this.recorder = record;
+    try {
+      return await fn();
+    } finally {
+      this.recorder = was;
+    }
+  }
+
+  /**
+   * Whether any of `tables` is a kernel table holding a row that expires after `at` (RFC live-client
+   * §5): a check that read it can change with time alone, and nothing commits when time passes.
+   */
+  expiresAfter(tables: TableSet, at: string): boolean {
+    const schema = this.schema();
+    for (const table of schema.expiring) {
+      if (tables !== EVERY_TABLE && !tables.has(table)) continue;
+      const quoted = '"' + table.replaceAll('"', '""') + '"';
+      const hit = this.raw.exec(`SELECT 1 FROM ${quoted} WHERE expires_at > ? LIMIT 1`, at).toArray();
+      if (hit.length > 0) return true;
+    }
+    return false;
+  }
+
+  private note(query: string, ddl: boolean): void {
+    // A schema change can change every table, and what the names in later statements mean.
+    if (ddl) {
+      this.notes!.wrote(EVERY_TABLE);
+      this.forgetSchema();
+      return;
+    }
+    this.notes!.wrote(this.statement(query).written);
+  }
+
+  private statement(query: string): { read: TableSet; written: TableSet; marks: TextMarks } {
+    let seen = this.named.get(query);
+    if (seen === undefined) {
+      const schema = this.schema();
+      const write = this.isWrite(query);
+      seen = {
+        read: tablesNamed(query, schema),
+        written: write ? tablesWritten(query, schema) : new Set<string>(),
+        marks: textMarks(query, schema),
+      };
+      if (this.named.size >= 512) this.named.clear();
+      this.named.set(query, seen);
+    }
+    return seen;
+  }
+
+  private forgetSchema(): void {
+    this.schemaNow = null;
+    this.named.clear();
+  }
+
+  private schema(): ScopeSchema {
+    this.schemaNow ??= schemaOf(this.raw.exec('SELECT type, name, tbl_name, sql FROM sqlite_master').toArray() as unknown as SchemaRow[]);
+    return this.schemaNow;
+  }
+
   private isWrite(query: string): boolean {
     let known = this.writes.get(query);
     if (known === undefined) {
@@ -1915,6 +2041,56 @@ class WriteRevision {
     }
     return known;
   }
+}
+
+/** A read being recorded for the live filter (#4361 row 6): its record, and whether an outside reach stops it. */
+interface ReadRecorder {
+  readonly record: ReadRecord;
+  readonly stop: boolean;
+}
+
+/**
+ * The context members whose value can come from outside the scope's database (RFC live-client §5): a
+ * store proof, a sealed secret, a job and an attachment's stored bytes, and `canAssign` when roles are
+ * read from the directory. Each is marked as it is called. The check and the entitlements are marked
+ * deeper, at the directory read itself, since the same call reads the scope's own tables elsewhere.
+ */
+function markOutsideMembers(ctx: OperationContext, outside: (what: string) => void, directory: () => boolean): void {
+  const wrap = <F extends (...args: never[]) => unknown>(fn: F, what: string): F =>
+    ((...args: Parameters<F>) => {
+      outside(what);
+      return fn(...args);
+    }) as F;
+  const mutable = ctx as { -readonly [K in keyof OperationContext]: OperationContext[K] };
+  mutable.storeProof = wrap(ctx.storeProof, 'a store proof');
+  mutable.sealToConnection = wrap(ctx.sealToConnection, 'a sealed secret');
+  const canAssign = ctx.canAssign;
+  mutable.canAssign = (roleKey) => {
+    if (directory()) outside('the directory');
+    return canAssign(roleKey);
+  };
+  for (const [key, what] of [['jobs', 'a job'], ['attachments', 'an attachment']] as const) {
+    const verbs = ctx[key] as unknown as Record<string, unknown>;
+    const gated: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(verbs)) {
+      gated[name] = typeof value === 'function' ? wrap(value as (...args: never[]) => unknown, what) : value;
+    }
+    (mutable as Record<string, unknown>)[key] = gated;
+  }
+}
+
+/** One watched read, checked (#4361 row 6). `tables` and `checkedAt` never leave the scope. */
+export interface WatchedCheck {
+  readonly id: string;
+  readonly kind: AnswerKind | 'later';
+  /** The answer's token, a refusal's included; null where the read gave no answer to compare. */
+  readonly token: string | null;
+  /** The answer is not the one the page holds: what makes a pass send `stale`. */
+  readonly changed: boolean;
+  /** Null for a read that did not run (`later`): it taught nothing. */
+  readonly mark: LiveMark | null;
+  readonly tables: TableSet;
+  readonly checkedAt: CheckedAt;
 }
 
 /** A batched read's answer as it crosses to the coordinator: an error as data, so it keeps its code (#113). */
@@ -2577,7 +2753,12 @@ function scopeClass(
       const controlPlane = this.controlPlaneReader();
       // #2263: a peer holds only what this code's declaration names, whatever the tuples say. The
       // union is this class's code-time module set, so a promote (new code) is a new union.
-      this.checker = boundToPeerDeclarations(
+      this.checker = this.checkerOver(controlPlane);
+    }
+
+    /** The checker over one reader: the object's own, or a recorded read's, whose reader marks the directory (#4361 row 6). */
+    private checkerOver(controlPlane: ControlPlaneReader): PermissionChecker {
+      return boundToPeerDeclarations(
         createDoTupleChecker({ scopeSql: this.sql, controlPlane }),
         () => this.peers,
         // App contracts step 5: a bound install holds the keys its live markers open here.
@@ -4204,72 +4385,9 @@ function scopeClass(
           this.invocationId = options?.invocationId ?? null;
           this.traceId = callTraceIdOf(options?.traceId);
           try {
-            if (delegated?.via !== undefined) {
-              this.assertPeerDoor(delegated.via.vertical, doorInstance);
-              admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
-            }
-            const at = instant.parse(new Date().toISOString());
-            const run = async (operation: string, input: unknown, cursors: HeldCursors): Promise<unknown> => {
-              const handler = this.operations.get(operation);
-              if (!handler) throw substratError('not_found', `unknown operation: ${operation}`);
-              const declaredBy = this.operationModule.get(operation);
-              if (declaredBy !== undefined && !this.runs(declaredBy)) throw operationNotInScopeType(operation, this.scopeType());
-              assertImpersonationAdmitted(impersonation, operation, this.operationImpersonationRefused);
-              this.assertEntitled(operation, entitlements[operation], tenantId, scopeId, options?.invocationId);
-              const schema = this.operationInput.get(operation);
-              const parsed = schema ? schema.parse(input) : input;
-              const checks: CheckTally = { calls: 0 };
-              const ctx = this.operationContext(
-                principal, tenantId, scopeId, undefined, undefined, undefined, { platformRequests: 0 }, impersonation,
-                operation, undefined, [], at, undefined, undefined, undefined, checks, verifiedEmail,
-                delegationCeilingOf(delegated), delegated,
-              );
-              ctx.pageContinuation = () => cursors;
-              await refuseTrashedTarget(
-                { sql: doSpineSql(this.sql), plans: this.statePlans, check: ctx.check, now: ctx.now() },
-                operation, this.operationTarget.get(operation), parsed,
-              );
-              await this.runGuards(operation, ctx, parsed);
-              checks.calls = 0;
-              const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
-              noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
-              return result;
-            };
-
-            let done: Awaited<ReturnType<typeof runReadsTogether>> | undefined;
-            const rollback = new Error('batched read rollback');
-            try {
-              await this.revision.transaction(() =>
-                this.revision.countingRows(async (rowsRead) => {
-                  done = await runReadsTogether(
-                    {
-                      discard: async <T>(fn: () => Promise<T>) => {
-                        // Thrown on success too: the runtime offers no other way to throw a transaction away.
-                        let found: { value: T } | undefined;
-                        try {
-                          await this.revision.transaction(async () => {
-                            found = { value: await fn() };
-                            throw rollback;
-                          });
-                        } catch (err) {
-                          if (err !== rollback) throw err;
-                        }
-                        return found!.value;
-                      },
-                      run,
-                      rowsRead,
-                      rowsChanged: () => totalChanges(doSpineSql(this.sql)),
-                    },
-                    reads,
-                    limits,
-                  );
-                  throw rollback;
-                }),
-              );
-            } catch (err) {
-              if (err !== rollback) throw err;
-            }
-            const { answers, failures } = done!;
+            const { answers, failures } = await this.readsInScope(
+              principal, tenantId, scopeId, reads, entitlements, limits, impersonation, verifiedEmail, delegated, doorInstance,
+            );
             // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
             const subject: CheckSubject = { kind: 'principal', id: principal };
             for (const { operation, error } of failures) {
@@ -4283,6 +4401,191 @@ function scopeClass(
             this.invocationId = null;
             this.traceId = null;
           }
+        });
+      } catch (err) {
+        if (err instanceof SystemDoorMovedError) return SYSTEM_DOOR_MOVED;
+        return { failure: toWireFailure(err) };
+      }
+    }
+
+    /**
+     * The reads of a batch, run in one storage transaction that never commits (`readTogether`'s body).
+     * With `watch` each read is also recorded for the live filter (#4361 row 6): what it read, its
+     * clock, and every reach outside the scope, which `watch.stop` turns into a stop before the call.
+     * Runs inside the queue; the caller owns `invocationId` and `traceId`.
+     */
+    private async readsInScope(
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      reads: TogetherRead[],
+      entitlements: Record<string, string>,
+      limits: ReadTogetherLimits,
+      impersonation: ImpersonationSession | undefined,
+      verifiedEmail: string | null,
+      delegated: ReturnType<typeof parseScopeDelegation>,
+      doorInstance: string | undefined,
+      watch?: { readonly clock?: Instant; readonly stop: boolean },
+    ): Promise<{ answers: TogetherAnswer[]; failures: TogetherFailure[]; records: Map<string, ReadRecord>; at: Instant }> {
+      if (delegated?.via !== undefined) {
+        this.assertPeerDoor(delegated.via.vertical, doorInstance);
+        admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+      }
+      const at = watch?.clock ?? instant.parse(new Date().toISOString());
+      const records = new Map<string, ReadRecord>();
+      /** The read being recorded now, handed to every context its pages build. */
+      let current: ReadRecorder | undefined;
+      const run = async (operation: string, input: unknown, cursors: HeldCursors): Promise<unknown> => {
+        const handler = this.operations.get(operation);
+        if (!handler) throw substratError('not_found', `unknown operation: ${operation}`);
+        const declaredBy = this.operationModule.get(operation);
+        if (declaredBy !== undefined && !this.runs(declaredBy)) throw operationNotInScopeType(operation, this.scopeType());
+        assertImpersonationAdmitted(impersonation, operation, this.operationImpersonationRefused);
+        this.assertEntitled(operation, entitlements[operation], tenantId, scopeId, this.invocationId ?? undefined);
+        const schema = this.operationInput.get(operation);
+        const parsed = schema ? schema.parse(input) : input;
+        const checks: CheckTally = { calls: 0 };
+        const ctx = this.operationContext(
+          principal, tenantId, scopeId, undefined, undefined, undefined, { platformRequests: 0 }, impersonation,
+          operation, undefined, [], at, undefined, undefined, undefined, checks, verifiedEmail,
+          delegationCeilingOf(delegated), delegated, undefined, undefined, current,
+        );
+        ctx.pageContinuation = () => cursors;
+        // `at`, not `ctx.now()`: an ordinary trash check reads no time. Only a purge held to its
+        // horizon does, and its refusal turns into an answer when the horizon passes, so it marks the clock.
+        const recorder = current;
+        await refuseTrashedTarget(
+          {
+            sql: doSpineSql(this.sql), plans: this.statePlans, check: ctx.check,
+            get now() {
+              if (recorder) recorder.record.clock = true;
+              return at;
+            },
+          },
+          operation, this.operationTarget.get(operation), parsed,
+        );
+        await this.runGuards(operation, ctx, parsed);
+        checks.calls = 0;
+        const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
+        noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
+        return result;
+      };
+      const observe = async <T>(read: TogetherRead, fn: () => Promise<T>): Promise<T> => {
+        const record = emptyRecord();
+        records.set(read.id, record);
+        const was = current;
+        current = { record, stop: watch!.stop };
+        try {
+          return await this.revision.recording(record, fn);
+        } finally {
+          current = was;
+        }
+      };
+
+      let done: Awaited<ReturnType<typeof runReadsTogether>> | undefined;
+      const rollback = new Error('batched read rollback');
+      try {
+        await this.revision.transaction(() =>
+          this.revision.countingRows(async (rowsRead) => {
+            done = await runReadsTogether(
+              {
+                discard: async <T>(fn: () => Promise<T>) => {
+                  // Thrown on success too: the runtime offers no other way to throw a transaction away.
+                  let found: { value: T } | undefined;
+                  try {
+                    await this.revision.transaction(async () => {
+                      found = { value: await fn() };
+                      throw rollback;
+                    });
+                  } catch (err) {
+                    if (err !== rollback) throw err;
+                  }
+                  return found!.value;
+                },
+                run,
+                rowsRead,
+                rowsChanged: () => totalChanges(doSpineSql(this.sql)),
+                ...(watch ? { observe } : {}),
+              },
+              reads,
+              limits,
+            );
+            throw rollback;
+          }),
+        );
+      } catch (err) {
+        if (err !== rollback) throw err;
+      }
+      return { ...done!, records, at };
+    }
+
+    /**
+     * #4361 row 6 (RFC live-client §4 and §5): run watched reads as the person, roll them back, and say
+     * for each whether its answer is still the one the page holds (`have`), what it read and the mark
+     * it earned. `clock` holds `ctx.now()` where it stood at the answer the page holds; `stopOutside`
+     * stops a run before it reaches outside the scope, as a pass on a commit does. Nothing calls this
+     * over a socket yet (PR 2). It records no denial and no refusal: the scope runs these on its own,
+     * and those records are about a person asking. Private: the object's own pass is its only caller,
+     * so it is no RPC method, and the revision in `checkedAt` stays in the object.
+     */
+    private async checkWatched(
+      principal: PrincipalId,
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      reads: TogetherRead[],
+      entitlements: Record<string, string>,
+      watch: { readonly clock?: string; readonly stopOutside?: boolean } | undefined,
+      impersonation: ImpersonationSession | undefined,
+      verifiedEmail: string | null,
+      delegation: ScopeDelegation | undefined,
+      doorInstance: string | undefined,
+    ): Promise<{ checked: WatchedCheck[] } | { failure: WireFailure } | typeof SYSTEM_DOOR_MOVED> {
+      try {
+        assertReadsTogether(reads, READ_TOGETHER_LIMITS);
+        const delegated = parseScopeDelegation(delegation);
+        await this.ensureMigrations();
+        return await this.queue.enqueue(async () => {
+          const notes = this.revision.startNotes();
+          // Taken before anything runs: a write between here and a read's statement then reads as after.
+          const checkedAt: CheckedAt = { epoch: notes.epoch, stamp: notes.at, revision: this.revision.revisionNow() };
+          const { answers, records, at } = await this.readsInScope(
+            principal, tenantId, scopeId, reads, entitlements, READ_TOGETHER_LIMITS, impersonation, verifiedEmail, delegated, doorInstance,
+            { ...(watch?.clock !== undefined ? { clock: instant.parse(watch.clock) } : {}), stop: watch?.stopOutside === true },
+          );
+          const have = new Map(reads.map((r) => [r.id, r.have]));
+          const checked: WatchedCheck[] = [];
+          for (const answer of answers) {
+            const record = records.get(answer.id) ?? emptyRecord();
+            if ('later' in answer) {
+              checked.push({ id: answer.id, kind: 'later', token: null, changed: false, mark: null, tables: record.tables, checkedAt });
+              continue;
+            }
+            let kind: AnswerKind;
+            let token: string | null = null;
+            if ('alone' in answer) kind = 'alone';
+            else if ('error' in answer) {
+              const failure = toWireFailure(answer.error);
+              if (answer.error instanceof OutsideStopped) kind = 'stopped';
+              else if (isRefusalCode(failure.code)) {
+                kind = 'refusal';
+                token = await answerToken(refusalText(failure.code!, failure.message));
+              } else kind = 'failure';
+            } else {
+              kind = 'answer';
+              token = answer.token;
+            }
+            if ((kind === 'answer' || kind === 'refusal') && !record.clock && this.revision.expiresAfter(record.tables, at)) record.clock = true;
+            checked.push({
+              id: answer.id,
+              kind,
+              token,
+              changed: token !== null && token !== have.get(answer.id),
+              mark: markOf(kind, record),
+              tables: record.tables,
+              checkedAt,
+            });
+          }
+          return { checked };
         });
       } catch (err) {
         if (err instanceof SystemDoorMovedError) return SYSTEM_DOOR_MOVED;
@@ -13418,7 +13721,18 @@ function scopeClass(
       processPass?: ProcessPass,
       /** Process holds: where this invocation's answers to a process count their rows (`watchHeldTarget`). */
       answers?: ProcessAnswerTally,
+      /**
+       * #4361 row 6: a read recorded for the live filter. Its clock and every reach outside the scope
+       * are marked where the value is read, and in a pass an outside reach stops the run before it.
+       */
+      recorder?: ReadRecorder,
     ): OperationContext {
+      const outside = recorder
+        ? (what: string) => {
+            recorder.record.outside = true;
+            if (recorder.stop) throw new OutsideStopped(what);
+          }
+        : undefined;
       const relations = this.relations;
       const searchPlans = this.searchPlans;
       const listPlans = this.listPlans;
@@ -13447,15 +13761,17 @@ function scopeClass(
             : { kind: 'principal', id: principal };
       // D-96 (#3436): the roles a person holds for this one call, read from this scope's definitions.
       const carried = delegation?.roles;
+      // #4361 row 6: a recorded read's checker reads the directory through a reader that marks it.
+      const ownChecker = recorder ? this.checkerOver(this.controlPlaneReader(outside)) : this.checker;
       const checker = carried !== undefined && carried.length > 0 && subject.kind === 'principal' && !systemActor
-        ? withCallRoles(this.checker, { principal, scopeId }, () =>
-            callRolesOf(carried, (key) => this.controlPlaneReader().getRole(tenantId, key)))
-        : this.checker;
+        ? withCallRoles(ownChecker, { principal, scopeId }, () =>
+            callRolesOf(carried, (key) => this.controlPlaneReader(outside).getRole(tenantId, key)))
+        : ownChecker;
       const derivedActor = actorOf(subject);
       // #304: entitlement reads pick the same local-vs-RPC reader the permission checker
       // uses (projected scope → local table; console-managed → CP over RPC), resolved per
       // call so a scope that flips to 'local' is picked up without rebuilding the context.
-      const entitlementReader = () => this.controlPlaneReader();
+      const entitlementReader = () => this.controlPlaneReader(outside);
       // K-34: the checks that passed in THIS operation (a fresh context is built per
       // invoke, so this does not leak across operations). `emit` snapshots it; a
       // system/override actor is unconditionally allowed, so its checks are not recorded.
@@ -13609,11 +13925,13 @@ function scopeClass(
         principal: capabilityId ? (capabilityId as unknown as PrincipalId) : principal,
         verifiedEmail: verifiedEmail ?? null,
         // K-63: the platform's profile copy, read for this scope only, through the one kernel function.
-        personProfile: (person: PrincipalId) =>
-          readPersonProfile(
+        personProfile: (person: PrincipalId) => {
+          if (options.personProfiles !== undefined) outside?.('a person profile');
+          return readPersonProfile(
             options.personProfiles === undefined ? undefined : (at) => options.personProfiles!(this.env, at),
             { tenantId, scopeId, principal: person },
-          ),
+          );
+        },
         pageContinuation: (list, query) => visibleContinuation(
           this.continuationStore(impersonation?.mode !== 'read-only' && !this.isCopy(), answers),
           { scopeId, principal: `${subject.kind}:${subject.id}`, operation: operation ?? 'kernel', list, query },
@@ -13633,7 +13951,12 @@ function scopeClass(
           ),
           minted,
         ),
-        now: () => at,
+        now: recorder
+          ? () => {
+              recorder.record.clock = true;
+              return at;
+            }
+          : () => at,
         // #1746/#1747: the host stamps who and where; module code supplies only the template
         // and its fields. A consumer runs under the system override, so it logs as `system`.
         // The invocation id is read per call, as the DO holds it for the queued body's length.
@@ -13975,6 +14298,7 @@ function scopeClass(
         },
       };
       kernelEmitters.set(ctxRef, (event) => writeEvent(event, 'kernel'));
+      if (outside) markOutsideMembers(ctxRef, outside, () => this.permissionSourceIsRemote());
       return ctxRef;
     }
 
@@ -14054,10 +14378,14 @@ function scopeClass(
      * directory DO over RPC (the pre-projection behaviour). Reading the marker is a
      * cheap local indexed lookup.
      */
-    private controlPlaneReader(): ControlPlaneReader {
+    private controlPlaneReader(
+      /** #4361 row 6: told just before a value is read from the directory, and may stop the read there. */
+      outside?: (what: string) => void,
+    ): ControlPlaneReader {
       const pick = (): ControlPlaneReader => {
         const call = this.permissionSource() === 'local' ? null : this.directoryCall();
         if (!call) return createLocalControlPlaneReader(this.sql);
+        outside?.('the directory');
         return {
           tenantTuples: (tenantId, subject, relationPrefix) =>
             call('tenantTuples', tenantId, subject, relationPrefix) as ReturnType<ControlPlaneReader['tenantTuples']>,

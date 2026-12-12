@@ -105,6 +105,11 @@ export interface ReadTogetherDoor {
   rowsRead(): number;
   /** Rows changed on this connection since it opened. Rolled-back ones still count. */
   rowsChanged(): number;
+  /**
+   * Optional (#4361 row 6): wrap the whole of one read's run, its pages included, so the host can
+   * record what it used (`read-filter.ts`). It must return or rethrow what `fn` does.
+   */
+  observe?<T>(read: TogetherRead, fn: () => Promise<T>): Promise<T>;
 }
 
 /** What went wrong in a batch, for the host to record once its transaction is rolled back. */
@@ -156,7 +161,8 @@ function heldCursors(): HeldCursors & { handed(): number } {
 const isPage = (value: unknown): value is { entries: unknown[]; nextCursor: string | null; total?: unknown } =>
   typeof value === 'object' && value !== null && Array.isArray((value as { entries?: unknown }).entries) && 'nextCursor' in value;
 
-async function tokenOf(text: string): Promise<string> {
+/** The token of an answer's text: what `have` names. A refusal's text is `refusalText` (`read-filter.ts`). */
+export async function answerToken(text: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
   let hex = '';
   for (const b of bytes) hex += b.toString(16).padStart(2, '0');
@@ -215,7 +221,8 @@ export async function runReadsTogether(
     const cursors = heldCursors();
     const changed = door.rowsChanged();
     try {
-      const found = await door.discard(() => walk(read, cursors));
+      const run = () => door.discard(() => walk(read, cursors));
+      const found = door.observe ? await door.observe(read, run) : await run();
       if (found === OUT_OF_ROOM) {
         // It had the whole allowance and did not finish, so asking again would end here again.
         answers.push(first ? { id: read.id, alone: true } : { id: read.id, later: true });
@@ -228,7 +235,7 @@ export async function runReadsTogether(
       }
       // The text a transport sends, `rowCursors` left out (`wire.ts`), so the token names what is sent.
       const text = serializeWithoutRowCursors(found) ?? '';
-      const token = await tokenOf(text);
+      const token = await answerToken(text);
       if (token === read.have) {
         answers.push({ id: read.id, same: true, token });
         continue;
