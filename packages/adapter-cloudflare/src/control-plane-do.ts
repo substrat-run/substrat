@@ -1,4 +1,4 @@
-import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -2397,24 +2397,9 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
-  private async handOverScopeCopy(tenantId: string, scopeId: string, dueAt: number): Promise<void> {
-    const env = this.env as ScopeCopyOwnerEnv;
-    // #3540: while a copy selector names this tenant, one line per copy-ledger write that hands copies
-    // over (a recorded copy, a confirmed move from an eligible source, a settle to eligible: the only
-    // callers of this method) saying what this instance saw. Workers Logs stamps it with the script version; an instance still on an earlier
-    // version sees no selector and writes none, so its absence is the trace a lost handoff leaves.
-    const seen = scopeCopySelectorSeen(env, tenantId, scopeId);
-    if (seen.names) {
-      console.log(JSON.stringify({ scopeCopyHandoff: seen.via, tenantId, scopeId, probe: seen.probe, named: seen.named,
-        dueAt: new Date(dueAt).toISOString() }));
-    }
-    if (scopeCopyOwnedByTenant(env, tenantId)) {
+  private async handOverScopeCopy(tenantId: string, dueAt: number): Promise<void> {
+    if (scopeCopyOwnedByTenant(this.env as ScopeCopyOwnerEnv, tenantId)) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
-      return;
-    }
-    const probe = scopeCopyProbeOf(env);
-    if (probe?.tenantId === tenantId && probe.scopeId === scopeId) {
-      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: probe.unit, dueAt }]);
     }
   }
 
@@ -7152,7 +7137,7 @@ export class ControlPlaneDO extends DurableObject {
     if (confirmedTenant !== undefined) {
       // Keep the copy handoff in this RPC. A detached handoff can be lost once the caller's
       // RPC ends, leaving the copy in the directory until the next reserve pass.
-      await this.handOverScopeCopy(confirmedTenant, scopeId, Date.parse(now));
+      await this.handOverScopeCopy(confirmedTenant, Date.parse(now));
     }
     return this.armingReconcile(written, scopeId, { wrote: (moved) => moved });
   }
@@ -7197,7 +7182,7 @@ export class ControlPlaneDO extends DurableObject {
         audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
       });
     });
-    if (moved && cond.confirmMove?.source === 'eligible') await this.handOverScopeCopy(tenantId, scopeId, Date.parse(now));
+    if (moved && cond.confirmMove?.source === 'eligible') await this.handOverScopeCopy(tenantId, Date.parse(now));
     return moved;
   }
 
@@ -7376,7 +7361,7 @@ export class ControlPlaneDO extends DurableObject {
       recorded = recordScopeCopyIn(this.copyStore(), tenantId, key, role, loadStamp, dueAt);
     }
     if (recorded !== 'written') return recorded;
-    await this.handOverScopeCopy(tenantId, scopeId, dueAt);
+    await this.handOverScopeCopy(tenantId, dueAt);
     return 'recorded';
   }
 
@@ -7512,7 +7497,7 @@ export class ControlPlaneDO extends DurableObject {
       ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
       : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));
     if (written && state === 'eligible') {
-      await this.handOverScopeCopy(tenantId, scopeId, Date.now());
+      await this.handOverScopeCopy(tenantId, Date.now());
     }
     return written;
   }

@@ -787,21 +787,7 @@ describe('K-69 tenant due work', () => {
   });
 
   describe('copy cleanup on every tenant\'s alarm (#3540)', () => {
-    const DAY_MS = 86_400_000;
-    const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
-    const index = () => {
-      const ns = Reflect.get(env, 'TENANT_DUE_INDEX') as DurableObjectNamespace;
-      return ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
-    };
-    /** The probe's receipts for `tenants`, as staff read them back at `GET /tenant-due/evidence`. */
-    async function receipts(tenants: readonly string[]) {
-      const now = Date.now();
-      const read = await index().evidence({ since: dayOf(now - DAY_MS), until: dayOf(now) });
-      return read.named
-        .filter((n) => tenants.includes(n.tenantId) && n.source.startsWith('copy-'))
-        .map(({ source, tenantId, verdict, firstAt, lastAt, times }) => ({ source, tenantId, verdict, firstAt, lastAt, times }));
-    }
-    /** A wipe for any script, recorded: the pass sweeps the whole ledger, other cases' copies included. */
+    /** A wipe for any script, recorded, so a wipe the pass made would show. */
     function wipeRecorder() {
       const wipes: { ref: string; scopeId: string }[] = [];
       const DISPATCH = {
@@ -853,35 +839,30 @@ describe('K-69 tenant due work', () => {
       (await h.admin.listScopeScriptCopies(actor, { tenantId: tenantId.parse(t), scopeId: scopeId.parse(s) }))
         .find((c) => c.scriptRef === 'copy-source')?.state;
 
-    it("hands every tenant's copy to its alarm and sweeps none in the pass; a named tenant leaves receipts", async () => {
-      const named = await provision(false);
+    it("hands every tenant's copy to its alarm and sweeps none in the pass", async () => {
+      const one = await provision(false);
       const other = await provision(false);
       const { wipes, DISPATCH } = wipeRecorder();
-      const bindings = { SCOPE_COPY_OWNER_TENANTS: ` ${named.t}, `, PLATFORM_SECRET: 'test-secret', DISPATCH };
+      const bindings = { PLATFORM_SECRET: 'test-secret', DISPATCH };
 
-      // The directory hands both tenants' copies over: the selector no longer decides who runs them.
-      const handoffs = await moveAway(bindings, [named, other]);
-      expect(handoffs.get(named.t)).toEqual([expect.objectContaining({ kind: 'copies', unit: named.t })]);
+      const handoffs = await moveAway(bindings, [one, other]);
+      expect(handoffs.get(one.t)).toEqual([expect.objectContaining({ kind: 'copies', unit: one.t })]);
       expect(handoffs.get(other.t)).toEqual([expect.objectContaining({ kind: 'copies', unit: other.t })]);
 
+      // A scoped row left from #3540's retired probe is dropped unrun; the tenant's own row is what runs.
+      await fire(one.t, [{ kind: 'copies', unit: `scope:${one.s}`, dueAt: Date.now() }], bindings);
+      expect(await sourceState(one)).toBe('eligible');
+
       // Each tenant's alarm clears its own copy.
-      await fire(named.t, handoffs.get(named.t)!, bindings);
+      await fire(one.t, handoffs.get(one.t)!, bindings);
       await fire(other.t, handoffs.get(other.t)!, bindings);
-      expect(await sourceState(named)).toBe('done');
+      expect(await sourceState(one)).toBe('done');
       expect(await sourceState(other)).toBe('done');
 
       // The 15-minute pass wipes nothing of either: it only checks the alarms are armed.
       const before = wipes.length;
       await pass(bindings);
-      expect(wipes.slice(before).filter((w) => w.scopeId === named.s || w.scopeId === other.s)).toEqual([]);
-
-      // Receipts are the named tenant's alone: the handoff and the alarm, and no pass receipt.
-      const kept = await receipts([named.t, other.t]);
-      expect(kept).toEqual(expect.arrayContaining([
-        expect.objectContaining({ source: 'copy-handoff', tenantId: named.t, verdict: 'started' }),
-        expect.objectContaining({ source: 'copy-alarm', tenantId: named.t, verdict: 'done', times: 1 }),
-      ]));
-      expect(kept).toHaveLength(2);
+      expect(wipes.slice(before).filter((w) => w.scopeId === one.s || w.scopeId === other.s)).toEqual([]);
     });
   });
 });
