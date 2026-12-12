@@ -137,6 +137,66 @@ describe('the signal socket of GET /api/reads', () => {
     page.ws.close(1000, 'done');
   });
 
+  /** A page watching `count`, holding its answer now; `ask` reads it again over HTTP. */
+  async function watchingCount() {
+    const s = await freshScope();
+    const stub = await host.getScope(alice, t, s);
+    const ask = async () => ((await stub.readTogether!([{ id: 'count', operation: 'together/count', input: { label: 'c' } }]))[0] as { token: string }).token;
+    const page = await open(stub);
+    page.send({ watch: [{ id: 'count', operation: 'together/count', input: { label: 'c' }, have: await ask() }] });
+    expect(await page.next(marks)).toEqual({ count: 'full' });
+    let first = 0;
+    const commit = () => stub.invoke('together/add', { first: first++, count: 1 });
+    // Past the pass a commit queues: one that ran rows rests nine turns (20 ms each) before the next.
+    const passed = () => new Promise((r) => setTimeout(r, 400));
+    return { s, page, ask, commit, passed };
+  }
+
+  it('tells a page `stale` once for the answer it holds, and again after it names another (#4577)', async () => {
+    const { page, ask, commit, passed } = await watchingCount();
+    await commit();
+    expect(await page.next(stale)).toEqual(['count']);
+    // The page owes the read and has not made it: another commit says nothing more.
+    await commit();
+    await passed();
+    expect(page.frames).toEqual([]);
+    page.send({ have: [{ id: 'count', token: await ask() }] });
+    await commit();
+    expect(await page.next(stale)).toEqual(['count']);
+    page.ws.close(1000, 'done');
+  });
+
+  it('runs a read whose page names the answer it was told about, when a commit since went unrun (#4577)', async () => {
+    const { s, page, ask, commit, passed } = await watchingCount();
+    await commit();
+    expect(await page.next(stale)).toEqual(['count']);
+    const reread = await ask();
+    await commit();
+    await passed();
+    // The scope forgets the answer it gave, as a sleep does: the `have` names the one it last ran.
+    await runInDurableObject(env.SIGNALS_SCOPE.get(env.SIGNALS_SCOPE.idFromName(s)), (instance) => {
+      (instance as unknown as { givenAnswers: { answers: Map<string, unknown> } }).givenAnswers.answers.clear();
+    });
+    page.send({ have: [{ id: 'count', token: reread }] });
+    expect(await page.next(stale)).toEqual(['count']);
+    page.ws.close(1000, 'done');
+  });
+
+  it('runs a read again once its person asks for it, when the change was undone before the re-read (#4577)', async () => {
+    const { s, page, ask, commit } = await watchingCount();
+    await commit();
+    expect(await page.next(stale)).toEqual(['count']);
+    // Undone before the page re-reads: its ask comes back with the answer it holds, and a page on an
+    // older client names nothing.
+    await runInDurableObject(env.SIGNALS_SCOPE.get(env.SIGNALS_SCOPE.idFromName(s)), (instance) => {
+      (instance as unknown as { sql: SqlStorage }).sql.exec('DELETE FROM together_notes');
+    });
+    await ask();
+    await commit();
+    expect(await page.next(stale)).toEqual(['count']);
+    page.ws.close(1000, 'done');
+  });
+
   it('says nothing for a commit that wrote none of a read’s tables', async () => {
     const s = await freshScope();
     const stub = await host.getScope(alice, t, s);

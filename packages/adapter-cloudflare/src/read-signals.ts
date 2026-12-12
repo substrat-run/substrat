@@ -44,6 +44,11 @@ export interface WatchState {
   outside: boolean;
   /** It used the time when it last ran. */
   usesClock: boolean;
+  /**
+   * The page was told `stale` and has not said `have` since (#4577). It owes the read, so a commit
+   * does not run it again and nothing is said twice. A `have` naming it takes this away.
+   */
+  owed?: true;
 }
 
 /** What is kept with one signal socket. */
