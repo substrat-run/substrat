@@ -11245,6 +11245,16 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "quotaWaiting": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
