@@ -1,5 +1,21 @@
 # @substrat-run/contract-tests
 
+## 0.264.0
+
+### Minor Changes
+
+- a5f5d90: The signal socket's session (`ReadSignalSession`) moves into the kernel, so every host that opens a signal socket answers a page the same way; `readSignalsContractSuite` holds a host to it. No change to what a page hears.
+- 96b2ad3: Signals for reads on the node host: `new SqliteScopeHost({ readSignals: true })` watches its own connections and answers `watchReads` with a socket for the runtime to attach. Off by default; one process only. The read-signals suite's fixture says whether its host reads grants from outside (`grantsOutside`).
+
+### Patch Changes
+
+- 72e41d4: A vertical's service accounts are minted and seated only in the roles the scope's type has, so a scope whose type lacks one of them now provisions and reconciles instead of failing every time. A host answers the question with `scopeTypeHasRole`.
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [1d8617a]
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/contracts@0.258.0
+
 ## 0.263.0
 
 ### Minor Changes

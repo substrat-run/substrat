@@ -419,6 +419,8 @@ export interface PeerCallTargetRowLike {
   recorded?: string;
   /** D-96 (#3436): the target was reached only as the install the caller serves; set only when `serving` was asked. */
   asks?: 'person';
+  /** D-96: the registry says one owner holds the caller's app and the target's. A directory from before never says it. */
+  oneOwner?: true;
 }
 
 /**
@@ -463,6 +465,12 @@ export type PeerCallDecision =
        * it to the door on the verified caller (`asks`), where the caller's own code cannot reach it.
        */
       asks?: 'person';
+      /**
+       * D-96: one owner holds the caller's app and the target's, as the registry says, so a call
+       * carrying a person's token may write there directly. The router hands it to the door beside
+       * the call, never from the caller; absent, such a call to an app that owns its people reads.
+       */
+      oneOwner?: true;
     }
   | {
       /**
@@ -920,6 +928,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment }),
     // Only for a call the resolver asked as serving: a row is never trusted to widen a call on its own.
     ...(serving && row.asks === 'person' ? { asks: 'person' as const } : {}),
+    ...(row.oneOwner === true ? { oneOwner: true as const } : {}),
   };
 }
 

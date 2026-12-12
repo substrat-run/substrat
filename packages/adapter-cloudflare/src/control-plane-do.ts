@@ -2388,12 +2388,13 @@ export class ControlPlaneDO extends DurableObject {
 
   /** After the directory commits, the pass can recover a failed handoff. */
   private async handOverTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): Promise<void> {
-    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string; HOSTNAME_OWNER?: string };
+    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; HOSTNAME_OWNER?: string };
     const ns = env.TENANT_DUE_WORK;
     if (!ns || items.length === 0) return;
     const { kind } = items[0]!;
-    // Each caller of copies and reconciles has asked its own owner rule; a hostname's and the reaps' is asked here.
-    if (kind !== 'copies' && kind !== 'reconcile' && (kind === 'hostname' ? env.HOSTNAME_OWNER : env.REAP_OWNER) !== 'tenant') return;
+    // Each caller of copies and reconciles has asked its own owner rule; a hostname's is asked here. Reaps are
+    // the tenant's alarm's wherever the due-work object is bound (K-69, #3650): they have no switch any more.
+    if (kind === 'hostname' && env.HOSTNAME_OWNER !== 'tenant') return;
     try {
       const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
       await owner.ensure(tenantId, items);
@@ -2501,7 +2502,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   private armSnapshotReap(scopeId: string, expiresAt: string | null): void {
-    if (expiresAt === null || Reflect.get(this.env as object, 'REAP_OWNER') !== 'tenant') return;
+    if (expiresAt === null) return;
     const row = this.sql.exec<{ tenant_id: string }>(
       "SELECT tenant_id FROM scopes WHERE scope_id = ? AND (forked_from IS NOT NULL OR kind = 'preview')",
       scopeId,

@@ -854,6 +854,7 @@ import {
   type SwitchSql,
   OUTBOX_PRUNED_DDL,
   streamPosition,
+  rowSequencesOf,
   outboxSubscribersOf,
   pruneDrainedOutbox,
   pruneInputOf,
@@ -4337,7 +4338,7 @@ export class SqliteScopeHost implements ScopeHost {
       this.listPlans.set(plan.entityType, plan);
     }
     // #1705: validated whole and kept only if it passes, so a refused module leaves nothing.
-    this.crossVertical.register(manifest, registration.imports);
+    this.crossVertical.register(manifest, registration.imports, registration.withheld);
     this.peerUnion = undefined; // #2263: the next check reads the new module set's declarations
     this.offerUnion = undefined;
     this.senderManifests.push(manifest);
@@ -6654,9 +6655,30 @@ export class SqliteScopeHost implements ScopeHost {
       for (const w of batch.withheld) {
         record.run(w.id, source.scopeId, source.vertical, w.type, w.schemaVersion, w.occurredAt,
           w.entity.entityType, w.entity.entityId, 0, w.reason, at);
-        for (const moduleId of this.crossVertical.modulesImporting(source.vertical, w.type)) {
-          deadLetter.run(w.id, moduleId, at, withheldNote(w.reason, source.vertical));
-          lines.write({ ...unitOf(moduleId, w.id, w.type), outcome: 'dead-lettered' });
+        for (const { moduleId, handler } of this.crossVertical.withheldFor(source.vertical, w.type)) {
+          const note = withheldNote(w.reason, source.vertical);
+          const unit = unitOf(moduleId, w.id, w.type);
+          if (!handler) {
+            deadLetter.run(w.id, moduleId, at, note);
+            lines.write({ ...unit, outcome: 'dead-lettered' });
+            continue;
+          }
+          // K-75 (#4511): the module hears of it, in one transaction with the dead letter.
+          if (journaled.get(w.id, moduleId)) continue;
+          rt.db.exec('BEGIN IMMEDIATE');
+          try {
+            const ctx = this.deliveryContext(rt, subject, undefined, { causedBy: w.id, invocationId: unit.invocationId });
+            const stamps = watchUpdatedStamps(spineSql(rt.db), this.updatedStampPlans);
+            await handler(ctx, structuredClone({ ...w, source }));
+            stamps?.assertHeld(ctx, `${moduleId} told ${w.type} was withheld`);
+            deadLetter.run(w.id, moduleId, at, note);
+            rt.db.exec('COMMIT');
+            lines.write({ ...unit, outcome: 'dead-lettered' });
+          } catch (err) {
+            rt.db.exec('ROLLBACK');
+            deadLetter.run(w.id, moduleId, new Date().toISOString(), `${note} Its withheld handler failed: ${String(err)}`);
+            lines.write({ ...unit, outcome: 'dead-lettered', error: err });
+          }
         }
         result.withheld += 1;
       }
@@ -15533,8 +15555,11 @@ export class SqliteScopeHost implements ScopeHost {
       endImpersonation: async (
         actor: PlatformActorId,
         id: ImpersonationSessionId,
+        of?: { tenantId: TenantId },
       ): Promise<ImpersonationSession> => {
         const before = this.readImpersonation(id);
+        // K-68: a session of another tenant than the one named is unknown, as on the hosted directory.
+        if (of && before.tenantId !== of.tenantId) throw new ImpersonationRefused(`unknown impersonation session: ${id}`);
         // Idempotent: "stop that session" must not fail because somebody else
         // already stopped it, and it must not move the moment it stopped.
         if (before.endedAt !== null) return before;
@@ -18315,8 +18340,14 @@ export class SqliteScopeHost implements ScopeHost {
         // cursor when asked (#2073: `pageVisible` may stop at a visible row mid-page).
         const mint = (row: T) =>
           cursorOf(row as Record<string, unknown>, q.sortColumn, plan.idColumn, q.order, q.view);
-        // K-75: read in the same synchronous step as the rows, so no event falls between them.
-        const at = params.position ? { position: streamPosition({ sql: spineSql(rt.db) }, params) } : {};
+        // K-75: read in the same synchronous step as the rows, so no event falls between them: the
+        // position, and each row's newest number (#4511).
+        const at = params.position
+          ? {
+              position: streamPosition({ sql: spineSql(rt.db) }, params),
+              rowSequences: rowSequencesOf({ sql: spineSql(rt.db) }, entityType, rows.map((r) => String((r as Record<string, unknown>)[plan.idColumn]))),
+            }
+          : {};
         if (!params.total) return { ...pageOf(rows as T[], limit, mint, params.rowCursors), ...at };
         const counted = rt.db.prepare(q.countSql).all(...(q.countParams as never[])) as {
           n: number;
