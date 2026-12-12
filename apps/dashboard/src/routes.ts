@@ -736,6 +736,8 @@ export const appFailuresView = z.object({
   entries: z.array(z.object({ id: z.string(), at: z.string(), kind: z.enum(['sweep', 'operation']), operation: z.string(),
     stage: z.string().nullable(), message: z.string().nullable(), code: z.string().nullable() })),
   unavailableSources: z.array(z.string()), incompleteSources: z.array(z.string()),
+  /** #4374: the app's mails waiting for the platform's daily mail quota to come back; null when unread. */
+  quotaWaiting: z.number().nullable().optional(),
 });
 export const appOverlaysView = z.object({
   unavailableSources: z.array(z.string()).optional(), incompleteSources: z.array(z.string()).optional(),

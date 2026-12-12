@@ -374,6 +374,35 @@ describe('keyed connector calls — a write-back dispatch', () => {
     expect(isConnectorRefusal(err)).toBe(true);
     expect((err as Error).message).toMatch(/own, and writes for that scope alone/);
   });
+
+  // K-68: the request names the connection, so the binding read names the asking scope's tenant, and a
+  // hosted directory's refusal of another tenant's connection is the terminal "not bound", not a retry.
+  it("reads the binding naming the asking scope's tenant, and refuses another tenant's connection for good", async () => {
+    const conn = await connect(shopA, 'a.example.com', { grantOn: [a] });
+    await bindings.bind(host, row(conn, 'a.example.com'), { ...target(a), grantPreflighted: true });
+    const named: unknown[] = [];
+    // Stands in for the hosted directory, which holds a connection to the tenant a call names.
+    const admin = (tenant: TenantId) =>
+      new Proxy(host.admin, {
+        get: (target, key, receiver) =>
+          key === 'getConnectorState'
+            ? async (id: ConnectionId, k: string, of?: { tenantId: TenantId }) => {
+                named.push(of);
+                if (of?.tenantId !== t) throw new Error(`connection ${id} does not belong to tenant ${of?.tenantId}`);
+                return target.getConnectorState(id, k, of);
+              }
+            : Reflect.get(target, key, receiver),
+      }) as HostAdmin;
+    const other = tenantId.parse(ulid());
+    const refused = await keyedDispatch(SPEC, { host, fetch })({ ...ctx(a), admin: admin(other), tenantId: other } as ConnectorContext, event(a, conn)).catch((e: unknown) => e);
+    expect(isConnectorRefusal(refused)).toBe(true);
+    expect((refused as Error).message).toMatch(/is not bound to scope/);
+    expect(shopA.writes).toEqual([]);
+
+    await keyedDispatch(SPEC, { host, fetch })({ ...ctx(a), admin: admin(t) } as ConnectorContext, event(a, conn));
+    expect(named).toEqual([{ tenantId: other }, { tenantId: t }]);
+    expect(shopA.writes).toHaveLength(1);
+  });
 });
 
 describe('keyed connector calls — the state a sweep is handed', () => {

@@ -73,6 +73,18 @@ describe('a query: what another app may call synchronously (D-90)', () => {
   });
 });
 
+describe('an operation declared to wait (D-90)', () => {
+  const shape = { summary: 's', permission: 'customer:manage', input: z.object({}), output: z.object({}) } as const;
+
+  it.each([
+    ['a job name that is not a slug', { ...shape, waits: { job: 'Review' } }, /without a `job` naming a declared job/],
+    ['query: true', { ...shape, query: true, waits: { job: 'review' } }, /`waits` and `query: true`/],
+    ['GET', { ...shape, http: { method: 'GET', path: '/customers' }, waits: { job: 'review' } }, /served as GET, which only reads/],
+  ])('refuses one declared beside %s', (_name, op, why) => {
+    expect(() => ops({ 'customer/odd': op as never })).toThrow(why);
+  });
+});
+
 describe('operation surface', () => {
   const operations = ops({
     'customer/create': {

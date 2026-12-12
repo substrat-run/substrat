@@ -110,6 +110,7 @@ export interface AppFailuresView {
   entries: ({ id: string; at: string; kind: "sweep" | "operation"; operation: string; stage: string | null; message: string | null; code: string | null })[];
   unavailableSources: string[];
   incompleteSources: string[];
+  quotaWaiting?: number | null;
 }
 
 /** `appMetricsView` — a published schema, not a stored row. */

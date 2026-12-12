@@ -45,6 +45,7 @@ import {
   type EventAuthorization,
   type PermissionKey,
   type PrincipalId,
+  type ProcessRunStatus,
   type ScopeId,
   type ScopeDumpTable,
   type ScopeDumpChange,
@@ -84,6 +85,7 @@ import {
   REDRAIN_BATCH,
   storeOperationKeyOf,
   SCOPE_DUE_HOST_KEY,
+  FRESHNESS_HEARTBEAT_MINUTES,
 } from '@substrat-run/contracts';
 import {
   ulid,
@@ -544,6 +546,7 @@ import {
   readScheduleDue,
   scheduleDueAt,
   type DueSchedule,
+  assertWaitsNameProcesses,
   createJobVerbs,
   PROCESS_NO_STARTER_NOTE,
   processStepRefusal,
@@ -556,6 +559,7 @@ import {
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
+  processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
   closeJobPass,
@@ -727,6 +731,7 @@ import {
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
+import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
@@ -904,6 +909,21 @@ export interface PurgeAlarmState {
    * `schedules` implies it, since only a deferring pass writes that.
    */
   readonly passDefers?: true;
+  /**
+   * K-69: a pass said it leaves this scope's executor retries to the alarm (`leavesExecutorRetries`),
+   * and the pass now asks the drain for first attempts only. From then on, where `SUBSTRAT_CADENCE_DUE`
+   * puts the scope's work on its alarm, the alarm drains the retries as they fall due, through the
+   * vertical's own host. Only a pass's word sets it: a sweeper older than the call drains every
+   * retry itself, and two runners would be one too many.
+   */
+  readonly retries?: true;
+  /**
+   * K-69: a pass left this scope's freshness checks to the alarm (`freshnessByAlarm`), with the windows
+   * it judges by, in hours per event type: the alarm runs the check through the vertical's own host
+   * when a verdict can change or its heartbeat is due, and a commit that emits a type last judged
+   * stale wakes it. Only a pass's word sets it, as `retries`; the pass sends the windows each time.
+   */
+  readonly freshness?: Readonly<Record<string, number>>;
 }
 
 const earliestOf = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
@@ -1749,6 +1769,9 @@ function decodeDumpCursor(cursor: string): DumpCursor {
  * the bump with it) or a commit the next write bumps again. Clearing more often only over-counts,
  * and over-counting only refuses a restore that could have landed.
  */
+/** The table the revision bump writes, as the write notes name it (#4361 row 6). */
+const REVISION_TABLE: ReadonlySet<string> = new Set(['_substrat_meta']);
+
 class WriteRevision {
   /** Whether the current run, in the current transaction scope, already holds a bump. */
   private covered = false;
@@ -1791,6 +1814,8 @@ class WriteRevision {
   private wroteWhileQuiet = false;
   /** A statement's tables and marks, by its text (bounded, cleared with the schema). */
   private readonly named = new Map<string, { read: TableSet; written: TableSet; marks: TextMarks }>();
+  /** Schema-changing statements run so far: a transaction that ran one and rolled back forgets the schema. */
+  private schemaChanges = 0;
   readonly sql: SqlStorage;
   /** The handle every statement runs on: the runtime's, under the scope-work meter when there is one (#3316). */
   private readonly raw: SqlStorage;
@@ -1813,8 +1838,10 @@ class WriteRevision {
     this.raw = raw;
     const run = (query: string, ...bindings: unknown[]) => {
       if (this.isWrite(query)) {
-        if (this.notes !== null) this.note(query);
-        else if (this.schemaNow !== null && changesSchema(query)) this.forgetSchema();
+        const ddl = changesSchema(query);
+        if (ddl) this.schemaChanges += 1;
+        if (this.notes !== null) this.note(query, ddl);
+        else if (ddl) this.forgetSchema();
       }
       if (this.bypass) {
         // Enforced, not trusted, as `bookkeeping` is: a write here that is not the capture's own
@@ -1851,7 +1878,7 @@ class WriteRevision {
     const exec = (query: string, ...bindings: unknown[]) => {
       if (this.recorder !== null) {
         const seen = this.statement(query);
-        recordStatement(this.recorder, seen.read, seen.marks);
+        recordStatement(this.recorder, seen.read, seen.marks, bindings);
       }
       const cursor = run(query, ...bindings);
       this.cursors?.push(cursor);
@@ -1906,8 +1933,12 @@ class WriteRevision {
   /** `storage.transactionSync`, at a transaction boundary. */
   transactionSync<T>(run: () => T): T {
     this.covered = false;
+    const changes = this.schemaChanges;
     try {
       return this.storage.transactionSync(run);
+    } catch (err) {
+      this.forgetRolledBackSchema(changes);
+      throw err;
     } finally {
       this.covered = false;
     }
@@ -1916,11 +1947,23 @@ class WriteRevision {
   /** `storage.transaction`, at a transaction boundary. */
   async transaction<T>(run: () => Promise<T>): Promise<T> {
     this.covered = false;
+    const changes = this.schemaChanges;
     try {
       return await this.storage.transaction(run);
+    } catch (err) {
+      this.forgetRolledBackSchema(changes);
+      throw err;
     } finally {
       this.covered = false;
     }
+  }
+
+  /**
+   * A rolled-back transaction (`ctx.atomic`'s included) that changed the schema leaves the cached one
+   * describing a schema SQLite no longer has. Only then: a batched read always rolls back.
+   */
+  private forgetRolledBackSchema(changes: number): void {
+    if (this.schemaChanges !== changes) this.forgetSchema();
   }
 
   private bump(): void {
@@ -1930,6 +1973,8 @@ class WriteRevision {
        ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`,
       WRITE_REVISION_KEY,
     );
+    // The bump runs on `raw`, past the notes: a read of the revision row must still see it move.
+    this.notes?.wrote(REVISION_TABLE);
     this.covered = true;
     queueMicrotask(() => {
       this.covered = false;
@@ -2009,9 +2054,9 @@ class WriteRevision {
     return false;
   }
 
-  private note(query: string): void {
+  private note(query: string, ddl: boolean): void {
     // A schema change can change every table, and what the names in later statements mean.
-    if (changesSchema(query)) {
+    if (ddl) {
       this.notes!.wrote(EVERY_TABLE);
       this.forgetSchema();
       return;
@@ -2027,7 +2072,7 @@ class WriteRevision {
       seen = {
         read: tablesNamed(query, schema),
         written: write ? tablesWritten(query, schema) : new Set<string>(),
-        marks: textMarks(query),
+        marks: textMarks(query, schema),
       };
       if (this.named.size >= 512) this.named.clear();
       this.named.set(query, seen);
@@ -2853,6 +2898,8 @@ function scopeClass(
       );
       // D-85: refused before anything else is recorded (a name taken, an undeclared key).
       const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
+      // D-90: an operation declared to wait names a process of its own module.
+      assertWaitsNameProcesses(manifest.id, registration.operations, registration.jobs);
       if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
       this.declaredJobs = jobs;
       this.purgeOnlyKeys.set(manifest.id, purgeOnlyKeysOf(manifest.schedules ?? []));
@@ -3183,17 +3230,18 @@ function scopeClass(
      * neither returned nor stamped, and the rows behind it still come back. An object
      * rather than an array because it crosses the RPC — a property on an array would not.
      */
-    undrainedEventsRead(limit: number): UndrainedRead {
+    undrainedEventsRead(limit: number, offset?: number): UndrainedRead {
       return readUndrainedOutbox(
-        (offset, count) =>
+        (at, count) =>
           this.sql
             .exec(
               `SELECT * FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT ? OFFSET ?`,
               count,
-              offset,
+              at,
             )
             .toArray() as unknown as OutboxRow[],
         limit,
+        offset,
       );
     }
 
@@ -3430,8 +3478,8 @@ function scopeClass(
       return this.ifHeld(() => this.introspectQueryReply(sql));
     }
 
-    undrainedEventsReadIfHeld(limit: number): Promise<UndrainedRead | null> {
-      return this.ifHeld(() => this.undrainedEventsRead(limit));
+    undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null> {
+      return this.ifHeld(() => this.undrainedEventsRead(limit, offset));
     }
 
     redrainCountIfHeld(drainedBefore: string): Promise<number | null> {
@@ -4135,6 +4183,13 @@ function scopeClass(
       /** D-83: a named environment's own sealing keys, full replace in the same unit. Absent ⇒ untouched. */
       connectionKeys?: ProjectedConnectionKeyRow[],
     ): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
+      const seated = await this.seatInUnit(tenantId, tuples, switchOff, entitlements, connectionKeys);
+      if (!('refused' in seated)) await this.armDueAtProjection(tenantId);
+      return seated;
+    }
+
+    /** `seatTuplesFor`'s unit. */
+    private seatInUnit(...[tenantId, tuples, switchOff, entitlements, connectionKeys]: Parameters<ScopeDO['seatTuplesFor']>): Promise<{ switchedOff: SwitchedOff[] } | { refused: 'tenant' }> {
       return this.queue.enqueue(async () => {
         // Read before the unit, as `projectInUnit` reads it.
         const reaped = await this.isReaped();
@@ -4531,9 +4586,17 @@ function scopeClass(
           delegationCeilingOf(delegated), delegated, undefined, undefined, current,
         );
         ctx.pageContinuation = () => cursors;
-        // `at`, not `ctx.now()`: the trash check reads no time a read's answer depends on, so it marks no clock.
+        // `at`, not `ctx.now()`: an ordinary trash check reads no time. Only a purge held to its
+        // horizon does, and its refusal turns into an answer when the horizon passes, so it marks the clock.
+        const recorder = current;
         await refuseTrashedTarget(
-          { sql: doSpineSql(this.sql), plans: this.statePlans, check: ctx.check, now: at },
+          {
+            sql: doSpineSql(this.sql), plans: this.statePlans, check: ctx.check,
+            get now() {
+              if (recorder) recorder.record.clock = true;
+              return at;
+            },
+          },
           operation, this.operationTarget.get(operation), parsed,
         );
         await this.runGuards(operation, ctx, parsed);
@@ -4600,10 +4663,11 @@ function scopeClass(
      * #4361 row 6 (RFC live-client §4 and §5): run watched reads as the person, roll them back, and say
      * for each whether its answer is still the one the page holds (`have`), what it read and the mark
      * it earned. `clock` holds `ctx.now()` where it stood at the answer the page holds; `stopOutside`
-     * stops a run before it reaches outside the scope, as a pass on a commit does. Nothing calls this
-     * over a socket yet (PR 2). It records no denial and no refusal: the scope runs these on its own,
-     * and those records are about a person asking. Private: the object's own pass is its only caller,
-     * so it is no RPC method, and the revision in `checkedAt` stays in the object.
+     * stops a run before it reaches outside the scope, as a pass on a commit does. It records no denial
+     * and no refusal: the scope runs these on its own, and those records are about a person asking.
+     * Its callers are the object's own socket and passes, and no message to a page carries `checkedAt`.
+     * `private` is the compiler's only: on a class served without `rpc: 'listed'` (#3466) a stub holder
+     * can still call it, as it can every other method here, and that holder already names the person.
      */
     private async checkWatched(
       principal: PrincipalId,
@@ -5313,6 +5377,8 @@ function scopeClass(
        * recorded".
        */
       logLines?: number;
+      /** D-90: the process runs this call started, when the caller asked (`onProcessStarted`). */
+      jobsStarted?: { job: string; runId: string }[];
     }> {
       // #2762: filled by `ctx.log` while the queued body runs. Only reported when asked, so the
       // envelope of a caller that did not ask is what it was, and only once the queued body ran:
@@ -5594,6 +5660,11 @@ function scopeClass(
           invokeOptions?.onEmitted !== undefined && impersonation?.mode !== 'read-only'
             ? (exportMark ?? this.outboxMark())
             : null;
+        // D-90: the process runs this call starts, when the caller asked (`onProcessStarted`): the
+        // callback's presence is the request, and the runs travel back in the envelope. A keyed
+        // call collects them too, to record them with its result for its replay.
+        this.jobsStarted = invokeOptions?.onProcessStarted !== undefined || idempotencyKey !== undefined ? [] : null;
+        const jobsStarted = this.jobsStarted;
         let result: unknown;
         let committedVersion: string | null = null;
         // #116: set when this invocation was answered from a recording rather
@@ -5674,6 +5745,8 @@ function scopeClass(
                 // Only a guarded operation may report a tag (#129).
                 if (guardedRef) committedVersion = replay.entityVersion;
                 replayed = true;
+                // D-90: the runs the original call started, so a retry follows them as it would have.
+                jobsStarted?.push(...replay.jobsStarted);
                 return;
               }
             }
@@ -5748,6 +5821,7 @@ function scopeClass(
                 committedVersion,
                 at,
                 delegated,
+                jobsStarted ?? [],
               );
               this.sql.exec(record.sql, ...record.params);
               const prune = idempotencyPruneStatement(at);
@@ -5838,6 +5912,8 @@ function scopeClass(
           // the envelope of a deployment that exports nothing is byte-for-byte what it was.
           ...(exported > 0 ? { exported } : {}),
           ...(emitted ? { emitted } : {}),
+          // A replay carries the runs its recording holds: the original call's, never a new one.
+          ...(jobsStarted && jobsStarted.length > 0 && invokeOptions?.onProcessStarted !== undefined ? { jobsStarted } : {}),
           ...(impersonation ? { impersonation: { honoured: true } } : {}),
           // #3161: the same, for a delegated person's ceiling.
           ...(delegation !== undefined ? { delegation: { honoured: true } } : {}),
@@ -5873,6 +5949,7 @@ function scopeClass(
           this.invocationId = null;
           this.traceId = null;
           this.logTally = null;
+          this.jobsStarted = null;
         }
       });
     }
@@ -6388,14 +6465,148 @@ function scopeClass(
      * sweeper takes `runScopeDue` (`schedules`), the `due: 'event'` schedules that have run under
      * that form (`scheduleDueAt`). Earliest wins.
      */
-    private dueAtNow(now: number, schedules: boolean): number | null {
+    private dueAtNow(now: number, schedules: boolean, retries = false, freshness: Readonly<Record<string, number>> | null = null): number | null {
       const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
       const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
       // D-85: a declared job's live runs, on the same condition as the schedules: the due work the
       // alarm runs (`runScopeDueWork`) drives them only once a pass has said its sweeper takes it.
       const jobs = schedules ? jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) : null;
-      const due = [purges, events, jobs].filter((at): at is number => at !== null);
+      // K-69: the executor retries a pass left to the alarm (`retriesOnAlarm`). Read by the alarm's
+      // own run only: a commit adds no retry, and `recordExecutorAttempt` arms the one it writes.
+      const retried = retries ? this.executorRetryDueAt() : null;
+      // K-69: the freshness records the alarm runs (`freshnessOnAlarm`), read by its own run only.
+      const fresh = freshness !== null ? this.freshnessDueAt(now, freshness) : null;
+      const due = [purges, events, jobs, retried, fresh].filter((at): at is number => at !== null);
       return due.length === 0 ? null : Math.min(...due);
+    }
+
+    /** K-69: when this scope's earliest executor retry is due, in epoch milliseconds, or null for none. */
+    private executorRetryDueAt(): number | null {
+      const row = this.sql
+        .exec(
+          `SELECT MIN(next_attempt_at) AS at FROM _substrat_deliveries
+            WHERE consumer_module LIKE 'executor:%' AND next_attempt_at IS NOT NULL`,
+        )
+        .toArray()[0] as { at: string | null } | undefined;
+      return row?.at ? Date.parse(row.at) : null;
+    }
+
+    /**
+     * K-69: whether the alarm drains this scope's executor retries. The pass must have left them here
+     * (`retries`, which only a pass writes), and left its due work to the alarm (`passDefers`); the
+     * deployment must put that work on the alarm (`SUBSTRAT_CADENCE_DUE`), and the bundle must give
+     * the alarm the vertical's own host, since the drain runs the executors the host registers. Any
+     * one missing, the pass drains every retry, as before: turning the switch off is the rollback.
+     */
+    private retriesOnAlarm(state: PurgeAlarmState | null): boolean {
+      return state?.retries === true && this.alarmTakesPassWork(state);
+    }
+
+    /** K-69: the condition `retries` and `freshness` share: the alarm runs the pass's due work, with the vertical's own host. */
+    private alarmTakesPassWork(state: PurgeAlarmState | null): boolean {
+      return (
+        runtime !== 'facet' &&
+        state?.passDefers === true &&
+        this.cadenceDueByAlarm() &&
+        typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function'
+      );
+    }
+
+    /** K-69: the windows the alarm judges freshness by, where a pass left the checks to it (`freshness`), else null. */
+    private freshnessOnAlarm(state: PurgeAlarmState | null): Readonly<Record<string, number>> | null {
+      return state?.freshness !== undefined && this.alarmTakesPassWork(state) ? state.freshness : null;
+    }
+
+    /** K-69: when a freshness record is next due under these windows (`freshnessNextDue`), or null for none. */
+    private freshnessDueAt(now: number, windows: Readonly<Record<string, number>>): number | null {
+      const probe = this.readFreshnessProbe(Object.keys(windows));
+      let earliest: number | null = null;
+      for (const [eventType, hours] of Object.entries(windows)) {
+        const at = freshnessNextDue(probe[eventType]!, hours, now);
+        if (earliest === null || at < earliest) earliest = at;
+      }
+      return earliest;
+    }
+
+    /**
+     * K-69: `freshnessProbe` for a pass that leaves the checks to this scope's alarm, with the windows
+     * its host judges by. The alarm takes them on `leavesExecutorRetries`'s terms: it runs the pass's due
+     * work already, with the vertical's own host, under `SUBSTRAT_CADENCE_DUE`, and no wait is open on
+     * it. Then the windows are remembered (`freshness`), the alarm is armed for the next record due, and
+     * the answer says so; the pass records nothing. Otherwise the probe, and the pass judges as before.
+     */
+    async freshnessByAlarm(windows: Record<string, number>): Promise<
+      | { byAlarm: true }
+      | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
+    > {
+      const probe = () => ({ probe: this.readFreshnessProbe(Object.keys(windows)) });
+      if (runtime === 'facet' || !this.dueAlarmApplies() || this.isCopyRead()) return probe();
+      const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+      if (!held || !this.alarmTakesPassWork(held)) return probe();
+      if (held.notBefore !== undefined && held.notBefore > Date.now()) return probe();
+      if (JSON.stringify(held.freshness) !== JSON.stringify(windows)) {
+        await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, freshness: { ...windows } } satisfies PurgeAlarmState);
+      }
+      const at = this.freshnessDueAt(Date.now(), windows);
+      if (at !== null) await this.armAlarmBy(at);
+      return { byAlarm: true };
+    }
+
+    /**
+     * K-69: after a commit, where the alarm runs the freshness checks, wake it if a type it last judged
+     * other than `ok` may be fresh now: the commit may have emitted it, and the pass that noticed within
+     * its interval no longer looks. One read of the scope's few freshness records otherwise. Never fails
+     * the commit: the heartbeat records the verdict within the hour anyway.
+     */
+    private async noteFreshnessDue(): Promise<void> {
+      if (runtime === 'facet' || !this.cadenceDueByAlarm()) return;
+      try {
+        const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        const windows = this.freshnessOnAlarm(held);
+        if (windows === null || !this.dueAlarmApplies() || this.isCopyRead()) return;
+        const stale = this.sql
+          .exec(
+            `SELECT 1 FROM _substrat_schedule_state
+              WHERE kind = 'freshness' AND last_status <> 'ok' AND schedule_op IN (SELECT value FROM json_each(?)) LIMIT 1`,
+            JSON.stringify(Object.keys(windows).map((t) => `freshness:${t}`)),
+          )
+          .toArray();
+        if (stale.length === 0) return;
+        const at = this.freshnessDueAt(Date.now(), windows);
+        if (at !== null) await this.armAlarmBy(at);
+      } catch (err) {
+        console.error('substrat: freshness not armed after a commit; its heartbeat records it', err);
+      }
+    }
+
+    /**
+     * K-69: whether a pass may leave this scope's executor retries to the scope's alarm, asked by its
+     * drain (`pendingExecutorDeliveries`), which then reads first attempts only. Yes where the alarm runs the pass's
+     * due work already (`passDefers`) with the vertical's own host, `SUBSTRAT_CADENCE_DUE` puts that
+     * work on it, and no wait is open on the alarm (`notBefore`): the pass drains everything until
+     * the wait ends, so no retry waits longer than it did. A yes is remembered (`retries`), and the
+     * alarm is armed for the earliest retry. A no changes nothing.
+     */
+    private async leavesExecutorRetries(): Promise<boolean> {
+      if (runtime === 'facet' || !this.dueAlarmApplies() || this.isCopyRead()) return false;
+      const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+      if (!held || !this.retriesOnAlarm({ ...held, retries: true })) return false;
+      if (held.notBefore !== undefined && held.notBefore > Date.now()) return false;
+      if (!held.retries) await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, retries: true } satisfies PurgeAlarmState);
+      const at = this.executorRetryDueAt();
+      if (at !== null) await this.armAlarmBy(at);
+      return true;
+    }
+
+    /** K-69: a retry just written is the alarm's to run, where the pass left retries to it. */
+    private async armExecutorRetry(at: number): Promise<void> {
+      try {
+        const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        if (!this.retriesOnAlarm(held) || !this.dueAlarmApplies() || this.isCopyRead()) return;
+        await this.armAlarmBy(at);
+      } catch (err) {
+        console.error('substrat: executor retry not armed on the scope alarm; the next pass arms it (leavesExecutorRetries)', err);
+      }
     }
 
     /**
@@ -6454,6 +6665,8 @@ function scopeClass(
           ...(notBefore !== undefined && samePair ? { notBefore, ...(held?.untilPass ? { untilPass: true as const } : {}) } : {}),
           ...(schedules ? { schedules: true as const } : {}),
           ...(defers ? { passDefers: true as const } : {}),
+          ...(samePair && held?.retries ? { retries: true as const } : {}),
+          ...(samePair && held?.freshness ? { freshness: held.freshness } : {}),
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
@@ -6467,12 +6680,63 @@ function scopeClass(
      * latency, and the sweeper's pass re-arms it (the safety net).
      */
     private async notePurgeDue(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-      if (this.#purgeAlarmRunning || !this.commitMakesDue()) return;
+      if (this.#purgeAlarmRunning) return;
+      // K-69: a type this commit emitted may be fresh again, where the alarm runs the checks.
+      await this.noteFreshnessDue();
+      if (!this.commitMakesDue()) return;
       try {
         await this.armPurgeAlarm(tenantId, scopeId);
       } catch (err) {
         console.error('substrat: due alarm not armed after commit; the sweeper pass re-arms it', err);
       }
+    }
+
+    /**
+     * K-69 (#3540): a scope provisioned or reconciled here arms its own due alarm at once, as a pass that
+     * leaves its work to the alarm would (`takesSchedules`, `fromPass`), instead of waiting for its
+     * sweeper's first pass to say so. Two conditions, each the pass's word stated another way:
+     *
+     * - the bundle registers the vertical's own host (`SCOPE_DUE_HOST_KEY`), which is what runs the
+     *   work with no sweeper asked;
+     * - the sweeper says its pass leaves that work to the scope (`leavesDueWorkToScopes`). It may be
+     *   older than this scope (the platform supplies one), and an older pass may run the work itself,
+     *   which together with the alarm would run it twice.
+     *
+     * Otherwise the pass's word stays the only one, as before. A pass that comes later finds the alarm
+     * armed and leaves the work to it. Never fails the projection it follows: the pass arms it as before
+     * (the safety net).
+     */
+    private async armDueAtProjection(tenantId: string): Promise<void> {
+      if (runtime === 'facet' || typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] !== 'function') return;
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      if (!scope.success) return;
+      try {
+        await this.ensureMigrations();
+        if (!this.dueAlarmApplies() || this.isCopyRead()) return;
+        if (!(await this.sweeperLeavesDueWork())) return;
+        const cadenceAt = this.cadenceDueAtNow(Date.now(), true);
+        await this.armPurgeAlarm(tenantId as TenantId, scope.data, true, true, cadenceAt ?? undefined);
+      } catch (err) {
+        console.error('substrat: due alarm not armed after a projection; the sweeper pass arms it', err);
+      }
+    }
+
+    /** What this scope's sweeper answered `leavesDueWorkToScopes`, once per instance: the bundle, and so the answer, changes only with a new instance. */
+    #sweeperLeavesDue: boolean | undefined;
+
+    /** Whether this scope's sweeper leaves its due work to the scope's alarm. False for a sweeper that cannot say. */
+    private async sweeperLeavesDueWork(): Promise<boolean> {
+      if (this.#sweeperLeavesDue !== undefined) return this.#sweeperLeavesDue;
+      const sweeper = this.env.SWEEPER;
+      if (!sweeper) return false;
+      try {
+        const stub = sweeper.get(sweeper.idFromName(SCOPE_SWEEPER_NAME)) as unknown as { leavesDueWorkToScopes(): Promise<boolean> };
+        this.#sweeperLeavesDue = (await stub.leavesDueWorkToScopes()) === true;
+      } catch {
+        // A sweeper from before the method: its pass may still run the work itself.
+        this.#sweeperLeavesDue = false;
+      }
+      return this.#sweeperLeavesDue;
     }
 
     /**
@@ -6527,20 +6791,29 @@ function scopeClass(
         }
         await this.ensureMigrations();
         const schedules = state.schedules === true;
+        // K-69: dropped when this run has no host to drain the retries with, so the pass takes them back.
+        let retriesKept = state.retries === true;
+        let freshnessKept = state.freshness !== undefined;
         const keep = (notBefore?: number, untilPass = false): PurgeAlarmState => ({
           tenantId: state.tenantId,
           scopeId: state.scopeId,
           ...(notBefore !== undefined ? { notBefore, ...(untilPass ? { untilPass: true as const } : {}) } : {}),
           ...(schedules ? { schedules: true as const } : {}),
           ...(state.passDefers ? { passDefers: true as const } : {}),
+          ...(retriesKept ? { retries: true as const } : {}),
+          ...(freshnessKept && state.freshness ? { freshness: state.freshness } : {}),
         });
         // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
         const settle = async () => {
           if (schedules) await this.ctx.storage.put(PURGE_ALARM_KEY, keep());
           else await this.ctx.storage.delete(PURGE_ALARM_KEY);
         };
+        // K-69: the executor retries, where a pass left them here (`leavesExecutorRetries`).
+        const retries = this.retriesOnAlarm(state);
+        // K-69: the freshness checks, where a pass left them here (`freshnessByAlarm`).
+        const freshness = this.freshnessOnAlarm(state);
         const now = Date.now();
-        const eventAt = this.dueAtNow(now, schedules);
+        const eventAt = this.dueAtNow(now, schedules, retries, freshness);
         const at = earliestOf(eventAt, this.cadenceDueAtNow(now, schedules));
         if (at === null) {
           await settle();
@@ -6563,9 +6836,15 @@ function scopeClass(
             answer = await runScopeDueWork(host, tenantId, scopeId, schedules, {
               versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
               cadence: this.cadenceDueByAlarm(),
+              ...(retries ? { retries: true } : {}),
+              ...(freshness !== null ? { freshness: true } : {}),
               kickPlatformDrain: () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {})),
             });
           } else {
+            // The sweeper's call drains no retry and judges no freshness: the next pass does both,
+            // once the record says so.
+            retriesKept = false;
+            freshnessKept = false;
             answer = await this.sweepVia(state.tenantId, state.scopeId, schedules);
           }
         } catch (err) {
@@ -6575,7 +6854,7 @@ function scopeClass(
           this.#alarmByCadence = false;
         }
         const after = Date.now();
-        const nextEvent = this.dueAtNow(after, schedules);
+        const nextEvent = this.dueAtNow(after, schedules, retries, freshness);
         const next = earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules));
         if (next === null) {
           await settle();
@@ -6583,6 +6862,8 @@ function scopeClass(
         }
         const timed = schedules ? (this.cadenceDueByAlarm() ? this.cadenceSchedules : this.dueSchedules).values() : [];
         const minutes = [...this.purgeSchedules.values(), ...timed].map((p) => p.everyMinutes);
+        // K-69: a failed or held ask with freshness checks on the alarm waits at most their heartbeat.
+        if (freshness !== null) minutes.push(FRESHNESS_HEARTBEAT_MINUTES);
         // D-85: while a job run is due, a failed or held ask waits a job's deferral, not a schedule's
         // cadence, and a scope whose only due work is its runs does not wait forever.
         if (schedules && jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) !== null) minutes.push(JOB_DEFER_MS / 60_000);
@@ -9306,6 +9587,27 @@ function scopeClass(
       return this.processResume();
     }
 
+    /**
+     * `ScopeStub.runStatus` on this object (D-90): the kernel's `processRunStatusFor`, as the person, in
+     * the queue so it reads what the last committed call left. A method of its own, never an option on
+     * another: an object running older code refuses it rather than answering something else.
+     */
+    async processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
+      await this.ensureMigrations();
+      const subject = { kind: 'principal' as const, id: principal };
+      return this.queue.enqueue(() =>
+        processRunStatusFor(
+          {
+            sql: doSpineSql(this.sql),
+            jobs: this.declaredJobs,
+            subject,
+            check: (permission, entity) => this.checker.check(subject, permission, { tenantId, scopeId }, entity),
+          },
+          runId,
+        ),
+      );
+    }
+
     async principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null> {
       if (!this.checker.holdings) return null;
       await this.ensureMigrations();
@@ -9805,6 +10107,13 @@ function scopeClass(
     async freshnessProbe(types: string[]): Promise<
       Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }>
     > {
+      return this.readFreshnessProbe(types);
+    }
+
+    /** `freshnessProbe`'s read, which the due alarm also reads (K-69, `freshnessDueAt`). */
+    private readFreshnessProbe(
+      types: string[],
+    ): Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> {
       const out: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> =
         {};
       for (const t of types) out[t] = { observedAt: null, stateAt: null, stateOutcome: null };
@@ -10752,9 +11061,25 @@ function scopeClass(
      * The journal write stays on the coordinator, beside every other attempt it records —
      * this stays a read.
      */
-    pendingExecutorDeliveries(
+    async pendingExecutorDeliveries(
       deliveryId: string,
       eventType: string,
+      /**
+       * K-69: a sweeper's pass, leaving this scope's retries to its alarm where the scope agrees
+       * (`leavesExecutorRetries`). Then the answer holds first attempts only, and says so
+       * (`retriesOnAlarm`). LAST, as a positional RPC's new argument must be.
+       */
+      leaveRetries = false,
+    ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true }> {
+      const firstOnly = leaveRetries && (await this.leavesExecutorRetries());
+      return { ...this.readExecutorDeliveries(deliveryId, eventType, firstOnly), ...(firstOnly ? { retriesOnAlarm: true as const } : {}) };
+    }
+
+    /** `pendingExecutorDeliveries`'s read: with `firstOnly`, the deliveries never attempted alone. */
+    private readExecutorDeliveries(
+      deliveryId: string,
+      eventType: string,
+      firstOnly: boolean,
     ): { events: DomainEvent[]; undecodable: { eventId: string; error: string }[] } {
       const rows = this.sql
         .exec(
@@ -10763,10 +11088,11 @@ function scopeClass(
              ON d.event_id = o.id AND d.consumer_module = ?
            WHERE o.type = ? AND ${emittedHere('o.')}
              AND (d.event_id IS NULL
-                  OR (d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ?))
+                  OR (? = 0 AND d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ?))
            ORDER BY o.id`,
           deliveryId,
           eventType,
+          firstOnly ? 1 : 0,
           new Date().toISOString(),
         )
         .toArray() as unknown as OutboxRow[];
@@ -10910,7 +11236,7 @@ function scopeClass(
      * dead-letters it.
      */
     pendingExecutorEvents(deliveryId: string, eventType: string): DomainEvent[] {
-      return this.pendingExecutorDeliveries(deliveryId, eventType).events;
+      return this.readExecutorDeliveries(deliveryId, eventType, false).events;
     }
 
     /**
@@ -10978,6 +11304,9 @@ function scopeClass(
         // #1525: the call this attempt ran in, as the coordinator named it.
         invocationId,
       );
+      // K-69: a retry is the scope alarm's to run where a pass left retries to it. Not awaited: the
+      // journal row is the fact, and a retry not armed is armed by the next pass's drain (`leavesExecutorRetries`).
+      if (nextAttemptAt !== null) void this.armExecutorRetry(Date.parse(nextAttemptAt));
       return attempts;
     }
 
@@ -12119,6 +12448,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
         // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN trace_id TEXT',
+        // D-90: the runs a keyed call started, replayed with it. NULL = none recorded.
+        'ALTER TABLE _substrat_idempotency ADD COLUMN jobs_started TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
         // right for every row already there: each is a completed delivery or a
         // consumer dead-letter.
@@ -13800,6 +14131,8 @@ function scopeClass(
      * alarm-driven drain does not. Handed out through `invoke`'s tally, not read off here.
      */
     private logTally: { logLines: number } | null = null;
+    /** D-90: where the `invoke` now running notes the process runs it starts, or null. Set and cleared beside `logTally`. */
+    private jobsStarted: { job: string; runId: string }[] | null = null;
 
     private async dispatch(
       tenantId: TenantId,
@@ -14521,7 +14854,13 @@ function scopeClass(
         },
         // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
         // discarded, so a held entity's watch counts only what the operation kept.
-        atomic: createAtomic(runSub, { passed, signals, ...(answers ? { changes: { tally: answers, total: () => totalChanges(doSpineSql(this.sql)) } } : {}) }),
+        atomic: createAtomic(runSub, {
+          passed,
+          signals,
+          ...(answers ? { changes: { tally: answers, total: () => totalChanges(doSpineSql(this.sql)) } } : {}),
+          // D-90: a rolled-back sub-transaction's process starts are not the call's.
+          started: () => this.jobsStarted,
+        }),
         noteTransition: noteTransitionInto(signals),
         // #3540: the schedule named is due no later than `due`, written in this operation's transaction.
         scheduleDue: (operation: string, due: Instant) => noteScheduleDue(doSpineSql(sql), this.dueSchedules, operation, due),
@@ -14583,6 +14922,8 @@ function scopeClass(
           processResume: this.processResume(),
           // §6 row 30: the call's trace, recorded on a run it starts.
           traceId: this.traceId,
+          // D-90: noted for the call's `onProcessStarted`, when it asked.
+          onProcessStarted: (started) => this.jobsStarted?.push(started),
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),
@@ -14884,7 +15225,9 @@ function scopeClass(
       // The whole body is synchronous storage work, so it is ONE transaction (#1738): the queue
       // serializes but does not roll back, and a role insert that throws part-way must not leave
       // the receipt (or a half-replaced role set) behind for `servesTenant` to trust.
-      return this.queue.enqueue(() => this.revision.transactionSync(() => this.projectionBody(judge && { judge }, ...args)));
+      const switchedOff = await this.queue.enqueue(() => this.revision.transactionSync(() => this.projectionBody(judge && { judge }, ...args)));
+      await this.armDueAtProjection(args[0]);
+      return switchedOff;
     }
 
     /**

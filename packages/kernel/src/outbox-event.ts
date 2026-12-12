@@ -204,6 +204,9 @@ export function drainedEventOf(row: OutboxDrainRow): DrainedEvent {
   );
 }
 
+/** How many rows past `limit` one read may look through, as a multiple of `limit`. */
+export const UNDRAINED_SCAN_FACTOR = 10;
+
 /**
  * What a Tier-2 read passed over (#1636): rows that would not decode, so were neither
  * returned nor — since nothing ships them — ever stamped.
@@ -227,16 +230,37 @@ export interface UndrainedSkipped {
  * carries this says so explicitly (the DO's `undrainedEventsRead`, the vertical's
  * `/internal/undrained-events?withSkipped=1`); it is only ever attached in-process.
  */
-export type UndrainedEvents = DrainedEvent[] & { skipped?: UndrainedSkipped };
+export type UndrainedEvents = DrainedEvent[] & { skipped?: UndrainedSkipped; offset?: number };
 
 /** The same answer, as a plain object — the shape that crosses an RPC or HTTP hop. */
 export interface UndrainedRead {
   events: DrainedEvent[];
   skipped?: UndrainedSkipped;
+  /**
+   * #4479: the offset the read started at, echoed when it was asked for one and started there. A host
+   * that predates the option answers from the start and says nothing, which is how a caller stepping
+   * past events the lake refused knows not to count the first rows twice.
+   */
+  offset?: number;
 }
 
-/** How many rows past `limit` one read may look through, as a multiple of `limit`. */
-export const UNDRAINED_SCAN_FACTOR = 10;
+/**
+ * #4479: the furthest offset a read is asked to start at. A drain steps at most
+ * `UNDRAINED_SCAN_FACTOR` reads deep, each looking through at most `limit × UNDRAINED_SCAN_FACTOR`
+ * rows of the 1000 a read may ask for.
+ */
+export const UNDRAINED_MAX_OFFSET = 1000 * UNDRAINED_SCAN_FACTOR * UNDRAINED_SCAN_FACTOR;
+
+/** #4479: an offset option, refused unless it is a whole number from 0 to `UNDRAINED_MAX_OFFSET`. */
+export function undrainedOffsetOf(offset: number | undefined): number {
+  if (offset === undefined) return 0;
+  if (!Number.isInteger(offset) || offset < 0 || offset > UNDRAINED_MAX_OFFSET) {
+    throw new RangeError(`offset must be a whole number from 0 to ${UNDRAINED_MAX_OFFSET}, got ${offset}`);
+  }
+  return offset;
+}
+
+
 /** How many skipped ids a read names; the count past it stays exact. */
 export const UNDRAINED_SKIPPED_IDS = 50;
 
@@ -264,7 +288,9 @@ export const UNDRAINED_SKIPPED_IDS = 50;
 export function readUndrainedOutbox(
   page: (offset: number, count: number) => OutboxDrainRow[],
   limit: number,
+  offset?: number,
 ): UndrainedRead {
+  const start = undrainedOffsetOf(offset);
   const events: DrainedEvent[] = [];
   const eventIds: string[] = [];
   let count = 0;
@@ -272,7 +298,7 @@ export function readUndrainedOutbox(
   const ceiling = limit * UNDRAINED_SCAN_FACTOR;
   while (events.length < limit && scanned < ceiling) {
     const want = Math.min(limit, ceiling - scanned);
-    const rows = page(scanned, want);
+    const rows = page(start + scanned, want);
     for (const row of rows) {
       if (events.length === limit) break;
       scanned += 1;
@@ -290,12 +316,22 @@ export function readUndrainedOutbox(
     }
     if (rows.length < want) break;
   }
-  return count > 0 ? { events, skipped: { count, eventIds } } : { events };
+  return { events, ...(count > 0 ? { skipped: { count, eventIds } } : {}), ...(start > 0 ? { offset: start } : {}) };
 }
 
-/** An `UndrainedRead` → the in-process array shape, the skip attached only when there is one. */
+/** An `UndrainedRead` → the in-process array shape, the skip and the offset attached only when there is one. */
 export function undrainedEventsOf(read: UndrainedRead): UndrainedEvents {
   const events: UndrainedEvents = [...read.events];
   if (read.skipped) events.skipped = read.skipped;
+  if (read.offset !== undefined) events.offset = read.offset;
   return events;
+}
+
+/** An `UndrainedEvents` → the plain object that crosses a hop, the skip and the offset kept. */
+export function undrainedReadOf(events: UndrainedEvents): UndrainedRead {
+  return {
+    events: [...events],
+    ...(events.skipped ? { skipped: events.skipped } : {}),
+    ...(events.offset !== undefined ? { offset: events.offset } : {}),
+  };
 }

@@ -487,6 +487,12 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
 }
 
 /**
+ * A hosted directory's words for a call naming a tenant the connection is not of (K-68). They cross the
+ * object's RPC boundary as a message only, so the message is what is matched.
+ */
+const OTHER_TENANTS_CONNECTION = /\bconnection \S+ does not belong to tenant \S+/;
+
+/**
  * A keyed connector's write-back dispatch, over the contract. The request names its connection
  * (`spec.dispatch.connectionOf`), and the platform writes only through a connection BOUND to the
  * scope that asked, of that scope's tenant and app: a scope cannot write to an account it is not
@@ -517,7 +523,15 @@ export function keyedDispatch(spec: KeyedConnectorSpec, deps: { host: ScopeHost;
   return async (ctx, event) => {
     if (!routes.events.includes(event.type)) return;
     const connectionId = routes.connectionOf(event);
-    const binding = await bindings.read(ctx.admin, connectionId, ctx.scopeId);
+    // K-68: the binding is read naming the asking scope's tenant, the only tenant this dispatch writes for.
+    // The connection id comes from the request, so a hosted directory refuses one of another tenant's
+    // before reading anything: the same answer as no binding, and as final.
+    const binding = await bindings
+      .read(ctx.admin, connectionId, ctx.scopeId, { tenantId: tenantIdSchema.parse(ctx.tenantId) })
+      .catch((e: unknown) => {
+        if (e instanceof Error && OTHER_TENANTS_CONNECTION.test(e.message)) return null;
+        throw e;
+      });
     if (!binding || binding.scopeId !== ctx.scopeId || binding.tenantId !== ctx.tenantId || binding.vertical !== ctx.vertical) {
       throw new ConnectorRefusal(
         `connection ${connectionId} is not bound to scope ${ctx.scopeId}, so it writes nothing for it. ` +

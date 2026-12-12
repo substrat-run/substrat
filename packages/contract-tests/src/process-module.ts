@@ -198,6 +198,8 @@ const operations = defineOperations(entities, PERMISSIONS)({
       title: z.string(),
       noteId: z.string().optional(),
       holdless: z.boolean().optional(),
+      /** D-90: start once inside a sub-transaction that rolls back, then again. */
+      retried: z.boolean().optional(),
     }),
     output: z.object({ runId: z.string(), joined: z.boolean(), version: z.number() }),
   },
@@ -399,13 +401,25 @@ export const processMod: ModuleRegistration = {
         ctx.jobs.approve(i.job, { instance: i.instance, approval: 'sign', approved: i.approved })) as Handler,
       'proc/resolve': (async (ctx, i: { job: string; instance: string; step: string; outcome: 'retry' | 'abandon' }) =>
         ctx.jobs.resolve(i.job, { instance: i.instance, step: i.step, outcome: i.outcome })) as Handler,
-      'proc/start': (async (ctx, i: { job: string; instance: string; docId: string; title: string; noteId?: string; holdless?: boolean }) => {
+      'proc/start': (async (ctx, i: { job: string; instance: string; docId: string; title: string; noteId?: string; holdless?: boolean; retried?: boolean }) => {
         assertAllowed(await ctx.check(P(PROCESS_START_KEY)));
-        return ctx.jobs.start(i.job, {
-          instance: i.instance,
-          payload: { docId: i.docId, title: i.title, ...(i.noteId ? { noteId: i.noteId } : {}) },
-          ...(i.holdless ? {} : { holdFor: { operation: 'proc/rename-doc', input: { docId: i.docId } } }),
-        });
+        const start = () =>
+          ctx.jobs.start(i.job, {
+            instance: i.instance,
+            payload: { docId: i.docId, title: i.title, ...(i.noteId ? { noteId: i.noteId } : {}) },
+            ...(i.holdless ? {} : { holdFor: { operation: 'proc/rename-doc', input: { docId: i.docId } } }),
+          });
+        if (i.retried) {
+          try {
+            await ctx.atomic(async () => {
+              await start();
+              throw new Error('the first start rolls back');
+            });
+          } catch {
+            // The run it started went with it.
+          }
+        }
+        return start();
       }) as Handler,
     },
     { inputs: operationInputsOf(operations) },

@@ -174,6 +174,9 @@ describe('POST /api/reads', () => {
     expect(() => appWith({ reads: true }, (app) => app.post('/api/reads', (c) => c.text('mine')))).toThrow(/registered before/);
     const clash = { 'together/add': { http: { method: 'POST', path: '/reads' } } };
     expect(() => mountOperations(new Hono(), clash, () => host.getScope(alice, t, s), { reads: true })).toThrow(/bound to POST/);
+    // GET there is the signal socket, so a read bound to it would never be reached.
+    const read = { 'together/count': { http: { method: 'GET', path: '/reads' } } };
+    expect(() => mountOperations(new Hono(), read, () => host.getScope(alice, t, s), { reads: true })).toThrow(/bound to GET \/reads/);
   });
 });
 

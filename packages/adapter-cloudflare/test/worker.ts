@@ -522,10 +522,32 @@ export class CadenceDueScopeDO extends CadenceDueBase {
     });
   }
 }
+/**
+ * K-69: the executor `cadenceDueHost` registers on `sched.ticked`, which fails while `failures` is
+ * above zero and counts down, and records each event it delivered. Its state is the isolate's, so
+ * cadence-due.test.ts sets and reads it. A retry waits a minute, so nothing drains it until the test makes it due.
+ */
+export const CADENCE_EXECUTOR_TEST = Symbol.for('substrat.test.cadence-executor');
+export interface CadenceExecutorTestState {
+  failures: number;
+  delivered: string[];
+}
+const cadenceExecutorState = (): CadenceExecutorTestState => {
+  const slot = globalThis as unknown as Record<symbol, CadenceExecutorTestState | undefined>;
+  return (slot[CADENCE_EXECUTOR_TEST] ??= { failures: 0, delivered: [] });
+};
 export function cadenceDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
   host.registerModule(scheduleMod);
   host.registerModule(dueMod);
+  host.registerExecutor('ticked-out', 'sched.ticked', (_admin, event) => {
+    const state = cadenceExecutorState();
+    if (state.failures > 0) {
+      state.failures -= 1;
+      throw new Error('the provider is down');
+    }
+    state.delivered.push(event.id);
+  }, { baseDelayMs: 60_000 });
   return host;
 }
 const CadenceDueSweeperBase = defineScopeSweeperDO<CadenceDueEnv>({

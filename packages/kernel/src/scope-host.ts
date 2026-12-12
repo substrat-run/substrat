@@ -251,7 +251,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type PersonProfile, type ScopeSignIn, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type PersonProfile, type ProcessRunStatus, type ScopeSignIn, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -1145,6 +1145,13 @@ export interface InvokeOptions {
    * entitlement refusal, say) — read that as "not recorded", where `0` is a fact.
    */
   readonly onLogLines?: (count: number) => void;
+  /**
+   * D-90 (`waits`): fired once per process run the call started or joined (`ctx.jobs.start` on a
+   * process job), after it COMMITS. What a route declared to wait reads to find the run it waits
+   * for. Never fired for a rolled-back call or a replay, which started nothing. Not fired by a host
+   * that predates it, which a route reads as "started nothing".
+   */
+  readonly onProcessStarted?: (started: { job: string; runId: string }) => void;
 }
 
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */
@@ -1234,6 +1241,14 @@ export interface ScopeStub {
    * person acting as themselves: an impersonated or a delegated one polls.
    */
   watchReads?(request: LiveUpgradeRequest, table: ReadTable): Promise<unknown>;
+  /**
+   * A process run's status, for the person following it (D-90): the kernel's `processRunStatusFor`
+   * over this scope. `null` when the run is not theirs to read, as when it does not exist.
+   *
+   * Present only on a stub minted for a person acting as themselves: not an impersonation session's,
+   * not a delegated one's, since a process is started by neither. Absent on every other door's stub.
+   */
+  runStatus?(runId: string): Promise<ProcessRunStatus | null>;
 }
 
 /**
@@ -4088,12 +4103,16 @@ export interface HostAdmin {
    * past it so the rows behind it still ship, and says what it stepped over in the answer's
    * optional `skipped` — absent on a clean read, so every caller that reads an array reads
    * the one it always did. See `readUndrainedOutbox` for the bound, and for the cost.
+   *
+   * `offset` (#4479) starts the read that many undrained rows in, so a drain whose whole batch the
+   * lake refused can read the batch behind it. The answer's `offset` echoes it when the host took it.
    */
   readUndrainedEvents(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     limit?: number,
+    options?: { offset?: number },
   ): Promise<UndrainedEvents>;
 
   /**
