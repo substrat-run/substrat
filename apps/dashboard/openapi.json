@@ -17481,7 +17481,6 @@
                                     "minLength": 1
                                   },
                                   "operations": {
-                                    "minItems": 1,
                                     "type": "array",
                                     "items": {
                                       "type": "string",
@@ -18024,7 +18023,6 @@
                                     "minLength": 1
                                   },
                                   "operations": {
-                                    "minItems": 1,
                                     "type": "array",
                                     "items": {
                                       "type": "string",

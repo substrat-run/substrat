@@ -2228,7 +2228,8 @@ export type PermissionRegistryDelegation = z.infer<typeof permissionRegistryDele
  */
 export const permissionRegistryOffer = z.object({
   contract: z.string().min(1),
-  operations: z.array(z.string().min(1)).min(1),
+  // May be empty: an offer serving only events admits no call (D-89, row 14 step 2).
+  operations: z.array(z.string().min(1)),
   permissions: z.array(permissionKey),
   declaredBy: z.array(moduleId).min(1),
 });
