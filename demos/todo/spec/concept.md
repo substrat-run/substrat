@@ -310,3 +310,8 @@ _No lifecycle is declared: nothing here moves through stages._
   `@todo/lists@1`, which Todo already offers, serve the same three, so an install of Notes bound to this
   Todo for them keeps everything it had, and one not bound is refused. PERMISSIONS.md loses its "Other
   apps" section. No key, role or offer changed.
+- 2026-12-12: Todo's delegation to Notes names `@todo/lists@1` instead of Notes (D-89). An install bound
+  to this Todo for that contract may still read a list or an item as the person signed in to it, with
+  `list:contribute` alone, on a peer call; an install not bound for it may not. Todo now names no app in
+  its `peers` or its `delegations`. PERMISSIONS.md's Delegations row names the contract. No key, role
+  or offer changed.
