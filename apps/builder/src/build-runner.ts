@@ -6,6 +6,7 @@ import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
 import { CannotRun } from '@substrat-run/cli/dist/changeset.js';
 import { checkSurface, committedRevision, formatSurfaceReport, surfaceRefusal } from '@substrat-run/cli/dist/surface.js';
 import { entryVerdict } from '@substrat-run/cli/dist/entry.js';
+import { clientVerdict } from '@substrat-run/cli/dist/client.js';
 import { sourceBuildRequest } from '@substrat-run/contracts';
 import { writeRelease } from './release-write.js';
 import { SURFACE_REFUSAL_PATH, SURFACE_REFUSED_EXIT } from './surface-refusal.js';
@@ -41,6 +42,11 @@ try {
 const entry = await entryVerdict(dir, committedRevision(dir), { scopeFacets: input.scopeFacets === true });
 if (entry) console.log(entry.line);
 if (entry?.refusal) refusal = refusal ? `${refusal} ${entry.refusal}` : entry.refusal;
+// D-95 for the browser client: an app that declares `substrat.client` has the committed client
+// re-emitted by the model-emit it pins and compared the same way. One declaring none is not judged.
+const client = await clientVerdict(dir, committedRevision(dir));
+if (client) console.log(client.line);
+if (client?.refusal) refusal = refusal ? `${refusal} ${client.refusal}` : client.refusal;
 if (refusal) {
   console.error(refusal);
   writeFileSync(SURFACE_REFUSAL_PATH, refusal);

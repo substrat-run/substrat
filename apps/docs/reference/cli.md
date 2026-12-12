@@ -265,11 +265,13 @@ Three files describe an app's surface for review: `model.json` (the entities, em
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
 
 A project that declares [`substrat.client`](#client) has that file written and checked by this command
-too. The platform's build does not judge it.
+too, and the platform's build holds it to the source the same way. A project pinning a
+`@substrat-run/model-emit` older than 0.25 cannot render one, so its client is not compared: this command
+and the build both say so and refuse nothing.
 
 **The platform's build holds them to the source.** Every release is built from your source, and
-before the build assembles anything it re-emits each of the three files your source declares and
-compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
+before the build assembles anything it re-emits each of the three files your source declares, and a
+declared client, and compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
 and no version is recorded, and the refusal names the file, its first differing line and this
 command. Run `substrat surface`, read the diff (`PERMISSIONS.md` is a human checkpoint), commit it
 and push again. `substrat surface --check` in CI catches the same thing before a push.
