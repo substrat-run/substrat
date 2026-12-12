@@ -89,6 +89,8 @@ import {
   mcpEndpointPath,
   mcpResourceOf,
   errorCodeOf,
+  WAIT_DEFAULT_SECONDS,
+  WAIT_MAX_SECONDS,
 } from '@substrat-run/contracts';
 import { externalInput, externalResult } from './wire.js';
 import { globalFetch, PermissionDenied, type FetchLike, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
@@ -98,6 +100,7 @@ import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
 import { assertDistinctToolNames, assertMcpPathFree, bearerClaims, carriesAct } from './mcp-guard.js';
 import { liftImages, type ImageBudget, type LiftedImages } from './mcp-images.js';
+import { UNREAD, waitForRun, WAIT_POLL_MS } from './run-wait.js';
 import {
   keywordToolIndex,
   MCP_SEARCH_LIMIT_DEFAULT,
@@ -161,6 +164,8 @@ interface McpDecl {
   readonly output?: z.ZodType;
   readonly http?: { readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; readonly path: string };
   readonly paged?: { readonly sortKey?: string; readonly order?: 'asc' | 'desc'; readonly total?: boolean; readonly position?: boolean };
+  /** D-90: the operation's call waits for the process it starts (`declared-wait.ts`). */
+  readonly waits?: { readonly job: string };
   /** `false` ⇒ never a tool. An object may enrich what the model is told, name image fields, or hint what a write does. */
   readonly mcp?:
     | false
@@ -204,6 +209,8 @@ export interface McpTool {
   readonly selectable?: readonly string[];
   /** The output fields answered as MCP image content (`mcp.images`, #3459). */
   readonly images?: readonly string[];
+  /** D-90 (K-77): the job whose process a call waits for, as the operation's route does. */
+  readonly waits?: string;
 }
 
 /**
@@ -419,10 +426,33 @@ export function mcpToolsOf(operations: Readonly<Record<string, object>>): McpToo
       ...(outputWalk ? { outputWalk } : {}),
       ...(selectable ? { selectable } : {}),
       ...(op.mcp?.images?.length ? { images: op.mcp.images } : {}),
+      ...(op.waits ? { waits: op.waits.job } : {}),
     });
   }
   return tools;
 }
+
+/**
+ * D-90 (K-77): the tool an agent follows a process with, listed beside the tools of operations declared
+ * to wait. Such a call answers as its route does, `{ outcome: 'done', result, run }` once the process has
+ * ended within the wait, and `{ outcome: 'accepted', handle, result }` while it is still going: the
+ * route's 202 carries a status address, and here the handle is what this tool takes. The address itself
+ * answers no delegated token, which this endpoint does, so the status is read here.
+ */
+export const MCP_RUN_STATUS_TOOL = {
+  name: 'run_status',
+  description:
+    'Read where a process stands that an earlier tool call started and answered with `outcome: "accepted"`: pass its ' +
+    '`handle`. Answers the run\'s `status` (`running`, `done` or `failed`) and when it started and ended. Call it again ' +
+    'later while it is `running`.',
+  inputSchema: {
+    type: 'object',
+    properties: { handle: { type: 'string', minLength: 1, description: 'The `handle` the earlier call answered with.' } },
+    required: ['handle'],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+} as const;
 
 /**
  * The JSON Schema of what a tool answers, for `search`'s output signature (#3705), or `undefined`
@@ -538,6 +568,14 @@ export interface MountMcpOptions {
    * (`code.instructions`).
    */
   readonly instructions?: McpInstructions;
+  /**
+   * D-90 (K-77): the most a tool call to an operation declared to wait waits for its process, in
+   * milliseconds. A tool call names no preference, so it waits `WAIT_DEFAULT_SECONDS`, held to this.
+   * Default `WAIT_MAX_SECONDS`; `mountOperations` passes its own `maxWaitMs`.
+   */
+  readonly maxWaitMs?: number;
+  /** D-90: how often such a call reads its process's status, in milliseconds. Default 250. */
+  readonly waitPollMs?: number;
   /**
    * The person's other apps through this endpoint (#3360, decision 3), **off unless given**. With
    * it, `/api/mcp` lists `apps_search` and `apps_call` beside this app's own tools, and serves them
@@ -1007,6 +1045,13 @@ export function mountMcp(
     const taken = MCP_APPS_TOOL_NAMES.filter((n) => byName.has(n));
     if (taken.length > 0) throw new Error(`mountMcp: an operation's tool is named ${taken.join(', ')}, which \`apps\` lists`);
   }
+  // D-90 (K-77): the tools whose call waits for a process, and the one that follows it.
+  const waiting = tools.filter((t) => t.waits !== undefined);
+  if (waiting.length > 0 && byName.has(MCP_RUN_STATUS_TOOL.name)) {
+    throw new Error(`mountMcp: an operation's tool is named ${MCP_RUN_STATUS_TOOL.name}, which follows the operations declared to wait`);
+  }
+  const waitMs = Math.min(WAIT_DEFAULT_SECONDS * 1000, options.maxWaitMs ?? WAIT_MAX_SECONDS * 1000);
+  const pollMs = options.waitPollMs ?? WAIT_POLL_MS;
   const serverInfo = {
     name: options.serverInfo?.name ?? serverNameOf(tools),
     version: options.serverInfo?.version ?? '0',
@@ -1106,9 +1151,12 @@ export function mountMcp(
       // denial, so the agent and the record read it exactly as they would one from `ctx.check`.
       const outside = ceilingRefusal(ceiling, tool);
       if (outside) throw new PermissionDenied(outside);
+      // D-90: the process runs the call started, for an operation declared to wait for one.
+      const started: { job: string; runId: string }[] = [];
       const result = await stub.invoke(tool.operation, externalInput(payloadOf(tool, args)), {
         // #1237: the same stamp the HTTP mount gives an operation's events.
         ...(invocationId === undefined ? {} : { invocationId }),
+        ...(tool.waits === undefined ? {} : { onProcessStarted: (run: { job: string; runId: string }) => started.push(run) }),
         ...(record
           ? {
               onEmitted: (report: NonNullable<InvocationRecord['emitted']>) => {
@@ -1128,10 +1176,23 @@ export function mountMcp(
         const observed = observeOutputFields(result, tool.outputWalk);
         if (observed) record.outputFields = observed;
       }
+      // D-90 (K-77): an operation declared to wait answers as its route does, with the run's end or
+      // with the handle `run_status` follows it by. `done` is never said on a guess: a run still going,
+      // or one this call started and cannot read the end of, is `accepted`.
+      let answered: unknown = result;
+      if (tool.waits !== undefined) {
+        const runId = started.find((run) => run.job === tool.waits)?.runId;
+        const run = runId === undefined ? null : await waitForRun(stub, runId, waitMs, pollMs);
+        answered =
+          runId !== undefined && (run === UNREAD || run?.status === 'running')
+            ? { outcome: 'accepted', handle: runId, result }
+            : { outcome: 'done', result, run: run === UNREAD ? null : run };
+      }
+      // A projection and image fields name the operation's own result, which a wait wraps.
       const answer = toolResult(
-        result,
-        select,
-        tool.images ? { fields: tool.images, budget: invocation.imageBudget } : undefined,
+        answered,
+        tool.waits === undefined ? select : undefined,
+        tool.images && tool.waits === undefined ? { fields: tool.images, budget: invocation.imageBudget } : undefined,
       );
       // #3459: an image the vertical declared and the mount cannot send is the vertical's
       // fault, and the line says the call failed, with no fields as for any failed call.
@@ -1157,6 +1218,35 @@ export function mountMcp(
       if (statusOf(err) === 401) throw err;
       const seen = classifyError(err);
       return rpcResult(id, toolError(seen ? seen.message : messageOf(err)));
+    }
+  };
+
+  /**
+   * D-90 (K-77): `run_status`, a process run as the stub's person reads it (`ScopeStub.runStatus`,
+   * which answers nothing for a run that is not theirs to read). A delegated caller follows only a run
+   * of a job an operation it reaches waits for; to it any other run reads as one that is not there.
+   */
+  const runStatusOf = async (params: Record<string, unknown> | undefined, stub: ScopeStub, ceiling: McpCeiling) => {
+    if (ceiling === 'unhanded') return toolError('delegated calls are not accepted at this endpoint');
+    const args = params?.['arguments'];
+    const handle =
+      args !== null && typeof args === 'object' && typeof (args as Record<string, unknown>)['handle'] === 'string'
+        ? ((args as Record<string, unknown>)['handle'] as string)
+        : '';
+    if (handle.length === 0) return toolError('Invalid "handle": expected the handle an earlier call answered with');
+    const notFound = toolError('no process run of yours by that handle');
+    try {
+      const run = stub.runStatus ? await stub.runStatus(handle) : null;
+      if (run === null) return notFound;
+      if (ceiling !== undefined && ceiling !== 'own') {
+        const reached = waiting.some((t) => t.waits === run.job && t.permission !== undefined && ceiling.scope.has(t.permission));
+        if (!reached) return notFound;
+      }
+      return toolResult(run, undefined, undefined);
+    } catch (err) {
+      if (statusOf(err) === 401) throw err;
+      const seen = classifyError(err);
+      return toolError(seen ? seen.message : messageOf(err));
     }
   };
 
@@ -1211,9 +1301,12 @@ export function mountMcp(
       })),
       // #3360: the person's other apps, only where this request was given them.
       ...(invocation.apps ? [MCP_APPS_SEARCH_TOOL, MCP_APPS_CALL_TOOL] : []),
+      // D-90 (K-77): only where an operation declared to wait is a tool here.
+      ...(waiting.length > 0 && ceiling !== 'unhanded' ? [MCP_RUN_STATUS_TOOL] : []),
     ],
     async (id, params, stub, invocation, ceiling) => {
       const name = params?.['name'];
+      if (waiting.length > 0 && name === MCP_RUN_STATUS_TOOL.name) return rpcResult(id, await runStatusOf(params, stub, ceiling));
       if (invocation.apps && name === MCP_APPS_SEARCH_TOOL.name) return rpcResult(id, await appsSearch(invocation.apps, params));
       if (invocation.apps && name === MCP_APPS_CALL_TOOL.name) return rpcResult(id, await appsCall(invocation.apps, params));
       return call(id, params, stub, invocation, ceiling);
