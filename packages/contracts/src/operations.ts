@@ -1309,6 +1309,15 @@ function assertConcurrencyMovesVersion(operations: Record<string, unknown>): voi
  *   quantity }` — two required fields, a command that states its whole intent.
  * - **Every optional field is a column of that entity.** A filter, a flag, or a
  *   reason code alongside the update is not the entity being echoed back.
+ * - **The required field names an EXISTING row** (#4610): the entity's id
+ *   (`id`, `<entity>Id`, or the `idFrom` of a permission narrowed to it) or its
+ *   natural key. A create takes the same shape — `{ name, website?, notes? }` —
+ *   and loses nothing: the platform mints the new row's id, so there is no
+ *   earlier version for a second caller to overwrite, and `name` is only the one
+ *   column the row must have. Counting required columns cannot tell the two
+ *   apart, which made an entity with one required column refused and one with two
+ *   accepted. A `derive: 'create'` is skipped outright: the derived create
+ *   refuses `concurrency` itself, since a row that does not exist has no version.
  *
  * Column names are snake_case and input fields are camelCase, so the comparison
  * crosses that seam explicitly rather than accidentally matching nothing.
@@ -1321,11 +1330,14 @@ function assertFieldBagsDeclareConcurrency(
   for (const [name, op] of Object.entries(operations)) {
     const decl = op as {
       concurrency?: unknown;
+      derive?: unknown;
       emits?: { entity?: unknown };
-      permission?: { entity?: unknown };
+      permission?: { entity?: unknown; idFrom?: unknown };
       input?: z.ZodObject<z.ZodRawShape>;
     };
     if (decl.concurrency !== undefined) continue;
+    // A derived create inserts a row whose id the platform mints: nothing earlier to overwrite.
+    if (decl.derive === 'create') continue;
     // The entity the operation is ABOUT. `emits` is the reliable statement; a
     // narrowed permission is the fallback, and it is what catches the write that
     // does not emit — which would otherwise escape by breaking a second rule.
@@ -1346,21 +1358,58 @@ function assertFieldBagsDeclareConcurrency(
     const columns = new Set(Object.keys(entity.fields.shape));
     if (!optional.every((field) => columns.has(snakeCaseField(field)))) continue;
 
+    // Only a bag that names an existing row can echo one back. Without the id or the natural
+    // key the operation adds a row (an authored create), and there is no version to lose.
+    const field = required[0] as string;
+    const names = rowNamedBy(field, about, entity, decl.permission);
+    if (names === undefined) continue;
+
     const emits = typeof decl.emits?.entity === 'string';
+    const idFrom = names === 'id' ? field : `${camelCaseName(about)}Id`;
     throw new Error(
       `model: '${name}' takes a partial field-bag over '${about}' — ` +
-        `\`${required[0]}\` names the row and ${optional.map((f) => `\`${f}\``).join(', ')} ` +
+        `\`${field}\` names the row${names === 'key' ? ' by its natural key' : ''} and ` +
+        `${optional.map((f) => `\`${f}\``).join(', ')} ` +
         'are its own columns, every one optional — and declares no `concurrency`.\n' +
         '  That is read-modify-write: two callers who both read the row, each change ' +
         'one field and each save, do not conflict. The second write silently destroys ' +
         'the first, and nothing surfaces it.\n' +
-        `  Remedy: \`concurrency: { over: '${about}', idFrom: '${required[0]}' }\`` +
+        (names === 'key'
+          ? `  Remedy: address the row by its id, which is what a precondition reads — take ` +
+            `\`${idFrom}\` and declare \`concurrency: { over: '${about}', idFrom: '${idFrom}' }\``
+          : `  Remedy: \`concurrency: { over: '${about}', idFrom: '${idFrom}' }\``) +
         (emits
           ? '.'
           : `, and emit about '${about}' — a version is the last event about an entity, ` +
             'so a write that announces nothing cannot be guarded.'),
     );
   }
+}
+
+/**
+ * How a field-bag's one required field names an existing row of `about`: as its `id` (the
+ * single primary-key column, `<entity>Id` in any spelling, or the `idFrom` of a permission
+ * narrowed to `about`), as its natural `key`, or not at all — a new row's first column.
+ */
+function rowNamedBy(
+  field: string,
+  about: string,
+  entity: EntityDef,
+  permission: { entity?: unknown; idFrom?: unknown } | undefined,
+): 'id' | 'key' | undefined {
+  if (permission?.entity === about && permission.idFrom === field) return 'id';
+  const primaryKey = entity.primaryKey ?? ['id'];
+  const column = snakeCaseField(field);
+  if (primaryKey.length === 1 && column === primaryKey[0]) return 'id';
+  if (idSpelling(field) === `${idSpelling(about)}id`) return 'id';
+  const key = entity.key ?? [];
+  if (key.length === 1 && key[0] === column) return 'key';
+  return undefined;
+}
+
+/** `work_order`, `work-order` → `workOrder`: an entity name as the stem of an input field. */
+function camelCaseName(value: string): string {
+  return value.replace(/[_-]+([a-zA-Z0-9])/g, (_, c: string) => c.toUpperCase());
 }
 
 /** `customerId` → `customer_id`: input fields and columns sit either side of this seam. */
