@@ -54,6 +54,9 @@ export function serveNode(app: NodeApp, options: ServeNodeOptions): Server {
   ) as Server;
   const sockets = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // Node takes its own error listener off a socket it hands to `upgrade`, and the app is asked before
+    // `ws` adds one: a page that resets meanwhile must not take the process down with it.
+    socket.on('error', () => socket.destroy());
     void upgradeOne(app, sockets, req, socket, head).catch(() => {
       if (socket.destroyed) return;
       const problem = problemForStatus(500, 'the signal socket could not be opened; poll instead');
@@ -85,6 +88,9 @@ async function upgradeOne(app: NodeApp, sockets: WebSocketServer, req: IncomingM
     ws.on('message', (data: RawData, binary: boolean) => {
       if (!binary) channel.message(textOf(data));
     });
+    // A malformed frame (unmasked, bad UTF-8, too large) is an `error` on the socket, then a close,
+    // which still tells the channel. Unheard, it would end the process.
+    ws.on('error', () => ws.terminate());
     ws.on('close', () => channel.closed());
   });
 }
@@ -106,6 +112,7 @@ function requestOf(req: IncomingMessage): Request {
 function writeAnswer(socket: Duplex, answer: Response): void {
   void answer.text().then(
     (body) => {
+      if (socket.destroyed) return;
       const bytes = Buffer.from(body, 'utf8');
       const lines = [`HTTP/1.1 ${answer.status} ${answer.statusText || 'Refused'}`];
       answer.headers.forEach((value, name) => {

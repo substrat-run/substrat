@@ -6,7 +6,7 @@
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -111,6 +111,46 @@ describe('serveNode', () => {
   it('answers a refusal before the upgrade with the status and mode a page falls back on', async () => {
     const page = open(await served(off));
     expect(await page.refused).toEqual({ status: 501, mode: 'poll' });
+  });
+
+  /** The server still answers: what an `error` nobody heard would have ended. */
+  const alive = async (at: string) => (await fetch(`http://${at}/api/count/c`)).status;
+
+  it('survives a page that sends a malformed frame on an open signal socket', async () => {
+    const at = await served(on);
+    const page = open(at);
+    await new Promise((opened) => page.ws.once('open', opened));
+    const closed = new Promise((done) => page.ws.once('close', done));
+    // A text frame a client sent unmasked: the server's receiver refuses it as an `error`.
+    (page.ws as unknown as { _socket: Socket })._socket.write(Buffer.from([0x81, 0x02, 0x68, 0x69]));
+    await closed;
+    expect(await alive(at)).toBe(200);
+  });
+
+  it('survives a page that resets its connection while the app is still answering the upgrade', async () => {
+    let entered!: () => void;
+    const asked = new Promise<void>((r) => (entered = r));
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const app = new Hono();
+    app.get('/api/reads', async (c) => {
+      entered();
+      await held;
+      return c.text('upgrade refused', 426);
+    });
+    app.get('/api/count/c', (c) => c.text('ok'));
+    const port = await new Promise<number>((listening) => {
+      servers.push(serveNode(app, { port: 0, hostname: '127.0.0.1', onListen: listening }));
+    });
+    const client = connect(port, '127.0.0.1');
+    client.on('error', () => undefined);
+    client.write(`GET /api/reads HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+    await asked;
+    client.resetAndDestroy();
+    await new Promise((r) => setTimeout(r, 20));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await alive(`127.0.0.1:${port}`)).toBe(200);
   });
 
   it('reads the switch the hosted path reads, off by default', () => {
