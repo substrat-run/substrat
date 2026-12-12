@@ -118,6 +118,25 @@ export const offerSpec = z.object({
 });
 export type OfferSpec = z.infer<typeof offerSpec>;
 
+/** Whom a call through a use is made as (D-89 Q3): the app itself, or the person signed in to it. */
+export const USE_ACTS_AS = ['app', 'person'] as const;
+
+/**
+ * One contract a module uses (D-89 Q3), as a module manifest's `uses` entry, derived from the model
+ * by `usesDeclaredBy` with the defaults written out: whom a call through it is made as, and whether
+ * the fields the offer marks as a person's data reach this app. PERMISSIONS.md renders every one, so
+ * a use widened to act as the person, or to receive personal data, shows in the permission diff.
+ * `contract` is held to the canonical spelling by the module manifest, as an offer's is.
+ */
+export const useSpec = z
+  .object({
+    contract: z.string().min(1),
+    as: z.enum(USE_ACTS_AS),
+    personalData: z.boolean(),
+  })
+  .strict();
+export type UseSpec = z.infer<typeof useSpec>;
+
 /** One instance of a vertical, as the directory resolves it for a tenant. */
 export const verticalInstance = z.object({ tenantId, scopeId, vertical: verticalSlug });
 export type VerticalInstance = z.infer<typeof verticalInstance>;

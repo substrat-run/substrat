@@ -509,6 +509,15 @@ describe('model.json — app contracts', () => {
     expect(classifyModel(JSON.stringify(using), JSON.stringify(MODEL)).bump).toBe('minor');
     expect(model((m) => (m.contracts = { '@acme/board.notes@1': use })).bump).toBe('minor');
   });
+
+  it('a use moving to act as the person, or to receive personal data, is minor: the permission diff flags it (D-89 Q3)', () => {
+    const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
+    const using = (u: object) => JSON.stringify({ ...clone(MODEL), uses: { [C]: u } });
+    expect(classifyModel(using(use), using({ ...use, as: 'person' }))).toMatchObject({ bump: 'minor', changes: [{ path: `uses.${C}`, level: 'minor' }] });
+    expect(classifyModel(using(use), using({ ...use, personalData: true })).bump).toBe('minor');
+    // What it relies on is still judged as before.
+    expect(classifyModel(using(use), using({ operations: {}, as: 'person' })).bump).toBe('major');
+  });
 });
 
 describe('openapi.json — operations', () => {
@@ -911,6 +920,24 @@ describe('PERMISSIONS.md', () => {
     });
     expect(classifyPermissions(wide, narrow)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }, { path, level: 'major', flagged: true }] });
     expect(classifyPermissions(narrow, PERMS)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }] });
+  });
+
+  it('a use acting as the person, or receiving personal data, is a flagged minor either way; never an unread section (D-89 Q3)', () => {
+    const uses = (actsAs: string, data: string) =>
+      `\n## 6. Used through a binding — as whom this app calls, and what it receives\n\n| Contract | Declared by | Acts as | Personal data |\n| --- | --- | --- | --- |\n| \`@acme/people.person@1\` | \`@acme/vertical\` | ${actsAs} | ${data} |\n`;
+    const path = 'use @acme/people.person@1 (declared by @acme/vertical)';
+    const plain = PERMS + uses('the app', 'withheld');
+    expect(parsePermissions(plain).unread).toEqual({});
+    expect(classifyPermissions(PERMS, plain)).toMatchObject({ bump: 'minor', changes: [{ path, level: 'minor', flagged: true }] });
+    const wide = PERMS + uses('**the person**', '**received**');
+    expect(classifyPermissions(plain, wide)).toMatchObject({
+      bump: 'minor',
+      changes: [
+        { path, flagged: true, detail: expect.stringMatching(/as the person — widening/) },
+        { path, flagged: true, detail: expect.stringMatching(/receives a person's data — widening/) },
+      ],
+    });
+    expect(classifyPermissions(wide, plain)).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }, { path, flagged: true }] });
   });
 
   it("a delegation moving onto the person's own keys is a flagged minor; moving off them is major (#3360)", () => {

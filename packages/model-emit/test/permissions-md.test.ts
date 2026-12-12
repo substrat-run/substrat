@@ -96,4 +96,23 @@ describe('renderPermissionsMd', () => {
     expect(render({ operations: ['desk/open'], permissions: ['ticket:delete'] })).toThrow(/offer `@acme\/desk\.ticket@1` → `ticket:delete`/);
     expect(render({ operations: ['desk/gone'], permissions: ['ticket:write'] })).toThrow(/operation `desk\/gone` \(not registered\)/);
   });
+
+  it('renders every contract this app uses, as whom and with or without personal data (D-89 Q3)', () => {
+    const using = [
+      {
+        ...modules[0]!,
+        manifest: {
+          ...modules[0]!.manifest,
+          uses: [
+            { contract: '@acme/crm.customer@1', as: 'app' as const, personalData: false },
+            { contract: '@acme/people.person@1', as: 'person' as const, personalData: true },
+          ],
+        },
+      },
+    ];
+    const md = renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: using, roles, entityGrants } });
+    expect(md).toContain('Used through a binding');
+    expect(md).toContain('| `@acme/crm.customer@1` | `desk` | the app | withheld |');
+    expect(md).toContain('| `@acme/people.person@1` | `desk` | **the person** | **received** |');
+  });
 });

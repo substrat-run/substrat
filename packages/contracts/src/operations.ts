@@ -39,6 +39,7 @@ import {
   type StampKind,
 } from './model.js';
 import type { McpImage } from './mcp-image.js';
+import type { UseSpec } from './peer.js';
 import { acceptsNull, baseDefOf } from './zod-read.js';
 import { senderDelivery, type SenderDelivery } from './manifest.js';
 import {
@@ -3146,6 +3147,18 @@ export interface ContractEntityDeclaration {
  */
 export interface ContractUseDeclaration extends Omit<ContractMembersDeclaration, 'entities'> {
   readonly entities?: Readonly<Record<string, ContractEntityDeclaration & { readonly handles: { readonly merge: true; readonly erasure: true } }>>;
+  /**
+   * D-89 Q3: whom a call through this use is made as. `'app'`, the default, is this app itself.
+   * `'person'` is the person signed in to this app, within the keys of the offer's operations and
+   * what that person holds there: it stands where the offering app's `delegations` entry naming
+   * this one would. PERMISSIONS.md renders it, and so does the offering app's permission diff.
+   */
+  readonly as?: 'app' | 'person';
+  /**
+   * D-89 Q3: whether what reaches this app through the use keeps the fields the offer marks as a
+   * person's data. `false`, the default, has them withheld. Rendered beside `as`.
+   */
+  readonly personalData?: boolean;
 }
 
 /**
@@ -3217,7 +3230,12 @@ export function appContractsOf<O extends Readonly<Record<string, object>>>(
   if (problem) throw new Error(`appContractsOf: ${problem}`);
   const contracts = contractList('defines', declared.contracts, (c, m) => writtenMembers(c, m, 'defines'));
   const offers = contractList('offers', declared.offers, (c, m) => offeredMembers(c, m, operations, entities));
-  const uses = contractList('uses', declared.uses, (c, m) => writtenMembers(c, m, 'uses'));
+  // D-89 Q3: the defaults are not written, so a model that declares neither is the model it was.
+  const uses = contractList('uses', declared.uses, (c, m) => ({
+    ...writtenMembers(c, m, 'uses'),
+    ...(m.as === 'person' ? { as: 'person' as const } : {}),
+    ...(m.personalData === true ? { personalData: true as const } : {}),
+  }));
   return {
     ...(contracts ? { contracts } : {}),
     ...(offers ? { offers } : {}),
@@ -3531,6 +3549,23 @@ export function offersDeclaredBy(
       return [{ contract, operations: named, permissions, ...(copied.length ? { copied: [...new Set(copied)].sort() } : {}) }];
     });
   return { offers };
+}
+
+/**
+ * A module manifest's `uses` (D-89 Q3), from the contracts its model declares (`appContractsOf`): for
+ * each used contract, whom a call through it is made as and whether personal data reaches the app,
+ * with the defaults written out, so PERMISSIONS.md renders every use and not only a widened one.
+ *
+ * ```ts
+ * export const notesManifest = { …, ...usesDeclaredBy(notesContracts) };
+ * ```
+ */
+export function usesDeclaredBy(contracts: Pick<EmittedAppContracts, 'uses'>): { uses: UseSpec[] } {
+  return {
+    uses: Object.entries(contracts.uses ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([contract, use]) => ({ contract, as: use.as ?? 'app', personalData: use.personalData === true })),
+  };
 }
 
 export function peersDeclaredBy<const Ops extends Record<string, object>>(

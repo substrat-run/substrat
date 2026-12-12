@@ -163,3 +163,7 @@ And the call Todo makes as a person (`test/delegated.test.ts`):
   `todo/vouch-access`, which it asked as itself. Its entry keeps each session's refresh token to do so.
   The contract use and Todo's `notes` peer entry stay until Notes runs this everywhere. No operation, key
   or role of Notes changed.
+- 2026-12-12: PERMISSIONS.md gains a section on the contracts Notes uses from the app it is bound to (D-89
+  Q3): both of its uses, `@substrat/identity.person@1` and `@todo/lists@1`, call as the app, and the fields
+  an offer marks as a person's data are withheld from it. That is what the uses already did; the manifest
+  now says it, read off the model. No operation, key or role changed.

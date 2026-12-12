@@ -205,7 +205,18 @@ async function emitPermissionsMd(dir: string, pkg: Pkg): Promise<Emitted> {
   }
   const permissions = (await importSource(dir, entry.replace(/^\.\//, ''))).permissions;
   try {
-    return { file: 'PERMISSIONS.md', content: render({ pkg: pkg.name, entry, permissions, ownerGrants: pkg.substrat?.ownerGrants }), source: entry };
+    const content = render({ pkg: pkg.name, entry, permissions, ownerGrants: pkg.substrat?.ownerGrants });
+    // D-89 Q3: an older renderer drops the uses section, so a use widened to act as the person, or to
+    // receive personal data, would be missing from the very diff that has to show it.
+    const modules = (permissions as { modules?: { manifest?: { uses?: { as?: string; personalData?: boolean }[] } }[] } | undefined)?.modules ?? [];
+    const widened = modules.flatMap((m) => m.manifest?.uses ?? []).some((u) => u.as === 'person' || u.personalData === true);
+    if (widened && !content.includes('Used through a binding')) {
+      throw new CannotRun(
+        `the ${MODEL_EMIT}${version ? ` ${version}` : ''} this app pins does not render the contracts its modules use, and one acts as the person or receives personal data.\n` +
+          '  Remedy: upgrade it to a release that renders them, so the permission diff shows it.',
+      );
+    }
+    return { file: 'PERMISSIONS.md', content, source: entry };
   } catch (e) {
     // The renderer's refusal is written for the author; anything else is a fault to surface as is.
     if (e instanceof Error && e.name === 'PermissionsEmitError') throw new CannotRun(e.message);
