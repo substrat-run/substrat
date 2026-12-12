@@ -244,6 +244,30 @@ export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number
   return WIRE_UP_CALL_FAMILIES.filter((f) => found.has(f));
 }
 
+/** What a push tells its builder about a bundle built on an older release than the platform's settings ask of it. Fixed sentences. */
+export const WIRE_UPLOAD_WARNINGS = {
+  drainPrompt:
+    'this version asks for its scope drains with the shared credential, not over the drain binding the platform gives it: its bundle was built on an @substrat-run/adapter-cloudflare before 0.260. Push it again built on a current release',
+  nonceStore:
+    'this version keeps no nonces, so it cannot be moved to signed calls only and holds the platform there: its bundle was built on an @substrat-run/adapter-cloudflare before 0.163. Push it again built on a current release',
+} as const;
+
+/**
+ * The warnings a push answers with (#4347's rebuild round), from the record its upload just wrote: the
+ * drain prompt still on the shared credential while the control plane gives the drain door, and no
+ * nonce store on a script the wire is live for. Neither refuses the push: the version runs as it did.
+ */
+export function wireUploadWarnings(
+  settings: Pick<WireUploadSettings, 'scopePrompts'> | undefined,
+  record: Pick<WireAuthRecord, 'envelope' | 'state' | 'nonceStore' | 'upCalls'>,
+): string[] {
+  const W = WIRE_UPLOAD_WARNINGS;
+  const warnings: string[] = [];
+  if (settings?.scopePrompts === true && record.upCalls?.includes('drain-prompt')) warnings.push(W.drainPrompt);
+  if (record.envelope !== null && record.state !== 'legacy-only' && record.nonceStore !== 1) warnings.push(W.nonceStore);
+  return warnings;
+}
+
 /**
  * The newest envelope version an already-uploaded entry module verifies, read from its own text: an
  * entry built to parse version 2 carries that version's tag (`wireEnvelopeTag(2)`), and one uploaded
