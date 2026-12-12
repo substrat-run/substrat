@@ -21,6 +21,7 @@ export type {
   ObservedEgressRow,
   OpsFailuresQuery,
   PageQuery,
+  PlatformMailQuota,
   PlatformRuntime,
   ProvisionScopeInput,
   RebindScopeResult,

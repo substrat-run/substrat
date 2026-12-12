@@ -46,6 +46,7 @@ import type { Context, Env, Hono } from 'hono';
 import { LIVE_MODE_HEADER, type LiveRefusal } from '@substrat-run/contracts';
 import { isUpgradeRequest, type LiveReadSurface } from '@substrat-run/kernel';
 import { refuse, refuseStatus } from './errors.js';
+import { sameOrigin } from './same-origin.js';
 
 /**
  * Is this request asking to be upgraded to a WebSocket? Defined in the kernel beside the
@@ -88,19 +89,6 @@ export function refuseNotAnUpgrade(c: Context, error = 'live reads are a WebSock
 /** See `refuseNotAnUpgrade`. */
 export function refuseLivePoll(c: Context, error = 'live reads are not available on this host; poll instead'): Response {
   return refuseStatus(c, 501, error, { [LIVE_MODE_HEADER]: 'poll' satisfies LiveRefusal });
-}
-
-/**
- * Whether a handshake's `Origin` is the page this vertical serves.
- *
- * Exact match against the request's own origin: scheme, host and port. The SPA and
- * `/api` are one origin on both hosts (a demo's dev proxy keeps the Host header, #1388).
- * An opaque origin (`Origin: null`) is refused. A missing `Origin` falls through, because
- * a browser always sends one on a WebSocket handshake.
- */
-function sameOrigin(req: Request): boolean {
-  const origin = req.headers.get('origin');
-  return origin === null || origin === new URL(req.url).origin;
 }
 
 /**

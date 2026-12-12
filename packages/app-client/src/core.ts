@@ -3,10 +3,12 @@
  * a read should be asked for again. It keeps no data, no retry rule and no state a page would show;
  * those are an adapter's.
  *
- * A read is asked for again when the tab is looked at again, after the person's own write, and every
- * minute while the tab is visible. An answer that did not change comes back as `same`, so most of
+ * A read is asked for again when the tab is looked at again, after the person's own write, when the
+ * scope says on the signal socket that its answer changed, and every minute while the tab is visible
+ * unless the socket vouches for it. An answer that did not change comes back as `same`, so most of
  * those requests are small.
  */
+import { signalsFor, type SignalOptions } from './signals.js';
 import type { ReadError, ReadOf } from './types.js';
 
 /** The exchange this library speaks. `@substrat-run/vertical-host` calls it `READS_VERSION`. */
@@ -54,7 +56,7 @@ export interface Connection {
   close(): void;
 }
 
-export interface ConnectOptions {
+export interface ConnectOptions extends SignalOptions {
   readonly pollEveryMs?: number;
 }
 
@@ -91,7 +93,7 @@ interface Asked {
 type WireAnswer = { readonly id: string } & (
   | { readonly result: unknown; readonly more?: boolean; readonly total?: number; readonly token: string }
   | { readonly same: true; readonly token: string }
-  | { readonly problem: { readonly status?: number; readonly title?: string; readonly detail?: string } }
+  | { readonly problem: { readonly status?: number; readonly title?: string; readonly detail?: string }; readonly token?: string }
   | { readonly later: true }
   | { readonly alone: true }
 );
@@ -107,7 +109,7 @@ const bodyOf = async (res: Response): Promise<unknown> => {
 };
 
 export function connect(client: ReadsClient, options: ConnectOptions = {}): Connection {
-  const watched = new Set<() => void>();
+  const signals = signalsFor(options);
   let queue: { readonly asked: Map<string, { entry: Asked; promise: Promise<Answer> }> } | undefined;
   /** Off once the app turned out not to serve the batch: every read is then made by its own route. */
   let together = true;
@@ -145,10 +147,14 @@ export function connect(client: ReadsClient, options: ConnectOptions = {}): Conn
       });
       const body = await bodyOf(res);
       const found = (body as { answers?: unknown } | undefined)?.answers;
-      if (res.ok && Array.isArray(found)) answers = found as WireAnswer[];
-      else if (res.ok || res.status === 404 || res.status === 405) {
-        // Not served here, or a page of the app's own answered. The routes are, so nothing is lost but the batching.
+      if (res.ok && Array.isArray(found)) {
+        answers = found as WireAnswer[];
+        signals.served(true);
+      } else if (res.ok || res.status === 404 || res.status === 405) {
+        // Not served here, or a page of the app's own answered. The routes are, so nothing is lost but the
+        // batching, and no socket is asked for where no batch is.
         together = false;
+        signals.served(false);
         return void asked.map(byItself);
       } else if (res.status === 400 || res.status === 413) {
         // One read the request could not carry refuses all of them; alone, only that one is.
@@ -169,7 +175,9 @@ export function connect(client: ReadsClient, options: ConnectOptions = {}): Conn
       else if ('same' in answer) entry.resolve({ same: true, token: answer.token });
       else if ('problem' in answer) {
         const { problem } = answer;
-        entry.reject(readError(problem.status, problem.detail ?? problem.title ?? 'the read was refused', problem));
+        const refused = readError(problem.status, problem.detail ?? problem.title ?? 'the read was refused', problem);
+        // A refusal is an answer too: its token is what the page holds for the socket.
+        entry.reject(answer.token === undefined ? refused : Object.assign(refused, { token: answer.token }));
       } else if ('result' in answer) {
         entry.resolve({ data: answer.result, hasMore: answer.more ?? false, total: answer.total, token: answer.token });
       }
@@ -202,32 +210,53 @@ export function connect(client: ReadsClient, options: ConnectOptions = {}): Conn
     return promise;
   };
 
+  const call = (fns: readonly (() => void)[]) => {
+    for (const fn of fns) fn();
+  };
   const stale = (): void => {
-    for (const fn of [...watched]) fn();
+    signals.owe();
+    call(signals.due(true));
   };
   const page = typeof document === 'undefined' ? undefined : document;
   const visible = () => page?.visibilityState !== 'hidden';
   const lookedAt = () => {
-    if (visible()) stale();
+    if (!visible()) return;
+    signals.lookedAt();
+    call(signals.due(true));
   };
-  const clock = setInterval(lookedAt, options.pollEveryMs ?? POLL_EVERY_MS);
+  const clock = setInterval(() => {
+    if (visible()) call(signals.due(false));
+  }, options.pollEveryMs ?? POLL_EVERY_MS);
   page?.addEventListener('visibilitychange', lookedAt);
   if (page) addEventListener('online', lookedAt);
 
   return {
-    live: (read) => ({
-      key: keyOf(read),
-      read: (asked) => ask(read, asked),
-      onStale(fn) {
-        // Its own function, so two watchers that pass the same one do not end each other.
-        const own = () => fn();
-        watched.add(own);
-        return () => watched.delete(own);
-      },
-    }),
+    live: (read) => {
+      const key = keyOf(read);
+      return {
+        key,
+        read: (asked) => {
+          const n = signals.asking(key, asked?.pages ?? 1);
+          return ask(read, asked).then(
+            (answer) => {
+              signals.answered(key, n, answer.token, false);
+              return answer;
+            },
+            (err: unknown) => {
+              const token = (err as { token?: unknown } | null)?.token;
+              signals.answered(key, n, typeof token === 'string' ? token : undefined, typeof token !== 'string');
+              throw err;
+            },
+          );
+        },
+        // Its own function there, so two watchers that pass the same one do not end each other.
+        onStale: (fn) => signals.watch(read, key, fn),
+      };
+    },
     stale,
     close() {
       clearInterval(clock);
+      signals.close();
       page?.removeEventListener('visibilitychange', lookedAt);
       if (page) removeEventListener('online', lookedAt);
     },

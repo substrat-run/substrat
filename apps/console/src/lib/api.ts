@@ -26,6 +26,7 @@ export type {
   ObservedEgressRow,
   OpsFailuresQuery,
   PageQuery,
+  PlatformMailQuota,
   RecentLogEvent,
   RecentLogsRead,
   ServiceMetricsRow,

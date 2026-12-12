@@ -31,6 +31,7 @@ import {
 	type ModelEmitResult,
 	type ModelEmitStatus,
 } from './model.js';
+import { CLIENT_OUT, clientCommand, declaresClient } from './client.js';
 import { declaredEntry, ENTRY_DOOR, ENTRY_OUT, entryCommand } from './entry.js';
 import { emitProjectMigrations } from './migrations.js';
 
@@ -58,6 +59,7 @@ export type GateName =
 	| 'app-events'
 	| 'app-writes'
 	| 'entry'
+	| 'client'
 	| 'hosted-entry'
 	| 'hosted-assets'
 	| 'hosted-join'
@@ -408,7 +410,10 @@ async function writesUnoffered(ws: Workspace, projectDir: string): Promise<strin
 		if (/\bemits\s*:/.test(parts[i + 1] ?? '')) writes.push(parts[i]!);
 	}
 	if (writes.length === 0) return null;
-	const appRaw = await readTree(ws, `${projectDir}/app/src`);
+	// Less the generated client, which names every operation and is called by nobody until a screen does.
+	const generated = await ws.readFile(`${projectDir}/${CLIENT_OUT}`).catch(() => '');
+	const appTree = await readTree(ws, `${projectDir}/app/src`);
+	const appRaw = generated ? appTree.replace(generated, '') : appTree;
 	const app = withoutComments(appRaw);
 	const hostFiles = (await ws.listFiles(`${projectDir}/src`).catch(() => [] as string[])).filter(
 		(f) => !f.endsWith('/') && f !== 'module.ts' && !f.includes('.generated.'),
@@ -418,8 +423,18 @@ async function writesUnoffered(ws: Workspace, projectDir: string): Promise<strin
 	);
 	const apiOnly = [...appRaw.matchAll(/api-only:([^\n]*)/g)].map((m) => m[1]!).join(' ');
 	// The short name after a slash too: an app may build the name from its namespace (`${NS}/x`).
-	const named = (source: string, op: string): boolean =>
-		new RegExp(`/${op.split('/')[1]!.replace(/-/g, '\\-')}['"\`]`).test(source);
+	// Or the generated client's method for it (#4361 step 6): `acme/add-item` is `api.addItem(…)`, and
+	// `acmeAddItem` when the prefix is not the model's own.
+	const camel = (s: string): string => s.replace(/[-/](\w)/g, (_, c: string) => c.toUpperCase());
+	const named = (source: string, op: string): boolean => {
+		const [prefix, tail] = op.split('/') as [string, string];
+		const method = camel(tail);
+		const prefixed = camel(`${prefix}/${tail}`);
+		return (
+			new RegExp(`/${tail.replace(/-/g, '\\-')}['"\`]`).test(source) ||
+			new RegExp(`\\.(?:${method}|${prefixed})\\s*\\(`).test(source)
+		);
+	};
 	const missing = writes.filter((op) => !named(app, op) && !named(host, op) && !apiOnly.includes(op));
 	if (missing.length === 0) return null;
 	return `spec/model.ts declares operations that change data and that nothing in app/src calls, so a person using the app can never do them: ${missing.join(', ')}. Section 4 of spec/concept.md says who may do each: give each a visible control on the screen it belongs to, as a row action or a button on the record's screen, and reload the tables it changes. An operation that only another program calls stays off the screens: name it in a comment in app/src, // api-only: <operation> — <why>.`;
@@ -837,6 +852,15 @@ export function standaloneGates(projectDir: string): GateSpec[] {
 				return `src/module.ts exists and package.json declares no substrat.entry, so there is no worker entry to deploy. The host declares it once spec/model.ts exports its operations (defineOperations) and src/provision.ts exports OWNER_ROLE_KEY, one of ROLES; add whichever is missing.`;
 			},
 			note: 'no src/module.ts yet, or the project keeps the hand-written src/worker.ts it was laid with',
+		},
+		{
+			// The app's browser client, generated from `substrat.client` (#4361 step 6): the host
+			// declares it once the model and app/ exist and re-emits it after every turn, so this
+			// `--check` fails on a client edited by hand or a declaration `substrat client` refuses.
+			name: 'client',
+			cmd: clientCommand(projectDir, true),
+			appliesWhen: (ws) => declaresClient(ws, projectDir),
+			note: `no substrat.client: the host declares it once spec/model.ts exports its operations and app/ reads through @substrat-run/app-client, and writes ${CLIENT_OUT}`,
 		},
 		{
 			name: 'hosted-entry',

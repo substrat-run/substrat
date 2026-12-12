@@ -74,6 +74,8 @@ const SHARED_SCOPES = [
   'SHADOW_BROKER_SCOPE',
   // #3704: scopes whose version the test moves, handing off to that same broker (broker-shadow.test.ts) — the worker's own directory.
   'SHADOW_WAKE_SCOPE',
+  // #4361 row 6: scopes with the signal socket on (read-signals.test.ts) — the worker's own directory.
+  'SIGNALS_SCOPE',
   'SPINE_DROP_SCOPE',
   'SPINE_PARENT_SCOPE',
   'SPINE_SHADOW_SCOPE',

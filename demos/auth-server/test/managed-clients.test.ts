@@ -11,9 +11,9 @@ import { buildAuth } from '../src/auth.js';
 import type { SqlExec } from '../src/introspect.js';
 import type { RegisterClientFn } from '../src/preview-clients.js';
 import { PreviewClientRefusal } from '../src/preview-clients.js';
-import { syncPlaceRegistrations } from '../src/places.js';
+import { placesOf, syncPlaceRegistrations } from '../src/places.js';
 import { syncClientRedirects } from '../src/client-redirects.js';
-import { ensureManagedClient, ensureStudioClient, removeManagedClient, removeStudioClient } from '../src/managed-clients.js';
+import { ensureManagedClient, ensureStudioClient, pauseManagedClient, removeManagedClient, removeStudioClient } from '../src/managed-clients.js';
 
 /**
  * A managed tenant's sign-in client at its manager's team auth-server (#3202, D-72, #3261), on
@@ -240,6 +240,55 @@ describe('a place listed with its client (D-94)', () => {
     await ensure(PLUGIN_SCOPE, ACME, 'acme-loyalty.global.substrat.test', 'Loyalty');
     await expect(ensure(PLUGIN_SCOPE, BETA, 'beta.global.substrat.test', 'Beta')).rejects.toBeInstanceOf(PreviewClientRefusal);
     expect(places()).toEqual([{ app_scope_id: PLUGIN_SCOPE, tenant_id: ACME }]);
+  });
+});
+
+describe('a client paused while its app is archived (D-94)', () => {
+  const pause = (paused: boolean, appTenant = ACME) =>
+    transaction(() => pauseManagedClient(sql, { tenantId: MANAGER, scopeId: ISSUER_SCOPE, appTenantId: appTenant, appScopeId: ACME_SCOPE, paused } as never));
+  const tokens = () => db.prepare('SELECT client_id FROM oauth_refresh_token ORDER BY client_id').all().map((r) => (r as { client_id: string }).client_id);
+
+  it('signs nobody in, holds no token and is on no list, and comes back with its secret and its place', async () => {
+    const acme = await ensure(ACME_SCOPE, ACME, 'acme-shop.global.substrat.test', 'Shop');
+    const beta = await ensure(BETA_SCOPE, BETA, 'beta-shop.global.substrat.test', 'Beta');
+    db.prepare(`INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at) VALUES ('ann', 'Ann', 'ann@shop.test', 1, 1, 1)`).run();
+    for (const [c, app] of [[acme, ACME_SCOPE], [beta, BETA_SCOPE]] as const) {
+      db.prepare('INSERT INTO place_member (sub, app_scope_id) VALUES (?, ?)').run('ann', app);
+      db.prepare(`INSERT INTO oauth_refresh_token (id, token, client_id, user_id, scopes, created_at, expires_at) VALUES (?, ?, ?, 'ann', '[]', 1, 2)`).run(app, app, c.clientId);
+    }
+    const listed = () => placesOf(sql, 'ann').map((p) => p.name);
+    expect(listed()).toEqual(['Beta', 'Shop']);
+
+    expect(pause(true)).toEqual({ clientId: acme.clientId });
+    expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(false);
+    expect(tokens()).toEqual([beta.clientId]);
+    expect(listed()).toEqual(['Beta']);
+    expect(await authenticates(beta.clientId, beta.clientSecret)).toBe(true);
+
+    // A repeat of the pause must not take "paused" for what the client was before it.
+    pause(true);
+    expect(pause(false)).toEqual({ clientId: acme.clientId });
+    expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(true);
+    expect(listed()).toEqual(['Beta', 'Shop']);
+  });
+
+  it('a resume leaves a client an operator had disabled off, and one the platform never paused alone', async () => {
+    const acme = await ensure();
+    db.prepare('UPDATE oauth_client SET disabled = 1 WHERE client_id = ?').run(acme.clientId);
+    pause(false);
+    expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(false);
+    pause(true);
+    pause(false);
+    expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(false);
+  });
+
+  it('is nothing for an app with no client here, refused under another tenant, and gone with the client', async () => {
+    expect(pause(true)).toEqual({ clientId: null });
+    await ensure();
+    expect(() => pause(true, BETA)).toThrow(PreviewClientRefusal);
+    pause(true);
+    remove();
+    expect(db.prepare('SELECT * FROM managed_client').all()).toEqual([]);
   });
 });
 

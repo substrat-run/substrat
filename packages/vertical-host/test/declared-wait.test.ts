@@ -5,7 +5,7 @@
  * `processContractSuite`; here the stub stands in for it.
  */
 import { describe, expect, it } from 'vitest';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { ProcessRunStatus } from '@substrat-run/contracts';
 import type { InvokeOptions } from '@substrat-run/kernel';
 import { mountOperations } from '../src/operations-routes.js';
@@ -22,9 +22,17 @@ const runOf = (status: ProcessRunStatus['status']): ProcessRunStatus => ({
 /** A stub whose call starts run `r1` (unless `starts` is false) and whose status reads answer `statuses` in turn, the last one for good. */
 function harness(
   statuses: (ProcessRunStatus | null)[],
-  opts: { starts?: boolean; maxWaitMs?: number; ops?: Record<string, object>; readFails?: boolean } = {},
+  opts: {
+    starts?: boolean;
+    maxWaitMs?: number;
+    ops?: Record<string, object>;
+    readFails?: boolean;
+    readHangs?: boolean;
+    app?: Hono;
+    respond?: (c: Context, result: unknown) => Response;
+  } = {},
 ) {
-  const app = new Hono();
+  const app = opts.app ?? new Hono();
   let reads = 0;
   mountOperations(
     app,
@@ -37,10 +45,11 @@ function harness(
         },
         runStatus: async (runId: string) => {
           if (opts.readFails) throw new TypeError('The RPC receiver does not implement the method "processRunStatus".');
+          if (opts.readHangs) return new Promise(() => {});
           return runId === 'r1' ? (statuses[Math.min(reads++, statuses.length - 1)] ?? null) : null;
         },
       }) as never,
-    { maxWaitMs: opts.maxWaitMs ?? 1000, waitPollMs: 1 },
+    { maxWaitMs: opts.maxWaitMs ?? 1000, waitPollMs: 1, ...(opts.respond ? { respond: opts.respond } : {}) },
   );
   return { app, reads: () => reads };
 }
@@ -72,12 +81,26 @@ describe('an operation declared to wait (D-90)', () => {
   it.each([
     ['its status read is refused, as by an older scope object during a rollout', { readFails: true }],
     ['its status reads as nobody’s', {}],
+    ['its status read outlasts the wait, as one queued behind other work in the scope', { readHangs: true, maxWaitMs: 20 }],
   ])('answers 202, never done, for a run the call started when %s', async (_, opts) => {
     const { app } = harness([null], opts);
     const res = await app.request('/api/docs/d1/review', { method: 'POST' });
     expect(res.status).toBe(202);
     expect(res.headers.get('location')).toBe('/api/runs/r1');
     expect(await res.json()).toEqual({ outcome: 'accepted', handle: 'r1', result: { docId: 'd1' } });
+  });
+
+  it('says where to follow the run as a prefixed app serves it, under the envelope the app owns', async () => {
+    const { app } = harness([runOf('running')], {
+      app: new Hono().basePath('/v1'),
+      maxWaitMs: 5,
+      respond: (c, result) => c.json({ ok: true, result }, 200),
+    });
+    const res = await app.request('/v1/api/docs/d1/review', { method: 'POST' });
+    expect(res.status).toBe(202);
+    expect(res.headers.get('location')).toBe('/v1/api/runs/r1');
+    expect(await res.json()).toEqual({ ok: true, result: { outcome: 'accepted', handle: 'r1', result: { docId: 'd1' } } });
+    expect((await app.request('/v1/api/runs/r1')).status).toBe(200);
   });
 
   it('answers 200 with no run when the call started none', async () => {
@@ -96,8 +119,10 @@ describe('an operation declared to wait (D-90)', () => {
   it('mounts the status address only when an operation waits, and refuses a mount whose own route answers there', async () => {
     const plain = harness([runOf('done')], { ops: { 'doc/edit': { input: {}, http: { method: 'POST', path: '/docs/{docId}' } } } });
     expect((await plain.app.request('/api/runs/r1')).status).toBe(404);
-    expect(() =>
-      harness([], { ops: { 'doc/review': review, 'doc/run': { input: {}, http: { method: 'GET', path: '/runs/{id}' } } } }),
-    ).toThrow(/'doc\/run' is bound to GET \/runs\/\{id\}, which answers at \/api\/runs\/:runId/);
+    for (const path of ['/runs/{id}', '/runs/special']) {
+      expect(() => harness([], { ops: { 'doc/review': review, 'doc/run': { input: {}, http: { method: 'GET', path } } } })).toThrow(
+        /'doc\/run' is bound to GET \/runs\/(\{id\}|special), which answers at \/api\/runs\/:runId/,
+      );
+    }
   });
 });

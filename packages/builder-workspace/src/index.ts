@@ -80,6 +80,16 @@ export {
 } from './entry.js';
 
 export {
+	CLIENT_NAME,
+	CLIENT_OUT,
+	declareProjectClient,
+	declaresClient,
+	deriveClientDeclaration,
+	emitProjectClient,
+	type ClientDeclaration,
+} from './client.js';
+
+export {
 	emitProjectModel,
 	MODEL_ARTIFACT_PATH,
 	MODEL_SOURCE_PATH,

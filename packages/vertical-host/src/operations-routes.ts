@@ -227,6 +227,10 @@ export interface MountOperationsOptions {
    * that supplies `respond` receives the `Page` whole and answers however its own
    * envelope requires. Two mounts cannot both decide the body, and the vertical's
    * own statement is the one that should win.
+   *
+   * An operation declared to wait (D-90) hands it `{ outcome, … }` (`WaitedAnswer` or `AcceptedAnswer`)
+   * rather than its bare result. On a 202 the status and `Location` are the wait's whatever
+   * `respond` sets, since a client follows the run by them.
    */
   readonly respond?: (c: Context, result: unknown, operation: string) => Response | Promise<Response>;
   /**
@@ -513,8 +517,9 @@ export function mountOperations(
     const at = `${base}/reads`;
     if (options.respond) throw new Error('mountOperations: `reads` answers in the platform\'s shape, so it cannot be asked for together with `respond`');
     for (const [name, op] of declared) {
-      if (op.http.method === 'POST' && `${base}${op.http.path}` === at) {
-        throw new Error(`mountOperations: '${name}' is bound to POST ${op.http.path}, which is where \`reads\` answers — move the operation, or mount without it`);
+      // POST is the batch; GET is its signal socket, which would answer the read's every GET with 426.
+      if ((op.http.method === 'POST' || op.http.method === 'GET') && `${base}${op.http.path}` === at) {
+        throw new Error(`mountOperations: '${name}' is bound to ${op.http.method} ${op.http.path}, which is where \`reads\` answers — move the operation, or mount without it`);
       }
     }
     mountReads(
@@ -549,6 +554,9 @@ export function mountOperations(
 
   const maxWaitMs = options.maxWaitMs ?? WAIT_MAX_SECONDS * 1000;
   const pollMs = options.waitPollMs ?? WAIT_POLL_MS;
+  // The status address as the app serves it: a `basePath()` app prefixes every route it registers,
+  // and a `Location` the client follows must carry that prefix too.
+  const runStatusBase = servedPathOf(app, base);
   // D-90: the status address of a process a route waits for, mounted only when one does.
   if (declared.some(([, op]) => op.waits !== undefined)) mountRunStatus(app, base, declared, resolveStub, options);
 
@@ -748,8 +756,16 @@ export function mountOperations(
         // A run that is still going, or one this call started and cannot read the end of, is
         // followed: `done` is a promise that the process ended, so it is never said on a guess.
         if (runId !== undefined && (run === UNREAD || run?.status === 'running')) {
-          c.header('Location', runStatusPath(base, runId));
-          return externalJson(c, { outcome: 'accepted', handle: runId, result }, 202);
+          const location = runStatusPath(runStatusBase, runId);
+          c.header('Location', location);
+          const accepted = { outcome: 'accepted' as const, handle: runId, result };
+          if (!options.respond) return externalJson(c, accepted, 202);
+          // A vertical that owns its envelope shapes this body too; the status and `Location` stay
+          // the wait's, since a client follows the run by them whatever the body says.
+          const shaped = await options.respond(c, accepted, name);
+          const headers = new Headers(shaped.headers);
+          headers.set('Location', location);
+          return new Response(shaped.body, { status: 202, headers });
         }
         const done = { outcome: 'done' as const, result, run: run === UNREAD ? null : run };
         if (options.respond) return await options.respond(c, done, name);
@@ -1048,14 +1064,26 @@ async function waitForRun(
 ): Promise<ProcessRunStatus | typeof UNREAD> {
   const read = stub.runStatus;
   if (!read) return UNREAD;
+  const deadline = Date.now() + waitMs;
+  // Each read is raced against the time left, so a read queued behind other work in the scope
+  // cannot hold the answer past the wait: one that runs out answers UNREAD, and so 202.
+  const readWithin = (remaining: number): Promise<ProcessRunStatus | typeof UNREAD> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<typeof UNREAD>((resolve) => {
+      timer = setTimeout(() => resolve(UNREAD), Math.max(0, remaining));
+    });
+    const settled = Promise.resolve()
+      .then(() => read.call(stub, runId))
+      .then((run) => run ?? UNREAD);
+    return Promise.race([settled, expired]).finally(() => clearTimeout(timer));
+  };
   try {
-    const deadline = Date.now() + waitMs;
-    let run = await read.call(stub, runId);
-    while (run?.status === 'running' && Date.now() < deadline) {
+    let run = await readWithin(deadline - Date.now());
+    while (run !== UNREAD && run.status === 'running' && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.min(pollMs, deadline - Date.now()))));
-      run = await read.call(stub, runId);
+      run = await readWithin(deadline - Date.now());
     }
-    return run ?? UNREAD;
+    return run;
   } catch (error) {
     console.warn(JSON.stringify({ host: 'run-status-unread', error: error instanceof Error ? error.name : typeof error }));
     return UNREAD;
@@ -1079,7 +1107,16 @@ function mountRunStatus(
   options: MountOperationsOptions,
 ): void {
   const at = `${base}${RUN_STATUS_ROUTE}`;
-  const clash = declared.find(([, op]) => op.http.method === 'GET' && routeAnsweringAt([{ method: 'GET', path: `${base}${toHonoPath(op.http.path)}` }], `${base}/runs/x`));
+  // Both ways round: an operation's pattern that answers at a run's address (`/runs/{id}`), and a
+  // literal path the status route would answer for it (`/runs/special`).
+  const clash = declared.find(([, op]) => {
+    if (op.http.method !== 'GET') return false;
+    const path = `${base}${toHonoPath(op.http.path)}`;
+    return (
+      routeAnsweringAt([{ method: 'GET', path }], `${base}/runs/x`) !== undefined ||
+      routeAnsweringAt([{ method: 'GET', path: at }], path) !== undefined
+    );
+  });
   if (clash) {
     throw new Error(
       `mountOperations: '${clash[0]}' is bound to GET ${clash[1].http.path}, which answers at ${at}, where an operation declared to wait is followed — move the operation`,

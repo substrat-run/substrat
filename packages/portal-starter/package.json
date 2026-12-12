@@ -1,8 +1,8 @@
 {
   "name": "@substrat-run/portal-starter",
-  "version": "0.1.67",
+  "version": "0.1.68",
   "private": true,
-  "description": "The app shell a generated vertical starts from: Web Awesome themes, the user menu, hash routing and an entity table. The builder copies it to app/ with copy_reference",
+  "description": "The app shell a generated vertical starts from: Web Awesome themes, the user menu, hash routing, an entity table, and pages kept current by the generated client and @substrat-run/app-client. The builder lays it down as app/",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -11,11 +11,23 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@substrat-run/app-client": "workspace:*",
     "@substrat-run/elements": "workspace:*",
+    "@tanstack/query-core": "^5.90.0",
     "lit": "^3.3.0"
   },
   "devDependencies": {
+    "@substrat-run/contracts": "workspace:*",
     "typescript": "catalog:",
     "vite": "catalog:"
+  },
+  "substrat": {
+    "client": {
+      "model": "sample/model.ts",
+      "entities": "entities",
+      "operations": "operations",
+      "out": "src/api.generated.ts",
+      "name": "App"
+    }
   }
 }

@@ -7,8 +7,9 @@ import { z } from 'zod';
  *
  * - **200** `{ outcome: 'done', result, run }`: `result` is what the operation itself returned when
  *   it started the process, and `run` the process run's final status (`done` or `failed`). `run` is
- *   `null` when the call started no process: a replay of an earlier call (`Idempotency-Key`), or a
- *   handler that had nothing to start.
+ *   `null` when the call started no process: a handler that had nothing to start. A replay of an
+ *   earlier call (`Idempotency-Key`) follows the run that call started, so it answers as that call
+ *   would now.
  * - **202** `{ outcome: 'accepted', handle, result }` with a `Location` header naming the run's
  *   status address (`runStatusPath`). `handle` is the run's id, and `result` the operation's own,
  *   committed already: a caller that follows the run still holds what the call returned.

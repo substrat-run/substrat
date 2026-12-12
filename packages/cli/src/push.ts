@@ -2166,7 +2166,10 @@ export function checkedPeopleDeclaration(people: unknown, calls: readonly unknow
  * anything is uploaded. With no dependencies declared it returns what the app declared, so an app
  * that writes none pushes what it did. Both push paths run it.
  */
-export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people'>): {
+export function checkedDependencies(
+  opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people'>,
+  warn: (message: string) => void = console.warn,
+): {
   dependencies: AppDependencies | undefined;
   calls: readonly unknown[] | undefined;
   people: PeopleDeclaration | undefined;
@@ -2179,11 +2182,41 @@ export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'ca
   }
   // Checked by the fold whenever dependencies are declared; otherwise the app's own `calls` as it was.
   const calls = folded.calls as readonly unknown[] | undefined;
-  return {
-    dependencies: folded.dependencies,
-    calls,
-    people: checkedPeopleDeclaration(folded.people, calls),
-  };
+  const people = checkedPeopleDeclaration(folded.people, calls);
+  const old = oldDependencySpellings(opts, calls, people);
+  if (old) warn(old);
+  return { dependencies: folded.dependencies, calls, people };
+}
+
+/**
+ * D-89: the warning a push prints when package.json still writes `substrat.calls` or
+ * `substrat.people`, the declarations the one dependency replaces, or null when it writes neither.
+ * It names the replacement as the app's own `substrat.dependencies`, worked out from what the push
+ * folds, so pasting it changes nothing the platform runs. The old spellings keep working: refusing
+ * them is a later release, announced at least 90 days ahead (D-89).
+ */
+export function oldDependencySpellings(
+  opts: Pick<PushOptions, 'calls' | 'people'>,
+  calls: readonly unknown[] | undefined,
+  people: PeopleDeclaration | undefined,
+): string | null {
+  const old = [opts.calls !== undefined ? 'substrat.calls' : null, opts.people !== undefined ? 'substrat.people' : null].filter(
+    (name): name is string => name !== null,
+  );
+  if (old.length === 0) return null;
+  const entries = (calls ?? []).map((app) =>
+    people && app === people.master
+      ? { app, people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} }
+      : { app },
+  );
+  const spelled = old.map((name) => `\`${name}\``).join(' and ');
+  return (
+    `package.json ${spelled} ${old.length > 1 ? 'are spellings' : 'is a spelling'} the one dependency replaces (D-89). ` +
+    `${old.length > 1 ? 'They keep' : 'It keeps'} working; a release announced at least 90 days ahead will refuse ${old.length > 1 ? 'them' : 'it'}.\n` +
+    (entries.length > 0
+      ? `  Write instead: "dependencies": ${JSON.stringify(entries)}, and drop ${spelled}.`
+      : `  Drop ${spelled}: an app that depends on no other app declares no dependencies.`)
+  );
 }
 
 export async function push(opts: PushOptions): Promise<PushedRelease> {
