@@ -305,8 +305,10 @@ _No lifecycle is declared: nothing here moves through stages._
   checks nothing by declaration (the newcomer holds no role yet; the verified address is the
   authority, and the answer names nothing but that). A stranger's refusal writes no row. No key or
   role added.
-- 2026-12-12: Todo names no plugin in its `peers` (D-89). Notes was listed there, allowed
-  `todo/resolve-person`, `todo/person-profile` and `todo/vouch-access`; the person contract and
-  `@todo/lists@1`, which Todo already offers, serve the same three, so an install of Notes bound to this
-  Todo for them keeps everything it had, and one not bound is refused. PERMISSIONS.md loses its "Other
-  apps" section. No key, role or offer changed.
+- 2026-12-12: Todo's `peers` names Notes by name only (D-89). Notes was allowed `todo/resolve-person`,
+  `todo/person-profile` and `todo/vouch-access` there; the person contract and `@todo/lists@1`, which
+  Todo already offers, serve the same three, so an install of Notes bound to this Todo for them keeps
+  everything it had, and one not bound is refused. The entry stays with no operation and no key, so a
+  Notes pushed pinned to its tenant is still read as `notes`, the name its bindings and any switch-off
+  are recorded under; it goes once the platform names a bound install by its binding (#4631). No key,
+  role or offer changed.

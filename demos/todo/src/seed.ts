@@ -56,9 +56,11 @@ export async function bindNotes(
   host: SqliteScopeHost,
   world: Pick<World, 'staff' | 'tenant' | 'scope'>,
   install: ScopeId = scopeId.parse(ulid()),
+  /** The app's registered name: `notes`, or `<tenantSlug>/notes` for one pushed pinned to the tenant. */
+  vertical = 'notes',
 ): Promise<ScopeId> {
   const { staff, tenant, scope } = world;
-  await host.provisionScope(staff, { tenantId: tenant, scopeId: install, vertical: 'notes' });
+  await host.provisionScope(staff, { tenantId: tenant, scopeId: install, vertical });
   await host.admin.activateScope(staff, tenant, install);
   await host.admin.setPeerBinding(staff, tenant, install, 'todo', scope, [PERSON_CONTRACT_OFFER, TODO_LISTS_CONTRACT]);
   return install;
