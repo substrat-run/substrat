@@ -832,10 +832,11 @@ export class TenantNarrowedControlPlane {
    */
   scopeIntents(
     scopeId: string,
-    filter: { kind?: string; limit?: number } = {},
+    filter: { kind?: string; status?: 'pending' | 'done' | 'failed'; limit?: number } = {},
   ): Promise<PlatformRequestEntry[]> {
     const q = new URLSearchParams();
     if (filter.kind) q.set('kind', filter.kind);
+    if (filter.status) q.set('status', filter.status);
     if (filter.limit) q.set('limit', String(filter.limit));
     const qs = q.toString();
     return this.call<PlatformRequestEntry[]>(
