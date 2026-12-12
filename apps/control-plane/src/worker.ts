@@ -120,7 +120,10 @@ import {
   isPrimaryScope,
   StorageReadUnsupported,
   takeScopeStorageReading,
+  emptyOrphanAttachmentReport,
+  visitOrphanAttachmentScope,
   type StorageGaugeOwner,
+  type OrphanAttachmentOwner,
   ConnectorRevokeUnsupported,
   globalFetch,
   type CrossVerticalOptions,
@@ -1713,6 +1716,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Needs the deployment's reach (DISPATCH, PLATFORM_SECRET), as the reading does.
    */
   STORAGE_GAUGE_OWNER?: string;
+  /**
+   * K-69 (#3540): 'tenant' moves the orphan-attachment sweep's visits (#2314) from the scheduled pass
+   * to the tenant's alarm. The pass still draws its window of scopes and hands each over due now; the
+   * alarm makes the visit, under the same rules (`ORPHAN_ATTACHMENT_SWEEP`'s mode, read when it runs,
+   * a dry run before any delete, the admin-log row). Off by default. Needs the deployment's reach
+   * (DISPATCH, PLATFORM_SECRET), as the visit does.
+   */
+  ORPHAN_ATTACHMENT_OWNER?: string;
   /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
@@ -4273,6 +4284,7 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (kind === 'lifecycle') return env.LIFECYCLE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   if (kind === 'reconcile') return reconcileOwnedByTenant(env);
   if (kind === 'gauge') return env.STORAGE_GAUGE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   return env.REAP_OWNER === 'tenant';
 }
 
@@ -4335,6 +4347,31 @@ function storageGaugeOwnerFor(env: Env): StorageGaugeOwner {
       await handOverTenantDueWork(env, 'gauge', byTenant, (tenant, err) => {
         failedTenants.push(tenant);
         console.error('storage gauge alarm check failed', { tenantId: tenant, err });
+      });
+      return { failedTenants };
+    },
+  };
+}
+
+/**
+ * K-69 (#3540): the scopes the orphan-attachment phase draws, made due now on their tenant's alarm.
+ * Grouped by tenant; a tenant whose object cannot be reached is logged and answered as failed after
+ * the rest are handed over, and its scopes are the pass's errors until a later window draws them.
+ */
+function orphanAttachmentOwnerFor(env: Env): OrphanAttachmentOwner {
+  return {
+    async handOver(scopes) {
+      const byTenant = new Map<string, TenantDueItem[]>();
+      const dueAt = Date.now();
+      for (const scope of scopes) {
+        const due = byTenant.get(scope.tenantId) ?? [];
+        due.push({ kind: 'orphans', unit: scope.id, dueAt });
+        byTenant.set(scope.tenantId, due);
+      }
+      const failedTenants: string[] = [];
+      await handOverTenantDueWork(env, 'orphans', byTenant, (tenant, err) => {
+        failedTenants.push(tenant);
+        console.error('orphan-attachment alarm check failed', { tenantId: tenant, err });
       });
       return { failedTenants };
     },
@@ -4706,6 +4743,27 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       const taken = await takeScopeStorageReading(admin, SWEEP_ACTOR, storageGaugeReadersFor(env, admin), record);
       // Recorded as its attempt either way, as in the pass; the error is the line the pass's digest entry was.
       if (taken?.error !== undefined) console.error('storage gauge reading failed', { tenantId: t, scopeId: record.id, error: taken.error });
+      return 'done';
+    }
+    if (row.kind === 'orphans') {
+      // One scope's orphan-attachment visit, handed over by the pass's window: the pass's own visit,
+      // under the mode set now, so a sweep turned off since the hand-over visits nothing.
+      const phase = orphanAttachmentSweepFor(env, admin, resolveVerticalRefFor(env));
+      if (!phase) return 'done';
+      const record = await admin.getScopeRecord(SWEEP_ACTOR, t, scopeId.parse(row.unit));
+      if (!record || record.status !== 'active' || !isPrimaryScope(record)) return 'done';
+      const out = emptyOrphanAttachmentReport(phase.mode);
+      try {
+        await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, record, out);
+      } catch (err) {
+        // The pass's `attachment-sweep` error line; a later window draws the scope again.
+        console.error('orphan-attachment visit failed', { tenantId: t, scopeId: record.id, error: err instanceof Error ? err.message : String(err) });
+        return 'done';
+      }
+      // What the pass's digest said of a scope that found, deleted or could not judge anything.
+      if (out.orphans > 0 || out.deleted > 0 || out.refused.count > 0 || out.unsupported.count > 0) {
+        console.log('orphan-attachment visit', { tenantId: t, scopeId: record.id, ...out });
+      }
       return 'done';
     }
     if (row.kind === 'hostname-heal') {
@@ -6225,7 +6283,11 @@ export default {
         ? await failureDigestWatermark({ admin: host.admin, actor: SWEEP_ACTOR, passStartedAt: new Date() })
         : undefined;
       const crossVertical = crossVerticalFor(env, host);
-      const orphanAttachments = orphanAttachmentSweepFor(env, host.admin, resolveRef);
+      const orphanSweep = orphanAttachmentSweepFor(env, host.admin, resolveRef);
+      // K-69 (#3540): with ORPHAN_ATTACHMENT_OWNER, the window's visits are made on the tenants' alarms.
+      const orphanAttachments = orphanSweep && tenantOwnsDueWork(env, 'orphans')
+        ? { ...orphanSweep, owner: orphanAttachmentOwnerFor(env) }
+        : orphanSweep;
       const requestRollup = requestRollupFor(env);
       // #3316: each scope's object id, through the script that holds its data, and the day's costs.
       const scopeObjects = scopeObjectsFor(resolveRef);

@@ -824,6 +824,8 @@ export const INDEX_VALUE_EXPORTS = [
   'emittedReportOf',
   'emittedSinceQuery',
   'emptyImportResult',
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  'emptyOrphanAttachmentReport',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'emptyRecord',
   'enqueueAttachmentText',
@@ -1636,6 +1638,8 @@ export const INDEX_VALUE_EXPORTS = [
   'verticalOwnerNow',
   'verticalScopeStoresOf',
   'visibleContinuation',
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  'visitOrphanAttachmentScope',
   'vouchedWithin',
   'walkEventCause',
   'walkEventEffects',

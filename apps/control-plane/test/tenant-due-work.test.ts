@@ -585,6 +585,51 @@ describe('K-69 tenant due work', () => {
     });
   });
 
+  it("makes a scope's orphan-attachment visit on its tenant's alarm, not the pass (#3540)", async () => {
+    const { h, t, s } = await provision(false);
+    const ref = `orphans-due-${s.toLowerCase()}`;
+    // The visit asks the directory which version the scope runs, so the app must be on record.
+    const app = `orphans-${s.toLowerCase().slice(-10)}`;
+    await h.admin.registerVertical(actor, { slug: app, name: 'Orphans', source: 'cli', ownerTenant: t });
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET vertical = ?, vertical_version_id = 'v-1', serving_ref = ? WHERE scope_id = ?", app, ref, s);
+    });
+    const asked: boolean[] = [];
+    const bindings = {
+      ORPHAN_ATTACHMENT_SWEEP: 'dry-run',
+      ORPHAN_ATTACHMENT_SWEEP_BATCH: '100000',
+      ORPHAN_ATTACHMENT_OWNER: 'tenant',
+      PLATFORM_SECRET: 'test-secret',
+      DISPATCH: {
+        get: (script: string) => ({
+          fetch: async (url: string, init: RequestInit) => {
+            if (script !== ref || new URL(url).pathname !== '/internal/attachment-sweep') return new Response('not here', { status: 404 });
+            const body = JSON.parse(String(init.body)) as { dryRun: boolean; expectedVersionId: string };
+            expect(body.expectedVersionId).toBe('v-1');
+            asked.push(body.dryRun);
+            return Response.json({ listed: 2, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun: body.dryRun });
+          },
+        }),
+      },
+    };
+    const rows = () => h.admin.auditLog(actor, { scopeId: s, action: 'sweepOrphanAttachments' });
+
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect(asked).toEqual([]);
+    expect(await rows()).toEqual([]);
+    const handed = (handoffs.get(t) ?? []).filter((i) => i.kind === 'orphans');
+    expect(handed).toEqual([expect.objectContaining({ kind: 'orphans', unit: s })]);
+
+    await fire(t, handed, bindings);
+    expect(asked).toEqual([true]);
+    expect(await rows()).toEqual([expect.objectContaining({ scopeId: s, after: expect.objectContaining({ dryRun: true, orphans: 1, keys: ['a/orphan'] }) })]);
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
   it("reads the index before the reap handoff and logs which of the check's rescues it covered (#3540)", async () => {
     const covered = await provision(true);
     const missed = await provision(true);
