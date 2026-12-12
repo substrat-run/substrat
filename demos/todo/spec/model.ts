@@ -224,6 +224,26 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
     },
   },
 
+  /**
+   * Whether an invite here names the caller's verified address: what open sign-up asks before it lets
+   * a newcomer in (#4578). Todo's sign-up is open only to the people its own invites name, so the mail
+   * `todo/invite` sends ("sign in with this address") is true, and nobody else can let themselves in.
+   * A refusal is answered by the door as not admitted. No `http`: the door is the only caller.
+   */
+  'todo/invited': {
+    summary: 'Whether an invite here names your address',
+    narrows: {
+      reason:
+        'Asked of a newcomer who holds nothing yet, before sign-up seats a role, so a refusal writes ' +
+        'nothing (#4578). The issuer-verified address is the authority, and the answer says only ' +
+        'whether an open invite names that address: nothing of the list, the invite or anyone else.',
+      checks: [],
+      unchecked: true,
+    },
+    query: true,
+    output: z.object({ invited: z.literal(true) }),
+  },
+
   'todo/create-list': {
     summary: 'Create a list',
     permission: 'list:create',

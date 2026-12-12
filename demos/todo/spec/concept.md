@@ -297,3 +297,11 @@ _No lifecycle is declared: nothing here moves through stages._
   app's own directory says the login is; nobody new is let in. New `todo/get-item` (`GET /items/{itemId}`),
   one item under `list:contribute` on the list it is on, as ticking it off is: what Notes asks before it
   keeps a note on an item. New "Delegations" section in `PERMISSIONS.md`; no key or role added.
+- 2026-12-12: Someone an invite names can now get in (#4578). Hosted, the door let a newcomer in only
+  through the owner seat or a platform member invite, so the person `todo/invite` mailed ("sign in with
+  this address") was answered 401. Todo now opens sign-up at the `member` role, and only to those
+  `todo/invited` admits: an open invite, to a list not in the trash, names the address the issuer
+  verified. Anyone else is still not let in. New `todo/invited`, asked before anything is seated, so it
+  checks nothing by declaration (the newcomer holds no role yet; the verified address is the
+  authority, and the answer names nothing but that). A stranger's refusal writes no row. No key or
+  role added.
