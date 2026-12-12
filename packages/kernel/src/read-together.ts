@@ -55,8 +55,11 @@ export type TogetherAnswer =
     }
   /** The answer is the one `have` names. */
   | { readonly id: string; readonly same: true; readonly token: string }
-  /** The read failed or was refused: the error an `invoke` of it would have thrown. */
-  | { readonly id: string; readonly error: unknown }
+  /**
+   * The read failed or was refused: the error an `invoke` of it would have thrown. A refusal carries
+   * the token the scope made from its code and text (#4361 row 6), so a page that shows it can name it in `have`.
+   */
+  | { readonly id: string; readonly error: unknown; readonly token?: string }
   /** Not run, or not finished, for want of room. Ask again. */
   | { readonly id: string; readonly later: true }
   /** Never answered in a batch. Call the read's own route. */

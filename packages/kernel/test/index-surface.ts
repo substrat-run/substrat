@@ -369,6 +369,10 @@ export const INDEX_VALUE_EXPORTS = [
   'PURGE_DUE_BY_EVENT',
   'PermissionDenied',
   'RAISE_MEMBERSHIP_FENCE_SQL',
+  // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'READ_SIGNALS_VERSION',
+  'READ_SIGNAL_CLOSE',
+  'READ_SIGNAL_LIMITS',
   // #4361: many reads over one moment; both adapters run the one runner, and the HTTP mount bounds a request by the same limits.
   'READ_TOGETHER_LIMITS',
   'REDACTED_DELIVERY_NOTE',
@@ -1146,6 +1150,8 @@ export const INDEX_VALUE_EXPORTS = [
   'outsideCeiling',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
+  // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'pageSignalSchema',
   // #2995: a type other than home is provisioned under a parent (the owner's word on #3604).
   'parentlessScopeRefusal',
   // K-70: the control plane's capture switch.
@@ -1271,6 +1277,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readScopeTimeline',
   'readStoreDump',
   'readSubjectPage',
+  // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'readTableSchema',
   'readTenantRequestMeterRows',
   'readTimeline',
   'readUndrainedOutbox',
@@ -1521,6 +1529,8 @@ export const INDEX_VALUE_EXPORTS = [
   'settleOutcomeParamsOf',
   'settlePlatformRequestIn',
   'shapeProtectedTypesQuery',
+  // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'shapeReadInput',
   'shapeTopUpBatch',
   'snapshotReapDueAt',
   'spineColumnAdditions',

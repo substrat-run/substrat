@@ -62,6 +62,7 @@ import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/d
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
 import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
+import { READ_SIGNAL_LIMITS } from '@substrat-run/kernel';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
@@ -311,6 +312,21 @@ export const BrokenScopeDO = defineScopeDO([brokenMod], {});
  * what those suites exercise in order to test this one.
  */
 export const LiveScopeDO = defineScopeDO([liveMod], {});
+
+/**
+ * #4361 row 6: the contract-test scope with signals for reads switched on, a pass that waits 20 ms
+ * rather than 250 and two sockets a person rather than eight, so a suite sees each without paying
+ * for the platform constant.
+ */
+function withSignals(Base: ScopeDOClass): ScopeDOClass {
+  return class extends Base {
+    constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+      super(ctx, { ...env, SUBSTRAT_READ_SIGNALS: 'on' });
+      (this as unknown as { readSignalLimits: typeof READ_SIGNAL_LIMITS }).readSignalLimits = { ...READ_SIGNAL_LIMITS, passEveryMs: 20, socketsPerPerson: 2 };
+    }
+  };
+}
+export const SignalsScopeDO = withSignals(ScopeDO);
 
 /**
  * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
