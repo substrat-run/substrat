@@ -284,6 +284,27 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.setting/);
   });
 
+  it('passes the operation sign-up asks whom it is open to (#4578)', async () => {
+    declareSignUp({ role: 'member', admits: 'desk/sign-up' });
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', admits: 'desk/sign-up' });
+  });
+
+  it('refuses a pinned emitter that drops admits, though the operation appears elsewhere (#4578)', async () => {
+    declareSignUp({ role: 'member', admits: 'desk/sign-up' });
+    // An older emitter: renders sign-up without `admits`, which would open it to everyone.
+    pinEmitter(
+      root,
+      '9.9.8',
+      `export function renderEntry(config) {
+  const { admits, ...signUp } = config.signUp;
+  return '// desk/sign-up\\n' + JSON.stringify({ ...config, signUp }) + '\\n';
+}\n`,
+    );
+    await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.admits/);
+  });
+
   it.each<[string, string, RegExp]>([
     ['a setting no envSpec declares', '', /names 'SIGN_UP', which no envSpec/],
     ['a secret setting', "export const envSpec = [{ key: 'SIGN_UP', description: 'x', secret: true }];\n", /a secret/],
@@ -299,6 +320,8 @@ describe('substrat entry (#3525)', () => {
     ['a role the provision module does not define', { role: 'guest' }, undefined, /gives 'guest', which no role/],
     ["the owner's role", { role: 'admin' }, undefined, /owner's role 'admin'/],
     ['a record operation nobody declares', { role: 'member', record: 'desk/enrol' }, undefined, /names 'desk\/enrol', which/],
+    ['an admits operation nobody declares', { role: 'member', admits: 'desk/invited' }, undefined, /names 'desk\/invited', which/],
+    ['an admits operation taking input', { role: 'member', admits: 'desk/sign-up' }, `'desk/join': { input: { shape: { displayName: 1 } } }, 'desk/sign-up': { input: { shape: { name: 1 } } }`, /takes \{ name \}; the door runs a sign-up's admits operation/],
     ['a record operation taking input', { role: 'member', record: 'desk/sign-up' }, `'desk/join': { input: { shape: { displayName: 1 } } }, 'desk/sign-up': { input: { shape: { name: 1 } } }`, /takes \{ name \}/],
   ])('sign-up (#3378): refuses %s', async (_label, signUp, ops, refusal) => {
     declareSignUp(signUp, ops);

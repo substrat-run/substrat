@@ -126,6 +126,7 @@ shapes.
 | `todo/get-list` | `list:contribute` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/grant-plugin-access` | `people:manage` | the scope | `@substrat-run/demo-todo` |
 | `todo/invite` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
+| `todo/invited` | `list:create` | the scope | `@substrat-run/demo-todo` |
 | `todo/join` | `list:create` | the scope | `@substrat-run/demo-todo` |
 | `todo/list-invites` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/list-items` | `list:contribute` | one `list`, id from `listId` | `@substrat-run/demo-todo` |

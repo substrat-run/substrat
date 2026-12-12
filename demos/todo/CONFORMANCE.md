@@ -5,7 +5,7 @@
 
 # Conformance receipt — @substrat-run/demo-todo
 
-31 operations · 19 narrowed checks · 14 conformance pairs driven
+32 operations · 19 narrowed checks · 14 conformance pairs driven
 
 ## 1. Kernel-enforced properties
 
@@ -96,7 +96,7 @@ as an assessment rather than as silence.
 
 | Kind | Count | Operations |
 | --- | --- | --- |
-| Node-level check | 8 | `todo/create-list`, `todo/grant-plugin-access`, `todo/join`, `todo/list-members`, `todo/person-profile`, `todo/resolve-person`, `todo/revoke-plugin-access`, `todo/vouch-access` |
+| Node-level check | 9 | `todo/create-list`, `todo/grant-plugin-access`, `todo/invited`, `todo/join`, `todo/list-members`, `todo/person-profile`, `todo/resolve-person`, `todo/revoke-plugin-access`, `todo/vouch-access` |
 | Per-entity proof walk (`narrows`) | 4 | `todo/my-lists`, `todo/search-items`, `todo/search-lists`, `todo/trashed-lists` |
 
 ## 5. Not covered by this artifact

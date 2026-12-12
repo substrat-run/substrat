@@ -30,7 +30,9 @@
  * that role as a new principal. With `record`, the vertical's own operation then runs once as them
  * and answers a record it made for them, and the door gives them the shapes declared on its type,
  * only if nobody holds them there yet. Off unless named: a vertical that names none admits nobody so.
- * With `setting`, a declared setting, each install opens or closes it for itself.
+ * With `setting`, a declared setting, each install opens or closes it for itself. With `admits`, the
+ * vertical's own operation decides who it is open to (#4578): Todo's, to the addresses its own
+ * invites name, so the mail an invite sends is true.
  *
  * And, when the worker names its `invites`, it mounts the two routes that make one:
  *
@@ -349,6 +351,15 @@ export interface DoorSignUp {
   role: string;
   /** The vertical's operation, run once as the newcomer, answering the record made for them. */
   record?: (scope: ScopeStub) => Promise<unknown>;
+  /**
+   * The vertical's own word on who sign-up is open to (#4578): its operation, run once as the newcomer
+   * after the role is given and before the record, with no input. A refusal (`permission_denied` or
+   * `forbidden`) admits nobody, as if sign-up were closed: the role is taken back, nothing is bound,
+   * and the request is answered 401. Any other throw is the request's answer, as the record's is. For
+   * a vertical whose own records say who is expected, as Todo's invites name an address before its
+   * owner joins. It only narrows: whoever it answers for still gets `role` alone.
+   */
+  admits?: (scope: ScopeStub) => Promise<unknown>;
   /**
    * The declared setting (a key of `envSpec`, not a secret) that opens or closes sign-up on one
    * install: the install's own value, delivered from its Settings → Environment, then the binding,
@@ -966,7 +977,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
   /**
    * Open sign-up (#3378): someone signed in whom nothing else admitted, with a verified address, as
-   * a new principal holding `open.role`, then the record `open.record` makes for them, then bound.
+   * a new principal holding `open.role`, if `open.admits` agrees, then the record `open.record` makes
+   * for them, then bound.
    * Bound last, so a refusal or a throw on the way leaves nobody signed in as a half-made newcomer;
    * the role given on the way is taken back. Null for an unverified address and for a record
    * somebody already holds a shape on.
@@ -983,6 +995,16 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     try {
       // A person's door, so a role holding a key reserved to a system principal is refused (#2430).
       await assignScopeRole.call(host, node.scopeId, newcomer, open.role, 'person');
+      if (open.admits) {
+        try {
+          await open.admits(await scopeFor(env, node, newcomer, subject));
+        } catch (err) {
+          const code = errorCodeOf(err);
+          if (code !== 'permission_denied' && code !== 'forbidden') throw err;
+          console.log(JSON.stringify({ host: 'door-sign-up-not-admitted', ...node }));
+          return null;
+        }
+      }
       if (open.record) {
         const record = entityRef.parse(await open.record(await scopeFor(env, node, newcomer, subject)));
         if (!(await grantSignUpShapesLocal!.call(host, node.scopeId, newcomer, record))) {

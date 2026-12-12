@@ -68,6 +68,21 @@ describe('inviting someone to a list', () => {
     expect(await mailTo(world.bjorn.email)).toEqual([]);
   });
 
+  it('lets in, at sign-up, only an address an open invite names (#4578)', async () => {
+    // What the door's sign-up asks as the newcomer, before anyone is bound to them: a refusal admits nobody.
+    const listId = await newList('Cabin');
+    await ada.invoke('todo/invite', { listId, email: 'sana@example.com' });
+
+    expect(await (await member('Sana@Example.com')).stub.invoke('todo/invited', {})).toEqual({ invited: true });
+    await expect((await member('stranger@example.com')).stub.invoke('todo/invited', {})).rejects.toThrow(/no invite here names this address/);
+    const unverified = await host.getScope((await member('sana@example.com')).id, world.tenant, world.scope);
+    await expect(unverified.invoke('todo/invited', {})).rejects.toThrow(/no invite here names this address/);
+
+    // An invite to a binned list waits with the list, so it lets nobody in meanwhile.
+    await ada.invoke('todo/trash-list', { listId });
+    await expect((await member('sana@example.com')).stub.invoke('todo/invited', {})).rejects.toThrow(/no invite here names this address/);
+  });
+
   it('gives a withdrawn invitation nothing to become', async () => {
     const listId = await newList('Surprise');
     const { id } = await ada.invoke<{ id: string }>('todo/invite', { listId, email: 'noor@example.com' });

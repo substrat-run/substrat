@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { capabilityId, principalId, scopeId, tenantId, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
+import { capabilityId, principalId, scopeId, substratError, tenantId, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
 import {
   bytesStream,
   mintCapabilitySecret,
@@ -818,7 +818,7 @@ describe('open sign-up (#3378)', () => {
   const customer = { entityType: 'customer', entityId: ulid() };
 
   /** A door over a directory that knows nobody and holds no invite, opening sign-up as `shopper`. */
-  function signingUp(over: { held?: boolean; winner?: string; invite?: boolean; record?: boolean; setting?: boolean } = {}) {
+  function signingUp(over: { held?: boolean; winner?: string; invite?: boolean; record?: boolean; setting?: boolean; admits?: 'yes' | 'no' | 'broken' } = {}) {
     const calls: string[] = [];
     const stub = { tenantId: node.tenantId, scopeId: node.scopeId, invoke: vi.fn() };
     const directory = {
@@ -840,19 +840,30 @@ describe('open sign-up (#3378)', () => {
       grantSignUpShapesLocal: vi.fn(async () => { calls.push('shapes'); return !over.held; }),
     };
     const record = vi.fn(async () => { calls.push('record'); return customer; });
+    const admits = vi.fn(async () => {
+      calls.push('admits');
+      if (over.admits === 'no') throw substratError('permission_denied', 'no invite here names this address');
+      if (over.admits === 'broken') throw substratError('unavailable', 'the scope is away');
+      return { invited: true };
+    });
     const built = workerDoor<object>({
       directory: () => directory as never,
       nodeFor: () => node,
       hostFor: () => host as never,
       envSpec: over.setting ? [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open', required: false, secret: false }] : [],
-      signUp: { role: 'shopper', ...(over.record === false ? {} : { record }), ...(over.setting ? { setting: 'SIGN_UP' } : {}) },
+      signUp: {
+        role: 'shopper',
+        ...(over.admits ? { admits } : {}),
+        ...(over.record === false ? {} : { record }),
+        ...(over.setting ? { setting: 'SIGN_UP' } : {}),
+      },
     });
     const app = new Hono<{ Bindings: object }>();
     app.get('/', async (c) => {
       await built.scope(c);
       return c.text('in');
     });
-    return { app, calls, directory, host, record };
+    return { app, calls, directory, host, record, admits };
   }
   const quiet = () => [vi.spyOn(console, 'log').mockImplementation(() => {}), vi.spyOn(console, 'error').mockImplementation(() => {})];
 
@@ -880,6 +891,22 @@ describe('open sign-up (#3378)', () => {
     expect((await app.request('/')).status).toBe(401);
     for (const l of logs) l.mockRestore();
     expect(calls).toEqual(steps);
+  });
+
+  it.each([
+    // #4578: the vertical's own word on whom sign-up is open to, asked as the newcomer before the record.
+    ['admits them, then makes their record', 'yes', 200, ['seat shopper as person', 'admits', 'record', 'shapes', 'bind']],
+    ['refuses them: nobody is admitted, and the role is taken back', 'no', 401, ['seat shopper as person', 'admits', 'unseat shopper']],
+    ['fails: the failure is the answer, and the role is taken back', 'broken', 500, ['seat shopper as person', 'admits', 'unseat shopper']],
+  ] as const)('a sign-up whose admits %s', async (_label, admits, status, steps) => {
+    subject = signedIn({ sub: 'nykund', email: 'Ny@Kund.example' });
+    const { app, calls, host } = signingUp({ admits });
+    const logs = quiet();
+    expect((await app.request('/')).status).toBe(status);
+    for (const l of logs) l.mockRestore();
+    expect(calls).toEqual(steps);
+    // Asked as the newcomer, with the address their issuer verified.
+    expect(host.getScope.mock.calls[0]).toEqual([host.assignScopeRole.mock.calls[0]![1], node.tenantId, node.scopeId, { verifiedEmail: 'Ny@Kund.example' }]);
   });
 
   it('a first request that loses the binding to a concurrent one is the winner, and its own role is taken back', async () => {

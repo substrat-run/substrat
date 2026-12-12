@@ -177,7 +177,7 @@ written from the declarations the rest of the project is emitted from.
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
-| `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
+| `signUp` | `{ "role", "admits"?, "record"?, "setting"? }`: open sign-up, below |
 
 **Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
 owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
@@ -188,6 +188,12 @@ It is off unless declared: a tenant cannot open it. With `setting`, a non-secret
 module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
+
+With `admits`, an operation that takes no input, the door runs it as the newcomer before `record`,
+and a refusal (`permission_denied` or `forbidden`) lets them not in, as if sign-up were closed: the
+role is taken back and the request is answered 401. That opens sign-up only to the people your own
+records expect. Todo's `todo/invited` refuses everyone no pending invite names, so its invite mail,
+"sign in with this address", is true and nobody else can let themselves in.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is

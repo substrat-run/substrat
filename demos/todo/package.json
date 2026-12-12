@@ -66,6 +66,10 @@
       "operations": "todoOperations",
       "ownerRole": "admin",
       "join": "todo/join",
+      "signUp": {
+        "role": "member",
+        "admits": "todo/invited"
+      },
       "world": "src/world.ts",
       "document": "src/api.ts",
       "routes": "src/export-routes.ts",
