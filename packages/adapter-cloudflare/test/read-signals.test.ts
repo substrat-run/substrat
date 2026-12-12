@@ -19,6 +19,8 @@ readSignalsContractSuite('adapter-cloudflare', async () => ({
   // Projects each scope's grants into it at provisioning, as a hosted scope has them: its checks read nothing outside.
   local: new CloudflareScopeHost({ scope: env.SIGNALS_SCOPE, controlPlane: env.CONTROL_PLANE, secretBox, scopeLocalPermissions: true }),
   off: new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox }),
+  // `on` reads its grants from the control plane, which its write notes do not see.
+  grantsOutside: true,
   open: async (stub, table, listener) => {
     const response = (await stub.watchReads!(upgrade(), table)) as Response;
     if (!response.webSocket) return { status: response.status, mode: response.headers.get(LIVE_MODE_HEADER) };

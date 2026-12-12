@@ -509,17 +509,22 @@ export type {
 } from './read-together.js';
 export {
   EVERY_TABLE, OutsideStopped, WriteNotes, emptyRecord, isRefusalCode, markOf, recordStatement, refusalText, schemaOf,
-  stillClean, tablesNamed, tablesWritten, textMarks,
+  StatementTables, stillClean, tablesNamed, tablesWritten, textMarks,
 } from './read-filter.js';
-export type { AnswerKind, CheckedAt, LiveMark, ReadRecord, SchemaRow, ScopeSchema, TableSet, TextMarks } from './read-filter.js';
+export type { AnswerKind, CheckedAt, LiveMark, ReadRecord, SchemaRow, ScopeSchema, StatementSeen, TableSet, TextMarks } from './read-filter.js';
 export {
   pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_BINDING, READ_SIGNALS_ON, READ_SIGNALS_VERSION, readTableSchema,
   shapeReadInput,
 } from './read-signals.js';
 export type { PageSignal, ReadShape, ReadSignalLimits, ReadTable, ScopeSignal, WatchRequest } from './read-signals.js';
 // #4591: the signal socket's session, so every host that opens one answers it the same way.
-export { judgeReadAnswers, ReadSignalSession, socketStateOf } from './read-signal-session.js';
-export type { ReadSignalHost, ReadSignalRun, SignalSocket, SocketState, WatchedCheck, WatchState } from './read-signal-session.js';
+export {
+  isAcceptedReadSignals, judgeReadAnswers, markOutsideMembers, outsideGate, ReadSignalSession, socketStateOf,
+} from './read-signal-session.js';
+export type {
+  AcceptedReadSignals, ReadRecorder, ReadSignalChannel, ReadSignalHost, ReadSignalPeer, ReadSignalRun, SignalSocket, SocketState,
+  WatchedCheck, WatchState,
+} from './read-signal-session.js';
 export { createAtomic } from './sub-transaction.js';
 export type { RunSub, AtomicMarks } from './sub-transaction.js';
 export {
