@@ -18,11 +18,13 @@ import {
   platformActorId,
   scopeId,
   tenantId,
+  type ScopeId,
 } from '@substrat-run/contracts';
-import { seatWorld, ulid, type ScopeHost, type WorldSeat } from '@substrat-run/kernel';
+import { PERSON_CONTRACT_OFFER, seatWorld, ulid, type ScopeHost, type WorldSeat } from '@substrat-run/kernel';
 import { ENTITY_GRANTS, OWNER_GRANTS, todoManifest } from './manifest.js';
 import { MODULES, ROLES, permissions } from './provision.js';
 import { WORLD } from './world.js';
+import { TODO_LISTS_CONTRACT } from '../spec/model.js';
 
 export { MODULES, ROLES };
 
@@ -41,6 +43,25 @@ export interface World {
   readonly ada: Person;
   readonly bjorn: Person;
   readonly cleo: Person;
+}
+
+/**
+ * Bind an install of Notes to the seeded Todo scope, as installing Notes does (D-89, D-84): the
+ * install is recorded in this host's directory, and its binding to this Todo names the two
+ * contracts Notes uses here, the person contract and `@todo/lists@1`. The binding is what admits
+ * Notes at Todo's peer door, to those contracts' operations and their keys, from that install
+ * alone: Todo names no plugin in its `peers`. Harness code. Returns the install's scope.
+ */
+export async function bindNotes(
+  host: SqliteScopeHost,
+  world: Pick<World, 'staff' | 'tenant' | 'scope'>,
+  install: ScopeId = scopeId.parse(ulid()),
+): Promise<ScopeId> {
+  const { staff, tenant, scope } = world;
+  await host.provisionScope(staff, { tenantId: tenant, scopeId: install, vertical: 'notes' });
+  await host.admin.activateScope(staff, tenant, install);
+  await host.admin.setPeerBinding(staff, tenant, install, 'todo', scope, [PERSON_CONTRACT_OFFER, TODO_LISTS_CONTRACT]);
+  return install;
 }
 
 export function buildHost(dir: string): SqliteScopeHost {

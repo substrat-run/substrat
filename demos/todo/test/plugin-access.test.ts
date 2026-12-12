@@ -9,15 +9,17 @@ import { join } from 'node:path';
 import { scopeId, type PersonResolveOutput } from '@substrat-run/contracts';
 import type { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { buildHost, seed, type World } from '../src/seed.js';
+import { bindNotes, buildHost, seed, type World } from '../src/seed.js';
 
 let dir: string;
 let host: SqliteScopeHost;
 let world: World;
+/** An install of Notes, bound to this Todo for the contracts it uses. */
+let notes: ReturnType<typeof scopeId.parse>;
 
 const as = (who: World['ada']) => host.getScope(who.principal, world.tenant, world.scope);
-/** The peer door, as the `notes` plugin: the caller Todo's manifest allowlists. */
-const asNotes = () => host.getVerticalScope({ vertical: 'notes', scope: scopeId.parse(ulid()) }, world.tenant, world.scope);
+/** The peer door, as that install of the `notes` plugin, admitted by its binding. */
+const asNotes = () => host.getVerticalScope({ vertical: 'notes', scope: notes }, world.tenant, world.scope);
 const resolve = async (verifiedEmail: string | null) =>
   (await asNotes()).invoke<PersonResolveOutput, unknown>('todo/resolve-person', { issuer: null, sub: 'any', verifiedEmail });
 
@@ -25,6 +27,7 @@ beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'todo-plugin-access-'));
   host = buildHost(dir);
   world = await seed(host);
+  notes = await bindNotes(host, world);
 });
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -39,6 +42,14 @@ describe('plugin access', () => {
 
     await (await as(world.ada)).invoke('todo/revoke-plugin-access', { memberId: id });
     expect(await resolve(world.bjorn.email)).toEqual({ person: { id, status: 'active', roles: [] } });
+  });
+
+  // D-89: Todo names no plugin in its `peers`, so only a binding admits one.
+  it('refuses an install of Notes that is not bound here, whatever it asks', async () => {
+    const unbound = await host.getVerticalScope({ vertical: 'notes', scope: scopeId.parse(ulid()) }, world.tenant, world.scope);
+    await expect(unbound.invoke('todo/resolve-person', { issuer: null, sub: 'any', verifiedEmail: world.bjorn.email })).rejects.toMatchObject({
+      code: 'forbidden',
+    });
   });
 
   it.each([

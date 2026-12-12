@@ -17,7 +17,6 @@ import {
   manifestOperations,
   moduleManifest,
   offersDeclaredBy,
-  peersDeclaredBy,
   permissionKey,
   purgeSchedulesOf,
   type EntityGrantShape,
@@ -125,14 +124,11 @@ export const todoManifest = moduleManifest.parse({
   // #119: the 30-day purge horizon on lists, as the schedule that runs `delete-list` — derived,
   // so the operation, the key the system principal is seated with and the horizon are one fact.
   schedules: purgeSchedulesOf(todoOperations, todoEntities),
-  // The plugins that take their people from this workspace (`identity.person@1`). Notes may ask
-  // who a login is and what they are called, and whether a person may see a list or item, and
-  // nothing else: the keys are read off those three operations. The two contracts below offer the
-  // same three, so this entry is for an install of Notes not bound to this app by contract. It goes
-  // once every install is: the binding then admits the plugin, and Todo names none.
-  ...peersDeclaredBy(todoOperations, { notes: ['todo/resolve-person', 'todo/person-profile', 'todo/vouch-access'] }),
   // The contracts this app offers: an install bound to one of its installs is admitted to their
-  // operations, holding the keys they check, on that install only (app-contracts §6).
+  // operations, holding the keys they check, on that install only (app-contracts §6). Todo names no
+  // plugin: Notes, which takes its people from here (`identity.person@1`) and asks whether a person
+  // may see a list or item (`@todo/lists@1`), is admitted by the binding its install makes, to those
+  // three operations and nothing else (D-89, D-84).
   ...offersDeclaredBy(todoOperations, todoContracts),
   // Notes may call here AS the person signed in to it (D-96), to read a list or an item the way that
   // person sees it before it shows or keeps a note on one: the list key alone, on a peer call. Todo
