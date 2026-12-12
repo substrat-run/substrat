@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { platformActorId, scopeId, tenantId, type PeerCaller, type ScopeId } from '@substrat-run/contracts';
+import { foldDependencies, platformActorId, scopeId, tenantId, type PeerCaller, type ScopeId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
 import { isPrimaryScope, ulid } from '@substrat-run/kernel';
 import todoPackage from '../../../demos/todo/package.json' with { type: 'json' };
@@ -46,9 +46,11 @@ import { warmDurableObject } from './do-warmup.js';
  */
 
 type Slug = 'todo' | 'notes';
+// What each app calls, as a push reads it: `substrat.dependencies` folded into `calls` (D-89).
+const callsOf = (declaration: Parameters<typeof foldDependencies>[0]) => (foldDependencies(declaration).calls ?? []) as string[];
 const declared: Record<Slug, { calls: string[] }> = {
-  todo: { calls: todoPackage.substrat.calls },
-  notes: { calls: notesPackage.substrat.calls },
+  todo: { calls: callsOf(todoPackage.substrat) },
+  notes: { calls: callsOf(notesPackage.substrat) },
 };
 
 const directory = () => env.ROUTES_CONTROL_PLANE.get(env.ROUTES_CONTROL_PLANE.idFromName('control-plane')) as unknown as {

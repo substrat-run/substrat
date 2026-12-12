@@ -50,8 +50,10 @@
     "sendsEmail": true,
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
-    "calls": [
-      "notes"
+    "dependencies": [
+      {
+        "app": "notes"
+      }
     ],
     "client": {
       "model": "spec/model.ts",

@@ -47,13 +47,14 @@
     "name": "Notes",
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
-    "calls": [
-      "todo"
+    "dependencies": [
+      {
+        "app": "todo",
+        "people": {
+          "ttlSeconds": 30
+        }
+      }
     ],
-    "people": {
-      "master": "todo",
-      "ttlSeconds": 30
-    },
     "entry": {
       "out": "src/worker.generated.ts",
       "model": "spec/model.ts",
