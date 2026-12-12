@@ -186,7 +186,6 @@ describe('a store owner’s install of a plugin built for their store (D-94)', (
     deps = {
       admin, actor: service,
       hostnameDomain: 'substrat.test',
-      recordSignIns: true,
       resolveVerticalForScope: async (s) => (s.vertical === AUTH ? issuerClient : s.vertical === PLUGIN ? pluginClient : undefined),
       ask: async () => {
         asked++;
