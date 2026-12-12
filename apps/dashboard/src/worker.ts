@@ -102,6 +102,9 @@ import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type Li
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
+import { acceptUnavailable, buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
+import { PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
+import { receiveCheckRerunDelivery, type CheckRerunOutcome } from './github-check-rerun.js';
 import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
@@ -255,6 +258,13 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * `POST /api/github/webhook` 503s and per-PR previews stay CI-commented only.
    */
   GITHUB_APP_WEBHOOK_SECRET?: string;
+  /**
+   * `on` routes the App's `push` and `check_run` deliveries to the push and rerun boundaries
+   * (D-66, #2955, #2957; github-build-deliveries.ts). Off when unset: both are acknowledged and
+   * ignored. Stays off until the build-only credential exists, since until then nothing may start
+   * the build and an opted-in push is answered with a 502.
+   */
+  GITHUB_PUSH_BUILDS?: string;
   /** repo → tenant-app link + per-PR preview watch (GithubRepoLinkDO, one per repo). */
   GITHUB_REPO_LINK: DurableObjectNamespace;
   /**
@@ -510,6 +520,7 @@ interface RepoLinkStub {
   getLink(): Promise<RepoLink | null>;
   setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
   onPullRequest(evt: PrEvent): Promise<{ handled: boolean }>;
+  onBuildDelivery(delivery: PushDelivery): Promise<PushBuildOutcome | CheckRerunOutcome>;
 }
 
 const PR_POLL_INTERVAL_MS = 60_000;
@@ -526,6 +537,9 @@ const PR_POLL_WINDOW_MS = 30 * 60_000;
  * acknowledged and dropped.
  */
 export class GithubRepoLinkDO extends DurableObject<Env> {
+  /** The push boundary's ledger (#2955), one per repository, in this object's storage under `push-build:`. */
+  #ledger: PushLedger | undefined;
+
   /**
    * Record (or refresh) which tenant app this repo deploys — setup-ci calls this. The owner's
    * consent to building on push (D-66) is never the writer's: the stored one stays for the same
@@ -552,6 +566,31 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
     const next: RepoLink = { ...link, pushBuilds: storedConsent(link.pushBuilds, consent) };
     await this.ctx.storage.put('link', next);
     return next;
+  }
+
+  /**
+   * A `push` or `check_run` delivery for this repository, through the push or rerun boundary
+   * (#2955, #2957), judged against the stored link, the owner's consent on it, and the app's
+   * project repository. Nothing may start the build yet (`acceptUnavailable`), and the route sends
+   * nothing here while `GITHUB_PUSH_BUILDS` is off.
+   */
+  async onBuildDelivery(delivery: PushDelivery): Promise<PushBuildOutcome | CheckRerunOutcome> {
+    const env = this.env;
+    const common = {
+      enabled: pushBuildsOn(env),
+      secret: env.GITHUB_APP_WEBHOOK_SECRET ?? '',
+      target: async () => {
+        const link = await this.ctx.storage.get<RepoLink>('link');
+        if (!link) return null;
+        const cp = controlPlaneFor(env, link.tenantId);
+        return deliveryTarget(link, (vertical) => cp.projectRepository(vertical), async () => (await cp.getTenant())?.slug ?? null);
+      },
+      ledger: (this.#ledger ??= new PushLedger(this.ctx.storage)),
+      accept: acceptUnavailable,
+    };
+    return delivery.eventName === 'push'
+      ? receivePushDelivery(delivery, { ...common, platformActors: platformActorsOf(env.GITHUB_APP_SLUG) })
+      : receiveCheckRerunDelivery(delivery, { ...common, appId: env.GITHUB_APP_ID ?? '' });
   }
 
   async onPullRequest(evt: PrEvent): Promise<{ handled: boolean }> {
@@ -7193,7 +7232,18 @@ app.post('/api/github/webhook', async (c) => {
   if (!(await verifyGithubSignature(secret, raw, c.req.header('x-hub-signature-256')))) {
     throw new HTTPException(401, { message: 'bad webhook signature' });
   }
-  const evt = parsePullRequestWebhook(c.req.header('x-github-event') ?? '', raw);
+  const eventName = c.req.header('x-github-event') ?? '';
+  // A push or a rerun pressed on a platform check run builds (#2955, #2957), only while the switch
+  // is on; off, it is acknowledged and ignored, as it was before either was wired.
+  const buildEvent = buildDeliveryEvent(eventName);
+  if (buildEvent) {
+    const repo = pushBuildsOn(c.env) ? deliveryRepo(buildEvent, raw) : null;
+    if (!repo) return c.json({ ok: true, ignored: true });
+    const result = await repoLinkStub(c.env, repo).onBuildDelivery({ eventName, signature: c.req.header('x-hub-signature-256'), rawBody: raw });
+    console.log(JSON.stringify({ event: 'dashboard.github-build-delivery', github: buildEvent, repo, ...result }));
+    return c.json({ ok: result.outcome !== 'failed', ...result }, deliveryStatus(result));
+  }
+  const evt = parsePullRequestWebhook(eventName, raw);
   if (!evt) return c.json({ ok: true, ignored: true });
   const { handled } = await repoLinkStub(c.env, evt.repo).onPullRequest({
     action: evt.action,
