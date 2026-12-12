@@ -529,6 +529,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addUpdatedStampPlans',
   'admissionBackoffMs',
   'admissionMissOutcome',
+  // D-89 (row 14 step 2): what a delivered batch runs as; both adapters' import doors.
+  'admitImport',
   'admitPeer',
   'admittedIn',
   'advanceDirectoryLakeBackfill',

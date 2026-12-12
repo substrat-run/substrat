@@ -52,6 +52,32 @@ describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () 
     expect(() => r.register(importing('@test/a'), undefined)).toThrow(/registers no handler for it/);
   });
 
+  // D-89 (row 14 step 2): a use's handler sits under the contract, and runs for a stamped member only.
+  it('keeps a use with its handler under the contract, refuses one without, and says what a batch reaches', () => {
+    const using = manifest('@test/u', { emits: [], consumes: [], uses: [{ use: '@acme/items@1', event: 'item-added' }] });
+    expect(() => new CrossVerticalRegistry().register(using, undefined)).toThrow(/takes 'item-added' through @acme\/items@1 but registers no handler/);
+    const r = new CrossVerticalRegistry();
+    r.register(using, { '@acme/items@1': { 'item-added': handler } });
+    expect(r.useHandlersFor('@acme/items@1', 'item-added').map((u) => u.moduleId)).toEqual(['@test/u']);
+    expect(r.consumes()).toEqual([]);
+    const event = (offered?: { contract: string; event: string }) => ({ type: 'items.added', ...(offered ? { offered } : {}) });
+    expect(r.wants('acme/items', { events: [event({ contract: '@acme/items@1', event: 'item-added' })], withheld: [] })).toEqual({
+      peerHandled: false,
+      useHandled: true,
+    });
+    expect(r.wants('acme/items', { events: [event(), event({ contract: '@acme/items@2', event: 'item-added' })], withheld: [] })).toEqual({
+      peerHandled: false,
+      useHandled: false,
+    });
+  });
+
+  it.each([
+    ['a contract not in its canonical spelling', [{ use: 'acme/items@1', event: 'item-added' }], /canonical @<owner>\/<name>@<major> spelling/],
+    ['one member taken twice', [{ use: '@acme/items@1', event: 'item-added' }, { use: '@acme/items@1', event: 'item-added' }], /twice — one entry per contract and member/],
+  ])('refuses an `events.uses` with %s', (_name, uses, message) => {
+    expect(() => manifest('@test/u', { emits: [], consumes: [], uses })).toThrow(message);
+  });
+
   it('refuses one edge asked for at two versions, and leaves nothing of the refused module', () => {
     const r = new CrossVerticalRegistry();
     r.register(importing('@test/a', 1), { 'acme/crm': { 'crm.a': handler } });
