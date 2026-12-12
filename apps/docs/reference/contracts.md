@@ -297,8 +297,7 @@ the way it was before the broker.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
 The platform's names for what an upload supplies beside the sweeper live here
-(`PLATFORM_BROKER_CLASS`, `PLATFORM_BROKER_BINDING`, `PLATFORM_DELIVERY_BROKER_KEY`,
-`DELIVERY_COMPARISON_PATH`, K-74), and `signInSetupOf` judges one install's sign-in setup the way
+(`PLATFORM_BROKER_CLASS`, `PLATFORM_BROKER_BINDING`, `PLATFORM_DELIVERY_BROKER_KEY`, K-74), and `signInSetupOf` judges one install's sign-in setup the way
 the running app selects its provider.
 
 `checkSubject` — who a permission check is *about*: `{ kind: 'principal' | 'connection'

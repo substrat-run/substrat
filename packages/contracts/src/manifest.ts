@@ -395,8 +395,6 @@ export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';
  * such a bundle, and `substrat push` refuses a supervised entry before it uploads anything.
  */
 export const PLATFORM_FEATURE_SCOPE_FACET = 'scope-facet';
-/** A5: the door a deployment answers its tenant's shadow comparison at, for the control plane's staff read. */
-export const DELIVERY_COMPARISON_PATH = '/internal/delivery-comparison';
 
 /** Why a vertical's sweeper wiring cannot work, as {@link sweeperConflict} reads it. */
 export type SweeperConflict =

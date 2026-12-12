@@ -160,7 +160,7 @@ export interface PlatformDrainContext extends PlatformRequestContext {
    * auth-server's intent journal, which has no scope wake to be told on. A kernel scope ignores it.
    * Absent, the read names none, and the deployment keeps whatever it was last told.
    */
-  broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string };
+  broker?: { mode: 'off' | 'live'; environment?: string };
 }
 
 /**

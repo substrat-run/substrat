@@ -272,7 +272,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     const alarmOf = (ns: DurableObjectNamespace) => runInDurableObject(ns.get(ns.idFromName(s)), (_i, state) => state.storage.getAlarm());
     // A handoff that failed and waits for its retry: no commit follows it, so only this state knows.
     const owing = (event: string, due: number): ScopeWorkState => ({
-      deliveryMode: { mode: 'shadow', start: {} },
+      deliveryMode: { mode: 'live' },
       handoff: { tenantId: t, scopeId: s, marks: { event }, retries: 2, due },
       wake: null,
       dueAlarm: null,

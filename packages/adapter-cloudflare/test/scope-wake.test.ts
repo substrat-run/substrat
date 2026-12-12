@@ -22,7 +22,7 @@ import {
   type WakeAnswer,
   type WakeKick,
 } from '../src/scope-wake.js';
-import { DELIVERY_MODE_KEY, type DeliveryModeState } from '../src/delivery-handoff.js';
+import { DELIVERY_HANDOFF_KEY, DELIVERY_MODE_KEY, type DeliveryModeState, type HandoffState } from '../src/delivery-handoff.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { WAKE_CONTROL_PLANE_URL } from './worker.js';
 
@@ -205,22 +205,28 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(await wakeOf(s)).toEqual({ wake: null, alarm: null });
   });
 
-  it('A5: keeps the delivery mode the answer carries, seeded at what the scope held, and drops it when the answer says off', async () => {
+  it('A5: keeps the live mode the answer carries, seeded at what the scope held; reads shadow as off, and drops live when the answer says off', async () => {
     const s = scopeId.parse(ulid());
     await provision(s);
     const modeOf = () => runInDurableObject(stubOf(s), async (_i, state) => (await state.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null);
+    const marksOf = () => runInDurableObject(stubOf(s), async (_i, state) => (await state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY))?.marks ?? null);
     const intent = await (await host.getScope(owner, t, s)).invoke<string>('platform/request', { kind: 'test.wake', payload: {} });
-    answer = { platformRequests: 'scope', events: 'scope', broker: 'shadow' };
+    // K-74: a control plane from before may still say shadow, whose recorder is gone: off.
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'shadow' as never };
     await fireWake(s, ['intents']);
-    // What the scope held before the mode went on is the drain's: the window starts after it.
-    expect(await modeOf()).toMatchObject({ mode: 'shadow', start: { intent }, startPending: true });
+    expect(await modeOf()).toBeNull();
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'live' };
+    await fireWake(s, ['intents']);
+    // What the scope held before the mode went on is the drain's: the handoff starts after it.
+    expect(await modeOf()).toMatchObject({ mode: 'live' });
+    expect(await marksOf()).toMatchObject({ intent });
     await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
     answer = { platformRequests: 'scope', events: 'scope', broker: 'off' };
     await fireWake(s, ['intents']);
     expect(await modeOf()).toBeNull();
   });
 
-  it.each(['off', 'shadow'] as const)('K-74: a scope told it is live (from %s) asks once for the intents it told no broker of, so they are not held', async (before) => {
+  it.each(['off', 'shadow' as never] as const)('K-74: a scope told it is live (from %s) asks once for the intents it told no broker of, so they are not held', async (before) => {
     const s = scopeId.parse(ulid());
     await provision(s);
     const stub = await host.getScope(owner, t, s);

@@ -5,13 +5,12 @@ import { HANDOFF_RETRY_MS, retryAfter, type BrokerMessage, type HandOffOptions, 
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import type { SqlExec } from '../src/introspect.js';
 import { IntentEmailTransport } from '../src/email-intent.js';
-import { settlePlatformRequest } from '../src/platform-requests.js';
 import {
   armedHandoff,
   deliveryModeAfter,
   handOffJournal,
   journalMarks,
-  journalWitness,
+  toldDeliveryModeOf,
   type HandoffStorage,
   type IssuerBroker,
   type IssuerDeliveryMode,
@@ -19,9 +18,9 @@ import {
 } from '../src/broker-handoff.js';
 
 /**
- * The issuer's journal handed to its app's broker in shadow (#3695): metadata only, from the
- * window's start, idempotent across retries. The real issuer object, broker and comparison are
- * driven in workerd (`test/workerd/broker-shadow.test.ts`).
+ * The issuer's journal handed to its app's broker (#3695, K-74): live only, metadata only, past the
+ * live fence, idempotent across retries. The real issuer object and broker are driven in workerd
+ * (`test/workerd/broker-mode.test.ts`).
  */
 
 const IDS = { tenantId: 'tenant-a', scopeId: 'scope-a' };
@@ -91,35 +90,35 @@ function memoryStorage(mode: IssuerDeliveryMode | null) {
   return { storage, box };
 }
 
-describe('the issuer journal beside the broker, in shadow (#3695)', () => {
-  it.each(['live', 'off'] as const)('uses the %s mode negotiated while a handoff acknowledgement is in flight', async (told) => {
+/** Live for production's broker, with the issuer-mail binding: fenced at the journal's newest row. */
+const goLive = () => deliveryModeAfter(null, 'live', undefined, () => journalMarks(sql), true);
+
+describe('the issuer journal handed to the broker, live only (#3695, K-74)', () => {
+  it('stops at a mode renegotiated to off while a handoff acknowledgement is in flight', async () => {
     const { broker, calls } = fakeBroker();
-    const mode = deliveryModeAfter(null, 'shadow', undefined, () => journalMarks(sql));
-    const { storage, box } = memoryStorage(mode);
+    const { storage, box } = memoryStorage(goLive());
     const first = await mail();
-    let later: string | undefined;
     const switching: IssuerBroker = {
       ...broker,
       async handOff(messages, options) {
         const answer = await broker.handOff(messages, options);
         if (calls.length === 1) {
-          await storage.putMode(deliveryModeAfter(box.mode, told, undefined, () => journalMarks(sql), true));
-          later = await mail();
+          await storage.putMode(deliveryModeAfter(box.mode, 'off', undefined, () => journalMarks(sql), true));
+          await mail();
         }
         return answer;
       },
     };
 
-    expect(await handOffJournal(sql, IDS, switching, storage, () => clock)).toBe(told === 'live' ? 'drained' : 'off');
-    expect(calls.map(({ messages, options }) => [messages.map((message) => message.id), options?.mode]))
-      .toEqual(told === 'live' ? [[[first], 'shadow'], [[later], 'live']] : [[[first], 'shadow']]);
-    expect(box.state).toEqual({ marks: { intent: told === 'live' ? later : first } });
+    expect(await handOffJournal(sql, IDS, switching, storage, () => clock)).toBe('off');
+    expect(calls.map(({ messages, options }) => [messages.map((message) => message.id), options?.mode])).toEqual([[[first], 'live']]);
+    expect(box.state).toEqual({ marks: { intent: first } });
   });
 
-  it('hands off only what was written after the mode went on, carrying ids, kind and time and nothing of the mail', async () => {
+  it('hands off only what was written after live went on, carrying ids, kind and time and nothing of the mail', async () => {
     const before = await mail();
-    const mode = deliveryModeAfter(null, 'shadow', undefined, () => journalMarks(sql));
-    expect(mode).toEqual({ start: { intent: before }, startPending: true });
+    const mode = goLive();
+    expect(mode).toEqual({ liveAfter: before });
     const after = await mail('grace@example.com');
     const { broker, held, calls } = fakeBroker();
     const { storage, box } = memoryStorage(mode);
@@ -130,14 +129,13 @@ describe('the issuer journal beside the broker, in shadow (#3695)', () => {
     expect(sent).toMatchObject({ id: after, kind: 'intent', type: SEND_EMAIL_KIND, ...IDS });
     expect(JSON.parse(sent!.body)).toEqual({ id: after, kind: SEND_EMAIL_KIND, requestedAt: sent!.committedAt });
     expect(sent!.body).not.toMatch(/grace@|token|Reset/);
-    // Shadow, and the window's start told once, until the broker acknowledged it.
-    expect(calls.map((c) => c.options)).toEqual([{ mode: 'shadow', start: { ...IDS, after: { intent: before } } }]);
-    expect(box.mode).toEqual({ start: { intent: before } });
+    expect(calls.map((c) => c.options)).toEqual([{ mode: 'live' }]);
+    expect(box.mode).toEqual({ liveAfter: before });
     expect(box.state).toEqual({ marks: { intent: after } });
   });
 
   it('a failed handoff is retried on the back-off, and a repeat after a lost acknowledgement stores the row once', async () => {
-    const { storage, box } = memoryStorage(deliveryModeAfter(null, 'shadow', undefined, () => journalMarks(sql)));
+    const { storage, box } = memoryStorage(goLive());
     const id = await mail();
     const { broker, held, calls, failOnce } = fakeBroker();
 
@@ -151,25 +149,25 @@ describe('the issuer journal beside the broker, in shadow (#3695)', () => {
     expect(await handOffJournal(sql, IDS, broker, storage, () => clock)).toBe('drained');
     // The acknowledgement is lost with the object: the next handoff sends the row again.
     box.state = null;
-    box.mode = { start: {} };
+    box.mode = { liveAfter: '' };
     expect(await handOffJournal(sql, IDS, broker, storage, () => clock)).toBe('drained');
     expect(calls.filter((c) => c.messages.some((m) => m.id === id))).toHaveLength(2);
     expect([...held.keys()]).toEqual([id]);
     expect(box.state).toEqual({ marks: { intent: id } });
   });
 
-  it("a request inside a failed handoff's back-off leaves it to the alarm, except the window's start, which keeps the deadline", async () => {
+  it("a request inside a failed handoff's back-off leaves it to the alarm, whose run keeps the deadline", async () => {
     const step = HANDOFF_RETRY_MS[0]!;
     const backOff = { marks: {}, retries: 2, due: clock + 60_000 };
-    expect(armedHandoff(backOff, { start: {} }, clock)).toEqual({ due: backOff.due, runNow: false });
-    expect(armedHandoff(backOff, { start: {}, startPending: true }, clock)).toEqual({ due: backOff.due, runNow: true });
+    expect(armedHandoff(backOff, clock)).toEqual({ due: backOff.due, runNow: false });
     // Its deadline passed, or no failure behind it: the first step, keeping an earlier retry.
-    expect(armedHandoff(backOff, { start: {} }, backOff.due)).toEqual({ due: backOff.due, runNow: true });
-    expect(armedHandoff(null, { start: {} }, clock)).toEqual({ due: clock + step, runNow: true });
+    expect(armedHandoff(backOff, backOff.due)).toEqual({ due: backOff.due, runNow: true });
+    expect(armedHandoff(null, clock)).toEqual({ due: clock + step, runNow: true });
 
-    // The window's start runs inside the back-off and fails again: the stored deadline is not pulled in.
-    const { storage, box } = memoryStorage({ start: {}, startPending: true });
+    // A run inside the back-off that fails again: the stored deadline is not pulled in.
+    const { storage, box } = memoryStorage({ liveAfter: '' });
     box.state = backOff;
+    await mail();
     const { broker, failOnce } = fakeBroker();
     failOnce();
     expect(await handOffJournal(sql, IDS, broker, storage, () => clock)).toBe('failed');
@@ -177,35 +175,26 @@ describe('the issuer journal beside the broker, in shadow (#3695)', () => {
     expect(box.state).toEqual({ marks: {}, retries: 3, due: clock + retryAfter(HANDOFF_RETRY_MS, 3) });
   });
 
-  it('a live tenant is handed off in shadow, and off hands off nothing and drops a waiting retry', async () => {
-    const live = deliveryModeAfter(null, 'live', 'staging', () => ({}));
-    expect(live).toEqual({ start: {}, startPending: true, environment: 'staging' });
+  it('hands off nothing unless live: a named environment, no issuer-mail binding, a mode stored in shadow, and off', async () => {
     await mail();
     const { broker, calls } = fakeBroker();
-    const { storage, box } = memoryStorage(live);
-    await handOffJournal(sql, IDS, broker, storage, () => clock);
-    expect(calls[0]!.options?.mode).toBe('shadow');
+    // Told live, but for a named environment's broker, or without the binding: on, and not live.
+    expect(deliveryModeAfter(null, 'live', 'staging', () => journalMarks(sql), true)).toEqual({ environment: 'staging' });
+    expect(deliveryModeAfter(null, 'live', undefined, () => journalMarks(sql), false)).toEqual({});
+    // A mode stored before K-74 retired shadow carries a window and no live fence.
+    const storedInShadow = { start: {}, startPending: true } as IssuerDeliveryMode;
+    for (const mode of [{ environment: 'staging' }, {}, storedInShadow]) {
+      const { storage, box } = memoryStorage(mode);
+      box.state = { marks: { intent: 'x' }, retries: 2, due: clock };
+      expect(await handOffJournal(sql, IDS, broker, storage, () => clock)).toBe('off');
+      expect(box.state).toEqual({ marks: { intent: 'x' } });
+    }
+    expect(calls).toEqual([]);
 
-    box.mode = deliveryModeAfter(box.mode, 'off', undefined, () => ({}));
-    box.state = { marks: { intent: 'x' }, retries: 2, due: clock };
-    await mail();
-    expect(await handOffJournal(sql, IDS, broker, storage, () => clock)).toBe('off');
-    expect(calls).toHaveLength(1);
-    expect(box.state).toEqual({ marks: { intent: 'x' } });
-  });
-
-  it("the witness is the journal's own outcome: pending until the drain settles, bounded by the window", async () => {
-    const first = await mail();
-    const second = await mail();
-    const third = await mail();
-    settlePlatformRequest(sql, second, { status: 'done' }, new Date(clock));
-    const committed = (id: string) => String(sql.exec('SELECT requested_at FROM platform_request WHERE id = ?', id).toArray()[0]!.requested_at);
-
-    const seen = journalWitness(sql, { intent: first }, new Date(clock).toISOString(), 10);
-    expect(seen).toEqual([
-      { id: second, kind: 'intent', committedAt: committed(second), deliveredAt: new Date(clock).toISOString() },
-      { id: third, kind: 'intent', committedAt: committed(third), deliveredAt: null },
-    ]);
-    expect(journalWitness(sql, {}, new Date(clock).toISOString(), 10, committed(third)).map((w) => w.id)).toEqual([third]);
+    // A control plane from before may still tell shadow: it is off, and off clears the mode.
+    expect(toldDeliveryModeOf('shadow')).toBe('off');
+    expect(toldDeliveryModeOf('live')).toBe('live');
+    expect(toldDeliveryModeOf('everything')).toBeUndefined();
+    expect(deliveryModeAfter(goLive(), 'off', undefined, () => ({}))).toBeNull();
   });
 });
