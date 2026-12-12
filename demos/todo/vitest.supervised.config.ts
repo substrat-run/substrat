@@ -50,6 +50,7 @@ interface Declaration {
   document?: string;
   routes?: string;
   refreshTokens?: boolean;
+  signUp?: { role: string; admits?: string; record?: string; setting?: string };
 }
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
   substrat: { slug: string; name: string; permissions: string; entry: Declaration & Record<string, unknown> };
@@ -57,7 +58,7 @@ const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
 const { slug, name, permissions, entry: decl } = pkg.substrat;
 // A field this config does not map would be dropped silently, and the guard below would say why
 // only by a diff: name it instead.
-const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'refreshTokens']);
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'refreshTokens', 'signUp']);
 const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
 if (unmapped.length) throw new Error(`vitest.supervised.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
 
@@ -89,6 +90,7 @@ const configAt = (dir: string, { envSpec, delegations }: ModuleFacts): EntryConf
   ...(decl.routes !== undefined ? { routes: specifier(dir, decl.routes) } : {}),
   ...(delegations ? { delegations: true } : {}),
   ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+  ...(decl.signUp !== undefined ? { signUp: decl.signUp } : {}),
 });
 
 // The guard: this mapping renders Todo's checked-in entry exactly (`ModuleFacts` are what the tool
