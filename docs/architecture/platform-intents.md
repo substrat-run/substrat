@@ -309,6 +309,13 @@ Five additions to the general mechanism, each usable by later kinds:
   an app that provides `oidc-issuer`, and the platform's own, goes on until the service refuses. Mail that
   other workers of the account send is not counted. Off by default, and a count that cannot be read never
   stops a mail.
+- **Each tenant's app has a share of it (#4374).** With `PLATFORM_MAIL_APP_SHARE` set as well, an app's
+  mail for one tenant is also counted in an object of its own over the same 24 hours, and waits as above
+  once that app has sent its share: a fraction of the quota, at least one mail. The setting is a comma list
+  of a fraction for every app and `<app id>=<fraction>` for one, such as `0.25,acme/todo=0.5`. An app with
+  no fraction, an issuer's mail and the platform's own have no share. Unset or `off`, no app has one; a
+  value that does not parse is logged and names none. Staff read the platform's count at
+  `GET /api/mail-quota`, and the failure digest says it once a day at 80%.
 - **One drain at a time per mail.** Two drains can read the same pending row: a scheduled pass
   beside a kick's, or a pass started twice. The settle keeps one outcome, but by then both have
   sent. So the handler runs under a claim (`oncePerIntent`) at the scope's drain object, which every
