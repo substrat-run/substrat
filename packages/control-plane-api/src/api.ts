@@ -587,6 +587,7 @@ import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
 import {
+  liveVersionScripts,
   parseWireWalkCursor,
   runWireWalk,
   WIRE_WALK_LIMIT_DEFAULT,
@@ -14359,7 +14360,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
     modules: VerticalBundle['modules'],
-    upload: 'serve' | 'environment',
+    upload: 'serve' | 'environment' | 'rewrap',
   ): Promise<void> => {
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
     const enforced = options.bundleAdmission === 'enforce';
@@ -20894,6 +20895,91 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ pass: ran, rebuild }, again ? 202 : 200);
   });
 
+  /**
+   * Row 11 step 1b (#3374 decision (c), Q2 = A; the owner's D of 2026-12-11): the re-wrap of a version's
+   * OWN script, which an install bound to the version, a preview of it and a named environment before
+   * its first serve run on. The version is uploaded again onto that script, in place, as its push
+   * uploaded it: the same module bytes (read back from the script and judged against the version's
+   * digest), the same bindings, and the classes and supplies its push recorded, with the current
+   * platform entry and `own` in place of the shared values. Its push declared every class under the
+   * first tag and nothing has uploaded onto it since, so the class set is the base and no migration is
+   * sent; a class the record leaves out fails the upload and changes nothing. Only the wire record
+   * moves: nothing about the version, its scopes or its serving is written.
+   */
+  const rewrapVersionScript = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    own: NonNullable<VerticalBundle['ownLegacyValues']>,
+  ): Promise<void> => {
+    if (!options.deployVertical || !options.fetchVerticalModules) throw new ControlPlaneError(501, 'this control plane does not re-wrap scripts');
+    const version = await admin.getVersion(actor, versionId, slug);
+    if (!version?.deploymentRef) throw new ControlPlaneError(502, `version ${versionId} has no script of its own`);
+    const ref = version.deploymentRef;
+    const manifestJson = await admin.versionManifest(actor, slug, versionId);
+    if (!manifestJson) throw new ControlPlaneError(502, `version ${versionId} retained no manifest — pushed pre-#286; push it again`);
+    const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    const modules = await options.fetchVerticalModules(ref);
+    // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
+    await judgeUploadBytes(admin, actor, slug, version, modules, 'rewrap');
+    // The supplies as the push decided them: the sweeper and the broker as recorded, the pass box and
+    // the facet read from the same bundle the push read them from.
+    const supplyBroker = manifest.platformBroker === true;
+    const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
+    const supplyPasses = 'supply' in passesDecision && passesDecision.supply;
+    const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
+    if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
+    const wire = await deployVerticalScript(
+      options.deployVertical,
+      admin,
+      actor,
+      slug,
+      ref,
+      'preview',
+      {
+        entry: manifest.entry,
+        compatibilityDate: manifest.compatibilityDate,
+        compatibilityFlags: manifest.compatibilityFlags,
+        modules,
+        doClasses: manifest.doClasses,
+        bindings: verticalUploadBindings({
+          vertical: slug,
+          manifest,
+          drivers: options.storeDrivers,
+          platformBindings: [
+            ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
+            ...scopeWorkBindings(slug, 'preview'),
+            ...servedOutboundBindings(manifest, options.servedOutboundBinding),
+            ...relayImportsBindings(manifest),
+          ],
+        }),
+        versionId,
+        ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
+        ...(supplyBroker ? { supplyBroker: true } : {}),
+        ...(manifest.calls ? { calls: manifest.calls } : {}),
+        ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(facetDecision.supply ? { supplyScopeFacet: true } : {}),
+        ...(manifest.assets
+          ? {
+              assets: {
+                ...manifest.assets,
+                ...(options.fetchVerticalAsset
+                  ? { recoverContent: (asset: Pick<AssetUpload, 'path' | 'hash'>) => options.fetchVerticalAsset!(ref, asset) }
+                  : {}),
+              },
+            }
+          : {}),
+        ownLegacyValues: own,
+      },
+      {
+        priorDoClasses: deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses),
+        priorMigrationTag: 'v1',
+      },
+    );
+    await recordWireUpload(admin, actor, versionId, wire);
+  };
+
   // #3374 decision (c), Q2 = A: the staff re-wrap (`version-rewrap.ts`). A person's act, and a dry run
   // unless the body says `apply: true`, which answers 501 while `versionRewrap` is off. Each of the
   // vertical's serving scripts (the current one, then each earlier major's) whose record says its bundle
@@ -20914,13 +21000,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const app = await verticalOf(admin, actor, slug);
     if (!app) throw new ControlPlaneError(404, `unknown app '${slug}'`);
     const serving = await admin.verticalServing(actor, slug);
-    const targets: { ref: string; versionId: string; earlierMajor?: number }[] = [
+    const targets: { ref: string; versionId: string; earlierMajor?: number; versionScript?: true }[] = [
       ...(serving ? [{ ref: serving.ref, versionId: serving.versionId }] : []),
       ...(app.earlierMajors ?? []).map((m) => ({ ref: m.ref, versionId: m.versionId, earlierMajor: m.major })),
+      // Row 11 step 1b: every version's own script a live scope runs on, as the fleet walk finds them.
+      ...(await liveVersionScripts(admin, actor, slug, serving ?? null)).map((s) => ({ ref: s.deploymentRef, versionId: s.versionId!, versionScript: true as const })),
     ];
     const scripts: RewrapScript[] = [];
     for (const target of targets) {
-      const base = { deploymentRef: target.ref, versionId: target.versionId, ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}) };
+      const base = {
+        deploymentRef: target.ref,
+        versionId: target.versionId,
+        ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
+        ...(target.versionScript ? { versionScript: true as const } : {}),
+      };
       const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: target.ref, limit: 1 });
       const plan = await rewrapPlanOf(options.wireUpload, { vertical: slug, deploymentRef: target.ref }, stored?.record);
       if (plan !== 'would-rewrap' || !apply) {
@@ -20928,10 +21021,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         continue;
       }
       try {
-        await serveVersionInPlace(admin, actor, slug, target.versionId, {
-          ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
-          ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() },
-        });
+        const own = { router: mintDeploymentCredential(), platform: mintDeploymentCredential() };
+        if (target.versionScript) await rewrapVersionScript(admin, actor, slug, target.versionId, own);
+        else {
+          await serveVersionInPlace(admin, actor, slug, target.versionId, {
+            ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
+            ownLegacyValues: own,
+          });
+        }
         scripts.push({ ...base, action: 'rewrapped' });
       } catch (e) {
         const reason = e instanceof Error ? e.message : 'the serve failed';
