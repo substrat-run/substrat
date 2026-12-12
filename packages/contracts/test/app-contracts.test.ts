@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { parseContractName } from '../src/app-contracts.js';
+import { foldProtocolContracts, parseContractName } from '../src/app-contracts.js';
 import { contractEntityFits, contractOperationFits, contractEventFits } from '../src/contract-shape.js';
 import { emitModel, emittedModel } from '../src/model.js';
 import { appContractsOf, eventPayloadJsonSchemaOf, exportedEventSchemasOf, offersDeclaredBy } from '../src/operations.js';
@@ -226,5 +226,28 @@ describe('an entity other apps keep copies of (K-75)', () => {
     ['half a merge', { events: { ...events, merged: 'crm.deleted' } }, /one half of a merge/],
   ])('refuses to offer %s', (_, over, message) => {
     expect(() => offer(over)).toThrow(message);
+  });
+});
+
+describe('foldProtocolContracts — a member-less platform contract in package.json (D-89, row 14 step 4)', () => {
+  it('folds an offer and a use into the capability each stands for, once, and leaves an app that writes none alone', () => {
+    expect(foldProtocolContracts({ offers: ['@substrat/oidc-issuer@1'] })).toMatchObject({ provides: ['oidc-issuer'], problems: [] });
+    // The bare spelling of a platform contract, beside a connector that stays a capability.
+    expect(foldProtocolContracts({ uses: ['oidc-issuer@1'], requires: ['scrive'] })).toMatchObject({
+      requires: ['scrive', 'oidc-issuer'],
+      replaceable: { offers: [], uses: [] },
+    });
+    expect(foldProtocolContracts({ uses: ['@substrat/oidc-issuer@1'], requires: ['oidc-issuer'] })).toMatchObject({
+      requires: ['oidc-issuer'],
+      replaceable: { uses: ['oidc-issuer'] },
+    });
+    expect(foldProtocolContracts({ requires: ['scrive'] })).toEqual({ provides: undefined, requires: ['scrive'], problems: [], replaceable: { offers: [], uses: [] } });
+  });
+
+  it('refuses a contract with members, or a list that is not one, naming the entry', () => {
+    expect(foldProtocolContracts({ uses: ['@todo/identity.person@1'], offers: 'oidc-issuer' }).problems).toEqual([
+      'substrat.offers: a list of platform contracts, such as ["@substrat/oidc-issuer@1"]',
+      "substrat.uses.0: '@todo/identity.person@1' is not a platform protocol contract (@substrat/oidc-issuer@1); a contract with operations, events or entities is used in spec/model.ts",
+    ]);
   });
 });

@@ -60,7 +60,10 @@ const VERTICAL_SLUG = {};
  * issuer (`auth-server`), which is shared infrastructure with no page to write.
  */
 const isVertical = (pkg) =>
-  Boolean(pkg.substrat) && !(pkg.substrat.provides ?? []).includes('oidc-issuer');
+  Boolean(pkg.substrat) &&
+  !(pkg.substrat.provides ?? []).includes('oidc-issuer') &&
+  // D-89: the same issuer, written as the platform contract it offers.
+  !(pkg.substrat.offers ?? []).includes('@substrat/oidc-issuer@1');
 
 /**
  * The prose pages. These describe an idea rather than a directory, so the source

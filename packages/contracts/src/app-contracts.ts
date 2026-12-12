@@ -67,6 +67,76 @@ export function parseContractName(text: string): ContractName | null {
   return { owner, name, major: Number(major), canonical: `@${owner}/${name}@${major}` };
 }
 
+/**
+ * The platform's PROTOCOL contracts (D-89, row 14 step 4): a contract the platform defines that names
+ * a protocol rather than members. `@substrat/oidc-issuer@1` promises OpenID Connect discovery, sign-in
+ * and token endpoints, which an issuer serves as routes and the platform checks itself, so it has no
+ * operation, event or entity to declare, and an app that serves it may have no model at all.
+ *
+ * Such a contract is therefore offered and used in package.json, `substrat.offers` and
+ * `substrat.uses`, beside the deploy facts the capabilities lived with. That departs from
+ * app-contracts C1 (offers and uses are declared in the model) for member-less platform contracts
+ * only; a contract with members is declared in the model, and naming one here is refused. A push
+ * folds each into the capability it stands for ({@link foldProtocolContracts}), so every reader of
+ * `provides` and `requires` keeps its answer.
+ */
+export const PLATFORM_PROTOCOL_CONTRACTS: Readonly<Record<string, { readonly capability: string }>> = {
+  '@substrat/oidc-issuer@1': { capability: 'oidc-issuer' },
+};
+
+/** package.json's offers, uses and the capabilities they stand for, as written: raw JSON, so unchecked. */
+export interface ProtocolContractFoldInput {
+  readonly offers?: unknown;
+  readonly uses?: unknown;
+  readonly provides?: unknown;
+  readonly requires?: unknown;
+}
+
+export interface ProtocolContractFold {
+  readonly provides: unknown;
+  readonly requires: unknown;
+  /** Why the declaration cannot be carried, each naming the entry. Empty when it can. */
+  readonly problems: readonly string[];
+  /** The capabilities written in `provides`/`requires` that a protocol contract replaces: old spellings. */
+  readonly replaceable: { readonly offers: readonly string[]; readonly uses: readonly string[] };
+}
+
+/**
+ * `substrat.offers` and `substrat.uses` folded into `provides` and `requires`: each protocol contract
+ * named joins the list of the capability it stands for, after what is declared there already, once.
+ * With neither declared the capabilities come back as they were, so an app that writes none pushes
+ * what it did. A name that is not a platform protocol contract is a problem, not dropped.
+ */
+export function foldProtocolContracts(input: ProtocolContractFoldInput): ProtocolContractFold {
+  const problems: string[] = [];
+  const side = (field: 'offers' | 'uses', declared: unknown, capabilities: unknown) => {
+    const already = Array.isArray(capabilities) ? capabilities.filter((c): c is string => typeof c === 'string') : [];
+    const replaceable = already.filter((c) => Object.values(PLATFORM_PROTOCOL_CONTRACTS).some((p) => p.capability === c));
+    if (declared === undefined) return { list: capabilities, replaceable };
+    if (!Array.isArray(declared)) {
+      problems.push(`substrat.${field}: a list of platform contracts, such as ["@substrat/oidc-issuer@1"]`);
+      return { list: capabilities, replaceable };
+    }
+    const list = [...already];
+    for (const [i, raw] of declared.entries()) {
+      const name = typeof raw === 'string' ? parseContractName(raw)?.canonical : undefined;
+      const protocol = name ? PLATFORM_PROTOCOL_CONTRACTS[name] : undefined;
+      if (!protocol) {
+        problems.push(
+          `substrat.${field}.${i}: '${String(raw)}' is not a platform protocol contract (${Object.keys(PLATFORM_PROTOCOL_CONTRACTS).join(', ')}); ` +
+            `a contract with operations, events or entities is ${field === 'offers' ? 'offered' : 'used'} in spec/model.ts`,
+        );
+        continue;
+      }
+      if (!list.includes(protocol.capability)) list.push(protocol.capability);
+    }
+    return { list, replaceable };
+  };
+  const offered = side('offers', input.offers, input.provides);
+  const used = side('uses', input.uses, input.requires);
+  return { provides: offered.list, requires: used.list, problems, replaceable: { offers: offered.replaceable, uses: used.replaceable } };
+}
+
 /** A member's name within its contract: `resolve`, `profile`, `customer-created`. */
 const memberName = z.string().regex(/^[a-z][a-zA-Z0-9.-]*$/, 'a member is named in lower camel or kebab case');
 
