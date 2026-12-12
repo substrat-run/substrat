@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -502,6 +502,15 @@ function refuseStatus(
 }
 
 /** Whether a `Prefer` header (RFC 7240) asks for `token`: comma-separated preferences, each maybe with parameters. */
+/**
+ * #3491: the apps a request the broker relays may target, held by the relay binding's props, as the
+ * one reader of a version's dependencies answers them (D-89). Absent when it declares none, as before.
+ */
+function relayCallsOf(manifest: object): { calls?: string[] } {
+  const calls = appDependenciesOf(manifest).calls;
+  return calls ? { calls } : {};
+}
+
 function preferenceAsked(header: string | undefined, token: string): boolean {
   return (header ?? '').split(',').some((p) => p.split(';')[0]!.split('=')[0]!.trim().toLowerCase() === token);
 }
@@ -13702,13 +13711,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
     const parsed = json ? storedDeployManifest.parse(JSON.parse(json)) : null;
     const delegations = parsed ? delegationsOf(parsed) : null;
+    // D-89: what the version depends on, as every reader takes it (`appDependenciesOf`).
+    const dependsOn = parsed ? appDependenciesOf(parsed) : null;
     return c.json({
       declaredEvents: parsed?.declaredEvents ?? null,
       // Whether that surface is the whole declaration or a sample cut at the cap. The
       // reader's "N of M checked" is a completeness claim, and it may not be made about
       // a manifest that says it was truncated.
       declaredEventsTruncated: parsed?.declaredEventsTruncated ?? false,
-      requires: parsed?.requires ?? [],
+      requires: dependsOn?.needs ?? [],
       // The other two bands of the flow map (#1234), off the same parse. `schedules`
       // also has its own route, which answers a different question — did the run
       // happen — while this one wants the declaration as a node.
@@ -13719,7 +13730,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // rather than at a third-party host. `null` is a FACT, not missing data: a version
       // pushed before the declaration existed is unenforced, which a reader must be able
       // to tell from a version that declares it calls nothing.
-      calls: parsed?.calls ?? null,
+      calls: dependsOn?.calls ?? null,
       // #3161: which apps may act for a person in this version, off its registry. Left out when the
       // version cannot say (`delegationsOf`: pushed before the field), which a reader keeps apart
       // from `[]`: it revokes on `[]` and must never revoke on a version that did not say.
@@ -14521,7 +14532,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // A5 (#3471): the broker decision the push recorded, reused the same way; none before it.
         ...(supplyBroker ? { supplyBroker: true } : {}),
         // #3491: what a request the broker relays may target, held by the relay binding's props.
-        ...(manifest.calls ? { calls: manifest.calls } : {}),
+        ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
@@ -14828,7 +14839,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         ...(supplyBroker ? { supplyBroker: true } : {}),
         // #3491: what a request the broker relays may target, held by the relay binding's props.
-        ...(manifest.calls ? { calls: manifest.calls } : {}),
+        ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(manifest.assets
@@ -16143,7 +16154,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ...(sweeper.supply ? { supplySweeper: true } : {}),
           ...(brokerSupply.supply ? { supplyBroker: true } : {}),
           // #3491: what a request the broker relays may target, held by the relay binding's props.
-          ...(manifest.calls ? { calls: manifest.calls } : {}),
+          ...relayCallsOf(manifest),
           ...(passesSupply.supply ? { supplyPasses: true } : {}),
           ...(facetSupply.supply ? { supplyScopeFacet: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
