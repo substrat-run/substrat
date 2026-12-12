@@ -7116,7 +7116,7 @@ export default {
             actor: SERVICE_ACTOR,
             ask: askStudioBuilder(c.env),
             resolveVerticalForScope: resolveVerticalForScopeFor(c.env),
-            hostnameDomain: platformBaseDomains(c.env)[0],
+            hostnameDomain: platformHostnameDomain(c.env),
             recordSignIns: c.env.SCOPE_SIGN_IN_RECORD === 'on',
             asTenant: async (tenant, path, init) =>
               app.fetch(
