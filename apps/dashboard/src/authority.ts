@@ -98,7 +98,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, StoreReadSettingsResult, StoreSettingsList, StoreSettingsWriteBody, StoreWriteSettingsResult, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { InstallReleaseNotice } from '@substrat-run/kernel';
@@ -120,6 +120,18 @@ function problemOf(body: string | undefined): { reason?: unknown; backups?: unkn
   } catch {
     return {};
   }
+}
+
+/**
+ * What a settings refusal's problem body carries beside its sentence (D-100): the store's own
+ * `storeCode`, and, on a conflict, the `revision` stored now (`null` when none is).
+ */
+export function storeSettingsExtensionsOf(body: string | undefined): { storeCode?: string; revision?: string | null } {
+  const { storeCode, revision } = problemOf(body) as { storeCode?: unknown; revision?: unknown };
+  return {
+    ...(typeof storeCode === 'string' ? { storeCode } : {}),
+    ...(typeof revision === 'string' || revision === null ? { revision } : {}),
+  };
 }
 
 /** The `reason` slug in a plane problem body (text), when it carries one. */
@@ -2481,6 +2493,33 @@ export class TenantNarrowedControlPlane {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/subjects/${encodeURIComponent(subjectId)}/access`, body);
   }
 
+  /**
+   * Every settings namespace one store of an app takes, each with its document, revision and the
+   * driver's `status`, in one call (D-100). The plane refuses a binding the version the app runs does
+   * not declare.
+   */
+  listStoreSettings(scopeId: ScopeId, binding: string): Promise<StoreSettingsList> {
+    return this.call(this.storeSettingsPath(scopeId, binding));
+  }
+
+  /** One namespace's document, its revision (both `null` when none is stored) and the driver's `status`. */
+  readStoreSettings(scopeId: ScopeId, binding: string, namespace: string): Promise<StoreReadSettingsResult> {
+    return this.call(this.storeSettingsPath(scopeId, binding, namespace));
+  }
+
+  /**
+   * Write one namespace's document as a compare-and-set on `ifRevision`. The plane records the write
+   * on the admin log under the signed-in member's name, which is why this seam's token carries them.
+   */
+  writeStoreSettings(scopeId: ScopeId, binding: string, namespace: string, write: StoreSettingsWriteBody): Promise<StoreWriteSettingsResult> {
+    return this.call(this.storeSettingsPath(scopeId, binding, namespace), { method: 'PUT', body: JSON.stringify(write) });
+  }
+
+  private storeSettingsPath(scopeId: ScopeId, binding: string, namespace?: string): string {
+    const base = `/tenants/${this.tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings`;
+    return namespace === undefined ? base : `${base}/${encodeURIComponent(namespace)}`;
+  }
+
   /** The scope's data as a dump — always the masked form from this seam. */
   exportScope(scopeId: ScopeId): Promise<ScopeDump & { masked: boolean }> {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/export`);
@@ -2498,7 +2537,7 @@ export class TenantNarrowedControlPlane {
     tables: ScopeDumpTable[],
     stores: ScopeStoreDump[],
     opts?: { sourceScopeId?: ScopeId },
-  ): Promise<{ restored: string; tables: number }> {
+  ): Promise<{ restored: string; tables: number; settingsDropped?: string[] }> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/restore`, {
       tenantId: this.tenantId,
       scopeId,

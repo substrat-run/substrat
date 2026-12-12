@@ -111,6 +111,7 @@ import { b64urlToBytes } from './b64.js';
 import { cachedTelemetry, telemetryKey, type TelemetryStore } from './telemetry-cache.js';
 import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMemberships, rememberNode, resolveAccountNode, resolveAccountView, resolveMemoFor, type PublishedTeams } from './account.js';
 import { TeamLimitRefused, teamLimitRefusal } from './team-limit.js';
+import { relayedStoreSettingsFailure, StoreSettingsRefused } from './store-settings.js';
 import { signClaim, verifyClaim, INVITE_TOKEN_PURPOSE, GITHUB_STATE_PURPOSE, CONNECT_LINK_PURPOSE } from './signed-token.js';
 import {
   resolveConnectRound,
@@ -2963,6 +2964,23 @@ async function subjectAccessIn(ctx: TeamContext, appScopeId: string, subjectId: 
   await dash.invoke('dashboard/authorize-subject-access', {});
   return controlPlaneFor(c.env, node.tenantId, node.principal)
     .subjectAccess(scopeId.parse(appRow.app_scope_id), subjectId, body);
+}
+
+/**
+ * One call of one store's settings (D-100): the owner/admin key first (D-74's door), then the plane,
+ * which checks the place, signs the call and records a write under the signed-in member's name. A
+ * 4xx refusal of the plane's is kept whole, so the page can show the driver's own sentence and tell a
+ * conflict from a refused document.
+ */
+async function storeSettingsIn<T>(ctx: TeamContext, appScopeId: string, call: (cp: TenantNarrowedControlPlane, app: ScopeId) => Promise<T>): Promise<T> {
+  const { c, node } = ctx;
+  const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
+  await dash.invoke('dashboard/authorize-store-settings', {});
+  try {
+    return await call(controlPlaneFor(c.env, node.tenantId, node.principal), scopeId.parse(appRow.app_scope_id));
+  } catch (e) {
+    throw relayedStoreSettingsFailure(e);
+  }
 }
 
 /** The helper checks restore permission before its safety copy and data replacement. */
@@ -6794,6 +6812,12 @@ const routeHandlers = {
   'dashboard/subject-access': async (ctx, { scopeId: app, subjectId, reference, requesterVerified }) =>
     subjectAccessIn(ctx, app, subjectId, { reference, requesterVerified }),
   'dashboard/restore-installed-app': async (ctx, { scopeId: app, tables, stores, sourceScopeId }) => restoreInstalledAppIn(ctx, app, tables, stores, sourceScopeId),
+  'dashboard/list-app-store-settings': async (ctx, { scopeId: app, binding }) =>
+    storeSettingsIn(ctx, app, (cp, scope) => cp.listStoreSettings(scope, binding)),
+  'dashboard/read-app-store-settings': async (ctx, { scopeId: app, binding, namespace }) =>
+    storeSettingsIn(ctx, app, (cp, scope) => cp.readStoreSettings(scope, binding, namespace)),
+  'dashboard/write-app-store-settings': async (ctx, { scopeId: app, binding, namespace, document, ifRevision }) =>
+    storeSettingsIn(ctx, app, (cp, scope) => cp.writeStoreSettings(scope, binding, namespace, { document, ifRevision })),
   'dashboard/app-peers': async (ctx, { scopeId: app }) => appPeersIn(ctx, app),
   'dashboard/switch-app-peer': async (ctx, { scopeId: app, vertical, to, reason }) => switchAppPeerIn(ctx, app, { vertical, to, reason }),
   'dashboard/set-app-peer-binding': async (ctx, { scopeId: app, vertical, targetScopeId }) => setAppPeerBindingIn(ctx, app, vertical, targetScopeId),
@@ -7426,6 +7450,8 @@ app.onError((err, c) => {
   if (err instanceof ExportBreakRefused) {
     return problem(c, 409, m, { exportBreaks: { affected: err.breaks } });
   }
+  // D-100: a store's settings refusal keeps the driver's sentence, its store code and a conflict's revision.
+  if (err instanceof StoreSettingsRefused) return problem(c, err.status, m, err.extensions);
   // D-88 (#3186): a new team refused for want of a card names the same reason the plane's change gate does.
   if (err instanceof TeamLimitRefused) return problem(c, 403, m, { reason: err.reason });
   // A ControlPlaneError carries the plane's OWN status. Honor it rather than letting the

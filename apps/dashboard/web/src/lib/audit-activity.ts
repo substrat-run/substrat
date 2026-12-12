@@ -32,9 +32,12 @@ const PAST: Record<string, string> = {
  * Actions whose sentence is written for them rather than tensed from the key, and the word that
  * joins the app's name. `subjectAccess` (D-74): a team member's download of one person's data is
  * the act every other member who can open Audit should be able to read for what it was.
+ * `setStoreSettings` (D-100): one row per write the plane signed, whatever came of it, which is
+ * why it says settings were sent and not that a store took them.
  */
 export const WRITTEN_SENTENCES: ReadonlyMap<string, { words: string; app: string }> = new Map([
   ['subjectAccess', { words: 'downloaded personal data about one person', app: 'from' }],
+  ['setStoreSettings', { words: 'sent new settings to a store', app: 'in' }],
 ]);
 
 /** An action key split into lower-case words: `bindScopeVersion` → `['bind', 'scope', 'version']`. */

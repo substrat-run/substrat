@@ -1,0 +1,7 @@
+---
+'@substrat-run/dashboard': minor
+'@substrat-run/dashboard-web': minor
+---
+
+The dashboard shows and changes the settings of an app's stores (D-100), on the scope's Data tab under Store settings: one section per store the app's version declares, a JSON editor per namespace with the revision it was read at, the driver's status, and the driver's refusal as it wrote it. A write that lost a race says so and offers to reload. The text is checked with the platform's own rules before it is sent. A new key, `dashboard:store-settings`, held by `owner` and `admin` as `dashboard:restore-app-data` is, is asked of the caller before the plane is called (`dashboard/authorize-store-settings`, which no staff session passes); a team that predates it gets it on its next request. The three routes are `GET` and `PUT` under `/apps/{scopeId}/stores/{binding}/settings`.
+Importing a backup now says, before the confirm, what it does to each store's settings: the backup holds no settings table, holds none for a namespace that is set now, holds another document than the one set now, or the release the store runs takes no settings, so the plane leaves the backup's out. The confirm then needs a second click, and after the import the page names the stores whose settings were left out (`settingsDropped`, which the restore route now answers). Audit › Activity reads a store settings write as "changed the settings of a store".

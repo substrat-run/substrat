@@ -39,6 +39,11 @@ import {
   brokerReceiverQueue,
   BROKER_QUEUE_MAX,
   defineRoutes,
+  storeReadSettingsResult,
+  storeSettingsList,
+  storeSettingsNamespace,
+  storeSettingsRevision,
+  storeWriteSettingsResult,
   subjectAccessBody,
   dnsRecord,
   edgeHealth,
@@ -981,6 +986,9 @@ export const appReleaseNoticeView = z.object({
   retirement: noticeVersion.extend({ retiresAt: z.string() }).nullable(),
 });
 
+/** A store's binding as a manifest declares it (the plane refuses any other with a 404 anyway). */
+const storeBindingName = z.string().regex(/^[A-Z][A-Z0-9_]*$/);
+
 /** The running version and an available update's, each with one document the plane holds for it. */
 const versionPairOf = <K extends string>(key: K) => {
   const side = z.object({ versionId: z.string().nullable(), version: z.string().nullable(), [key]: planeDocument });
@@ -1684,8 +1692,35 @@ export const dashboardRoutes = defineRoutes({
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
     }),
-    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string() }),
+    // `settingsDropped` (D-100): the stores whose settings the restore left out, because the release each
+    // runs takes none; absent when no store's were dropped.
+    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string(), settingsDropped: z.array(z.string()).optional() }),
     http: { method: 'POST', path: '/apps/{scopeId}/restore' },
+  },
+  // -- one store's settings (D-100): each route asks `dashboard:store-settings` of the caller first ------
+  'dashboard/list-app-store-settings': {
+    summary: "Every settings namespace one of this app's stores takes, with its document, revision and the driver's status",
+    input: z.object({ scopeId: z.string().min(1), binding: storeBindingName }),
+    output: storeSettingsList,
+    http: { method: 'GET', path: '/apps/{scopeId}/stores/{binding}/settings' },
+  },
+  'dashboard/read-app-store-settings': {
+    summary: "One settings namespace of one of this app's stores: its document, revision and the driver's status",
+    input: z.object({ scopeId: z.string().min(1), binding: storeBindingName, namespace: storeSettingsNamespace }),
+    output: storeReadSettingsResult,
+    http: { method: 'GET', path: '/apps/{scopeId}/stores/{binding}/settings/{namespace}' },
+  },
+  'dashboard/write-app-store-settings': {
+    summary: "Write one settings namespace of one of this app's stores, if it is still at the revision the writer read",
+    input: z.object({
+      scopeId: z.string().min(1),
+      binding: storeBindingName,
+      namespace: storeSettingsNamespace,
+      document: z.string().nullable(),
+      ifRevision: storeSettingsRevision.nullable(),
+    }).strict(),
+    output: storeWriteSettingsResult,
+    http: { method: 'PUT', path: '/apps/{scopeId}/stores/{binding}/settings/{namespace}' },
   },
 
   // -- app owner, members and identity (#2170) -------------------------------

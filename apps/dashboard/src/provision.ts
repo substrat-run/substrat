@@ -1353,7 +1353,7 @@ export async function restoreAppData(
     /** #1869: the scope the uploaded file says it came from, a hint for the grant re-point only. */
     sourceScopeId?: ScopeId;
   },
-): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string }> {
+): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string; settingsDropped?: string[] }> {
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   await scope.invoke('dashboard/authorize-restore', {});
   const safety = await snapshotApp(host, {
@@ -1367,13 +1367,16 @@ export async function restoreAppData(
     appScopeId: input.appScopeId,
     detail: `${input.tables.length} tables; safety copy ${safety.id}`,
   });
+  // D-100: the stores the plane staged without the settings table, because the release each runs
+  // takes none; the dashboard says so after the restore, as its warning did before.
+  let settingsDropped: string[] | undefined;
   if (input.controlPlane) {
-    await input.controlPlane.restoreScope(
+    settingsDropped = (await input.controlPlane.restoreScope(
       input.appScopeId,
       input.tables,
       input.stores ?? [],
       input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined,
-    );
+    ))?.settingsDropped;
   } else {
     // No schedule-switch re-assert here (#1674): a CP-less host has no directory, so no switch
     // is recorded to put back. The control-plane branch above restores through the route that does.
@@ -1392,7 +1395,12 @@ export async function restoreAppData(
       stores: input.stores ?? [],
     }, input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined);
   }
-  return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id };
+  return {
+    restored: input.appScopeId,
+    tables: input.tables.length,
+    safetyCopyId: safety.id,
+    ...(settingsDropped && settingsDropped.length > 0 ? { settingsDropped } : {}),
+  };
 }
 
 /** Long enough to notice a bad restore; short enough that safety copies self-reap. */

@@ -26,6 +26,8 @@ import { AppPeers } from './AppPeers';
 import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
 import { AppDeadLetters } from './AppDeadLetters';
+import { StoreSettings } from './StoreSettings';
+import { restoreSettingsWarnings, settingsDroppedSentence, type LiveStoreSettings } from '../../../src/restore-settings-warning';
 import { AppDeliveryQueue } from './AppDeliveryQueue';
 import { TenantLogs } from './ObservabilityPanels';
 import { AppHeader } from './AppHeader';
@@ -2595,8 +2597,43 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [pending, setPending] = useState<{ name: string; tables: DumpTable[]; stores: DumpStore[]; rows: number } | null>(null);
+  /** D-100: what the import would do to the stores' settings, in sentences; `null` while it is read, `[]` when nothing changes. */
+  const [warnings, setWarnings] = useState<string[] | null>(null);
+  /** The first click on the confirm, when there are warnings: the second one replaces the data. */
+  const [armed, setArmed] = useState(false);
+  /** For a moment after the first click the confirm holds, so a double-click is not both clicks. */
+  const [holding, setHolding] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // The warning reads each store's live settings (one list call per store) against the file's, once
+  // a file is chosen, and the confirm waits for it. A store whose settings cannot be read is warned about.
+  useEffect(() => {
+    setArmed(false);
+    setHolding(false);
+    if (!pending) {
+      setWarnings(null);
+      return;
+    }
+    if (DEV_MOCK) {
+      setWarnings([]);
+      return;
+    }
+    let live = true;
+    setWarnings(null);
+    storeSettingsWarningsFor(teamId, app.app_scope_id, pending.stores)
+      .then((w) => live && setWarnings(w))
+      .catch(() => live && setWarnings(['The stores of this app could not be read, so this cannot say what the import does to their settings.']));
+    return () => {
+      live = false;
+    };
+  }, [pending, teamId, app.app_scope_id]);
+  const needsSecondClick = (warnings?.length ?? 0) > 0;
+  const arm = () => {
+    setArmed(true);
+    setHolding(true);
+    setTimeout(() => setHolding(false), CONFIRM_HOLD_MS);
+  };
 
   const doExport = async () => {
     setExporting(true);
@@ -2652,7 +2689,8 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         setNote('Import is not available in the preview.');
       } else {
         const r = await teamApi(teamId).restoreInstalledApp({ scopeId: app.app_scope_id, tables: pending.tables, stores: pending.stores });
-        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data. The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.`);
+        const dropped = settingsDroppedSentence(r.settingsDropped, pending.stores);
+        setNote(`Imported ${r.tables} tables — the app now serves the uploaded data. The previous data lives on as preview ${shortId(r.safetyCopyId)} in the Previews tab.${dropped ? ` ${dropped}` : ''}`);
       }
       setPending(null);
     } catch (e) {
@@ -2684,10 +2722,10 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         open={pending !== null}
         title={`Replace ${app.name}’s data?`}
         danger
-        confirmLabel={restoring ? 'Importing…' : 'Replace data'}
-        confirmDisabled={restoring}
+        confirmLabel={restoring ? 'Importing…' : needsSecondClick ? (armed ? 'Confirm: replace data anyway' : 'Replace data anyway') : 'Replace data'}
+        confirmDisabled={restoring || warnings === null || holding}
         onCancel={() => setPending(null)}
-        onConfirm={doRestore}
+        onConfirm={() => (holding ? undefined : needsSecondClick && !armed ? arm() : doRestore())}
       >
         <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
           Importing <span style={{ fontFamily: 'var(--font-mono)' }}>{pending?.name}</span> ({pending?.tables.length} tables, {pending?.rows} rows):
@@ -2695,9 +2733,43 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
           <div>→ a preview of today’s data is created first (kept 7 days)</div>
           <div>→ a pseudonymized export restores fake names, emails and phones over real ones</div>
         </div>
+        {warnings === null && <div style={{ marginTop: 10, fontSize: 12.5, color: 'var(--text-tertiary)' }}>Checking what the import does to the stores’ settings…</div>}
+        {needsSecondClick && (
+          <div role="alert" style={{ marginTop: 10, background: 'var(--status-warning-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-warning-fg)', lineHeight: 1.6 }}>
+            <div style={{ fontWeight: 600 }}>Store settings</div>
+            {warnings!.map((message) => (
+              <div key={message}>→ {message}</div>
+            ))}
+            <div style={{ marginTop: 6 }}>{armed ? 'Click again to replace the data with these settings as they stand.' : 'Confirming asks once more, because of these.'}</div>
+          </div>
+        )}
       </Dialog>
     </div>
   );
+}
+
+/** How long the confirm holds after the first click of two, so a double-click is not both. */
+const CONFIRM_HOLD_MS = 1000;
+
+/**
+ * What importing a file does to the settings of each of the app's stores (D-100): the stores the version
+ * the app runs declares, each read with one list call, set against the settings the file carries. A
+ * store whose release takes none has an empty list, which is the case the plane's drop rule leaves the
+ * file's settings out for.
+ */
+async function storeSettingsWarningsFor(teamId: string, scopeId: string, backup: DumpStore[]): Promise<string[]> {
+  const view = await teamApi(teamId).getAppPermissions({ scopeId });
+  const bindings = (view.running.registry as { stores?: { binding: string }[] } | null)?.stores?.map((s) => s.binding) ?? [];
+  const reads = await Promise.allSettled(
+    bindings.map(async (binding): Promise<LiveStoreSettings> => ({ binding, namespaces: (await teamApi(teamId).listAppStoreSettings({ scopeId, binding })).namespaces })),
+  );
+  // One store that cannot be read is a warning of its own, beside the specific warnings of the others.
+  const live = reads.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  const unreadable = bindings.filter((_, i) => reads[i]!.status === 'rejected');
+  return [
+    ...restoreSettingsWarnings(live, backup).map((w) => w.message),
+    ...unreadable.map((binding) => `The settings of the store ${binding} could not be read, so this cannot say what the import does to them.`),
+  ];
 }
 
 /**
@@ -3697,6 +3769,8 @@ const DATA_SECTIONS = [
   { value: 'previews', label: 'Previews' },
   { value: 'export', label: 'Export & import' },
   { value: 'personal-data', label: 'Personal data' },
+  // D-100: the settings a store driver keeps, one section per store of the app.
+  { value: 'store-settings', label: 'Store settings' },
   // #3877: the broker's queue and its dead letter; the value stays, so a link to it still lands.
   { value: 'dead-letter', label: 'Delivery' },
 ];
@@ -3745,6 +3819,8 @@ export function Data({ teamId, app, section, onSection, canRestore, environment 
       {/* Owner and admin hold both restore and subject access, so the same hint draws both. */}
       {/* Keyed, so a package collected for one app never stays downloadable under another's heading. */}
       {section === 'personal-data' && <PersonalData key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} canRequest={canRestore} />}
+      {/* D-100: owner and admin hold the key to the store settings as they hold restore, so the same hint draws it. */}
+      {section === 'store-settings' && <StoreSettings key={`${teamId}/${app.app_scope_id}`} teamId={teamId} app={app} canManage={canRestore} />}
       {/* #3474: the broker's undelivered messages, with content — the same owner/admin hint as above. */}
       {/* #3877: what the broker still owes, above what it gave up on. */}
       {section === 'dead-letter' && (

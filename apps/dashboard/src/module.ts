@@ -95,6 +95,13 @@ export const DASHBOARD_PERM = {
    * content is the tenant's data in the app's own words, and a resend re-runs a delivery.
    */
   manageDeadLetters: dashboardKey('dashboard:manage-dead-letters'),
+  /**
+   * Read and change the settings of an app's stores (D-100): the document a store driver keeps for
+   * one of its namespaces, such as a search index's start and cap. Owner and admin only, as restore
+   * is: restoring an app's data already replaces every store of the scope, and a setting changes
+   * less than that. A read and a write need the same key.
+   */
+  storeSettings: dashboardKey('dashboard:store-settings'),
 };
 
 /**
@@ -110,8 +117,8 @@ export const DASHBOARD_PERM = {
  * but cannot manage the team or replace an app's data; `viewer` is read-only.
  */
 export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
-  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
-  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   // A member runs the apps, so triaging what they do wrong is theirs too; a viewer only reads.
   member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings],
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
@@ -156,6 +163,10 @@ export const dashboardManifest = moduleManifest.parse({
     {
       key: 'dashboard:manage-dead-letters',
       description: 'Read an app’s undelivered messages with their content, and resend or discard them',
+    },
+    {
+      key: 'dashboard:store-settings',
+      description: 'Read and change the settings of an app’s stores',
     },
   ],
   // #1184: a removal is asked of the kernel's membership executor, as an add is by the invites engine.
@@ -868,6 +879,13 @@ const authorizeDeadLettersOp = checkOnly(DASHBOARD_PERM.manageDeadLetters);
 /** Whether the caller may read the team's lake events (#1334). The read is the plane's. */
 const authorizeEventLakeReadOp = checkOnly(DASHBOARD_PERM.readEventLake);
 const authorizeRewindOp = checkOnly(DASHBOARD_PERM.provisionApp);
+
+/**
+ * Whether the caller may read or change the settings of an app's stores (D-100), asked before the
+ * plane is called (D-74's door). The read, the write and the admin row naming the member are the
+ * plane's. A read and a write need the same key.
+ */
+const authorizeStoreSettingsOp = checkOnly(DASHBOARD_PERM.storeSettings);
 
 const resumeAppInput = z.object({ appScopeId: z.string().min(1) });
 
@@ -1976,6 +1994,7 @@ export const DASHBOARD_PERMISSIONS = [
   DASHBOARD_PERM.readEventLake,
   DASHBOARD_PERM.subjectAccess,
   DASHBOARD_PERM.manageDeadLetters,
+  DASHBOARD_PERM.storeSettings,
 ] as const;
 
 export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
@@ -2084,6 +2103,15 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     summary: 'Answer whether the caller may rewind an app to a migration bookmark',
     permission: DASHBOARD_PERM.provisionApp,
     output: ok,
+  },
+  'dashboard/authorize-store-settings': {
+    summary: 'Answer whether the caller may read and change the settings of an app’s stores',
+    permission: DASHBOARD_PERM.storeSettings,
+    output: ok,
+    // The route behind this door writes at the plane, which this dashboard calls with the person's
+    // own name and no session stamp: under a staff session (read-only or write) the write would
+    // read as the member's own. So no session passes it, and staff reach the plane's routes directly.
+    impersonation: 'refused',
   },
   'dashboard/mark-app-failed': {
     summary: 'Mark an app’s install failed',
@@ -2344,6 +2372,7 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-subject-access': authorizeSubjectAccessOp,
     'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
+    'dashboard/authorize-store-settings': authorizeStoreSettingsOp,
     'dashboard/mark-app-failed': markAppFailedOp,
     'dashboard/record-install-step': recordInstallStepOp,
     'dashboard/install-steps': installStepsOp,

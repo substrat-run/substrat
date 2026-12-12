@@ -1233,6 +1233,13 @@ export interface DashboardClient {
   listAppSnapshots(input: { scopeId: string }): Promise<({ id: string; kind: string; forkedFrom: string | null; forkedAt: string | null; expiresAt: string | null; verticalVersionId: string | null; createdAt: string; url?: string | null })[]>;
 
   /**
+   * Every settings namespace one of this app's stores takes, with its document, revision and the driver's status
+   *
+   * `GET /apps/{scopeId}/stores/{binding}/settings` — `dashboard/list-app-store-settings`
+   */
+  listAppStoreSettings(input: { scopeId: string; binding: string }): Promise<{ namespaces: ({ namespace: string; document: string | null; revision: string | null; status?: string })[] }>;
+
+  /**
    * The tables in one of this team's app scopes
    *
    * `GET /apps/{scopeId}/tables` — `dashboard/list-app-tables`
@@ -1494,6 +1501,13 @@ export interface DashboardClient {
   readAppInvocation(input: { scopeId: string; invocationId: string; limit?: number }): Promise<{ events: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null; entitySeq?: number | null })[]; truncated: boolean }>;
 
   /**
+   * One settings namespace of one of this app's stores: its document, revision and the driver's status
+   *
+   * `GET /apps/{scopeId}/stores/{binding}/settings/{namespace}` — `dashboard/read-app-store-settings`
+   */
+  readAppStoreSettings(input: { scopeId: string; binding: string; namespace: string }): Promise<{ document: string | null; revision: string | null; status?: string }>;
+
+  /**
    * A bounded page of one of this app scope's tables
    *
    * `GET /apps/{scopeId}/tables/{table}` — `dashboard/read-app-table`
@@ -1596,7 +1610,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/restore` — `dashboard/restore-installed-app`
    */
-  restoreInstalledApp(input: { tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; stores?: { binding: string; driver: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; kind?: never }[]; scopeId: string; sourceScopeId?: unknown }): Promise<{ restored: string; tables: number; safetyCopyId: string }>;
+  restoreInstalledApp(input: { tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; stores?: { binding: string; driver: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; kind?: never }[]; scopeId: string; sourceScopeId?: unknown }): Promise<{ restored: string; tables: number; safetyCopyId: string; settingsDropped?: string[] }>;
 
   /**
    * Finish the install of an app stuck provisioning, in place (409 unless it is)
@@ -1802,6 +1816,13 @@ export interface DashboardClient {
   verifyDomain(input: { hostname: string }): Promise<{ hostname: string; status: string; statusNote?: string | null; validationRecords?: ({ type: string; name: string; value: string; status?: string | null })[] }>;
 
   /**
+   * Write one settings namespace of one of this app's stores, if it is still at the revision the writer read
+   *
+   * `PUT /apps/{scopeId}/stores/{binding}/settings/{namespace}` — `dashboard/write-app-store-settings`
+   */
+  writeAppStoreSettings(input: { scopeId: string; binding: string; namespace: string; document: string | null; ifRevision: string | null }): Promise<{ revision: string | null; changed: boolean }>;
+
+  /**
    * Write an AI explanation of one of this team's findings from its evidence
    *
    * `POST /findings/{id}/explanation` — `dashboard/write-finding-explanation`
@@ -1965,6 +1986,8 @@ export const reads = {
   listAppMigrations: read("dashboard/list-app-migrations", "listAppMigrations"),
   /** The archive forks of one of this team's apps, newest first */
   listAppSnapshots: read("dashboard/list-app-snapshots", "listAppSnapshots"),
+  /** Every settings namespace one of this app's stores takes, with its document, revision and the driver's status */
+  listAppStoreSettings: read("dashboard/list-app-store-settings", "listAppStoreSettings"),
   /** The tables in one of this team's app scopes */
   listAppTables: read("dashboard/list-app-tables", "listAppTables"),
   /** One page of this team's apps, newest first */
@@ -2025,6 +2048,8 @@ export const reads = {
   readAppHistory: read("dashboard/read-app-history", "readAppHistory"),
   /** The events emitted by one invocation in this app scope */
   readAppInvocation: read("dashboard/read-app-invocation", "readAppInvocation"),
+  /** One settings namespace of one of this app's stores: its document, revision and the driver's status */
+  readAppStoreSettings: read("dashboard/read-app-store-settings", "readAppStoreSettings"),
   /** A bounded page of one of this app scope's tables */
   readAppTable: read("dashboard/read-app-table", "readAppTable"),
   /** This team's month against its free allowance, at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027 */
@@ -2314,6 +2339,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/migrations`, "GET", undefined, omit(input, ["scopeId"])),
     listAppSnapshots: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/snapshots`, "GET", undefined, omit(input, ["scopeId"])),
+    listAppStoreSettings: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/stores/${encodeURIComponent(String(input.binding))}/settings`, "GET", undefined, omit(input, ["scopeId","binding"])),
     listAppTables: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/tables`, "GET", undefined, omit(input, ["scopeId"])),
     listApps: (input: Args) =>
@@ -2388,6 +2415,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/history`, "GET", undefined, omit(input, ["scopeId"])),
     readAppInvocation: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/invocation`, "GET", undefined, omit(input, ["scopeId"])),
+    readAppStoreSettings: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/stores/${encodeURIComponent(String(input.binding))}/settings/${encodeURIComponent(String(input.namespace))}`, "GET", undefined, omit(input, ["scopeId","binding","namespace"])),
     readAppTable: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/tables/${encodeURIComponent(String(input.table))}`, "GET", undefined, omit(input, ["scopeId","table"])),
     readBillingAllowance: (input: Args) =>
@@ -2476,6 +2505,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/verify`, "POST", omit(input, ["scopeId","provider"]), undefined),
     verifyDomain: (input: Args) =>
       send(`/domains/${encodeURIComponent(String(input.hostname))}/verify`, "POST", omit(input, ["hostname"]), undefined),
+    writeAppStoreSettings: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/stores/${encodeURIComponent(String(input.binding))}/settings/${encodeURIComponent(String(input.namespace))}`, "PUT", omit(input, ["scopeId","binding","namespace"]), undefined),
     writeFindingExplanation: (input: Args) =>
       send(`/findings/${encodeURIComponent(String(input.id))}/explanation`, "POST", omit(input, ["id"]), undefined),
     writeProcessNote: (input: Args) =>

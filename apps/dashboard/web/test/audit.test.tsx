@@ -132,6 +132,10 @@ describe('audit activity derivations (#1825)', () => {
     expect(entrySentence({ action: 'subjectAccess', scopeId: 'a' }, appName)).toBe('downloaded personal data about one person from Acme HR');
   });
 
+  it('reads a store settings write as the act it was, in the app it was made in (D-100)', () => {
+    expect(entrySentence({ action: 'setStoreSettings', scopeId: 'a' }, appName)).toBe('sent new settings to a store in Acme HR');
+  });
+
   it('leaves an action it does not know untensed, and labelled', () => {
     expect(actionWords('frobnicateScope')).toBe('admin action: frobnicate scope');
     // #2401: a verb named like an Object.prototype key is one it does not know, not Object's.
