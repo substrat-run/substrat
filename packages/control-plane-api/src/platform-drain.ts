@@ -24,6 +24,8 @@ import {
   tenantId as tenantIdSchema,
   provisionSiblingPayload,
   provisionChildPayload,
+  provisionedScopeIdOf,
+  childSiblingRefusal,
   archiveScopePayload,
   callsDeclares,
   peerInvokePayload,
@@ -1022,7 +1024,7 @@ async function provisionScopeBeside(
     return {
       ok: false,
       status: 409,
-      error: `scope ${input.parentScopeId} is a child of ${parent.parentScopeId}: its siblings are provisioned by its parent, through provision-child`,
+      error: childSiblingRefusal(input.parentScopeId, parent.parentScopeId),
     };
   }
   // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
@@ -1121,10 +1123,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
     // The sibling's own input, checked before `provisionSiblingScope` writes its row, by the rules
     // that write applies: one it would refuse settles here and leaves no row behind.
     const checked = checkedBeforeWrites(() => {
-      const scopeId =
-        prior && typeof prior === 'object' && 'scopeId' in prior
-          ? scopeIdSchema.parse((prior as { scopeId: string }).scopeId)
-          : scopeIdSchema.parse(ulid());
+      const scopeId = provisionedScopeIdOf(prior, ulid);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1167,10 +1166,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     const payload = parsed.data;
     const prior = request.result;
     const checked = checkedBeforeWrites(() => {
-      const scopeId =
-        prior && typeof prior === 'object' && 'scopeId' in prior
-          ? scopeIdSchema.parse((prior as { scopeId: string }).scopeId)
-          : scopeIdSchema.parse(ulid());
+      const scopeId = provisionedScopeIdOf(prior, ulid);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1186,7 +1182,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         return {
           status: 'failed',
           result: { scopeId },
-          error: `scope ${ctx.scopeId} is a child of ${drained.parentScopeId}: its siblings are provisioned by its parent, through provision-child`,
+          error: childSiblingRefusal(ctx.scopeId, drained.parentScopeId),
         };
       }
       const home = await deps.host.admin.homeScopeOf(deps.actor, ctx.tenantId, drained.vertical);

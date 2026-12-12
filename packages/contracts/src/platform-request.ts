@@ -262,6 +262,48 @@ export type ProvisionChildPayload = z.infer<typeof provisionChildPayload>;
 export const PROVISION_CHILD_KIND = 'provision-child';
 
 /**
+ * The scope a `provision-sibling` or `provision-child` request makes (K-31, two phases): the id an
+ * earlier pass minted and recorded in the request's `result`, so a retry provisions the same scope,
+ * or `mint()`'s on the first pass. One rule for every drain that fulfils one: the control plane's,
+ * and `substrat serve`'s (#4592), which carries no kernel and so passes its own minter.
+ */
+export function provisionedScopeIdOf(prior: unknown, mint: () => string): z.infer<typeof scopeId> {
+  return scopeId.parse(prior && typeof prior === 'object' && 'scopeId' in prior ? (prior as { scopeId: unknown }).scopeId : mint());
+}
+
+/** #2995 (K-64): a child's siblings are its parent's to provision, so a child asking for one is refused in these words. */
+export const childSiblingRefusal = (scopeId: string, parentScopeId: string): string =>
+  `scope ${scopeId} is a child of ${parentScopeId}: its siblings are provisioned by its parent, through provision-child`;
+
+/** #2995 (K-64): children are one level deep, so a child named as a parent is refused in these words. */
+export const childAsParentRefusal = (parentScopeId: string): string =>
+  `scope ${parentScopeId} is a child itself, and children are one level deep`;
+
+/**
+ * What an app's `/internal/provision` answer left unfixed, or null when it fixed everything it was
+ * asked to: a typed scope is provisioned only once the app answers back its type (#2993), a child
+ * only once it answers back its parent (#2995), because an app built on packages older than either
+ * ignores the field and answers 201 without it. One check for every caller of the door: the control
+ * plane's vertical client, and `substrat serve` (#4592).
+ */
+export function provisionAnswerShortfall(
+  asked: { scopeId: string; scopeType?: string; childOf?: string },
+  answer: unknown,
+): string | null {
+  const body = (answer && typeof answer === 'object' ? answer : {}) as Record<string, unknown>;
+  if (asked.scopeType !== undefined && body['scopeType'] !== asked.scopeType) {
+    return (
+      `the app did not fix scope ${asked.scopeId} as a '${asked.scopeType}' scope (its answer named ` +
+      `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`
+    );
+  }
+  if (asked.childOf !== undefined && body['childOf'] !== asked.childOf) {
+    return `the app did not fix scope ${asked.scopeId} as a child of ${asked.childOf}; it predates child scopes — redeploy it`;
+  }
+  return null;
+}
+
+/**
  * The `archive-scope` intent kind (multi-scope-manyfold.md) — a vertical asking the platform to
  * archive a sibling scope (retiring a Manyfold "site"). The target must belong to the same tenant
  * and vertical as the scope that enqueued the intent; the platform verifies that against its

@@ -10,6 +10,7 @@
  * type running every registered module, as every host does today.
  */
 import {
+  childAsParentRefusal,
   HOME_SCOPE_TYPE,
   SCOPE_TYPE_NAME,
   scopeTypesOfManifestJson,
@@ -283,7 +284,7 @@ export function childScopeRefusal(
     return substratError('conflict', `scope ${parentScopeId} is a copy, and a copy holds no children`);
   }
   if (parent.parentScopeId !== null) {
-    return substratError('validation_failed', `scope ${parentScopeId} is a child itself, and children are one level deep`);
+    return substratError('validation_failed', childAsParentRefusal(parentScopeId));
   }
   const allowed = plan.declared ? plan.children.get(parent.type) : undefined;
   if (!allowed?.has(child.type)) {
