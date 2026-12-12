@@ -641,7 +641,6 @@ import {
   redactSecrets,
   redactSecretText,
   moduleLog,
-  type ModuleLog,
   asyncInvocationId,
   asyncLinePass,
   type AsyncLinePass,
@@ -664,18 +663,18 @@ import {
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileAt } from '@substrat-run/kernel';
 import {
-  EVERY_TABLE, OutsideStopped, WriteNotes, changesSchema, emptyRecord, isRefusalCode, markOf, recordStatement, refusalText, schemaOf, tablesNamed,
-  tablesWritten, textMarks, type AnswerKind, type CheckedAt, type LiveMark, type ReadRecord, type SchemaRow, type ScopeSchema,
+  EVERY_TABLE, OutsideStopped, WriteNotes, changesSchema, emptyRecord, recordStatement, schemaOf, tablesNamed,
+  tablesWritten, textMarks, type CheckedAt, type ReadRecord, type SchemaRow, type ScopeSchema,
   type TableSet, type TextMarks,
 } from '@substrat-run/kernel';
 import {
-  pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON, READ_SIGNALS_VERSION, readTableSchema, stillClean,
-  type PageSignal, type ReadSignalLimits, type ReadTable, type ScopeSignal,
+  READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON, READ_SIGNALS_VERSION, readTableSchema, stillClean,
+  type ReadSignalLimits, type ReadTable,
 } from '@substrat-run/kernel';
+import { READS_TAG } from './read-signals.js';
 import {
-  Allowance, applyWatches, commitMayRun, framesOf, GivenAnswers, Latency, READS_TAG, readKeyOf, socketStateOf,
-  type SocketState, type WatchState,
-} from './read-signals.js';
+  judgeReadAnswers, ReadSignalSession, socketStateOf, type SignalSocket, type SocketState, type WatchedCheck,
+} from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
 import type {
@@ -2145,53 +2144,6 @@ function markOutsideMembers(ctx: OperationContext, outside: (what: string) => vo
   }
 }
 
-/** One watched read, checked (#4361 row 6). `tables` and `checkedAt` never leave the scope. */
-export interface WatchedCheck {
-  readonly id: string;
-  readonly kind: AnswerKind | 'later';
-  /** The answer's token, a refusal's included; null where the read gave no answer to compare. */
-  readonly token: string | null;
-  /** The answer is not the one the page holds: what makes a pass send `stale`. */
-  readonly changed: boolean;
-  /** Null for a read that did not run (`later`): it taught nothing. */
-  readonly mark: LiveMark | null;
-  readonly tables: TableSet;
-  readonly checkedAt: CheckedAt;
-  /** `ctx.now()` the run held. */
-  readonly at: string;
-  /** It used the time, or a grant that expires later. */
-  readonly clock: boolean;
-  /** It reached outside the scope. */
-  readonly outside: boolean;
-  /** Rows it read. Past a turn a commit does not run it, and its mark is `poll`. */
-  readonly rows: number;
-}
-
-const MARK_ORDER: readonly LiveMark[] = ['full', 'partly', 'poll'];
-
-/**
- * #4361 row 7: one person's answer to a read run once for many (RFC live-client §8), from the run and
- * that person's own check. It read what both read, used the clock or the outside if either did, and its
- * mark is the worse of the two. It counts as checked where the person's check was, which ran first, so a
- * write between the two makes it suspect again rather than clean.
- */
-function sharedAnswer(answer: WatchedCheck, own: WatchedCheck, watch: { readonly have: string | null }): WatchedCheck {
-  const tables: TableSet =
-    answer.tables === EVERY_TABLE || own.tables === EVERY_TABLE ? EVERY_TABLE : new Set([...answer.tables, ...own.tables]);
-  const mark = MARK_ORDER[Math.max(MARK_ORDER.indexOf(answer.mark!), MARK_ORDER.indexOf(own.mark!))]!;
-  return {
-    ...answer,
-    id: own.id,
-    changed: answer.token !== null && answer.token !== watch.have,
-    mark,
-    tables,
-    checkedAt: own.checkedAt,
-    at: own.at,
-    clock: answer.clock || own.clock,
-    outside: answer.outside || own.outside,
-  };
-}
-
 /** A batched read's answer as it crosses to the coordinator: an error as data, so it keeps its code (#113). */
 export type TogetherAnswerWire =
   | Exclude<TogetherAnswer, { error: unknown }>
@@ -2374,20 +2326,6 @@ function addedBelow(object: object, name: string, base: object): boolean {
   return false;
 }
 
-/**
- * A signal socket as a message and a pass see it (#4361 row 9): the object's own WebSocket, or one the
- * facet's supervisor holds, whose frames, state and close go back in the facet's answer.
- */
-interface SignalSocket {
-  /** Its state, or null when it holds none (the caller then closes it). */
-  state(): SocketState | null;
-  /** Which tables each watch's last run read. In memory: a sleep forgets it. */
-  tables(): Map<string, TableSet>;
-  /** Send frames, then keep the state: a pass cut off before this is done again. */
-  send(frames: readonly ScopeSignal[], state: SocketState): void;
-  close(code: number, reason: string): void;
-}
-
 /** What one turn of a held socket collects, for the facet's answer (`ReadsSocketTurn`). */
 function heldTurn(): { state: SocketState | null; frames: string[]; close?: { code: number; reason: string } } {
   return { state: null, frames: [] };
@@ -2410,10 +2348,6 @@ function closeQuietly(ws: Pick<WebSocket, 'close'>, code: number, reason: string
 /** #4361 row 6: where the read tables of open signal sockets are kept, and how many. */
 const READ_TABLES_KEY = 'substrat:read-tables';
 const READ_TABLES_KEPT = 8;
-/** Reads one turn of a pass runs together, and what a turn is taken to cost (RFC §8: about 20 ms). */
-const PASS_TURN_READS = 8;
-const PASS_TURN_MS = 20;
-
 /** Close a live socket whose session has ended (#938). */
 function closeSessionEnded(ws: Pick<WebSocket, 'close'>): void {
   try {
@@ -2723,22 +2657,19 @@ function scopeClass(
     private webSocketMessagesHandled = 0;
     /** #4361 row 6: the signal socket's limits. A field so a test may shorten them. */
     protected readSignalLimits: ReadSignalLimits = READ_SIGNAL_LIMITS;
-    /** The answers just given over HTTP, so a `have` naming one costs no run. */
-    private readonly givenAnswers = new GivenAnswers();
-    /** Rows each person's own asks cost this minute. */
-    private readonly signalAllowance = new Allowance(READ_SIGNAL_LIMITS.personRowsPerMinute);
-    /** Commit to signal, over the last passes. */
-    private readonly signalLatency = new Latency();
-    /** The shadow phase's counts (RFC §7): changes a poll found that no signal announced, and wrong notes. */
-    private readonly signalShadow = { missed: 0, defects: 0 };
-    /** The queued pass, or null. */
-    private passTimer: ReturnType<typeof setTimeout> | null = null;
-    /** When the first write no pass has looked at yet happened, in ms. */
-    private firstUnsignalled: number | null = null;
-    /** The rest after a costly pass, so passes take a tenth of the scope (RFC §8). */
-    private passRest = 0;
-    /** Messages and passes, one at a time: each reads a socket's attachment and writes it back. */
-    private signalChain: Promise<void> = Promise.resolve();
+    /** #4591: the signal sockets' session; the kernel's, so both adapters answer a page the same way. */
+    readonly signals: ReadSignalSession = new ReadSignalSession({
+      on: () => this.signalsOn(),
+      refused: () => this.signalsRefused(),
+      version: () => this.env.SUBSTRAT_VERSION_ID ?? null,
+      limits: () => this.readSignalLimits,
+      tableOf: (hash) => this.readTableOf(hash),
+      check: (state, reads, entitlements, run) => this.runWatched(state, reads, entitlements, run),
+      clean: (at, tables) => stillClean(at, tables, this.revision.notesNow ?? new WriteNotes('asleep'), this.revision.revisionNow()),
+      sharesAnswer: (operation) => this.operationSharedCheck.has(operation) && !this.guards.has(operation),
+      // A facet holds no socket: its supervisor does, and asks it for each message and pass (row 9).
+      sockets: () => (runtime === 'facet' ? [] : this.readsSockets().map((ws) => this.objectSocket(ws))),
+    });
     /** Which tables each watch's last run read, per socket. In memory: a sleep forgets it. */
     private readonly watchTables = new WeakMap<WebSocket, Map<string, TableSet>>();
     /** #4361 row 9: the same for the sockets a facet's supervisor holds, by their tag. */
@@ -4571,7 +4502,7 @@ function scopeClass(
             // own answer is remembered for the `have` that names it. Asks are charged to an allowance.
             const signals = this.signalsOn();
             const own = signals && impersonation === undefined && delegated === undefined && doorInstance === undefined;
-            if (signals && !this.signalAllowance.open(principal, Date.now())) {
+            if (signals && !this.signals.mayAsk(principal)) {
               throw substratError('rate_limited', 'this person has asked for more rows this minute than a scope answers; ask again shortly');
             }
             const notes = signals ? this.revision.startNotes() : null;
@@ -4585,8 +4516,8 @@ function scopeClass(
             if (checkedAt) {
               const checked = await this.judgeAnswers(reads, answers, ran.records, ran.rows, ran.at, checkedAt);
               for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
-              this.signalAllowance.charge(principal, [...ran.rows.values()].reduce((sum, n) => sum + n, 0), Date.now());
-              if (own) this.rememberGiven(principal, reads, checked);
+              this.signals.charge(principal, [...ran.rows.values()].reduce((sum, n) => sum + n, 0));
+              if (own) this.signals.rememberGiven(principal, reads, checked);
             }
             // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
             const subject: CheckSubject = { kind: 'principal', id: principal };
@@ -4817,35 +4748,7 @@ function scopeClass(
         this.facetWrites++;
         return;
       }
-      if (!this.signalsOn()) return;
-      if (this.passTimer !== null) {
-        this.firstUnsignalled ??= Date.now();
-        return;
-      }
-      if (this.readsSockets().length === 0) return;
-      this.firstUnsignalled ??= Date.now();
-      this.schedulePass(this.passDelay());
-    }
-
-    /** The wait before the next pass. */
-    private passDelay(): number {
-      return Math.max(this.readSignalLimits.passEveryMs, this.passRest);
-    }
-
-    /** Queue one pass, unless one is queued. Commits before it share it. */
-    private schedulePass(delay: number): void {
-      if (this.passTimer !== null) return;
-      this.passTimer = setTimeout(() => {
-        this.passTimer = null;
-        this.signalWork(() => this.signalPass()).catch((err) => console.error('substrat: read signals pass failed', err));
-      }, delay);
-    }
-
-    /** Run `fn` after every message and pass before it. */
-    private signalWork(fn: () => Promise<void>): Promise<void> {
-      const next = this.signalChain.then(fn, fn);
-      this.signalChain = next.catch(() => undefined);
-      return next;
+      this.signals.noteWrite();
     }
 
     /** The scope's own refusal to be reached, as `assertLive` reads it: a suspended scope closes its sockets. */
@@ -4975,124 +4878,27 @@ function scopeClass(
       return table;
     }
 
-    /** Whether a watch still holds without a run: the notes, or after a sleep an unmoved revision. */
-    private watchClean(watch: WatchState, tables: ReadonlyMap<string, TableSet>): boolean {
-      const notes = this.revision.notesNow ?? new WriteNotes('asleep');
-      return stillClean(watch.at, tables.get(watch.id) ?? EVERY_TABLE, notes, this.revision.revisionNow());
-    }
-
     /** Close every signal socket: before a rewind or a load turns the revision back. */
     private closeReadsSockets(code: number, reason: string): void {
       for (const ws of this.readsSockets()) closeQuietly(ws, code, reason);
     }
 
-    /** A message on a signal socket: `watch`, `unwatch` and `have` (`pageSignalSchema`). */
+    /** A message on a signal socket: `watch`, `unwatch` and `have` (`pageSignalSchema`), decided by the session. */
     private async onReadsMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
       if (message === 'ping') {
         ws.send('pong');
         return;
       }
-      const signal = this.pageSignalOf(message);
-      if ('code' in signal) return closeQuietly(ws, signal.code, signal.reason);
-      const sock = this.objectSocket(ws);
-      await this.signalWork(async () => {
-        if (await this.applyPageSignal(sock, signal)) this.schedulePass(this.passDelay());
-      });
+      await this.signals.message(this.objectSocket(ws), message);
     }
 
-    /** A signal message read, or the close it earns. */
-    private pageSignalOf(message: string | ArrayBuffer): PageSignal | { code: number; reason: string } {
-      if (typeof message !== 'string' || message.length > this.readSignalLimits.messageBytes) {
-        return { code: 1009, reason: 'a signal message is JSON text of at most 32 kB' };
-      }
-      let signal: PageSignal;
-      try {
-        signal = pageSignalSchema.parse(JSON.parse(message));
-      } catch {
-        return { code: 1007, reason: 'an unreadable signal message' };
-      }
-      if (signal.v !== READ_SIGNALS_VERSION) {
-        return { code: READ_SIGNAL_CLOSE.reload, reason: `this app speaks v${READ_SIGNALS_VERSION}; reload when you can` };
-      }
-      return signal;
-    }
-
-    /** Apply a page's message to its socket. Answers whether a pass is due. */
-    private async applyPageSignal(sock: SignalSocket, signal: PageSignal): Promise<boolean> {
-      const state = sock.state();
-      if (!state) return (sock.close(READ_SIGNAL_CLOSE.again, 'this socket holds no state; open another'), false);
-      if (!this.signalsOn()) return (sock.close(READ_SIGNAL_CLOSE.poll, 'signals for reads are off on this scope; poll instead'), false);
-      if (this.signalsRefused()) return (sock.close(READ_SIGNAL_CLOSE.poll, 'this scope is not active; poll instead'), false);
-      if (Date.now() - state.opened >= this.readSignalLimits.lifeMs) return (await this.closeAtEnd(sock, state), false);
-      const table = await this.readTableOf(state.table);
-      if (!table) return (sock.close(READ_SIGNAL_CLOSE.again, 'this socket’s reads are forgotten; open another'), false);
-      const tables = sock.tables();
-      for (const id of [...(signal.unwatch ?? []), ...(signal.watch ?? []).map((w) => w.id)]) tables.delete(id);
-      const { run, polled } = applyWatches(state, signal, table, this.readSignalLimits);
-      const out = { watching: polled.map((id) => ({ id, live: 'poll' as LiveMark })), stale: [] as string[] };
-      let pass = false;
-
-      // A new watch is run now, as if the page had asked, with the clock as it is: an outside reach is allowed.
-      if (run.length > 0 && this.signalAllowance.open(state.principal, Date.now())) {
-        const checked = await this.runWatches(state, table, run, { stopOutside: false });
-        for (const check of checked ?? []) {
-          this.signalAllowance.charge(state.principal, check.rows, Date.now());
-          this.applyCheck(run[Number(check.id)]!, check, tables, out);
-        }
-      }
-      if (run.some((w) => w.at === null)) pass = true;
-
-      for (const named of signal.have ?? []) {
-        const watch = state.watches.find((w) => w.id === named.id);
-        if (!watch) continue;
-        watch.have = named.token;
-        delete watch.owed;
-        const given = this.givenAnswers.recall(state.principal, named.token, readKeyOf(watch.operation, watch.input, watch.pages));
-        if (given) {
-          const before = watch.mark;
-          watch.seen = named.token;
-          watch.mark = given.mark;
-          watch.at = given.checkedAt;
-          watch.clock = given.clock;
-          watch.outside = given.outside;
-          watch.usesClock = given.usesClock;
-          tables.set(watch.id, given.tables);
-          if (given.mark !== before) out.watching.push({ id: watch.id, live: given.mark });
-          if (commitMayRun(watch, false) && !this.watchClean(watch, tables)) pass = true;
-        } else if (watch.seen !== named.token) {
-          // Not an answer the scope remembers: checked at none, so the next pass runs it.
-          watch.at = null;
-          pass = true;
-        } else if (commitMayRun(watch, false) && !this.watchClean(watch, tables)) {
-          // The answer the scope last saw, with a commit since that no pass ran while the page owed
-          // the read (#4577): run it now, or the page holds an old answer until the next commit.
-          pass = true;
-        }
-      }
-      sock.send(framesOf(out.watching, out.stale), state);
-      return pass;
-    }
-
-    /** Run watches as the socket's person, rolled back. Null when the run failed as a whole. */
-    private async runWatches(
+    /** The session's run of watched reads (`ReadSignalHost.check`): `checkWatched` as the socket's person. */
+    private async runWatched(
       state: SocketState,
-      table: ReadTable,
-      watches: readonly WatchState[],
+      reads: TogetherRead[],
+      entitlements: Record<string, string>,
       watch: { readonly stopOutside: boolean; readonly clock?: string; readonly checkOnly?: boolean },
     ): Promise<WatchedCheck[] | null> {
-      // A check is made once, whatever the pages. Its refusal is compared with the one the page holds.
-      const reads: TogetherRead[] = watches.map((w, i) => ({
-        id: String(i),
-        operation: w.operation,
-        ...(w.input === undefined ? {} : { input: w.input }),
-        ...(w.pages === undefined || watch.checkOnly ? {} : { pages: w.pages }),
-        ...(w.have === null ? {} : { have: w.have }),
-      }));
-      const entitlements: Record<string, string> = {};
-      for (const w of watches) {
-        const key = table[w.operation]?.entitlement;
-        if (key !== undefined) entitlements[w.operation] = key;
-      }
       const result = await this.checkWatched(
         state.principal, state.tenantId, state.scopeId, reads, entitlements, watch, undefined, state.email, undefined, undefined,
       );
@@ -5101,311 +4907,8 @@ function scopeClass(
       return null;
     }
 
-    /** Take one run into its watch: the mark, where it was checked, and the frames it owes the page. */
-    private applyCheck(
-      watch: WatchState,
-      check: WatchedCheck,
-      tables: Map<string, TableSet>,
-      out: { watching: { id: string; live: LiveMark }[]; stale: string[] },
-    ): void {
-      if (check.kind === 'later' || check.mark === null) {
-        watch.at = null;
-        return;
-      }
-      const before = watch.mark;
-      watch.mark = check.mark;
-      watch.at = check.checkedAt;
-      watch.seen = check.token;
-      watch.outside = check.outside;
-      watch.usesClock = check.clock;
-      // The clock of the answer the page holds is known only when this run gave that answer.
-      watch.clock = check.clock && !check.changed ? check.at : null;
-      tables.set(watch.id, check.tables);
-      if (check.mark !== before) out.watching.push({ id: watch.id, live: check.mark });
-      // A `poll` read is asked for on the interval anyway: a signal would only add a request. A page that
-      // has named no answer yet has an ask on its way, and says `have` when it comes. A page already told
-      // owes the read, and is not told again until it names an answer (#4577).
-      if (check.changed && check.mark !== 'poll' && watch.have !== null && !watch.owed) {
-        out.stale.push(watch.id);
-        watch.owed = true;
-      }
-    }
-
-    /**
-     * One pass (RFC §4, step 3): the lifecycle first, then every watch a commit may have changed, run as
-     * its person in turns of a few reads, the clock held where the page's answer stood. A changed answer
-     * sends `stale`, a changed mark `watching`. One log line counts it.
-     */
-    private async signalPass(): Promise<void> {
-      const since = this.firstUnsignalled;
-      this.firstUnsignalled = null;
-      const sockets = this.readsSockets();
-      if (sockets.length === 0) return;
-      if (await this.signalPassOver(sockets.map((ws) => this.objectSocket(ws)), since)) this.schedulePass(this.passDelay());
-    }
-
-    /**
-     * The pass itself, over the object's sockets or the ones a facet's supervisor holds (#4361 row 9).
-     * `since` is when the first write it looks at happened. Answers whether another pass is due.
-     */
-    private async signalPassOver(sockets: readonly SignalSocket[], since: number | null): Promise<boolean> {
-      if (sockets.length === 0 || !this.signalsOn()) return false;
-      if (this.signalsRefused()) {
-        for (const sock of sockets) sock.close(READ_SIGNAL_CLOSE.poll, 'this scope is not active; poll instead');
-        return false;
-      }
-      const limits = this.readSignalLimits;
-      const now = Date.now();
-      const version = this.env.SUBSTRAT_VERSION_ID ?? null;
-      const count = {
-        sockets: sockets.length, watches: 0, suspect: 0, ran: 0, shared: 0, stale: 0, watching: 0, later: 0, failed: 0, rows: 0,
-      };
-      type Item = { ws: SignalSocket; watch: WatchState; tables: Map<string, TableSet>; state: SocketState; table: ReadTable; clock?: string };
-      type Out = { state: SocketState; watching: { id: string; live: LiveMark }[]; stale: string[] };
-      const suspect: Item[] = [];
-      const touched = new Map<SignalSocket, Out>();
-      for (const ws of sockets) {
-        const state = ws.state();
-        if (!state) {
-          ws.close(READ_SIGNAL_CLOSE.again, 'this socket holds no state; open another');
-          continue;
-        }
-        if (now - state.opened >= limits.lifeMs) {
-          await this.closeAtEnd(ws, state);
-          continue;
-        }
-        const table = await this.readTableOf(state.table);
-        if (!table) {
-          ws.close(READ_SIGNAL_CLOSE.again, 'this socket’s reads are forgotten; open another');
-          continue;
-        }
-        const out: Out = { state, watching: [], stale: [] };
-        // Other code makes every watch suspect, its mark included (RFC §4).
-        const codeMoved = state.version !== version;
-        if (codeMoved) {
-          state.version = version;
-          touched.set(ws, out);
-        }
-        const tables = ws.tables();
-        for (const watch of state.watches) {
-          count.watches++;
-          if (!commitMayRun(watch, codeMoved)) continue;
-          // Told `stale` and not re-read: a run would only say it again (#4577). New code still runs
-          // it, for the mark.
-          if (!codeMoved && (watch.owed || this.watchClean(watch, tables))) continue;
-          count.suspect++;
-          const clock = watch.usesClock && watch.clock !== null ? watch.clock : undefined;
-          suspect.push({ ws, watch, tables, state, table, ...(clock === undefined ? {} : { clock }) });
-          touched.set(ws, out);
-        }
-      }
-      let again = false;
-      const settle = (item: Item, check: WatchedCheck): void => {
-        count.ran++;
-        if (check.kind === 'later') {
-          count.later++;
-          again = true;
-        }
-        this.applyCheck(item.watch, check, item.tables, touched.get(item.ws)!);
-      };
-      /** Run items as their people, a few reads a turn, grouped by person and held clock. */
-      const asTheirPeople = async (items: readonly Item[], checkOnly: boolean, each: (item: Item, check: WatchedCheck) => void) => {
-        const groups = new Map<string, Item[]>();
-        for (const item of items) {
-          const key = [item.state.principal, item.state.table, item.state.email ?? '', item.clock ?? ''].join('\u0000');
-          let group = groups.get(key);
-          if (!group) groups.set(key, (group = []));
-          group.push(item);
-        }
-        for (const group of groups.values()) {
-          const { state, table, clock } = group[0]!;
-          for (let i = 0; i < group.length; i += PASS_TURN_READS) {
-            const turn = group.slice(i, i + PASS_TURN_READS);
-            const checked = await this.runWatches(state, table, turn.map((item) => item.watch), {
-              stopOutside: true,
-              ...(clock === undefined ? {} : { clock }),
-              ...(checkOnly ? { checkOnly } : {}),
-            });
-            if (!checked) {
-              count.failed += turn.length;
-              for (const item of turn) item.watch.at = null;
-              again = true;
-              continue;
-            }
-            for (const check of checked) {
-              count.rows += check.rows;
-              each(turn[Number(check.id)]!, check);
-            }
-          }
-        }
-      };
-      // #4361 row 7 (RFC §8): a read whose answer depends on the person only through its declared check,
-      // watched by two people or more with the same input and clock, is run once. Each person's check
-      // is run alone, and every person it admits is given that one answer.
-      const shares = new Map<string, Item[]>();
-      for (const item of suspect) {
-        const operation = item.watch.operation;
-        if (!this.operationSharedCheck.has(operation) || this.guards.has(operation)) continue;
-        const key = [readKeyOf(operation, item.watch.input, item.watch.pages), item.clock ?? ''].join('\u0000');
-        let share = shares.get(key);
-        if (!share) shares.set(key, (share = []));
-        share.push(item);
-      }
-      const sharing = new Set<Item>();
-      for (const [key, share] of shares) {
-        if (new Set(share.map((item) => item.state.principal)).size < 2) shares.delete(key);
-        else for (const item of share) sharing.add(item);
-      }
-      await asTheirPeople(suspect.filter((item) => !sharing.has(item)), false, settle);
-      const admitted = new Map<Item, WatchedCheck>();
-      await asTheirPeople([...sharing], true, (item, check) => {
-        if (check.kind === 'answer') admitted.set(item, check);
-        else settle(item, check);
-      });
-      for (const share of shares.values()) {
-        const allowed = share.filter((item) => admitted.has(item));
-        const first = allowed[0];
-        if (first === undefined) continue;
-        const [answer] = (await this.runWatches(first.state, first.table, [first.watch], {
-          stopOutside: true,
-          ...(first.clock === undefined ? {} : { clock: first.clock }),
-        })) ?? [];
-        if (answer === undefined) {
-          count.failed += allowed.length;
-          for (const item of allowed) item.watch.at = null;
-          again = true;
-          continue;
-        }
-        count.rows += answer.rows;
-        // Only an answer is shared. A refusal may be this person's alone (a grant withdrawn since the
-        // checks ran), so the others are run as themselves.
-        if (answer.kind !== 'answer') {
-          settle(first, answer);
-          await asTheirPeople(allowed.slice(1), false, settle);
-          continue;
-        }
-        for (const item of allowed) {
-          if (item !== first) count.shared++;
-          settle(item, sharedAnswer(answer, admitted.get(item)!, item.watch));
-        }
-      }
-      for (const [ws, out] of touched) {
-        ws.send(framesOf(out.watching, out.stale), out.state);
-        count.stale += out.stale.length;
-        count.watching += out.watching.length;
-      }
-      if (since !== null && count.stale > 0) this.signalLatency.add(Date.now() - since);
-      // A tenth of the scope (RFC §8): nine turns of rest for every turn this pass took.
-      this.passRest = Math.ceil(count.rows / limits.turnRows) * PASS_TURN_MS * 9;
-      // A failed run was a suspect one, so a line written has a socket to stamp it with.
-      if (count.suspect > 0 || count.failed > 0) {
-        const ms = this.signalLatency.percentiles();
-        this.signalLog(suspect[0]!.state, null).info(
-          'substrat: read signals pass: {stale} stale of {suspect} suspect, {missed} missed, {defects} defects',
-          {
-            ...count, ...this.signalShadow,
-            commitToSignalMsP50: ms?.p50 ?? null, commitToSignalMsP95: ms?.p95 ?? null, commitToSignalMsP99: ms?.p99 ?? null,
-          },
-        );
-      }
-      return again;
-    }
-
-    /**
-     * #4575: where a read-signal line goes. It is a `ctx.log` line (`ModuleLogLine`), stamped with the
-     * tenant and scope the socket's state holds, which the scope set from the verified request that
-     * opened it, never from anything the page says. So the team's Logs and the console read it as they
-     * read the app's own lines, by the tenant and the app's script. It runs for no invocation and no
-     * person: the platform wrote it.
-     */
-    private signalLog(state: Pick<SocketState, 'tenantId' | 'scopeId'>, operation: string | null): ModuleLog {
-      return moduleLog({ tenantId: state.tenantId, scopeId: state.scopeId, operation, invocationId: () => null, principalKind: 'system' });
-    }
-
-    /**
-     * A socket whose time is up (RFC §5, "a `full` read is checked too"): its reads the notes call
-     * clean are run once more, and one that changed anyway is a defect in the notes, logged and counted.
-     * Then it closes, and the page opens another.
-     */
-    private async closeAtEnd(ws: SignalSocket, state: SocketState): Promise<void> {
-      const table = await this.readTableOf(state.table);
-      const tables = ws.tables();
-      const clean = table ? state.watches.filter((w) => w.mark === 'full' && w.seen !== null && this.watchClean(w, tables)) : [];
-      if (table && clean.length > 0) {
-        for (const check of (await this.runWatches(state, table, clean, { stopOutside: true })) ?? []) {
-          const watch = clean[Number(check.id)]!;
-          if (check.token !== null && check.token !== watch.seen) {
-            this.signalShadow.defects++;
-            this.signalLog(state, watch.operation).error('substrat: read signals defect: a read the notes called clean changed', { ...this.signalShadow });
-          }
-        }
-      }
-      ws.close(READ_SIGNAL_CLOSE.again, 'this socket’s time is up; open another');
-    }
-
-    /**
-     * After an ask over HTTP (`readTogether`): remember each answer for a `have`, and count a change the
-     * ask found that a socket's notes called clean. That is the shadow phase's one number (RFC §7).
-     */
-    private rememberGiven(principal: PrincipalId, reads: readonly TogetherRead[], checked: readonly WatchedCheck[]): void {
-      const byId = new Map(reads.map((r) => [r.id, r]));
-      const keys = new Map<string, string>();
-      for (const check of checked) {
-        const read = byId.get(check.id);
-        if (!read || check.token === null || check.mark === null) continue;
-        const key = readKeyOf(read.operation, read.input, read.pages);
-        keys.set(key, check.token);
-        this.givenAnswers.remember(principal, check.token, {
-          key, mark: check.mark, checkedAt: check.checkedAt, clock: check.clock ? check.at : null,
-          outside: check.outside, usesClock: check.clock, tables: check.tables,
-        });
-      }
-      if (keys.size === 0) return;
-      // After the passes and messages before it, so none writes an older state over it. Not awaited:
-      // a pass waits on this queue for its runs.
-      this.signalWork(async () => this.clearOwed(principal, new Set(keys.keys()))).catch((err) => console.error('substrat: read signals could not clear an owed read', err));
-      for (const ws of this.readsSockets()) {
-        const state = this.socketState(ws);
-        if (state?.principal !== principal) continue;
-        const tables = this.objectSocket(ws).tables();
-        for (const watch of state.watches) {
-          const token = keys.get(readKeyOf(watch.operation, watch.input, watch.pages));
-          if (token === undefined || watch.mark !== 'full' || watch.seen === null || token === watch.seen) continue;
-          if (!this.watchClean(watch, tables)) continue;
-          this.signalShadow.missed++;
-          this.signalLog(state, watch.operation).error('substrat: read signals missed a change an ask found', { ...this.signalShadow });
-        }
-      }
-    }
-
-    /**
-     * The person asked again for reads a socket of theirs owes (#4577): those watches are owed no more,
-     * so the next commit runs them. A page names a changed answer with `have`, but an app on an older
-     * client names none when the answer came back the same (a change undone before the re-read), and the
-     * watch would stay silent until the socket's end. Another tab of the same person asking clears it
-     * too, which costs at most one more `stale`. The object's own sockets only: a facet's are held by its
-     * supervisor, and are cleared by the `have` the client sends.
-     */
-    private clearOwed(principal: PrincipalId, keys: ReadonlySet<string>): void {
-      for (const ws of this.readsSockets()) {
-        const state = this.socketState(ws);
-        if (state?.principal !== principal) continue;
-        let cleared = false;
-        for (const watch of state.watches) {
-          if (!watch.owed || !keys.has(readKeyOf(watch.operation, watch.input, watch.pages))) continue;
-          delete watch.owed;
-          cleared = true;
-        }
-        if (cleared) this.objectSocket(ws).send([], state);
-      }
-    }
-
-    /**
-     * What each answer of a recorded run says for the live filter (#4361 row 6): its kind, its token (a
-     * refusal's made here), whether it is not the one the page holds, and the mark it earned. A read that
-     * cost more than a turn is `poll`: a commit never runs it (RFC live-client §8).
-     */
-    private async judgeAnswers(
+    /** What each answer of a recorded run says for the live filter (`judgeReadAnswers`), with this object's revision. */
+    private judgeAnswers(
       reads: readonly TogetherRead[],
       answers: readonly TogetherAnswer[],
       records: ReadonlyMap<string, ReadRecord>,
@@ -5413,43 +4916,10 @@ function scopeClass(
       at: Instant,
       checkedAt: CheckedAt,
     ): Promise<WatchedCheck[]> {
-      const have = new Map(reads.map((r) => [r.id, r.have]));
-      const checked: WatchedCheck[] = [];
-      for (const answer of answers) {
-        const record = records.get(answer.id) ?? emptyRecord();
-        const cost = rows.get(answer.id) ?? 0;
-        const base = { id: answer.id, tables: record.tables, checkedAt, at, rows: cost };
-        if ('later' in answer) {
-          checked.push({ ...base, kind: 'later', token: null, changed: false, mark: null, clock: false, outside: false });
-          continue;
-        }
-        let kind: AnswerKind;
-        let token: string | null = null;
-        if ('alone' in answer) kind = 'alone';
-        else if ('error' in answer) {
-          const failure = toWireFailure(answer.error);
-          if (answer.error instanceof OutsideStopped) kind = 'stopped';
-          else if (isRefusalCode(failure.code)) {
-            kind = 'refusal';
-            token = await answerToken(refusalText(failure.code!, failure.message));
-          } else kind = 'failure';
-        } else {
-          kind = 'answer';
-          token = answer.token;
-        }
-        if ((kind === 'answer' || kind === 'refusal') && !record.clock && this.revision.expiresAfter(record.tables, at)) record.clock = true;
-        const mark = cost > this.readSignalLimits.turnRows ? 'poll' : markOf(kind, record);
-        checked.push({
-          ...base,
-          kind,
-          token,
-          changed: token !== null && token !== have.get(answer.id),
-          mark,
-          clock: record.clock,
-          outside: record.outside || kind === 'stopped',
-        });
-      }
-      return checked;
+      return judgeReadAnswers(reads, answers, records, rows, at, checkedAt, {
+        turnRows: this.readSignalLimits.turnRows,
+        expiresAfter: (tables, when) => this.revision.expiresAfter(tables, when),
+      });
     }
 
     /** The coordinator uses this name so an older deployment refuses before running the operation. */
@@ -6564,12 +6034,12 @@ function scopeClass(
       if (admitted instanceof Response) {
         return { admitted: false, status: admitted.status, headers: [...admitted.headers], body: await admitted.text() };
       }
-      return { admitted: true, state: admitted, perPerson: this.readSignalLimits.socketsPerPerson, passMs: this.passDelay() };
+      return { admitted: true, state: admitted, perPerson: this.readSignalLimits.socketsPerPerson, passMs: this.signals.passDelay() };
     }
 
     /**
      * #4361 row 9: one message on a socket the supervisor holds, decided as the object decides its own
-     * (`applyPageSignal`). The frames, the state to keep and any close come back for the supervisor to
+     * (`ReadSignalSession.apply`). The frames, the state to keep and any close come back for the supervisor to
      * apply; a `ping` never reaches here.
      */
     async readsMessage(held: SupervisedReadsSocket, message: string, platform?: ScopePlatformCall): Promise<ReadsMessageAnswer> {
@@ -6578,17 +6048,17 @@ function scopeClass(
       return this.#asPlatformCall(live, async () => {
         const turn = heldTurn();
         let pass = false;
-        await this.signalWork(async () => {
-          const signal = this.pageSignalOf(message);
+        await this.signals.work(async () => {
+          const signal = this.signals.read(message);
           if ('code' in signal) turn.close = { code: signal.code, reason: signal.reason };
-          else pass = await this.applyPageSignal(this.heldSocket(held, turn), signal);
+          else pass = await this.signals.apply(this.heldSocket(held, turn), signal);
         });
-        return { ...turnOf(turn), pass, passMs: this.passDelay() };
+        return { ...turnOf(turn), pass, passMs: this.signals.passDelay() };
       });
     }
 
     /**
-     * #4361 row 9: one pass over every socket the supervisor holds (`signalPassOver`), with `since`, the
+     * #4361 row 9: one pass over every socket the supervisor holds (`ReadSignalSession.passOver`), with `since`, the
      * time the supervisor first saw a write it has not passed. Each socket's turn comes back, and the
      * facet's write mark at the start, which the supervisor compares later replies with.
      */
@@ -6601,10 +6071,10 @@ function scopeClass(
         // A socket the supervisor no longer holds keeps nothing here.
         for (const sid of this.heldWatchTables.keys()) if (!turns.has(sid)) this.heldWatchTables.delete(sid);
         let again = false;
-        await this.signalWork(async () => {
-          again = await this.signalPassOver(held.map((h) => this.heldSocket(h, turns.get(h.sid)!)), since);
+        await this.signals.work(async () => {
+          again = await this.signals.passOver(held.map((h) => this.heldSocket(h, turns.get(h.sid)!)), since);
         });
-        return { turns: Object.fromEntries([...turns].map(([sid, turn]) => [sid, turnOf(turn)])), writes, again, passMs: this.passDelay() };
+        return { turns: Object.fromEntries([...turns].map(([sid, turn]) => [sid, turnOf(turn)])), writes, again, passMs: this.signals.passDelay() };
       });
     }
 

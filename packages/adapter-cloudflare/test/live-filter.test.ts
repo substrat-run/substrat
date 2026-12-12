@@ -10,7 +10,7 @@ import { permissionKey, platformActorId, principalId, scopeId as scopeIdOf, tena
 import { EVERY_TABLE, WriteNotes, stillClean, ulid, webCryptoSecretBox, type TableSet, type TogetherRead } from '@substrat-run/kernel';
 import { readTogetherMod } from '@substrat-run/contract-tests';
 import { CloudflareScopeHost } from './test-host.js';
-import type { WatchedCheck } from '../src/scope-do.js';
+import type { WatchedCheck } from '@substrat-run/kernel';
 
 const staff = platformActorId.parse(ulid());
 const t = tenantIdOf.parse(ulid());
