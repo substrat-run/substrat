@@ -517,6 +517,9 @@ export {
   shapeReadInput,
 } from './read-signals.js';
 export type { PageSignal, ReadShape, ReadSignalLimits, ReadTable, ScopeSignal, WatchRequest } from './read-signals.js';
+// #4591: the signal socket's session, so every host that opens one answers it the same way.
+export { judgeReadAnswers, ReadSignalSession, socketStateOf } from './read-signal-session.js';
+export type { ReadSignalHost, ReadSignalRun, SignalSocket, SocketState, WatchedCheck, WatchState } from './read-signal-session.js';
 export { createAtomic } from './sub-transaction.js';
 export type { RunSub, AtomicMarks } from './sub-transaction.js';
 export {
