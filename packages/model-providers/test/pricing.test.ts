@@ -112,12 +112,29 @@ describe('listCostOfUnits (#3321)', () => {
 		// 16 000 B/s at $7.5 per 1M seconds: one minute of 128 kb/s audio is $0.00045, Cloudflare's per-minute list price.
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 960_000)).toBe('0.00045');
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper-large-v3-turbo', 'audio-byte', 960_000)).toBe('0.00051');
-		// A 10 KB clip is 0.625 s, $0.0000046875: half-up at 6 dp, never truncated to zero.
+		// A 10 KB clip is 0.625 s, $0.0000046875: half-up at 6 dp.
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 10_000)).toBe('0.000005');
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 0)).toBe('0');
 		// Exact id, not prefix: a sibling the card does not list is unpriced, never priced as whisper.
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper-tiny-en', 'audio-byte', 960_000)).toBeNull();
 		expect(listCostOfUnits('cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'audio-byte', 960_000)).toBeNull();
 		expect(() => listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 1.5)).toThrow(RangeError);
+	});
+
+	it('prices text bytes as estimated tokens at the stated basis, and leaves another unit or model unpriced (D-97)', () => {
+		// 4 bytes a token at $0.0118 per 1M tokens: the 4 GB daily budget is about $12, as D-97 says.
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 4_000_000_000)).toBe('11.8');
+		// One full call of 100 texts of 2 000 bytes is 50 000 tokens, $0.00059.
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 200_000)).toBe('0.00059');
+		// 2 000 bytes is 500 tokens, $0.0000059: half-up at 6 dp.
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 2_000)).toBe('0.000006');
+		// 169 bytes is $0.000000498..., too small to reach 6 dp: half-up makes it 0, as for audio; 170 bytes reach it.
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 169)).toBe('0');
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 170)).toBe('0.000001');
+		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 1)).toBe('0');
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 0)).toBe('0');
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'audio-byte', 2_000)).toBeNull();
+		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'text-byte', 2_000)).toBeNull();
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-large-en-v1.5', 'text-byte', 2_000)).toBeNull();
 	});
 });

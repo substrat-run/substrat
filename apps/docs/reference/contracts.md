@@ -543,8 +543,11 @@ The one fact a platform-provided model call produces, and the meter built from i
   bill), `listUsd` computed on our side from the generated rate card (`null` for a model
   the card does not know — *unpriced*, not $0), `elapsedMs`, and `attribution`. A model
   billed by something other than tokens sends a unit line instead: `unit`
-  (`modelUsageUnit`, today `audio-byte`) and `quantity` together, with every token count
-  zero (`unitIsWhole`, refused with `UNIT_MESSAGE`).
+  (`modelUsageUnit`: `audio-byte` or `text-byte`) and `quantity` together, with every token count
+  zero (`unitIsWhole`, refused with `UNIT_MESSAGE`), and is written `reported: true`, since the
+  quantity is the host's own exact count (`unitIsReported`, refused with `UNIT_REPORTED_MESSAGE`;
+  a write rule only, so an older unreported unit row still reads back). A `text-byte` line
+  comes from the model gate, or from an app's own `env.AI` call, which the app reports.
   `UNREPORTED_MESSAGE` is what refuses a line that claims tokens it also says were
   unreported.
 - `modelAttribution` / `ModelAttribution` — **fixed at five keys**: `tenant`, `scope`,
@@ -574,6 +577,25 @@ the provider's own report, per day, with a `modelReconciliationStatus` for each 
 
 The producer side is `createModelHost` in
 [`@substrat-run/vertical-host`](/reference/vertical-host).
+
+## Model gate (`model-gate.ts`)
+
+What a store driver asks the platform's model gate for embeddings, and what may be said about
+the caller.
+
+- `embedRequest` — `texts` (1 to `EMBED_MAX_TEXTS`, 100, each non-empty, well-formed and at
+  most `EMBED_MAX_TEXT_BYTES`, 32 KiB of UTF-8, refused rather than truncated) and an optional
+  `model`, a catalog id (`provider:model`, `EMBED_MODEL_ID_PATTERN`, at most `EMBED_MODEL_ID_MAX`
+  characters); `null` or absent means the platform's default. Strict: a request never names a
+  tenant.
+- `modelGateProps` — the app and the driver, which only an upload sets on the store script's
+  binding (`STORE_MODELS_BINDING` to the exit's `MODEL_GATE_ENTRYPOINT`).
+- `modelGateClaim` — the tenant, scope and app, read from the object name the store entry
+  verified, never from the driver.
+- `EmbedAnswer` — answered: the `model` that ran (its catalog id), its `dimensions`, one
+  float32 vector per text in a `Float32Array`, and the call's `usage`; or refused, with the
+  status `EMBED_REFUSAL_STATUS` gives its `code`, a `detail` the app can show, `retryAfter`
+  past the daily budget, and `replacedBy` past a replaced model's sunset.
 
 ## MCP image content (`mcp-image.ts`)
 

@@ -140,24 +140,46 @@ export function listCostOf(model: string, inputTokens: number, outputTokens: num
 	return listCostOfSteps(model, [{ inputTokens, outputTokens }]);
 }
 
-/**
- * A model billed by something other than tokens (#3321) — speech-to-text so far. The provider
- * bills per second of audio; the host counts the bytes it sent (`unit: 'audio-byte'`), and the
- * price is an estimate of the duration at `bytesPerSecond`, a basis the generator states and a
- * reviewer reads beside the rate.
- */
-export interface UnitRate {
+interface UnitRateRow {
 	readonly provider: string;
 	/** Exact model id — never a prefix, so a sibling model is unpriced rather than mispriced. */
 	readonly modelId: string;
 	readonly label: string;
 	readonly unit: ModelUsageUnit;
+	readonly sources: readonly string[];
+}
+
+/**
+ * Speech-to-text (#3321). The provider bills per second of audio; the host counts the bytes it
+ * sent (`unit: 'audio-byte'`), and the price is an estimate of the duration at `bytesPerSecond`.
+ */
+export interface AudioUnitRate extends UnitRateRow {
+	readonly unit: 'audio-byte';
 	/** Provider list price in USD per 1M seconds of audio, a decimal string. */
 	readonly perMillionAudioSeconds: string;
 	/** Bytes of audio taken as one second when the price is estimated from bytes. */
 	readonly bytesPerSecond: number;
-	readonly sources: readonly string[];
 }
+
+/**
+ * An embedding model that reports no token count (D-97). The provider bills per input token; the
+ * model gate counts the UTF-8 bytes of the texts it sent (`unit: 'text-byte'`), and the price is an
+ * estimate of the tokens at `bytesPerToken`, reconciled daily against the provider's statistics.
+ */
+export interface TextUnitRate extends UnitRateRow {
+	readonly unit: 'text-byte';
+	/** Provider list price in USD per 1M input tokens, a decimal string. */
+	readonly perMillionInputTokens: string;
+	/** Bytes of UTF-8 text taken as one token when the price is estimated from bytes. */
+	readonly bytesPerToken: number;
+}
+
+/**
+ * A model billed by something other than the tokens it reports (#3321, D-97): the host counts the
+ * bytes it sent, and the price is an estimate at a basis the generator states and a reviewer reads
+ * beside the rate.
+ */
+export type UnitRate = AudioUnitRate | TextUnitRate;
 
 /** The unit card entry for a `provider:model`, by exact id; null = unpriced. */
 export function unitRateFor(model: string): UnitRate | null {
@@ -168,12 +190,16 @@ export function unitRateFor(model: string): UnitRate | null {
 
 /**
  * USD list price of `quantity` of `unit` on `model`, half-up at 6 dp and rounded once: bytes ×
- * (USD per 1M seconds) ÷ (bytes per second × 1M). null when the card has no row for the model,
- * or its row counts another unit — unpriced, never guessed.
+ * (USD per 1M of what the provider bills) ÷ (bytes per one of it × 1M). A line too small to reach
+ * $0.000001 rounds to 0 (169 bytes of text or fewer at bge-m3's rate); if that ever matters, price a
+ * window from its summed quantity rather than summing its lines' prices. null when the card has no
+ * row for the model, or its row counts another unit — unpriced, never guessed.
  */
 export function listCostOfUnits(model: string, unit: ModelUsageUnit, quantity: number): string | null {
 	const rate = unitRateFor(model);
 	if (!rate || rate.unit !== unit) return null;
 	if (!Number.isInteger(quantity) || quantity < 0) throw new RangeError(`quantity must be a non-negative integer, got ${quantity}`);
-	return mulDivDecimal(String(quantity), rate.perMillionAudioSeconds, BigInt(rate.bytesPerSecond) * 1_000_000n);
+	const [perMillion, bytesPerOne] =
+		rate.unit === 'audio-byte' ? [rate.perMillionAudioSeconds, rate.bytesPerSecond] : [rate.perMillionInputTokens, rate.bytesPerToken];
+	return mulDivDecimal(String(quantity), perMillion, BigInt(bytesPerOne) * 1_000_000n);
 }

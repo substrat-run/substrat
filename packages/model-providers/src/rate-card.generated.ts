@@ -10,7 +10,7 @@
  * all-or-nothing by the request's total input tokens (DashScope/Anthropic
  * threshold semantics — the whole request bills at the tier it lands in).
  *
- * The rate card covers every priced provider row; the picker is the reviewed,
+ * The rate card covers every priced provider row; the model catalog is the reviewed,
  * narrower allow-list emitted beside it. Partner-served ids remain unpriced.
  */
 import type { ModelRate } from './pricing.js';

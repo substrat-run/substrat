@@ -5637,7 +5637,12 @@ export function scopeHostContractSuite(
           listUsd: '0.00045',
         });
         await host.admin.recordModelUsage({ requestId: 'req-model-usage-unit', line: transcription });
-        // A token line beside it reads back with neither field: the columns are NULL for it.
+        // The bytes of text an embedding model was sent, when it reports no token count (D-97).
+        await host.admin.recordModelUsage({
+          requestId: 'req-model-usage-unit-text',
+          line: { ...transcription, model: 'cloudflare:@cf/baai/bge-m3', modelId: '@cf/baai/bge-m3', unit: 'text-byte', quantity: 4_000_000, listUsd: '0.0118' },
+        });
+        // A token line beside them reads back with neither field: the columns are NULL for it.
         await host.admin.recordModelUsage({
           requestId: 'req-model-usage-unit-tokens',
           line: line(day(3, 11), { attribution: { ...base.attribution, tenant }, listUsd: '0.5' }),
@@ -5646,10 +5651,11 @@ export function scopeHostContractSuite(
         const listed = await host.admin.listModelUsage(staff, { tenantId: tenant, since: day(0) });
         expect(listed.map((e) => [e.model, e.unit ?? null, e.quantity ?? null])).toEqual([
           ['anthropic:claude-opus-5', null, null],
+          ['cloudflare:@cf/baai/bge-m3', 'text-byte', 4_000_000],
           ['cloudflare:@cf/openai/whisper', 'audio-byte', 960_000],
         ]);
         const summary = await host.admin.summarizeModelUsage(staff, { tenantId: tenant, since: day(0), until: day(30) }, 20);
-        expect(summary.totals).toMatchObject({ calls: 2, unpriced: 0, listUsd: '0.50045' });
+        expect(summary.totals).toMatchObject({ calls: 3, unpriced: 0, listUsd: '0.51225' });
       });
     });
 

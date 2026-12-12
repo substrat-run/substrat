@@ -109,10 +109,41 @@ usage shape per request — tier selection is all-or-nothing on a request's tota
 cache reads and writes bill at their own rates when the card has them — and returns a
 USD decimal string, or `null` for a model the card does not know. Unpriced, never guessed.
 
+A model that reports no token count is priced from `unit-rate-card.generated.ts`
+(`pnpm --filter @substrat-run/model-providers update-unit-rate-card`), by exact id:
+`listCostOfUnits(model, unit, quantity)` prices the bytes a host sent at a basis the card
+states beside the rate — seconds of audio for speech-to-text (`audio-byte`), tokens of
+text for an embedding model (`text-byte`). Each basis is an estimate, reviewed with the rate.
+A line too small to reach $0.000001 rounds to 0; pricing a window from its summed quantity is
+the remedy if that ever matters.
+
 **Margin is the caller's vocabulary.** The builder studio charges list × 1.2 for its own
 spend; the platform will charge list × (1 + its margin) for inference it provides
 ([#1054](https://github.com/substrat-run/substrat/issues/1054)). The metering module owns
 quantities and never prices. Each is a one-line wrapper over `listCostOfSteps`.
+
+## The model catalog
+
+`MODEL_CATALOG` is the reviewed list the platform offers, generated from
+`model-catalog.allowlist.json` joined to the two cards, so every entry is priced. Each
+entry says what it is for. A chat model (`purpose: 'chat'`) is what a model setting may
+hold: `selectableModel(id)` and `pricedModelCatalog()` list chat models only. An
+embedding model (`purpose: 'embeddings'`) names how it is priced (`pricedBy`: `text-byte`
+from the unit card when it reports no tokens, `tokens` from the token card when it does),
+its `dimensions` and the jurisdictions it serves, and once replaced the day it was
+`replaced`, its `sunset` and the active model that replaced it. The generator refuses a
+sunset less than 90 days after the replacement unless the row names the provider's own
+withdrawal (`providerSunset`), a `replacedBy` that is not an active embedding model, an id
+a request could not name (`EMBED_MODEL_ID_PATTERN`, `EMBED_MODEL_ID_MAX`), and
+any key a row's purpose does not take. Exactly one active embedding row is the default,
+emitted as `DEFAULT_EMBEDDING_MODEL` (`cloudflare:@cf/baai/bge-m3`, 1024 dimensions).
+
+`embeddingModel(id, now)` says which one answers a call, and at what price: the named
+model, or the default when none is named, refused as `unknown-model`, or as
+`model-sunset` (with `replacedBy`) from the UTC day of its sunset on. A row whose rate the
+card does not hold throws rather than answer unpriced, since the ledger counts an unpriced
+line as free. `servesJurisdiction(model, jurisdiction)` says whether the model serves a
+scope there, and if not, the detail the app can show.
 
 ## What is deliberately not here
 

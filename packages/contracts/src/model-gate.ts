@@ -1,0 +1,143 @@
+import { z } from 'zod';
+import { isWellFormedText, scopeId, tenantId, verticalSlug } from './ids.js';
+import { storeDriverId, utf8Length } from './deploy.js';
+
+// D-97, D-98, D-99: the model gate in the platform's one exit, and what a store driver asks it.
+//
+// The gate is an entrypoint of the exit worker. A store script reaches it through a service binding
+// the upload sets in the entry's reserved space, whose `props` name the app and the driver; only an
+// upload can set them. The tenant and the scope come from the object name the store entry verified
+// the object's own id against (K-52's check 5), never from the driver, and the gate checks them
+// against the directory again. The driver holds neither the binding nor the claim: it calls
+// `env.EMBED.embed(texts, model?)`, an object the entry built over both.
+
+/** The exit worker's entrypoint the store script's binding names. */
+export const MODEL_GATE_ENTRYPOINT = 'ModelGate';
+
+/**
+ * The name the upload binds the gate under in a store script. Inside the entry's reserved
+ * `SUBSTRAT_STORE*` space, which the entry strips from the driver's env.
+ */
+export const STORE_MODELS_BINDING = 'SUBSTRAT_STORE_MODELS';
+
+/** At most this many texts in one call (D-98). */
+export const EMBED_MAX_TEXTS = 100;
+
+/** At most this many bytes of UTF-8 in one text (D-98): 32 KiB. */
+export const EMBED_MAX_TEXT_BYTES = 32 * 1024;
+
+/**
+ * What the upload writes into the binding's `props`: the app the store script serves and the driver
+ * it runs. Strict: a field the gate does not read is a mistake in the uploader, not something to carry.
+ */
+export const modelGateProps = z.object({ app: verticalSlug, driver: storeDriverId }).strict();
+export type ModelGateProps = z.infer<typeof modelGateProps>;
+
+/**
+ * Whom the call is for, read by the store entry from the object name it verified
+ * (`<tenant>/<app>/<scope>/<binding>`). The gate refuses a claim whose app is not the props' app, and
+ * a scope the directory does not hold for that app in that tenant.
+ */
+export const modelGateClaim = z.object({ tenantId, scopeId, app: verticalSlug }).strict();
+export type ModelGateClaim = z.infer<typeof modelGateClaim>;
+
+/**
+ * One text to embed: non-empty, well-formed Unicode, and at most {@link EMBED_MAX_TEXT_BYTES} of
+ * UTF-8. A longer text is refused, never truncated: a truncated text embeds as something it does not
+ * say. A lone surrogate is refused because it has no UTF-8 form, so neither the bytes the gate counts
+ * nor the text the provider receives would be the text the caller held.
+ */
+const embedText = z
+  .string()
+  .min(1)
+  .refine(isWellFormedText, { message: 'a text must be well-formed Unicode, with no lone surrogate' })
+  // A text holds at least as many bytes as code units, so the length alone refuses most long texts
+  // without encoding them.
+  .refine((text) => text.length <= EMBED_MAX_TEXT_BYTES && utf8Length(text) <= EMBED_MAX_TEXT_BYTES, {
+    message: `a text is at most ${EMBED_MAX_TEXT_BYTES} bytes of UTF-8, and a longer one is refused, not truncated`,
+  });
+
+/** The longest catalog id a call may name. */
+export const EMBED_MODEL_ID_MAX = 200;
+
+/** The shape of a catalog id: the provider (lower-case), a colon, and the provider's own model id. */
+export const EMBED_MODEL_ID_PATTERN = /^[a-z][a-z0-9-]*:\S+$/;
+
+/**
+ * One embedding call. `model` is a catalog id (`cloudflare:@cf/baai/bge-m3`: the provider's name, a
+ * colon, the provider's own model id), the model the app resolved from its own setting; `null` or
+ * absent means none named, and the platform's default answers. The request names what to embed and
+ * with which model, never for whom.
+ */
+export const embedRequest = z
+  .object({
+    texts: z.array(embedText).min(1).max(EMBED_MAX_TEXTS),
+    model: z
+      .string()
+      .max(EMBED_MODEL_ID_MAX)
+      .regex(EMBED_MODEL_ID_PATTERN, { message: 'a model is named by its catalog id, provider:model' })
+      .nullish()
+      .transform((model) => model ?? undefined),
+  })
+  .strict();
+export type EmbedRequest = z.input<typeof embedRequest>;
+
+/**
+ * Each refusal the gate answers, with its status. `jurisdiction` is K-80's (no model serves the
+ * scope's jurisdiction, and the detail says so for the app to show); `held` is D-88's serving hold;
+ * `not-offered` is the gate switched off; `bad-request` also covers a text the provider refuses as
+ * longer than its context.
+ */
+export const EMBED_REFUSAL_STATUS = {
+  'bad-request': 400,
+  'not-on-record': 403,
+  jurisdiction: 403,
+  held: 403,
+  'unknown-model': 404,
+  'model-sunset': 410,
+  budget: 429,
+  provider: 502,
+  'not-offered': 503,
+} as const;
+export type EmbedRefusalCode = keyof typeof EMBED_REFUSAL_STATUS;
+
+type RefusalOf<C extends EmbedRefusalCode> = {
+  readonly ok: false;
+  readonly status: (typeof EMBED_REFUSAL_STATUS)[C];
+  readonly code: C;
+  readonly detail: string;
+};
+type PlainRefusalCode = Exclude<EmbedRefusalCode, 'budget' | 'model-sunset'>;
+
+/**
+ * A refused call. Past the daily budget, `retryAfter` is the seconds until it opens again; past a
+ * replaced model's sunset, `replacedBy` is the catalog id of the model that replaced it.
+ */
+export type EmbedRefusal =
+  | { [C in PlainRefusalCode]: RefusalOf<C> }[PlainRefusalCode]
+  | (RefusalOf<'budget'> & { readonly retryAfter: number })
+  | (RefusalOf<'model-sunset'> & { readonly replacedBy: string });
+
+/** What a call sent and what the provider reported of it. `inputTokens` is null when it reported none. */
+export interface EmbedUsage {
+  readonly texts: number;
+  /** The UTF-8 bytes of the texts sent: what the call is counted against the budget in, and priced from. */
+  readonly bytes: number;
+  readonly inputTokens: number | null;
+}
+
+/**
+ * An answered call (D-98). `model` is the catalog id of the model that ran, the string a caller names
+ * to keep using it, and `dimensions` its vector length. `vectors` holds one vector per text in the
+ * order asked, row-major, `texts × dimensions` float32 values: across a JS RPC a typed array is copied
+ * as bytes, and a Python caller reads it with one `to_bytes()`.
+ */
+export interface EmbedAnswered {
+  readonly ok: true;
+  readonly model: string;
+  readonly dimensions: number;
+  readonly vectors: Float32Array;
+  readonly usage: EmbedUsage;
+}
+
+export type EmbedAnswer = EmbedAnswered | EmbedRefusal;
