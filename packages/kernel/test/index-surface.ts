@@ -398,6 +398,7 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_DDL',
   'REQUEST_ROLLUP_LIMIT_DEFAULT',
   'REQUEST_ROLLUP_LIMIT_MAX',
+  'ReadSignalSession',
   'RequestRollupSaturated',
   // #3540: `due_at` once a due-by-event schedule has run and nothing it acts on is due; both adapters read it.
   'SCHEDULE_DUE_NONE',
@@ -1006,6 +1007,7 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunListLimit',
   'jobRunOf',
   'jobSystemKeysOf',
+  'judgeReadAnswers',
   'kernelJobFor',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
   'knownLengthInit',
@@ -1539,6 +1541,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 7: the reads a host may run once for everyone their declared check admits.
   'sharedReadChecksOf',
   'snapshotReapDueAt',
+  'socketStateOf',
   'spineColumnAdditions',
   'splitManifestMigrations',
   'splitSqlStatements',
