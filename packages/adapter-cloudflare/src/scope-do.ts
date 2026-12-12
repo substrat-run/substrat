@@ -641,6 +641,7 @@ import {
   redactSecrets,
   redactSecretText,
   moduleLog,
+  type ModuleLog,
   asyncInvocationId,
   asyncLinePass,
   type AsyncLinePass,
@@ -5296,12 +5297,29 @@ function scopeClass(
       if (since !== null && count.stale > 0) this.signalLatency.add(Date.now() - since);
       // A tenth of the scope (RFC §8): nine turns of rest for every turn this pass took.
       this.passRest = Math.ceil(count.rows / limits.turnRows) * PASS_TURN_MS * 9;
+      // A failed run was a suspect one, so a line written has a socket to stamp it with.
       if (count.suspect > 0 || count.failed > 0) {
-        console.log(JSON.stringify({
-          message: 'substrat: read signals pass', ...count, ...this.signalShadow, commitToSignalMs: this.signalLatency.percentiles(),
-        }));
+        const ms = this.signalLatency.percentiles();
+        this.signalLog(suspect[0]!.state, null).info(
+          'substrat: read signals pass: {stale} stale of {suspect} suspect, {missed} missed, {defects} defects',
+          {
+            ...count, ...this.signalShadow,
+            commitToSignalMsP50: ms?.p50 ?? null, commitToSignalMsP95: ms?.p95 ?? null, commitToSignalMsP99: ms?.p99 ?? null,
+          },
+        );
       }
       return again;
+    }
+
+    /**
+     * #4575: where a read-signal line goes. It is a `ctx.log` line (`ModuleLogLine`), stamped with the
+     * tenant and scope the socket's state holds, which the scope set from the verified request that
+     * opened it, never from anything the page says. So the team's Logs and the console read it as they
+     * read the app's own lines, by the tenant and the app's script. It runs for no invocation and no
+     * person: the platform wrote it.
+     */
+    private signalLog(state: Pick<SocketState, 'tenantId' | 'scopeId'>, operation: string | null): ModuleLog {
+      return moduleLog({ tenantId: state.tenantId, scopeId: state.scopeId, operation, invocationId: () => null, principalKind: 'system' });
     }
 
     /**
@@ -5318,7 +5336,7 @@ function scopeClass(
           const watch = clean[Number(check.id)]!;
           if (check.token !== null && check.token !== watch.seen) {
             this.signalShadow.defects++;
-            console.error(JSON.stringify({ message: 'substrat: read signals defect: a read the notes called clean changed', operation: watch.operation }));
+            this.signalLog(state, watch.operation).error('substrat: read signals defect: a read the notes called clean changed', { ...this.signalShadow });
           }
         }
       }
@@ -5355,7 +5373,7 @@ function scopeClass(
           if (token === undefined || watch.mark !== 'full' || watch.seen === null || token === watch.seen) continue;
           if (!this.watchClean(watch, tables)) continue;
           this.signalShadow.missed++;
-          console.error(JSON.stringify({ message: 'substrat: read signals missed a change an ask found', operation: watch.operation }));
+          this.signalLog(state, watch.operation).error('substrat: read signals missed a change an ask found', { ...this.signalShadow });
         }
       }
     }

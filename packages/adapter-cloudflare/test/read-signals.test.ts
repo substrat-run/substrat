@@ -4,7 +4,7 @@
  * Run against `SIGNALS_SCOPE`, the contract-test scope with the switch on and a 20 ms pass.
  */
 import { env, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { LIVE_MODE_HEADER, permissionKey, platformActorId, principalId, scopeId as scopeIdOf, tenantId as tenantIdOf, type ScopeId } from '@substrat-run/contracts';
 import { READ_SIGNAL_CLOSE, ulid, webCryptoSecretBox, type ReadTable, type ScopeStub } from '@substrat-run/kernel';
 import { derivedMod, readTogetherMod } from '@substrat-run/contract-tests';
@@ -217,6 +217,48 @@ describe('the signal socket of GET /api/reads', () => {
     await local.admin.unassignRole(staff, reader);
     expect(await page.next(stale)).toEqual(['visible']);
     page.ws.close(1000, 'done');
+  });
+
+  it('writes its pass and missed lines as the team’s log lines, stamped with the tenant and scope (#4575)', async () => {
+    const lines: Record<string, unknown>[] = [];
+    const keep = (text: unknown) => {
+      try {
+        const line = JSON.parse(String(text)) as Record<string, unknown>;
+        if (line['substrat'] === 'log') lines.push(line);
+      } catch {
+        // Not a line of ours.
+      }
+    };
+    const spies = [vi.spyOn(console, 'log').mockImplementation(keep), vi.spyOn(console, 'error').mockImplementation(keep)];
+    try {
+      const s = await freshScope();
+      const stub = await host.getScope(alice, t, s);
+      await stub.invoke('together/add', { first: 0, count: 2 });
+      const ask = async () => ((await stub.readTogether!([{ id: 'count', operation: 'together/count', input: { label: 'c' } }]))[0] as { token: string }).token;
+      const page = await open(stub);
+      page.send({ watch: [{ id: 'count', operation: 'together/count', input: { label: 'c' }, have: await ask() }] });
+      expect(await page.next(marks)).toEqual({ count: 'full' });
+      // Rows go behind the notes' back, through the storage the notes do not wrap: so the person's next ask
+      // is the first to see it.
+      await runInDurableObject(env.SIGNALS_SCOPE.get(env.SIGNALS_SCOPE.idFromName(s)), (instance) => {
+        (instance as unknown as { ctx: DurableObjectState }).ctx.storage.sql.exec('DELETE FROM together_notes');
+      });
+      await ask();
+      await stub.invoke('together/add', { first: 5, count: 1 });
+      expect(await page.next(stale)).toEqual(['count']);
+      const stamp = { tenantId: t, scopeId: s, invocationId: null, principalKind: 'system' };
+      expect(lines.find((l) => l['template'] === 'substrat: read signals missed a change an ask found')).toMatchObject({
+        ...stamp, level: 'error', operation: 'together/count', fields: { missed: 1, defects: 0 },
+      });
+      expect(lines.find((l) => String(l['template']).startsWith('substrat: read signals pass'))).toMatchObject({
+        ...stamp, level: 'info', operation: null,
+        message: 'substrat: read signals pass: 1 stale of 1 suspect, 1 missed, 0 defects',
+        fields: expect.objectContaining({ suspect: 1, stale: 1, commitToSignalMsP50: expect.any(Number) }),
+      });
+      page.ws.close(1000, 'done');
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 
   it('says nothing for a commit that wrote none of a read’s tables', async () => {
