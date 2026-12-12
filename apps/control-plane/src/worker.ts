@@ -98,6 +98,7 @@ import {
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
+import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
   deliveryEnvironmentOf,
   runPlatformSweep,
@@ -7795,6 +7796,31 @@ export default {
       const { owedApps: _named, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
+    });
+
+    // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body
+    // (`delivery-live-rule-check.ts`): the production scopes live under it and not under the rule
+    // replacing it, and the other way round. Staff only, never the service token: the answer names
+    // tenants and their apps. The tail line carries counts only. Read-only, the census's reads.
+    app.post('/api/delivery-broker/live-rule-check', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const body = (await c.req.json().catch(() => null)) as { live?: unknown } | null;
+      if (typeof body?.live !== 'string') return refuse('validation_failed', 'live (the value of DELIVERY_BROKER_LIVE) is required');
+      const host = hostFor(c.env);
+      let check: Awaited<ReturnType<typeof liveRuleCheck>>;
+      try {
+        check = await liveRuleCheck(body.live, await host.admin.listScopes(actor, { status: 'active' }), {
+          verdictOf: (scope) => host.brokerRetirementVerdict(scope),
+          isIssuer: (app) => isIssuerMailBrokerApp(c.env, app),
+          routedIssuer: issuerMailBrokerFor(c.env)?.app,
+        });
+      } catch (e) {
+        return refuse('validation_failed', e instanceof Error ? e.message : String(e));
+      }
+      console.log('delivery-live-rule-check', JSON.stringify({ scopes: check.scopes, wasLive: check.wasLive, isLive: check.isLive, stops: check.stops.length, starts: check.starts.length }));
+      return c.json(check);
     });
 
     // #4374, step D: the platform's mail over the last 24 hours against its daily quota, the line where an
