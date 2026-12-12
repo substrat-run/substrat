@@ -168,6 +168,7 @@ import type {
   SubjectReadPage,
   SubjectReadRequest,
   SubjectAccessReceipt,
+  StoreSettingsWriteRecord,
   ScopeQueryResult,
   ScopeId,
   ScopeStatus,
@@ -4775,6 +4776,19 @@ export interface HostAdmin {
     tenantId: TenantId,
     scopeId: ScopeId,
     receipt: SubjectAccessReceipt,
+  ): Promise<void>;
+  /**
+   * Record one settings write the control plane signed for a scope store (D-100): the admin log's
+   * `setStoreSettings` row, with `row` as `after` (an attributed view adds `onBehalfOf`, the member
+   * the write was made for, and the K-42 stamp when staff made it as them). The row is parsed against
+   * `storeSettingsWriteRecord`, which is strict: the binding, the namespace, the revisions, the
+   * outcome and the document's length, never the document. The store is not reached.
+   */
+  recordStoreSettingsWrite(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    row: StoreSettingsWriteRecord,
   ): Promise<void>;
   /**
    * Subjects whose key row is tombstoned (`shredded_at` set), in subject-id order.

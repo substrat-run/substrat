@@ -169,6 +169,21 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   own directory binds to the person there. For a child scope it looks at the parent too, since the
   parent's sign-in is the one the child's store calls are made under. An app that cannot say (a deployment pushed before the
   lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
+- **A store's settings** (D-100) — `GET /tenants/:t/scopes/:s/stores/:binding/settings` lists every
+  namespace the store's release takes, each with its document, revision and the driver's `status`
+  (one call per store), `GET …/settings/:namespace` reads one, and `PUT …/settings/:namespace` with
+  `{ document, ifRevision }` writes one as a compare-and-set. A team's own credential and staff reach
+  them; a builder does not. The binding must be one the version the scope runs declares, and the
+  namespace one the store's release takes, or nothing is sent (`404`, `storeCode: settings_unknown`
+  for the namespace); a document the platform's own rules refuse is `422` before it is signed. A plane
+  with no route to its scope stores answers `501`, and one whose caller cannot sign (no route, no
+  usable key) `503`, both with nothing sent. A conflict answers `409` with the `revision` stored now, a
+  document the driver will not take `422` with its sentence, a fenced store `410`, and any other
+  refusal of the driver's `422` with its `storeCode`. Every write the plane signs leaves one
+  `setStoreSettings` admin row with its outcome and the document's length, never the document; a
+  write it refused before signing, and a read, leave none. A write whose row the log would not keep
+  (a binding longer than 64 characters) is refused `422` before it is signed. When the row cannot be
+  written after two tries, the write answers `500` and the row's fields go on a staff ops-failure row.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
   installation of the app. The owning team's dashboard manages this under

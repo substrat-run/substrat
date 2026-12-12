@@ -36,6 +36,13 @@ quote; `provesNothingChanged(error)` says whether a failed call is known to have
 nothing. `fetch` is injectable, so a Worker service binding or an in-process
 `app.fetch` stands in for the network.
 
+`listStoreSettings`, `readStoreSettings` and `writeStoreSettings` reach one scope store's settings
+documents (D-100), each answer parsed. `listStoreSettings` answers every namespace the store's
+release takes with its document, revision and `status`, so a settings page makes one call per store.
+A refused write is a `ControlPlaneError` whose `body` is the
+problem document, with the store's `storeCode` and, on a `409` conflict, the `revision` stored now,
+which the writer reads again from.
+
 ## The builder surface
 
 `ControlPlaneBuilderClient` is the typed surface a builder's own tooling calls — the one the

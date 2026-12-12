@@ -49,16 +49,19 @@ export type StoreReadSettingsInput = z.infer<typeof storeReadSettingsInput>;
  * What `substrat.read-settings` answers: the stored document and its revision, both `null` when the
  * object holds none, and the driver's `status`, a sentence on what the document started.
  */
-export const storeReadSettingsResult = z
-  .object({
-    document: z.string().nullable(),
-    revision: storeSettingsRevision.nullable(),
-    status: z
-      .string()
-      .refine((status) => utf8Bytes(status) <= STORE_SETTINGS_STATUS_MAX_BYTES, `a status is at most ${STORE_SETTINGS_STATUS_MAX_BYTES} bytes`)
-      .optional(),
-  })
-  .refine((answer) => (answer.document === null) === (answer.revision === null), 'a document and its revision are both null or both set');
+const readSettingsShape = {
+  document: z.string().nullable(),
+  revision: storeSettingsRevision.nullable(),
+  status: z
+    .string()
+    .refine((status) => utf8Bytes(status) <= STORE_SETTINGS_STATUS_MAX_BYTES, `a status is at most ${STORE_SETTINGS_STATUS_MAX_BYTES} bytes`)
+    .optional(),
+};
+const BOTH_OR_NEITHER = 'a document and its revision are both null or both set';
+const bothOrNeither = (answer: { document: string | null; revision: string | null }): boolean =>
+  (answer.document === null) === (answer.revision === null);
+
+export const storeReadSettingsResult = z.object(readSettingsShape).refine(bothOrNeither, BOTH_OR_NEITHER);
 export type StoreReadSettingsResult = z.infer<typeof storeReadSettingsResult>;
 
 /** `document: null` removes the namespace's document; `ifRevision: null` is a first write. */
@@ -93,6 +96,68 @@ export const STORE_SETTINGS_REFUSAL = {
 
 /** The body of a `settings_conflict`: the revision stored now, `null` when none is. */
 export const storeSettingsConflictBody = z.object({ revision: storeSettingsRevision.nullable() });
+
+/** One namespace of a store's settings list: its name, and what `substrat.read-settings` answered for it. */
+export const storeSettingsEntry = z
+  .object({ namespace: storeSettingsNamespace, ...readSettingsShape })
+  .refine(bothOrNeither, BOTH_OR_NEITHER);
+export type StoreSettingsEntry = z.infer<typeof storeSettingsEntry>;
+
+/**
+ * What `GET /tenants/:t/scopes/:s/stores/:binding/settings` answers (D-100): every namespace the
+ * release the store runs takes, each with its document, revision and status, in the order the
+ * release lists them. `[]` when the release takes none or records no settings fact at all.
+ */
+export const storeSettingsList = z.object({ namespaces: z.array(storeSettingsEntry).max(STORE_SETTINGS_MAX_NAMESPACES) });
+export type StoreSettingsList = z.infer<typeof storeSettingsList>;
+
+/**
+ * The body of `PUT /tenants/:t/scopes/:s/stores/:binding/settings/:namespace`: the document, `null`
+ * to remove it, and the revision the writer read, `null` for a first write. The namespace is the path's.
+ */
+export const storeSettingsWriteBody = z
+  .object({
+    document: z.string().nullable(),
+    ifRevision: storeSettingsRevision.nullable(),
+  })
+  .strict();
+export type StoreSettingsWriteBody = z.infer<typeof storeSettingsWriteBody>;
+
+/**
+ * How one signed write ended, as the admin log records it (D-100): the store `written` or kept the
+ * document (`unchanged`), another write came first (`conflict`), the driver refused the document or the
+ * namespace (`refused`), the object is fenced (`fenced`), or no answer came (`unanswered`: the call
+ * failed on the way, or the answer broke the contract, so the store may hold the write or not).
+ */
+export const STORE_SETTINGS_WRITE_OUTCOMES = ['written', 'unchanged', 'conflict', 'refused', 'fenced', 'unanswered'] as const;
+export type StoreSettingsWriteOutcome = (typeof STORE_SETTINGS_WRITE_OUTCOMES)[number];
+
+/**
+ * The admin-log row of one write the control plane signed (`setStoreSettings`, D-100). Every field is
+ * bounded, a label, a digest or a length, because the log is kept without a window (K-70). It never
+ * holds the document, and it is strict, so a host refuses a row that tries to.
+ *
+ * - `ifRevision`: the revision the writer read, `null` for a first write.
+ * - `revisionAfter`: what the store said it holds after the call, `null` for none. Left out when the
+ *   store did not say: a refusal, a fence, or no answer.
+ * - `documentBytes`: the document's length in UTF-8 bytes, `null` for a write that removes it.
+ */
+export const storeSettingsWriteRecord = z
+  .object({
+    binding: z.string().regex(/^[A-Z][A-Z0-9_]*$/).max(64),
+    namespace: storeSettingsNamespace,
+    ifRevision: storeSettingsRevision.nullable(),
+    outcome: z.enum(STORE_SETTINGS_WRITE_OUTCOMES),
+    revisionAfter: storeSettingsRevision.nullable().optional(),
+    documentBytes: z.number().int().min(0).max(STORE_SETTINGS_DOCUMENT_MAX_BYTES).nullable(),
+  })
+  .strict();
+export type StoreSettingsWriteRecord = z.infer<typeof storeSettingsWriteRecord>;
+
+/** A document's length in UTF-8 bytes, as the admin log records it. */
+export function settingsDocumentBytes(text: string): number {
+  return utf8Bytes(text);
+}
 
 /** Why a document is refused before it is signed, or that it passed. */
 export type SettingsDocumentCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string };

@@ -1,4 +1,14 @@
-import { denialQuery, type StudioInstallReview } from '@substrat-run/contracts';
+import {
+  denialQuery,
+  storeReadSettingsResult,
+  storeSettingsList,
+  storeWriteSettingsResult,
+  type StoreReadSettingsResult,
+  type StoreSettingsList,
+  type StoreSettingsWriteBody,
+  type StoreWriteSettingsResult,
+  type StudioInstallReview,
+} from '@substrat-run/contracts';
 import type {
   EntitlementGrant,
   EntitlementGrantInput,
@@ -263,6 +273,64 @@ export class ControlPlaneClient extends ControlPlaneTransport {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  }
+
+  // -- a scope store's settings (D-100) ----------------------------------------
+
+  /**
+   * Every settings namespace one store of a scope takes (those the release its driver runs takes),
+   * each with its document, revision and the driver's `status`, in one call: what a settings page
+   * shows of a store. `[]` when the release takes none. The binding is one the version the scope
+   * runs declares, or the plane refuses (404).
+   */
+  async listStoreSettings(tenantId: TenantId, scopeId: ScopeId, binding: string): Promise<StoreSettingsList> {
+    return this.parsed(storeSettingsList, this.storeSettingsPath(tenantId, scopeId, binding));
+  }
+
+  /**
+   * One namespace's document, its revision (both `null` when the store holds none) and the driver's
+   * `status`. A namespace the store's release does not take is refused (404, `storeCode`
+   * `settings_unknown`) before the plane sends anything.
+   */
+  async readStoreSettings(tenantId: TenantId, scopeId: ScopeId, binding: string, namespace: string): Promise<StoreReadSettingsResult> {
+    return this.parsed(storeReadSettingsResult, this.storeSettingsPath(tenantId, scopeId, binding, namespace));
+  }
+
+  /**
+   * Write one namespace's document, `null` to remove it, as a compare-and-set on `ifRevision`, the
+   * revision read (`null` for a first write). A write of the stored bytes answers `changed: false`,
+   * so a write whose answer was lost can be sent again. A refusal is a `ControlPlaneError` whose
+   * problem document carries the store's `storeCode`: 409 `settings_conflict` with the
+   * `revision` stored now (read again), 422 `settings_refused` with the driver's sentence, 410
+   * `store_fenced`, and 422 for any other refusal of the driver's. A document the platform's own
+   * rules refuse is 422 before anything is sent.
+   */
+  async writeStoreSettings(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    binding: string,
+    namespace: string,
+    write: StoreSettingsWriteBody,
+  ): Promise<StoreWriteSettingsResult> {
+    return this.parsed(storeWriteSettingsResult, this.storeSettingsPath(tenantId, scopeId, binding, namespace), {
+      method: 'PUT',
+      body: JSON.stringify(write),
+    });
+  }
+
+  private storeSettingsPath(tenantId: TenantId, scopeId: ScopeId, binding: string, namespace?: string): string {
+    const base = `/tenants/${tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings`;
+    return namespace === undefined ? base : `${base}/${encodeURIComponent(namespace)}`;
+  }
+
+  /** A JSON answer held to `schema`: one of another shape is a `ControlPlaneError` flagged `malformed`, naming the path, never the body. */
+  private async parsed<T>(schema: { safeParse(value: unknown): { success: true; data: T } | { success: false; error: { message: string } } }, path: string, init?: RequestInit): Promise<T> {
+    const res = await this.send(path, init);
+    const answer = schema.safeParse(await res.json().catch(() => null));
+    if (!answer.success) {
+      throw new ControlPlaneError(res.status, `${path} returned an unexpected shape: ${answer.error.message}`, undefined, { url: this.urlFor(path), malformed: true });
+    }
+    return answer.data;
   }
 
   // -- the denial log (K-35, #867) --------------------------------------------

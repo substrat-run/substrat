@@ -276,6 +276,7 @@ import {
   type ScopeLineage,
   subjectShredReceipt,
   subjectAccessReceipt,
+  storeSettingsWriteRecord,
   type SubjectShredReceipt,
   type DependentErasure,
   type OwedDependentErasure,
@@ -12593,6 +12594,11 @@ export class CloudflareScopeHost implements ScopeHost {
       recordSubjectAccess: async (actor, tenantId, scopeId, receipt) => {
         await this.assertScope(tenantId, scopeId);
         await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, null, subjectAccessReceipt.parse(receipt));
+      },
+      recordStoreSettingsWrite: async (actor, tenantId, scopeId, row) => {
+        await this.assertScope(tenantId, scopeId);
+        // D-100: strict, so a row that carries the document, or anything else, is refused before it is kept.
+        await this.recordAdmin(actor, 'setStoreSettings', { tenantId, scopeId }, null, storeSettingsWriteRecord.parse(row));
       },
       shredSubject: async (actor, tenantId, scopeId, subjectId, fence): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);

@@ -45,6 +45,12 @@ import {
   storeDriverBasisAdmits,
   storeSettingsNamespace,
   STORE_SETTINGS_MAX_NAMESPACES,
+  checkSettingsDocument,
+  settingsDocumentBytes,
+  storeSettingsWriteBody,
+  storeSettingsWriteRecord,
+  type StoreSettingsEntry,
+  type StoreSettingsWriteRecord,
   channelName,
   connectLinkId,
   connectionActivity,
@@ -346,7 +352,7 @@ import { seatContractTarget } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { planPeopleBinding } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
-import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
+import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, storeCallNotSent, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runningStoreSettingsOf, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
@@ -389,6 +395,7 @@ import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
+import { failedWriteOutcome, StoreSettingsRefusal, storeSettingsCallFailure, storeSettingsPlaceOf, takenNamespace, type StoreSettingsPlace } from './store-settings-routes.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
 import { githubCheckRunsRequest, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
@@ -2947,6 +2954,13 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // D-74: one data subject's package, the team's own answer to an access request. The dashboard
   // checks `dashboard:subject-access` (owner, admin) before calling. Not `/shred`: erasure stays staff's.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/subjects\/[^/]+\/access$/, pin: 'path' },
+  // D-100: the settings documents of one store of the team's scope, listed, read and written. The
+  // plane holds the tenant boundary (the path's tenant is the token's); the member key the dashboard
+  // checks before calling is its door (D-74), added with the dashboard's settings section.
+  // Configuration, not the scope's data, so the jurisdiction gate on bulk exports does not apply.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings$/, pin: 'path' },
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings\/[^/]+$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings\/[^/]+$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/tables$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/tables\/[^/]+$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/activate$/, pin: 'path' },
@@ -10910,6 +10924,178 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
+    }
+  });
+
+  // -- a scope store's settings (D-100) ---------------------------------------
+  // The documents the platform hands a store driver for one of its namespaces, listed, read and
+  // written for one store of one scope. On TENANT_ROUTES, so a team's owner or admin reaches them from
+  // the dashboard's Data tab, and open to staff for a request a customer forwards. Not in
+  // BUILDER_ROUTES. What each refuses before anything is signed is `store-settings-routes.ts`'s.
+  //
+  // Every write the plane signs leaves one `setStoreSettings` admin row, written in a `finally`, so a
+  // refusal, a conflict and a call that never answered are recorded as a write that landed is. A call
+  // the platform's caller refused before it signed leaves none. The row never holds the document. A
+  // read records nothing: a document holds no personal data. Neither is metered as the app's use of
+  // its store: the platform's caller is not on that path.
+
+  /** A settings route's refusal answered as a problem document; anything else is thrown on. */
+  const storeSettingsRefused = (c: Context<{ Variables: Vars }>, e: unknown): Response => {
+    if (e instanceof StoreSettingsRefusal) {
+      return 'code' in e.answer ? refuse(c, e.answer.code, e.message, e.carried) : refuseStatus(c, e.answer.status, e.message, e.carried);
+    }
+    if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+    throw e;
+  };
+
+  /** The store the request addresses, judged before anything is signed. */
+  const storeSettingsPlace = (c: Context<{ Variables: Vars }>): Promise<StoreSettingsPlace> =>
+    storeSettingsPlaceOf(
+      c.var.admin,
+      c.get('actor'),
+      { tenantId: tenantIdSchema.parse(c.req.param('tenantId')), scopeId: scopeIdSchema.parse(c.req.param('scopeId')), binding: c.req.param('binding') ?? '' },
+      options.storeDrivers,
+    );
+
+  /** The reserved operations of the place's store, or a refusal (501) on a plane with no route to the store scripts. */
+  const storeSettingsCaller = (place: StoreSettingsPlace) => {
+    if (!options.platformScopeStores) {
+      throw new StoreSettingsRefusal({ status: 501 }, 'this control plane has no route to its scope stores; nothing was sent');
+    }
+    return options.platformScopeStores.callStore(place.target);
+  };
+
+  /**
+   * A signed write's admin row, tried twice. When both fail, the row's own fields (never the
+   * document) go on a staff ops-failure row with who acted and for whom, so the write can be put back
+   * on the log by hand; the tenant's row says only that it was not recorded. The failure is then
+   * thrown on, and the caller is answered 500 though the store may hold the write.
+   */
+  const recordStoreSettingsWrite = async (c: Context<{ Variables: Vars }>, place: StoreSettingsPlace, row: StoreSettingsWriteRecord): Promise<void> => {
+    const actor = c.get('actor');
+    const tenantId = tenantIdSchema.parse(place.target.tenantId);
+    const scopeId = scopeIdSchema.parse(place.target.scopeId);
+    try {
+      await c.var.admin.recordStoreSettingsWrite(actor, tenantId, scopeId, row);
+      return;
+    } catch {
+      // Tried once more below; a second failure is filed.
+    }
+    try {
+      await c.var.admin.recordStoreSettingsWrite(actor, tenantId, scopeId, row);
+    } catch (e) {
+      const principal = c.get('principal');
+      const onBehalfOf = principal?.kind === 'tenant' ? (principal.onBehalfOf ?? null) : null;
+      const why = e instanceof Error ? e.message : String(e);
+      recordWithheld(
+        {
+          actor,
+          operation: 'store-settings.write',
+          stage: 'admin-row',
+          tenantId,
+          scopeId,
+          vertical: place.target.vertical,
+          status: 500,
+          reference: referenceOf(c),
+        },
+        `the setStoreSettings admin row was not recorded (${why}): ${JSON.stringify({ ...row, actor, onBehalfOf })}`,
+        'a store settings write was not recorded on the admin log',
+        e,
+      );
+      throw e;
+    }
+  };
+
+  app.get('/tenants/:tenantId/scopes/:scopeId/stores/:binding/settings', async (c) => {
+    try {
+      // One check of the place, then one read per namespace the release takes (at most 16), so a
+      // settings page is one call per store.
+      const place = await storeSettingsPlace(c);
+      const namespaces: StoreSettingsEntry[] = [];
+      if (place.namespaces.length > 0) {
+        const call = storeSettingsCaller(place);
+        for (const namespace of place.namespaces) {
+          try {
+            namespaces.push({ namespace, ...(await call('substrat.read-settings', { namespace })) });
+          } catch (e) {
+            throw storeSettingsCallFailure(e, place, namespace);
+          }
+        }
+      }
+      return c.json({ namespaces });
+    } catch (e) {
+      return storeSettingsRefused(c, e);
+    }
+  });
+
+  app.get('/tenants/:tenantId/scopes/:scopeId/stores/:binding/settings/:namespace', async (c) => {
+    try {
+      const place = await storeSettingsPlace(c);
+      const namespace = takenNamespace(place, c.req.param('namespace'));
+      const call = storeSettingsCaller(place);
+      try {
+        return c.json(await call('substrat.read-settings', { namespace }));
+      } catch (e) {
+        throw storeSettingsCallFailure(e, place, namespace);
+      }
+    } catch (e) {
+      return storeSettingsRefused(c, e);
+    }
+  });
+
+  app.put('/tenants/:tenantId/scopes/:scopeId/stores/:binding/settings/:namespace', async (c) => {
+    const parsed = storeSettingsWriteBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return refuse(c, 'validation_failed', 'a settings write is { document, ifRevision }: the text of a JSON object or null, and the revision read or null', {
+        reason: 'store_settings_body',
+      });
+    }
+    const { document, ifRevision } = parsed.data;
+    let place: StoreSettingsPlace;
+    let namespace: string;
+    let call: ReturnType<typeof storeSettingsCaller>;
+    try {
+      place = await storeSettingsPlace(c);
+      namespace = takenNamespace(place, c.req.param('namespace'));
+      call = storeSettingsCaller(place);
+    } catch (e) {
+      return storeSettingsRefused(c, e);
+    }
+    // The platform's own rules for a document (D-100), judged here so a refusal names the reason
+    // and nothing is signed or recorded for it.
+    const checked = document === null ? { ok: true as const } : checkSettingsDocument(document);
+    if (!checked.ok) return refuseStatus(c, 422, checked.reason, { reason: 'settings_document' });
+    // The admin row is judged before the write is signed, as the host will judge it: a row the host
+    // would refuse (a binding longer than the log keeps) refuses the write, so no write lands
+    // unrecorded.
+    const planned = storeSettingsWriteRecord.safeParse({
+      binding: place.target.binding,
+      namespace,
+      ifRevision,
+      outcome: 'unanswered',
+      documentBytes: document === null ? null : settingsDocumentBytes(document),
+    });
+    if (!planned.success) {
+      return refuseStatus(c, 422, `the admin log keeps no settings write for store '${place.target.binding}'; nothing was sent`, {
+        reason: 'settings_admin_row',
+      });
+    }
+
+    let ended: Pick<StoreSettingsWriteRecord, 'outcome' | 'revisionAfter'> = { outcome: 'unanswered' };
+    let signed = true;
+    try {
+      const written = await call('substrat.write-settings', { namespace, document, ifRevision });
+      ended = { outcome: written.changed ? 'written' : 'unchanged', revisionAfter: written.revision };
+      return c.json(written);
+    } catch (e) {
+      // Refused before it was signed (no route, no usable key, a body over the limit): nothing to record.
+      if (storeCallNotSent(e)) signed = false;
+      else ended = failedWriteOutcome(e);
+      return storeSettingsRefused(c, storeSettingsCallFailure(e, place, namespace));
+    } finally {
+      // Every write that was signed, whatever came of it. The admin row is the member's, through the
+      // attributed view, and the staff stamp rides on it when staff acted as them.
+      if (signed) await recordStoreSettingsWrite(c, place, { ...planned.data, ...ended });
     }
   });
 

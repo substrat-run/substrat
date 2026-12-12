@@ -343,6 +343,28 @@ export async function callPlatformScopeStoreAt(
   }
 }
 
+/**
+ * The cause of a platform store call the plane refused before it signed or sent anything: no route
+ * to the store scripts, no usable key, or a body over the limit. A caller that records what it sent
+ * (a settings write's admin row, D-100) reads this to know that nothing was.
+ */
+export class ScopeStoreCallNotSent extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ScopeStoreCallNotSent';
+  }
+}
+
+/** A refusal at `status` for a store call that was never signed or sent. */
+function notSent(status: number, message: string): ControlPlaneError {
+  return new ControlPlaneError(status, message, undefined, { cause: new ScopeStoreCallNotSent(message) });
+}
+
+/** Whether `error` is a store call the plane refused before it signed or sent anything. */
+export function storeCallNotSent(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.cause instanceof ScopeStoreCallNotSent;
+}
+
 /** Sign one request, audience `platform`, POST it at the script, and answer the store's JSON, or null for none. */
 function signedStoreSend(
   dispatch: PlatformScopeStoreDispatch,
@@ -350,13 +372,13 @@ function signedStoreSend(
 ): (request: { operation: string; input?: unknown }) => Promise<unknown> {
   return async (request) => {
     if (!dispatch.platformKey) {
-      throw new ControlPlaneError(503, 'this control plane holds no scope-store key');
+      throw notSent(503, 'this control plane holds no scope-store key');
     }
     const body = JSON.stringify({ ...request, objectName });
     // The store entry refuses a body over the limit (#2811), so it is refused here, before it is signed.
     const bytes = scopeStoreBodyBytes(body);
     if (bytes > STORE_CALL_MAX_BYTES) {
-      throw new ControlPlaneError(
+      throw notSent(
         413,
         `scope store call '${request.operation}' carries a body of ${bytes} bytes, over the limit of ${STORE_CALL_MAX_BYTES}. Nothing was sent.`,
       );
@@ -376,7 +398,7 @@ function signedStoreSend(
       if (!(error instanceof ScopeStoreKeyError)) throw error;
       // Set but unusable, e.g. a raw key where PKCS8 belongs. The message never carries the key.
       console.warn(`scope store call refused: STORE_PLATFORM_KEY is set but unusable (${error.message})`);
-      throw new ControlPlaneError(503, 'this control plane holds no usable scope-store key');
+      throw notSent(503, 'this control plane holds no usable scope-store key');
     }
     const response = await dispatch.fetch(
       scriptName,
@@ -463,7 +485,7 @@ export function platformScopeStoresFor(dispatch: PlatformScopeStoreDispatch): Pl
  */
 export function unreachablePlatformScopeStores(): PlatformScopeStores {
   const refuse = async (): Promise<never> => {
-    throw new ControlPlaneError(503, 'this control plane cannot reach scope stores');
+    throw notSent(503, 'this control plane cannot reach scope stores');
   };
   return { callStore: () => refuse, eraseSubject: refuse, fenceStores: refuse, sizeStores: refuse };
 }

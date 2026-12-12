@@ -225,6 +225,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     'subjectId', 'generatedAt', 'requesterVerified', 'jurisdiction', 'residencyExempt', 'events', 'erasedEvents', 'records',
     'stores', 'unreachedEntities', 'hookEntities', 'recipients',
   ),
+  // D-100: a settings write's labels, digests, outcome and length. The row holds no document to leave out.
+  setStoreSettings: after('binding', 'namespace', 'ifRevision', 'outcome', 'revisionAfter', 'documentBytes'),
   // K-63 (#3624): which dependents an erasure reached, and how. A failure's text can carry a
   // deployment's answer, so `error` stays in the directory.
   eraseAtDependents: after(

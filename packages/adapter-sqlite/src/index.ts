@@ -220,6 +220,7 @@ import {
   type ReservedStoreOperation,
   subjectShredReceipt,
   subjectAccessReceipt,
+  storeSettingsWriteRecord,
   type SubjectShredReceipt,
   type ScopeQueryResult,
   type ScopeStatus,
@@ -14951,6 +14952,11 @@ export class SqliteScopeHost implements ScopeHost {
       recordSubjectAccess: async (actor, tenantId, scopeId, receipt) => {
         this.assertScope(tenantId, scopeId);
         this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, null, subjectAccessReceipt.parse(receipt));
+      },
+      recordStoreSettingsWrite: async (actor, tenantId, scopeId, row) => {
+        this.assertScope(tenantId, scopeId);
+        // D-100: strict, so a row that carries the document, or anything else, is refused before it is kept.
+        this.recordAdmin(actor, 'setStoreSettings', { tenantId, scopeId }, null, storeSettingsWriteRecord.parse(row));
       },
       shredSubject: async (
         actor,

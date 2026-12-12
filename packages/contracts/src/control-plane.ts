@@ -236,6 +236,10 @@ export const adminAction = z.enum([
   'eraseAtDependents',
   // D-74: one data subject's package handed to the controller, with its receipt as `after`.
   'subjectAccess',
+  // D-100: a settings document the control plane signed for one namespace of one scope store, sent by a
+  // team's owner or admin or by staff. `after` is `storeSettingsWriteRecord`: the binding, the namespace,
+  // the revisions, the outcome and the document's length. Never the document: this log is kept for good.
+  'setStoreSettings',
   // #1233 — the issues lifecycle: a staff verdict on a fingerprint-grouped failure class.
   'setIssueStatus',
   // K-42 (#868) — opening a session that acts as a principal, and closing one.

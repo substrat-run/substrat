@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checkSettingsDocument,
   RESERVED_STORE_OPERATIONS,
+  settingsDocumentBytes,
   settingsRevision,
   STORE_SETTINGS_DOCUMENT_MAX_BYTES,
   STORE_SETTINGS_MAX_DEPTH,
@@ -10,7 +11,11 @@ import {
   STORE_SETTINGS_REFUSAL,
   storeReadSettingsResult,
   storeSelfcheckResult,
+  storeSettingsList,
   storeSettingsNamespace,
+  STORE_SETTINGS_MAX_NAMESPACES,
+  storeSettingsWriteBody,
+  storeSettingsWriteRecord,
   storeWriteSettingsInput,
 } from '../src/index.js';
 
@@ -266,5 +271,47 @@ describe('the settings operations, their shapes and their codes (D-100)', () => 
     expect(storeSelfcheckResult.safeParse({ operations: [], settings: ['index'] }).success).toBe(true);
     expect(storeSelfcheckResult.safeParse({ operations: [], settings: Array.from({ length: 17 }, (_, i) => `n${i}`) }).success).toBe(false);
     expect(storeSelfcheckResult.safeParse({ operations: [], settings: ['Index'] }).success).toBe(false);
+  });
+});
+
+describe('the admin row of a settings write, and the route body (D-100)', () => {
+  const row = { binding: 'GRAPH', namespace: 'index', ifRevision: null, outcome: 'written', revisionAfter: 'a'.repeat(64), documentBytes: 12 };
+
+  it('holds labels, digests, an outcome and a length, and refuses anything more, the document first', () => {
+    expect(storeSettingsWriteRecord.parse(row)).toEqual(row);
+    const { revisionAfter: _, ...unsaid } = row;
+    expect(storeSettingsWriteRecord.parse({ ...unsaid, outcome: 'unanswered', documentBytes: null })).toEqual({ ...unsaid, outcome: 'unanswered', documentBytes: null });
+    for (const wrong of [
+      { ...row, document: '{}' },
+      { ...row, status: 'building' },
+      { ...row, outcome: 'stored' },
+      { ...row, binding: 'graph' },
+      { ...row, namespace: 'Index' },
+      { ...row, ifRevision: 'abc' },
+      { ...row, documentBytes: STORE_SETTINGS_DOCUMENT_MAX_BYTES + 1 },
+    ]) {
+      expect(storeSettingsWriteRecord.safeParse(wrong).success, JSON.stringify(wrong)).toBe(false);
+    }
+  });
+
+  it('counts a document in UTF-8 bytes, as its revision does', () => {
+    expect(settingsDocumentBytes('{"a":"€"}')).toBe(11);
+  });
+
+  it('takes a document and a revision, and nothing else, as the body of a write', () => {
+    expect(storeSettingsWriteBody.safeParse({ document: null, ifRevision: null }).success).toBe(true);
+    expect(storeSettingsWriteBody.safeParse({ document: '{}', ifRevision: null, namespace: 'index' }).success).toBe(false);
+    expect(storeSettingsWriteBody.safeParse({ document: '{}' }).success).toBe(false);
+  });
+
+  it('lists each namespace with what a read of it answers, a document and its revision both set or both null', async () => {
+    const revision = await settingsRevision('{}');
+    const listed = { namespaces: [{ namespace: 'index', document: '{}', revision, status: 'ready' }, { namespace: 'cap', document: null, revision: null }] };
+    expect(storeSettingsList.parse(listed)).toEqual(listed);
+    expect(storeSettingsList.safeParse({ namespaces: [{ namespace: 'index', document: '{}', revision: null }] }).success).toBe(false);
+    expect(storeSettingsList.safeParse({ namespaces: [{ namespace: 'Index', document: null, revision: null }] }).success).toBe(false);
+    expect(storeSettingsList.safeParse({ namespaces: ['index'] }).success).toBe(false);
+    const many = Array.from({ length: STORE_SETTINGS_MAX_NAMESPACES + 1 }, (_, i) => ({ namespace: `n${i}`, document: null, revision: null }));
+    expect(storeSettingsList.safeParse({ namespaces: many }).success).toBe(false);
   });
 });

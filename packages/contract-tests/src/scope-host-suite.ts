@@ -2067,6 +2067,39 @@ export function scopeHostContractSuite(
       expect(provisioned?.onBehalfOf).toEqual({ principal: person, tenantId: t });
     });
 
+    it('records a settings write as one admin row naming who it was made for, and refuses a row holding more (D-100)', async () => {
+      const t = tenantId.parse(ulid());
+      const sc = scopeId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: 'store-settings-audit', name: 'Store settings audit' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: sc });
+      const person = principalId.parse(ulid());
+      const impersonator = platformActorId.parse(ulid());
+      const revision = (c: string) => c.repeat(64);
+      const written = { binding: 'GRAPH', namespace: 'index', ifRevision: null, outcome: 'written', revisionAfter: revision('a'), documentBytes: 12 } as const;
+      const conflict = { binding: 'GRAPH', namespace: 'index', ifRevision: revision('b'), outcome: 'conflict', revisionAfter: revision('a'), documentBytes: 12 } as const;
+      const unanswered = { binding: 'GRAPH', namespace: 'index', ifRevision: revision('a'), outcome: 'unanswered', documentBytes: null } as const;
+      await host.attributed!({ principal: person, tenantId: t }).admin.recordStoreSettingsWrite(staff, t, sc, written);
+      await host.attributed!({ principal: person, tenantId: t, impersonation: { session: 'imp-d100', by: impersonator } as never })
+        .admin.recordStoreSettingsWrite(staff, t, sc, conflict);
+      await host.admin.recordStoreSettingsWrite(impersonator, t, sc, unanswered);
+      const rows = (await host.admin.auditLog(staff, { tenantId: t, action: 'setStoreSettings' })).sort((a, b) => (a.id < b.id ? -1 : 1));
+      expect(rows.map((r) => [r.actor, r.scopeId, r.after, r.onBehalfOf ?? null])).toEqual([
+        [staff, sc, written, { principal: person, tenantId: t }],
+        [staff, sc, conflict, { principal: person, tenantId: t, impersonation: { session: 'imp-d100', by: impersonator } }],
+        [impersonator, sc, unanswered, null],
+      ]);
+      // The document never rides: a row that carries it, or any field the record does not name, is refused unwritten.
+      for (const extra of [{ document: '{"marker":"never-kept"}' }, { status: 'building' }]) {
+        await expect(host.admin.recordStoreSettingsWrite(staff, t, sc, { ...written, ...extra } as never)).rejects.toThrow();
+      }
+      await expect(host.admin.recordStoreSettingsWrite(staff, t, sc, { ...written, outcome: 'stored' } as never)).rejects.toThrow();
+      // A scope of another tenant is not this tenant's to write a row for.
+      await expect(host.admin.recordStoreSettingsWrite(staff, t1, sc, written)).rejects.toThrow();
+      const after = await host.admin.auditLog(staff, { tenantId: t, action: 'setStoreSettings' });
+      expect(after).toHaveLength(3);
+      expect(JSON.stringify(after)).not.toContain('never-kept');
+    });
+
     it('an attributed host names the person on its access rows too, co-located and delegated (#2860)', async () => {
       const t = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: 'access-attribution', name: 'Access attribution' });
