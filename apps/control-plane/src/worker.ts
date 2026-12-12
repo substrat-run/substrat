@@ -1273,19 +1273,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CONNECTION_LOOKUP?: string;
   /**
-   * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
-   * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
-   * none. `all`, or a comma list of tenant ids. The drain stays the real path.
+   * One exact registered issuer app. Its scheduled fallback uses the same serialized drain. With
+   * `AUTH_SERVER_MAIL_BROKER_SERVICE`, its production scope is live and its mail is its broker's.
    */
-  DELIVERY_BROKER_SHADOW?: string;
-  /** Additional tenant IDs for production installs whose running version has the platform broker. */
-  DELIVERY_BROKER_LIVE_TENANTS?: string;
-  /**
-   * A5: intents use the broker for listed tenants or exact `<tenant id>:<registry app slug>`
-   * pairs; live implies shadow. Unset or `off` (the default): none.
-   */
-  DELIVERY_BROKER_LIVE?: string;
-  /** One exact registered issuer app. Its scheduled fallback uses the same serialized drain. */
   AUTH_SERVER_MAIL_BROKER_APP?: string;
   /** This environment's control-plane Worker service name. Unset keeps issuer mail on drain. */
   AUTH_SERVER_MAIL_BROKER_SERVICE?: string;
@@ -1324,8 +1314,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   EGRESS_GATE_SERVICE?: string;
   /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
-   * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
-   * is off. Production installs only, and only where the scope's drain object can ship the lake.
+   * `<tenant id>:<registry app slug>` pairs whose scope is live (`delivery-broker-switch.ts`); lake
+   * without live is off. Production installs only, and only where the scope's drain object can ship the lake.
    * Unset or `off` (the default): none, and the drain ships every event as before.
    */
   DELIVERY_BROKER_LAKE?: string;
@@ -5207,7 +5197,7 @@ export function drainKickOf(body: {
  * which therefore never hands off (#2005). `deliveryOfScope` is the same rule with a named
  * environment's scope in it.
  */
-export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE' | 'DELIVERY_BROKER_LIVE_TENANTS'>, rec: Scope | null | undefined): DeliveryBrokerMode {
+export function deliveryModeForScope(env: Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP'>, rec: Scope | null | undefined): DeliveryBrokerMode {
   return deliveryOfScope(env, rec).mode;
 }
 
@@ -5223,9 +5213,6 @@ export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | '
 export function deliveryOfScope(
   env: Pick<
     Env,
-    | 'DELIVERY_BROKER_SHADOW'
-    | 'DELIVERY_BROKER_LIVE_TENANTS'
-    | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
     | 'DELIVERY_DRAIN_RETIRED'
@@ -5251,10 +5238,12 @@ export function deliveryOfScope(
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
   // G (#3473): only where the scope is live, which `drainRetiredFor` already requires of the tenant.
   const retired = switches.drainRetiredFor(rec.tenantId, rec.vertical) ? { drainRetired: true as const } : {};
+  // K-74: the issuer whose mail the broker carries is live in production where the control plane routes
+  // its mail to its broker; any other issuer scope hands nothing off.
   if (isIssuerMailBrokerApp(env, rec.vertical)) {
-    return switches.hasLiveApp(rec.tenantId, rec.vertical) && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
+    return environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
       ? { mode, issuerMail: true, ...retired }
-      : { mode: 'shadow', ...named };
+      : { mode: 'off' };
   }
   // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
   // deployment ships the lake from the scope's drain object. A named environment's scope needs its
@@ -5553,15 +5542,14 @@ export async function effectiveDeliveryOfScope(
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
   if (!rec || selected.mode === 'off') return selected;
-  // `all` judges a production install alone. A named environment and an issuer are as they were under it:
-  // the one's script is no version the registry can place, the other's mail is named by its own pair.
-  const install = selected.mode === 'live' && isPrimaryScope(rec);
+  // K-74: a production install is judged by its running version. A named environment and an issuer are
+  // asked nothing: the one's script is no version the registry can place, the other's mail is configured.
+  const install = selected.mode === 'live' && isPrimaryScope(rec) && !selected.issuerMail;
   const proof = switches.liveProofFor(rec.tenantId, rec.vertical, install);
   if (!proof && !selected.drainRetired) return selected;
 
-  // Only regular production installs qualify. Keep the prior selection for an issuer, named
-  // environment or an unknown or failed capability read. An issuer can also arrive here already
-  // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
+  // Only regular production installs are read. An issuer or a named environment keeps its selection
+  // without the drain's retirement; an install with no version read, or a failed one, is drain only.
   const eligible = install && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
   // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
   const verdict: BrokerRetirementVerdict | null = eligible
@@ -5570,11 +5558,9 @@ export async function effectiveDeliveryOfScope(
   // H (#3473): a production scope the switch retires that keeps the hold is counted on the pass's
   // line (`heldUnproven`), so the versions still owed a push are visible from the tail. An issuer is not.
   const held = selected.drainRetired && isPrimaryScope(rec) && verdict !== null && verdict !== 'exempt' ? { retirementHeld: true as const } : {};
-  const proven = verdict === 'leaves' || (verdict === 'withoutSweepHandOff' && proof !== 'leaves');
-  if (!proven) return { ...withoutDrainRetired(proof ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
-  // G (#3473): the drain leaves a scope only where its version was recorded at push as one whose
-  // scopes hand a sweeper's report to the broker (#4281). Else the report would reach nobody.
-  if (selected.drainRetired && verdict !== 'leaves') return { ...withoutDrainRetired(selected), ...held };
+  // The drain leaves a scope only where its version was recorded at push as one whose scopes hand a
+  // sweeper's report to the broker (#4281), the `leaves` verdict. Any other install is drain only.
+  if (verdict !== 'leaves') return { ...withoutDrainRetired(proof ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
   return selected;
 }
 

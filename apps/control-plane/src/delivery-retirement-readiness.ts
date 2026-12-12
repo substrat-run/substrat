@@ -38,9 +38,6 @@ import { deliveryBrokerSwitchesOf } from './delivery-broker-switch.js';
 
 /** The switches as the control plane's environment carries them. */
 export interface RetirementSwitches {
-  DELIVERY_BROKER_SHADOW?: string;
-  DELIVERY_BROKER_LIVE?: string;
-  DELIVERY_BROKER_LIVE_TENANTS?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
 }
@@ -73,9 +70,9 @@ export type FleetEntry = FleetScope | FleetIssuer;
 export type DrainReason =
   /** A preview, a fork, a snapshot, an inactive scope: it hands off nothing, and the drain settles what it queues (#2005). */
   | 'hands-off-nothing'
-  /** The tenant and app are in no switch. */
+  /** Not live: its running version is not recorded as leaving the drain (K-74). Before `DELIVERY_BROKER_LIVE` was deleted: in no switch. */
   | 'not-switched'
-  /** The broker records beside the drain; the drain delivers. */
+  /** Before `DELIVERY_BROKER_SHADOW` was deleted only: the broker recorded beside the drain. No control plane says it any more. */
   | 'shadow-only'
   /** The serving version was pushed before the broker decision: it has no broker. */
   | 'pushed-before-broker'
@@ -152,10 +149,10 @@ export function configuredPathsOf(
       reach === undefined && !!scope.vertical && scope.status === 'active' && !isPrimaryScope(scope) && environmentOfPreviewSlug(scope.vertical, scope.slug) !== null;
     return { ...at, environment, ...both(unread ? { path: 'unknown', why: 'reach-not-read' } : { path: 'drain', why: 'hands-off-nothing' }) };
   }
-  const mode = switches.modeFor(scope.tenantId, scope.vertical);
-  if (mode !== 'live') return { ...at, environment, ...both({ path: 'drain', why: mode === 'off' ? 'not-switched' : 'shadow-only' }) };
+  // What the version record says comes first: it is why an unproven install is not live (K-74).
   if (platformBroker === undefined) return { ...at, environment, ...both({ path: 'drain', why: 'pushed-before-broker' }) };
   if (platformBroker === false) return { ...at, environment, ...both({ path: 'unknown', why: 'no-platform-broker' }) };
+  if (switches.modeFor(scope.tenantId, scope.vertical) !== 'live') return { ...at, environment, ...both({ path: 'drain', why: 'not-switched' }) };
   if (environment !== PRODUCTION_ENVIRONMENT) return { ...at, environment, ...both({ path: 'unknown', why: 'environment-adapter-unrecorded' }) };
   const lake: ConfiguredPath = !switches.lakeFor(scope.tenantId, scope.vertical, environment)
     ? { path: 'drain', why: 'lake-not-switched' }

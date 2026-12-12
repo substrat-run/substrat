@@ -1,19 +1,17 @@
 /**
- * K-74, A5 (#3471, rfc/broker-and-tenant-isolation.md §4.7) and A6 (#3472): the rollout switches for the
- * delivery broker, read the way `DIRECTORY_MIRROR` is: `off` (or unset), `all`, or a comma list.
+ * K-74, A5 (#3471, rfc/broker-and-tenant-isolation.md §4.7) and A6 (#3472): the delivery broker's mode,
+ * and the rollout switches still read beside it, the way `DIRECTORY_MIRROR` is: `off` (or unset), `all`,
+ * or a comma list.
  *
- * - `DELIVERY_BROKER_SHADOW`: the tenants whose scopes hand off to their app's broker, which
- *   delivers to its recorder alone. The drain stays the real path. **Off by default.**
- * - `DELIVERY_BROKER_LIVE`: the tenants or exact tenant/app pairs for which the broker handles intents. Live
- *   implies shadow (the recorder keeps recording, so the comparison keeps running). Removing an entry
- *   restores the previous mode for the scopes it covered: the drain is the path again at once, and the broker hands back
- *   what it still owed (`declined`). `all` follows the running version: a production install is live only
- *   while its version is recorded as handing everything to the broker (the verdict `leaves`, the one
- *   `DELIVERY_DRAIN_RETIRED` asks for), and joins by itself when such a version is promoted. Any other
- *   install keeps the mode it has without `all`. A tenant or pair named here is live as named, unjudged.
- * - `DELIVERY_BROKER_LIVE_TENANTS`: additional explicit tenant IDs, off by default. A serving
- *   production install qualifies only if the platform recorded its version's broker at upload.
- *   Existing live selectors still take precedence.
+ * **Which scope is live is no longer a setting** (K-74: `DELIVERY_BROKER_SHADOW`, `DELIVERY_BROKER_LIVE`
+ * and `DELIVERY_BROKER_LIVE_TENANTS` are deleted):
+ * a production install is live while its running version is recorded as handing everything to the
+ * broker (the verdict `leaves`, the one `DELIVERY_DRAIN_RETIRED` asks for), and joins by itself when
+ * such a version is promoted; an install running any other version is `off`, so the drain is its only
+ * path, and the broker hands back what it still owed (`declined`). The issuer whose mail the broker
+ * carries is live in production where the control plane routes its mail to its broker
+ * (`AUTH_SERVER_MAIL_BROKER_APP` and its service). A named environment's scope with connections of its
+ * own is live, as it was under `all`. There is no shadow any more: a scope is told `live` or `off`.
  *
  * The mode reaches each scope on the answer to its wake (`wake.broker` on `/internal/drain-scope`),
  * only for an active, primary install of a vertical: a preview or a fork is always `off` (#2005),
@@ -68,7 +66,8 @@
  */
 import { PRODUCTION_ENVIRONMENT, tenantId as tenantIdSchema, verticalSlug } from '@substrat-run/contracts';
 
-export type DeliveryBrokerMode = 'off' | 'shadow' | 'live';
+/** What a scope is told. The scope side still knows `shadow`, which no control plane says any more. */
+export type DeliveryBrokerMode = 'off' | 'live';
 
 /** A switch's tenants: every tenant, or a set. */
 export type TenantSwitch = { all: true } | { all: false; tenants: ReadonlySet<string> };
@@ -110,42 +109,37 @@ export function parseAppSwitch(name: string, value: unknown): { tenants: TenantS
     }
     apps.add(entry);
   }
-  // `all` may stand beside exact pairs: every tenant is selected, and a pair still names its app where only
-  // an exact entry counts (`hasLiveApp`: the issuer whose mail the broker carries, K-74). `off` beside an
-  // entry says two things at once.
+  // `all` may stand beside exact pairs: every tenant is selected, and a pair still names its app. `off`
+  // beside an entry says two things at once.
   if (apps.size && tenantEntries.some((entry) => entry === 'off')) {
     throw new Error(`${name}: off must stand alone`);
   }
   return { tenants: parseTenantSwitch(name, tenantEntries.join(',')), apps };
 }
 
-/** A refused value is logged and the whole switch is read as off. */
+/**
+ * The switches still read beside the mode. A refused value is logged and the whole switch is read as off.
+ * `provisional` true: every scope the caller may tell `live` is selected, pending its version's proof;
+ * false: none is, the answer for a production install whose version is not proven (`effectiveDeliveryOfScope`).
+ */
 export function deliveryBrokerSwitchesOf(
   env: {
-    DELIVERY_BROKER_SHADOW?: string;
-    DELIVERY_BROKER_LIVE?: string;
-    DELIVERY_BROKER_LIVE_TENANTS?: string;
     DELIVERY_BROKER_LAKE?: string;
     DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
     DELIVERY_DRAIN_RETIRED?: string;
     DELIVERY_BROKER_RELAY?: string;
     ENVIRONMENT_BROKER_RELAY?: string;
   },
-  /** False: the same switches without what only a proven version gets (the additional tenants and live's `all`). */
   provisional = true,
 ): {
   modeFor(tenantId: string, app?: string | null): DeliveryBrokerMode;
   /**
-   * What the running version has to be recorded as for this tenant and app to be live, or null when live
-   * is named here or not selected. `broker`: it carries the platform's broker (the additional tenants).
-   * `leaves`: it hands a sweeper's report to the broker too (live's `all`). Without that record the
-   * switches read with `provisional` false decide. `install`: the scope is a live production install,
-   * the only kind `all` judges; under it a named environment or an issuer is asked for nothing, though
-   * its tenant be an additional one too, since neither has a version the registry can place.
+   * What the running version has to be recorded as for this scope to be live, or null when nothing is
+   * asked. `install`: the scope is a production install, which must be recorded as handing a sweeper's
+   * report to the broker too (`leaves`). A named environment or an issuer is asked for nothing, since
+   * neither has a version the registry can place.
    */
-  liveProofFor(tenantId: string, app: string | null | undefined, install: boolean): 'broker' | 'leaves' | null;
-  /** A tenant/app pair named explicitly in the live switch. Broad entries (a tenant, `all`) do not count. */
-  hasLiveApp(tenantId: string, app: string | null): boolean;
+  liveProofFor(tenantId: string, app: string | null | undefined, install: boolean): 'leaves' | null;
   /**
    * A6: whether the lake is the broker's for this tenant and app, in `environment` (production's when
    * omitted). Only ever true where `modeFor` is `live`; a named environment needs
@@ -175,16 +169,7 @@ export function deliveryBrokerSwitchesOf(
       return fallback;
     }
   };
-  const shadow = read(() => parseTenantSwitch('DELIVERY_BROKER_SHADOW', env.DELIVERY_BROKER_SHADOW), OFF);
-  const none = { tenants: OFF, apps: new Set<string>() };
-  const named = read(() => parseAppSwitch('DELIVERY_BROKER_LIVE', env.DELIVERY_BROKER_LIVE), none);
-  const everyTenant = named.tenants.all;
-  const live = everyTenant && !provisional ? { ...named, tenants: OFF } : named;
-  const additionalLive = provisional ? read(() => {
-    const parsed = parseTenantSwitch('DELIVERY_BROKER_LIVE_TENANTS', env.DELIVERY_BROKER_LIVE_TENANTS);
-    if (parsed.all) throw new Error('DELIVERY_BROKER_LIVE_TENANTS: expected explicit tenant IDs');
-    return parsed;
-  }, OFF) : OFF;
+  const none: { tenants: TenantSwitch; apps: ReadonlySet<string> } = { tenants: OFF, apps: new Set<string>() };
   const lake = read(() => parseAppSwitch('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE), none);
   const lakeEnvironments = read(
     () => parseAppSwitch('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
@@ -192,19 +177,13 @@ export function deliveryBrokerSwitchesOf(
   );
   const retired = read(() => parseAppSwitch('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED), none);
   const relay = read(() => parseAppSwitch('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY), none);
-  const listed = (s: typeof live, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
-  const modeFor = (tenantId: string, app?: string | null): DeliveryBrokerMode =>
-    listed(live, tenantId, app) || holds(additionalLive, tenantId) ? 'live' : holds(shadow, tenantId) ? 'shadow' : 'off';
+  const listed = (s: typeof none, tenantId: string, app?: string | null) => holds(s.tenants, tenantId) || (!!app && s.apps.has(`${tenantId}:${app}`));
+  const modeFor = (_tenantId: string, _app?: string | null): DeliveryBrokerMode => (provisional ? 'live' : 'off');
   const lakeEnvironmentsFor = (tenantId: string, app?: string | null): boolean =>
     modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app) && listed(lakeEnvironments, tenantId, app);
   return {
     modeFor,
-    liveProofFor: (tenantId, app, install) => {
-      if (everyTenant && !install) return null;
-      if (everyTenant ? !!app && named.apps.has(`${tenantId}:${app}`) : listed(named, tenantId, app)) return null;
-      return holds(additionalLive, tenantId) ? 'broker' : everyTenant ? 'leaves' : null;
-    },
-    hasLiveApp: (tenantId, app) => app !== null && live.apps.has(`${tenantId}:${app}`),
+    liveProofFor: (_tenantId, _app, install) => (install ? 'leaves' : null),
     lakeFor: (tenantId, app, environment) =>
       environment === undefined || environment === PRODUCTION_ENVIRONMENT
         ? modeFor(tenantId, app) === 'live' && listed(lake, tenantId, app)
