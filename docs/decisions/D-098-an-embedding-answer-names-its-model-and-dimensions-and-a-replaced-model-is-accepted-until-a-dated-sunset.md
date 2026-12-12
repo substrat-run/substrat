@@ -34,7 +34,13 @@ whose value must be a model the catalog lists. An embedding model is chosen the 
 way: a model setting that names the catalog's purpose, `embeddings`, so the picker lists
 embedding models only and a chat setting still lists chat models only. The setting's declared `default`
 is the app's default, and the value a team stores for an install is the install's choice. Both must be
-embedding models the catalog lists, the default checked when the release is admitted.
+embedding models the catalog lists. **A declared default is checked when the control plane records a
+pushed version, and again when a version is admitted.** Only listed apps pass admission, so the push is
+where every app is reached. The check holds a chat setting to the catalog's chat models and an
+embedding setting to its embedding models, both from the start: a push whose default the catalog does
+not list for the setting's purpose is refused. A version already recorded is never judged again. The
+CLI cannot run the check (it may not depend on the catalog's licence), so the control plane is the
+only place it runs.
 
 **A model is named by its catalog id.** The default is `cloudflare:@cf/baai/bge-m3`: the provider's
 name, a colon, and the provider's own model id, as every catalog id is. A request names a model by that

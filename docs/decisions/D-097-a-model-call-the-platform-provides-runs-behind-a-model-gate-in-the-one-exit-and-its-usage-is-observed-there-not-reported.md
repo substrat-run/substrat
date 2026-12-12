@@ -62,7 +62,9 @@ per day per `(tenant, app)`).
 
 - **The default is 4 GB, that is 4 000 000 000 bytes a day.** That re-embeds roughly two million chunks
   of 2 000 bytes in a day, about USD 12 at the provider's list price for the default model.
-- **The control plane sets the figure per `(tenant, app)`.**
+- **The control plane sets a standing figure per `(tenant, app)`, and only staff set it.** Staff use
+  the same `PUT` as a raise (below) with `until: null`. A tenant credential that sends `until: null` is
+  refused. Where no standing figure is set, the exit's default holds.
 - **Past the budget, a call is refused with a 429 that says when the budget opens again.**
 - **A team's owner or admin may raise an app's daily budget for a large re-indexing, for a limited
   time.** The raise carries an end date at most 7 days ahead and ends by itself at that date. It is set
@@ -74,7 +76,10 @@ per day per `(tenant, app)`).
   admin log, under the name of the member who made it: the tenant, the app, the figure before and after,
   the end date, and the staff stamp when there is one.
 - **A raise cannot spend past what the team pays for.** D-88's ceiling and serving hold apply to a call
-  under a raised budget as to any other, and the gate checks the hold before it checks the budget.
+  under a raised budget as to any other, and the gate checks the hold before it checks the budget. So a
+  raise has no cap of its own: a cap would stop exactly the large re-indexing a raise is for, and the
+  ceiling already bounds the month. The exposure is what a raise can spend between two of the ceiling's
+  checks.
 
 **How the gate reaches a provider follows D-91.** The first slice reaches Workers AI through an `ai`
 binding on the exit worker. A binding is not a credential, so nothing is injected and nothing can be

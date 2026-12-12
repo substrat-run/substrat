@@ -101,6 +101,17 @@ store's error at the store's status, and only a malformed answer or a `substrat.
   driver's default, and an index is off until a team sets it again. **The dashboard's restore says so before it runs.** For each
   namespace the release takes, it warns when the backup holds no settings, or other settings than the
   live ones, so the team sees what the restore will leave switched off or changed before it confirms.
+- **Four technical details, settled by the owner on 2026-12-12.**
+  - The approval's `settings` fact is optional. Absent, the release implements neither the operations
+    nor the table, and the platform never sends it either operation. An empty list means it implements
+    them and takes no namespace.
+  - The canary's documents come from the release itself, in `substrat_canary.json` (`settings` per
+    namespace), because only the driver can judge what a valid document is.
+  - The canary compares `_substrat_settings` apart from its fixture round trip. A store export that
+    holds any other `_substrat_*` table is refused.
+  - A restore, move or copy into a store whose running release has no settings fact drops
+    `_substrat_settings` from the stage, so an older release still takes the data. The dashboard's
+    warning above says so.
 - **A namespace a release no longer takes.** A release whose approval records namespaces keeps the row
   of one it no longer takes, exports it, and stops acting on it. A release approved before this record
   knows nothing of the table and promises neither, so a backup taken while it runs may lack the
