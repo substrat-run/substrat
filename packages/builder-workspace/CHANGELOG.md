@@ -1,5 +1,18 @@
 # @substrat-run/builder-workspace
 
+## 0.14.38
+
+### Patch Changes
+
+- befc484: An app the studio builds calls its API through a client generated from its model, and its pages stay current with @substrat-run/app-client, in the preview as when deployed.
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [49ab03a]
+  - @substrat-run/contracts@0.257.0
+
 ## 0.14.37
 
 ### Patch Changes

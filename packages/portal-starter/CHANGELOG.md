@@ -1,5 +1,14 @@
 # @substrat-run/portal-starter
 
+## 0.1.69
+
+### Patch Changes
+
+- befc484: An app the studio builds calls its API through a client generated from its model, and its pages stay current with @substrat-run/app-client, in the preview as when deployed.
+- Updated dependencies [b6ef1ab]
+  - @substrat-run/app-client@0.2.0
+  - @substrat-run/elements@0.11.20
+
 ## 0.1.68
 
 ### Patch Changes
