@@ -161,6 +161,11 @@ export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
 const LOGIN_PATH = '/api/auth/login';
 /** How `@substrat-run/vertical-auth` refuses on an instance no sign-in was delivered to. */
 const UNCONFIGURED_SIGN_IN = /no sign-in configured|no identity provider configured/;
+/**
+ * How long the node check may wait for the sign-in door. It asks the issuer's discovery on the way, and
+ * a diagnostic must not hold the public port shut behind an issuer that accepts and never answers.
+ */
+export const NODE_CHECK_MS = 5_000;
 
 /** The binding the host reads the dev node's attachment bytes through (`ATTACHMENTS__<tenant>`). */
 export const LOCAL_ATTACHMENT_BINDING = blobStoreBindingName(ATTACHMENT_BLOB_BINDING, LOCAL_NODE.tenantId);
@@ -498,6 +503,8 @@ export interface LocalPlatformDeps {
   children?: readonly LocalChild[];
   /** Called with every child, the new one included, once one is provisioned, before its request settles. */
   saveChildren?: (children: readonly LocalChild[]) => void;
+  /** The node check's deadline (`NODE_CHECK_MS`). */
+  nodeCheckMs?: number;
   fetch?: typeof fetch;
   log?: (line: string) => void;
 }
@@ -537,14 +544,17 @@ export function localPlatform(deps: LocalPlatformDeps) {
    * instance with no sign-in, is another node. An entry without that door says nothing either way.
    */
   const unroutedNodeDiffers = async (clientId: string): Promise<string | null> => {
+    // One deadline over the answer and its body; on expiry the check says nothing and the run goes on.
+    const signal = AbortSignal.timeout(deps.nodeCheckMs ?? NODE_CHECK_MS);
     let response: Response;
+    let text: string;
     try {
-      response = await doFetch(`${deps.origin}${LOGIN_PATH}?returnTo=%2F`, { redirect: 'manual' });
+      response = await doFetch(`${deps.origin}${LOGIN_PATH}?returnTo=%2F`, { redirect: 'manual', signal });
+      text = await response.text();
     } catch {
       return null;
     }
     const location = response.headers.get('location');
-    const text = await response.text().catch(() => '');
     let met: string;
     if (response.status >= 300 && response.status < 400 && location) {
       const to = new URL(location, deps.origin);
