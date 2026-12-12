@@ -192,10 +192,11 @@ jobs:
       - run: pnpm test:worker-node-imports
       - run: pnpm lint:worker-node-imports
       - run: pnpm lint:worker-entry-exports
-      # The dashboard's and meridian's module scope, held to a heap budget (tools/worker-startup.mjs).
-      # Cloudflare refuses a Worker whose startup takes too much CPU (validation 10021) and nothing else
-      # runs a bundle that way, so release 0.262's uploads of both were the first thing to say they had
-      # grown over. Its own step: it runs wrangler in each worker's directory and loads whole bundles.
+      # The module scope of the dashboard, the control plane, the router and meridian, held to a heap
+      # budget (tools/worker-startup.mjs). Cloudflare refuses a Worker whose startup takes too much CPU
+      # (validation 10021) and nothing else runs a bundle that way, so a refused upload was the first
+      # thing to say one had grown over. Its own step: it runs wrangler in each worker's directory and
+      # loads whole bundles.
       - run: pnpm lint:worker-startup
       # Every gate below reads the built tree and writes nothing another reads, so they run side by side
       # (tools/ci-parallel.mjs): each is still its own command with its own verdict, every one runs

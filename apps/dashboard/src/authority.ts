@@ -98,7 +98,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { InstallReleaseNotice } from '@substrat-run/kernel';
@@ -2240,6 +2240,12 @@ export class TenantNarrowedControlPlane {
       method: 'PUT',
       body: JSON.stringify(association),
     });
+  }
+
+  /** Which repository the vertical's project builds from (#2953), read only: what a push is judged against. */
+  async projectRepository(slug: string): Promise<ProjectRepositoryStatus> {
+    const answer = await this.call<RepositoryAssociationResult>(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(slug)}/repository`);
+    return answer.status;
   }
 
   /**

@@ -64,6 +64,8 @@ writeFileSync(
         { name: 'TWO_CLASS_BROKER', class_name: 'TwoClassBrokerDO' },
         { name: 'TYPED_SCOPE', class_name: 'TypedScopeDO' },
         { name: 'TYPED_OBJECT_SCOPE', class_name: 'TypedObjectScopeDO' },
+        // #4361 row 9: a supervised scope with signals for reads on.
+        { name: 'SIGNALS_SCOPE', class_name: 'SignalsScopeDO' },
       ],
     },
     migrations: [
@@ -78,6 +80,7 @@ writeFileSync(
       { tag: 'v9', new_sqlite_classes: ['EgressScopeDO'] },
       { tag: 'v10', new_sqlite_classes: ['ObjectScopeDO', 'ObjectScopeOffDO', 'TypedScopeDO', 'TypedObjectScopeDO'] },
       { tag: 'v11', new_sqlite_classes: ['TwoClassBrokerDO'] },
+      { tag: 'v12', new_sqlite_classes: ['SignalsScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

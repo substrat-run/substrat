@@ -4,7 +4,8 @@
  *
  * The build runner re-emits `model.json`, `openapi.json` and `PERMISSIONS.md` from the revision's
  * own source before `buildRelease` adds anything (`@substrat-run/cli`'s `checkSurface`), and a
- * worker entry the project declares in `substrat.entry` (`entryVerdict`, #3525). On a
+ * worker entry the project declares in `substrat.entry` (`entryVerdict`, #3525), and the browser
+ * client it declares in `substrat.client` (`clientVerdict`, D-95). On a
  * refusal it writes the sentence to `SURFACE_REFUSAL_PATH` and exits; the agent reads it back and
  * answers 422 with that sentence alone, naming the file, its first differing line and the fix,
  * instead of the tail of the install's output. Nothing is uploaded and no version is recorded,

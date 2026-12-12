@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, platformActorId, SOCIAL_RELAY_SELF_PATH, tenantId, WIRE_UP_CALLS } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, PLATFORM_PASSES_MODULE, platformActorId, SOCIAL_RELAY_SELF_PATH, tenantId, WIRE_UP_CALLS } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import {
   WIRE_AUDIENCE_VAR,
@@ -15,7 +15,7 @@ import {
   WIRE_ENVELOPE_MIN_VAR,
   wireStateOf,
 } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, WIRE_NONCE_TABLE_NAMES } from '@substrat-run/kernel';
 import {
   createWfpUploader,
   deploymentRefFor,
@@ -23,7 +23,7 @@ import {
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { wireKeysRolloutOf, wireSettingsRefusal, wireUpCallsOf, wireUploadFor, type WireUploadSettings } from '../src/wire-upload.js';
+import { wireKeysRolloutOf, wireSettingsRefusal, wireUpCallsOf, wireUploadFor, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { heldManifest } from './held-manifest.js';
 
@@ -200,6 +200,17 @@ describe('the uploader gives the deployments the rollout names their lists, audi
         record: { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'dual', audience: script, routerKids: kids.router, platformKids: kids.platform, withheld: null },
       });
     }
+  });
+
+  it('a push answers with a warning for a bundle older than the settings ask: its drain on the shared credential under the drain door, and no nonce store where the wire is live', async () => {
+    const tenant = await tenantOf('wire-old-bundle');
+    const older = "export default {}; fetch('/internal/drain-scope')";
+    const current = `export default {}; env.SUBSTRAT_SCOPE_PROMPTS.fetch('/internal/drain-scope'); claimWireNonceLocal; '${WIRE_NONCE_TABLE_NAMES[0]}'`;
+    const warningsOf = async (settings: WireUploadSettings | null, source: string) => ((await push(appWith(settings), tenant, source)) as { warnings?: string[] }).warnings;
+    expect(await warningsOf({ ...fleet(), scopePrompts: true }, older)).toEqual([WIRE_UPLOAD_WARNINGS.drainPrompt, WIRE_UPLOAD_WARNINGS.nonceStore]);
+    expect(await warningsOf({ ...fleet(), scopePrompts: true }, current)).toBeUndefined();
+    // Neither asked for: no door given, and no lists, so the wire is not live for the script.
+    expect(await warningsOf(null, older)).toBeUndefined();
   });
 
   it('off, unset or left out: no upload carries anything, the bindings are the ones sent with no setting at all, and each records that it gave nothing', async () => {
@@ -458,6 +469,8 @@ describe('wireUpCallsOf: the up-calls a bundle can make with the shared credenti
     // A path matches whole: the bindings read is not the bind write, nor the list a connect link's mint.
     ['a path is matched whole, never as the prefix of a longer one', [js('worker.js', "f('/internal/connections/bindings'); f('/internal/connections/connect-links/list')")], ['synchronous-read']],
     ['a module that is not a script is not read', [js('worker.js', 'export default {}'), js('notes.txt', '/internal/drain-scope', 'text/plain'), js('data.bin', '/internal/mail-in/address', 'application/octet-stream')], []],
+    // D-85: the passes module publishes each pass's source as text, and a pass runs in a container that reaches only its door.
+    ['the container passes module is not read, though its passes carry the contracts’ paths', [js('worker.js', 'export default {}'), js(PLATFORM_PASSES_MODULE, "export const jobs = { t: { source: \"f('/internal/drain-scope'); f('/internal/email/send')\" } }")], []],
   ])('%s', (_, modules, expected) => {
     expect(wireUpCallsOf(modules)).toEqual(expected);
   });

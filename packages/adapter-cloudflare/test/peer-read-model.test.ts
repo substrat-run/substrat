@@ -52,7 +52,7 @@ interface World {
 }
 
 /** A tenant, the caller's vertical and the target's (two versions, serving the first), one scope each. */
-function seed(sql: SqlStorage, opts: { jurisdiction?: string | null } = {}): World {
+function seed(sql: SqlStorage, opts: { jurisdiction?: string | null; owners?: readonly [string | null, string | null] } = {}): World {
   const id = ulid().toLowerCase();
   const from = `from-${id}`;
   const to = `to-${id}`;
@@ -65,12 +65,12 @@ function seed(sql: SqlStorage, opts: { jurisdiction?: string | null } = {}): Wor
        VALUES (?, ?, ?, 'm', 'p', 'g', 'admitted', ?, ?, ?)`,
       `${slug}-v${n}`, slug, `1.0.${n}`, AT, `${slug}-v${n}`, JSON.stringify({ outbound: [host], calls: [] }),
     );
-  for (const slug of [from, to]) {
+  for (const [i, slug] of [from, to].entries()) {
     version(slug, '1', 'one.example');
     version(slug, '2', 'two.example');
     sql.exec(
-      `INSERT INTO verticals (slug, name, source, created_at, serving_ref, serving_version_id) VALUES (?, ?, 'cli', ?, ?, ?)`,
-      slug, slug, AT, `${slug}-serving`, `${slug}-v1`,
+      `INSERT INTO verticals (slug, name, source, owner_tenant, created_at, serving_ref, serving_version_id) VALUES (?, ?, 'cli', ?, ?, ?, ?)`,
+      slug, slug, opts.owners?.[i] ?? null, AT, `${slug}-serving`, `${slug}-v1`,
     );
   }
   const scope = (scopeId: string, slug: string, jurisdiction: string | null) =>
@@ -256,6 +256,22 @@ describe('#3395 follow-up: peer-call answers on the routing read model', () => {
       sql.exec(`INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id) VALUES (?, ?, ?, ?)`, w.tenant, w.caller, w.to, w.target);
       await dir.settleRouteReadModel();
       expect([await reached(w), await reached(named)]).toEqual([w.target, 'miss']);
+    });
+  });
+
+  it('one owner of both apps is the directory\'s answer, published and decided alike; no owner or two never are (D-96)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const team = ulid();
+      const worlds = [seed(sql, { owners: [team, team] }), seed(sql, { owners: [null, null] }), seed(sql, { owners: [team, ulid()] })];
+      const asked = worlds.map((w) => dir.peerCallTarget(w.tenant, w.caller, w.from, w.to, { publish: true }).oneOwner);
+      await dir.settleRouteReadModel();
+      const decided = await Promise.all(worlds.map(async (w) => {
+        const d = await fromModel(w);
+        return d === 'miss' || d.outcome !== 'dispatch' ? d : d.oneOwner;
+      }));
+      expect({ asked, decided }).toEqual({ asked: [true, undefined, undefined], decided: [true, undefined, undefined] });
     });
   });
 

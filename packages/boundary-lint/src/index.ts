@@ -150,6 +150,22 @@
  *                      join that is not a CSV row sits in a `boundary-lint-allow R13` …
  *                      `boundary-lint-end R13` block.
  *
+ *   R14 client calls   an app's pages call its own API through the client generated from its
+ *                      model, never by hand (D-95). A hand-written call is a second description
+ *                      of a declared thing: it compiles against nothing, so a moved field or a
+ *                      list that grew pages reaches the screen as wrong data. The rule reads the
+ *                      app's page source, not module code: in a vertical that declares
+ *                      `substrat.client`, the directory each client is written into (up to its
+ *                      `src`), and in one that declares none, `app/src`. It flags `fetch`,
+ *                      `new WebSocket` and `new EventSource` given a literal that starts with
+ *                      `/api`, outside generated files and tests. Where a client is declared it
+ *                      refuses; elsewhere it is a WARNING (`Violation.warning`), which no gate
+ *                      fails on, so apps that predate the client keep pushing. A call the client
+ *                      cannot make yet sits in a `boundary-lint-allow R14 <reason>` …
+ *                      `boundary-lint-end R14` block, and the allow line must say why. Under-fires
+ *                      on a URL built elsewhere (`fetch(url)`, `fetch(base + '/api')`) and a call
+ *                      through a wrapper; a text scanner cannot follow either.
+ *
  * NUMBERING. Rule numbers are claimed WHEN THEY SHIP, not when they are
  * proposed. #786's "catch outside ctx.atomic" rule was drafted as R6 while
  * unbuilt; the no-clock rule landed first and took the number, so #786 shipped
@@ -211,9 +227,16 @@ export interface Violation {
   file: string;
   /** 1-indexed, when the rule is line-anchored. */
   line?: number;
-  rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7' | 'R8' | 'R9' | 'R10' | 'R11' | 'R12' | 'R13';
+  rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7' | 'R8' | 'R9' | 'R10' | 'R11' | 'R12' | 'R13' | 'R14';
   message: string;
+  /** Reported, never failed on: R14 in an app that declares no client. */
+  warning?: true;
 }
+
+/** The violations a gate fails on: every one but a warning. */
+export const refusals = (violations: Violation[]): Violation[] => violations.filter((v) => !v.warning);
+/** The warnings among `violations`. */
+export const warnings = (violations: Violation[]): Violation[] => violations.filter((v) => v.warning);
 
 /** A unit of module code: linted, and/or the owner of the tables it creates. */
 export interface PackageSpec {
@@ -2346,6 +2369,89 @@ function checkInvocationLog(root: string, pkg: PackageSpec, violations: Violatio
   }
 }
 
+/** A hand-written call to the app's own API: `fetch`, a socket or an event stream given `/api…`. */
+const OWN_API_CALL = /(?<![\w$.])(?:fetch|new\s+(?:WebSocket|EventSource))\s*\(\s*(['"`])\/api(?=[/?#'"`])/g;
+/** Generated files and tests are not the app's pages. */
+const NOT_A_PAGE = /\.generated\.|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/**
+ * The page source R14 reads for one vertical: where each declared client is written, up to and
+ * including its `src` directory (`app/src/api.generated.ts` → `app/src`, `web/src/lib/x.ts` →
+ * `web/src`), each refused; with no client declared, `app/src`, warned.
+ */
+export function clientCallDirs(pkgRoot: string): { dir: string; out: string | null }[] {
+  let client: unknown;
+  try {
+    client = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).substrat?.client;
+  } catch {
+    return [];
+  }
+  const outs = (client === undefined ? [] : [client].flat())
+    .map((c) => (c && typeof c === 'object' ? (c as { out?: unknown }).out : undefined))
+    .filter((o): o is string => typeof o === 'string');
+  if (outs.length === 0) return existsSync(join(pkgRoot, 'app', 'src')) ? [{ dir: 'app/src', out: null }] : [];
+  const dirs = new Map<string, string>();
+  for (const out of outs) {
+    const parts = posix.dirname(out).split('/');
+    const src = parts.indexOf('src');
+    const dir = src >= 0 ? parts.slice(0, src + 1).join('/') : parts.join('/');
+    if (!dirs.has(dir)) dirs.set(dir, out);
+  }
+  return [...dirs].map(([dir, out]) => ({ dir, out }));
+}
+
+/** R14 over one file of an app's pages. `out` is the client it should call, null for a warning. */
+export function checkClientCalls(rel: string, source: string, out: string | null, violations: Violation[]): void {
+  if (!source.includes('/api')) return;
+  const masked = maskSource(source, { literals: false });
+  const lines = source.split('\n');
+  const bare = masked.split('\n');
+  const allowed = allowedLines(lines, bare, 'R14');
+  // The allow line must say why: a block with no reason is the rule switched off unread.
+  lines.forEach((line, i) => {
+    const at = line.indexOf('boundary-lint-allow R14');
+    if (at < 0 || !marks(line, bare[i] ?? '', 'boundary-lint-allow R14')) return;
+    const reason = line.slice(at + 'boundary-lint-allow R14'.length).replace(/\*\/|-->|[:\-–—\s]/g, '');
+    if (reason.length === 0) {
+      violations.push({ file: rel, line: i + 1, rule: 'R14', message: '`boundary-lint-allow R14` says no reason: write why the generated client cannot make this call, on the same line' });
+    }
+  });
+  for (const m of masked.matchAll(OWN_API_CALL)) {
+    const line = lineAt(masked, m.index!);
+    if (allowed.has(line)) continue;
+    violations.push(
+      out
+        ? {
+            file: rel,
+            line,
+            rule: 'R14',
+            message:
+              `a hand-written call to this app's own API (D-95): call it through the client generated in ${out}, ` +
+              'or put it in a `boundary-lint-allow R14 <reason>` … `boundary-lint-end R14` block that says why the client cannot',
+          }
+        : {
+            file: rel,
+            line,
+            rule: 'R14',
+            warning: true,
+            message:
+              "a hand-written call to this app's own API (D-95): declare `substrat.client`, run `substrat client`, and call it " +
+              'through the generated client. A warning while this app declares no client; refused once it does',
+          },
+    );
+  }
+}
+
+function checkClientCallsOf(root: string, pkg: PackageSpec, violations: Violation[]): void {
+  const pkgRoot = dirname(pkg.dir);
+  for (const { dir, out } of clientCallDirs(pkgRoot)) {
+    for (const file of walk(join(pkgRoot, dir), new Set(['node_modules', 'dist', 'test', 'tests', '__tests__']))) {
+      if (NOT_A_PAGE.test(file)) continue;
+      checkClientCalls(relative(root, file).split(sep).join('/'), readFileSync(file, 'utf8'), out, violations);
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
@@ -2377,6 +2483,8 @@ export function lint(root: string, config?: BoundaryLintConfig): Violation[] {
     }
     // R10 reads the deployed entry, which is harness — so it runs beside the walk, not in it.
     checkInvocationLog(root, pkg, violations);
+    // R14 reads the app's pages, which are not module code: beside the walk too. Engines have none.
+    if (!pkg.engine) checkClientCallsOf(root, pkg, violations);
   }
 
   return violations;
@@ -2384,6 +2492,6 @@ export function lint(root: string, config?: BoundaryLintConfig): Violation[] {
 
 export function formatViolations(violations: Violation[]): string {
   return violations
-    .map((v) => `  ✗ ${v.file}${v.line ? `:${v.line}` : ''}: ${v.rule} ${v.message}`)
+    .map((v) => `  ${v.warning ? '!' : '✗'} ${v.file}${v.line ? `:${v.line}` : ''}: ${v.rule}${v.warning ? ' (warning)' : ''} ${v.message}`)
     .join('\n');
 }

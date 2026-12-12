@@ -555,9 +555,12 @@ Two things differ from a call to a plugin:
 
 - **The owning app's own directory says who the person is.** Someone who never signed in to it is
   refused. The call creates no account, and takes no owner seat that is still open.
-- **The call can only read.** An operation that changes a row or emits an event is refused
-  (`forbidden`) and rolled back, whatever keys were delegated. To write, the calling app acts as
-  itself, as a peer. [D-96](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md)
-  lets two apps of one owner write as the person; the door is not told who owns the calling app yet,
-  so today every such call is held to reads.
+- **The call only reads, unless one owner holds both apps.** An operation that changes a row or
+  emits an event is refused (`forbidden`) and rolled back, whatever keys were delegated. To write,
+  the calling app acts as itself, as a peer. The exception is
+  [D-96](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md)'s:
+  when the registry says one team owns both apps, the router tells the door so, and the call may
+  write within the delegated keys. Neither app can say it for itself. An app the platform owns, or
+  one registered before apps had owners, is one owner with no other app. A door built before this
+  holds every such call to reads.
 

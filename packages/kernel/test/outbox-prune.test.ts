@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { ENTITY_STATE_MOVE_TYPES } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
-import { ENTITY_SEQ_SQL, entitySeqParams } from '../src/entity-seq.js';
+import { ENTITY_SEQ_SQL, entitySeqParams, rowSequencesOf } from '../src/entity-seq.js';
 import { OUTBOX_PRUNED_DDL, outboxPruneDue, pruneDrainedOutbox, walkCursorAt, walkCursorPastFloor, WatermarkPruned, type OutboxPruneInput } from '../src/outbox-prune.js';
 import { COPY_ORIGIN_DDL } from '../src/scope-copy.js';
 import type { SwitchSql } from '../src/system-switch.js';
@@ -129,6 +129,10 @@ describe('pruneDrainedOutbox (#1334)', () => {
     pruneDrainedOutbox(s.sql, base);
     expect(ids(s.db)).toEqual([...left, 'E09']);
     expect(s.sql.all(`SELECT ${ENTITY_SEQ_SQL} AS n`, ...entitySeqParams({ entityType: 'thing', entityId: 'a' }))).toEqual([{ n: next }]);
+    // A page's `rowSequences` (#4511): the number the next event follows on from, 1 for a row from
+    // before the numbers, and 0 for an entity no event named.
+    const reader = { sql: { query: ((q: string, p: (string | number | null)[] = []) => s.sql.all(q, ...p)) as never } };
+    expect(rowSequencesOf(reader, 'thing', ['a', 'other', 'nobody'])).toEqual([next - 1, 1, 0]);
   });
 
   it('keeps the floor at the highest id ever pruned', () => {

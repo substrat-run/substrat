@@ -581,12 +581,13 @@ import {
   MigrationLoaderUnavailable,
   type ExtractMigrationsFn,
 } from './migration-extract.js';
-import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
+import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
 import {
+  liveVersionScripts,
   parseWireWalkCursor,
   runWireWalk,
   WIRE_WALK_LIMIT_DEFAULT,
@@ -1215,9 +1216,11 @@ export interface ControlPlaneApiOptions {
    */
   versionRewrap?: 'on';
   /**
-   * K-58 step 7 (W6): which apps' serving uploads are given values of their own (Q10) in place of the
-   * shared legacy credentials, as `WIRE_CREDENTIAL_WITHDRAW` reads: `off`, `canary:<app>` or `fleet`.
-   * Absent ⇒ off (the default), and every upload carries the shared ones as before.
+   * K-58 step 7 (W6): which apps' uploads are given values of their own (Q10) in place of the shared
+   * legacy credentials, as `WIRE_CREDENTIAL_WITHDRAW` reads: `off`, `canary:<app>` or `fleet`. Every
+   * upload of an app it names: the serving script at a promote, a version's own script at its push,
+   * and an environment's script at its serve (row 11 step 1). Absent ⇒ off (the default), and every
+   * upload carries the shared ones as before.
    */
   wireCredentialWithdraw?: string;
   /**
@@ -1303,13 +1306,6 @@ export interface ControlPlaneApiOptions {
    * `issuerConfig: true` has been deployed.
    */
   requireIssuerConfigClaim?: boolean;
-  /**
-   * K-67: record in the directory the sign-in each delivery of `substrat:auth` names (its issuer and
-   * the app's own client, never the secret), which the router verifies a person's token on a store
-   * call against (`sign-in-record.ts`). Off by default: nothing is recorded, nothing backfilled, and
-   * a store call naming a person is refused. Turned on, each instance is recorded at its next delivery.
-   */
-  recordSignIns?: boolean;
   /**
    * Keys the pseudonymizer behind a masked export (#1034, `pseudonymize.ts`). The salt
    * never reaches the dump and no mapping is stored, so it is not a decryption key —
@@ -1535,6 +1531,12 @@ export interface ControlPlaneApiOptions {
    * (correct for a deployment that mints no platform hostnames).
    */
   platformBaseDomains?: string[];
+  /**
+   * The domain a clean-room preview's hostname is minted under, when it is not the shortest of
+   * `platformBaseDomains`: TEST's `test.substrat.run`, which its router answers as
+   * `*.global.test.substrat.run`. Absent, the shortest base domain is used, as production does.
+   */
+  platformHostnameDomain?: string;
   /**
    * The CLI version advisory (#971) — what `substrat` reads off every response to nudge
    * a builder whose CLI has fallen behind (`packages/cli/src/version.ts`). The control
@@ -9622,7 +9624,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
-      await deliverSignIn({ admin: c.var.admin, actor: c.get('actor'), enabled: options.recordSignIns }, tenantId, scopeId, input.entries,
+      await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
         (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }, { deadlineMs }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
@@ -14176,11 +14178,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Q10 (#3374 decision (c)): a script holding values of its own refuses every request no envelope
     // proves, so it is uploaded only with an entry that verifies and the lists to verify with. Its record
     // keeps the values' digests, which is what the control plane accepts the platform one against.
-    // K-58 step 7 (W6): the shared legacy credentials withdrawn from an app's serving script. The script
-    // gets values minted for it alone, as the re-wrap gives them: the entry hands its own checks that
-    // value for a call an envelope proved, and the control plane accepts its up-calls on it for the
-    // scopes it serves. Only where the entry verifies and the lists are given, so a script that could
-    // be reached only on the shared value keeps it; a version's own script keeps the shared ones.
+    // K-58 step 7 (W6): the shared legacy credentials withdrawn from an app's scripts. The script gets
+    // values minted for it alone, as the re-wrap gives them: the entry hands its own checks that value
+    // for a call an envelope proved, and the control plane accepts its up-calls on it for the scopes it
+    // serves (a scope's serving script, else its bound version's). Only where the entry verifies and
+    // the lists are given, so a script that could be reached only on the shared value keeps it.
+    // Row 11 step 1: every upload, not only the serving one. A version's own script (uploaded at its
+    // push, and what an install bound to the version, a preview and a named environment before its
+    // first serve run on) and an environment's script (uploaded at its serve) are given values of their
+    // own too, so a push from now on holds no value another script holds.
     // And only where the envelope alone can prove every call (`wireSignedOnlyHolds`: the stream marker
     // and the scope's nonce store): in `dual` the entry hands a call it could not prove all the way (a
     // call with no store to spend its nonce in, a streamed upload it cannot bind) on as it came, with
@@ -14188,7 +14194,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // New values every serving upload: the script takes them before its record names their digests,
     // so its up-calls with no dispatch proof may be refused until a control-plane isolate reads the
     // held set again on a miss (`HELD_REREAD_FLOOR_MS` in apps/control-plane/src/relay-caller.ts).
-    if (kind === 'serving' && !bundle.ownLegacyValues && options.wireCredentialWithdraw !== undefined) {
+    if (!bundle.ownLegacyValues && options.wireCredentialWithdraw !== undefined) {
       const withdraw = wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug);
       if (withdraw.refused) {
         recordFailure({ actor, operation: 'deploy.wire-upload', stage: 'credential-withdraw', vertical: slug, message: `the shared credentials stay on ${ref}: ${withdraw.refused}` });
@@ -14353,7 +14359,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
     modules: VerticalBundle['modules'],
-    upload: 'serve' | 'environment',
+    upload: 'serve' | 'environment' | 'rewrap',
   ): Promise<void> => {
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
     const enforced = options.bundleAdmission === 'enforce';
@@ -16273,7 +16279,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // dropped — the URL keeps resolving (routing never keys on the declaration), it just
     // serves whatever the vertical does for an unknown surface. A push declaring nothing
     // opts out of the check entirely.
-    const warnings: string[] = [];
+    // #4347's rebuild round: a bundle older than what the control plane's settings ask of it is named.
+    const warnings: string[] = wireUploadWarnings(options.wireUpload, wire.record);
     if (manifest.surfaces?.length) {
       const declared = new Set(manifest.surfaces.map((s) => s.name));
       // Narrowed to THIS vertical's bindings in the query. It used to read every
@@ -17651,7 +17658,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // detection (`substrat.run`, `global.substrat.run`, …); the registrable base is the
     // shortest, the one all jurisdiction domains are subdomains of. Taking `[0]` grabbed the
     // bare apex and stranded clean-room previews on a hostname that never resolves.
-    const baseDomain = [...platformBaseDomains].sort((a, b) => a.length - b.length)[0]!;
+    // TEST mints under its own domain, the one provisioning and its router use; without it a studio
+    // preview got a production-domain name that no router answers.
+    const baseDomain = options.platformHostnameDomain ?? [...platformBaseDomains].sort((a, b) => a.length - b.length)[0]!;
     const jurisdiction = 'global';
     const tenant = await admin.getTenant(actor, tenantId);
     const handle = tenant?.slug ?? tenantId;
@@ -17978,7 +17987,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const values = await retryTransient(() => sourceClient.readPreviewConfig({ tenantId, scopeId: parent.id, keys }));
       const entries = values.filter((entry) => requested.has(entry.key));
       if (entries.length > 0) {
-        await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
+        await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, entries,
           (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })),
           deliveredVersion);
       }
@@ -18025,7 +18034,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           deliver: async (entries) => {
             const deliverTo = target;
             if (!deliverTo) throw new ControlPlaneError(501, 'no deployment resolves for the PR version to deliver to');
-            await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, entries,
+            await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, entries,
               (deadline) => retryUnlessHeld(deadline, (deadlineMs) => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }, { deadlineMs })),
               deliveredVersion);
           },
@@ -18076,7 +18085,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const client = await issuer.client({ tenantId, previewScopeId: previewId, redirectUri: callbackUrl });
       const seededAuth = [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: client.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) }];
-      await deliverSignIn({ admin: c.var.admin, actor, enabled: options.recordSignIns }, tenantId, previewId, seededAuth,
+      await deliverSignIn({ admin: c.var.admin, actor }, tenantId, previewId, seededAuth,
         (deadline) => retryUnlessHeld(deadline, (deadlineMs) => seedInto.configureInstance({ tenantId, scopeId: previewId, entries: seededAuth }, { deadlineMs })),
         deliveredVersion);
       const offered = personas.filter((p) => p.sub);
@@ -20888,6 +20897,91 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ pass: ran, rebuild }, again ? 202 : 200);
   });
 
+  /**
+   * Row 11 step 1b (#3374 decision (c), Q2 = A; the owner's D of 2026-12-11): the re-wrap of a version's
+   * OWN script, which an install bound to the version, a preview of it and a named environment before
+   * its first serve run on. The version is uploaded again onto that script, in place, as its push
+   * uploaded it: the same module bytes (read back from the script and judged against the version's
+   * digest), the same bindings, and the classes and supplies its push recorded, with the current
+   * platform entry and `own` in place of the shared values. Its push declared every class under the
+   * first tag and nothing has uploaded onto it since, so the class set is the base and no migration is
+   * sent; a class the record leaves out fails the upload and changes nothing. Only the wire record
+   * moves: nothing about the version, its scopes or its serving is written.
+   */
+  const rewrapVersionScript = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    own: NonNullable<VerticalBundle['ownLegacyValues']>,
+  ): Promise<void> => {
+    if (!options.deployVertical || !options.fetchVerticalModules) throw new ControlPlaneError(501, 'this control plane does not re-wrap scripts');
+    const version = await admin.getVersion(actor, versionId, slug);
+    if (!version?.deploymentRef) throw new ControlPlaneError(502, `version ${versionId} has no script of its own`);
+    const ref = version.deploymentRef;
+    const manifestJson = await admin.versionManifest(actor, slug, versionId);
+    if (!manifestJson) throw new ControlPlaneError(502, `version ${versionId} retained no manifest — pushed pre-#286; push it again`);
+    const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
+    const modules = await options.fetchVerticalModules(ref);
+    // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
+    await judgeUploadBytes(admin, actor, slug, version, modules, 'rewrap');
+    // The supplies as the push decided them: the sweeper and the broker as recorded, the pass box and
+    // the facet read from the same bundle the push read them from.
+    const supplyBroker = manifest.platformBroker === true;
+    const passesDecision = platformPassesDecision({ entry: manifest.entry, modules });
+    const supplyPasses = 'supply' in passesDecision && passesDecision.supply;
+    const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
+    if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
+    const wire = await deployVerticalScript(
+      options.deployVertical,
+      admin,
+      actor,
+      slug,
+      ref,
+      'preview',
+      {
+        entry: manifest.entry,
+        compatibilityDate: manifest.compatibilityDate,
+        compatibilityFlags: manifest.compatibilityFlags,
+        modules,
+        doClasses: manifest.doClasses,
+        bindings: verticalUploadBindings({
+          vertical: slug,
+          manifest,
+          drivers: options.storeDrivers,
+          platformBindings: [
+            ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
+            ...scopeWorkBindings(slug, 'preview'),
+            ...servedOutboundBindings(manifest, options.servedOutboundBinding),
+            ...relayImportsBindings(manifest),
+          ],
+        }),
+        versionId,
+        ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
+        ...(supplyBroker ? { supplyBroker: true } : {}),
+        ...(manifest.calls ? { calls: manifest.calls } : {}),
+        ...(supplyPasses ? { supplyPasses: true } : {}),
+        ...(facetDecision.supply ? { supplyScopeFacet: true } : {}),
+        ...(manifest.assets
+          ? {
+              assets: {
+                ...manifest.assets,
+                ...(options.fetchVerticalAsset
+                  ? { recoverContent: (asset: Pick<AssetUpload, 'path' | 'hash'>) => options.fetchVerticalAsset!(ref, asset) }
+                  : {}),
+              },
+            }
+          : {}),
+        ownLegacyValues: own,
+      },
+      {
+        priorDoClasses: deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses),
+        priorMigrationTag: 'v1',
+      },
+    );
+    await recordWireUpload(admin, actor, versionId, wire);
+  };
+
   // #3374 decision (c), Q2 = A: the staff re-wrap (`version-rewrap.ts`). A person's act, and a dry run
   // unless the body says `apply: true`, which answers 501 while `versionRewrap` is off. Each of the
   // vertical's serving scripts (the current one, then each earlier major's) whose record says its bundle
@@ -20908,13 +21002,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const app = await verticalOf(admin, actor, slug);
     if (!app) throw new ControlPlaneError(404, `unknown app '${slug}'`);
     const serving = await admin.verticalServing(actor, slug);
-    const targets: { ref: string; versionId: string; earlierMajor?: number }[] = [
+    const targets: { ref: string; versionId: string; earlierMajor?: number; versionScript?: true }[] = [
       ...(serving ? [{ ref: serving.ref, versionId: serving.versionId }] : []),
       ...(app.earlierMajors ?? []).map((m) => ({ ref: m.ref, versionId: m.versionId, earlierMajor: m.major })),
+      // Row 11 step 1b: every version's own script a live scope runs on, as the fleet walk finds them.
+      ...(await liveVersionScripts(admin, actor, slug, serving ?? null)).map((s) => ({ ref: s.deploymentRef, versionId: s.versionId!, versionScript: true as const })),
     ];
     const scripts: RewrapScript[] = [];
     for (const target of targets) {
-      const base = { deploymentRef: target.ref, versionId: target.versionId, ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}) };
+      const base = {
+        deploymentRef: target.ref,
+        versionId: target.versionId,
+        ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
+        ...(target.versionScript ? { versionScript: true as const } : {}),
+      };
       const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: target.ref, limit: 1 });
       const plan = await rewrapPlanOf(options.wireUpload, { vertical: slug, deploymentRef: target.ref }, stored?.record);
       if (plan !== 'would-rewrap' || !apply) {
@@ -20922,10 +21023,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         continue;
       }
       try {
-        await serveVersionInPlace(admin, actor, slug, target.versionId, {
-          ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
-          ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() },
-        });
+        const own = { router: mintDeploymentCredential(), platform: mintDeploymentCredential() };
+        if (target.versionScript) await rewrapVersionScript(admin, actor, slug, target.versionId, own);
+        else {
+          await serveVersionInPlace(admin, actor, slug, target.versionId, {
+            ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
+            ownLegacyValues: own,
+          });
+        }
         scripts.push({ ...base, action: 'rewrapped' });
       } catch (e) {
         const reason = e instanceof Error ? e.message : 'the serve failed';
@@ -21070,12 +21175,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   // K-67 (W5b): record, for each of a page of an app's scopes with none, the sign-in its instance
   // already holds, read from the instance; nothing is delivered. Dry by default: `apply: true` writes.
-  // Refused while recording is off, where a record would be a clear. A staff sign-in, never a token.
+  // A staff sign-in, never a token.
   app.post('/sign-in-records/adopt', async (c) => {
     const actor = await byAPerson(c, { write: 'adopting an instance’s sign-in', person: 'an instance’s sign-in is adopted by a person' });
     const admin = c.var.admin;
     if (!admin.scopeSignIn || !admin.recordScopeSignIn || !admin.beginScopeSignIn) throw new ControlPlaneError(501, 'this control plane records no sign-ins');
-    if (options.recordSignIns !== true) throw new ControlPlaneError(409, 'SCOPE_SIGN_IN_RECORD is not on: a sign-in adopted now would be recorded as none');
     const body = z
       .object({
         vertical: z.string().min(1).max(128),

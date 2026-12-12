@@ -14,6 +14,8 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import {
+  PEER_CALL_ONE_OWNER,
+  PEER_CALL_OWNER_HEADER,
   PEER_CLIENT_OPERATION,
   PLATFORM_SECRET_HEADER,
   permissionKey,
@@ -173,8 +175,8 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect(res.status).toBe(200);
     expect(await actorOf('as-ada')).toBe(ada);
     expect(peerCalls).toHaveLength(0);
-    // The hook is handed the platform's caller and the token, and nothing else decides who.
-    expect(delegatedPeer).toHaveBeenCalledWith(ENV, { tenantId: t, scopeId: s }, { vertical: PEER_CALLER, scope: callerScope }, TOKEN);
+    // The hook is handed the platform's caller and the token, and nothing else decides who. No router word, no fact.
+    expect(delegatedPeer).toHaveBeenCalledWith(ENV, { tenantId: t, scopeId: s }, { vertical: PEER_CALLER, scope: callerScope }, TOKEN, {});
     expect(lines()).toHaveLength(1);
     expect(lines()[0]).toMatchObject({ status: 200, operation: 'peer/note', principalKind: 'principal' });
   });
@@ -204,6 +206,18 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect(write.status).toBe(403);
     expect(await write.json()).toMatchObject({ code: 'forbidden', detail: expect.stringContaining('may only read here') });
     expect(await actorOf('read-only')).toBeUndefined();
+  });
+
+  it("the router's one-owner word reaches the door as a fact, and only its own value is one (D-96)", async () => {
+    answer = { admitted: true, principal: ada, scope: [READ], actor: 'notes-client' };
+    const send = (value?: string) =>
+      door.request('/internal/vertical-invoke', {
+        method: 'POST',
+        headers: { ...platform, ...(value === undefined ? {} : { [PEER_CALL_OWNER_HEADER]: value }) },
+        body: JSON.stringify(call('peer/list')),
+      }, ENV);
+    expect([(await send(PEER_CALL_ONE_OWNER)).status, (await send('yes')).status, (await send()).status]).toEqual([200, 200, 200]);
+    expect(delegatedPeer.mock.calls.map((c) => c[4])).toEqual([{ oneOwner: true }, {}, {}]);
   });
 
   it('a host that does not say it holds the call to reads runs nothing (D-96)', async () => {

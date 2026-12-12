@@ -25,7 +25,9 @@ function headers(): Record<string, string> {
 }
 
 export async function op<T>(name: string, input: unknown = {}): Promise<T> {
+  // boundary-lint-allow R14 manyfold's generic operation route; it has no app model to generate a client from yet (#4571)
   const res = await fetch(`/api/op/${name}`, { method: 'POST', headers: headers(), credentials: 'same-origin', body: JSON.stringify(input) });
+  // boundary-lint-end R14
   const body = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new ApiError((body as { error?: string }).error ?? `${res.status}`, res.status);
   return body;
@@ -129,7 +131,9 @@ export const api = {
   // entrypoints now answer identically. It used to also accept a `{principal,name,role}`
   // variant that only the dev server produced.
   me: async (): Promise<Me> => {
+    // boundary-lint-allow R14 the session read; manyfold has no generated client until it has an app model (#4571)
     const res = await fetch('/api/me', { headers: headers(), credentials: 'same-origin' });
+    // boundary-lint-end R14
     if (res.status === 401) return { mode: 'anon' };
     const b = (await res.json().catch(() => ({}))) as {
       status?: string; firstSignInOpen?: boolean; ownerAddressReserved?: boolean; can?: Caps; principal?: string; display?: string; site?: string;
@@ -143,7 +147,9 @@ export const api = {
   /** `me` resolved against a specific site — powers the "roles are per site" rail (K-22):
    *  the same login is a different authority in each scope. */
   meForSite: async (slug: string): Promise<{ role: string | null }> => {
+    // boundary-lint-allow R14 the session read for one site (x-site); manyfold has no generated client until it has an app model (#4571)
     const res = await fetch('/api/me', { headers: { 'content-type': 'application/json', 'x-site': slug }, credentials: 'same-origin' });
+    // boundary-lint-end R14
     if (!res.ok) return { role: null };
     const b = (await res.json().catch(() => ({}))) as { can?: Caps; role?: string };
     if (b.role) return { role: b.role };

@@ -5,7 +5,8 @@
  * Cloudflare refuses a Worker whose startup (evaluating the bundle's module scope) takes too much
  * CPU: "Script startup exceeded CPU time limit", validation 10021. Nothing before a deploy runs a
  * bundle that way, so the dashboard and the meridian demo grew toward the limit unseen, and the
- * release that crossed it (0.262) was the first anything said: both uploads were refused.
+ * release that crossed it (0.262) was the first anything said: both uploads were refused. The
+ * control plane's TEST deploy was refused the same way a few commits later.
  *
  * CPU time is the limit, but not something a CI run can measure steadily. What drives it is: the
  * module scope builds every schema the worker declares, and the garbage collector's share of
@@ -21,6 +22,8 @@
  * Measured, module-scope heap (and `wrangler check startup`, workerd, local, busy CPU):
  *   dashboard  0.261 (deployed) 83 MB, 0.262 (refused) 84 MB (300-390 ms) -> zod 4.6, one zod: 36 MB (135-160 ms)
  *   meridian   0.261 77 MB, 0.262 (refused) 77 MB (190-200 ms)          -> zod 4.6: 47 MB (100-106 ms)
+ *   control plane, TEST deploy refused after 0.262: 96 MB, two zods (210 ms) -> zod 4.6, one zod: 44 MB (95-118 ms)
+ *   router     12 MB -> 8 MB
  * The budgets sit between: the bundles that met the limit fail by a wide margin, the fixed ones have room.
  *
  *   pnpm lint:worker-startup
@@ -38,11 +41,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * The workers judged, each with what its module scope may leave on the heap, in MB. The largest
- * of each kind: the platform's dashboard, and the vertical with the biggest bundle.
+ * The workers judged, each with what its module scope may leave on the heap, in MB: the platform
+ * workers that build the most schemas, and the vertical with the biggest bundle. `assets` is the
+ * directory the config names, relative to `dir` (null for a worker with none).
  */
 export const WORKERS = [
   { dir: 'apps/dashboard', assets: 'web/dist', budgetMB: 60 },
+  { dir: 'apps/control-plane', assets: '../console/dist', budgetMB: 60 },
+  // Small, and on every request's path: a budget well under the others, so the router taking
+  // in the schemas the control plane builds shows here rather than in its next deploy.
+  { dir: 'apps/router', assets: null, budgetMB: 30 },
   { dir: 'demos/meridian', assets: 'app/dist', budgetMB: 60 },
 ];
 const RUNS = 3;
@@ -69,7 +77,7 @@ function bundleOf({ dir, assets }, out) {
   const at = join(ROOT, dir);
   // The assets are uploaded beside the worker, never into it, but wrangler refuses a config
   // whose assets directory does not exist. An empty one bundles the same worker.
-  mkdirSync(join(at, assets), { recursive: true });
+  if (assets) mkdirSync(join(at, assets), { recursive: true });
   const wrangler = join(at, 'node_modules', '.bin', 'wrangler');
   execFileSync(wrangler, ['deploy', '-c', 'wrangler.jsonc', '--dry-run', '--outdir', out], { cwd: at, stdio: ['ignore', 'pipe', 'inherit'] });
   const js = readdirSync(out).filter((f) => f.endsWith('.js'));

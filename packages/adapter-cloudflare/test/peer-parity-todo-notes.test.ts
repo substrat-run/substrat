@@ -19,7 +19,7 @@ import { warmDurableObject } from './do-warmup.js';
 
 /**
  * K-72's peer row on a LEGITIMATE pair: the two in-repo verticals that declare peer calls to each
- * other, `todo` and `notes` (`substrat.calls` both ways, read from their own package.json), pushed,
+ * other, `todo` and `notes` (each calls the other, read from its own package.json's `substrat.dependencies`), pushed,
  * served and installed in ONE tenant through the host's admin calls a push and an install make —
  * no row is written by hand — as live primary installs with no residency pin.
  *
@@ -46,8 +46,8 @@ import { warmDurableObject } from './do-warmup.js';
  */
 
 type Slug = 'todo' | 'notes';
-// What each app calls, as a push reads it: `substrat.dependencies` folded into `calls` (D-89).
-const callsOf = (declaration: Parameters<typeof foldDependencies>[0]) => (foldDependencies(declaration).calls ?? []) as string[];
+/** What each app calls, folded from its package.json as a push folds it (D-89: both write `substrat.dependencies`). */
+const callsOf = (substrat: { dependencies?: unknown }): string[] => (foldDependencies(substrat).calls ?? []) as string[];
 const declared: Record<Slug, { calls: string[] }> = {
   todo: { calls: callsOf(todoPackage.substrat) },
   notes: { calls: callsOf(notesPackage.substrat) },
