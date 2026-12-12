@@ -529,4 +529,24 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
       sql.exec(`DELETE FROM route_read_model_published WHERE key = ?`, peerCallEntryKey(w.key));
     });
   });
+
+  // K-63: under enforcement the answer reads the caller's people master off the version its serving script runs.
+  it("re-marks a published peer answer when the caller's app is promoted, since its people master may move", async () => {
+    await runInDurableObject(stub(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const key = peerCallEntryKey(w.key);
+      const queued = () => sql.exec(`SELECT COUNT(*) AS n FROM route_read_model_outbox WHERE key = ?`, key).one() as { n: number };
+      sql.exec(`INSERT INTO route_read_model_published (key, digest, at) VALUES (?, 'd', ?)`, key, AT);
+      sql.exec(`DELETE FROM route_read_model_outbox WHERE key = ?`, key);
+      // The caller runs on its app's serving script; a promote of the caller's app is what moves its master.
+      sql.exec(`UPDATE vertical_versions SET manifest_json = ? WHERE id = ?`, JSON.stringify({ outbound: [], calls: [w.to], people: { master: w.to } }), `${w.from}-v2`);
+      sql.exec(`DELETE FROM route_read_model_outbox WHERE key = ?`, key);
+      sql.exec(`UPDATE verticals SET serving_version_id = ? WHERE slug = ?`, `${w.from}-v2`, w.from);
+      expect(queued().n).toBeGreaterThan(0);
+      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, { peopleMaster: true }).row.outcome).toBe('master-unbound');
+      sql.exec(`DELETE FROM route_read_model_published WHERE key = ?`, key);
+      sql.exec(`DELETE FROM route_read_model_outbox WHERE key = ?`, key);
+    });
+  });
 });

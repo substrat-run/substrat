@@ -166,7 +166,11 @@ const TRIGGERS: Array<[name: string, ddl: string]> = [
  * of that tenant: its scopes (the caller and every candidate), the tenant itself (status, and the
  * slug the pinned spellings read), its peer bindings, and its scopes' hostnames (residency). The
  * one input outside a tenant row is a legacy target's own version; its trigger finds the tenants
- * bound to it. A promote moves the serving policy (`v:`), which no peer entry holds.
+ * bound to it. A promote moves the serving policy (`v:`), which no peer entry holds, with one
+ * exception: under `PEOPLE_MASTER_BINDING=enforce` (K-63) the answer depends on the CALLER's people
+ * master, read from the version its script runs, so a caller on its app's serving script has that
+ * version as an input too, and a promote or an earlier major's write re-marks its tenant's answers
+ * (`rrm_peer_verticals_serving_au`).
  */
 const peersOfTenantsIn = (tenants: string) => {
   const range = (t: string, k: string) => `${k}.key >= 'c:' || ${t}.tenant_id || '/' AND ${k}.key < 'c:' || ${t}.tenant_id || '0'`;
@@ -256,6 +260,12 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_versions_ai', `AFTER INSERT ON vertical_versions BEGIN ${peersOfVersion('NEW')} END`],
   ['rrm_peer_versions_au', `AFTER UPDATE OF id, deployment_ref, manifest_json ON vertical_versions BEGIN ${peersOfVersion('OLD')} ${peersOfVersion('NEW')} END`],
   ['rrm_peer_versions_ad', `AFTER DELETE ON vertical_versions BEGIN ${peersOfVersion('OLD')} END`],
+  // K-63: a caller on its app's serving script takes its people master from the version that script runs.
+  [
+    'rrm_peer_verticals_serving_au',
+    `AFTER UPDATE OF serving_version_id, earlier_majors ON verticals BEGIN
+       ${peersOfTenantsIn(`SELECT DISTINCT tenant_id FROM scopes WHERE vertical IN (OLD.slug, NEW.slug) AND serving_ref IS NOT NULL`)} END`,
+  ],
 ];
 
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
