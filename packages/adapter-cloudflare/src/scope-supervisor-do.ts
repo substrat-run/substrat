@@ -54,6 +54,8 @@ import {
 } from '@substrat-run/contracts';
 import { decodeWireEnvelope, type WireNonceCache } from '@substrat-run/contracts/wire-signing';
 import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type BrokerErasure, type WireNonceClaim } from '@substrat-run/kernel';
+import { READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON } from '@substrat-run/kernel';
+import { READS_TAG } from './read-signals.js';
 import {
   isUpgradeRequest,
   readSubscription,
@@ -61,6 +63,7 @@ import {
   LIVE_SOCKETS_PER_PRINCIPAL,
   LIVE_SUBSCRIBE_PATH,
   LIVE_TENANT_HEADER,
+  READS_SOCKET_PATH,
   type LiveSubscription,
 } from './live-reads.js';
 import { defineScopeFacet, switchSqlOver } from './scope-do.js';
@@ -82,7 +85,12 @@ import {
   type LiveAdmitRequest,
   type LiveCatchUp,
   type LiveSocketsHandle,
+  type ReadsAdmission,
+  type ReadsMessageAnswer,
+  type ReadsPassAnswer,
+  type ReadsSocketTurn,
   type SupervisedLiveSocket,
+  type SupervisedReadsSocket,
   type SupervisedReply,
 } from './scope-facets.js';
 import type { ServedCall } from './scope-facet-move.js';
@@ -152,6 +160,11 @@ export interface ScopeSupervisorEnv {
    */
   SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
   SUBSTRAT_SCRIPT_KIND?: string;
+  /**
+   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound in TEST
+   * only. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
+   */
+  SUBSTRAT_READ_SIGNALS?: string;
   /**
    * #3476, owner decision 2026-12-08: `gate` loads the facet with its `globalOutbound` pointed at this
    * script's `SubstratFacetEgress` entrypoint (`facet-egress.ts`), which names the pinned tenant as a
@@ -333,7 +346,7 @@ function callTenantOf(method: string, args: unknown[]): string | null {
     const named = args[SCOPE_CALL_TENANT_ARG[method as keyof typeof SCOPE_CALL_TENANT_ARG]];
     return typeof named === 'string' ? named : null;
   }
-  if (method === 'liveAdmit') {
+  if (method === 'liveAdmit' || method === 'readsAdmit') {
     const headers = (args[0] as Partial<LiveAdmitRequest> | undefined)?.headers;
     const found = Array.isArray(headers) ? headers.find((h) => Array.isArray(h) && String(h[0]).toLowerCase() === LIVE_TENANT_HEADER) : undefined;
     return typeof found?.[1] === 'string' ? found[1] : null;
@@ -388,6 +401,8 @@ export function facetEntrySource(mainModule: string, className: string, constant
 interface FacetStub {
   supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
   liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle, platform?: ScopePlatformCall): Promise<LiveCatchUp>;
+  readsMessage(held: SupervisedReadsSocket, message: string, platform?: ScopePlatformCall): Promise<ReadsMessageAnswer>;
+  readsPass(held: SupervisedReadsSocket[], since: number | null, platform?: ScopePlatformCall): Promise<ReadsPassAnswer>;
   fetch(request: Request): Promise<Response>;
 }
 
@@ -637,6 +652,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     wake: scopePromptOf(env) !== null,
     ...(env.CONTROL_PLANE !== undefined ? { directory: true } : {}),
     ...(env.SUBSTRAT_SCOPE_WORK !== undefined ? { scopeWork: true } : {}),
+    ...(env.SUBSTRAT_READ_SIGNALS === READ_SIGNALS_ON ? { readSignals: true } : {}),
   };
 }
 
@@ -686,7 +702,7 @@ export function defineScopeSupervisorDO(
    * `options.forward` (one naming the scope class's own member is refused above).
    */
   const clearsBrokerGuard = (method: string): boolean =>
-    BROKER_GUARD_CLEARED_BY.has(method) || (method !== 'liveAdmit' && !scopeOwn.has(method));
+    BROKER_GUARD_CLEARED_BY.has(method) || (method !== 'liveAdmit' && method !== 'readsAdmit' && !scopeOwn.has(method));
 
   class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
@@ -711,6 +727,16 @@ export function defineScopeSupervisorDO(
     #loaded: string | null = null;
     /** One catch-up pass at a time, in order. */
     #live: Promise<void> = Promise.resolve();
+    /** #4361 row 9: messages on signal sockets and passes over them, one at a time, in order. */
+    #readsChain: Promise<void> = Promise.resolve();
+    /** The queued signal pass, or null. */
+    #readsTimer: ReturnType<typeof setTimeout> | null = null;
+    /** The facet's write mark the last pass began at (`SupervisedReply.writes`). In memory: a reset forgets it. */
+    #readsPassed: string | null = null;
+    /** When the first write no pass has looked at was seen, in ms. */
+    #readsSince: number | null = null;
+    /** The wait before a pass, as the facet last said (it lengthens after a costly pass). */
+    #readsPassMs: number = READ_SIGNAL_LIMITS.passEveryMs;
     readonly #sockets: LiveSockets;
 
     constructor(ctx: DurableObjectState, env: ScopeSupervisorEnv) {
@@ -992,7 +1018,7 @@ export function defineScopeSupervisorDO(
 
     async #forward(method: string, args: unknown[], routedUnder?: number): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
-      if (method !== 'liveAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      if (method !== 'liveAdmit' && method !== 'readsAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
       // #3466: synchronously, before the first await, so a call that fails part-way, or one that
       // runs beside another, has cleared it too. Nothing writes it again after this.
       if (clearsBrokerGuard(method)) this.#write(KEY_BROKER_GUARD, null);
@@ -1024,6 +1050,7 @@ export function defineScopeSupervisorDO(
           // The pre-arm stands, so a failure here costs an early alarm, never a lost one.
           console.error('substrat: scope supervisor could not settle its alarm', err);
         }
+        this.#readsNote(reply);
         await this.#catchUp();
       }
     }
@@ -1049,6 +1076,7 @@ export function defineScopeSupervisorDO(
         } catch (err) {
           console.error('substrat: scope supervisor could not settle its alarm', err);
         }
+        this.#readsNote(reply);
         await this.#catchUp();
       }
     }
@@ -1232,6 +1260,7 @@ export function defineScopeSupervisorDO(
     #held(): HeldSocket[] {
       const held: HeldSocket[] = [];
       for (const ws of this.ctx.getWebSockets()) {
+        if (this.ctx.getTags(ws).includes(READS_TAG)) continue;
         let attachment: unknown;
         try {
           attachment = ws.deserializeAttachment();
@@ -1267,7 +1296,8 @@ export function defineScopeSupervisorDO(
     #closeMoved(): void {
       for (const ws of this.ctx.getWebSockets()) {
         try {
-          ws.close(1012, 'the scope moved; reconnect');
+          if (this.ctx.getTags(ws).includes(READS_TAG)) ws.close(READ_SIGNAL_CLOSE.again, 'the scope moved; open another');
+          else ws.close(1012, 'the scope moved; reconnect');
         } catch {
           // Already closing.
         }
@@ -1346,17 +1376,208 @@ export function defineScopeSupervisorDO(
       return new Response(null, { status: 101, webSocket: client });
     }
 
+    // -- signals for reads (#4361 row 9, RFC live-client §9) ----------------------------------
+
+    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. */
+    #readsOn(): boolean {
+      return this.env.SUBSTRAT_READ_SIGNALS === READ_SIGNALS_ON;
+    }
+
+    #readsSockets(): WebSocket[] {
+      return this.ctx.getWebSockets(READS_TAG);
+    }
+
+    /** A signal socket's own tag, beside `READS_TAG`. */
+    #readsSid(ws: WebSocket): string | null {
+      return this.ctx.getTags(ws).find((tag) => tag !== READS_TAG) ?? null;
+    }
+
+    #readsAttachment(ws: WebSocket): Record<string, unknown> | null {
+      try {
+        const attachment = ws.deserializeAttachment() as unknown;
+        return attachment !== null && typeof attachment === 'object' ? (attachment as Record<string, unknown>) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    /** Run `fn` after every signal message and pass before it. Never throws. */
+    #readsWork(fn: () => Promise<void>): Promise<void> {
+      this.#readsChain = this.#readsChain.then(fn, fn).catch((err) => {
+        console.error('substrat: scope supervisor read signals failed', err);
+      });
+      return this.#readsChain;
+    }
+
+    /**
+     * After a call: a pass is due when the facet's write mark moved since the last pass began, or the
+     * call carried none (it failed, or the switch was off for it). Unknown is never unchanged (RFC §9).
+     */
+    #readsNote(reply: SupervisedReply | undefined): void {
+      if (!this.#readsOn() || this.#readsSockets().length === 0) return;
+      if (reply?.writes !== undefined && reply.writes === this.#readsPassed) return;
+      this.#readsSince ??= Date.now();
+      this.#readsSchedule();
+    }
+
+    /** Queue one pass, unless one is queued. Calls before it share it. */
+    #readsSchedule(): void {
+      if (this.#readsTimer !== null) return;
+      this.#readsTimer = setTimeout(() => {
+        this.#readsTimer = null;
+        void this.#readsWork(() => this.#readsPass());
+      }, this.#readsPassMs);
+    }
+
+    /** Close every signal socket. */
+    #readsClose(code: number, reason: string): void {
+      for (const ws of this.#readsSockets()) {
+        try {
+          ws.close(code, reason);
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+
+    /** Send what the facet decided for one socket, keep its state, and close it if it said so. */
+    #readsApply(ws: WebSocket, turn: ReadsSocketTurn, tenant: unknown): void {
+      try {
+        for (const frame of turn.frames) ws.send(frame);
+        // The tenant its admission named, written here again, so no facet can set it.
+        if (turn.state !== null && typeof turn.state === 'object') ws.serializeAttachment({ ...turn.state, [ADMITTED_TENANT]: tenant });
+      } catch {
+        // The socket went away; the runtime delivers its close.
+      }
+      if (turn.close) {
+        try {
+          ws.close(turn.close.code, turn.close.reason);
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+
+    /** Open a signal socket: the facet admits it (`readsAdmit`), and this object holds it. */
+    async #acceptReads(request: Request): Promise<Response> {
+      const asked: LiveAdmitRequest = { url: request.url, headers: [...request.headers] };
+      const admission = (await this[FORWARD]('readsAdmit', [asked])) as ReadsAdmission;
+      if (!admission.admitted) {
+        return new Response(admission.body, { status: admission.status, headers: admission.headers });
+      }
+      this.#readsPassMs = admission.passMs;
+      const principal = (admission.state as { principal?: unknown } | null)?.principal;
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+      const held = this.#readsSockets().filter((ws) => this.#readsAttachment(ws)?.principal === principal).length;
+      if (held >= admission.perPerson) {
+        server.accept();
+        server.close(READ_SIGNAL_CLOSE.tooMany, 'too many signal sockets for this person on this scope; poll instead');
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      // Hibernatable, as the object's: a scope with a page open sleeps between commits, its socket included.
+      this.ctx.acceptWebSocket(server, [READS_TAG, crypto.randomUUID()]);
+      server.serializeAttachment({ ...(admission.state as object), [ADMITTED_TENANT]: callTenantOf('readsAdmit', [asked]) });
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    /** One page message, decided in the facet (`readsMessage`). */
+    async #readsMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+      if (typeof message !== 'string') {
+        ws.close(1009, 'a signal message is JSON text of at most 32 kB');
+        return;
+      }
+      const sid = this.#readsSid(ws);
+      const attachment = this.#readsAttachment(ws);
+      if (sid === null || attachment === null) {
+        ws.close(READ_SIGNAL_CLOSE.again, 'this socket holds no state; open another');
+        return;
+      }
+      if (this.#fenced !== null) {
+        ws.close(READ_SIGNAL_CLOSE.poll, 'this scope is not served here; poll instead');
+        return;
+      }
+      const tenant = attachment[ADMITTED_TENANT];
+      let answer: ReadsMessageAnswer;
+      try {
+        answer = await this.#inside((facet) =>
+          facet.readsMessage({ sid, state: attachment }, message, this.#platformCall(typeof tenant === 'string' ? tenant : null)),
+        );
+      } catch (err) {
+        console.error('substrat: scope supervisor could not decide a signal message', err);
+        ws.close(READ_SIGNAL_CLOSE.again, 'this socket could not be served; open another');
+        return;
+      }
+      this.#readsPassMs = answer.passMs;
+      this.#readsApply(ws, answer, tenant);
+      if (answer.pass) this.#readsSchedule();
+    }
+
+    /** One pass over every signal socket, decided in the facet (`readsPass`). */
+    async #readsPass(): Promise<void> {
+      const since = this.#readsSince;
+      this.#readsSince = null;
+      const sockets = this.#readsSockets();
+      if (sockets.length === 0) return;
+      // Refused here, so refused for good: its sockets poll, and are not opened again (RFC §9).
+      if (this.#fenced !== null) return this.#readsClose(READ_SIGNAL_CLOSE.poll, 'this scope is not served here; poll instead');
+      const held: SupervisedReadsSocket[] = [];
+      const bySid = new Map<string, { ws: WebSocket; tenant: unknown }>();
+      for (const ws of sockets) {
+        const sid = this.#readsSid(ws);
+        const attachment = this.#readsAttachment(ws);
+        if (sid === null || attachment === null) {
+          try {
+            ws.close(READ_SIGNAL_CLOSE.again, 'this socket holds no state; open another');
+          } catch {
+            // Already gone.
+          }
+          continue;
+        }
+        held.push({ sid, state: attachment });
+        bySid.set(sid, { ws, tenant: attachment[ADMITTED_TENANT] });
+      }
+      if (held.length === 0) return;
+      // The tenant the sockets' admissions named, when they all name the same one, as a catch-up pass.
+      const admitted = new Set([...bySid.values()].map((h) => h.tenant));
+      const [only] = admitted;
+      const callTenant = admitted.size === 1 && typeof only === 'string' ? only : null;
+      let answer: ReadsPassAnswer;
+      try {
+        answer = await this.#inside((facet) => facet.readsPass(held, since, this.#platformCall(callTenant)));
+      } catch (err) {
+        // Nothing was decided: the writes it would have looked at wait for the next pass.
+        console.error('substrat: scope supervisor read signals pass failed; queued again', err);
+        this.#readsSince ??= since ?? Date.now();
+        this.#readsSchedule();
+        return;
+      }
+      this.#readsPassed = answer.writes;
+      this.#readsPassMs = answer.passMs;
+      for (const [sid, turn] of Object.entries(answer.turns)) {
+        const h = bySid.get(sid);
+        if (h) this.#readsApply(h.ws, turn, h.tenant);
+      }
+      if (answer.again) this.#readsSchedule();
+    }
+
     async fetch(request: Request): Promise<Response> {
       this.#refuseIfFenced();
       const url = new URL(request.url);
+      if (url.pathname === READS_SOCKET_PATH && this.#readsOn()) return this.#acceptReads(request);
       if (url.pathname === LIVE_SUBSCRIBE_PATH && isUpgradeRequest(request)) return this.#subscribe(request);
       // The facet's answer to anything else (no such surface, not an upgrade). Nothing there writes.
       return this.#inside((facet) => facet.fetch(request));
     }
 
-    webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
       // The scope class's protocol: `ping`/`pong` only, answered by the auto-response normally.
-      if (message === 'ping') ws.send('pong');
+      if (message === 'ping') {
+        ws.send('pong');
+        return;
+      }
+      // #4361 row 9: a signal socket speaks `watch`, `unwatch` and `have`, decided in the facet.
+      if (this.ctx.getTags(ws).includes(READS_TAG)) await this.#readsWork(() => this.#readsMessage(ws, message));
     }
 
     webSocketClose(ws: WebSocket, code: number): void {

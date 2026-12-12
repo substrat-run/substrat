@@ -120,6 +120,25 @@ reads the outbox, which holds committed rows only. The sockets survive a facet r
 and in the opt-in probe (`SUBSTRAT_PROBE_HIBERNATION=1`, 15 s idle) they survive an idle eviction
 of the facet too.
 
+**Signals for reads** (`GET /api/reads`, #4361 row 9, RFC live-client §9) take the same split. The
+supervisor holds the signal sockets (tagged `reads`) and the facet runs the reads:
+
+- **Admission.** `readsAdmit` is forwarded like any call. The facet runs the object's checks and
+  returns the state to keep with the socket. The supervisor caps the sockets per person.
+- **Messages.** A page's `watch`, `unwatch` and `have` go to the facet (`readsMessage`) with the
+  socket's state. The facet decides as the object does and returns the frames, the new state and
+  any close. Messages and passes run one at a time.
+- **Passes.** With `SUBSTRAT_READ_SIGNALS=on`, every reply carries the facet's write mark: an id
+  drawn when the facet started and a count of every write since. After a call the supervisor runs a
+  pass (`readsPass`) when the mark moved since the last pass began, or when the call carried none:
+  a call that failed is unknown, never unchanged. The facet keeps which tables each watch read in
+  memory, so a restarted facet judges by the durable write revision, as a woken object does.
+- **Refusals.** A fenced supervisor closes its signal sockets with `poll`. A carried scope closes
+  them with `again`, so the page opens another through the route.
+
+The shadow count of changes an ask found that no signal announced (`missed`) is the object's alone:
+a facet holds no socket to compare with.
+
 ## 5. The two fences
 
 Neither class may open storage the other one wrote, and each refuses in its constructor, before it
