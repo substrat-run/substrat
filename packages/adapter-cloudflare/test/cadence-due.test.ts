@@ -278,4 +278,50 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
       expect((await alarmState(s))?.retries).toBeUndefined();
     });
   });
+
+  describe('freshness checks (K-69)', () => {
+    const verdict = async (s: ScopeId) =>
+      (await sql(s, `SELECT last_status, last_run_at FROM _substrat_schedule_state WHERE kind = 'freshness' AND schedule_op = 'freshness:sched.ticked'`))[0];
+    const alarmState = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+    /** The alarm's run leaves a short wait on it; cleared, as it would have lapsed. */
+    const opened = (s: ScopeId) =>
+      runInDurableObject(scopeDo(s), async (_i, state) => {
+        const { notBefore: _n, untilPass: _u, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+        await state.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
+      });
+    /** A handed-over scope whose alarm ran its tick, so `sched.ticked` was just observed and never judged. */
+    const ticked = async () => {
+      const s = await freshScope();
+      await hold(s);
+      expect(await pass(s)).toMatchObject({ fired: 0, skipped: 2 });
+      expect(await fire(s)).toBe(true);
+      expect(await verdict(s)).toBeUndefined();
+      return s;
+    };
+
+    it('a pass leaves them to the scope’s alarm, which records them, and a commit wakes it for a stale type', async () => {
+      const s = await ticked();
+      await opened(s);
+      expect((await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true })).checks).toEqual([]);
+      expect(await alarmState(s)).toMatchObject({ freshness: { 'sched.ticked': 1 } });
+      await vi.waitFor(async () => expect(await verdict(s)).toMatchObject({ last_status: 'ok' }), { timeout: 5_000, interval: 50 });
+      // Next due when the one-hour window lapses (or the heartbeat, the same hour here), not sooner.
+      await vi.waitFor(async () => expect(await alarmAt(s)).toBeGreaterThan(Date.now() + HOUR - 5 * MINUTE), { timeout: 5_000, interval: 50 });
+      expect(await alarmAt(s)).toBeLessThanOrEqual(Date.now() + HOUR);
+
+      // Recorded stale a moment ago, so its heartbeat is an hour off; a commit outside the alarm (a
+      // pass that runs the tick itself) wakes the alarm, which finds the type fresh and says so.
+      await sql(s, `UPDATE _substrat_schedule_state SET last_status = 'failed', last_run_at = ? WHERE kind = 'freshness' AND schedule_op = 'freshness:sched.ticked'`, new Date().toISOString());
+      await lastRan(s, 2 * HOUR);
+      await opened(s);
+      expect((await host.runDueSchedules(SCHED, tenant, s)).fired).toBeGreaterThan(0);
+      await vi.waitFor(async () => expect(await verdict(s)).toMatchObject({ last_status: 'ok' }), { timeout: 5_000, interval: 50 });
+    });
+
+    it('while a wait is open on the alarm, the pass judges them itself, as before', async () => {
+      const s = await ticked();
+      expect((await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true })).checks).toMatchObject([{ eventType: 'sched.ticked', outcome: 'ok' }]);
+      expect((await alarmState(s))?.freshness).toBeUndefined();
+    });
+  });
 });

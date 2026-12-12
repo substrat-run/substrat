@@ -37,10 +37,12 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * the reaps too, so a scope reaped in the same alarm is not read. `reconcile` is one install's
  * provision reconcile, its unit the scope: for an install the on-wake ask does not reach (no receipt
  * yet, a receipt that left something open, a wake that was lost or never asks). Before the reading of
- * its storage, and before the reaps for the gauge's reason.
+ * its storage, and before the reaps for the gauge's reason. `orphans` (#3540) is one scope's
+ * orphan-attachment visit (#2314), its unit the scope, handed over by the pass's window in place of the
+ * visit: before the reaps, so a scope reaped in the same alarm is not swept.
  */
-export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'snapshot', 'retention', 'tenant'];
+export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'retention' | 'tenant';
+const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'retention', 'tenant'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {
@@ -146,13 +148,10 @@ export function reconcileOwnedByTenant(env: ReconcileOwnerEnv): boolean {
 /** The bindings that decide who runs a tenant's copy cleanup ({@link scopeCopyOwnedByTenant}). */
 export interface ScopeCopyOwnerEnv {
   TENANT_DUE_WORK?: unknown;
-  /** `'tenant'`: every tenant's copy cleanup runs from its own alarm, and the pass only hands it over. */
-  SCOPE_COPY_OWNER?: string;
   /**
-   * #3540's probe: the tenant ids, separated by commas or whitespace, whose copy cleanup runs from
-   * their own alarm while `SCOPE_COPY_OWNER` is unset. Exact ids, no pattern. Unset or empty, nothing
-   * changes. The pass's own copy sweep keeps running over every tenant, these included: it is their
-   * fallback, and the receipts say which of the two settled each copy.
+   * #3540's probe: the tenant ids, separated by commas or whitespace, whose copy handoffs and alarm runs
+   * leave receipts. Exact ids, no pattern. Unset or empty, nothing is recorded. It no longer decides who
+   * runs the cleanup: every tenant's runs from its own alarm ({@link scopeCopyOwnedByTenant}).
    */
   SCOPE_COPY_OWNER_TENANTS?: string;
   /** One `tenantId:scopeId` pair for a scoped copy alarm probe, unset by default. */
@@ -167,14 +166,14 @@ export function scopeCopyOwnerTenants(raw: string | undefined): ReadonlySet<stri
 }
 
 /**
- * Whether `tenantId`'s copy cleanup runs from its tenant's alarm (K-69, #3540): for every tenant
- * under `SCOPE_COPY_OWNER=tenant`, or for a tenant `SCOPE_COPY_OWNER_TENANTS` names. Either way it
- * needs the due-work objects and a way to reach a script (`DISPATCH`, `PLATFORM_SECRET`). The one
- * rule the directory's handoff, the pass and the tenant's object all read, so they cannot disagree.
+ * Whether `tenantId`'s copy cleanup runs from its tenant's alarm (K-69, #3540): for every tenant,
+ * wherever the due-work objects are bound and a script can be reached (`DISPATCH`, `PLATFORM_SECRET`).
+ * The one rule the directory's handoff, the pass and the tenant's object all read, so they cannot
+ * disagree. It had a switch (`SCOPE_COPY_OWNER`) until it was on for every tenant; `tenantId` is kept
+ * so a caller still asks about the tenant it holds.
  */
-export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, tenantId: string): boolean {
-  if (!env.TENANT_DUE_WORK || !env.DISPATCH || !env.PLATFORM_SECRET) return false;
-  return env.SCOPE_COPY_OWNER === 'tenant' || scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
+export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, _tenantId: string): boolean {
+  return !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.PLATFORM_SECRET;
 }
 
 /** The exact isolated copy probe. Missing wiring or a malformed pair leaves it off. */

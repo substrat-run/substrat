@@ -74,6 +74,8 @@ import {
   PARENT_REQUEST_ID_HEADER,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
+  PEER_CALL_ONE_OWNER,
+  PEER_CALL_OWNER_HEADER,
   parentRequestIdOf,
   nextTraceparent,
   TRACEPARENT_HEADER,
@@ -1287,6 +1289,9 @@ export async function handlePeerCall(
   // router place; egress builds its own context and never says it.
   const queued = rawContext !== null && typeof rawContext === 'object' && (rawContext as { queued?: unknown }).queued === true;
   const heldToQueries = env.PEER_CALLS_QUERY_ONLY === 'on' && !queued && request.onBehalf === undefined;
+  // D-96: a person's call between two apps of one owner, as the directory says it, may write there.
+  // Said only beside a person's token: a call as the app is judged by D-90 above, whoever owns it.
+  const oneOwner = request.onBehalf !== undefined && decision.oneOwner === true;
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
     new Request('https://vertical/internal/vertical-invoke', {
@@ -1302,6 +1307,7 @@ export async function handlePeerCall(
         'x-substrat-vertical': decision.vertical,
         ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
         ...(heldToQueries ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
+        ...(oneOwner ? { [PEER_CALL_OWNER_HEADER]: PEER_CALL_ONE_OWNER } : {}),
         [TRACEPARENT_HEADER]: traceparent,
       },
       body: JSON.stringify({

@@ -24,7 +24,15 @@ const root = repoRoot(import.meta.url);
 
 let failed = false;
 
-function report(label, violations, where) {
+function report(label, found, where) {
+  // A warning (R14 in an app that declares no client) is printed and fails nothing.
+  const warned = found.filter((v) => v.warning);
+  if (warned.length) {
+    console.log(`boundary-lint (${label}): ${warned.length} warning(s)`);
+    console.log(formatViolations(warned));
+    console.log('');
+  }
+  const violations = found.filter((v) => !v.warning);
   if (!violations.length) return;
   failed = true;
   console.error(`boundary-lint (${label}): ${violations.length} violation(s)`);

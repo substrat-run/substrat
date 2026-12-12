@@ -12,8 +12,8 @@
  * plugin needs (§3) waits on it. Until then, this read is the evidence a dashboard or a person can
  * check before installing.
  *
- * Target architecture: the one dependency of target §3 replaces `calls` and `people`. When it is
- * built, this read takes the names from that dependency instead.
+ * Both are read through the one reader of a version's dependencies (`appDependenciesOf`, D-89), so
+ * an app that declares `dependencies` in place of `calls` and `people` is named the same.
  */
 import {
   LIST_PAGE_MAX,

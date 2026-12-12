@@ -2221,8 +2221,8 @@ async function cmdClient(): Promise<void> {
 }
 
 /**
- * The client half of `substrat surface`: 0 when there is nothing to say against it. The platform's
- * build does not judge the client, so a model-emit too old to render one is said here, not refused.
+ * The client half of `substrat surface`: 0 when there is nothing to say against it. A model-emit too
+ * old to render one is said here, not refused, as the platform's build says it (`clientVerdict`).
  */
 async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
   if (!declaresClient(dir)) return 0;
@@ -2240,7 +2240,7 @@ async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
 /**
  * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
  * the check the platform build runs before it assembles a release, and the fix it names. Offline.
- * An app that declares a browser client has it held here too; the platform build does not ask.
+ * An app that declares a browser client has it held here too, as the platform build holds it (D-95).
  */
 async function cmdSurface(): Promise<void> {
   const dir = positional(0, ['check']) ?? '.';

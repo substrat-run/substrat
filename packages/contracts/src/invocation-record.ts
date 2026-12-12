@@ -64,6 +64,17 @@ export const PARENT_REQUEST_ID_HEADER = 'x-substrat-parent-request-id';
 export const PEER_CALL_HOLD_HEADER = 'x-substrat-peer-hold';
 export const PEER_CALL_HOLD_QUERY = 'query';
 
+/**
+ * Set by the router, as `one`, on a call carrying a person's token between two apps the registry
+ * says one owner holds (D-96): the door of an app that owns its people then lets that call write,
+ * where from any other app it only reads. The router builds that request itself, from its
+ * directory's answer, so no calling app can set it. Without it a call is
+ * judged as one was before it existed, so an app built before it keeps such a call to reads. A
+ * header for the reason the hold above is one.
+ */
+export const PEER_CALL_OWNER_HEADER = 'x-substrat-peer-owner';
+export const PEER_CALL_ONE_OWNER = 'one';
+
 const REQUEST_ID_SHAPE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /**
