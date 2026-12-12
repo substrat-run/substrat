@@ -237,6 +237,7 @@ is and where the file goes:
 | `types` | a hand-stated type for a schema the printer cannot spell, keyed by the path its refusal prints |
 | `out` | the file to write, a `*.generated.ts` inside the project |
 | `name` | the interface becomes `<name>Client` |
+| `session` | `true`: the app signs in through `@substrat-run/vertical-auth`, so the client gets `me()`, the session read at `/api/me`. It answers the `Session` signed in, a `NeedsSetup` while nobody holds the owner seat, and `null` on a 401. `me<Extra>()` types fields your own session route adds |
 
 `substrat.client` may also be a list, one entry for each base URL the app serves.
 

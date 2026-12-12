@@ -376,6 +376,23 @@ export interface Signup {
   created_at: string;
 }
 
+/** The signed-in person, as `GET /me` answers. */
+export interface Session {
+  principal: string;
+  /** The name to show: the person's name, else their address. */
+  display: string;
+  email?: string;
+}
+
+/** Nobody holds the app's owner seat yet: a sign-in may claim it. */
+export interface NeedsSetup {
+  status: 'needs-setup';
+  /** Whether a plain sign-in still claims the seat. */
+  firstSignInOpen: boolean;
+  /** The seat is kept for the address its owner asked with. */
+  ownerAddressReserved?: true;
+}
+
 /** Every operation this app binds to HTTP, one method each. */
 export interface Ticket0Client {
   /**
@@ -1167,6 +1184,13 @@ export interface Ticket0Client {
    * reads the answer; an app calls `live` instead of this.
    */
   askReads(body: unknown): Promise<Response>;
+
+  /**
+   * Who is signed in, `GET /me` (the session route `@substrat-run/vertical-auth` mounts).
+   * `null` when nobody is (401), and `NeedsSetup` when nobody holds the app's owner seat yet.
+   * `Extra` is the app's own fields, which its route adds and the model does not declare.
+   */
+  me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;
 }
 
 /** What a read answers: the rows of a page, and anything else as its method answers it. */
@@ -1611,6 +1635,10 @@ export function createClient(options: ClientOptions = {}): Ticket0Client {
     widgetWatch: (input: Args) =>
       send(`/widget/sessions/${encodeURIComponent(String(input.sessionId))}/watch`, "GET", undefined, omit(input, ["sessionId"])),
     askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
+    me: async () => {
+      const res = await raw(`${baseUrl}/me`, 'GET', undefined);
+      return res.status === 401 ? null : await parse(res);
+    },
     versions,
     follow: async (next: string) => {
       // The link names the API's OWN origin, which under a dev proxy is not the origin

@@ -22,10 +22,8 @@ export interface Session {
 }
 
 export async function me(): Promise<Session | null> {
-  // boundary-lint-allow R14 /api/me is the session read the host's auth mounts, not a declared operation, so the client has no method for it
-  const res = await fetch('/api/me', { credentials: 'same-origin' });
-  // boundary-lint-end R14
-  return res.ok ? ((await res.json()) as Session) : null;
+  // Any refusal but a 401 is read as nobody too, as before the client had the read.
+  return (await api.me().catch(() => null)) as Session | null;
 }
 
 export const auth = {

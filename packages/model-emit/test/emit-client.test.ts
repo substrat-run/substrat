@@ -475,3 +475,39 @@ describe('what rendering refuses', () => {
     expect(withOverride).toContain('//   demo/create-note.input.body → string | string[]');
   });
 });
+
+describe('the session read, substrat.client.session (RFC live-client §11)', () => {
+  const withSession = renderClient('demos/demo', { ...config, session: true }, 'model.ts', entities, operations, {});
+  const load = async (respond: () => Response) => {
+    const { stripTypeScriptTypes } = await import('node:module');
+    const url = `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(withSession, { mode: 'transform' })).toString('base64')}`;
+    const { createClient } = (await import(url)) as {
+      createClient(o: { fetch: typeof fetch }): { me(): Promise<unknown> };
+    };
+    const asked: string[] = [];
+    const client = createClient({ fetch: async (input) => (asked.push(String(input)), respond()) });
+    return { client, asked };
+  };
+
+  it('answers the person, the unclaimed seat, or null for nobody, from GET /api/me; anything else throws', async () => {
+    const signedIn = await load(() => Response.json({ principal: 'p1', display: 'Ada', role: 'owner' }));
+    expect(await signedIn.client.me()).toEqual({ principal: 'p1', display: 'Ada', role: 'owner' });
+    expect(signedIn.asked).toEqual(['/api/me']);
+    const seat = await load(() => Response.json({ status: 'needs-setup', firstSignInOpen: true }));
+    expect(await seat.client.me()).toEqual({ status: 'needs-setup', firstSignInOpen: true });
+    expect(await (await load(() => new Response('', { status: 401 }))).client.me()).toBeNull();
+    await expect((await load(() => Response.json({ error: 'down' }, { status: 500 }))).client.me()).rejects.toMatchObject({ status: 500, message: 'down' });
+    expect(withSession).toContain('me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;');
+  });
+
+  it('is emitted only when declared, and refuses a name it would take from the model', () => {
+    expect(render()).not.toMatch(/\bme\b.*Promise|interface Session|NeedsSetup/);
+    expect(() =>
+      renderClient('demos/demo', { ...config, session: true }, 'model.ts', entities, { ...operations, 'demo/me': { ...operations['demo/create-note'], http: { method: 'GET', path: '/whoami' } } }, {}),
+    ).toThrow(/'the session read, substrat.client.session' and 'demo\/me' both name the client method `me`/);
+    const session = defineEntities({ session: { table: 'demo_sessions', fields: z.object({ id: z.string() }) } });
+    expect(() => renderClient('demos/demo', { ...config, session: true }, 'model.ts', { ...entities, ...session }, operations, {})).toThrow(
+      /substrat.client.session names the type `Session`, and entity session has that name too/,
+    );
+  });
+});
