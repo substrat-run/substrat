@@ -55,11 +55,9 @@ export interface NeedsSetup {
 export type Identity = Session | NeedsSetup | null;
 
 export async function me(): Promise<Identity> {
-  // boundary-lint-allow R14 /api/me is the session read the host's auth mounts, not a declared operation, so the client has no method for it
-  const res = await fetch('/api/me', { credentials: 'same-origin' });
-  // boundary-lint-end R14
-  if (!res.ok) return null;
-  const body = (await res.json()) as Session | NeedsSetup;
+  // Any refusal but a 401 is read as nobody too, as before the client had the read.
+  const body = await api.me<Session>().catch(() => null);
+  if (!body) return null;
   return 'principal' in body
     ? body
     : { status: 'needs-setup', firstSignInOpen: body.firstSignInOpen === true, ownerAddressReserved: body.ownerAddressReserved === true };

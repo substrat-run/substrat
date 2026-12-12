@@ -95,6 +95,13 @@ export interface ClientConfig {
    * stale escape hatch is worse than none, so an unused one is exit 2.
    */
   readonly types?: Readonly<Record<string, string>>;
+  /**
+   * The app mounts the session read, \`GET /me\` (\`mountSession\` in \`@substrat-run/vertical-auth\`,
+   * which every app signing in through it has): the client gets \`me()\` and the \`Session\` and
+   * \`NeedsSetup\` it answers. It is the call every app made by hand before (RFC live-client §11),
+   * and the model cannot say it, since the route is the host's and not an operation.
+   */
+  readonly session?: true;
 }
 
 
@@ -539,6 +546,24 @@ function defaultErrorMessage(body: unknown): string | undefined {
 `;
 }
 
+/** The two answers of `GET /me`, as `@substrat-run/vertical-auth`'s `sessionAnswer` and seat read write them. */
+const SESSION_TYPES = `/** The signed-in person, as \`GET /me\` answers. */
+export interface Session {
+  principal: string;
+  /** The name to show: the person's name, else their address. */
+  display: string;
+  email?: string;
+}
+
+/** Nobody holds the app's owner seat yet: a sign-in may claim it. */
+export interface NeedsSetup {
+  status: 'needs-setup';
+  /** Whether a plain sign-in still claims the seat. */
+  firstSignInOpen: boolean;
+  /** The seat is kept for the address its owner asked with. */
+  ownerAddressReserved?: true;
+}`;
+
 /** The reads as data. Input and answer are read off the client's own method, so the two cannot disagree. */
 function readsBlock(client: string, reads: readonly string[]): string {
   return `/** What a read answers: the rows of a page, and anything else as its method answers it. */
@@ -648,7 +673,10 @@ export function renderClient(
   const ownPrefix = Object.keys(operations)[0]?.split('/')[0] ?? '';
 
   const anyReads = declared.some(([, op]) => op.http.method === 'GET');
-  const seen = new Map<string, string>(anyReads ? [['askReads', "the client's own batched read"]] : []);
+  const seen = new Map<string, string>([
+    ...(anyReads ? ([['askReads', "the client's own batched read"]] as const) : []),
+    ...(config.session ? ([['me', 'the session read, substrat.client.session']] as const) : []),
+  ]);
   const reads: string[] = [];
   const methods: string[] = [];
   const impls: string[] = [];
@@ -984,7 +1012,15 @@ ${
     : ''
 }
   return {
-${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body)," : ''}${anyGuarded ? '\n    versions,' : ''}${
+${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body)," : ''}${
+    config.session
+      ? `
+    me: async () => {
+      const res = await raw(\`\${baseUrl}/me\`, 'GET', undefined);
+      return res.status === 401 ? null : await parse(res);
+    },`
+      : ''
+  }${anyGuarded ? '\n    versions,' : ''}${
     anyPaged
       ? `
     follow: async (next: string) => {
@@ -1029,6 +1065,17 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
 `
     : '';
 
+  const sessionSignature = config.session
+    ? `
+  /**
+   * Who is signed in, \`GET /me\` (the session route \`@substrat-run/vertical-auth\` mounts).
+   * \`null\` when nobody is (401), and \`NeedsSetup\` when nobody holds the app's owner seat yet.
+   * \`Extra\` is the app's own fields, which its route adds and the model does not declare.
+   */
+  me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;
+`
+    : '';
+
   const followSignature = anyPaged
     ? `
   /**
@@ -1050,6 +1097,18 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
     );
   }
 
+  if (config.session) {
+    for (const name of ['Session', 'NeedsSetup']) {
+      const holder = claimedBy.get(name);
+      if (holder) {
+        fail(
+          `${vertical}: substrat.client.session names the type \`${name}\`, and ${holder} has that name too.\n` +
+            `  Remedy: rename the other in substrat.client.schemas, or drop session and call /me yourself.`,
+        );
+      }
+    }
+  }
+
   return [
     preamble(
       config.name,
@@ -1060,7 +1119,8 @@ ${impls.join('\n')}${anyReads ? "\n    askReads: (body: unknown) => raw(`${baseU
       anyWaits,
     ),
     entityBlocks.join('\n\n'),
-    `/** Every operation this app binds to HTTP, one method each. */\nexport interface ${config.name}Client {\n${methods.join('\n\n')}\n${versionsSignature}${followSignature}${askReadsSignature}}`,
+    ...(config.session ? [SESSION_TYPES] : []),
+    `/** Every operation this app binds to HTTP, one method each. */\nexport interface ${config.name}Client {\n${methods.join('\n\n')}\n${versionsSignature}${followSignature}${askReadsSignature}${sessionSignature}}`,
     ...(anyReads
       ? [readsBlock(`${config.name}Client`, reads)]
       : []),
