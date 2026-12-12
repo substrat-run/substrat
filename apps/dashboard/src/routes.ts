@@ -506,9 +506,9 @@ export const deploymentVersion = z.object({
   createdAt: z.string(),
 });
 
-// The plane may ship a newer env `kind` than this dashboard knows. Widen only the read
+// The plane may ship a newer env `kind` or `purpose` than this dashboard knows. Widen only the read
 // shape; envVarSpec still validates declarations (including previewCarry rules).
-const envSpecRow = z.object({ ...envVarSpec.shape, required: z.boolean(), secret: z.boolean(), kind: z.string().optional() });
+const envSpecRow = z.object({ ...envVarSpec.shape, required: z.boolean(), secret: z.boolean(), kind: z.string().optional(), purpose: z.string().optional() });
 
 /**
  * One vertical the New-app page offers this team: published ones plus the team's own. `owned`
@@ -520,8 +520,16 @@ const envSpecRow = z.object({ ...envVarSpec.shape, required: z.boolean(), secret
  * with its list-price tiers. The Environment tab and the install form draw the same picker from it.
  */
 export const modelCatalogOption = z.object({
-  id: z.string(), label: z.string(), status: z.enum(['active', 'deprecated']),
-  servedBy: z.string(), tiers: z.array(z.object({
+  id: z.string(), label: z.string(), status: z.enum(['active', 'deprecated', 'replaced']),
+  servedBy: z.string(),
+  /** What the model is for: a setting lists the models of its own purpose only (D-98). */
+  purpose: z.enum(['chat', 'embeddings']),
+  /** The length of every vector an embedding model answers; null for a chat model. */
+  dimensions: z.number().int().nullable(),
+  /** The UTC day a replaced embedding model stops answering; null for any other. */
+  sunset: z.string().nullable(),
+  /** The list-price tiers of a chat model; an embedding model is priced by the text it embeds, so it has none here. */
+  tiers: z.array(z.object({
     upToInputTokens: z.number().int().nullable(),
     inputPer1M: z.string(), outputPer1M: z.string(),
     cacheReadPer1M: z.string().nullable(), cacheWritePer1M: z.string().nullable(),

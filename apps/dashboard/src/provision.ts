@@ -285,6 +285,8 @@ export async function createApp(
     appConfig?: Array<{ key: string; value: string; secret: boolean }>;
     /** The vertical's `kind: 'model'` env keys, held to the platform catalog on every write (#1054). */
     modelKeys?: string[];
+    /** Those of `modelKeys` that are embedding settings (D-98). */
+    embeddingKeys?: string[];
     /**
      * The installer's issuer-verified address (#3723). Sent with the provision so the vertical
      * reserves the owner seat for the installer's own sign-in, however long after install it
@@ -334,7 +336,7 @@ export async function createApp(
     name: input.name,
     // Remembered by the app's record, so every later write of a model setting is held to the
     // catalog whoever makes it (#1054) — including an install that set no config at all.
-    ...(input.modelKeys?.length ? { modelKeys: input.modelKeys } : {}),
+    ...(input.modelKeys?.length ? { modelKeys: input.modelKeys, embeddingKeys: input.embeddingKeys ?? [] } : {}),
   });
 
   // 1.5. AUTHOR the install form's config before any platform effect (#426), so what
@@ -342,7 +344,7 @@ export async function createApp(
   //      for a retry) — the whole point of the form is that these values never exist
   //      only in one in-flight request.
   if (input.appConfig?.length) {
-    await scope.invoke('dashboard/set-app-env', { appScopeId: input.appScopeId, entries: input.appConfig, modelKeys: input.modelKeys ?? [] });
+    await scope.invoke('dashboard/set-app-env', { appScopeId: input.appScopeId, entries: input.appConfig, modelKeys: input.modelKeys ?? [], embeddingKeys: input.embeddingKeys ?? [] });
   }
 
   // 2. Effect the app scope IN THE CALLER'S OWN TENANT (node.tenantId, ambient —
@@ -877,6 +879,7 @@ export async function retryApp(
     tenantName?: string;
     /** The vertical's `kind: 'model'` env keys, remembered by the fresh app record (#1054). */
     modelKeys?: string[];
+    embeddingKeys?: string[];
     /** The installer's issuer-verified address, as `createApp` takes it (#3723). */
     ownerEmail?: string;
     /** The master install the person retrying chose (K-63), as `createApp` takes it. */
@@ -902,6 +905,7 @@ export async function retryApp(
     controlPlane: input.controlPlane,
     tenantName: input.tenantName,
     ...(input.modelKeys ? { modelKeys: input.modelKeys } : {}),
+    ...(input.embeddingKeys ? { embeddingKeys: input.embeddingKeys } : {}),
     ...(input.ownerEmail ? { ownerEmail: input.ownerEmail } : {}),
     ...(input.peopleMaster ? { peopleMaster: input.peopleMaster } : {}),
     ...(input.contracts ? { contracts: input.contracts } : {}),

@@ -20,8 +20,8 @@ import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { pricedModelCatalog } from '@substrat-run/model-providers';
-import { refuseUnlistedModels } from './model-setting.js';
+import { MODEL_CATALOG, pricedModelCatalog } from '@substrat-run/model-providers';
+import { modelPurposesOf, modelSettingKeysOf, refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
@@ -3042,10 +3042,19 @@ async function getAppEnvIn(ctx: TeamContext, appScopeId: string) {
 
 /** The priced model catalog as the Environment tab and the install form's picker read it (#1054). */
 function modelCatalogOptions() {
-  return pricedModelCatalog().map(({ id, label, status, servedBy, rate }) => ({
-    id, label, status, servedBy,
+  const chat = pricedModelCatalog().map(({ id, label, status, servedBy, purpose, rate }) => ({
+    id, label, status, servedBy, purpose,
+    dimensions: null, sunset: null,
     tiers: [...rate.tiers],
   }));
+  const embeddings = MODEL_CATALOG.flatMap((entry) => entry.purpose === 'embeddings'
+    ? [{
+      id: entry.id, label: entry.label, status: entry.status, servedBy: entry.servedBy, purpose: entry.purpose,
+      dimensions: entry.dimensions, sunset: entry.status === 'replaced' ? entry.sunset : null,
+      tiers: [],
+    }]
+    : []);
+  return [...chat, ...embeddings];
 }
 
 function validateModelEntries(
@@ -3053,8 +3062,7 @@ function validateModelEntries(
   entries: readonly { key: string; value: string; secret?: boolean }[],
   stored: readonly { key: string; value: string | null }[] = [],
 ): void {
-  const modelKeys = new Set(spec.filter((s) => s.kind === 'model').map((s) => s.key));
-  refuseUnlistedModels(entries, modelKeys, (key) => stored.find((v) => v.key === key)?.value);
+  refuseUnlistedModels(entries, modelPurposesOf(spec), (key) => stored.find((v) => v.key === key)?.value);
 }
 
 async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<{ key: string; value: string; secret?: boolean }>) {
@@ -3063,8 +3071,8 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
   if (entries.length === 0) return { saved: 0, delivered: false };
   const { spec, values } = await getAppEnvIn(ctx, appScopeId);
   validateModelEntries(spec, entries, values);
-  const modelKeys = spec.filter((s) => s.kind === 'model').map((s) => s.key);
-  const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', { appScopeId: appRow.app_scope_id, entries, modelKeys });
+  const { modelKeys, embeddingKeys } = modelSettingKeysOf(spec);
+  const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', { appScopeId: appRow.app_scope_id, entries, modelKeys, embeddingKeys });
   // DELIVER to the running app scope (vertical-auth-detach.md §2.2), not just author:
   // the control plane routes the entries to the deployment holding the scope's DO. This
   // is a LIVE delivery, not a next-deploy binding — env-spec `default:` values ride as
@@ -4663,7 +4671,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     tenantName: team?.name ?? 'Workspace',
     ...(appAuth ? { appAuth, teamIssuers: installIssuers } : {}),
     ...(appConfig.length > 0 ? { appConfig } : {}),
-    modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
+    ...modelSettingKeysOf(envSpec),
     ownerEmail: await installerAddress(c),
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),
@@ -4816,7 +4824,7 @@ async function retryAppIn(
     // The TEAM's name, never the login's (same as create).
     tenantName: team?.name ?? 'Workspace',
     // The fresh scope remembers the vertical's model keys as an install's does (#1054).
-    modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
+    ...modelSettingKeysOf(envSpec),
     ownerEmail: await installerAddress(c),
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),

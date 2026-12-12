@@ -32,3 +32,23 @@ it('does not carry a model setting into a preview', () => {
   expect(result.success).toBe(false);
   expect(result.error?.issues[0]?.path).toEqual(['previewCarry']);
 });
+
+describe('a model setting’s purpose (D-98)', () => {
+  const model = { key: 'MODEL', description: 'Model', kind: 'model' } as const;
+
+  it('reads as chat when absent, and keeps what a setting names', () => {
+    expect(envVarSpec.parse(model).purpose).toBeUndefined();
+    expect(envVarSpec.parse({ ...model, purpose: 'chat' }).purpose).toBe('chat');
+    expect(envVarSpec.parse({ ...model, purpose: 'embeddings' }).purpose).toBe('embeddings');
+  });
+
+  it('refuses a purpose this contract does not know', () => {
+    expect(envVarSpec.safeParse({ ...model, purpose: 'images' }).success).toBe(false);
+  });
+
+  it('refuses a purpose on a setting that is not a model setting', () => {
+    const result = envVarSpec.safeParse({ key: 'GREETING', description: 'Words', purpose: 'embeddings' });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(['purpose']);
+  });
+});

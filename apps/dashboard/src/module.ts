@@ -32,7 +32,8 @@ import {
   operationsFor,
 } from '@substrat-run/kernel';
 import { INVITES_PERM, sendInvite, acceptInvite, revokeInvite, readInvitation } from '@substrat-run/engine-invites';
-import { refuseUnlistedModels } from './model-setting.js';
+import { modelPurposes, refuseUnlistedModels } from './model-setting.js';
+import type { ModelPurpose } from '@substrat-run/model-providers';
 
 // ============================================================================
 // The Dashboard — the tenant-facing self-service surface, built AS a Substrat
@@ -638,6 +639,8 @@ const provisionAppInput = z.object({
   name: z.string().min(1),
   /** The vertical's `kind: 'model'` env keys, remembered for the app's later writes (#1054). */
   modelKeys: z.array(envKey).optional(),
+  /** Those of `modelKeys` whose setting is for embeddings (D-98). */
+  embeddingKeys: z.array(envKey).optional(),
 });
 
 /**
@@ -658,7 +661,7 @@ const provisionAppOp: OperationHandler<z.infer<typeof provisionAppInput>, Dashbo
      VALUES (?, ?, ?, ?, 'provisioning', NULL, ?, ?)`,
     [id, input.appScopeId, input.verticalSlug, input.name, ctx.principal, ctx.now()],
   );
-  if (input.modelKeys?.length) rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
+  if (input.modelKeys?.length) rememberModelKeys(ctx, input.appScopeId, input.modelKeys, input.embeddingKeys ?? []);
   recordAppEvent(ctx, input.appScopeId, 'created', input.verticalSlug);
   return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE id = ?', [id])[0]!;
 };
@@ -1114,6 +1117,8 @@ const appEventsOp: OperationHandler<z.infer<typeof appEventsInput> & PagedInput,
  * `set-app-env` key can spell and `list-app-env` never shows.
  */
 const APP_MODEL_KEYS_KEY = 'substrat:model-keys';
+/** Which of the remembered model keys are embedding settings (D-98): a subset of `APP_MODEL_KEYS_KEY`'s. */
+const APP_EMBEDDING_KEYS_KEY = 'substrat:embedding-model-keys';
 
 function storedEnvValue(ctx: OperationContext, appScopeId: string, key: string): string | undefined {
   return ctx.sql.query<{ value: string }>('SELECT value FROM dashboard_app_env WHERE app_scope_id = ? AND key = ?', [
@@ -1122,25 +1127,59 @@ function storedEnvValue(ctx: OperationContext, appScopeId: string, key: string):
   ])[0]?.value;
 }
 
-/** The app's remembered model keys plus `given`, written back when `given` adds one. */
-function rememberModelKeys(ctx: OperationContext, appScopeId: string, given: readonly string[]): Set<string> {
-  let stored: string[] = [];
+function storedKeyList(ctx: OperationContext, appScopeId: string, storageKey: string): string[] {
   try {
-    stored = z.array(z.string()).parse(JSON.parse(storedEnvValue(ctx, appScopeId, APP_MODEL_KEYS_KEY) ?? '[]'));
+    return z.array(z.string()).parse(JSON.parse(storedEnvValue(ctx, appScopeId, storageKey) ?? '[]'));
   } catch {
-    stored = [];
+    return [];
   }
-  const keys = new Set([...stored, ...given]);
-  if (keys.size > stored.length) {
-    ctx.sql.exec(
-      `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
-       VALUES (?, ?, ?, ?, 0, ?, ?)
-       ON CONFLICT (app_scope_id, key) DO UPDATE SET
-         value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-      [ulid(), appScopeId, APP_MODEL_KEYS_KEY, JSON.stringify([...keys].sort()), ctx.principal, ctx.now()],
-    );
+}
+
+function writeKeyList(ctx: OperationContext, appScopeId: string, storageKey: string, keys: ReadonlySet<string>): void {
+  ctx.sql.exec(
+    `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (app_scope_id, key) DO UPDATE SET
+       value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    [ulid(), appScopeId, storageKey, JSON.stringify([...keys].sort()), ctx.principal, ctx.now()],
+  );
+}
+
+/**
+ * The app's remembered model keys, each with its purpose, updated by the ones a caller names: a
+ * named key takes the purpose the caller gives it (`embeddings` for one in `givenEmbedding`, `chat`
+ * otherwise), so the record follows the app's env-spec, and a key the call does not name keeps the
+ * purpose it was remembered with. `entries` are then held to those purposes (`refuseUnlistedModels`)
+ * before anything is written back, and an entry for a key whose purpose this call changes is judged
+ * strictly: its stored value does not pass unchanged, so a model of the old purpose is refused.
+ */
+function rememberModelKeys(
+  ctx: OperationContext,
+  appScopeId: string,
+  given: readonly string[],
+  givenEmbedding: readonly string[],
+  entries: readonly { key: string; value: string; secret?: boolean }[] = [],
+): Map<string, ModelPurpose> {
+  const storedKeys = storedKeyList(ctx, appScopeId, APP_MODEL_KEYS_KEY);
+  const storedEmbedding = storedKeyList(ctx, appScopeId, APP_EMBEDDING_KEYS_KEY);
+  const remembered = modelPurposes(storedKeys, new Set(storedEmbedding));
+  const embedding = new Set(givenEmbedding);
+  const purposes = new Map(remembered);
+  const changed = new Set<string>();
+  for (const key of new Set([...given, ...givenEmbedding])) {
+    const purpose: ModelPurpose = embedding.has(key) ? 'embeddings' : 'chat';
+    const kept = remembered.get(key);
+    if (kept === purpose) continue;
+    purposes.set(key, purpose);
+    if (kept !== undefined) changed.add(key);
   }
-  return keys;
+  refuseUnlistedModels(entries, purposes, (key) => (changed.has(key) ? undefined : storedEnvValue(ctx, appScopeId, key)));
+  if (purposes.size > storedKeys.length) writeKeyList(ctx, appScopeId, APP_MODEL_KEYS_KEY, new Set(purposes.keys()));
+  const embeddingNow = new Set([...purposes].flatMap(([key, purpose]) => (purpose === 'embeddings' ? [key] : [])));
+  if (embeddingNow.size !== new Set(storedEmbedding).size || storedEmbedding.some((key) => !embeddingNow.has(key))) {
+    writeKeyList(ctx, appScopeId, APP_EMBEDDING_KEYS_KEY, embeddingNow);
+  }
+  return purposes;
 }
 
 const setAppEnvInput = z.object({
@@ -1151,6 +1190,11 @@ const setAppEnvInput = z.object({
    * them (`rememberModelKeys`).
    */
   modelKeys: z.array(envKey),
+  /**
+   * Those of `modelKeys` whose setting is for embeddings (D-98), held to the catalog's embedding
+   * models. A key named here takes the purpose given here, so the record follows the app's env-spec.
+   */
+  embeddingKeys: z.array(envKey).default([]),
   entries: z
     .array(z.object({ key: envKey, value: z.string(), secret: z.boolean().default(false) }))
     .min(1),
@@ -1168,8 +1212,7 @@ const setAppEnvOp: OperationHandler<z.infer<typeof setAppEnvInput>, { saved: num
   const input = setAppEnvInput.parse(raw);
   const now = ctx.now();
   const saved: string[] = [];
-  const modelKeys = rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
-  refuseUnlistedModels(input.entries, modelKeys, (key) => storedEnvValue(ctx, input.appScopeId, key));
+  rememberModelKeys(ctx, input.appScopeId, input.modelKeys, input.embeddingKeys, input.entries);
   for (const e of input.entries) {
     if (e.value === '') continue; // leave-unchanged (untouched secret)
     ctx.sql.exec(

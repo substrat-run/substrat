@@ -38,6 +38,7 @@ const { default: app } = (await import('../src/worker.js')) as {
 
 const LISTED = 'cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8';
 const UNLISTED = 'cloudflare:@cf/meta/llama-3.1-8b-instruct-fast';
+const BGE_M3 = 'cloudflare:@cf/baai/bge-m3';
 /** The problem document minus what differs per request. */
 const problemOf = (body: Record<string, unknown>) => {
   const { instance: _instance, requestId: _requestId, ...rest } = body;
@@ -58,7 +59,10 @@ it('holds every write of a model setting to the catalog, with one problem docume
     await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     await host.admin.registerVertical(staff, {
       slug: vertical, name: 'Widgets', source: 'cli',
-      envSpec: [{ key: 'MODEL', kind: 'model', description: 'Assistant model', required: false, secret: false }],
+      envSpec: [
+        { key: 'MODEL', kind: 'model', description: 'Assistant model', required: false, secret: false },
+        { key: 'EMBEDDING_MODEL', kind: 'model', purpose: 'embeddings', description: 'Search model', required: false, secret: false },
+      ],
     });
     const node = await provisionDashboard(host, {
       tenantId: team, scopeId: scopeId.parse(ulid()), owner: principalId.parse(ulid()), slug: 'team', name: 'Team',
@@ -77,8 +81,8 @@ it('holds every write of a model setting to the catalog, with one problem docume
     }, env);
     const put = (value: string, scope: string = appScopeId) =>
       request('PUT', `/apps/${scope}/env`, { entries: [{ key: 'MODEL', value, secret: false }] });
-    const stored = async (scope: string = appScopeId) =>
-      (await walkAll(dash, 'dashboard/list-app-env', { appScopeId: scope })).find((v) => v.key === 'MODEL')?.value;
+    const stored = async (scope: string = appScopeId, key = 'MODEL') =>
+      (await walkAll(dash, 'dashboard/list-app-env', { appScopeId: scope })).find((v) => v.key === key)?.value;
     /** The module operation, reached directly and naming no model key. */
     const direct = async (scope: string, value: string) => {
       try {
@@ -101,7 +105,7 @@ it('holds every write of a model setting to the catalog, with one problem docume
     const refusedPut = await put(UNLISTED);
     expect(refusedPut.status).toBe(400);
     const expected = problemOf((await refusedPut.json()) as Record<string, unknown>);
-    expect(expected).toMatchObject({ code: 'validation_failed', detail: 'MODEL must be a listed model' });
+    expect(expected).toMatchObject({ code: 'validation_failed', detail: 'MODEL must be a listed chat model' });
     expect(await stored()).toBe(LISTED);
 
     // The module operation reached directly, naming no model key: the app remembered MODEL from the
@@ -132,10 +136,79 @@ it('holds every write of a model setting to the catalog, with one problem docume
     expect(await direct(retried!.app_scope_id, UNLISTED)).toEqual(expected);
     expect(await stored(retried!.app_scope_id)).toBeUndefined();
 
-    // The install form's picker reads the same catalog.
-    const catalog = (await (await request('GET', '/model-catalog')).json()) as Array<{ id: string }>;
+    // An embedding setting (D-98): the Environment tab holds it to the catalog's embedding models.
+    const putEmbedding = (value: string) =>
+      request('PUT', `/apps/${appScopeId}/env`, { entries: [{ key: 'EMBEDDING_MODEL', value, secret: false }] });
+    const refusedEmbeddingPut = await putEmbedding(LISTED);
+    expect(refusedEmbeddingPut.status).toBe(400);
+    expect(problemOf((await refusedEmbeddingPut.json()) as Record<string, unknown>))
+      .toMatchObject({ code: 'validation_failed', detail: 'EMBEDDING_MODEL must be a listed embedding model' });
+    expect(await stored(appScopeId, 'EMBEDDING_MODEL')).toBeUndefined();
+    expect((await putEmbedding(BGE_M3)).status).toBe(200);
+    expect(await stored(appScopeId, 'EMBEDDING_MODEL')).toBe(BGE_M3);
+
+    // The module operation reached directly: the app remembers each key's purpose, so a write that
+    // names no keys is held to it, and no such write changes a purpose.
+    const write = async (key: string, value: string, named: { modelKeys: string[]; embeddingKeys: string[] } = { modelKeys: [], embeddingKeys: [] }) => {
+      try {
+        await dash.invoke('dashboard/set-app-env', { appScopeId, ...named, entries: [{ key, value, secret: false }] });
+        return null;
+      } catch (err) {
+        return problemOf(toProblem(err) as unknown as Record<string, unknown>);
+      }
+    };
+    expect(await write('EMBEDDING_MODEL', LISTED))
+      .toMatchObject({ code: 'validation_failed', detail: 'EMBEDDING_MODEL must be a listed embedding model' });
+    expect(await write('EMBEDDING_MODEL', BGE_M3)).toBeNull();
+    expect(await write('MODEL', BGE_M3)).toMatchObject({ code: 'validation_failed', detail: 'MODEL must be a listed chat model' });
+    expect(await write('MODEL', LISTED)).toBeNull();
+    expect(await write('EMBEDDING_MODEL', LISTED)).toMatchObject({ detail: 'EMBEDDING_MODEL must be a listed embedding model' });
+
+    // The install form holds an embedding setting the same way, before anything is recorded.
+    const counted = (await walkAll(dash, 'dashboard/list-apps', {})).length;
+    const refusedEmbeddingInstall = await request('POST', '/apps', { verticalSlug: vertical, name: 'Fourth', config: { EMBEDDING_MODEL: LISTED } });
+    expect(refusedEmbeddingInstall.status).toBe(400);
+    expect(problemOf((await refusedEmbeddingInstall.json()) as Record<string, unknown>))
+      .toMatchObject({ code: 'validation_failed', detail: 'EMBEDDING_MODEL must be a listed embedding model' });
+    expect((await walkAll(dash, 'dashboard/list-apps', {})).length).toBe(counted);
+    // A listed embedding model is taken, and authored with the app before the plane is asked (which
+    // refuses the provisioning here).
+    await request('POST', '/apps', { verticalSlug: vertical, name: 'Fifth', config: { EMBEDDING_MODEL: BGE_M3 } });
+    const fifth = (await walkAll(dash, 'dashboard/list-apps', {})).find((a) => a.name === 'Fifth');
+    expect(fifth).toBeDefined();
+    expect(await stored(fifth!.app_scope_id, 'EMBEDDING_MODEL')).toBe(BGE_M3);
+
+    // The install form's picker reads the same catalog: chat models and embedding models, each with its purpose.
+    const catalog = (await (await request('GET', '/model-catalog')).json()) as Array<{ id: string; purpose: string; dimensions: number | null }>;
     expect(catalog.map((m) => m.id)).toContain(LISTED);
     expect(catalog.map((m) => m.id)).not.toContain(UNLISTED);
+    expect(catalog.find((m) => m.id === LISTED)).toMatchObject({ purpose: 'chat', dimensions: null });
+    expect(catalog.find((m) => m.id === BGE_M3)).toMatchObject({ purpose: 'embeddings', dimensions: 1024 });
+
+    // The vertical turns MODEL into an embedding setting. The app's record follows its spec on the next
+    // write, which judges MODEL strictly under the new purpose: the stored chat model, sent again, is
+    // refused, and an embedding model is taken.
+    await host.admin.registerVertical(staff, {
+      slug: vertical, name: 'Widgets', source: 'cli',
+      envSpec: [
+        { key: 'MODEL', kind: 'model', purpose: 'embeddings', description: 'Assistant model', required: false, secret: false },
+        { key: 'EMBEDDING_MODEL', kind: 'model', purpose: 'embeddings', description: 'Search model', required: false, secret: false },
+      ],
+    });
+    expect(await stored()).toBe(LISTED);
+    const refusedAfterFlip = await put(LISTED);
+    expect(refusedAfterFlip.status).toBe(400);
+    expect(problemOf((await refusedAfterFlip.json()) as Record<string, unknown>))
+      .toMatchObject({ code: 'validation_failed', detail: 'MODEL must be a listed embedding model' });
+    expect(await stored()).toBe(LISTED);
+    // The module alone judges the same: the call that changes the purpose gets no pass for the stored value.
+    expect(await write('MODEL', LISTED, { modelKeys: ['MODEL', 'EMBEDDING_MODEL'], embeddingKeys: ['MODEL', 'EMBEDDING_MODEL'] }))
+      .toMatchObject({ code: 'validation_failed', detail: 'MODEL must be a listed embedding model' });
+    expect((await put(BGE_M3)).status).toBe(200);
+    expect(await stored()).toBe(BGE_M3);
+    // The remembered purpose is now embeddings: a write that names no keys is held to it.
+    expect(await write('MODEL', LISTED)).toMatchObject({ code: 'validation_failed', detail: 'MODEL must be a listed embedding model' });
+    expect(await write('MODEL', BGE_M3)).toBeNull();
   } finally {
     await host.close();
     rmSync(dir, { recursive: true, force: true });

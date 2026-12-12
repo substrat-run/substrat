@@ -10819,6 +10819,9 @@
                           "kind": {
                             "type": "string"
                           },
+                          "purpose": {
+                            "type": "string"
+                          },
                           "required": {
                             "type": "boolean"
                           },
@@ -10897,11 +10900,41 @@
                             "type": "string",
                             "enum": [
                               "active",
-                              "deprecated"
+                              "deprecated",
+                              "replaced"
                             ]
                           },
                           "servedBy": {
                             "type": "string"
+                          },
+                          "purpose": {
+                            "type": "string",
+                            "enum": [
+                              "chat",
+                              "embeddings"
+                            ]
+                          },
+                          "dimensions": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sunset": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "tiers": {
                             "type": "array",
@@ -10963,6 +10996,9 @@
                           "label",
                           "status",
                           "servedBy",
+                          "purpose",
+                          "dimensions",
+                          "sunset",
                           "tiers"
                         ],
                         "additionalProperties": false
@@ -22337,6 +22373,9 @@
                             "kind": {
                               "type": "string"
                             },
+                            "purpose": {
+                              "type": "string"
+                            },
                             "required": {
                               "type": "boolean"
                             },
@@ -25038,11 +25077,41 @@
                         "type": "string",
                         "enum": [
                           "active",
-                          "deprecated"
+                          "deprecated",
+                          "replaced"
                         ]
                       },
                       "servedBy": {
                         "type": "string"
+                      },
+                      "purpose": {
+                        "type": "string",
+                        "enum": [
+                          "chat",
+                          "embeddings"
+                        ]
+                      },
+                      "dimensions": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "sunset": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       },
                       "tiers": {
                         "type": "array",
@@ -25104,6 +25173,9 @@
                       "label",
                       "status",
                       "servedBy",
+                      "purpose",
+                      "dimensions",
+                      "sunset",
                       "tiers"
                     ],
                     "additionalProperties": false
@@ -35747,6 +35819,9 @@
                               "type": "string"
                             },
                             "kind": {
+                              "type": "string"
+                            },
+                            "purpose": {
                               "type": "string"
                             },
                             "required": {

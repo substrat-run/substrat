@@ -11,13 +11,15 @@ import {
 	RATE_CARD,
 	UNIT_RATE_CARD,
 	embeddingModel,
+	listedModel,
 	pricedModelCatalog,
 	selectableModel,
+	selectableModelIds,
 	servesJurisdiction,
 	type EmbeddingCatalogEntry,
 	type TextUnitRate,
 } from '../src/index.js';
-import { embeddingModelIn, servesJurisdictionIn, type CatalogTables } from '../src/model-catalog.js';
+import { embeddingModelIn, listedModelIn, selectableModelIn, servesJurisdictionIn, type CatalogTables } from '../src/model-catalog.js';
 
 const BGE_M3 = 'cloudflare:@cf/baai/bge-m3';
 const NOW = Date.UTC(2026, 11, 12, 12);
@@ -122,8 +124,70 @@ describe('the catalog and the card hold the default embedding model', () => {
 		});
 		expect(bgeRate).toMatchObject({ unit: 'text-byte', perMillionInputTokens: '0.0118', bytesPerToken: 4 });
 		// A chat setting offers and accepts chat models only (D-98).
-		expect(selectableModel(BGE_M3)).toBe(false);
+		expect(selectableModel(BGE_M3, 'chat')).toBe(false);
 		expect(pricedModelCatalog().map((entry) => entry.id)).not.toContain(BGE_M3);
 		expect(pricedModelCatalog().every((entry) => entry.purpose === 'chat')).toBe(true);
+	});
+});
+
+describe('a setting’s purpose decides which models it may newly take (D-98)', () => {
+	const chatId = pricedModelCatalog()[0]!.id;
+
+	it('holds an embedding model to embedding settings, and a chat model to chat settings', () => {
+		expect(selectableModel(BGE_M3, 'chat')).toBe(false);
+		expect(selectableModel(BGE_M3, 'embeddings')).toBe(true);
+		expect(selectableModel(chatId, 'embeddings')).toBe(false);
+		expect(selectableModel(chatId, 'chat')).toBe(true);
+	});
+
+	it('never offers an embedding model to a chat setting, or a chat model to an embedding one', () => {
+		const chat = selectableModelIds('chat');
+		const embeddings = selectableModelIds('embeddings');
+		expect(chat).not.toContain(BGE_M3);
+		expect(chat).toEqual(pricedModelCatalog().filter((entry) => entry.status === 'active').map((entry) => entry.id));
+		expect(embeddings).toContain(BGE_M3);
+		expect(embeddings.every((id) => MODEL_CATALOG.some((entry) => entry.id === id && entry.purpose === 'embeddings'))).toBe(true);
+	});
+
+	it('names nothing that is not in the catalog', () => {
+		expect(selectableModel('cloudflare:@cf/unlisted/embedder', 'embeddings')).toBe(false);
+	});
+});
+
+describe('a declared default names a model the catalog lists for its purpose, a team’s new choice an active one (D-98)', () => {
+	const chat = pricedModelCatalog()[0]!;
+	const deprecated = { ...chat, id: 'cloudflare:@cf/meta/llama-old', status: 'deprecated' as const };
+	const catalog = [...MODEL_CATALOG, old, deprecated];
+	const afterSunset = [Date.UTC(2027, 2, 12), Date.UTC(2027, 2, 13, 12)];
+
+	it('lists an active model for its own purpose only', () => {
+		expect(listedModel(BGE_M3, 'embeddings', NOW)).toBe(true);
+		expect(listedModel(BGE_M3, 'chat', NOW)).toBe(false);
+		expect(listedModel(chat.id, 'chat', NOW)).toBe(true);
+		expect(listedModel(chat.id, 'embeddings', NOW)).toBe(false);
+		expect(listedModel('cloudflare:@cf/unlisted/embedder', 'embeddings', NOW)).toBe(false);
+	});
+
+	it('lists a deprecated chat model for a declared default, which a team’s new choice never takes', () => {
+		expect(listedModelIn(catalog, deprecated.id, 'chat', NOW)).toBe(true);
+		expect(listedModelIn(catalog, deprecated.id, 'embeddings', NOW)).toBe(false);
+		expect(selectableModelIn(catalog, deprecated.id, 'chat')).toBe(false);
+	});
+
+	it('lists a replaced embedding model for a declared default until the UTC day of its sunset, and a team’s new choice never takes it', () => {
+		for (const at of [NOW, Date.UTC(2027, 2, 11, 23, 59, 59, 999)]) {
+			expect(listedModelIn(catalog, old.id, 'embeddings', at), new Date(at).toISOString()).toBe(true);
+			expect(selectableModelIn(catalog, old.id, 'embeddings')).toBe(false);
+		}
+		for (const at of afterSunset) {
+			expect(listedModelIn(catalog, old.id, 'embeddings', at), new Date(at).toISOString()).toBe(false);
+		}
+		expect(listedModelIn(catalog, old.id, 'chat', NOW)).toBe(false);
+	});
+
+	it('lists an active model for a declared default whatever the day, and a team’s new choice takes it for its own purpose only', () => {
+		expect(selectableModelIn(catalog, BGE_M3, 'embeddings')).toBe(true);
+		expect(selectableModelIn(catalog, BGE_M3, 'chat')).toBe(false);
+		for (const at of afterSunset) expect(listedModelIn(catalog, BGE_M3, 'embeddings', at)).toBe(true);
 	});
 });

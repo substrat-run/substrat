@@ -70,9 +70,43 @@ export function pricedModelCatalog(): PricedModelCatalogEntry[] {
 	}));
 }
 
-/** Whether a chat setting may newly take `id`. */
-export function selectableModel(id: string): boolean {
-	return MODEL_CATALOG.some((entry) => entry.purpose === 'chat' && entry.id === id && entry.status === 'active');
+/** What a model setting's model is for (D-98). */
+export type ModelPurpose = ModelCatalogEntry['purpose'];
+
+/**
+ * Whether a team's choice for a setting of `purpose` may newly take `id`: an active catalog model of
+ * that purpose. A replaced embedding model still answers a call that names it until its sunset, but
+ * no setting newly takes it, as no setting newly takes a deprecated chat model.
+ */
+export function selectableModel(id: string, purpose: ModelPurpose): boolean {
+	return selectableModelIn(MODEL_CATALOG, id, purpose);
+}
+
+/** `selectableModel` over a given catalog. Not exported from the package. */
+export function selectableModelIn(catalog: readonly ModelCatalogEntry[], id: string, purpose: ModelPurpose): boolean {
+	return catalog.some((entry) => entry.purpose === purpose && entry.id === id && entry.status === 'active');
+}
+
+/** The ids a team's choice for a setting of `purpose` may newly take, in catalog order. */
+export function selectableModelIds(purpose: ModelPurpose): string[] {
+	return MODEL_CATALOG.filter((entry) => entry.purpose === purpose && entry.status === 'active').map((entry) => entry.id);
+}
+
+/**
+ * Whether an app's declared default for a setting of `purpose` may name `id` at `now` (ms since the
+ * epoch): a model the catalog lists for that purpose (D-98). The catalog lists a deprecated chat model,
+ * and a replaced embedding model until the UTC day of its sunset, when a call naming it is refused, so
+ * a declared default may name either until then. A team's new choice is held to `selectableModel`.
+ */
+export function listedModel(id: string, purpose: ModelPurpose, now: number): boolean {
+	return listedModelIn(MODEL_CATALOG, id, purpose, now);
+}
+
+/** `listedModel` over a given catalog. Not exported from the package. */
+export function listedModelIn(catalog: readonly ModelCatalogEntry[], id: string, purpose: ModelPurpose, now: number): boolean {
+	const entry = catalog.find((row) => row.purpose === purpose && row.id === id);
+	if (!entry) return false;
+	return entry.purpose === 'chat' || entry.status === 'active' || new Date(now).toISOString().slice(0, 10) < entry.sunset;
 }
 
 /** The rate an embedding model's calls are priced at, as its row names it. */

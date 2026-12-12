@@ -68,8 +68,10 @@ export { MODEL_CATALOG } from './model-catalog.generated.js';
 export {
 	DEFAULT_EMBEDDING_MODEL,
 	embeddingModel,
+	listedModel,
 	pricedModelCatalog,
 	selectableModel,
+	selectableModelIds,
 	servesJurisdiction,
 	type ChatCatalogEntry,
 	type EmbeddingCatalogEntry,
@@ -77,6 +79,7 @@ export {
 	type EmbeddingPrice,
 	type JurisdictionServed,
 	type ModelCatalogEntry,
+	type ModelPurpose,
 	type PricedModelCatalogEntry,
 } from './model-catalog.js';
 export { errorFacts, explainProviderFailure, type ErrorFacts } from './provider-errors.js';

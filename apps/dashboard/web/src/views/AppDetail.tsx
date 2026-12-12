@@ -45,6 +45,7 @@ import { brokenAppLines, sendWithExportBreakAck, type BrokenApp } from '../lib/b
 import { AppTraffic } from './AppTraffic';
 import { FieldReads } from './FieldReads';
 import { ModelSettingPicker } from './ModelSettingPicker';
+import { envInputsOf, envSaveEntries } from './env-form';
 import { EnvImport, type EnvEntry } from './EnvImport';
 
 /**
@@ -3352,11 +3353,7 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
   // the spec default); secrets start blank (write-only — the value is never returned).
   useEffect(() => {
     if (!view) return;
-    const byKey = new Map(view.values.map((v) => [v.key, v]));
-    const next: Record<string, string> = {};
-    for (const s of view.spec) next[s.key] = s.secret ? '' : byKey.get(s.key)?.value ?? s.default ?? '';
-    for (const v of view.values) if (!view.spec.some((s) => s.key === v.key)) next[v.key] = v.isSecret ? '' : v.value ?? '';
-    setInputs(next);
+    setInputs(envInputsOf(view));
   }, [view]);
 
   if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load configuration — {err}</div>;
@@ -3382,15 +3379,8 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
   };
 
   const save = async () => {
-    const entries: Array<{ key: string; value: string; secret: boolean }> = [];
-    for (const s of view.spec) {
-      const val = inputs[s.key] ?? '';
-      if (val !== '') entries.push({ key: s.key, value: val, secret: s.secret });
-    }
-    for (const v of custom) {
-      const val = inputs[v.key] ?? '';
-      if (val !== '') entries.push({ key: v.key, value: val, secret: v.isSecret });
-    }
+    // A model setting the team did not change is not sent (`envSaveEntries`).
+    const entries = envSaveEntries(view, inputs);
     if (entries.length === 0) {
       setNote('Nothing to save — enter a value (blank leaves a secret unchanged).');
       return;
@@ -3414,7 +3404,7 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
 
   const field = (
     key: string,
-    opts: { label?: string; description?: string; placeholder?: string; required?: boolean; secret: boolean; hasValue: boolean; kind?: string },
+    opts: { label?: string; description?: string; placeholder?: string; required?: boolean; secret: boolean; hasValue: boolean; kind?: string; purpose?: string },
   ) => (
     <div key={key} style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-subtle)' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 }}>
@@ -3428,7 +3418,7 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
         )}
       </div>
       {opts.description && <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8, lineHeight: 1.5 }}>{opts.description}</div>}
-      {opts.kind === 'model' ? <ModelSettingPicker value={inputs[key] ?? ''} catalog={view.modelCatalog} onChange={(value) => set(key, value)} /> : <Input
+      {opts.kind === 'model' ? <ModelSettingPicker value={inputs[key] ?? ''} purpose={opts.purpose ?? 'chat'} catalog={view.modelCatalog} onChange={(value) => set(key, value)} /> : <Input
         type={opts.secret ? 'password' : 'text'}
         mono={!opts.secret}
         value={inputs[key] ?? ''}
@@ -3467,6 +3457,7 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
                   required: s.required,
                   secret: s.secret,
                   ...(s.kind ? { kind: s.kind } : {}),
+                  ...(s.purpose ? { purpose: s.purpose } : {}),
                   hasValue: valueByKey.get(s.key)?.hasValue ?? false,
                 }),
               )}

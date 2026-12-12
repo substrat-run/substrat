@@ -8,6 +8,7 @@ import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js'
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
+import { modelDefaultRefusal, storedModelSettings } from './model-default.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
 import type { ConnectionScopeBinding, ConnectionScopeBindingInput } from '@substrat-run/control-plane-client';
@@ -13861,6 +13862,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
+      // D-98: a model setting's declared default is a model the catalog lists for its purpose.
+      const modelDefault = modelDefaultRefusal(checked.data.envSpec, Date.now());
+      if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
       scopeStores = checked.data.scopeStores;
       const broken = await boundUseRefusal(c, slug, input.manifestJson);
       if (broken) return broken;
@@ -14087,16 +14091,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const slug = c.req.param('slug');
     const id = c.req.param('id');
     const body = await readJsonBody(c, admitVersionBody);
+    // Read once, by id as the admission itself is, and every check below is judged on the app the
+    // version belongs to, whatever the path names.
+    const version = await c.var.admin.getVersion(c.get('actor'), id);
+    if (!version) return refuse(c, 'not_found', `unknown version ${id}`);
     if (body.review) {
-      const of = await c.var.admin.getVersion(c.get('actor'), id);
-      if (!of) return refuse(c, 'not_found', `unknown version ${id}`);
-      await assertAdmissionReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, of.verticalSlug, id, body.review);
+      await assertAdmissionReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, version.verticalSlug, id, body.review);
     }
-    // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
-    // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
-    const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
-    const undigested = version && await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
+    // #3612: with the switch on, a listed app's version is admitted only on stored bytes.
+    const undigested = await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
     if (undigested) throw undigested;
+    // D-98: the catalog may have stopped listing a default since the push recorded this version. The
+    // stored manifest is read leniently, setting by setting, so no setting escapes the check.
+    const stored = storedModelSettings(await c.var.admin.versionManifest(c.get('actor'), version.verticalSlug, id));
+    const modelDefault = stored.ok ? modelDefaultRefusal(stored.envSpec, Date.now()) : stored.refusal;
+    if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
     await c.var.admin.admitVersion(c.get('actor'), id, body.review ? { review: body.review } : undefined);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
   });
@@ -16121,6 +16130,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
     const scopeTypeProblems = pushedScopeTypeProblems(manifest);
     if (scopeTypeProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.scopeTypes: ${scopeTypeProblems.join('; ')}`);
+    // D-98: a model setting's declared default is a model the catalog lists for its purpose.
+    const modelDefault = modelDefaultRefusal(manifest.envSpec, Date.now());
+    if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
 
     // §4 sandbox contract, before anything reaches the namespace.
     assertSandboxContract(manifest, options.storeDrivers);

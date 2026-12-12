@@ -133,7 +133,18 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   and still applies, and it is taken back through the tenant's role assignments.
 - **Apps** — `/verticals` (+ `versions`, `versions/:id/admit`|`reject`, `channels`,
   `channels/:c/promote`, `deploy`, `instances`, `listing`, `publish-request`,
-  `install-block`): the registry, admission, promotion, and the deploy path. A staff or
+  `install-block`): the registry, admission, promotion, and the deploy path. Every route that
+  records a version (`deploy`, the builder's hand-over of an accepted build's release, and
+  `versions`) and `versions/:id/admit` check the version's model settings (`kind: 'model'`,
+  D-98): a declared `default` must be a model the catalog lists for the setting's `purpose`
+  (`chat` where none is named), a deprecated chat model or a replaced embedding model before its
+  sunset included. A push or an admit that declares one the catalog does not list is refused as
+  `400 validation_failed` before any upload or version record (a build's minutes are recorded
+  before), naming each refused setting, its default and its purpose, then the ids the catalog
+  offers for each purpose; a setting that names no `purpose` is a chat setting. The control plane
+  is the only place this runs, since the CLI may not depend on the catalog.
+  A version is never judged again after it is recorded, except when it is admitted; listing,
+  reading, promoting and serving run no check. A staff or
   service caller may narrow `GET /verticals` to one tenant's slice — `?ownerTenant=<id>` for
   what it owns, `?visibleTo=<id>` to add the published tier, which is what its install
   catalog shows; both only narrow, and both are ignored for a builder session, whose list is
