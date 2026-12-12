@@ -14,6 +14,13 @@ import type { Api } from '../lib/api';
  * §7), so the admin log is where a change is seen.
  */
 
+/**
+ * The roles a person may be given here. A role held by a system principal (`holder: 'system'`, K-55,
+ * #2430) is for a schedule or a peer: the door this card calls would seat a person in it, and every
+ * person's door refuses it, so it is never offered.
+ */
+export const personRoles = (roles: readonly TenantRole[]): TenantRole[] => roles.filter((r) => r.holder !== 'system');
+
 /** The request an entry makes, or why it makes none. */
 export function roleAssignmentOf(
   principal: string,
@@ -22,7 +29,7 @@ export function roleAssignmentOf(
 ): { assignment: { principalId: PrincipalId; roleKey: string } } | { reason: string } {
   const parsed = principalIdSchema.safeParse(principal.trim());
   if (!parsed.success) return { reason: 'Name the person by their principal id.' };
-  if (!roles.some((r) => r.key === roleKey)) return { reason: 'Pick a role this team defines.' };
+  if (!personRoles(roles).some((r) => r.key === roleKey)) return { reason: 'Pick a role this team gives to people.' };
   return { assignment: { principalId: parsed.data, roleKey } };
 }
 
@@ -45,8 +52,9 @@ export function RoleAssignmentCard({ api, tenantId, onToast }: RoleAssignmentCar
       .listRoles({ tenantId, limit: 100 })
       .then((page) => {
         if (cancelled) return;
-        setRoles(page.entries);
-        setRoleKey(page.entries[0]?.key ?? '');
+        const offered = personRoles(page.entries);
+        setRoles(offered);
+        setRoleKey(offered[0]?.key ?? '');
       })
       .catch(() => {
         if (!cancelled) setRoles([]);
@@ -78,7 +86,7 @@ export function RoleAssignmentCard({ api, tenantId, onToast }: RoleAssignmentCar
       footer="Each change is recorded in the admin log. Who holds a role cannot be listed here yet."
     >
       {roles !== null && roles.length === 0 ? (
-        <span style={{ fontSize: 13, color: 'var(--text-placeholder)' }}>This team defines no roles.</span>
+        <span style={{ fontSize: 13, color: 'var(--text-placeholder)' }}>This team defines no roles for people.</span>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <Select label="Role" options={(roles ?? []).map((r) => r.key)} value={roleKey} onChange={(e) => setRoleKey(e.target.value)} />

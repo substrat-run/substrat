@@ -5,12 +5,17 @@ import { roleAssignmentOf } from '../src/views/RoleAssignmentCard';
 
 const tenant = '01J0000000000000000000TEAM' as TenantId;
 const person = '01J0000000000000000000PRSN';
-const roles = [{ tenantId: tenant, key: 'admin', permissions: [], source: 'vertical' }] as unknown as TenantRole[];
+const roles = [
+  { tenantId: tenant, key: 'admin', permissions: [], source: 'vertical' },
+  { tenantId: tenant, key: 'assistant', permissions: [], source: 'vertical', holder: 'system' },
+] as unknown as TenantRole[];
 
 describe('the team page’s Roles card (#4576)', () => {
   it.each([
     ['not-an-id', 'admin', { reason: 'Name the person by their principal id.' }],
-    [person, 'owner', { reason: 'Pick a role this team defines.' }],
+    [person, 'owner', { reason: 'Pick a role this team gives to people.' }],
+    // A system principal's role is never a person's, though the team defines it (K-55).
+    [person, 'assistant', { reason: 'Pick a role this team gives to people.' }],
     [` ${person} `, 'admin', { assignment: { principalId: person, roleKey: 'admin' } }],
   ])('makes a request of %j and %j only when both name something', (principal, roleKey, expected) => {
     expect(roleAssignmentOf(principal, roleKey, roles)).toEqual(expected);
