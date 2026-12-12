@@ -86,14 +86,23 @@ export interface DeploymentScript {
 }
 
 /**
- * Q10 (#3374 decision (c), K-58 step 7): the two directory reads the control plane's half of the
+ * The per-deployment platform digests the capability records hold, with the script holding each.
+ * `truncated` when the read stopped at its page cap with records left unread: a digest missing from
+ * such a set may still be held, so a miss is not a refusal on its own (`platformCallAdmissionFor`).
+ */
+export type HeldDigests = ReadonlyMap<string, DeploymentScript> & { readonly truncated?: true };
+
+/**
+ * Q10 (#3374 decision (c), K-58 step 7): the directory reads the control plane's half of the
  * re-wrap's bridge makes. `held` answers every per-deployment platform digest the capability records
- * hold, with the script holding each; `servingScript` answers the script that serves a scope, or
- * `undefined` for one unknown, inactive, vertical-less or another tenant's.
+ * hold, with the script holding each, as far as its page cap reaches; `servingScript` answers the
+ * script that serves a scope, or `undefined` for one unknown, inactive, vertical-less or another
+ * tenant's; `platformDigestOf` answers the platform digest one script's record holds, read alone.
  */
 export interface DeploymentValues {
-  held(): Promise<ReadonlyMap<string, DeploymentScript>>;
+  held(): Promise<HeldDigests>;
   servingScript(named: { tenantId: string; scopeId: string }): Promise<DeploymentScript | undefined>;
+  platformDigestOf?(script: DeploymentScript): Promise<string | undefined>;
 }
 
 /**
@@ -114,16 +123,16 @@ const HELD_FOR_MS = 60_000;
 const HELD_REREAD_FLOOR_MS = 5_000;
 const ACCEPTED_MAX = 1_000;
 const accepted = new Map<string, number>();
-let held: { readonly readAt: number; readonly digests: Promise<ReadonlyMap<string, DeploymentScript>> } | null = null;
+let held: { readonly readAt: number; readonly digests: Promise<HeldDigests> } | null = null;
 
 /**
  * The held digests, read at most once per `HELD_FOR_MS` per isolate however many calls ask, and
  * after a `missed` lookup at most once per `HELD_REREAD_FLOOR_MS`.
  */
-function heldDigests(values: DeploymentValues, nowMs: number, missed = false): Promise<ReadonlyMap<string, DeploymentScript>> {
+function heldDigests(values: DeploymentValues, nowMs: number, missed = false): Promise<HeldDigests> {
   const age = held ? nowMs - held.readAt : Infinity;
   if (!held || age >= HELD_FOR_MS || (missed && age >= HELD_REREAD_FLOOR_MS)) {
-    const digests = values.held().catch(() => new Map<string, DeploymentScript>());
+    const digests = values.held().catch((): HeldDigests => new Map<string, DeploymentScript>());
     held = { readAt: nowMs, digests };
   }
   return held.digests;
@@ -189,7 +198,19 @@ export async function platformCallAdmissionFor(
   const presented = request.headers.get(PLATFORM_SECRET_HEADER);
   if (!presented) return { refusal };
   const digest = await deploymentCredentialDigest(presented);
-  const holder = (await heldDigests(values, nowMs)).get(digest) ?? (await heldDigests(values, nowMs, true)).get(digest);
+  let holder = (await heldDigests(values, nowMs)).get(digest);
+  if (!holder) {
+    const reread = await heldDigests(values, nowMs, true);
+    holder = reread.get(digest);
+    // Row 11 step 1: every pushed version's script may hold values, so the set can outgrow the read's
+    // page cap. Past it a miss proves nothing, and the one script that could hold the value for the
+    // named scope is read alone: the scope's serving script and its record. Below the cap a value no
+    // record holds still costs no scope read.
+    if (!holder && reread.truncated && values.platformDigestOf) {
+      const serving = await values.servingScript(named);
+      if (serving && (await values.platformDigestOf(serving)) === digest) holder = serving;
+    }
+  }
   if (!holder) return { refusal };
   const key = `${named.tenantId}/${named.scopeId}/${digest}`;
   const until = accepted.get(key);
