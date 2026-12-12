@@ -557,6 +557,7 @@ import {
   assertWaitsNameProcesses,
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
+  startedUnderOf,
   type ProcessPass,
   type ProcessPassHooks,
   type DeclaredJob,
@@ -4772,11 +4773,18 @@ export class CloudflareScopeHost implements ScopeHost {
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
    * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): ScopeStub {
+  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    // K-77 as amended 2026-12-11: the starter's steps run under the delegation the run started under,
+    // through the calling app's peer door as `personDoor` opens it (the name `peers` uses, the rewind
+    // hold, the pin), so the scope re-applies the ceiling and admits the app at every step. An
+    // approver's door is their own.
+    const under = as === undefined ? startedUnderOf(run.started_under) : undefined;
+    const via = under?.via ? peerCallerAt(collectPeers(this.peerSources), under.via) : undefined;
+    const door = via ? await this.openDoor('peer', via.vertical, scopeId) : undefined;
     return this.buildStub(
-      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
-      undefined, undefined, { runId: run.id, owner: run.lease_owner, approval },
+      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, door, undefined, undefined, undefined, undefined, null,
+      under && via ? Object.freeze({ ...under, via }) : under, undefined, { runId: run.id, owner: run.lease_owner, approval },
     );
   }
 

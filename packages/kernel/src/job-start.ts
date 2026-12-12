@@ -54,6 +54,7 @@ import {
   type z,
 } from '@substrat-run/contracts';
 import { assertNoSecret } from './capability.js';
+import { parseScopeDelegation, type ScopeDelegation } from './delegation-ceiling.js';
 import { operationDeclarationOf } from './module-operations.js';
 import {
   approvalOf,
@@ -76,7 +77,7 @@ import {
 import type { OutcomeEventStamp } from './email-intent.js';
 import { assertQueueSafe, type JobRunRow } from './job-run.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
-import { assertAllowed } from './permission-checker.js';
+import { assertAllowed, PermissionDenied } from './permission-checker.js';
 import type { ScopedSql } from './scope-host.js';
 
 /** One job, as a module declares it in `ModuleRegistration.jobs`. */
@@ -312,6 +313,55 @@ export function jobSystemKeysOf(jobs: JobDeclarations | undefined): string[] {
   return [...keys].sort();
 }
 
+/**
+ * K-77 as amended 2026-12-11 (D-90 step 3): the delegation a process runs under when a peer call
+ * carrying the person started it. Kept on the run (`started_under`) and handed back to the starter's
+ * door at every step, so each step decides as that call did: the person's own holdings under the
+ * delegated ceiling, the calling app admitted at the peer door (declared, switched on) each time.
+ * The roles a call carried for the person (D-96) are not kept: they hold for that one call only, so
+ * a step holds what the person holds here.
+ */
+export interface ProcessDelegation {
+  readonly actor: string;
+  readonly scope: readonly string[];
+  readonly via: { readonly vertical: string; readonly scope: string; readonly tenantSlug?: string };
+}
+
+/**
+ * The delegation a process may start under, from the call's: a peer call (`via`) carrying the person,
+ * which may write. Undefined for any other delegation (an MCP client's, one held to reads, a call
+ * asking who a person is), none of which may start a process (`process_start_not_own`).
+ */
+export function processDelegationOf(delegation: ScopeDelegation | undefined): ProcessDelegation | undefined {
+  const via = delegation?.via;
+  if (!delegation || !via || via.asks !== undefined || delegation.readOnly || delegation.ownKeys) return undefined;
+  return {
+    actor: delegation.actor,
+    scope: [...new Set(delegation.scope)].sort(),
+    via: { vertical: via.vertical, scope: via.scope, ...(via.tenantSlug !== undefined ? { tenantSlug: via.tenantSlug } : {}) },
+  };
+}
+
+/**
+ * The delegation a process run's starter door re-applies (`started_under`), or undefined for a run its
+ * starter started directly. A value that does not parse as one throws, so the step is refused rather
+ * than run as the person with no ceiling.
+ */
+export function startedUnderOf(text: string | null | undefined): ScopeDelegation | undefined {
+  if (text === null || text === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw substratError('forbidden', 'process: the delegation this run started under does not read', { reason: 'process_delegation_unreadable' });
+  }
+  const parsed = parseScopeDelegation(value);
+  if (!parsed?.via) {
+    throw substratError('forbidden', 'process: the delegation this run started under names no calling app', { reason: 'process_delegation_unreadable' });
+  }
+  return parsed;
+}
+
 export interface JobVerbDeps {
   /** RAW spine access inside the operation's own transaction. */
   sql: ScopedSql;
@@ -333,6 +383,18 @@ export interface JobVerbDeps {
    * into its steps. Such a call may not start a process (`process_start_not_own`).
    */
   onBehalf?: 'impersonation' | 'delegation';
+  /**
+   * K-77 as amended 2026-12-11: with `onBehalf: 'delegation'`, the delegation when it is a peer call
+   * carrying the person (`processDelegationOf`). Such a call MAY start a process; the run keeps it
+   * (`started_under`) and its every step re-applies it. Absent, a delegated call starts none.
+   */
+  startedUnder?: ProcessDelegation;
+  /**
+   * The caller's standing authority, without the roles a call carries for itself alone (D-96).
+   * Present when the call carries roles. A process started under a peer call re-checks the person
+   * at every step without them, so its start key must be held standing, as a capability's must.
+   */
+  standing?: (permission: PermissionKey, entity?: EntityRef) => Promise<Decision>;
   /**
    * The secrets this operation has minted (#1672): a run's record is persisted and read back by a
    * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
@@ -530,14 +592,23 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       const runId = deps.mintId();
       const { moduleId } = declared;
       const { version, process } = declared.declaration;
-      if (process && deps.onBehalf) {
+      // K-77 as amended 2026-12-11: a peer call carrying the person may start one, kept to its terms.
+      const under = process && deps.onBehalf === 'delegation' ? deps.startedUnder : undefined;
+      if (process && deps.onBehalf && under === undefined) {
         throw substratError(
           'forbidden',
-          `${VERB}: '${job}' is a process, which runs as the person who starts it; a call made under ${deps.onBehalf === 'impersonation' ? 'an impersonation session' : 'a delegation'} is not theirs to start one with`,
+          `${VERB}: '${job}' is a process, which runs as the person who starts it; a call made under ${deps.onBehalf === 'impersonation' ? 'an impersonation session' : 'a delegation that is not a peer call carrying them'} is not theirs to start one with`,
           { reason: 'process_start_not_own' },
         );
       }
+      if (under && deps.standing && !(await deps.standing(declared.declaration.start.permission)).allowed) {
+        throw new PermissionDenied(
+          `${VERB}: '${job}' is a process that runs as the person at every step, without the roles this call ` +
+            `carries; they hold '${declared.declaration.start.permission}' only through those roles (D-96)`,
+        );
+      }
       const startedBy = process ? String(deps.subject.id) : null;
+      const startedUnder = under ? JSON.stringify(under) : null;
       const hold = process ? await takeHold(deps, job, process, input.holdFor, payload, moduleId, instance) : null;
       // Process v1 (rule 11): a process that holds nothing is bounded by a deadline instead, written
       // into its terms as it starts, so the run keeps the terms it started under.
@@ -554,8 +625,8 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         `INSERT INTO _substrat_job_runs
            (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
             last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version,
-            started_by, hold_entity_type, hold_entity_id, hold_until, hold_terms, trace_id)
-         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?
+            started_by, hold_entity_type, hold_entity_id, hold_until, hold_terms, trace_id, started_under)
+         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
             SELECT 1 FROM _substrat_job_runs
              WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
@@ -563,20 +634,22 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
         [
           runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version,
           startedBy, hold?.entity?.entityType ?? null, hold?.entity?.entityId ?? null, hold?.until ?? null,
-          terms ? JSON.stringify(terms) : null, deps.traceId ?? null,
+          terms ? JSON.stringify(terms) : null, deps.traceId ?? null, startedUnder,
           moduleId, job, instance,
         ],
       );
-      const [live] = deps.sql.query<{ id: string; definition_version: number | null; started_by: string | null }>(
-        `SELECT id, definition_version, started_by FROM _substrat_job_runs
+      const [live] = deps.sql.query<{ id: string; definition_version: number | null; started_by: string | null; started_under: string | null }>(
+        `SELECT id, definition_version, started_by, started_under FROM _substrat_job_runs
           WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
           ORDER BY id DESC LIMIT 1`,
         [moduleId, job, instance],
       );
       if (!live) throw new Error(`${VERB}: no live run for '${job}' after the start`);
       // A process acts as the person who started it, so another person cannot join it: their start
-      // would otherwise run as someone else. Thrown inside the operation, so nothing it wrote stays.
-      if (process && live.id !== runId && live.started_by !== startedBy) {
+      // would otherwise run as someone else. Nor can the same person under other terms: a run started
+      // through an app keeps that app's ceiling, and one started directly keeps none. Thrown inside the
+      // operation, so nothing it wrote stays.
+      if (process && live.id !== runId && (live.started_by !== startedBy || (live.started_under ?? null) !== startedUnder)) {
         throw substratError('conflict', `${VERB}: a '${job}' process for this instance was started by someone else and is still running`, {
           reason: 'process_started_by_another',
         });

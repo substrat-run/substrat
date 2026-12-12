@@ -564,6 +564,7 @@ import {
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
+  processDelegationOf,
   processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
@@ -12764,6 +12765,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
         // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN trace_id TEXT',
+        // K-77 as amended 2026-12-11: the delegation a process runs under. NULL = started directly, right for every run there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN started_under TEXT',
         // D-90: the runs a keyed call started, replayed with it. NULL = none recorded.
         'ALTER TABLE _substrat_idempotency ADD COLUMN jobs_started TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
@@ -15232,7 +15235,15 @@ function scopeClass(
           mintId: ulid,
           assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
-          ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
+          ...(impersonation
+            ? { onBehalf: 'impersonation' as const }
+            : delegation || ceiling
+              ? { onBehalf: 'delegation' as const, ...(processDelegationOf(delegation) ? { startedUnder: processDelegationOf(delegation)! } : {}) }
+              : {}),
+          // D-96: a process run outlives the call, so its start rests on what the person holds without it.
+          ...(checker !== this.checker
+            ? { standing: (permission: PermissionKey, entity?: EntityRef) => this.checker.check(subject, permission, { tenantId, scopeId }, entity) }
+            : {}),
           minted,
           ...(answers ? { answers } : {}),
           processResume: this.processResume(),

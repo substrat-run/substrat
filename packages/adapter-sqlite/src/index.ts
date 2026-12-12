@@ -1068,7 +1068,9 @@ import {
   assertWaitsNameProcesses,
   createJobVerbs,
   declaredJobsOf,
+  processDelegationOf,
   processRunStatusFor,
+  startedUnderOf,
   jobRunEndedOutbox,
   closeJobPass,
   loseSettledJobPasses,
@@ -9147,7 +9149,11 @@ export class SqliteScopeHost implements ScopeHost {
     const person = as ?? (run.started_by as PrincipalId);
     await this.personDoor(person, tenantId, scopeId, row?.status ?? 'unknown', undefined, undefined);
     const rt = this.runtime(tenantId, scopeId);
-    return this.buildStub(tenantId, scopeId, rt, asPrincipal(person), undefined, undefined, false, null, undefined, {
+    // K-77 as amended 2026-12-11: the starter's steps run under the delegation the run started under,
+    // re-applied here at every step (the ceiling, and the calling app at the peer door). An approver's
+    // door is their own.
+    const under = as === undefined ? startedUnderOf(run.started_under) : undefined;
+    return this.buildStub(tenantId, scopeId, rt, asPrincipal(person), undefined, undefined, false, null, under, {
       runId: run.id,
       owner: run.lease_owner,
       approval,
@@ -18095,7 +18101,18 @@ export class SqliteScopeHost implements ScopeHost {
         mintId: ulid,
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
-        ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
+        ...(impersonation
+          ? { onBehalf: 'impersonation' as const }
+          : delegation || ceiling
+            ? { onBehalf: 'delegation' as const, ...(processDelegationOf(delegation) ? { startedUnder: processDelegationOf(delegation)! } : {}) }
+            : {}),
+        // D-96: a process run outlives the call, so its start rests on what the person holds without it.
+        ...(checker !== this.checker
+          ? {
+              standing: (permission: PermissionKey, entity?: EntityRef) =>
+                this.checker.check(subject, permission, { tenantId: rt.tenantId, scopeId: rt.scopeId }, entity),
+            }
+          : {}),
         minted,
         ...(answers ? { answers } : {}),
         processResume: this.processResume,
@@ -18695,6 +18712,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'hold_terms', 'hold_terms TEXT');
     // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
     this.ensureColumn(db, '_substrat_job_runs', 'trace_id', 'trace_id TEXT');
+    // K-77 as amended 2026-12-11: the delegation a process runs under. NULL = started directly, right for every run there.
+    this.ensureColumn(db, '_substrat_job_runs', 'started_under', 'started_under TEXT');
     // D-90: the runs a keyed call started, replayed with it. NULL = none recorded, right for every row there.
     this.ensureColumn(db, '_substrat_idempotency', 'jobs_started', 'jobs_started TEXT');
     // #2009: the copy classification on a scope DB built before it (NULL reads as a copy; see
