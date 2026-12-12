@@ -74,16 +74,28 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     expect(before[0]).toMatchObject({ id: w.t, status: 'active' });
     expect((before[15] as { tenants: unknown[]; scopes: unknown[] })).toMatchObject({ tenants: [{ tenant_id: w.t }], scopes: [{ tenant_id: w.t }] });
 
-    // The drop: every row of the tenant in every cut-over table, as the owner's step deletes them.
+    // The drop: every row of the tenant in every cut-over table, as the owner's step deletes them. A row
+    // owned through its connection or its scope is found through that parent's row, so the parents go last,
+    // and each table is held to losing exactly the rows it owned before anything was deleted.
     await runInDurableObject(directory, (_i, state) => {
       const sql = state.storage.sql;
-      sql.exec(`INSERT INTO directory_mirror_cutover_applying (id) VALUES (1)`);
-      for (const table of CUTOVER_TABLES) {
+      const count = (table: string, where = '1', binds: string[] = []) =>
+        Number(sql.exec(`SELECT COUNT(*) AS n FROM "${table}" AS t WHERE ${where}`, ...binds).one()['n']);
+      const PARENTS = ['_substrat_connections', 'scopes'];
+      const tables = [...CUTOVER_TABLES.filter((t) => !PARENTS.includes(t)), ...PARENTS.filter((t) => CUTOVER_TABLES.includes(t))];
+      const plan = tables.flatMap((table) => {
         const owned = mirrorOwnerRowsSql(table, 't', 'tenant');
-        if (owned) sql.exec(`DELETE FROM "${table}" AS t WHERE ${owned.sql}`, ...Array<string>(owned.binds).fill(w.t));
-      }
+        if (!owned) return [];
+        const binds = Array<string>(owned.binds).fill(w.t);
+        return [{ table, where: owned.sql, binds, total: count(table), owned: count(table, owned.sql, binds) }];
+      });
+      // The seeded rows owned through a parent: a connection's state, a scope's receipt and its revision.
+      const ownedOf = (table: string) => plan.find((p) => p.table === table)?.owned;
+      expect([ownedOf('_substrat_connector_state'), ownedOf('scope_lifecycle_receipts'), ownedOf('lifecycle_revisions')]).toEqual([1, 1, 2]);
+      sql.exec(`INSERT INTO directory_mirror_cutover_applying (id) VALUES (1)`);
+      for (const p of plan) sql.exec(`DELETE FROM "${p.table}" AS t WHERE ${p.where}`, ...p.binds);
       sql.exec(`DELETE FROM directory_mirror_cutover_applying`);
-      expect(sql.exec(`SELECT COUNT(*) AS n FROM tenants WHERE tenant_id = ?`, w.t).one()['n']).toBe(0);
+      expect(Object.fromEntries(plan.map((p) => [p.table, count(p.table)]))).toEqual(Object.fromEntries(plan.map((p) => [p.table, p.total - p.owned])));
     });
     expect(await reads()).toEqual(before);
 
