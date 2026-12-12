@@ -376,15 +376,14 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   this upsert's own core with the scope proven, then writes back `connection.credential-stored` or
   `connection.credential-refused` (platform-intents.md §3h). The value is never in the scope. The
   form is paired with the browser that opened it by a per-request cookie and refuses another
-  origin. Off unless the control plane's `CONNECT_CREDENTIAL_FORM` is `on`; the upsert relay stays
-  accepted until step 7, and a version rebuilt onto the form no longer names its path, so its
+  origin. Always on since its switch was removed (#3374); the upsert relay stays accepted until step 7, and a version rebuilt onto the form no longer names its path, so its
   bundle stops counting in the `connection-relay` up-call family.
 - **A mailed connect link is minted and mailed by the platform** (decision (b)). Its URL is a
   bearer capability, so no answer may carry it into the scope. An operation writes a
   `connect-link-send` intent (`requestConnectLink`) naming whom to mail and what to say; the
   drain mints the link with the relay's core, mails it through the platform's sender, and writes
-  back `connect-link.sent` with the link's id (platform-intents.md §3g, §3.5.4 below). Off unless
-  the control plane's `CONNECT_LINK_SEND` is `on`; the mint relay stays accepted until step 7.
+  back `connect-link.sent` with the link's id (platform-intents.md §3g, §3.5.4 below). Always on
+  since its switch was removed (#3374); the mint relay stays accepted until step 7.
 - **Upsert keyed (tenant, app, provider, externalAccountRef).** No live connection →
   `createConnection` under a fresh id; one live → `updateConnectionSecret` in place —
   rotation preserves the connection id, and with it every `grantToConnection` tuple. The

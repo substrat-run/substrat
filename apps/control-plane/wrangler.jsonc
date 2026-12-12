@@ -584,10 +584,6 @@
 				// CREDENTIAL_INJECTION in apps/vertical-egress's test env is the other. Only a connector that declares
 				// it uses either. Production leaves it unset. Off again: remove the line.
 				"CREDENTIAL_RESOLVER": "on", // differs
-				// D-91 (#3476), TEST only: a person types a connection's credential into the platform's own form, which
-				// an app opens with a `connect-credential` intent; without this each intent is refused with its event.
-				// Production leaves it unset. Off again: remove the line.
-				"CONNECT_CREDENTIAL_FORM": "on", // differs
 				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
 				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop
 				// probe runs each both ways and logs one `connector-hop-probe` line per call. Merge only once the
