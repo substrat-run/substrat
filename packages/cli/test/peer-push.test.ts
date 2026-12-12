@@ -48,7 +48,8 @@ function pushed(
         try {
           const built = await push({ dir, slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {},
             calls: readVerticalMeta(dir).calls, people: readVerticalMeta(dir).people, issuerScopes: readVerticalMeta(dir).issuerScopes,
-            dependencies: readVerticalMeta(dir).dependencies, linted: { root: dir, gate: 'passed' } });
+            dependencies: readVerticalMeta(dir).dependencies, offers: readVerticalMeta(dir).offers, uses: readVerticalMeta(dir).uses,
+            provides: readVerticalMeta(dir).provides, requires: readVerticalMeta(dir).requires, linted: { root: dir, gate: 'passed' } });
           console.log('MANIFEST:' + built.form.get('manifest'));
         } finally { if (bundleDir) rmSync(bundleDir, { recursive: true, force: true }); }
       `,
@@ -61,6 +62,13 @@ function pushed(
     };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+// D-89 (row 14 step 4): the platform protocol contract reaches the manifest as the capability it stands for.
+it('push carries substrat.uses of the issuer contract as requires, beside a connector', () => {
+  const result = pushed({ uses: ['@substrat/oidc-issuer@1'], requires: ['scrive'] });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.manifests[0]!.requires).toEqual(['scrive', 'oidc-issuer']);
+});
 
 // One push per row: the peer calls (#1706) are always sent, the issuer scopes (#3134) only when declared.
 it.each([
