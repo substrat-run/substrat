@@ -43,6 +43,7 @@ const FIELDS: readonly (readonly [field: keyof ClientConfig, ok: (v: unknown) =>
   ['entities', isTextOrTexts, 'a string or a list of them'],
   ['schemas', (v) => isTextMap(v) && Object.keys(v).every(isTypeName), 'type names, each with the export that holds its schema'],
   ['types', isTextMap, 'paths, each with a type'],
+  ['session', (v) => v === true, 'true, or absent'],
 ];
 const REQUIRED: ReadonlySet<string> = new Set(['model', 'operations', 'out', 'name']);
 

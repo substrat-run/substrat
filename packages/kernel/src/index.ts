@@ -293,6 +293,7 @@ export {
   assertBoundOperations,
   checkHeldOperationsOf,
   operationsFor,
+  sharedReadChecksOf,
   undeclaredOperations,
   type BoundOperations,
   type HandlerMap,
@@ -512,7 +513,8 @@ export {
 } from './read-filter.js';
 export type { AnswerKind, CheckedAt, LiveMark, ReadRecord, SchemaRow, ScopeSchema, TableSet, TextMarks } from './read-filter.js';
 export {
-  pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_VERSION, readTableSchema, shapeReadInput,
+  pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_BINDING, READ_SIGNALS_ON, READ_SIGNALS_VERSION, readTableSchema,
+  shapeReadInput,
 } from './read-signals.js';
 export type { PageSignal, ReadShape, ReadSignalLimits, ReadTable, ScopeSignal, WatchRequest } from './read-signals.js';
 export { createAtomic } from './sub-transaction.js';
@@ -1546,6 +1548,9 @@ export {
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
   ORPHAN_ATTACHMENT_SWEEP_BATCH,
   ORPHAN_SWEEP_DRY_RUN_WINDOW_MS,
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  visitOrphanAttachmentScope,
+  emptyOrphanAttachmentReport,
   runCrossVerticalFrom,
   registryImportCandidates,
   crossVerticalHealth,
@@ -1626,6 +1631,7 @@ export type {
   OrphanAttachmentOutcome,
   OrphanAttachmentSweepOptions,
   OrphanAttachmentSweepReport,
+  OrphanAttachmentOwner,
 } from './platform-sweep.js';
 // #1653: which scopes are the real install, and which version runs on them — shared so
 // every receipt writer and the sweep answer both questions the same way.

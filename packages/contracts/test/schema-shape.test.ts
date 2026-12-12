@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import * as older from 'zod';
-import * as newer from 'zod-spells-types';
+import * as older from 'zod-before-4-5';
+import * as newer from 'zod';
 import { emitModel, oneSchemaShape } from '../src/index.js';
 
 /**
  * A vertical's lockfile decides its zod, and zod 4.5 respelled a union of plain types. Both real
- * versions run here: the workspace's, and a later one under an alias.
+ * versions run here: the workspace's, and an earlier one under an alias.
  */
 
 type Z = typeof older.z;
@@ -28,8 +28,8 @@ const schema = (z: Z) => z.toJSONSchema(fields(z), { io: 'output', target: 'draf
 
 describe('one spelling for a union of plain types', () => {
   it('two versions of zod give one model.json, byte for byte, in the older spelling', () => {
-    // The premise: without it the two differ. A workspace zod that moves past 4.4 fails here,
-    // and the alias then has to become the older one.
+    // The premise: without it the two differ. The workspace's zod is past 4.4 (a worker's startup
+    // costs a third of what it did on 4.4), so the alias is the older one.
     expect(text(schema(older.z))).not.toBe(text(schema(newer.z as unknown as Z)));
 
     const model = (z: Z) => emitModel({ job: { table: 'jobs', fields: fields(z) } } as never);

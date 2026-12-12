@@ -126,7 +126,8 @@ export function wireKeysRolloutOf(value: unknown): WireKeysRollout | { readonly 
 }
 
 /**
- * K-58 step 7 (W6): whether an app's serving uploads are given values of their own in place of the
+ * K-58 step 7 (W6): whether an app's uploads (its serving script, a version's own script, an
+ * environment's script: row 11 step 1) are given values of their own in place of the
  * shared legacy credentials (`WIRE_CREDENTIAL_WITHDRAW`, read as the rollout setting is: `off`,
  * `canary:<app>` or `fleet`). A refused value withdraws nothing and says why, so a typo keeps every
  * script as it is rather than reaching one it did not name.

@@ -370,6 +370,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PermissionDenied',
   'RAISE_MEMBERSHIP_FENCE_SQL',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'READ_SIGNALS_BINDING',
+  'READ_SIGNALS_ON',
   'READ_SIGNALS_VERSION',
   'READ_SIGNAL_CLOSE',
   'READ_SIGNAL_LIMITS',
@@ -824,6 +826,8 @@ export const INDEX_VALUE_EXPORTS = [
   'emittedReportOf',
   'emittedSinceQuery',
   'emptyImportResult',
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  'emptyOrphanAttachmentReport',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'emptyRecord',
   'enqueueAttachmentText',
@@ -1532,6 +1536,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'shapeReadInput',
   'shapeTopUpBatch',
+  // #4361 row 7: the reads a host may run once for everyone their declared check admits.
+  'sharedReadChecksOf',
   'snapshotReapDueAt',
   'spineColumnAdditions',
   'splitManifestMigrations',
@@ -1636,6 +1642,8 @@ export const INDEX_VALUE_EXPORTS = [
   'verticalOwnerNow',
   'verticalScopeStoresOf',
   'visibleContinuation',
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  'visitOrphanAttachmentScope',
   'vouchedWithin',
   'walkEventCause',
   'walkEventEffects',

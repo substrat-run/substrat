@@ -54,6 +54,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   TYPED_FACET_BUNDLE: string;
   TYPED_SCOPE: DurableObjectNamespace;
   TYPED_OBJECT_SCOPE: DurableObjectNamespace;
+  /** #4361 row 9: the fixture app supervised with signals for reads on (`SignalsScopeDO`). */
+  SIGNALS_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -72,6 +74,13 @@ export const ScopeDO = defineScopeSupervisorDO({
 });
 
 export class ScratchDO extends DurableObject {}
+
+/** #4361 row 9: the same supervised scope with signals for reads on, as `SUBSTRAT_READ_SIGNALS=on` binds it in TEST. */
+export class SignalsScopeDO extends ScopeDO {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_READ_SIGNALS: 'on' });
+  }
+}
 
 /**
  * Track B (`scope-facet-move.ts`): the fixture app as the object form, the class every scope runs

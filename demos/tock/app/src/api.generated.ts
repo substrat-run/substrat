@@ -64,7 +64,7 @@ export interface ClientOptions {
   /**
    * Pull a message out of an error body.
    *
-   * The one thing here the model does NOT declare: a vertical picks its error
+   * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
    * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
    * answers something else says so here rather than being guessed at.
@@ -287,6 +287,23 @@ export interface FinalMeasurementCount {
   creative_id: string;
   measurement_id: string;
   count: number;
+}
+
+/** The signed-in person, as `GET /me` answers. */
+export interface Session {
+  principal: string;
+  /** The name to show: the person's name, else their address. */
+  display: string;
+  email?: string;
+}
+
+/** Nobody holds the app's owner seat yet: a sign-in may claim it. */
+export interface NeedsSetup {
+  status: 'needs-setup';
+  /** Whether a plain sign-in still claims the seat. */
+  firstSignInOpen: boolean;
+  /** The seat is kept for the address its owner asked with. */
+  ownerAddressReserved?: true;
 }
 
 /** Every operation this app binds to HTTP, one method each. */
@@ -513,6 +530,13 @@ export interface TockClient {
    * reads the answer; an app calls `live` instead of this.
    */
   askReads(body: unknown): Promise<Response>;
+
+  /**
+   * Who is signed in, `GET /me` (the session route `@substrat-run/vertical-auth` mounts).
+   * `null` when nobody is (401), and `NeedsSetup` when nobody holds the app's owner seat yet.
+   * `Extra` is the app's own fields, which its route adds and the model does not declare.
+   */
+  me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;
 }
 
 /** What a read answers: the rows of a page, and anything else as its method answers it. */
@@ -715,6 +739,10 @@ export function createClient(options: ClientOptions = {}): TockClient {
     saveSchema: (input: Args) =>
       send(`/sources/${encodeURIComponent(String(input.sourceKey))}/schemas`, "POST", omit(input, ["sourceKey"]), undefined),
     askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
+    me: async () => {
+      const res = await raw(`${baseUrl}/me`, 'GET', undefined);
+      return res.status === 401 ? null : await parse(res);
+    },
     follow: async (next: string) => {
       // The link names the API's OWN origin, which under a dev proxy is not the origin
       // this page was served from. So the path is kept and the origin is taken from

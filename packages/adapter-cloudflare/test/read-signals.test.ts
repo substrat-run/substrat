@@ -7,13 +7,15 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { LIVE_MODE_HEADER, permissionKey, platformActorId, principalId, scopeId as scopeIdOf, tenantId as tenantIdOf, type ScopeId } from '@substrat-run/contracts';
 import { READ_SIGNAL_CLOSE, ulid, webCryptoSecretBox, type ReadTable, type ScopeStub } from '@substrat-run/kernel';
-import { readTogetherMod } from '@substrat-run/contract-tests';
+import { derivedMod, readTogetherMod } from '@substrat-run/contract-tests';
 import { CloudflareScopeHost } from './test-host.js';
 
 const staff = platformActorId.parse(ulid());
 const t = tenantIdOf.parse(ulid());
 const alice = principalId.parse(ulid());
 const READ_TOGETHER_USE = permissionKey.parse('together:use');
+const bob = principalId.parse(ulid());
+const carol = principalId.parse(ulid());
 
 const TABLE: ReadTable = {
   'together/count': { paged: false, takesInput: true },
@@ -21,22 +23,33 @@ const TABLE: ReadTable = {
   'together/clock': { paged: false, takesInput: false },
   'together/shuffled': { paged: false, takesInput: false },
   'together/refused': { paged: false, takesInput: false },
+  'derived/list-notes': { paged: true, takesInput: true },
 };
 
 type Frame = { v: number; watching?: { id: string; live: string }[]; stale?: string[] };
 
 let host: CloudflareScopeHost;
 let off: CloudflareScopeHost;
+/** Projects each scope's grants into it at provisioning, as a hosted scope has them: its checks read nothing outside. */
+let local: CloudflareScopeHost;
 
 beforeAll(async () => {
   const secretBox = webCryptoSecretBox('test-key', new Uint8Array(32).fill(7));
   host = new CloudflareScopeHost({ scope: env.SIGNALS_SCOPE, controlPlane: env.CONTROL_PLANE, secretBox });
   off = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox });
-  for (const h of [host, off]) h.registerModule(readTogetherMod);
+  local = new CloudflareScopeHost({ scope: env.SIGNALS_SCOPE, controlPlane: env.CONTROL_PLANE, secretBox, scopeLocalPermissions: true });
+  for (const h of [host, off, local]) h.registerModule(readTogetherMod);
+  local.registerModule(derivedMod);
   await host.admin.createTenant(staff, { id: t, slug: 'read-signals', name: 'Read signals' });
   await host.admin.grantEntitlement(staff, t, 'together');
+  await host.admin.grantEntitlement(staff, t, 'derived');
   await host.admin.defineRole(staff, t, { key: 'reader', permissions: [READ_TOGETHER_USE], source: 'vertical' });
   await host.admin.assignRole(staff, { principalId: alice, roleKey: 'reader', node: { tenantId: t, scopeId: null } });
+  const notes = ['dnote:read', 'dnote:write'].map((k) => permissionKey.parse(k));
+  await host.admin.defineRole(staff, t, { key: 'noter', permissions: notes, source: 'vertical' });
+  for (const p of [alice, bob]) {
+    await host.admin.assignRole(staff, { principalId: p, roleKey: 'noter', node: { tenantId: t, scopeId: null } });
+  }
 });
 
 const freshScope = async (on = host): Promise<ScopeId> => {
@@ -168,5 +181,41 @@ describe('the signal socket of GET /api/reads', () => {
     const third = await open(stub);
     expect(await third.closeCode()).toBe(READ_SIGNAL_CLOSE.tooMany);
     for (const p of pages) p.ws.close(1000, 'done');
+  });
+
+  it('runs a read whose answer depends on the person only through its check once, and each person’s check alone (row 7)', async () => {
+    const s = await freshScope(local);
+    const object = env.SIGNALS_SCOPE.get(env.SIGNALS_SCOPE.idFromName(s));
+    const [a, b, c] = await Promise.all([local.getScope(alice, t, s), local.getScope(bob, t, s), local.getScope(carol, t, s)]);
+    await a.invoke('derived/add-folder', { id: 'f1', name: 'Folder' });
+    const read = { operation: 'derived/list-notes', input: { dfolderId: 'f1' }, pages: 1 };
+    const pages = [];
+    for (const stub of [a, b, c]) {
+      const [held] = await stub.readTogether!([{ id: 'notes', ...read }]);
+      const page = await open(stub);
+      page.send({ watch: [{ id: 'notes', ...read, have: (held as { token: string }).token }] });
+      await page.next(marks);
+      pages.push(page);
+      expect(page.frames).toEqual([]);
+    }
+    await new Promise((r) => setTimeout(r, 60));
+    expect(pages.map((page) => page.frames)).toEqual([[], [], []]);
+    const runs: string[] = [];
+    await runInDurableObject(object, (instance) => {
+      const inside = instance as unknown as { runWatches: (...args: [unknown, unknown, unknown, { checkOnly?: boolean }]) => Promise<unknown> };
+      const real = inside.runWatches.bind(inside);
+      inside.runWatches = (...args) => {
+        runs.push(args[3].checkOnly ? 'check' : 'run');
+        return real(...args);
+      };
+    });
+    await a.invoke('derived/add-note', { id: 'n1', folderId: 'f1', title: 'One', body: null, rank: 1 });
+    // Alice and Bob may read the folder and are told; Carol's refusal is the same as before, and her
+    // check alone decides that: she is never given the answer the others share.
+    expect(await pages[0]!.next(stale)).toEqual(['notes']);
+    expect(await pages[1]!.next(stale)).toEqual(['notes']);
+    await new Promise((r) => setTimeout(r, 60));
+    expect([pages[2]!.frames, runs.sort()]).toEqual([[], ['check', 'check', 'check', 'run']]);
+    for (const page of pages) page.ws.close(1000, 'done');
   });
 });

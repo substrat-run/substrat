@@ -95,7 +95,8 @@
       "entities": "ticket0Entities",
       "operations": "ticket0Operations",
       "out": "app/src/api.generated.ts",
-      "name": "Ticket0"
+      "name": "Ticket0",
+      "session": true
     },
     "entry": {
       "out": "src/worker.generated.ts",

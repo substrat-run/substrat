@@ -1,0 +1,74 @@
+/**
+ * App contracts §6: the module manifests' `offers` carried in the permission registry, so the
+ * permission digest moves when an offer widens and a promote asks before an app bound for the
+ * contract may call or hold more here. A vertical that offers nothing builds the registry it built
+ * before, so its digest does not move.
+ */
+import { describe, expect, it } from 'vitest';
+import { buildPermissionRegistry, pushedPermissionRegistry, type PermissionsInput } from '../src/deploy.js';
+import { diffRegistries, hasRegistryChange, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
+
+type Offer = { contract: string; operations: string[]; permissions: string[] };
+
+const KEYS = [
+  { key: 'lists:read', description: 'Read a list' },
+  { key: 'lists:write', description: 'Write a list' },
+];
+
+const surface = (modules: { id: string; offers?: Offer[] }[]): PermissionsInput =>
+  ({
+    modules: modules.map((m, i) => ({ manifest: { id: m.id, permissions: i === 0 ? KEYS : [], ...(m.offers ? { offers: m.offers } : {}) } })),
+    roles: [{ key: 'owner', permissions: ['lists:read', 'lists:write'], source: 'vertical' }],
+  }) as never;
+
+describe('buildPermissionRegistry carries offers', () => {
+  it('merges one contract across modules, sorted, into a row the push boundary admits, and builds no field when none is offered', () => {
+    const reg = buildPermissionRegistry(
+      surface([
+        { id: '@fixture/lists', offers: [{ contract: '@todo/lists@1', operations: ['lists/read'], permissions: ['lists:read'] }] },
+        {
+          id: '@fixture/items',
+          offers: [
+            { contract: '@todo/lists@1', operations: ['items/add', 'lists/read'], permissions: ['lists:write'] },
+            { contract: '@substrat/identity.person@1', operations: ['people/read'], permissions: [] },
+          ],
+        },
+      ]),
+    );
+    expect(reg.offers).toEqual([
+      { contract: '@substrat/identity.person@1', operations: ['people/read'], permissions: [], declaredBy: ['@fixture/items'] },
+      { contract: '@todo/lists@1', operations: ['items/add', 'lists/read'], permissions: ['lists:read', 'lists:write'], declaredBy: ['@fixture/items', '@fixture/lists'] },
+    ]);
+    expect(pushedPermissionRegistry.safeParse(reg).success).toBe(true);
+    expect('offers' in buildPermissionRegistry(surface([{ id: '@fixture/lists', offers: [] }, { id: '@fixture/items' }]))).toBe(false);
+  });
+});
+
+describe('the promote diff itemises an offer', () => {
+  const reg = (offers?: (Offer & { declaredBy?: string[] })[]): RegistryLike & Record<string, unknown> => ({
+    permissions: KEYS,
+    roles: [],
+    entityGrants: [],
+    ...(offers ? { offers: offers.map((o) => ({ declaredBy: ['@fixture/lists'], ...o })) } : {}),
+  });
+  const narrow = reg([{ contract: '@todo/lists@1', operations: ['lists/read'], permissions: ['lists:read'] }]);
+  const wide = reg([{ contract: '@todo/lists@1', operations: ['items/add', 'lists/read'], permissions: ['lists:read', 'lists:write'] }]);
+
+  it('reads a new offer, a gained operation or a gained key as a widening and the reverse as a narrowing, itemised so not named again', () => {
+    const d = diffRegistries(narrow, wide);
+    expect(d.offerChanges).toEqual([
+      { contract: '@todo/lists@1', addedOperations: ['items/add'], removedOperations: [], added: ['lists:write'], removed: [], isNew: false, isGone: false },
+    ]);
+    expect(registryDirection(d)).toBe('adds');
+    expect(registryDirection(diffRegistries(wide, narrow))).toBe('removes');
+    expect(registryDirection(diffRegistries(reg(), narrow))).toBe('adds');
+    expect(registryDirection(diffRegistries(narrow, reg()))).toBe('removes');
+    expect(unitemisedRegistryChanges(narrow, wide, d)).toEqual([]);
+  });
+
+  it('is no itemised change when only the declaring module moved, and names the field instead', () => {
+    const moved = reg([{ contract: '@todo/lists@1', operations: ['lists/read'], permissions: ['lists:read'], declaredBy: ['@fixture/items'] }]);
+    expect(hasRegistryChange(diffRegistries(narrow, moved))).toBe(false);
+    expect(unitemisedRegistryChanges(narrow, moved)).toEqual(['offers']);
+  });
+});

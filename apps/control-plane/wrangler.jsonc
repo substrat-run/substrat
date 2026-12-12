@@ -496,6 +496,10 @@
 				// #4038 makes them the only path.
 				"ENVIRONMENT_OWN_MAIL": "on", // differs
 				"ENVIRONMENT_OWN_CONNECTION_RECONCILE": "on", // differs
+				// #4361 row 6, TEST only: every app pushed here gets SUBSTRAT_READ_SIGNALS=on at its next upload,
+				// so its scopes open the signal socket and run the shadow counters. Production leaves it unset
+				// (off) until the TEST proof is in (docs/rfc/live-client.md §14).
+				"VERTICAL_READ_SIGNALS": "all", // differs
 				// K-69: a promote warms the installs in use, and the reconciles no install asks for run from
 				// the tenants' alarms. Production leaves both unset (off) until this has run here.
 				"PROVISION_RECONCILE_WARMUP": "on", // differs

@@ -1215,9 +1215,11 @@ export interface ControlPlaneApiOptions {
    */
   versionRewrap?: 'on';
   /**
-   * K-58 step 7 (W6): which apps' serving uploads are given values of their own (Q10) in place of the
-   * shared legacy credentials, as `WIRE_CREDENTIAL_WITHDRAW` reads: `off`, `canary:<app>` or `fleet`.
-   * Absent ⇒ off (the default), and every upload carries the shared ones as before.
+   * K-58 step 7 (W6): which apps' uploads are given values of their own (Q10) in place of the shared
+   * legacy credentials, as `WIRE_CREDENTIAL_WITHDRAW` reads: `off`, `canary:<app>` or `fleet`. Every
+   * upload of an app it names: the serving script at a promote, a version's own script at its push,
+   * and an environment's script at its serve (row 11 step 1). Absent ⇒ off (the default), and every
+   * upload carries the shared ones as before.
    */
   wireCredentialWithdraw?: string;
   /**
@@ -14176,11 +14178,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Q10 (#3374 decision (c)): a script holding values of its own refuses every request no envelope
     // proves, so it is uploaded only with an entry that verifies and the lists to verify with. Its record
     // keeps the values' digests, which is what the control plane accepts the platform one against.
-    // K-58 step 7 (W6): the shared legacy credentials withdrawn from an app's serving script. The script
-    // gets values minted for it alone, as the re-wrap gives them: the entry hands its own checks that
-    // value for a call an envelope proved, and the control plane accepts its up-calls on it for the
-    // scopes it serves. Only where the entry verifies and the lists are given, so a script that could
-    // be reached only on the shared value keeps it; a version's own script keeps the shared ones.
+    // K-58 step 7 (W6): the shared legacy credentials withdrawn from an app's scripts. The script gets
+    // values minted for it alone, as the re-wrap gives them: the entry hands its own checks that value
+    // for a call an envelope proved, and the control plane accepts its up-calls on it for the scopes it
+    // serves (a scope's serving script, else its bound version's). Only where the entry verifies and
+    // the lists are given, so a script that could be reached only on the shared value keeps it.
+    // Row 11 step 1: every upload, not only the serving one. A version's own script (uploaded at its
+    // push, and what an install bound to the version, a preview and a named environment before its
+    // first serve run on) and an environment's script (uploaded at its serve) are given values of their
+    // own too, so a push from now on holds no value another script holds.
     // And only where the envelope alone can prove every call (`wireSignedOnlyHolds`: the stream marker
     // and the scope's nonce store): in `dual` the entry hands a call it could not prove all the way (a
     // call with no store to spend its nonce in, a streamed upload it cannot bind) on as it came, with
@@ -14188,7 +14194,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // New values every serving upload: the script takes them before its record names their digests,
     // so its up-calls with no dispatch proof may be refused until a control-plane isolate reads the
     // held set again on a miss (`HELD_REREAD_FLOOR_MS` in apps/control-plane/src/relay-caller.ts).
-    if (kind === 'serving' && !bundle.ownLegacyValues && options.wireCredentialWithdraw !== undefined) {
+    if (!bundle.ownLegacyValues && options.wireCredentialWithdraw !== undefined) {
       const withdraw = wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug);
       if (withdraw.refused) {
         recordFailure({ actor, operation: 'deploy.wire-upload', stage: 'credential-withdraw', vertical: slug, message: `the shared credentials stay on ${ref}: ${withdraw.refused}` });

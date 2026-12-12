@@ -31,6 +31,8 @@ import {
   BROKER_TELEMETRY_BINDING,
   INTENT_CAPS_BINDING,
   INTENT_CAPS_BROKER,
+  READ_SIGNALS_BINDING,
+  READ_SIGNALS_ON,
   PASS_RECORDS_BINDING,
   PASS_RECORDS_ON,
   PROCESS_RESUME_BINDING,
@@ -259,6 +261,13 @@ export interface WfpUploaderOptions {
    * each upload and serve.
    */
   intentCapsBrokerApps?: ReadonlySet<string> | 'all';
+  /**
+   * #4361 row 6: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS`
+   * bound `on`, so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined,
+   * or an app not in it, binds nothing: the socket answers `501` and pages poll. Plain text, so it
+   * follows the setting at each upload and serve.
+   */
+  readSignalsApps?: ReadonlySet<string> | 'all';
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -489,6 +498,9 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
       (opts.intentCapsBrokerApps === 'all' || (opts.intentCapsBrokerApps?.has(app.text) ?? false)) &&
       app.text !== issuerMailBroker?.app;
+    // #4361 row 6: only for an app the setting names. The app is the upload's own reserved binding.
+    const bindReadSignals = relayApp !== undefined &&
+      (opts.readSignalsApps === 'all' || (opts.readSignalsApps?.has(relayApp) ?? false));
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
@@ -577,6 +589,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(opts.processResume === PROCESS_RESUME_ON ? [{ type: 'plain_text', name: PROCESS_RESUME_BINDING, text: PROCESS_RESUME_ON }] : []),
       ...(bindStoreCallPerson ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
       ...(bindIntentCaps ? [{ type: 'plain_text', name: INTENT_CAPS_BINDING, text: INTENT_CAPS_BROKER }] : []),
+      ...(bindReadSignals ? [{ type: 'plain_text', name: READ_SIGNALS_BINDING, text: READ_SIGNALS_ON }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not

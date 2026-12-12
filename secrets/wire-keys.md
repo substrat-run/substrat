@@ -334,12 +334,13 @@ most a setting or a vertical, never a key, a key id or a tenant.
 ## Withdrawing the shared credentials from an app
 
 K-58 step 7 (W6). The control plane's `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>` or `fleet`,
-read as `WIRE_KEYS_ROLLOUT` is, the app named by its registry slug) makes every **serving** upload of
-an app it names (a promote, a serve, a re-serve) carry two values minted for that script alone in
+read as `WIRE_KEYS_ROLLOUT` is, the app named by its registry slug) makes every upload of an app it
+names (a push, a promote, a serve, a re-serve, an environment's serve) carry two values minted for
+that script alone in
 place of the two shared legacy credentials, as the re-wrap does. Its capability record keeps their
 digests, never the values. The platform entry hands the app's own checks that value for a call an
 envelope proved, and the control plane accepts the app's up-calls on it for the scopes that script
-serves. Unset or `off`, nothing changes. A value it cannot read withdraws nothing, and each serving
+serves. Unset or `off`, nothing changes. A value it cannot read withdraws nothing, and each
 upload records an operational failure (`deploy.wire-upload`, stage `credential-withdraw`) saying why.
 
 - **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
@@ -350,20 +351,23 @@ upload records an operational failure (`deploy.wire-upload`, stage `credential-w
   a streamed upload with no marker) on as it came, with the shared value, and the app's own check
   would refuse that against a value of its own (403 `not a platform call`). Such an app keeps the
   shared ones until a push gives it the store; the re-wrap answers `no-nonce-store` for it.
-- **A version's own script keeps the shared ones**, so a preview routed to it still works. The
-  readiness report still names those scripts for the withdrawal.
+- **Every upload of an app it names**, not only the serving one: a version's own script at its push
+  (what an install bound to that version, a preview of it and a named environment before its first
+  serve run on), and an environment's script at its serve. A version pushed **before** the app was
+  named keeps the shared ones, since no upload reaches it again; the readiness report still names it,
+  and only the re-wrap of a version's own script can give it values of its own.
 - **Before naming an app**, the router and the control plane must sign every call they make to it
   (`WIRE_SIGN` set on both), and its serving script must read `verifies` in the readiness report.
   A script holding values of its own refuses a call no envelope proves, `dual` or not.
-- **It takes effect at the app's next serving upload.** A walk does not upload, so promote or serve the
-  app again (or wait for its owner's next promote). The record then reads `perDeployment`, and the
+- **It takes effect at the app's next upload of each script.** A walk does not upload, so promote or
+  serve the app again (or wait for its owner's next push and promote). The record then reads `perDeployment`, and the
   readiness report stops naming that script's up-calls.
 - **Check it:** one request to the app answers as before, and its `wire` line reads
   `signed-accepted` with `legacy: invalid` (the router still sends the shared value, which no longer
   matches). The control plane's `up-call` lines for its scopes read `admitted: per-deployment`.
-- **Every serving upload opens a short window.** The script takes its new values before its record
+- **Every upload opens a short window.** The script takes its new values before its record
   names their digests, and an isolate of the control plane reads those again on an unknown value at
-  most every 5 seconds. For about that long after each serving upload (plus the record write), its
+  most every 5 seconds. For about that long after each upload (plus the record write), its
   up-calls that carry no dispatch proof (drain prompts and other calls from inside a Durable Object)
   may answer 401. A 401 that outlasts it is a broken withdrawal; the first ones are not. Up-calls from
   the outgoing upload still running with the old values are refused once an isolate reads the new record.

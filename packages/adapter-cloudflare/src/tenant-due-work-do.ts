@@ -37,10 +37,12 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * the reaps too, so a scope reaped in the same alarm is not read. `reconcile` is one install's
  * provision reconcile, its unit the scope: for an install the on-wake ask does not reach (no receipt
  * yet, a receipt that left something open, a wake that was lost or never asks). Before the reading of
- * its storage, and before the reaps for the gauge's reason.
+ * its storage, and before the reaps for the gauge's reason. `orphans` (#3540) is one scope's
+ * orphan-attachment visit (#2314), its unit the scope, handed over by the pass's window in place of the
+ * visit: before the reaps, so a scope reaped in the same alarm is not swept.
  */
-export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'snapshot', 'retention', 'tenant'];
+export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'retention' | 'tenant';
+const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'retention', 'tenant'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {

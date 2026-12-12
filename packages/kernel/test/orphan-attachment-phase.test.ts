@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import type { AdminLogEntry, OrphanSweepAudit, ScopeId, TenantId } from '@substrat-run/contracts';
+import type { AdminLogEntry, OrphanSweepAudit, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { runPlatformSweep, ORPHAN_SWEEP_DRY_RUN_WINDOW_MS } from '../src/platform-sweep.js';
 import type { OrphanAttachmentOutcome, OrphanAttachmentSweepOptions, PlatformSweepOptions } from '../src/platform-sweep.js';
 import type { OrphanSweepReport } from '../src/attachment-sweep.js';
@@ -309,6 +309,23 @@ describe('runPlatformSweep · orphan attachments (#2314)', () => {
       expect(called).toBe(0);
       expect(r.orphanAttachments).toMatchObject({ visited: 0, deferred: 7 });
     });
+  });
+
+  it('K-69: with an owner, hands the window to it and visits nothing; an unreachable tenant\'s scopes are errors', async () => {
+    const T2 = tenantId.parse('01J00000000000000000000T02');
+    const { host, log } = fakeHost([{ id: sid(1), tenantId: T }, { id: sid(2), tenantId: T2 }, { id: sid(3), tenantId: T }]);
+    let called = 0;
+    const handed: Scope[][] = [];
+    const r = await runPlatformSweep(host, opts({
+      batch: 3,
+      sweepScopeFn: async () => (called++, { swept: report() }),
+      owner: { handOver: async (scopes) => (handed.push([...scopes]), { failedTenants: [T2] }) },
+    }));
+    expect(called).toBe(0);
+    expect(log).toEqual([]);
+    expect(handed.map((w) => w.map((s) => s.id).sort())).toEqual([[sid(1), sid(2), sid(3)]]);
+    expect(r.orphanAttachments).toMatchObject({ eligible: 3, visited: 3, handedOver: 2, dryRuns: 0 });
+    expect(r.errors).toEqual([{ kind: 'attachment-sweep', id: sid(2), error: expect.stringMatching(/alarm could not be armed/) }]);
   });
 
   it('refuses a garbled batch or mode before any phase runs', async () => {

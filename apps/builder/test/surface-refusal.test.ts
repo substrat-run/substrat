@@ -33,6 +33,10 @@ describe('a surface refusal', () => {
 		const entry = runner.indexOf('await entryVerdict(dir, committedRevision(dir), { scopeFacets: input.scopeFacets === true })');
 		expect(entry).toBeGreaterThan(runner.indexOf("'run', 'build'"));
 		expect(entry).toBeLessThan(runner.indexOf('process.exit(SURFACE_REFUSED_EXIT)'));
+		// So is a declared browser client (D-95).
+		const client = runner.indexOf('await clientVerdict(dir, committedRevision(dir))');
+		expect(client).toBeGreaterThan(entry);
+		expect(client).toBeLessThan(runner.indexOf('process.exit(SURFACE_REFUSED_EXIT)'));
 		const agent = read('agent.ts');
 		expect(agent).toContain('throw (await surfaceRefusalIn((path) => checkedExec(sb, `cat ${shellQuote(path)}`))) ?? failed;');
 		expect(agent.indexOf('if (error instanceof SurfaceRefused) return refuse(422, `platform build refused the release: ${detail}`);'))
