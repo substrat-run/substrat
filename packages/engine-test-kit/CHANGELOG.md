@@ -1,5 +1,12 @@
 # @substrat-run/engine-test-kit
 
+## 0.3.192
+
+### Patch Changes
+
+- @substrat-run/kernel@0.264.0
+- @substrat-run/adapter-sqlite@0.264.0
+
 ## 0.3.191
 
 ### Patch Changes

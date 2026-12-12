@@ -1,5 +1,15 @@
 # @substrat-run/vertical-host
 
+## 0.264.0
+
+### Minor Changes
+
+- 142f702: Open sign-up can be narrowed to whom an app's own operation admits (`substrat.entry.signUp.admits`, #4578): the door runs it as the newcomer before the record, and a refusal admits nobody. The CLI refuses a model-emit that would drop it.
+
+### Patch Changes
+
+- @substrat-run/kernel@0.264.0
+
 ## 0.263.0
 
 ### Minor Changes

@@ -1,5 +1,12 @@
 # @substrat-run/demo-ticket0-app
 
+## 0.1.116
+
+### Patch Changes
+
+- Updated dependencies [4f0820d]
+  - @substrat-run/app-client@0.2.1
+
 ## 0.1.115
 
 ### Patch Changes

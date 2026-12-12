@@ -1,5 +1,22 @@
 # @substrat-run/dashboard
 
+## 0.54.2
+
+### Patch Changes
+
+- 09196b0: The GitHub App webhook routes `push` and `check_run` deliveries to the push and rerun boundaries, behind `GITHUB_PUSH_BUILDS`, which is off. Nothing changes while it is off.
+- Updated dependencies [06cd0d2]
+- Updated dependencies [23d3fd9]
+- Updated dependencies [7af9a6c]
+- Updated dependencies [3b24792]
+- Updated dependencies [142f702]
+- Updated dependencies [4f0820d]
+- Updated dependencies [381f576]
+  - @substrat-run/control-plane-api@0.264.0
+  - @substrat-run/adapter-cloudflare@0.264.0
+  - @substrat-run/vertical-host@0.264.0
+  - @substrat-run/kernel@0.264.0
+
 ## 0.54.1
 
 ### Patch Changes

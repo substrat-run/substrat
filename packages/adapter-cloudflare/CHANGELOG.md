@@ -1,5 +1,13 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.264.0
+
+### Patch Changes
+
+- 7af9a6c: The scope's read-signal pass, missed and defect lines are written as log lines stamped with the team and the scope, so the team's Logs and the console show them.
+- 4f0820d: A page told `stale` for a read is not told again, and the read is not run again, until the page names an answer (#4577).
+  - @substrat-run/kernel@0.264.0
+
 ## 0.263.0
 
 ### Minor Changes
