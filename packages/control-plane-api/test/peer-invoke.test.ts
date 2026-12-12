@@ -20,6 +20,7 @@ import {
 import {
   ENVIRONMENT_PEER_UNPAIRED,
   MAX_PLATFORM_REQUEST_ATTEMPTS,
+  PEER_PROCESS_FOLLOW_MAX_MS,
   drainScopePlatformRequests,
   peerInvokeHandler,
   type EnvironmentPeerCallOutcome,
@@ -486,6 +487,74 @@ describe('peerInvokeHandler (#1706)', () => {
     expect(String(stale.error)).toMatch(/bound instance.*unavailable/);
     expect(calls).toHaveLength(0);
     await host.admin.setPeerBinding(staff, t, caller, 'acme/crm', null); // leave the fixture as we found it
+  });
+
+  describe('a queued call that starts a process in the target (K-77 step 3, proposed)', () => {
+    const runId = ulid();
+    const running = { id: runId, job: 'proc/rename', status: 'running' as const, startedAt: '2026-12-12T10:00:00.000Z', endedAt: null };
+    /** A deployment whose invoke starts `run`, and whose status read answers `status` for it. */
+    const starting = (run: typeof running, status: () => unknown) => {
+      const invokes: unknown[] = [];
+      const reads: Parameters<VerticalClient['verticalRunStatus']>[0][] = [];
+      const c = {
+        verticalInvoke: async (input: Parameters<VerticalClient['verticalInvoke']>[0]) => {
+          invokes.push(input);
+          input.onProcess?.(run);
+          return { renamed: true };
+        },
+        verticalRunStatus: async (input: Parameters<VerticalClient['verticalRunStatus']>[0]) => {
+          reads.push(input);
+          return status();
+        },
+      } as unknown as VerticalClient;
+      return { c, invokes, reads };
+    };
+    const following = (c: VerticalClient, now?: Date) =>
+      decided(peerInvokeHandler({ host, actor: staff, resolveVerticalForScope: async () => c, ...(now ? { now: () => now } : {}) }));
+    const payload = { vertical: 'acme/crm', operation: 'doc/rename' };
+
+    it('holds the intent pending with the run journaled, and a later pass follows the run instead of calling again', async () => {
+      let status: unknown = running;
+      const { c, invokes, reads } = starting(running, () => status);
+      const first = await following(c)(ctx, intent({ payload }));
+      const follow = { invoked: 'doc/rename', result: { renamed: true }, process: { runId, scopeId: target } };
+      expect(first).toEqual({ status: 'pending', result: follow });
+
+      // Still running: nothing was attempted, so the pass counts no attempt.
+      const again = intent({ payload, result: follow, attempts: 1 });
+      expect(await following(c)(ctx, again)).toEqual({ status: 'deferred' });
+      expect(invokes).toHaveLength(1);
+      expect(reads[0]).toMatchObject({ caller: { vertical: 'acme/board-room', scope: caller, tenantSlug: 'acme' }, tenantId: t, scopeId: target, runId });
+
+      const done = { ...running, status: 'done' as const, endedAt: '2026-12-12T10:05:00.000Z' };
+      status = done;
+      expect(await following(c)({ ...ctx, deliveryPath: 'drain' }, again)).toEqual({
+        status: 'done',
+        result: { invoked: 'doc/rename', result: { renamed: true }, process: done, deliveryPath: 'drain' },
+      });
+      expect(invokes).toHaveLength(1);
+    });
+
+    it.each([
+      ['a failed run', { ...running, status: 'failed', endedAt: '2026-12-12T10:05:00.000Z' }, 'conflict'],
+      ['a run its deployment no longer reports as this app’s', null, 'not_found'],
+    ] as const)('settles %s as refused', async (_name, status, code) => {
+      const { c } = starting(running, () => status);
+      const follow = { invoked: 'doc/rename', result: null, process: { runId, scopeId: target } };
+      const outcome = await following(c)(ctx, intent({ payload, result: follow }));
+      expect(outcome).toMatchObject({ status: 'failed', failure: { origin: 'platform', code } });
+    });
+
+    it('stops following a run still running past the longest a process may hold', async () => {
+      const { c } = starting(running, () => running);
+      const requestedAt = '2026-12-01T00:00:00.000Z';
+      const follow = { invoked: 'doc/rename', result: null, process: { runId, scopeId: target } };
+      const request = intent({ payload, result: follow, requestedAt: requestedAt as PlatformRequest['requestedAt'] });
+      const inside = new Date(Date.parse(requestedAt) + PEER_PROCESS_FOLLOW_MAX_MS);
+      expect(await following(c, inside)(ctx, request)).toEqual({ status: 'deferred' });
+      const past = new Date(inside.getTime() + 1);
+      expect(await following(c, past)(ctx, request)).toMatchObject({ status: 'failed', failure: { code: 'precondition_failed' } });
+    });
   });
 });
 

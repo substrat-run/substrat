@@ -558,6 +558,7 @@ import {
   assertWaitsNameProcesses,
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
+  processStarterSubject,
   type ProcessPass,
   type ProcessPassHooks,
   type DeclaredJob,
@@ -2219,6 +2220,8 @@ interface ScopeStubRpc {
   principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null>;
   /** D-90: a process run's status, as the person (`processRunStatusFor`), or null. */
   processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
+  /** The kernel's `process.ts` rule 12: a run another app started by a queued call, as that app reads it, or null. */
+  appProcessRunStatus(vertical: string, callerScope: ScopeId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
   /** `grantToSystem`'s scope-level write (#1666): `false`, and nothing written, while the
    *  module's schedule kill switch is off on this scope. */
   writeSystemGrant(moduleId: string, relation: string, object: string, expiresAt: string | null): Promise<boolean>;
@@ -4773,8 +4776,20 @@ export class CloudflareScopeHost implements ScopeHost {
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
    * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): ScopeStub {
+  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    const starter = processStarterSubject(run.started_by);
+    if (as === undefined && starter.kind === 'vertical') {
+      // The kernel's `process.ts` rule 12: a process another app started by a queued call runs
+      // through that app's peer door, gated and pinned as its calls are (#2029), and the ScopeDO
+      // admits the peer (declared, switched on, the operation allowed) on every step's invoke.
+      const door = await this.openDoor('peer', starter.id, scopeId);
+      return this.buildStub(
+        tenantId, scopeId, undefined, undefined, door, undefined, undefined, undefined,
+        { vertical: starter.id, scope: starter.scope }, null, undefined, undefined,
+        { runId: run.id, owner: run.lease_owner, approval },
+      );
+    }
     return this.buildStub(
       tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
       undefined, undefined, { runId: run.id, owner: run.lease_owner, approval },
@@ -9056,6 +9071,11 @@ export class CloudflareScopeHost implements ScopeHost {
       // impersonation session nor a delegated call starts one (`process_start_not_own`).
       ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
         ? { runStatus: (runId: string) => stub.processRunStatus(principal, tenantId, scopeId, runId) }
+        : {}),
+      // Rule 12 of the kernel's `process.ts`: the app that started a process by a queued call reads
+      // its own run through its peer door, as the instance that started it. Never a person question.
+      ...(verticalCaller !== undefined && verticalCaller.asks === undefined && processPass === undefined
+        ? { runStatus: (runId: string) => stub.appProcessRunStatus(verticalCaller.vertical, verticalCaller.scope, tenantId, scopeId, runId) }
         : {}),
       ...(principal !== undefined && processPass === undefined
         ? {
@@ -16464,6 +16484,15 @@ export class CloudflareScopeHost implements ScopeHost {
     signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
     return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-90, K-77 step 3 (a proposed amendment): a process run the calling app started here by a queued
+   * call, as that app reads it through its own peer door (`runStatus` on the peer stub), or null.
+   */
+  async verticalRunStatusLocal(caller: VerticalCaller, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
+    const stub = await this.verticalStub(caller, tenantId, scopeId);
+    return stub.runStatus ? stub.runStatus(runId) : null;
   }
 
   /**

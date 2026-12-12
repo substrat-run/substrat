@@ -5,6 +5,7 @@ import {
   lifecycleRefusal,
   PAYER_ANCESTORS_MAX,
   platformIntentFailureMessage,
+  PROCESS_HOLD_MAX_MS,
   provisioningChain,
   resolveScopeRecord,
   SIBLING_OF_HOME_REASON,
@@ -29,6 +30,8 @@ import {
   archiveScopePayload,
   callsDeclares,
   peerInvokePayload,
+  peerProcessFollow,
+  type ProcessRunStatus,
   type PeerInvokePayload,
   PEER_CALL_DONE,
   PEER_CALL_REFUSED,
@@ -1311,6 +1314,43 @@ export interface PeerInvokeDeps {
    * from any scope that is not an install is refused, as it always was.
    */
   placeEnvironmentCall?: (caller: PeerCaller, request: PeerCallRequest) => Promise<EnvironmentPeerCallOutcome>;
+  /** The clock a followed process's age is read against (K-77 step 3); injectable for a test. */
+  now?: () => Date;
+}
+
+/**
+ * K-77 step 3 (a proposed amendment): how long the drain follows a process a queued call started in
+ * its target before it stops. The longest a process may hold (`PROCESS_HOLD_MAX_MS`, 14 days) and a
+ * day besides: past its hold a process fails at its next step, so a run still `running` after that is
+ * one nobody is driving, and the intent would otherwise hold one of its scope's pending slots forever.
+ */
+export const PEER_PROCESS_FOLLOW_MAX_MS = PROCESS_HOLD_MAX_MS + 24 * 60 * 60_000;
+
+/** What the target's process came to, as the caller's answer settles it (K-77 step 3). */
+function settleFollowedProcess(
+  payload: PeerInvokePayload,
+  follow: { invoked: string; result: unknown; process: { runId: string; scopeId: ScopeId } },
+  run: ProcessRunStatus | null,
+  deliveryPath: PlatformRequestContext['deliveryPath'],
+  requestedAt: string,
+  now: Date,
+): PlatformRequestOutcome {
+  const call = `the call to '${payload.vertical}' (operation '${payload.operation}')`;
+  if (run === null) {
+    return peerRefused('not_found', `${call} started process run ${follow.process.runId}, which its deployment no longer reports as this app's`);
+  }
+  if (run.status === 'running') {
+    if (now.getTime() - Date.parse(requestedAt) > PEER_PROCESS_FOLLOW_MAX_MS) {
+      return peerRefused('precondition_failed', `${call} started process run ${run.id}, which has not ended within the longest a process may hold`);
+    }
+    // The target answered accepted, and still does: nothing was attempted, so no attempt is counted.
+    return { status: 'deferred' };
+  }
+  if (run.status === 'failed') return peerRefused('conflict', `${call} started the process '${run.job}' (run ${run.id}), which failed`);
+  return {
+    status: 'done',
+    result: { invoked: follow.invoked, result: follow.result ?? null, process: run, ...(deliveryPath === undefined ? {} : { deliveryPath }) },
+  };
 }
 
 /** What the router's peer transport answers (`PeerCallOutcome` in apps/router), as this handler reads it. */
@@ -1420,6 +1460,36 @@ function peerInvokeDelivery(
     const admin = deps.host.admin;
     if (payload.vertical === ctx.vertical) {
       return peerRefused('validation_failed', `'${ctx.vertical}' cannot peer-call itself`);
+    }
+    // K-77 step 3: an earlier pass delivered the call and it started a process in the target. The
+    // call is not made again (its recorded answer outlives no process); the run is followed where it
+    // runs, as the app that started it, until it ends.
+    const follow = peerProcessFollow.safeParse(request.result);
+    if (follow.success) {
+      const { runId, scopeId } = follow.data.process;
+      let tenant: Awaited<ReturnType<typeof admin.getTenant>>;
+      let target: Scope | undefined;
+      try {
+        [tenant, target] = await Promise.all([admin.getTenant(deps.actor, ctx.tenantId), admin.getScopeRecord(deps.actor, ctx.tenantId, scopeId)]);
+      } catch (error) {
+        return { status: 'pending', error: `could not read where the process this call started runs: ${String(error)}` };
+      }
+      const client = target && tenant ? await deps.resolveVerticalForScope(target) : undefined;
+      if (!client || !tenant) {
+        return peerRefused('not_found', `the instance of '${payload.vertical}' running the process this call started is gone`);
+      }
+      let run: ProcessRunStatus | null;
+      try {
+        run = await client.verticalRunStatus({
+          caller: { vertical: ctx.vertical, scope: ctx.scopeId, tenantSlug: tenant.slug },
+          tenantId: ctx.tenantId,
+          scopeId,
+          runId,
+        });
+      } catch (e) {
+        return withheldThrow(e, `the process the call to '${payload.vertical}' started could not be read at its deployment`);
+      }
+      return settleFollowedProcess(payload, follow.data, run, ctx.deliveryPath, request.requestedAt, deps.now?.() ?? new Date());
     }
     // Revalidate on every delivery, including direct kicks and intents queued before suspension.
     let caller: Scope | undefined;
@@ -1540,6 +1610,7 @@ function peerInvokeDelivery(
       return peerRefused('not_found', `no deployment serves '${payload.vertical}' in this tenant`);
     }
     let result: unknown;
+    let started: ProcessRunStatus | undefined;
     try {
       result = await client.verticalInvoke({
         // `tenantSlug`: the directory's, for the tenant this intent was drained in (#2252), so a
@@ -1551,6 +1622,10 @@ function peerInvokeDelivery(
         ...(payload.input === undefined ? {} : { input: payload.input }),
         // The intent id: a redelivery reaches the recorded response instead of running twice.
         idempotencyKey: request.id,
+        // K-77 step 3: the call started a process there, which the target answers as the app reads it.
+        onProcess: (run) => {
+          started = run;
+        },
       });
     } catch (e) {
       // #2556: the target's answer is its deployment's text, possibly another builder's code, so
@@ -1564,6 +1639,13 @@ function peerInvokeDelivery(
         return { status: 'failed', error: e instanceof Error ? e.message : String(e), failure: doorRefusalAttribution(e), withheld: `${call} was refused at its deployment` };
       }
       return withheldThrow(e, `${call} did not complete at its deployment`);
+    }
+    if (started !== undefined) {
+      const follow = { invoked: payload.operation, result: result ?? null, process: { runId: started.id, scopeId: resolution.instance.scopeId } };
+      // Still running: the target answered accepted. The intent stays pending with the run journaled,
+      // so every later pass follows it (above) instead of calling again.
+      if (started.status === 'running') return { status: 'pending', result: follow };
+      return settleFollowedProcess(payload, follow, started, ctx.deliveryPath, request.requestedAt, deps.now?.() ?? new Date());
     }
     // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
     return {

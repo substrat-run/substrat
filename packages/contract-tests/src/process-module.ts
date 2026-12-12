@@ -61,6 +61,12 @@ export const PROCESS_SIGN_KEY = 'pdoc:sign';
  * step's re-check, short enough that the step waiting it out keeps the test under its budget.
  */
 export const PROCESS_LATE_MS = 500;
+/**
+ * Another app of the tenant (the kernel's `process.ts` rule 12): it may start `proc-rename` by a queued
+ * call, renaming the document as itself, so it holds the start key and the write key, and the two
+ * operations its process runs.
+ */
+export const PROCESS_PEER = 'acme/process-caller';
 
 const entities = defineEntities({
   pdoc: { table: 'process_docs', fields: z.object({ id: z.string(), title: z.string(), state: z.enum(['open', 'waiting']) }) },
@@ -233,6 +239,7 @@ export const processMod: ModuleRegistration = {
     }),
     ...manifestEntities(entities, {}),
     entitlementKey: 'process',
+    peers: [{ vertical: PROCESS_PEER, operations: ['proc/start', 'proc/rename-doc'], permissions: [PROCESS_START_KEY, PROCESS_WRITE_KEY] }],
   }),
   jobs: {
     'proc-rename': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload, process },

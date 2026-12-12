@@ -9,6 +9,7 @@ import {
   type PermissionKey,
   type PrincipalId,
   type ScopeId,
+  type VerticalCaller,
 } from '@substrat-run/contracts';
 import {
   CANCELLED_JOB_NOTE,
@@ -30,7 +31,7 @@ import {
   type ScopeHost,
 } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
-import { PROCESS_LATE_MS, PROCESS_MODULE_ID, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_KEY, processMod } from './process-module.js';
+import { PROCESS_LATE_MS, PROCESS_MODULE_ID, PROCESS_PEER, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_KEY, processMod } from './process-module.js';
 
 /**
  * Track C process v0 (`packages/kernel/src/process.ts`), against both adapters: a process job's run
@@ -449,6 +450,34 @@ export function processContractSuite(
       const refused = await refusal(() => delegated.invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }));
       expect(refused).toEqual({ code: 'forbidden', reason: 'process_start_not_own' });
       expect(await host.jobRuns(t, s)).toEqual([]);
+    });
+
+    // The kernel's `process.ts` rule 12, a proposed K-77 amendment: another app starts one by a queued call.
+    const app: VerticalCaller = { vertical: PROCESS_PEER, scope: scopeId.parse(ulid()) };
+    const startAsApp = async (s: ScopeId, queued: boolean) =>
+      (await host.getVerticalScope(app, t, s)).invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }, queued ? { queued: true } : undefined) as Promise<JobStarted>;
+
+    it('is started by another app only on a queued call, runs each step as that app, and stops at the next step once its grant is revoked', async () => {
+      const s = await newScope();
+      expect(await refusal(() => startAsApp(s, false))).toEqual({ code: 'forbidden', reason: 'process_start_not_queued' });
+      const { runId } = await startAsApp(s, true);
+      expect(await lastRun(s)).toMatchObject({ status: 'running', startedBy: `vertical:${PROCESS_PEER}@${app.scope}` });
+      // The person's status address never answers for it, though the starter holds the start key on
+      // the held entity; the app reads it through its own door.
+      expect(await (await host.getScope(starter, t, s)).runStatus!(runId)).toBeNull();
+      const asApp = await host.getVerticalScope(app, t, s);
+      expect(await asApp.runStatus!(runId)).toMatchObject({ id: runId, status: 'running' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect(await asApp.runStatus!(runId)).toMatchObject({ status: 'done' });
+      expect(await title(s)).toBe('B');
+      expect(await renamedBy(s)).toEqual([expect.objectContaining({ vertical: PROCESS_PEER })]);
+
+      const revoked = await newScope();
+      await startAsApp(revoked, true);
+      await host.admin.revokeFromPeer(staff, { vertical: PROCESS_PEER, node: { tenantId: t, scopeId: revoked }, reason: 'stop it' });
+      expect(await host.runDueJobs(t, revoked)).toMatchObject({ failed: 1 });
+      expect(await lastRun(revoked)).toMatchObject({ status: 'failed', lastError: PROCESS_STARTER_REFUSED_NOTE });
+      expect(await title(revoked)).toBe('A');
     });
 
     it('fails without a retry when the starter lost the start key, and frees the entity', async () => {

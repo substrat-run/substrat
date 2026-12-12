@@ -1152,6 +1152,13 @@ export interface InvokeOptions {
    * that predates it, which a route reads as "started nothing".
    */
   readonly onProcessStarted?: (started: { job: string; runId: string }) => void;
+  /**
+   * D-90, a proposed K-77 amendment (`process.ts` rule 12): this call is a queued `peer-invoke` the
+   * platform delivered, as the peer door read it off the platform's own request. Only on such a call
+   * may the calling app start a process (`ctx.jobs.start`); it means nothing for any other subject.
+   * Never set it from anything a caller sends.
+   */
+  readonly queued?: true;
 }
 
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */

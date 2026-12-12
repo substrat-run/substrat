@@ -46,6 +46,7 @@ import {
   type PermissionKey,
   type PrincipalId,
   type ProcessRunStatus,
+  type VerticalSlug,
   type ScopeId,
   type ScopeDumpTable,
   type ScopeDumpChange,
@@ -5355,6 +5356,9 @@ function scopeClass(
         // call collects them too, to record them with its result for its replay.
         this.jobsStarted = invokeOptions?.onProcessStarted !== undefined || idempotencyKey !== undefined ? [] : null;
         const jobsStarted = this.jobsStarted;
+        // D-90, the kernel's `process.ts` rule 12: a queued peer call, on which the calling app may
+        // start a process. An older coordinator never sends it, so the start is refused as before.
+        this.queued = invokeOptions?.queued === true;
         let result: unknown;
         let committedVersion: string | null = null;
         // #116: set when this invocation was answered from a recording rather
@@ -5640,6 +5644,7 @@ function scopeClass(
           this.traceId = null;
           this.logTally = null;
           this.jobsStarted = null;
+          this.queued = false;
         }
       });
     }
@@ -9320,11 +9325,8 @@ function scopeClass(
       return processStepRefusal(
         run,
         new Date().toISOString(),
-        async (principal) =>
-          startKey !== undefined &&
-          (await this.queue.enqueue(() =>
-            this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId }),
-          )).allowed,
+        async (starter) =>
+          startKey !== undefined && (await this.queue.enqueue(() => this.checker.check(starter, startKey, { tenantId, scopeId }))).allowed,
         resume,
       );
     }
@@ -9346,6 +9348,27 @@ function scopeClass(
     async processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
       await this.ensureMigrations();
       const subject = { kind: 'principal' as const, id: principal };
+      return this.queue.enqueue(() =>
+        processRunStatusFor(
+          {
+            sql: doSpineSql(this.sql),
+            jobs: this.declaredJobs,
+            subject,
+            check: (permission, entity) => this.checker.check(subject, permission, { tenantId, scopeId }, entity),
+          },
+          runId,
+        ),
+      );
+    }
+
+    /**
+     * `ScopeStub.runStatus` on a peer stub (the kernel's `process.ts` rule 12): the run another app
+     * started here by a queued call, read by that app from the instance that started it, in the queue
+     * as the person's read is. A method of its own, so an object running older code refuses it.
+     */
+    async appProcessRunStatus(vertical: string, callerScope: ScopeId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
+      await this.ensureMigrations();
+      const subject: CheckSubject = { kind: 'vertical', id: vertical as VerticalSlug, scope: callerScope };
       return this.queue.enqueue(() =>
         processRunStatusFor(
           {
@@ -13884,6 +13907,8 @@ function scopeClass(
     private logTally: { logLines: number } | null = null;
     /** D-90: where the `invoke` now running notes the process runs it starts, or null. Set and cleared beside `logTally`. */
     private jobsStarted: { job: string; runId: string }[] | null = null;
+    /** D-90, rule 12: whether the `invoke` now running is a queued peer call. Set and cleared beside `jobsStarted`. */
+    private queued = false;
 
     private async dispatch(
       tenantId: TenantId,
@@ -14675,6 +14700,8 @@ function scopeClass(
           traceId: this.traceId,
           // D-90: noted for the call's `onProcessStarted`, when it asked.
           onProcessStarted: (started) => this.jobsStarted?.push(started),
+          // D-90, rule 12: a queued peer call may start a process as the calling app.
+          queued: this.queued,
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),

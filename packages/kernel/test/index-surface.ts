@@ -958,6 +958,8 @@ export const INDEX_VALUE_EXPORTS = [
   'invocationLine',
   'isAcceptedReadSignals',
   'isActiveContentType',
+  // K-80 (proposed): a process another app started by a queued call, its starter read back each step.
+  'isAppStarter',
   'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
   'isBoundPeerTarget',
@@ -1216,6 +1218,8 @@ export const INDEX_VALUE_EXPORTS = [
   'processPassHolds',
   // D-90: a process run's status, for the person following it (the status address of a declared wait).
   'processRunStatusFor',
+  'processStarterOf',
+  'processStarterSubject',
   'processStepRefusal',
   'projectDirectoryLakeRow',
   'projectLakeColumn',
