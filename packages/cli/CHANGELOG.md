@@ -1,5 +1,15 @@
 # @substrat-run/cli
 
+## 0.92.0
+
+### Minor Changes
+
+- 142f702: Open sign-up can be narrowed to whom an app's own operation admits (`substrat.entry.signUp.admits`, #4578): the door runs it as the newcomer before the record, and a refusal admits nobody. The CLI refuses a model-emit that would drop it.
+
+### Patch Changes
+
+- 971fe3e: `substrat serve` says plainly when the entry answers un-routed requests from a different node than `DEV_NODE_*`, instead of every request answering 503 after a configure that said 200.
+
 ## 0.91.0
 
 ### Minor Changes

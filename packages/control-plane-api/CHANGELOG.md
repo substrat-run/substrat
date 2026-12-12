@@ -1,5 +1,18 @@
 # @substrat-run/control-plane-api
 
+## 0.264.0
+
+### Minor Changes
+
+- 06cd0d2: The staff client gives a person one of a team's roles and takes it back (`assignRole`, `unassignRole`), over the audited role-assignment routes.
+- 23d3fd9: A push answers with a warning when its bundle is older than what the control plane's settings ask of it: its scope drains still ask with the shared credential while the platform gives the drain binding (an `@substrat-run/adapter-cloudflare` before 0.260), or it keeps no nonces where the signed wire is live (before 0.163). The push still succeeds; the CLI prints each warning.
+- 3b24792: Every delivery of `substrat:auth` records the sign-in it delivered: there is no setting for it any more. `createControlPlaneApi`, `ManagedTenantDeps` and `StudioInstallDeps` lose the optional `recordSignIns`; a host that implements no `recordScopeSignIn` records nothing, as before (K-67, #3567).
+
+### Patch Changes
+
+- 381f576: A clean-room preview's hostname is minted under `platformHostnameDomain` when the control plane names one, as provisioning's is.
+  - @substrat-run/kernel@0.264.0
+
 ## 0.263.0
 
 ### Minor Changes
