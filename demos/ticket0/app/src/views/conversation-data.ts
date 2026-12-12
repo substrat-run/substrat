@@ -4,7 +4,7 @@
  * it cannot hear signals. A write goes through `after`, and everything shown is asked for again once
  * it has ended. `views/legacy/conversation-data.ts` is the old path behind `?live=feed`.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { act, api, reads, useLive, type Contact, type Conversation, type Message } from '../api.js';
 import { contactsWith } from '../contacts.js';
 
@@ -100,6 +100,17 @@ export function useConversationData(id: string, money: boolean | undefined): Con
   const namedKey = named.join(' ');
   const [people, setPeople] = useState<Map<string, Contact>>(new Map());
   const [who, setWho] = useState<Contact | undefined>(undefined);
+  // An id the lookup could not name (a failed `get-contact`, say) is asked for again after each
+  // re-read of the conversation, as the old reload did. The data alone cannot be the trigger: an
+  // unchanged re-read hands back the same objects.
+  const [unnamed, setUnnamed] = useState(false);
+  const busy = c.status === 'ready' && c.refreshing;
+  const wasBusy = useRef(false);
+  const [rounds, setRounds] = useState(0);
+  useEffect(() => {
+    if (wasBusy.current && !busy) setRounds((n) => n + 1);
+    wasBusy.current = busy;
+  }, [busy]);
   useEffect(() => {
     if (!conv) return;
     let current = true;
@@ -108,13 +119,14 @@ export function useConversationData(id: string, money: boolean | undefined): Con
       setWho(directory.get(conv.contact_id));
       // A copy: the directory is one shared, growing Map, and React compares by reference.
       setPeople(new Map(directory));
+      setUnnamed(named.some((id) => typeof id === 'string' && !directory.has(id)));
     });
     return () => {
       current = false;
     };
     // `named` is the same list whenever its key is.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [namedKey]);
+  }, [namedKey, unnamed ? rounds : 0]);
 
   const failed = [c, m, t, tg, vocab, rating, on, visitor, usage].find((s) => s.error !== undefined)?.error;
   return {

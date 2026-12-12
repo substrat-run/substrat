@@ -147,6 +147,19 @@ it('conversation: a message the scope signals shows, and a write is followed by 
   expect([...container.querySelectorAll('button')].map((b) => b.textContent?.trim())).not.toContain('Resolve');
 });
 
+it('conversation: a contact a failed lookup could not name is asked for again at the next re-read', async () => {
+  const kim = { id: 'k1', external_id: null, principal: null, email: null, display_name: 'Kim Ash', verified_at: null, created_at: at };
+  (writes as Record<string, unknown>).getContact = vi.fn().mockRejectedValueOnce(new Error('blip')).mockResolvedValue(kim);
+  await draw(<ConversationView id="c1" caps={caps} session={session} go={() => {}} />);
+  expect(shown()).toContain('It is smoking');
+  expect(shown()).not.toContain('Kim Ash');
+
+  // Nothing about the conversation changed; the re-read alone is what asks again.
+  connection.stale();
+  await settle();
+  expect(shown()).toContain('Kim Ash');
+});
+
 it("portal: a reply on the customer's conversation shows without a reload", async () => {
   await draw(<Portal view={{ name: 'portal-conversation', id: 'c1' }} go={() => {}} session={session} />);
   expect(shown()).toContain('It is smoking');
