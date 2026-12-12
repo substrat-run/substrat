@@ -17471,6 +17471,48 @@
                                 "additionalProperties": false
                               }
                             },
+                            "offers": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "contract": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "operations": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "permissions": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "maxLength": 41,
+                                      "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
+                                    }
+                                  },
+                                  "declaredBy": {
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "pattern": "^(@[a-z0-9-~][a-z0-9-._~]*\\/)?[a-z0-9-~][a-z0-9-._~]*$"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "contract",
+                                  "operations",
+                                  "permissions",
+                                  "declaredBy"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "stores": {
                               "type": "array",
                               "items": {
@@ -17965,6 +18007,48 @@
                                 },
                                 "required": [
                                   "actor",
+                                  "permissions",
+                                  "declaredBy"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "offers": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "contract": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "operations": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "permissions": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "maxLength": 41,
+                                      "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
+                                    }
+                                  },
+                                  "declaredBy": {
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "pattern": "^(@[a-z0-9-~][a-z0-9-._~]*\\/)?[a-z0-9-~][a-z0-9-._~]*$"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "contract",
+                                  "operations",
                                   "permissions",
                                   "declaredBy"
                                 ],

@@ -2218,6 +2218,23 @@ export const permissionRegistryDelegation = z.object({
 });
 export type PermissionRegistryDelegation = z.infer<typeof permissionRegistryDelegation>;
 
+/**
+ * One contract this vertical offers (app-contracts §6, build step 5), as the module manifests'
+ * `offers` for it, merged: the operations an install a tenant binds for the contract may call here,
+ * and the keys that caller holds while it does. The door admits the caller on the binding, so this
+ * is authority handed to another app, and a widening is a permission change the promote checkpoint
+ * acknowledges, as a delegation's is. `copied` is left out: it says which events carry an offered
+ * entity on, which opens nothing.
+ */
+export const permissionRegistryOffer = z.object({
+  contract: z.string().min(1),
+  // May be empty: an offer serving only events admits no call (D-89, row 14 step 2).
+  operations: z.array(z.string().min(1)),
+  permissions: z.array(permissionKey),
+  declaredBy: z.array(moduleId).min(1),
+});
+export type PermissionRegistryOffer = z.infer<typeof permissionRegistryOffer>;
+
 /** One scope store's keys in the registry (#2996): its binding, and each operation with its key, sorted. */
 export const permissionRegistryStore = z.object({
   binding: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
@@ -2264,6 +2281,10 @@ export const permissionRegistry = z.object({
   // vertical that delegates nothing keeps its digest. Absent therefore does NOT say "delegates to
   // nobody": whether a version's CLI knew the field is read off its `modules` (`delegationsOf`).
   delegations: z.array(permissionRegistryDelegation).optional(),
+  // App contracts §6: the contracts the vertical offers to an app a tenant binds for one. Optional
+  // and omitted when none, likewise, so a vertical that offers nothing keeps its digest. Present,
+  // an offer gaining an operation or a key cannot be promoted unacknowledged.
+  offers: z.array(permissionRegistryOffer).optional(),
   // #2996 (K-64): the key each scope-store operation is called under. Optional and omitted when
   // none, likewise, so a vertical with no scope store keeps its digest; present, widening what a
   // store operation needs, or moving it to another key, cannot be promoted unacknowledged.
@@ -2766,6 +2787,7 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
   );
   if (delegationProblems.length > 0) throw new Error(`buildPermissionRegistry: ${delegationProblems.join('; ')}`);
   const delegations = delegationRowsOf(input.modules);
+  const offers = offerRowsOf(input.modules);
   // #2996: every store key is one a module declares, as `definePermissions` holds at load.
   const storeProblems = storeOperationKeyOffences(input);
   if (storeProblems.length > 0) throw new Error(`buildPermissionRegistry: ${storeOperationKeyMessage(storeProblems)}`);
@@ -2787,6 +2809,8 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
     ...(connections.length ? { connections } : {}),
     // Omitted when none, so a vertical that delegates nothing keeps the digest it had.
     ...(delegations.length ? { delegations } : {}),
+    // Omitted when none, so a vertical that offers nothing keeps the digest it had.
+    ...(offers.length ? { offers } : {}),
     // #2996: omitted when none, so a vertical with no scope store keeps the digest it had.
     ...(stores.length ? { stores } : {}),
     // #2993 part 4: omitted when the vertical declares no types, likewise.
@@ -2938,6 +2962,29 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  * are: one module's `own` would hand the actor every other module's keys, which only that module's
  * list consented to.
  */
+function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
+  const cmp = (a: string, b: string) => a.localeCompare(b);
+  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; declaredBy: Set<string> }>();
+  // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
+  for (const m of modules) {
+    for (const o of m.manifest.offers ?? []) {
+      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), declaredBy: new Set() };
+      for (const op of o.operations) row.operations.add(op);
+      for (const p of o.permissions) row.permissions.add(p);
+      row.declaredBy.add(m.manifest.id);
+      rows.set(o.contract, row);
+    }
+  }
+  return [...rows.entries()]
+    .sort(([a], [b]) => cmp(a, b))
+    .map(([contract, r]) => ({
+      contract,
+      operations: [...r.operations].sort(cmp),
+      permissions: [...r.permissions].sort(cmp).map((p) => permissionKey.parse(p)),
+      declaredBy: [...r.declaredBy].sort(cmp).map((id) => moduleId.parse(id)),
+    }));
+}
+
 function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'delegations'> }[]): PermissionRegistryDelegation[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
   const rows = new Map<string, { own: boolean; permissions: Set<string>; channels: string[]; declaredBy: string[] }>();

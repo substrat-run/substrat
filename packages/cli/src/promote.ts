@@ -25,6 +25,7 @@
  */
 import {
   delegationNote,
+  offerNote,
   scopeTypeNote,
   scopeTypesRunning,
   diffRegistries,
@@ -36,6 +37,7 @@ import {
   promoteReviewReasonIn,
   clipReviewText,
   discardTally,
+  reviewLine,
   reviewSql,
   reviewText,
   unitemisedRegistryChanges,
@@ -292,6 +294,10 @@ export function formatRegistryDiff(from: PermissionRegistry | null, to: Permissi
     ]),
     // #3161: another app acting for the people here, by actor.
     ...diff.delegationChanges.map((c) => `${c.isGone ? '-' : c.isNew ? '+' : '~'} delegation ${delegationNote(c)}`),
+    // App contracts §6: what an app a tenant binds for a contract may call and hold here.
+    // The operation names are the pusher's text and the registry admits any string, so the line goes
+    // through `reviewLine`: a control or newline in one prints as `<U+XXXX>`, never as itself.
+    ...diff.offerChanges.map((c) => reviewLine(`${c.isGone ? '-' : c.isNew ? '+' : '~'} offer ${offerNote(c)}`)),
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '-' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
   ];

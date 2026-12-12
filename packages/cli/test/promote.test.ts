@@ -238,6 +238,31 @@ describe('the diff formatters', () => {
     expect(formatRegistryDiff(delegating([todo(['desk:read'])]), reg(), true)).toEqual(['- delegation todo may no longer act for a person here']);
   });
 
+  it('formatRegistryDiff: an offered contract is itemised by operations and keys, since an app bound for it acts here (app contracts §6)', () => {
+    const offering = (operations: string[], permissions: string[]) =>
+      ({ ...reg(), offers: [{ contract: '@desk/tickets@1', operations, permissions, declaredBy: ['desk'] }] }) as unknown as PermissionRegistry;
+    expect(formatRegistryDiff(reg(), offering(['desk/list'], ['desk:read']), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call desk/list here, holding desk:read',
+    ]);
+    expect(formatRegistryDiff(offering(['desk/list'], ['desk:read']), offering(['desk/list', 'desk/new'], ['desk:new', 'desk:read']), true)).toEqual([
+      '~ offer an app bound for @desk/tickets@1: now also calls desk/new; now also holds desk:new',
+    ]);
+    expect(formatRegistryDiff(offering(['desk/list'], ['desk:read']), reg(), true)).toEqual([
+      '- offer @desk/tickets@1 is no longer offered: an app bound for it may no longer call here',
+    ]);
+  });
+
+  it('formatRegistryDiff: an offer that names no operation says the app may call nothing, and prints an operation name\'s controls as marks', () => {
+    const offering = (operations: string[]) =>
+      ({ ...reg(), offers: [{ contract: '@desk/tickets@1', operations, permissions: [], declaredBy: ['desk'] }] }) as unknown as PermissionRegistry;
+    expect(formatRegistryDiff(reg(), offering([]), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call nothing here, holding no key',
+    ]);
+    expect(formatRegistryDiff(reg(), offering(['desk/list\u001b[2J\nFAKE']), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call desk/list<U+001B>[2J<U+000A>FAKE here, holding no key',
+    ]);
+  });
+
   // Copilot on #1766: the digest hashes the whole registry, the diff itemises keys, roles and
   // grant shapes. A change in anything else must never print as "none".
   const withExports = (type: string) =>
