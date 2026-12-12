@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+/**
+ * The startup of the largest workers, held to a budget.
+ *
+ * Cloudflare refuses a Worker whose startup (evaluating the bundle's module scope) takes too much
+ * CPU: "Script startup exceeded CPU time limit", validation 10021. Nothing before a deploy runs a
+ * bundle that way, so the dashboard and the meridian demo grew toward the limit unseen, and the
+ * release that crossed it (0.262) was the first anything said: both uploads were refused.
+ *
+ * CPU time is the limit, but not something a CI run can measure steadily. What drives it is: the
+ * module scope builds every schema the worker declares, and the garbage collector's share of
+ * startup grows with what that allocates (it was close to half of the refused bundles' profiles).
+ * So this reads the heap a bundle's module scope leaves allocated, which is steady across runs
+ * and machines (35.6 MB locally, 35.7 MB in CI), and refuses one over its budget.
+ *
+ * Each bundle is the one `wrangler deploy` uploads (`--dry-run --outdir`, the committed config;
+ * `substrat push` builds a vertical the same way, and the ids `tools/wrangler-config.mjs` fills in
+ * do not change the code). It is imported in a fresh Node process, each `cloudflare:*` import
+ * answered by a stub (`tools/worker-startup.hooks.mjs`).
+ *
+ * Measured, module-scope heap (and `wrangler check startup`, workerd, local, busy CPU):
+ *   dashboard  0.261 (deployed) 83 MB, 0.262 (refused) 84 MB (300-390 ms) -> zod 4.6, one zod: 36 MB (135-160 ms)
+ *   meridian   0.261 77 MB, 0.262 (refused) 77 MB (190-200 ms)          -> zod 4.6: 47 MB (100-106 ms)
+ * The budgets sit between: the bundles that met the limit fail by a wide margin, the fixed ones have room.
+ *
+ *   pnpm lint:worker-startup
+ *   node tools/worker-startup.mjs --bundle path/to/worker.js    judge one bundle already built
+ *
+ * Needs the build: the bundles read the workspace packages' `dist`.
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeSync } from 'node:fs';
+import { register } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * The workers judged, each with what its module scope may leave on the heap, in MB. The largest
+ * of each kind: the platform's dashboard, and the vertical with the biggest bundle.
+ */
+export const WORKERS = [
+  { dir: 'apps/dashboard', assets: 'web/dist', budgetMB: 60 },
+  { dir: 'demos/meridian', assets: 'app/dist', budgetMB: 60 },
+];
+const RUNS = 3;
+
+/**
+ * In the child: import the bundle and print the heap its module scope left allocated, in MB.
+ * Everything it needs afterwards is taken BEFORE the import: a bundle built with `nodejs_compat`
+ * installs its own `process` and `console` on the global, and output through those goes nowhere.
+ */
+async function measure(bundle) {
+  register('./worker-startup.hooks.mjs', import.meta.url);
+  const gc = globalThis.gc;
+  const heapUsed = process.memoryUsage.bind(process);
+  gc();
+  const before = heapUsed().heapUsed;
+  await import(pathToFileURL(bundle).href);
+  gc();
+  const after = heapUsed().heapUsed;
+  writeSync(1, `${JSON.stringify({ heapMB: (after - before) / 1048576 })}\n`);
+}
+
+/** The bundle `wrangler deploy` would upload for the worker in `dir`, written under `out`. */
+function bundleOf({ dir, assets }, out) {
+  const at = join(ROOT, dir);
+  // The assets are uploaded beside the worker, never into it, but wrangler refuses a config
+  // whose assets directory does not exist. An empty one bundles the same worker.
+  mkdirSync(join(at, assets), { recursive: true });
+  const wrangler = join(at, 'node_modules', '.bin', 'wrangler');
+  execFileSync(wrangler, ['deploy', '-c', 'wrangler.jsonc', '--dry-run', '--outdir', out], { cwd: at, stdio: ['ignore', 'pipe', 'inherit'] });
+  const js = readdirSync(out).filter((f) => f.endsWith('.js'));
+  if (js.length !== 1) throw new Error(`${dir}: expected one bundle in ${out}, found ${js.join(', ') || 'none'}`);
+  return join(out, js[0]);
+}
+
+/** The median of `RUNS` measurements, each in its own process so none inherits another's heap. */
+export function startupHeapMB(bundle) {
+  const runs = [];
+  for (let i = 0; i < RUNS; i++) {
+    const out = execFileSync(process.execPath, ['--expose-gc', fileURLToPath(import.meta.url), '--measure', bundle], { stdio: ['ignore', 'pipe', 'inherit'] });
+    runs.push(JSON.parse(out.toString().trim().split('\n').pop()).heapMB);
+  }
+  return runs.sort((a, b) => a - b)[Math.floor(runs.length / 2)];
+}
+
+const ADVICE =
+  'Cloudflare refuses a Worker whose startup takes too much CPU (validation 10021), and what the\n' +
+  'module scope allocates is most of what it does. Build what is large on first use instead of at\n' +
+  'import (a memoized function, a schema behind a getter), or find what added a second copy of a\n' +
+  'library (`grep "^// .*node_modules" <bundle>.js` lists the bundled modules).';
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const at = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+  if (argv.includes('--measure')) return measure(at('--measure'));
+
+  const one = at('--bundle');
+  if (one) {
+    if (!existsSync(one)) {
+      console.error(`worker-startup: no bundle at ${one}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`worker-startup: ${one}: module scope leaves ${startupHeapMB(one).toFixed(1)} MB on the heap`);
+    return;
+  }
+
+  const over = [];
+  for (const worker of WORKERS) {
+    const scratch = mkdtempSync(join(tmpdir(), 'worker-startup-'));
+    try {
+      const mb = startupHeapMB(bundleOf(worker, scratch));
+      const said = `${worker.dir}: module scope leaves ${mb.toFixed(1)} MB on the heap (budget ${worker.budgetMB} MB)`;
+      console.log(`worker-startup: ${said}`);
+      if (mb > worker.budgetMB) over.push(said);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+  if (over.length) {
+    console.error(`\nworker-startup: over budget:\n  ${over.join('\n  ')}\n\n${ADVICE}`);
+    process.exitCode = 1;
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();

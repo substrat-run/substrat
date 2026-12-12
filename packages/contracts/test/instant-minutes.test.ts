@@ -8,14 +8,14 @@ describe('an instant written to the minute', () => {
   });
 
   it.each([
-    ['the zod of this workspace', 'zod', true],
-    ['a later one', 'zod-spells-types', false],
+    ['an earlier one', 'zod-before-4-5', true],
+    ['the zod of this workspace', 'zod', false],
   ])('is accepted and leaves with its seconds: %s', async (_, zod, zodTakesMinutes) => {
     vi.resetModules();
     const real = (await import(zod)) as typeof import('zod');
     vi.doMock('zod', () => real);
     const { instant } = await import('../src/ids.js');
-    // The premise: without it the second row proves nothing.
+    // The premise: without it the first row proves nothing.
     expect(real.z.string().datetime().safeParse('2026-12-11T09:00Z').success).toBe(zodTakesMinutes);
 
     expect(instant.parse('2026-12-11T09:00Z')).toBe('2026-12-11T09:00:00.000Z');
