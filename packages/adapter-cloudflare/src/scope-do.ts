@@ -464,6 +464,10 @@ import {
   actorOf,
   admitImport,
   admitPeer,
+  bindingReleases,
+  boundContractsOfApp,
+  keysStillNeeded,
+  stampReleased,
   type ImportHandler,
   applyContractBindings,
   boundOfferedKeys,
@@ -3185,9 +3189,16 @@ function scopeClass(
         more: false,
       };
       if (plan.types.length === 0) return quiet;
+      // D-89 (row 14 step 2): a type the consumer takes as a contract's member is released by its
+      // binding here, and needs no key. A held consumer holds nothing, and no binding releases to it.
+      const released =
+        !held && input.offered?.length
+          ? bindingReleases(this.crossVertical.exports(), this.offers, input.offered, boundContractsOfApp(this.switchSql(), input.consumer))
+          : new Map<string, { contract: string; event: string }>();
+      const keys = keysStillNeeded(this.crossVertical.exports(), plan.types, released) as PermissionKey[];
       const missing = held
           ? (plan.keys as PermissionKey[])
-          : (await this.peerCoverage(tenantId, scopeId, input.consumer, plan.keys as PermissionKey[]))
+          : (await this.peerCoverage(tenantId, scopeId, input.consumer, keys))
               .filter((c) => !c.held)
               .map((c) => c.permission);
       if (missing.length > 0) return { ...quiet, paused: { missing } };
@@ -3212,7 +3223,7 @@ function scopeClass(
                     | { number: number | null }
                     | undefined,
         });
-        return { ...batch, unexported: plan.unexported, paused: null };
+        return { ...batch, events: stampReleased(batch.events, released), unexported: plan.unexported, paused: null };
       });
     }
 

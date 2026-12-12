@@ -125,21 +125,25 @@ export interface OfferDeclaration {
   readonly operations: ReadonlySet<string>;
   /** What a bound install is seated with on this scope at binding. */
   readonly permissions: ReadonlySet<string>;
+  /** The exported event types that are members of the contract: what a read may release to a bound install. */
+  readonly events: ReadonlySet<string>;
 }
 export type OfferDeclarations = ReadonlyMap<string, OfferDeclaration>;
 
 /** The union of every module's `offers`, keyed by contract name — `collectPeers`' twin. */
 export function collectOffers(manifests: Iterable<{ offers?: readonly OfferSpec[] }>): Map<string, OfferDeclaration> {
-  const out = new Map<string, { contract: string; operations: Set<string>; permissions: Set<string> }>();
+  const out = new Map<string, { contract: string; operations: Set<string>; permissions: Set<string>; events: Set<string> }>();
   for (const manifest of manifests) {
     for (const offer of manifest.offers ?? []) {
       const entry = out.get(offer.contract) ?? {
         contract: offer.contract,
         operations: new Set<string>(),
         permissions: new Set<string>(),
+        events: new Set<string>(),
       };
       for (const op of offer.operations) entry.operations.add(op);
       for (const p of offer.permissions) entry.permissions.add(p);
+      for (const e of offer.events ?? []) entry.events.add(e);
       out.set(offer.contract, entry);
     }
   }
@@ -218,6 +222,27 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
       BOUND_RELATION_PREFIX,
     )
     .map((r) => String(r.contract));
+}
+
+/**
+ * D-89 (row 14 step 2): the contracts any install of `app` is bound to on this scope, for an export
+ * read, which names the consumer by app (an app installed twice is one subscriber, #1705). None while
+ * the app is switched off here: a binding releases nothing a kill switch has stopped.
+ */
+export function boundContractsOfApp(db: SwitchSql, app: string): string[] {
+  if (subjectSwitchedOff(db, peerSubjectRef(app))) return [];
+  return [
+    ...new Set(
+      db
+        .all(
+          `SELECT substr(relation, ${BOUND_RELATION_PREFIX.length + 1}) AS contract FROM _substrat_tuples
+            WHERE subject = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
+          peerSubjectRef(app),
+          BOUND_RELATION_PREFIX,
+        )
+        .map((r) => String(r.contract)),
+    ),
+  ].sort();
 }
 
 /**

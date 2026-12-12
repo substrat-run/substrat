@@ -142,6 +142,8 @@ interface OfferLike {
   contract: string;
   operations: string[];
   permissions: string[];
+  /** D-89: the exported event types that are the contract's members, released to a bound install without their read key. */
+  events?: string[];
 }
 /** #3161: an app that may act for a person here, with which keys, on which exchange channels. */
 interface DelegationLike {
@@ -429,6 +431,12 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       for (const p of offer.permissions) {
         if (!declaredBy.has(p)) orphans.push(`offer ${code(offer.contract)} → ${code(p)}`);
       }
+      // D-89: an event member is released to a bound install without the export's read key, so it
+      // must be a type this module exports: an offered event nothing exports names a release nobody sees.
+      const exported = new Set((m.manifest.events?.exports ?? []).map((e) => e.type));
+      for (const type of offer.events ?? []) {
+        if (!exported.has(type)) orphans.push(`offer ${code(offer.contract)} → event ${code(type)} (not exported)`);
+      }
       if (!opsKnown) continue;
       for (const op of offer.operations) {
         if (!registeredOps.has(op)) orphans.push(`offer ${code(offer.contract)} → operation ${code(op)} (not registered)`);
@@ -694,8 +702,18 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
   // so what is reviewed is what ANY bound install may invoke and hold. Widening an offer lands
   // here, in the reviewed diff, like widening a peer.
   const offers = modules
-    .flatMap((m) => (m.manifest.offers ?? []).map((o) => ({ module: m.manifest.id, ...o })))
+    .flatMap((m) => {
+      // D-89: each event member with the read key the release skips, from the module's own export.
+      const readKey = new Map((m.manifest.events?.exports ?? []).map((e) => [e.type, e.readPermission]));
+      return (m.manifest.offers ?? []).map((o) => ({
+        module: m.manifest.id,
+        ...o,
+        receives: sorted(o.events ?? []).map((t) => `${code(t)} (without ${code(readKey.get(t) ?? '?')})`),
+      }));
+    })
     .sort((a, b) => a.contract.localeCompare(b.contract, 'en') || a.module.localeCompare(b.module, 'en'));
+  // The column is shown once any offer names an event member, so adding the first one moves the table.
+  const receives = offers.some((o) => o.receives.length > 0);
   if (offers.length) {
     out.push(
       `## ${section}. Offered to bound installs — what an app using a contract may do here`,
@@ -705,12 +723,20 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `as \`vertical:<slug>\`, then holds the permissions shown on that instance alone and may`,
       `invoke only the operations shown. Unbinding or retiring the caller withdraws both. A tenant`,
       `switches a bound app off per scope with \`revokeFromPeer\`, as it does a peer.`,
+      ...(receives
+        ? [
+            `**Receives** lists the exported events that are the contract's members: a bound install`,
+            `receives them without holding the read key each export names, so each is a read granted here.`,
+          ]
+        : []),
       ``,
-      `| Contract | Declared by | May invoke | Holds |`,
-      `| --- | --- | --- | --- |`,
+      `| Contract | Declared by | May invoke | Holds |${receives ? ' Receives |' : ''}`,
+      `| --- | --- | --- | --- |${receives ? ' --- |' : ''}`,
       ...offers.map(
         (o) =>
-          `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map(code).join(', ')} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |`,
+          `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map(code).join(', ') || '— none —'} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |${
+            receives ? ` ${o.receives.join(', ') || '— none —'} |` : ''
+          }`,
       ),
       ``,
     );

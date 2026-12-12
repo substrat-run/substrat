@@ -62,8 +62,21 @@ verticalEventsContractSuite('adapter-cloudflare (workerd)', async () => {
   // Edge health's door read. This directory host serves the scopes itself and has no peer-switch
   // delegation, so its `peerGrantsStatus` refuses a scope bound to a vertical. The far end is the
   // same read the shared control plane's delegation makes.
-  return { producer, consumer, refuseAdminRows, door: async (_t, s) => consumer.peerGrantsStatusLocal(s), cleanup: async () => {} };
+  return {
+    producer,
+    consumer,
+    refuseAdminRows,
+    door: async (_t, s) => consumer.peerGrantsStatusLocal(s),
+    seatContractBindings: seatContractBindingsOn(producer),
+    cleanup: async () => {},
+  };
 });
+
+/** D-89: the reconcile's half of a binding, on the deployment serving the target (crm's, in this suite). */
+const seatContractBindingsOn = (host: CloudflareScopeHost) => async (t: TenantId, s: ScopeId) => {
+  const bindings = (await host.admin.contractBindingTargets(platformActorId.parse(ulid()))).find((x) => x.targetScopeId === s)?.bindings ?? [];
+  await host.seatScopeLocal({ tenantId: t, scopeId: s, contractBindings: bindings });
+};
 
 /**
  * #1705 on the SHARED control plane, which serves no scope's storage itself: every
@@ -328,6 +341,7 @@ verticalEventsContractSuite('adapter-cloudflare (workerd, hosted transport)', as
     afterInstall: async (t, s, vertical) => {
       await (vertical === CRM_VERTICAL ? crm : board).provision(t, s);
     },
+    seatContractBindings: seatContractBindingsOn(producer),
     // The suite ran over the wire, not around it: every verb crossed its deployment's
     // `/internal` surface. Without this, a suite that fell back to the in-process reach would
     // pass here and prove nothing about the transport.

@@ -98,7 +98,12 @@ export type PeerSpec = z.infer<typeof peerSpec>;
  * it, and a widened offer shows in the permission diff of the pull request that widens it.
  *
  * `contract` is held to the canonical `@<owner>/<name>@<major>` spelling by the module manifest.
- * An offer that serves events only admits no call, so it carries no entry.
+ *
+ * `events` is the exported event types that are members of the contract (D-89, row 14 step 2). A
+ * read releases one of them to an install bound for the contract only when this list, which the
+ * scope's running code declares, names it: the directory says which member a type is, but a marker
+ * can outlive the offer, and the scope may not run the version the directory read. An offer that
+ * serves events only names no operation, so it admits no call.
  *
  * `copied` is the event types that carry an offered entity on (K-75). The module manifest holds each to
  * the entity as its ordering key, so a receiver that asks for order gets one entity's events in order.
@@ -107,7 +112,6 @@ export const offerSpec = z.object({
   contract: z.string().min(1),
   operations: z
     .array(z.string().min(1))
-    .min(1, { message: 'an offer entry names at least one operation' })
     .max(PEER_OPERATIONS_MAX)
     .refine(noDuplicates, { message: 'an offer lists each operation at most once' }),
   permissions: z
@@ -115,6 +119,10 @@ export const offerSpec = z.object({
     .max(PEER_PERMISSIONS_MAX)
     .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
   copied: z.array(eventType).min(1).optional(),
+  events: z.array(eventType).min(1).optional(),
+}).refine((o) => o.operations.length > 0 || (o.events?.length ?? 0) > 0, {
+  message: 'an offer entry names at least one operation or event',
+  path: ['operations'],
 });
 export type OfferSpec = z.infer<typeof offerSpec>;
 

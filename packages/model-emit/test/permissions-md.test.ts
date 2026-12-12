@@ -110,4 +110,23 @@ describe('renderPermissionsMd', () => {
     expect(render({ operations: ['desk/open'], permissions: ['ticket:delete'] })).toThrow(/offer `@acme\/desk\.ticket@1` → `ticket:delete`/);
     expect(render({ operations: ['desk/gone'], permissions: ['ticket:write'] })).toThrow(/operation `desk\/gone` \(not registered\)/);
   });
+
+  it('shows each event member an offer releases with the read key it skips, and refuses one the module does not export (D-89)', () => {
+    const offering = (events: string[]) => [
+      {
+        ...modules[0]!,
+        manifest: {
+          ...modules[0]!.manifest,
+          events: { exports: [{ type: 'desk.ticket-opened', schemaVersion: 1, readPermission: 'ticket:read' }] },
+          offers: [{ contract: '@acme/desk.ticket@1', operations: [], permissions: [], events }],
+        },
+      },
+    ];
+    const render = (events: string[]) => () =>
+      renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: offering(events), roles, entityGrants } });
+    expect(render(['desk.ticket-opened'])()).toContain(
+      '| `@acme/desk.ticket@1` | `desk` | — none — | — none — | `desk.ticket-opened` (without `ticket:read`) |',
+    );
+    expect(render(['desk.ticket-closed'])).toThrow(/offer `@acme\/desk\.ticket@1` → event `desk\.ticket-closed` \(not exported\)/);
+  });
 });

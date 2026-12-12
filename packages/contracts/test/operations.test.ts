@@ -875,7 +875,7 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
   });
   const served = (operation: string) => ({ operation, input: {}, output: {} });
 
-  it('reads each offer’s operations and their keys off the model; an events-only offer admits no call', () => {
+  it('reads each offer’s operations and their keys off the model; an events-only offer admits no call and names its events', () => {
     expect(
       offersDeclaredBy(operations, {
         offers: {
@@ -884,7 +884,10 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
         },
       }),
     ).toEqual({
-      offers: [{ contract: '@acme/directory.person@1', operations: ['person/get', 'person/list'], permissions: ['customer:manage'] }],
+      offers: [
+        { contract: '@acme/directory.changes@1', operations: [], permissions: [], events: ['person.changed'] },
+        { contract: '@acme/directory.person@1', operations: ['person/get', 'person/list'], permissions: ['customer:manage'] },
+      ],
     });
     expect(() =>
       offersDeclaredBy(operations, { offers: { '@acme/directory.person@1': { operations: { gone: served('person/delete') } } } }),
@@ -909,6 +912,7 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
     expect(manifest([entry, entry]).success).toBe(false);
     expect(manifest([{ ...entry, contract: 'directory.person' }]).success).toBe(false);
     expect(manifest([{ ...entry, operations: [] }]).success).toBe(false);
+    expect(manifest([{ ...entry, operations: [], events: ['person.changed'] }]).success).toBe(true);
     // K-75: what carries an offered entity on is sent in order per entity.
     const copied = [{ ...entry, copied: ['person.changed'] }];
     const changed = { type: 'person.changed', schemaVersion: 1 };

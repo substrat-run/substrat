@@ -3506,7 +3506,9 @@ export function eventPayloadSchemasOf(
  * declares (`appContractsOf`): for each offered contract, the operations serving its members and
  * the keys those operations check, read off their declarations as `peersDeclaredBy` reads a
  * peer's. The list an offered entity's copies start from is one of them (K-75), and `copied` names
- * the events that carry the entity on. An offer serving only events admits no call and is left out.
+ * the events that carry the entity on. `events` is the exported types that are the offer's event
+ * members, which a read checks before it releases one to a bound install. An offer serving only
+ * events names no operation, so it admits no call.
  *
  * ```ts
  * export const todoManifest = { …, ...peersDeclaredBy(…), ...offersDeclaredBy(todoOperations, todoContracts) };
@@ -3515,20 +3517,29 @@ export function eventPayloadSchemasOf(
 export function offersDeclaredBy(
   operations: Readonly<Record<string, object>>,
   contracts: Pick<EmittedAppContracts, 'offers'>,
-): { offers: { contract: string; operations: string[]; permissions: string[]; copied?: string[] }[] } {
+): { offers: { contract: string; operations: string[]; permissions: string[]; copied?: string[]; events?: string[] }[] } {
   const offers = Object.entries(contracts.offers ?? {})
     .sort(([a], [b]) => a.localeCompare(b))
     .flatMap(([contract, offer]) => {
       const served = [...Object.values(offer.operations ?? {}), ...Object.values(offer.entities ?? {}).map((e) => e.list)];
       const named = [...new Set(served.map((o) => o.operation))].sort();
-      if (named.length === 0) return [];
+      const events = [...new Set(Object.values(offer.events ?? {}).map((e) => e.type))].sort();
+      if (named.length === 0 && events.length === 0) return [];
       const unknown = named.filter((op) => !(op in operations));
       if (unknown.length > 0) {
         throw new Error(`offersDeclaredBy: ${contract} is served by ${unknown.join(', ')}, which this module does not declare`);
       }
       const permissions = permissionsUsedBy(Object.fromEntries(named.map((op) => [op, operations[op]!])));
       const copied = Object.values(offer.entities ?? {}).flatMap((e) => Object.values(e.events).flat().map((event) => event.type));
-      return [{ contract, operations: named, permissions, ...(copied.length ? { copied: [...new Set(copied)].sort() } : {}) }];
+      return [
+        {
+          contract,
+          operations: named,
+          permissions,
+          ...(copied.length ? { copied: [...new Set(copied)].sort() } : {}),
+          ...(events.length ? { events } : {}),
+        },
+      ];
     });
   return { offers };
 }
