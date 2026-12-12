@@ -17,7 +17,7 @@
  *
  * Held, as the router is today (RFC §6.4), every call fails and is retried, and nothing is carried.
  */
-import { relayAnswer, relaySubscribedTypes, relaySubscriber, type RelayAnswer, type RelayHandoff, type SupervisorRelaySender } from '@substrat-run/contracts';
+import { relayAnswer, relayOfferedTypes, relaySubscribedTypes, relaySubscriber, type RelayAnswer, type RelayHandoff, type SupervisorRelaySender } from '@substrat-run/contracts';
 import { DeliveryFailure, type RelayRouter } from '@substrat-run/kernel';
 
 /** The router's entrypoint, as the binding reaches it. The answers are read as unknown and parsed. */
@@ -51,7 +51,13 @@ export function supervisorRelayRouter(binding: SupervisorRelayBinding): RelayRou
       const listed = relaySubscriber.array().safeParse(outcome.subscribers);
       if (!listed.success) throw new DeliveryFailure("the router's subscribers answer did not parse", { status: 502 });
       const types = relaySubscribedTypes.safeParse(outcome.types);
-      return listed.data.map((s) => ({ app: s.app, ...(types.success && types.data[s.app] ? { types: types.data[s.app]! } : {}) }));
+      // D-89: absent from a router built before it, and then none is taken as a contract's member.
+      const offered = relayOfferedTypes.safeParse(outcome.offered);
+      return listed.data.map((s) => ({
+        app: s.app,
+        ...(types.success && types.data[s.app] ? { types: types.data[s.app]! } : {}),
+        ...(offered.success && offered.data[s.app]?.length ? { offered: offered.data[s.app]! } : {}),
+      }));
     },
     async forward(tenantId, handoff): Promise<RelayAnswer> {
       const outcome = await binding.relay({ tenantId, scopeId: handoff.message.scopeId } as SupervisorRelaySender, handoff);

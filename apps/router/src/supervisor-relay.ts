@@ -5,6 +5,7 @@ import {
   supervisorRelaySender,
   verticalSlug,
   type PeerCaller,
+  type OfferedMember,
   type RelaySubscriber,
 } from '@substrat-run/contracts';
 import { createRelaySubscribersReader, type RelaySubscribersRow } from '@substrat-run/adapter-cloudflare/routing';
@@ -92,7 +93,7 @@ export function supervisorRelayAdmission(setting: string | undefined, rawProps: 
  * What the subscribers entrypoint answers: the subscribing apps, or a failure the sending broker
  * retries (a refused caller included: its standing can change, as a peer caller's can).
  */
-export type SupervisorSubscribersOutcome = { ok: true; subscribers: RelaySubscriber[]; types?: Record<string, string[]> } | { ok: false; status: number; message: string };
+export type SupervisorSubscribersOutcome = { ok: true; subscribers: RelaySubscriber[]; types?: Record<string, string[]>; offered?: Record<string, OfferedMember[]> } | { ok: false; status: number; message: string };
 
 /**
  * A sending broker's `subscribers` over the supervisor's transport (K-74, #3491): which apps of its
@@ -136,5 +137,5 @@ export async function handleSupervisorSubscribers(
           : `'${props.data.app}' relays nothing from a scope that is not a live primary install (${row.caller.state}${row.caller.status ? `, ${row.caller.status}` : ''})`,
     };
   }
-  return { ok: true, subscribers: row.subscribers, types: row.types };
+  return { ok: true, subscribers: row.subscribers, types: row.types, ...(row.offered ? { offered: row.offered } : {}) };
 }

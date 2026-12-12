@@ -96,6 +96,7 @@ export function relayEdgeReceiver(
           consumer: edge.app,
           message,
           ...(subscription.types ? { due: subscription.types } : {}),
+          ...(subscription.offered && subscription.offered.length > 0 ? { offered: subscription.offered } : {}),
         });
         if (exported.outcome === 'unexported') return;
         if (exported.outcome === 'paused') throw new Error(`paused: '${edge.app}' lacks ${exported.missing.join(', ')}`);
