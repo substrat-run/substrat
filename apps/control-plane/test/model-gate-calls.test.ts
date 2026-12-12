@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Instant, ModelUsageLine, Scope, Tenant } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { gateBudgetFigure, gateRecord, gateScope, type ModelGateCallsDeps } from '../src/model-gate-calls.js';
+import { modelGateUploadOptions } from '../src/worker.js';
 
 const [t, s, other] = [ulid(), ulid(), ulid()];
 const app = 'todo';
@@ -186,5 +187,15 @@ describe('budget(tenantId, app)', () => {
     await expect(gateBudgetFigure(deps().d, 'acme', app)).rejects.toThrow();
     await expect(gateBudgetFigure(deps().d, t, 'Not An App')).rejects.toThrow();
     await expect(gateBudgetFigure(deps({ figure: async () => Promise.reject(new Error('down')) }).d, t, app)).rejects.toThrow(/down/);
+  });
+});
+
+describe('the model gate a store script is bound to (D-99)', () => {
+  it('names the gate to the store ensurer only where the setting names a Worker service', () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(modelGateUploadOptions({ MODEL_GATE_SERVICE: ' substrat-vertical-egress-test ' })).toEqual({ models: { service: 'substrat-vertical-egress-test' } });
+    for (const value of [undefined, ' ', 'https://exit']) expect(modelGateUploadOptions({ MODEL_GATE_SERVICE: value })).toEqual({});
+    expect(warned).toHaveBeenCalledTimes(1);
+    warned.mockRestore();
   });
 });

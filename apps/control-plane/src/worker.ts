@@ -1326,6 +1326,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   EGRESS_GATE_SERVICE?: string;
   /**
+   * D-97, D-99: the exit's service name, whose `ModelGate` entrypoint a store driver's `EMBED`
+   * reaches. Set, every store script whose driver's registration declares `embeddings` and serves the
+   * script's app is built with `SUBSTRAT_STORE_MODELS`, a binding to the gate naming the app and the
+   * driver (`models` on the store ensurer), and the fleet rebuild gives it to the scripts already
+   * standing. Unset, the default, binds nothing and no wrangler config sets it. Deploy the exit first:
+   * the entrypoint must exist before a script binds to it.
+   */
+  MODEL_GATE_SERVICE?: string;
+  /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
    * is off. Production installs only, and only where the scope's drain object can ship the lake.
@@ -2403,6 +2412,25 @@ export function egressGateUploadOptions(env: Pick<Env, 'EGRESS_GATE_SERVICE'>): 
 let egressGateRefusalLogged = false;
 
 /**
+ * D-99: the model gate's service for the store scripts, given only when the setting names a service
+ * the way a Worker is named. Blank is unset; a malformed name binds nothing and says so once.
+ */
+export function modelGateUploadOptions(env: Pick<Env, 'MODEL_GATE_SERVICE'>): { models?: { service: string } } {
+  const service = env.MODEL_GATE_SERVICE?.trim();
+  if (!service) return {};
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) {
+    if (!modelGateRefusalLogged) {
+      modelGateRefusalLogged = true;
+      console.warn('No store script is given the model gate binding: MODEL_GATE_SERVICE is not a Worker service name.');
+    }
+    return {};
+  }
+  return { models: { service } };
+}
+
+let modelGateRefusalLogged = false;
+
+/**
  * #3491: the broker relay's transport, given only when the setting names a service the way a Worker
  * is named. Blank is unset; a malformed name binds nothing and says so once.
  */
@@ -2551,6 +2579,8 @@ function storeEnsurerOptionsOf(env: Env) {
       apiToken,
       callerPublicKeys: keys.caller,
       platformPublicKeys: keys.platform,
+      // D-99: off unless set; no wrangler config sets it.
+      ...modelGateUploadOptions(env),
     };
   };
 }

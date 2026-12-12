@@ -589,7 +589,10 @@ the caller.
   characters); `null` or absent means the platform's default. Strict: a request never names a
   tenant.
 - `modelGateProps` — the app and the driver, which only an upload sets on the store script's
-  binding (`STORE_MODELS_BINDING` to the exit's `MODEL_GATE_ENTRYPOINT`).
+  binding (`STORE_MODELS_BINDING` to the exit's `MODEL_GATE_ENTRYPOINT`). The upload sets it only
+  for a driver whose registration (`storeDriverRegistration` in `deploy.ts`) lists `embeddings` in
+  its `capabilities` (`STORE_DRIVER_CAPABILITIES`; `storeDriverHoldsCapability` asks), and the
+  store entry hands that driver `EMBED`, never the binding.
 - `modelGateClaim` — the tenant, scope and app, read from the object name the store entry
   verified, never from the driver.
 - `EmbedAnswer` — answered: the `model` that ran (its catalog id), its `dimensions`, one

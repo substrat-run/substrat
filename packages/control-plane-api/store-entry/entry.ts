@@ -25,9 +25,14 @@
  * Inside the object, a call passes the fence (`fence.ts`, D-71) before it reaches the driver: an
  * object a deletion path has fenced refuses it, whenever it was signed. The fence is held in this
  * object, so it holds in front of any driver and behind any router.
+ *
+ * The driver's env also holds the capabilities its registration declares and the upload switched on
+ * (`capabilities.ts`, D-99), each bound to the name check 5 verified: on every call the fence admits
+ * to the driver, and from the stored name on an alarm.
  */
 import { DurableObject } from 'cloudflare:workers';
 import * as driverModule from '__SUBSTRAT_STORE_DRIVER__';
+import { storeCapabilities, type StoreCapabilities } from './capabilities.js';
 import { callThroughFence, storeObjectFence, type StoreObjectFence } from './fence.js';
 import { STORE_OBJECT_BINDING, STORE_RESERVED_BINDING_PREFIX } from './names.js';
 import {
@@ -67,15 +72,21 @@ async function verified(request: Request, env: StoreEntryEnv): Promise<Extract<V
 export class SubstratStoreObject extends DurableObject<StoreEntryEnv> {
   #driver: DriverObject | undefined;
   #fence: StoreObjectFence | undefined;
+  #capabilities: StoreCapabilities | undefined;
 
   #fenceOf(): StoreObjectFence {
     this.#fence ??= storeObjectFence(this.ctx.storage);
     return this.#fence;
   }
 
+  #capabilitiesOf(): StoreCapabilities {
+    this.#capabilities ??= storeCapabilities(this.env, this.ctx);
+    return this.#capabilities;
+  }
+
   /** Constructed once per object instance, on first use, so the driver keeps its in-memory state. */
   #driverObject(): DriverObject {
-    this.#driver ??= new Driver(this.ctx, driverEnvOf(this.env));
+    this.#driver ??= new Driver(this.ctx, { ...driverEnvOf(this.env), ...this.#capabilitiesOf().driverEnv });
     return this.#driver;
   }
 
@@ -85,9 +96,10 @@ export class SubstratStoreObject extends DurableObject<StoreEntryEnv> {
     const ns = this.env[STORE_OBJECT_BINDING];
     if (!this.ctx.id.equals(ns.idFromName(call.envelope.name))) return new Response('unauthorized: object', { status: 401 });
     if (!spendStoreNonce(this.ctx.storage, call.envelope, Math.floor(Date.now() / 1000))) return refusal(spentNonce);
-    const answer = await callThroughFence(this.#fenceOf(), call, (body) =>
-      this.#driverObject().fetch(new Request(request.url, { method: 'POST', headers: storeDriverHeaders(call.envelope), body })),
-    );
+    const answer = await callThroughFence(this.#fenceOf(), call, (body) => {
+      this.#capabilitiesOf().bind(call.envelope.name);
+      return this.#driverObject().fetch(new Request(request.url, { method: 'POST', headers: storeDriverHeaders(call.envelope), body }));
+    });
     return answer instanceof Response ? answer : refusal(answer);
   }
 
@@ -96,6 +108,7 @@ export class SubstratStoreObject extends DurableObject<StoreEntryEnv> {
     const fence = this.#fenceOf();
     if (!(await fence.admitAlarm())) return;
     try {
+      this.#capabilitiesOf().bindStored();
       const driver = this.#driverObject();
       if (typeof driver.alarm === 'function') await driver.alarm(alarmInfo);
     } finally {

@@ -14,7 +14,10 @@ tracking: ["#2500"]
 > **Decided by the owner on 2026-12-12.** It is how a store driver reaches
 > the model gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md),
 > for K-57's external semantic index. The paragraphs marked as this record's own rules are
-> implementation rules proposed with this record and ratified with it. Nothing of it is built.
+> implementation rules proposed with this record and ratified with it. The registration's
+> `capabilities` and the store entry's `EMBED` are on `main`, behind the control plane's switch
+> `MODEL_GATE_SERVICE`, which is unset, and no registration declares a capability yet; what is built
+> is in [target-architecture.md](../target-architecture.md) §2, and only there.
 
 **A store driver may be handed a named platform capability, and only one its registration declares,
 because otherwise it cannot reach a model at all.** K-57 puts an external semantic index in a store

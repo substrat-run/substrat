@@ -21,13 +21,29 @@ import { storeScriptAsUploaded } from '../../../tools/workerd-as-uploaded.mjs';
  * to the id of the name it was addressed by, so a valid envelope for another name does not
  * open it, a used object or a fresh one. The driver is handed the exact body the entry verified,
  * and an env without the entry's own bindings. A body over STORE_CALL_MAX_BYTES is 413 at the entry
- * and at the object (#2811), before the driver is reached.
+ * and at the object (#2811), before the driver is reached. D-99: with the model gate's binding the
+ * driver finds `EMBED`, bound to the verified name, and never the binding.
  */
 
 const SCRIPT = scopeStoreScriptName('docs', 'counter');
 const NAME = scopeStoreObjectName('01JTESTATTACHTENANT000000A', 'docs', '01J00000000000000000000S01', 'GRAPH');
 const OTHER = scopeStoreObjectName('01JTESTATTACHTENANT000000A', 'docs', '01J00000000000000000000S02', 'GRAPH');
 const FRESH = scopeStoreObjectName('01JTESTATTACHTENANT000000A', 'docs', '01J00000000000000000000S03', 'GRAPH');
+
+/**
+ * The model gate's stand-in: it records each claim, the texts, the model and the binding's props, and
+ * answers two float32 values per text. `GET /` answers what it recorded.
+ */
+const GATE = `import { WorkerEntrypoint } from 'cloudflare:workers';
+const seen = [];
+export class ModelGate extends WorkerEntrypoint {
+  async embed(claim, request) {
+    seen.push({ claim, texts: request.texts, model: request.model, props: this.ctx.props });
+    const n = request.texts.length;
+    return { ok: true, model: 'cloudflare:@cf/baai/bge-m3', dimensions: 2, vectors: Float32Array.from({ length: n * 2 }, (_, i) => i + 0.5), usage: { texts: n, bytes: 0, inputTokens: null } };
+  }
+}
+export default { fetch: () => Response.json(seen) };`;
 
 let mf: Miniflare;
 let callerKey = '';
@@ -58,6 +74,15 @@ beforeAll(async () => {
       contents: readFileSync(path),
     }));
   const modules = modulesOf(uploaded.modules);
+  // The same script built with the model gate's binding (D-99): only its bindings differ.
+  const gated = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href), {
+    driverMain: 'store-entry/counter.ts',
+    className: 'CounterStore',
+    script: SCRIPT,
+    callerPublicKeys: [caller.publicKey],
+    platformPublicKeys: [platform.publicKey],
+    models: { service: 'gate', app: 'docs', driver: 'counter' },
+  });
   mf = new Miniflare({
     workers: [
       {
@@ -105,6 +130,18 @@ beforeAll(async () => {
         durableObjects: { [uploaded.binding]: { className: uploaded.className, useSQLite: true } },
       },
       {
+        name: 'models',
+        modules,
+        compatibilityDate,
+        compatibilityFlags: gated.compatibilityFlags,
+        bindings: gated.text,
+        serviceBindings: Object.fromEntries(
+          Object.entries(gated.services).map(([binding, { service, entrypoint, props }]) => [binding, { name: service, entrypoint, props }]),
+        ),
+        durableObjects: { [gated.binding]: { className: gated.className, useSQLite: true } },
+      },
+      { name: 'gate', modules: true, script: GATE, compatibilityDate },
+      {
         // Addresses the store's object class directly, under an id of its own choosing.
         name: 'probe',
         modules: true,
@@ -115,6 +152,18 @@ beforeAll(async () => {
         } }`,
         compatibilityDate,
         durableObjects: { SUBSTRAT_STORE: { className: uploaded.className, scriptName: 'store', useSQLite: true } },
+      },
+      {
+        // The same, onto the objects of the store uploaded with the model gate's binding.
+        name: 'models-probe',
+        modules: true,
+        script: `export default { async fetch(request, env) {
+          const name = new URL(request.url).searchParams.get('name') ?? '';
+          const object = env.SUBSTRAT_STORE.get(env.SUBSTRAT_STORE.idFromName(name));
+          return object.fetch(new Request(request.url, { method: 'POST', headers: request.headers, body: await request.arrayBuffer() }));
+        } }`,
+        compatibilityDate,
+        durableObjects: { SUBSTRAT_STORE: { className: gated.className, scriptName: 'models', useSQLite: true } },
       },
     ],
   });
@@ -137,7 +186,7 @@ interface Call {
   headers?: (issued: { header: string; signature: string }) => Record<string, string>;
   /** The actor it signs (K-67). Unset, the one the audience has of its own: `app` or `platform`. */
   actor?: ScopeStoreActor;
-  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported';
+  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported' | 'models';
 }
 
 async function call(c: Call = {}): Promise<{ status: number; text: string }> {
@@ -640,4 +689,113 @@ describe('a fenced object', () => {
     });
     return { status: res.status, text: await res.text() };
   };
+});
+
+/**
+ * The `embeddings` capability (D-99), on the counter behind an entry uploaded with the model gate's
+ * binding. Each object here is its own scope, so the gate's record tells them apart.
+ */
+describe('EMBED, bound to the verified name', () => {
+  const TENANT = '01JTESTATTACHTENANT000000A';
+  const objectFor = (scope: string) => scopeStoreObjectName(TENANT, 'docs', scope, 'GRAPH');
+  type Seen = { claim: { tenantId: string; scopeId: string; app: string }; texts: string[]; model: unknown; props: unknown };
+  const gateSaw = async () => (await (await mf.getWorker('gate')).fetch('http://gate/')).json() as Promise<Seen[]>;
+  const on = (name: string, op: string, input?: unknown) =>
+    call({ worker: 'models', name, op, body: JSON.stringify({ operation: op, input, objectName: name }) });
+  const resultOf = (answer: { text: string }) => (JSON.parse(answer.text) as { result: unknown }).result;
+  /** Lose the object's instance, and what it held in memory, as an eviction does. */
+  const evict = (name: string) =>
+    call({ worker: 'models', name, op: 'substrat.selfcheck', aud: 'platform', key: platformKey, body: JSON.stringify({ operation: 'substrat.selfcheck', input: { abort: true }, objectName: name }) }).catch(() => undefined);
+  /** What the alarm `arm-embed` set got, once it has run. */
+  const alarmEmbed = async (name: string) => {
+    for (let i = 0; i < 100; i++) {
+      const seen = resultOf(await on(name, 'alarm-embed'));
+      if (seen !== null) return seen;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error('the alarm did not run');
+  };
+  /** Once the gate has the claim the alarm `arm-embed` set on `scope`'s object made. */
+  const alarmClaimed = (scope: string) =>
+    expect.poll(async () => (await gateSaw()).filter((s) => s.texts[0] === 'alarm' && s.claim.scopeId === scope).length, { timeout: 5000, interval: 50 }).toBe(1);
+  /** What the gate saw of these scopes. */
+  const claimsOf = async (...scopes: string[]) => (await gateSaw()).filter((s) => scopes.includes(s.claim.scopeId));
+
+  it("gives the driver EMBED, never the gate's binding, and a call claims the scope of the object's verified name", async () => {
+    const name = objectFor('01J00000000000000000000E01');
+    expect(resultOf(await on(name, 'env'))).toEqual(['EMBED']);
+    expect(resultOf(await on(name, 'embed', { texts: ['alpha', 'beta'] }))).toEqual({
+      ok: true,
+      model: 'cloudflare:@cf/baai/bge-m3',
+      dimensions: 2,
+      float32: true,
+      values: [0.5, 1.5, 2.5, 3.5],
+    });
+    expect((await gateSaw()).filter((s) => s.claim.scopeId === '01J00000000000000000000E01')).toEqual([
+      {
+        claim: { tenantId: TENANT, scopeId: '01J00000000000000000000E01', app: 'docs' },
+        texts: ['alpha', 'beta'],
+        model: null,
+        props: { app: 'docs', driver: 'counter' },
+      },
+    ]);
+    // Uploaded without the binding, the driver finds no EMBED.
+    expect(resultOf(await call({ op: 'embed', body: JSON.stringify({ operation: 'embed', objectName: NAME }) }))).toBe('absent');
+  });
+
+  it('an alarm on an instance that has served no call binds from the stored name', async () => {
+    const name = objectFor('01J00000000000000000000E02');
+    expect((await on(name, 'embed')).status).toBe(200);
+    expect((await on(name, 'arm-embed', { after: 300 })).status).toBe(200);
+    await evict(name);
+    // Read once the gate has its call, so no call of the test binds the fresh instance first.
+    await alarmClaimed('01J00000000000000000000E02');
+    expect(await alarmEmbed(name)).toEqual({ answer: expect.objectContaining({ ok: true, float32: true }), fetchesBefore: 0 });
+  });
+
+  it('a call after a wipe writes the name back, so an alarm after an eviction still binds', async () => {
+    const name = objectFor('01J00000000000000000000E04');
+    expect((await on(name, 'embed')).status).toBe(200);
+    // The counter's wipe is deleteAll(), which takes the stored name with everything else.
+    expect((await call({ worker: 'models', name, op: 'substrat.wipe', aud: 'platform', key: platformKey })).status).toBe(200);
+    expect((await on(name, 'arm-embed', { after: 300 })).status).toBe(200);
+    await evict(name);
+    await alarmClaimed('01J00000000000000000000E04');
+    expect(await alarmEmbed(name)).toEqual({ answer: expect.objectContaining({ ok: true, float32: true }), fetchesBefore: 0 });
+  });
+
+  it('a stored name the driver rewrote binds nothing: the alarm is refused and no claim is sent', async () => {
+    const name = objectFor('01J00000000000000000000E03');
+    const other = objectFor('01J00000000000000000000E09');
+    const witness = objectFor('01J00000000000000000000E05');
+    // Every call the entry admits writes the verified name back, so the rewrite loses the instance at once.
+    await on(name, 'arm-embed', { name: other, after: 300, abort: true }).catch(() => undefined);
+    // A later alarm that does bind, so the test knows the first has run without calling its object.
+    expect((await on(witness, 'arm-embed', { after: 900 })).status).toBe(200);
+    await evict(witness);
+    await alarmClaimed('01J00000000000000000000E05');
+    expect(await alarmEmbed(name)).toEqual({ answer: expect.objectContaining({ ok: false, status: 503, code: 'not-offered' }), fetchesBefore: 0 });
+    expect(await claimsOf('01J00000000000000000000E03', '01J00000000000000000000E09')).toEqual([]);
+  });
+
+  it('a call refused at check 5 binds nothing, so the name its envelope names makes no claim', async () => {
+    const name = objectFor('01J00000000000000000000E06');
+    const named = objectFor('01J00000000000000000000E07');
+    const witness = objectFor('01J00000000000000000000E08');
+    // The stored name is not one, so only a bind on the fresh instance could make the alarm claim.
+    await on(name, 'arm-embed', { name: 'not-a-name', after: 300, abort: true }).catch(() => undefined);
+    expect((await on(witness, 'arm-embed', { after: 900 })).status).toBe(200);
+    await evict(witness);
+    const body = JSON.stringify({ operation: 'embed', objectName: named });
+    const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name: named, op: 'embed', body });
+    const refused = await (await mf.getWorker('models-probe')).fetch(`https://probe/invoke?name=${encodeURIComponent(name)}`, {
+      method: 'POST',
+      headers: { 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature },
+      body,
+    });
+    expect(`${refused.status} ${await refused.text()}`).toBe('401 unauthorized: object');
+    await alarmClaimed('01J00000000000000000000E08');
+    expect(await alarmEmbed(name)).toEqual({ answer: expect.objectContaining({ ok: false, status: 503, code: 'not-offered' }), fetchesBefore: 0 });
+    expect(await claimsOf('01J00000000000000000000E06', '01J00000000000000000000E07')).toEqual([]);
+  });
 });

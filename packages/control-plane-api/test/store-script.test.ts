@@ -2,7 +2,14 @@ import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
 import { STORE_DRIVER_PLATFORM_REPOSITORY, storeDriverReleaseDigest, type StoreDriverRegistration } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import type { StoreDriverApprovalRecord } from '@substrat-run/kernel';
-import { createScopeStoreEnsurer, createStoreCanaryEnsurer, STORE_BUILD_VAR, STORE_RELEASE_VAR, type StoreDriverApprovals } from '../src/store-script.js';
+import {
+  createScopeStoreEnsurer,
+  createStoreCanaryEnsurer,
+  STORE_BUILD_VAR,
+  STORE_RELEASE_VAR,
+  storePlatformFingerprint,
+  type StoreDriverApprovals,
+} from '../src/store-script.js';
 import {
   STORE_ENTRY_PYTHON_MODULE,
   STORE_ENTRY_PYTHON_VERIFIER_SOURCE,
@@ -435,5 +442,76 @@ describe('a script never moves to a release with a lower schema than the one it 
     cloudflare();
     expect(await ensurer({})(need)).toEqual({ uploaded: 1 });
     expect(await ensurer({})(need)).toEqual({ uploaded: 0 });
+  });
+});
+
+describe('the model gate binding of a store script (D-99)', () => {
+  const EMBEDDING: StoreDriverRegistration = { ...GRAPH, capabilities: ['embeddings'] };
+  const GATE = { service: 'substrat-vertical-egress' };
+  const options = (registration: StoreDriverRegistration, models?: typeof GATE) => ({
+    ...keys(),
+    drivers: [registration],
+    ...(models ? { models } : {}),
+    approvals: { ...approvalsOf(pins), registration },
+    loadRelease: async () => v1,
+  });
+  const gateOf = (put: Put) => (put.meta.bindings as { name: string }[]).find((b) => b.name === 'SUBSTRAT_STORE_MODELS');
+
+  it("is built only where the gate is named and the driver declares embeddings, its props the script's own; switching it on rebuilds the script once", async () => {
+    const cf = cloudflare();
+    await createScopeStoreEnsurer(options(GRAPH, GATE))(need);
+    await createScopeStoreEnsurer(options(EMBEDDING))(need);
+    expect(cf.puts).toHaveLength(1);
+    expect(gateOf(cf.puts[0]!)).toBeUndefined();
+    await createScopeStoreEnsurer(options(EMBEDDING, GATE))(need);
+    expect(cf.puts).toHaveLength(2);
+    expect(gateOf(cf.puts[1]!)).toEqual({
+      type: 'service',
+      name: 'SUBSTRAT_STORE_MODELS',
+      service: GATE.service,
+      entrypoint: 'ModelGate',
+      props: { app: 'acme/crm', driver: 'graph' },
+    });
+    await createScopeStoreEnsurer(options(EMBEDDING, GATE))(need);
+    expect(cf.puts).toHaveLength(2);
+  });
+
+  it("is never the canary's, whose objects belong to no app on record", async () => {
+    const cf = cloudflare();
+    await createStoreCanaryEnsurer(options(EMBEDDING, GATE))({ driver: 'graph', to: pins[0]!.sha256 });
+    expect(cf.puts).toHaveLength(1);
+    expect(gateOf(cf.puts[0]!)).toBeUndefined();
+  });
+
+  it('moves the fingerprint the fleet rebuild converges on when the gate is named, and when a capability is declared', async () => {
+    const base = { callerPublicKeys: [caller], platformPublicKeys: [platform] };
+    const off = await storePlatformFingerprint({ ...base, drivers: [EMBEDDING] });
+    expect(await storePlatformFingerprint({ ...base, drivers: [GRAPH] })).toBe(off);
+    const on = await storePlatformFingerprint({ ...base, models: GATE, drivers: [GRAPH] });
+    expect(on).not.toBe(off);
+    expect(await storePlatformFingerprint({ ...base, models: GATE, drivers: [EMBEDDING] })).not.toBe(on);
+  });
+
+  it("is not given to a script whose app the driver does not serve, and the rebuild takes it from a script whose app the driver stops serving", async () => {
+    const cf = cloudflare();
+    const other = { ...need, vertical: 'acme/billing' };
+    const both: StoreDriverRegistration = { ...EMBEDDING, verticals: ['acme/crm', 'acme/billing'] };
+    const crmOnly: StoreDriverRegistration = { ...EMBEDDING, verticals: ['acme/crm'] };
+    await createScopeStoreEnsurer(options(both, GATE))(other);
+    expect(gateOf(cf.puts[0]!)).toMatchObject({ props: { app: 'acme/billing', driver: 'graph' } });
+    await createScopeStoreEnsurer(options(crmOnly, GATE))(other);
+    expect(cf.puts).toHaveLength(2);
+    expect(gateOf(cf.puts[1]!)).toBeUndefined();
+    const base = { callerPublicKeys: [caller], platformPublicKeys: [platform], models: GATE };
+    expect(await storePlatformFingerprint({ ...base, drivers: [crmOnly] })).not.toBe(await storePlatformFingerprint({ ...base, drivers: [both] }));
+  });
+
+  it('keeps the fingerprint where a driver that declares no capability is added, or the registrations are reordered', async () => {
+    const base = { callerPublicKeys: [caller], platformPublicKeys: [platform], models: GATE };
+    const first: StoreDriverRegistration = { ...EMBEDDING, verticals: ['acme/crm', 'acme/billing'] };
+    const second: StoreDriverRegistration = { ...GRAPH, driver: 'vectors', capabilities: ['embeddings'] };
+    const plain: StoreDriverRegistration = { ...GRAPH, driver: 'ledger' };
+    const fingerprint = await storePlatformFingerprint({ ...base, drivers: [first, second] });
+    expect(await storePlatformFingerprint({ ...base, drivers: [second, plain, { ...first, verticals: ['acme/billing', 'acme/crm'] }] })).toBe(fingerprint);
   });
 });

@@ -423,6 +423,14 @@ export function storeDriverBasisAdmits(
 }
 
 /**
+ * The platform capabilities a store driver may be handed (D-99). `embeddings` reaches the model gate
+ * (D-97) and is the object `EMBED` in the driver's env.
+ */
+export const STORE_DRIVER_CAPABILITIES = ['embeddings'] as const;
+export const storeDriverCapability = z.enum(STORE_DRIVER_CAPABILITIES);
+export type StoreDriverCapability = z.infer<typeof storeDriverCapability>;
+
+/**
  * A store driver, registered in this repo (D-63/D-65): its id and its isolation basis, nothing
  * about a release. The class name, the operation catalog and the `schema` of each release are
  * facts of its approval, recorded in the control plane by the person who approved it. Strict, so a
@@ -444,6 +452,12 @@ const storeDriverRegistrationFields = z.object({
   // Optional on the wire: the CLI parses the registry a plane serves (#2813), and a plane that
   // predates this field must still parse. Absent, the platform asks for `STORE_DUMP_PAGE_MAX_BYTES`.
   dumpPageMaxBytes: z.number().int().positive().max(STORE_DUMP_PAGE_MAX_BYTES).optional(),
+  // D-99: the platform capabilities the driver may be handed. Declaring one is a reviewed change
+  // here, like the apps it serves. A script carries a capability's binding only where the platform
+  // has also switched it on, and the driver runs without it otherwise. Not part of the first-rollout
+  // attestation's digest (`storeDriverRegistrationDigest`), which names only what decides which
+  // releases may run.
+  capabilities: z.array(storeDriverCapability).readonly().optional(),
 });
 const namesItsVerticals = (registration: { isolationBasis: { kind: string }; verticals?: readonly string[] }) =>
   registration.isolationBasis.kind !== 'decisionRecord' || registration.verticals !== undefined;
@@ -457,7 +471,17 @@ export type StoreDriverRegistration = z.infer<typeof storeDriverRegistration>;
  * registry. A key this release does not know is dropped rather than refused, so a CLI keeps
  * working against a plane that has since added a field; a file a person writes stays strict.
  */
-export const servedStoreDriverRegistration = storeDriverRegistrationFields.strip().refine(namesItsVerticals, namesItsVerticalsMessage);
+export const servedStoreDriverRegistration = storeDriverRegistrationFields
+  .extend({
+    // A capability this release does not know is dropped too, for the same reason.
+    capabilities: z
+      .array(z.string())
+      .readonly()
+      .transform((names) => names.filter((name): name is StoreDriverCapability => storeDriverCapability.safeParse(name).success))
+      .optional(),
+  })
+  .strip()
+  .refine(namesItsVerticals, namesItsVerticalsMessage);
 
 /**
  * How large a page of `driver`'s dump the platform asks for: what its registration declares, and
@@ -470,6 +494,11 @@ export function storeDriverDumpPageBytes(driver: string): number {
 /** Whether a registered driver may serve `vertical`: every vertical, unless its registration names them. */
 export function storeDriverServesVertical(registration: StoreDriverRegistration, vertical: string): boolean {
   return registration.verticals === undefined || registration.verticals.includes(vertical);
+}
+
+/** Whether a registered driver may be handed `capability` (D-99): only when its registration declares it. */
+export function storeDriverHoldsCapability(registration: StoreDriverRegistration, capability: StoreDriverCapability): boolean {
+  return registration.capabilities?.includes(capability) === true;
 }
 
 /** Whether a registered driver's stores can erase a subject, so an erasure may count their answer. */

@@ -82,6 +82,11 @@ bytes at every rollout. Since D-69 they are `substrat.export-page`,
 answers it and hands the driver a plain `substrat.wipe`, so the driver needs no change, and its wipe may
 `deleteAll()`. The tombstone the entry keeps is in the object's own storage, under
 `_substrat_store_fence`, which a driver release leaves alone: the review holds that, not the entry (#2830).
+Beside it, where the script carries a capability (D-99), the entry keeps `_substrat_store_name`, the
+name it verified the object against, and writes it back on each call it admits; a driver leaves that
+key alone too.
+The registration may also declare `capabilities` (D-99): `embeddings` gives the driver `EMBED`, over the
+model gate. The graph registration declares none yet.
 The registration also declares `dumpPageMaxBytes`, the largest
 serialized page of a dump the driver takes or gives in one call. For graph it is 900 000, under
 the driver's 1 MB limit on a request with room for the envelope around a page.

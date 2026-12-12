@@ -15,7 +15,10 @@ tracking: ["#2500"]
 > gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md).
 > The owner settled its open questions the same day: the sunset length, and that an app may name its
 > own default embedding model. The paragraphs marked as this record's own rules are technical defaults
-> proposed with this record and ratified with it. Nothing of it is built.
+> proposed with this record and ratified with it. The catalog's embedding models, the platform's
+> default and the answer are on `main`, behind the model gate's switch, which is off; an app's own
+> default and a choice per install are not built. What is built is in
+> [target-architecture.md](../target-architecture.md) §8, and only there.
 
 **Embeddings run on Workers AI.** The platform hosts no model of its own.
 

@@ -18,7 +18,9 @@ tracking: ["#2500"]
 > multi-tenant service, since a shared index across tenants makes every path that erases, exports or
 > wipes a scope a filter rather than a boundary. The owner settled its open questions the same day: no
 > embedding cache beyond a scope's own index. The paragraphs marked as this record's own rules are
-> technical defaults proposed with this record and ratified with it. Nothing of it is built. No scope can be
+> technical defaults proposed with this record and ratified with it. The refusal is on `main`, in the
+> model gate behind its switch, which is off; what is built is in
+> [target-architecture.md](../target-architecture.md) §8, and only there. No scope can be
 > provisioned in `eu` or `us` yet (K-32), so today the rule refuses nobody; it holds from the day one can.
 
 **K-57 holds: a model call stays within the scope's jurisdiction.** A *model row* is a row of D-59's

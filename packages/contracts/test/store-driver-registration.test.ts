@@ -4,8 +4,10 @@ import {
   STORE_DRIVER_PLATFORM_REPOSITORY,
   STORE_DRIVERS,
   normalizeStoreDriverRepositoryUrl,
+  servedStoreDriverRegistration,
   storeDriverBasisAdmits,
   storeDriverErasesSubjects,
+  storeDriverHoldsCapability,
   storeDriverIsolationBasis,
   storeDriverRegistration,
   storeDriverRepositoryIsPlatformRepository,
@@ -56,6 +58,17 @@ describe('store driver registration isolation basis (D-65)', () => {
     const graph = STORE_DRIVERS.find((d) => d.driver === 'graph')!;
     expect(storeDriverErasesSubjects(graph)).toBe(false);
     expect(storeDriverErasesSubjects({ driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 1000 })).toBe(true);
+  });
+
+  it('declares only a capability the platform names, and holds only what it declares (D-99)', () => {
+    // The graph row declares none: a driver is handed a capability from the commit that turns it on.
+    const registration = STORE_DRIVERS.find((d) => d.driver === 'graph')!;
+    expect(storeDriverHoldsCapability(registration, 'embeddings')).toBe(false);
+    expect(storeDriverRegistration.safeParse({ ...registration, capabilities: ['chat'] }).success).toBe(false);
+    const declared = storeDriverRegistration.parse({ ...registration, capabilities: ['embeddings'] });
+    expect(storeDriverHoldsCapability(declared, 'embeddings')).toBe(true);
+    // A plane serves what it holds; a capability this release does not know is dropped, not refused.
+    expect(servedStoreDriverRegistration.parse({ ...registration, capabilities: ['embeddings', 'later'] }).capabilities).toEqual(['embeddings']);
   });
 
   it('normalizes only the platform repo identity and refuses mirrors and look-alikes', () => {
