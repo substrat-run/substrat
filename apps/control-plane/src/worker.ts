@@ -840,14 +840,12 @@ function scopeWakeAnswerFor(env: Env) {
  * events it left and those the backstop would have shipped (`overdueEvents`).
  */
 /**
- * Target architecture §11: the columns the bound events stream was provisioned with. `trace_id` is
- * written only with `LAKE_EVENTS_TRACE_ID=on`, set in the deploy that binds a stream recreated from
- * the current `outbox-stream-schema.generated.json`: a stream created before the column refuses a
- * row that carries it, and the drain would stall on every scope.
+ * Target architecture §11: the columns the bound events stream was provisioned with. Every stream a
+ * control plane binds was recreated from the `outbox-stream-schema.generated.json` that carries
+ * `trace_id` (D-92), so the drain writes it into every row. A stream created before the column refuses
+ * a row that carries it: binding one would stall the drain on every scope.
  */
-function eventRowShapeOf(env: Pick<Env, 'LAKE_EVENTS_TRACE_ID'>): EventRowShape {
-  return { traceId: env.LAKE_EVENTS_TRACE_ID === 'on' };
-}
+const EVENT_ROW_SHAPE: EventRowShape = { traceId: true };
 
 /**
  * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
@@ -871,7 +869,7 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
   if (!owner && !handedOver && scopeWakeAnswerFor(env).events !== 'scope') return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
+  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1183,13 +1181,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * kicked drain.
    */
   LAKE_PAYLOAD_SEAL?: string;
-  /**
-   * Target architecture §11: `on` once the bound events stream was recreated from the schema that
-   * carries `trace_id`, so the drain writes the call's trace id into the lake, and a trace read finds
-   * a trace's events there by it (`traceEvents`). Unset, the drain writes the shape every earlier
-   * stream has (`eventRowShapeOf`) and the trace read finds the lake's events through its lines alone.
-   */
-  LAKE_EVENTS_TRACE_ID?: string;
   /**
    * #3464: `fresh-only` or `adopt-oldest` makes every seal first open a canary the directory keeps, so
    * a SecretBox holding another key than the directory's refuses to write (as no key does) instead of
@@ -6458,7 +6449,7 @@ export default {
         // skipped: the host's own scope namespace is the placeholder, and a drain over it
         // would read nothing and report a fleet with no events as drained.
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
-          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, eventRowShapeOf(env)), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
+          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, EVENT_ROW_SHAPE), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
           : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
@@ -8207,8 +8198,8 @@ export default {
         // D-85: the container pass ledger, off unless the environment turns it on.
         ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),
         // Target §11: the trace read finds a trace's events in the lake by their trace id, which the
-        // drain writes only into a stream provisioned with the column: the same setting gates both.
-        traceEvents: eventRowShapeOf(env).traceId ? 'lake' : undefined,
+        // drain writes into every row (`EVENT_ROW_SHAPE`).
+        traceEvents: 'lake',
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The
