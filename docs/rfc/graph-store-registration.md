@@ -78,7 +78,10 @@ from the vertical catalog. The platform's `RESERVED_STORE_OPERATIONS`, including
 bytes at every rollout. Since D-69 they are `substrat.export-page`,
 `substrat.stage-page`, `substrat.commit-stage`, `substrat.discard-stage`, `substrat.size`,
 `substrat.wipe`, `substrat.erase` and `substrat.selfcheck` (#2814): a dump moves in pages, and `substrat.export` and
-`substrat.import` are gone. A deletion's `substrat.fence` (D-71) is not on that list: the store entry
+`substrat.import` are gone. Since D-100 the list also names `substrat.read-settings` and
+`substrat.write-settings`, which every driver answers, with 404 `settings_unknown` for a namespace it does
+not take. The canary asks them only of a release whose approval records a settings fact: one approved
+before D-100, or taking no namespace, is sent neither. A deletion's `substrat.fence` (D-71) is not on that list: the store entry
 answers it and hands the driver a plain `substrat.wipe`, so the driver needs no change, and its wipe may
 `deleteAll()`. The tombstone the entry keeps is in the object's own storage, under
 `_substrat_store_fence`, which a driver release leaves alone: the review holds that, not the entry (#2830).

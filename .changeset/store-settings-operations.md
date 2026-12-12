@@ -1,0 +1,11 @@
+---
+'@substrat-run/contracts': minor
+'@substrat-run/kernel': minor
+'@substrat-run/contract-tests': minor
+'@substrat-run/control-plane-api': minor
+---
+
+Two reserved store operations hand a store driver a settings document for one of its namespaces (D-100): `substrat.read-settings` (`{ namespace }` → `{ document, revision, status? }`) and `substrat.write-settings` (`{ namespace, document, ifRevision }` → `{ revision, changed }`, a compare-and-set on the sha256 of the document's bytes). `RESERVED_STORE_OPERATIONS` names them, so a store entry admits them from the platform alone; `store-settings.ts` holds their shapes, the refusal codes (`settings_unknown` 404, `settings_conflict` 409 with the revision stored now, `settings_refused` 422), the reserved dump table `_substrat_settings`, `checkSettingsDocument` (well-formed UTF-8, a lone surrogate spelled as an escape refused too, no byte order mark, a JSON object, no key named twice, at most 32 levels and 16 KiB) and `settingsRevision`. `substrat.selfcheck` may answer `settings`.
+The kernel's `callReservedStoreOperation` checks a document before it is signed, and refuses as a 502 an answer whose revision is not the digest of its document, or a `settings_conflict` whose body names no revision, or names the `ifRevision` sent or the digest of the document sent, since neither is a conflict.
+The store entry's fence refuses `substrat.write-settings` on a fenced object and lets a settings read through; the regenerated entry admits both names.
+**Every store driver must now answer both names.** The runner suite's new check, which runs for every driver, sends both for a namespace the driver does not take and expects 404 `settings_unknown`, and a `substrat.selfcheck` that names only the namespaces the driver takes; a driver that takes no namespace answers `settings_unknown` to both for every namespace, and names none. A driver whose suite passed before fails that check until it does. With the fixture's new optional `settings` hook the suite holds the driver to the whole contract, the `_substrat_settings` table in the dump and the size included. `settingsFixtureRunner` and `SettingsFixtureStore` are a driver that takes one namespace; the counter takes none.

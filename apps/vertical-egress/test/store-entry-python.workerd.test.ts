@@ -9,6 +9,7 @@ import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateScopeStoreKeyPair, issueScopeStoreEnvelope, type ScopeStoreActor } from '@substrat-run/contracts/scope-store-envelope';
 import { withPythonStoreEntry } from '@substrat-run/control-plane-api';
+import { expectFencedSettings, expectSettingsContract, SETTINGS_UNKNOWN } from './store-settings-contract.js';
 
 /**
  * The fence (D-71) on the Python entry, running: the entry and the counter driver as the upload builds
@@ -30,6 +31,9 @@ import { withPythonStoreEntry } from '@substrat-run/control-plane-api';
  * D-99: a second store worker is the same upload with the model gate's binding, in front of a stand-in
  * gate that records each claim. Its driver finds `EMBED`, bound to the verified name, and reads the
  * answer's Float32Array with one `to_bytes()`.
+ *
+ * D-100: a third store worker carries the Python settings fixture, held to the two settings operations'
+ * whole contract; the counter takes no namespace.
  */
 const TIMEOUT_MS = 60_000;
 
@@ -154,13 +158,14 @@ describe.each([
     caller = await generateScopeStoreKeyPair();
     platform = await generateScopeStoreKeyPair();
     const driverRoot = join(PACKAGE, 'src');
-    const release = {
-      entry: 'driver_counter/store.py',
-      modules: filesUnder(join(driverRoot, 'driver_counter')).map((path) => ({
+    const releaseOf = (driver: string) => ({
+      entry: `${driver}/store.py`,
+      modules: filesUnder(join(driverRoot, driver)).map((path) => ({
         name: relative(driverRoot, path).replaceAll('\\', '/'),
         content: readFileSync(path),
       })),
-    };
+    });
+    const release = releaseOf('driver_counter');
     const options = { className: 'CounterStore', script: SCRIPT, callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] };
     const sdk = vendored ? sdkModules(await fetchedWheel()) : [];
     const worker = (name: string, built: ReturnType<typeof withPythonStoreEntry>) => {
@@ -197,6 +202,7 @@ describe.each([
     const workers = [
       worker('store', withPythonStoreEntry(release, options)),
       worker('models', withPythonStoreEntry(release, { ...options, models: { service: 'gate', app: 'docs', driver: 'counter' } })),
+      worker('settings', withPythonStoreEntry(releaseOf('driver_settings_fixture'), { ...options, className: 'SettingsFixtureStore' })),
       { name: 'gate', modules: true, script: GATE, compatibilityDate: '2025-01-01' },
     ];
     persist = mkdtempSync(join(tmpdir(), 'store-fence-python-'));
@@ -223,7 +229,7 @@ describe.each([
     });
     return { body, headers: { 'content-type': 'application/json', 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature } };
   }
-  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }, worker?: 'models') {
+  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }, worker?: 'models' | 'settings') {
     const init = { method: 'POST', headers: call.headers, body: call.body };
     const response = worker ? await (await mf.getWorker(worker)).fetch('http://store/invoke', init) : await mf.dispatchFetch('http://store/invoke', init);
     const text = await response.text();
@@ -300,6 +306,29 @@ describe.each([
     const erased = await deliver(await signedCall(name, 'substrat.erase', 'platform', undefined, { subjectId: 'subject-1', actors: [person] }));
     expect((result(erased) as { erased: number }).erased).toBe(1);
     expect([await session('k67-person', other), await session('k67-app', other)]).toEqual(['bind', '403 session.other_actor']);
+  });
+
+  // D-100: the counter takes no settings namespace; the settings fixture is held to the whole contract.
+  const platformTo = (worker?: 'settings') => async (name: string, operation: string, input?: unknown) =>
+    deliver(await signedCall(name, operation, 'platform', undefined, input), worker);
+
+  it('the counter answers settings_unknown to both settings operations, and a fence refuses the write and not the read (D-100)', { timeout: TIMEOUT_MS }, async () => {
+    const platform = platformTo();
+    const name = newObject();
+    const write = () => platform(name, 'substrat.write-settings', { namespace: 'index', document: '{}', ifRevision: null });
+    const read = () => platform(name, 'substrat.read-settings', { namespace: 'index' });
+    for (const answer of [await write(), await read()]) expect({ status: answer.status, body: JSON.parse(answer.text) as unknown }).toEqual({ status: 404, body: SETTINGS_UNKNOWN });
+    expect((await ask(name, 'substrat.fence', 'platform')).status).toBe(200);
+    expectFenced(await write());
+    expect(JSON.parse((await read()).text)).toEqual(SETTINGS_UNKNOWN);
+  });
+
+  it('the settings fixture judges a write by namespace, stored bytes, ifRevision and content, and carries its documents in the dump (D-100)', { timeout: TIMEOUT_MS }, async () => {
+    await expectSettingsContract(platformTo('settings'), newObject());
+  });
+
+  it('the settings fixture, fenced, refuses the write and answers the read (D-100)', { timeout: TIMEOUT_MS }, async () => {
+    await expectFencedSettings(platformTo('settings'), newObject());
   });
 
   // D-99: the store worker uploaded with the model gate's binding, and the gate's stand-in.

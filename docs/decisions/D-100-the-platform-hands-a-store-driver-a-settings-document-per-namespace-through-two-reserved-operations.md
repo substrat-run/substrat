@@ -17,7 +17,9 @@ tracking: ["#2500"]
 > (K-57), which must be told from which revision of the store to index and how much it may hold.
 > The owner settled its open questions the same day: settings travel with the store's data. The shape
 > below (the operation names, what they take and answer, the limits, the roles) was this record's
-> proposal, ratified with it. Nothing of it is built.
+> proposal, ratified with it. The two operations are on `main`, in the contracts, both store entries
+> and the kernel's platform caller, and nothing sends them yet; what is built is in
+> [target-architecture.md](../target-architecture.md) §2, and only there.
 
 **The platform, and only the platform, hands a store driver a settings document for one of its
 namespaces.** A *namespace* is a name a driver release gives one group of its settings, such as the

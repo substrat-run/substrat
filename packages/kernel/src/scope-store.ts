@@ -1,11 +1,14 @@
 import {
+  checkSettingsDocument,
   errorCodeOf,
   isPlatformStoreCode,
   mergeDumpPages,
   PLATFORM_STORE_CODE,
   RESERVED_STORE_OPERATIONS,
   STORE_OPERATION_NAME_MAX,
+  STORE_SETTINGS_REFUSAL,
   STORE_PROOF_REFUSED,
+  settingsRevision,
   StoreError,
   storeCommitStageInput,
   storeCommitStageResult,
@@ -16,13 +19,18 @@ import {
   storeExportPageInput,
   storeExportPageResult,
   storeOperationName,
+  storeReadSettingsInput,
+  storeReadSettingsResult,
   storeRequest,
   storeResponse,
   storeSelfcheckResult,
+  storeSettingsConflictBody,
   storeSizeResult,
   storeStagePageInput,
   storeStagePageResult,
   storeWipeResult,
+  storeWriteSettingsInput,
+  storeWriteSettingsResult,
   substratError,
   type CheckSubject,
   type PlatformActorId,
@@ -35,6 +43,7 @@ import {
   type StoreProof,
   type StoreRequest,
   type StoreResponse,
+  type StoreWriteSettingsInput,
   type TenantId,
 } from '@substrat-run/contracts';
 import { currentStoreCallSink, type StoreCallLine } from './invocation-line.js';
@@ -365,6 +374,8 @@ const RESERVED_RESULT = {
   'substrat.wipe': storeWipeResult,
   'substrat.erase': storeEraseResult,
   'substrat.selfcheck': storeSelfcheckResult,
+  'substrat.read-settings': storeReadSettingsResult,
+  'substrat.write-settings': storeWriteSettingsResult,
 } as const satisfies { [O in ReservedStoreOperation]: { parse(value: unknown): ReservedStoreResults[O] } };
 
 /** What a reserved operation answers, parsed (#2239). */
@@ -391,6 +402,21 @@ function reservedInput(operation: ReservedStoreOperation, input: unknown): unkno
     if (!parsed.success) throw substratError('validation_failed', 'substrat.erase takes { subjectId }');
     return parsed.data;
   }
+  if (operation === 'substrat.read-settings') {
+    const parsed = storeReadSettingsInput.safeParse(input);
+    if (!parsed.success) throw substratError('validation_failed', 'substrat.read-settings takes { namespace }, a label [a-z][a-z0-9-]{0,31}');
+    return parsed.data;
+  }
+  if (operation === 'substrat.write-settings') {
+    const parsed = storeWriteSettingsInput.safeParse(input);
+    if (!parsed.success) {
+      throw substratError('validation_failed', 'substrat.write-settings takes { namespace, document, ifRevision }, a document a string or null, a revision 64 lowercase hex or null');
+    }
+    // D-100: a document is held to the platform's own rules before anything is signed.
+    const checked = parsed.data.document === null ? { ok: true as const } : checkSettingsDocument(parsed.data.document);
+    if (!checked.ok) throw substratError('validation_failed', checked.reason);
+    return parsed.data;
+  }
   if (input !== undefined) {
     throw substratError('validation_failed', `store operation '${operation}' takes no input`);
   }
@@ -398,10 +424,55 @@ function reservedInput(operation: ReservedStoreOperation, input: unknown): unkno
 }
 
 /**
+ * The store's answer, or its error thrown. A `settings_conflict` names the revision stored now
+ * (D-100), which is what the writer reads next. That revision is neither the `ifRevision` sent nor
+ * the digest of the document sent, since either would make the write no conflict, so a conflict that
+ * names no revision, or one of those two, is a driver that broke the contract.
+ */
+async function reservedAnswer(operation: ReservedStoreOperation, sent: unknown, answer: unknown): Promise<unknown> {
+  try {
+    return storeResult(answer, 'store');
+  } catch (error) {
+    if (operation === 'substrat.write-settings' && error instanceof StoreError && error.storeCode === STORE_SETTINGS_REFUSAL.conflict.code) {
+      const body = storeSettingsConflictBody.safeParse(error.storeBody);
+      if (!body.success) throw driverFault('substrat.write-settings answered settings_conflict without the revision stored now');
+      const { document, ifRevision } = sent as StoreWriteSettingsInput;
+      const stored = body.data.revision;
+      if (stored === ifRevision || stored === (document === null ? null : await settingsRevision(document))) {
+        throw driverFault('substrat.write-settings answered settings_conflict naming the revision it was sent or the digest of the document it was sent');
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * A settings answer names the revision of the document it is about (D-100). The platform computes it
+ * from the document, the one it sent or the one it read, and refuses an answer naming another, so a
+ * driver cannot store one document and report another.
+ */
+async function assertSettingsRevision(operation: ReservedStoreOperation, sent: unknown, result: unknown): Promise<void> {
+  if (operation === 'substrat.read-settings') {
+    const { document, revision } = result as ReservedStoreResults['substrat.read-settings'];
+    if (document !== null && revision !== (await settingsRevision(document))) {
+      throw driverFault('substrat.read-settings answered a revision that is not the digest of the document it answered');
+    }
+  } else if (operation === 'substrat.write-settings') {
+    const { document } = sent as StoreWriteSettingsInput;
+    const expected = document === null ? null : await settingsRevision(document);
+    if ((result as ReservedStoreResults['substrat.write-settings']).revision !== expected) {
+      throw driverFault('substrat.write-settings answered a revision that is not the digest of the document it was sent');
+    }
+  }
+}
+
+/**
  * The platform's caller (#2207). A name that is not reserved is refused before
  * `send`, the mirror of {@link callScopeStore}. The result is parsed against the
  * operation's schema, so a store that answers the wrong shape fails here, and the
- * caller gets that parsed type back rather than parsing again.
+ * caller gets that parsed type back rather than parsing again. A settings document is
+ * checked before it is sent, and a settings answer against the digest of its document
+ * (D-100), so every host that reaches a store through this caller holds both.
  */
 export async function callReservedStoreOperation<O extends ReservedStoreOperation>(
   send: (request: StoreRequest) => Promise<unknown>,
@@ -411,11 +482,13 @@ export async function callReservedStoreOperation<O extends ReservedStoreOperatio
   if (!reservedNames.includes(operation)) {
     throw substratError('forbidden', `store operation '${operation}' is not reserved for the platform`);
   }
-  const request = storeRequest.parse({ operation, input: reservedInput(operation, input) });
-  const result = RESERVED_RESULT[operation].safeParse(storeResult(await send(request), 'store'));
+  const sent = reservedInput(operation, input);
+  const request = storeRequest.parse({ operation, input: sent });
+  const result = RESERVED_RESULT[operation].safeParse(await reservedAnswer(operation, sent, await send(request)));
   if (!result.success) {
     throw new StoreError({ code: PLATFORM_STORE_CODE.badEnvelope, status: 502, body: result.error.issues });
   }
+  await assertSettingsRevision(operation, sent, result.data);
   return result.data as ReservedStoreResult<O>;
 }
 

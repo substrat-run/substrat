@@ -9,6 +9,7 @@ import { declaredSurface } from './routing.js';
 import { emittedModel } from './model.js';
 import { scopeDumpTable } from './introspection.js';
 import { STORE_DUMP_PAGE_MAX_BYTES } from './scope-store-envelope.js';
+import { STORE_SETTINGS_MAX_NAMESPACES, storeSettingsNamespace, type StoreReadSettingsResult, type StoreWriteSettingsResult } from './store-settings.js';
 import { substratError } from './errors.js';
 import { blankReason } from './review-text.js';
 import { SCOPE_STORE_CANARY, STORE_DRIVER_ID } from './script-names.js';
@@ -1046,12 +1047,14 @@ export type StoreWipeResult = z.infer<typeof storeWipeResult>;
  * `substrat.selfcheck` takes no input. The driver builds its whole runtime and only then answers,
  * with the catalog operations that runtime serves (#2814), and, for a driver that rewrites its own
  * level-0 foundation in place when it wakes a store, the foundation version the code brings (#3175).
- * A driver with no foundation leaves `foundation` out. The rollout's canary compares both with the
- * facts the release's approval records.
+ * A driver with no foundation leaves `foundation` out. A driver that takes settings namespaces (D-100)
+ * names them as `settings`; one that leaves it out takes none. The rollout's canary compares these with
+ * the facts the release's approval records.
  */
 export const storeSelfcheckResult = z.object({
   operations: z.array(storeCatalogOperation),
   foundation: z.number().int().nonnegative().optional(),
+  settings: z.array(storeSettingsNamespace).max(STORE_SETTINGS_MAX_NAMESPACES).optional(),
 });
 export type StoreSelfcheckResult = z.infer<typeof storeSelfcheckResult>;
 
@@ -1069,6 +1072,8 @@ export interface ReservedStoreResults {
   'substrat.wipe': StoreWipeResult;
   'substrat.erase': StoreEraseResult;
   'substrat.selfcheck': StoreSelfcheckResult;
+  'substrat.read-settings': StoreReadSettingsResult;
+  'substrat.write-settings': StoreWriteSettingsResult;
 }
 
 /** One binding's storage, as `scopeStoreSizes` reports it. */

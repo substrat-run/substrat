@@ -11,6 +11,9 @@ D-99: `embed` calls the `EMBED` capability with its input's texts, as a JavaScri
 and how many calls its instance had served before it. `embed-odd` hands EMBED what a careless driver
 might: a Python list holding bytes, and a dict as the model. `given` answers the names in the env
 it was constructed with.
+
+D-100: it takes no settings namespace, so both settings operations answer 404 `settings_unknown`
+whatever they name, and its selfcheck names no `settings`.
 """
 
 import json
@@ -97,6 +100,12 @@ class CounterStore(DurableObject):
             # an alarm, for a test: a platform call may set one on a fenced object, which a caller cannot.
             await self.ctx.storage.setAlarm(Date.now() + 100)
             return _json({"operations": ["increment", "read"]})
+        if operation in ("substrat.read-settings", "substrat.write-settings"):
+            return Response(
+                json.dumps({"error": {"code": "settings_unknown", "status": 404}}),
+                status=404,
+                headers={"content-type": "application/json"},
+            )
         if operation == "increment":
             self.sql.exec("UPDATE counter SET n = n + 1 WHERE id = 1")
             return _json(self._row().n)

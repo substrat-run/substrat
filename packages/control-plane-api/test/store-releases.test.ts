@@ -9,6 +9,7 @@ import { manualClock, ulid, type ManualClock } from '@substrat-run/kernel';
 import {
   platformActorId,
   RESERVED_STORE_OPERATIONS,
+  STORE_SETTINGS_OPERATIONS,
   mergeDumpPages,
   STORE_DRIVER_PLATFORM_REPOSITORY,
   STORE_CANARY_FIXTURE_MAX_ROWS,
@@ -208,8 +209,10 @@ describe('the canary runs every reserved operation on a fresh platform object (D
       'substrat.wipe',
       'substrat.export-page',
     ]);
-    // Every reserved operation, the list D-63 names and D-69 amends, is called.
-    expect(new Set(store.calls.map((c) => c.operation))).toEqual(new Set(RESERVED_STORE_OPERATIONS));
+    // Every reserved operation, the list D-63 names and D-69 amends, is called, but the two settings
+    // operations: a release whose approval records no settings fact is sent neither (D-100).
+    const settings: readonly string[] = STORE_SETTINGS_OPERATIONS;
+    expect(new Set(store.calls.map((c) => c.operation))).toEqual(new Set(RESERVED_STORE_OPERATIONS.filter((operation) => !settings.includes(operation))));
     const [name] = new Set(store.calls.map((c) => c.objectName));
     expect(store.calls.every((c) => c.scriptName === 'substrat-store-graph--canary')).toBe(true);
     const [tenant, vertical, scope, binding] = name!.split('/');

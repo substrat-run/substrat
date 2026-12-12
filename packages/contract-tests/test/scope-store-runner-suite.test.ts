@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { StoreRequest, StoreResponse } from '@substrat-run/contracts';
 import type { ScopeStoreAddress, ScopeStoreRunner } from '@substrat-run/kernel';
 import { counterScopeStoreRunner } from '../src/counter-runner.js';
+import { SETTINGS_FIXTURE_NAMESPACE, settingsFixtureRunner } from '../src/settings-fixture-driver.js';
 import {
   scopeStoreRunnerChecks,
   scopeStoreRunnerContractSuite,
@@ -68,6 +69,9 @@ const CHECK = {
   erasedRevision: 'an erase that erased something moves the revision',
   wipe: 'substrat.wipe answers {} and leaves an empty object, also where nothing was written',
   erase: 'substrat.erase answers { erased }, and a repeat erases nothing more',
+  settingsUnknown:
+    'a namespace the driver does not take answers 404 settings_unknown to a read and to any write, and substrat.selfcheck names only the namespaces it takes',
+  settingsSkipped: 'skipped: the settings operations on a namespace the driver takes (the fixture gives no settings)',
 } as const;
 
 /** The counter, blind to one field of the address: two addresses that differ only there share an object. */
@@ -544,6 +548,16 @@ const TWINS: { name: string; breaks: readonly string[]; makeRunner: () => ScopeS
     breaks: [CHECK.dropped, CHECK.erasedRevision, CHECK.erase],
     makeRunner: answering('substrat.erase', { result: { erased: 1 } }),
   },
+  {
+    name: 'a namespace it does not take, read as holding no document',
+    breaks: [CHECK.settingsUnknown],
+    makeRunner: answering('substrat.read-settings', { result: { document: null, revision: null } }),
+  },
+  {
+    name: 'a selfcheck that names a namespace the driver does not take',
+    breaks: [CHECK.settingsUnknown],
+    makeRunner: answering('substrat.selfcheck', { result: { operations: ['increment', 'read'], settings: ['fixture'] } }),
+  },
 ];
 
 describe('scope-store runner suite: each broken twin fails the rules it breaks (#2213)', () => {
@@ -552,9 +566,9 @@ describe('scope-store runner suite: each broken twin fails the rules it breaks (
     expect(names).toEqual(Object.values(CHECK));
   });
 
-  it('every check is broken by some twin', () => {
+  it('every check that runs is broken by some twin', () => {
     const broken = new Set(TWINS.flatMap((twin) => twin.breaks));
-    expect(Object.values(CHECK).filter((name) => !broken.has(name))).toEqual([]);
+    expect(Object.values(CHECK).filter((name) => name !== CHECK.settingsSkipped && !broken.has(name))).toEqual([]);
   });
 
   for (const twin of TWINS) {
@@ -615,6 +629,275 @@ describe('drivers that are right in other ways pass every check', () => {
       for (const check of scopeStoreRunnerChecks(counterFixture(makeRunner))) {
         await expect(check.run(), check.name).resolves.toBeUndefined();
       }
+    });
+  }
+});
+
+/**
+ * D-100: the settings fixture takes one namespace and stores documents, so it is held to the two
+ * settings operations' whole contract, and passes the rest of the suite as any driver must. Each twin
+ * below breaks one settings rule, and fails exactly the checks that rule reaches.
+ */
+const settingsFixture = (makeRunner: () => ScopeStoreRunner): ScopeStoreRunnerFixture => ({
+  makeRunner,
+  write: { operation: 'bump' },
+  writeRow: (n) => ({ operation: 'put', input: { key: `row-${n}` } }),
+  // One key twice: a dump names each row key once.
+  refusedStage: [{ name: 'item', ddl: 'CREATE TABLE item (key TEXT PRIMARY KEY, n INTEGER NOT NULL)', columns: ['key', 'n'], rows: [['a', 1], ['a', 2]] }],
+  read: { operation: 'read' },
+  catalog: ['bump', 'put', 'read'],
+  // Spaced, so a driver that stores a document other than byte for byte is seen to.
+  settings: { namespace: SETTINGS_FIXTURE_NAMESPACE, document: (n) => `{ "ok": true, "n": ${n} }`, refused: '{ "ok": false }' },
+});
+
+scopeStoreRunnerContractSuite('settings fixture', settingsFixture(settingsFixtureRunner));
+
+const SETTINGS_CHECK = {
+  unknown: CHECK.settingsUnknown,
+  first: 'settings: a first write stores the document byte for byte, and a read answers it and its revision',
+  same: 'settings: a write of the stored document answers changed: false and its revision whatever ifRevision names, and moves nothing',
+  conflict: 'settings: a write over an ifRevision that is not the stored one is refused 409 settings_conflict, naming the revision stored now',
+  remove: 'settings: document null removes the document, and removing nothing answers { revision: null, changed: false }',
+  order:
+    'settings: a write is judged by namespace, stored bytes, ifRevision and then content, so a refused document is 409 under a stale ifRevision and 422 settings_refused under the right one',
+  dump: 'settings: the documents travel in the dump, as _substrat_settings in every chain, replaced by a commit and removed by a wipe',
+  size: 'settings: substrat.size counts the documents, growing by at least the bytes of a document written',
+} as const;
+
+/** The settings fixture, with each call first offered to `override`. */
+function overridingSettings(
+  override: (address: ScopeStoreAddress, request: StoreRequest, inner: ScopeStoreRunner) => Promise<StoreResponse> | undefined,
+): () => ScopeStoreRunner {
+  return () => {
+    const inner = settingsFixtureRunner();
+    return { ...inner, invoke: (address, request) => override(address, request, inner) ?? inner.invoke(address, request) };
+  };
+}
+
+type WriteInput = { namespace: string; document: string | null; ifRevision: string | null };
+const writeOf = (request: StoreRequest) => (request.operation === 'substrat.write-settings' ? (request.input as WriteInput) : undefined);
+/** The revision the fixture holds for its namespace now, as its own read answers it. */
+const storedRevision = async (inner: ScopeStoreRunner, address: ScopeStoreAddress) =>
+  ((await inner.invoke(address, { operation: 'substrat.read-settings', input: { namespace: SETTINGS_FIXTURE_NAMESPACE } })) as { result: { revision: string | null } }).result.revision;
+const ownWrite = (request: StoreRequest) => writeOf(request)?.namespace === SETTINGS_FIXTURE_NAMESPACE;
+
+/** The dump revision the fixture holds for an object now, as its own export answers it. */
+const dumpRevision = async (inner: ScopeStoreRunner, address: ScopeStoreAddress) =>
+  ((await inner.invoke(address, { operation: 'substrat.export-page', input: { cursor: null, maxBytes: 1 } })) as { result: { revision: string } }).result.revision;
+
+/**
+ * The settings fixture, with the dump revision it reports rewritten per object. `rewrite` is told of
+ * each settings write on the fixture's namespace and the revision the fixture held before and after
+ * it, and records in `reported` what the export answers in place of a revision.
+ */
+function rewritingDumpRevision(
+  rewrite: (reported: Map<string, string>, write: { changed: boolean; before: string; after: string }) => void,
+): () => ScopeStoreRunner {
+  return () => {
+    const inner = settingsFixtureRunner();
+    const reportedOf = new Map<string, Map<string, string>>();
+    const reported = (address: ScopeStoreAddress) => {
+      const key = JSON.stringify(address);
+      if (!reportedOf.has(key)) reportedOf.set(key, new Map());
+      return reportedOf.get(key)!;
+    };
+    return {
+      ...inner,
+      invoke: async (address, request) => {
+        if (request.operation === 'substrat.export-page') {
+          const answer = await inner.invoke(address, request);
+          if (!('result' in answer)) return answer;
+          const page = answer.result as { revision: string };
+          return { result: { ...page, revision: reported(address).get(page.revision) ?? page.revision } };
+        }
+        if (!ownWrite(request)) return inner.invoke(address, request);
+        const before = await dumpRevision(inner, address);
+        const answer = await inner.invoke(address, request);
+        if ('result' in answer) {
+          const { changed } = answer.result as { changed: boolean };
+          rewrite(reported(address), { changed, before, after: await dumpRevision(inner, address) });
+        }
+        return answer;
+      },
+    };
+  };
+}
+
+const SETTINGS_TWINS: { name: string; breaks: readonly string[]; makeRunner: () => ScopeStoreRunner }[] = [
+  {
+    name: 'a namespace it does not take, read as holding no document',
+    breaks: [SETTINGS_CHECK.unknown],
+    makeRunner: overridingSettings((_address, request) =>
+      request.operation === 'substrat.read-settings' && (request.input as { namespace: string }).namespace !== SETTINGS_FIXTURE_NAMESPACE
+        ? Promise.resolve({ result: { document: null, revision: null } })
+        : undefined,
+    ),
+  },
+  {
+    name: 'a selfcheck that names no namespace',
+    breaks: [SETTINGS_CHECK.unknown],
+    makeRunner: overridingSettings((_address, request) =>
+      request.operation === 'substrat.selfcheck' ? Promise.resolve({ result: { operations: ['bump', 'put', 'read'] } }) : undefined,
+    ),
+  },
+  {
+    // The document is reformatted on its way in, so the revision answered is not the digest of what was sent.
+    name: 'a document stored other than byte for byte',
+    breaks: [SETTINGS_CHECK.first, SETTINGS_CHECK.same, SETTINGS_CHECK.conflict, SETTINGS_CHECK.remove, SETTINGS_CHECK.order, SETTINGS_CHECK.dump, SETTINGS_CHECK.size],
+    makeRunner: overridingSettings((address, request, inner) => {
+      const input = writeOf(request);
+      if (!input || input.document === null) return undefined;
+      return inner.invoke(address, { ...request, input: { ...input, document: JSON.stringify(JSON.parse(input.document)) } });
+    }),
+  },
+  {
+    name: 'a read that names the revision of another document',
+    breaks: [SETTINGS_CHECK.first, SETTINGS_CHECK.conflict, SETTINGS_CHECK.order, SETTINGS_CHECK.dump],
+    makeRunner: overridingSettings((address, request, inner) => {
+      if (request.operation !== 'substrat.read-settings') return undefined;
+      return inner.invoke(address, request).then((answer) => {
+        const read = 'result' in answer ? (answer.result as { document: string | null }) : undefined;
+        return read?.document ? { result: { ...read, revision: 'e'.repeat(64) } } : answer;
+      });
+    }),
+  },
+  {
+    // ifRevision is judged before the stored bytes, so a resend of a write whose answer was lost is refused.
+    name: 'a resend of the stored document refused by its ifRevision',
+    breaks: [SETTINGS_CHECK.same, SETTINGS_CHECK.remove],
+    makeRunner: overridingSettings((address, request, inner) => {
+      const input = writeOf(request);
+      if (!input || !ownWrite(request)) return undefined;
+      return storedRevision(inner, address).then((revision) =>
+        input.ifRevision === revision ? inner.invoke(address, request) : { error: { code: 'settings_conflict', status: 409, body: { revision } } },
+      );
+    }),
+  },
+  {
+    name: 'an ifRevision that is ignored',
+    breaks: [SETTINGS_CHECK.conflict, SETTINGS_CHECK.order],
+    makeRunner: overridingSettings((address, request, inner) => {
+      const input = writeOf(request);
+      if (!input || !ownWrite(request)) return undefined;
+      return storedRevision(inner, address).then((revision) => inner.invoke(address, { ...request, input: { ...input, ifRevision: revision } }));
+    }),
+  },
+  {
+    // The content is judged before ifRevision, so a refused document under a stale revision is 422, not 409.
+    name: 'a document judged before its ifRevision',
+    breaks: [SETTINGS_CHECK.order],
+    makeRunner: overridingSettings((_address, request) => {
+      const input = writeOf(request);
+      if (!input || !ownWrite(request) || input.document === null || (JSON.parse(input.document) as { ok?: unknown }).ok === true) return undefined;
+      return Promise.resolve({ error: { code: 'settings_refused', status: 422, body: { message: 'refused before its revision was read' } } });
+    }),
+  },
+  {
+    name: 'a remove of nothing answered as a change',
+    breaks: [SETTINGS_CHECK.remove],
+    makeRunner: overridingSettings((address, request, inner) => {
+      const input = writeOf(request);
+      if (!input || !ownWrite(request) || input.document !== null) return undefined;
+      return storedRevision(inner, address).then((revision) =>
+        revision === null ? { result: { revision: null, changed: true } } : inner.invoke(address, request),
+      );
+    }),
+  },
+  {
+    // The platform's caller holds a conflict to naming the revision stored now, so this is a driver fault.
+    name: 'a conflict that names no revision',
+    breaks: [SETTINGS_CHECK.conflict, SETTINGS_CHECK.order],
+    makeRunner: overridingSettings((address, request, inner) =>
+      ownWrite(request)
+        ? inner.invoke(address, request).then((answer) =>
+            'error' in answer && answer.error.code === 'settings_conflict' ? { error: { code: 'settings_conflict', status: 409 } } : answer,
+          )
+        : undefined,
+    ),
+  },
+  {
+    name: 'documents left out of the dump',
+    breaks: [SETTINGS_CHECK.dump],
+    makeRunner: overridingSettings((address, request, inner) =>
+      request.operation === 'substrat.export-page'
+        ? inner.invoke(address, request).then((answer) => {
+            if (!('result' in answer)) return answer;
+            const page = answer.result as { tables: { name: string }[] };
+            return { result: { ...page, tables: page.tables.filter((table) => table.name !== '_substrat_settings') } };
+          })
+        : undefined,
+    ),
+  },
+  {
+    // The commit runs, then the document the object held before it is written back.
+    name: 'a commit that keeps the documents the object held',
+    breaks: [SETTINGS_CHECK.dump],
+    makeRunner: overridingSettings((address, request, inner) => {
+      if (request.operation !== 'substrat.commit-stage') return undefined;
+      return (async () => {
+        const read = { operation: 'substrat.read-settings', input: { namespace: SETTINGS_FIXTURE_NAMESPACE } };
+        const held = ((await inner.invoke(address, read)) as { result: { document: string | null } }).result.document;
+        const committed = await inner.invoke(address, request);
+        if ('error' in committed || held === null) return committed;
+        const revision = await storedRevision(inner, address);
+        await inner.invoke(address, { operation: 'substrat.write-settings', input: { namespace: SETTINGS_FIXTURE_NAMESPACE, document: held, ifRevision: revision } });
+        return committed;
+      })();
+    }),
+  },
+  {
+    // The export goes on naming the revision from before the write.
+    name: 'a changing settings write that does not move the dump revision',
+    breaks: [SETTINGS_CHECK.dump],
+    makeRunner: rewritingDumpRevision((reported, { changed, before, after }) => {
+      if (changed) reported.set(after, reported.get(before) ?? before);
+    }),
+  },
+  {
+    // The export names a new revision after each write that changed nothing.
+    name: 'an unchanged settings write that moves the dump revision',
+    breaks: [SETTINGS_CHECK.same],
+    makeRunner: rewritingDumpRevision((reported, { changed, before }) => {
+      if (!changed) reported.set(before, `${reported.get(before) ?? before}-moved`);
+    }),
+  },
+  {
+    // Larger than any document, so only a size compared before and after a write sees it count nothing.
+    name: 'a size that answers the same large number whatever the object holds',
+    breaks: [CHECK.stagedSize, SETTINGS_CHECK.size],
+    makeRunner: overridingSettings((_address, request) => (request.operation === 'substrat.size' ? Promise.resolve({ result: { bytes: 1_000_000 } }) : undefined)),
+  },
+  {
+    // The bytes of the catalog's rows alone: neither the documents nor a stage.
+    name: 'a size that leaves the documents out',
+    breaks: [CHECK.stagedSize, SETTINGS_CHECK.size],
+    makeRunner: overridingSettings((address, request, inner) =>
+      request.operation === 'substrat.size'
+        ? inner.invoke(address, { operation: 'read' }).then((answer) => ({ result: { bytes: JSON.stringify((answer as { result: unknown }).result).length } }))
+        : undefined,
+    ),
+  },
+];
+
+describe('scope-store runner suite: each settings twin fails the settings rules it breaks (D-100)', () => {
+  const names = scopeStoreRunnerChecks(settingsFixture(settingsFixtureRunner)).map((check) => check.name);
+
+  it('the settings fixture runs every settings check', () => {
+    expect(names.filter((name) => name.includes('settings'))).toEqual(Object.values(SETTINGS_CHECK));
+  });
+
+  it('every settings check is broken by some twin', () => {
+    const broken = new Set(SETTINGS_TWINS.flatMap((twin) => twin.breaks));
+    expect(Object.values(SETTINGS_CHECK).filter((name) => !broken.has(name))).toEqual([]);
+  });
+
+  for (const twin of SETTINGS_TWINS) {
+    it(`fails ${twin.breaks.length === 1 ? 'one check' : 'its checks'}: ${twin.name}`, async () => {
+      const failed: string[] = [];
+      for (const check of scopeStoreRunnerChecks(settingsFixture(twin.makeRunner))) {
+        await check.run().catch(() => failed.push(check.name));
+      }
+      expect(failed).toEqual(names.filter((name) => twin.breaks.includes(name)));
     });
   }
 });

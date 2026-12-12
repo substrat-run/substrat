@@ -18,7 +18,8 @@ import { STORE_NAME_KEY } from './names.js';
  * sessions bound to the actors it is handed, and counts them.
  * `refuse` answers a 404 refusal in the envelope, `fail` a 500 one carrying a traceback, and
  * `garble` a 500 that is not the envelope. The reserved operations a suite calls answer the way a
- * driver's must, from the counter.
+ * driver's must, from the counter. It takes no settings namespace (D-100): both settings operations
+ * answer 404 `settings_unknown` whatever they name.
  *
  * D-99: `embed` calls the `EMBED` capability with its input's texts and answers what came back
  * (`absent` when its env has none). `arm-embed` sets an alarm `after` ms on that calls `EMBED`, first
@@ -123,6 +124,9 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
         return Response.json({ result: {} });
       case 'substrat.stage-page':
         return Response.json({ result: { staged: true } });
+      case 'substrat.read-settings':
+      case 'substrat.write-settings':
+        return Response.json({ error: { code: 'settings_unknown', status: 404 } }, { status: 404 });
       case 'substrat.erase': {
         // K-67: a session bound to one of the erased person's actors goes, and is counted.
         const actors = new Set(body.input?.actors ?? []);

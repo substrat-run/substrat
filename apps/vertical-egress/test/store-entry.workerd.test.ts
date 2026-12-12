@@ -14,6 +14,7 @@ import {
   type ScopeStoreActor,
 } from '@substrat-run/contracts/scope-store-envelope';
 import { storeScriptAsUploaded } from '../../../tools/workerd-as-uploaded.mjs';
+import { expectFencedSettings, expectSettingsContract, SETTINGS_UNKNOWN } from './store-settings-contract.js';
 
 /**
  * The counter driver behind the platform's store entry, on workerd, uploaded as the platform
@@ -22,13 +23,16 @@ import { storeScriptAsUploaded } from '../../../tools/workerd-as-uploaded.mjs';
  * open it, a used object or a fresh one. The driver is handed the exact body the entry verified,
  * and an env without the entry's own bindings. A body over STORE_CALL_MAX_BYTES is 413 at the entry
  * and at the object (#2811), before the driver is reached. D-99: with the model gate's binding the
- * driver finds `EMBED`, bound to the verified name, and never the binding.
+ * driver finds `EMBED`, bound to the verified name, and never the binding. D-100: the two settings
+ * operations reach a driver only from the platform; the counter takes no namespace, and the settings
+ * fixture, uploaded behind the same entry, is held to the operations' whole contract.
  */
 
 const SCRIPT = scopeStoreScriptName('docs', 'counter');
 const NAME = scopeStoreObjectName('01JTESTATTACHTENANT000000A', 'docs', '01J00000000000000000000S01', 'GRAPH');
 const OTHER = scopeStoreObjectName('01JTESTATTACHTENANT000000A', 'docs', '01J00000000000000000000S02', 'GRAPH');
 const FRESH = scopeStoreObjectName('01JTESTATTACHTENANT000000A', 'docs', '01J00000000000000000000S03', 'GRAPH');
+const SETTINGS_SCRIPT = scopeStoreScriptName('docs', 'settings');
 
 /**
  * The model gate's stand-in: it records each claim, the texts, the model and the binding's props, and
@@ -74,6 +78,14 @@ beforeAll(async () => {
       contents: readFileSync(path),
     }));
   const modules = modulesOf(uploaded.modules);
+  // D-100: contract-tests' settings fixture behind the same entry, built where its own source lives.
+  const settings = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/contract-tests/', import.meta.url).href), {
+    driverMain: 'src/settings-fixture-driver.ts',
+    className: 'SettingsFixtureStore',
+    script: SETTINGS_SCRIPT,
+    callerPublicKeys: [caller.publicKey],
+    platformPublicKeys: [platform.publicKey],
+  });
   // The same script built with the model gate's binding (D-99): only its bindings differ.
   const gated = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href), {
     driverMain: 'store-entry/counter.ts',
@@ -142,6 +154,14 @@ beforeAll(async () => {
       },
       { name: 'gate', modules: true, script: GATE, compatibilityDate },
       {
+        name: 'settings',
+        modules: modulesOf(settings.modules),
+        compatibilityDate,
+        compatibilityFlags: settings.compatibilityFlags,
+        bindings: settings.text,
+        durableObjects: { [settings.binding]: { className: settings.className, useSQLite: true } },
+      },
+      {
         // Addresses the store's object class directly, under an id of its own choosing.
         name: 'probe',
         modules: true,
@@ -186,7 +206,7 @@ interface Call {
   headers?: (issued: { header: string; signature: string }) => Record<string, string>;
   /** The actor it signs (K-67). Unset, the one the audience has of its own: `app` or `platform`. */
   actor?: ScopeStoreActor;
-  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported' | 'models';
+  worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported' | 'models' | 'settings';
 }
 
 async function call(c: Call = {}): Promise<{ status: number; text: string }> {
@@ -267,6 +287,17 @@ describe('the counter behind the store entry (#2289)', () => {
     expect(await signedByHand(callerKey, 'caller', 'substrat.wipe', callerKid)).toEqual({ status: 401, text: 'unauthorized: audience' });
     expect(await signedByHand(platformKey, 'platform', 'increment', platformKid)).toEqual({ status: 401, text: 'unauthorized: audience' });
     expect((await counter()).result).toBe(before);
+  });
+
+  it('admits the two settings operations from the platform alone, and the counter takes no namespace (D-100)', async () => {
+    for (const [op, input] of [
+      ['substrat.read-settings', { namespace: 'index' }],
+      ['substrat.write-settings', { namespace: 'index', document: '{}', ifRevision: null }],
+    ] as const) {
+      const answered = await call({ op, aud: 'platform', key: platformKey, body: JSON.stringify({ operation: op, input, objectName: NAME }) });
+      expect({ status: answered.status, body: JSON.parse(answered.text) as unknown }, op).toEqual({ status: 404, body: SETTINGS_UNKNOWN });
+      expect(await signedByHand(callerKey, 'caller', op, callerKid), op).toEqual({ status: 401, text: 'unauthorized: audience' });
+    }
   });
 
   it('hands the driver the signed actor, and never one the caller sent (K-67)', async () => {
@@ -655,6 +686,16 @@ describe('a fenced object', () => {
     await refused(await call({ name }));
   });
 
+  it('refuses a settings write and answers a settings read (D-100)', async () => {
+    const name = objectFor('01J00000000000000000000F08');
+    const write = () => platformCall(name, 'substrat.write-settings', { namespace: 'index', document: '{}', ifRevision: null });
+    expect((await write()).status).toBe(404);
+    expect((await fence(name)).status).toBe(200);
+    await refused(await write());
+    // The read is not a write: it reaches the counter, which takes no namespace.
+    expect(JSON.parse((await platformCall(name, 'substrat.read-settings', { namespace: 'index' })).text)).toEqual(SETTINGS_UNKNOWN);
+  });
+
   it('a plain wipe fences nothing, a restore after it writes, and another scope of the same script goes on', async () => {
     const wiped = objectFor('01J00000000000000000000F04');
     expect((await call({ name: wiped })).status).toBe(200);
@@ -689,6 +730,21 @@ describe('a fenced object', () => {
     });
     return { status: res.status, text: await res.text() };
   };
+});
+
+/** D-100: the settings fixture behind the JavaScript entry, held to the two operations' whole contract. */
+describe('the settings fixture behind the store entry (D-100)', () => {
+  const objectFor = (scope: string) => scopeStoreObjectName('01JTESTATTACHTENANT000000A', 'docs', scope, 'GRAPH');
+  const platform = (name: string, op: string, input?: unknown) =>
+    call({ worker: 'settings', script: SETTINGS_SCRIPT, name, op, aud: 'platform', key: platformKey, body: JSON.stringify({ operation: op, input, objectName: name }) });
+
+  it('judges a write by namespace, stored bytes, ifRevision and content, and carries its documents in the dump', async () => {
+    await expectSettingsContract(platform, objectFor('01J000000000000000000000T1'));
+  });
+
+  it('a fenced object refuses the write and answers the read', async () => {
+    await expectFencedSettings(platform, objectFor('01J000000000000000000000T2'));
+  });
 });
 
 /**

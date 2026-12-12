@@ -78,6 +78,7 @@ export {
   type StoreSessionVerdict,
 } from './store-actor.js';
 export * from './scope-store-proof.js';
+export * from './store-settings.js';
 export * from './routing.js';
 export * from './invocation-record.js';
 export * from './wire-headers.js';

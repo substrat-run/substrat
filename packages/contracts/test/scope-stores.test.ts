@@ -354,7 +354,7 @@ describe('mayHoldScopeStores / scopeStoresDeclaredIn (#2242)', () => {
 });
 
 describe('a store driver declares the page of its dump it takes (D-69)', () => {
-  it('names the reserved operations a store moves in pages, and none of the whole-dump pair', () => {
+  it('names the reserved operations a store moves in pages, and none of the whole-dump pair; the settings pair joins them (D-100)', () => {
     expect([...RESERVED_STORE_OPERATIONS]).toEqual([
       'substrat.export-page',
       'substrat.stage-page',
@@ -364,6 +364,8 @@ describe('a store driver declares the page of its dump it takes (D-69)', () => {
       'substrat.wipe',
       'substrat.erase',
       'substrat.selfcheck',
+      'substrat.read-settings',
+      'substrat.write-settings',
     ]);
   });
 

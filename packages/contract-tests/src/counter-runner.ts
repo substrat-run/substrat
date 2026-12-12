@@ -7,6 +7,7 @@ import {
   storeEraseInput,
   storeExportPageInput,
   storeStagePageInput,
+  STORE_SETTINGS_REFUSAL,
   STORE_STAGE_MAX_AGE_MS,
   type ScopeDumpTable,
   type StoreResponse,
@@ -74,7 +75,9 @@ export interface CounterRunnerOptions {
  * same count and changes nothing; only a wipe ends that memory, and a stage id that was committed is
  * not taken again. A stage the object does not hold is refused with 409 `stage_refused`. It takes
  * only rows of its `counter` table and refuses any other table or a negative count when they are
- * staged. Its pages have no row limit of their own, so it never refuses a row it gave.
+ * staged. Its pages have no row limit of their own, so it never refuses a row it gave. It takes no
+ * settings namespace (D-100): both settings operations answer 404 `settings_unknown` whatever they
+ * name, and its selfcheck names no `settings`.
  *
  * The objects live on the runner, not in `start`, so a stop and a start serve the same
  * ones, as a driver's repositories outlive its process.
@@ -113,6 +116,9 @@ export function counterScopeStoreRunner(options: CounterRunnerOptions = {}): Sco
           return { result: { bytes: totalOf(object) + stagedTotalOf(stages.get(id)?.pages ?? []) } };
         case 'substrat.selfcheck':
           return { result: { operations: ['increment', 'read'] } };
+        case 'substrat.read-settings':
+        case 'substrat.write-settings':
+          return { error: { ...STORE_SETTINGS_REFUSAL.unknown } };
         case 'substrat.wipe':
           objects.delete(id);
           stages.delete(id);

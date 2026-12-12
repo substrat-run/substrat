@@ -156,8 +156,15 @@ export {
   withStoreProofs,
 } from './store-proof-module.js';
 // #2213: what a driver's own runner passes, and the trivial driver both suites run.
-export { scopeStoreRunnerContractSuite, type ScopeStoreRunnerFixture } from './scope-store-runner-suite.js';
+export { scopeStoreRunnerContractSuite, type ScopeStoreRunnerFixture, type StoreSettingsFixture } from './scope-store-runner-suite.js';
 export { counterScopeStoreRunner } from './counter-runner.js';
+export {
+  SETTINGS_FIXTURE_NAMESPACE,
+  SETTINGS_FIXTURE_REFUSAL,
+  SETTINGS_FIXTURE_STATUS,
+  SettingsFixtureStore,
+  settingsFixtureRunner,
+} from './settings-fixture-driver.js';
 export { findingsAtomicContractSuite, type DirectoryExec } from './findings-atomic-suite.js';
 export { INVITEFIX_A, membershipFixtureMod } from './membership-module.js';
 export { scheduleEntitlementContractSuite } from './schedule-entitlement-suite.js';
