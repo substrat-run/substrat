@@ -439,9 +439,11 @@ function answerSchemaOf(op: McpDecl): Record<string, unknown> | undefined {
       entries: { type: 'array', items: declared },
       nextCursor: { type: ['string', 'null'] },
       ...(op.paged.total ? { total: { type: 'integer' } } : {}),
-      ...(op.paged.position ? { position: { type: ['string', 'null'] } } : {}),
+      ...(op.paged.position
+        ? { position: { type: ['string', 'null'] }, rowSequences: { type: 'array', items: { type: 'integer', minimum: 0 } } }
+        : {}),
     },
-    required: ['entries', 'nextCursor', ...(op.paged.total ? ['total'] : []), ...(op.paged.position ? ['position'] : [])],
+    required: ['entries', 'nextCursor', ...(op.paged.total ? ['total'] : []), ...(op.paged.position ? ['position', 'rowSequences'] : [])],
   };
 }
 
