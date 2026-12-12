@@ -68,7 +68,8 @@ export function parseContractName(text: string): ContractName | null {
 }
 
 /** A member's name within its contract: `resolve`, `profile`, `customer-created`. */
-const memberName = z.string().regex(/^[a-z][a-zA-Z0-9.-]*$/, 'a member is named in lower camel or kebab case');
+export const contractMemberName = z.string().regex(/^[a-z][a-zA-Z0-9.-]*$/, 'a member is named in lower camel or kebab case');
+const memberName = contractMemberName;
 
 /** One JSON Schema of a contract, held to the comparable subset (§4) with the keyword named. */
 const contractSchema = z.record(z.string(), z.unknown()).superRefine((schema, ctx) => {

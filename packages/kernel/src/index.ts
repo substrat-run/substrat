@@ -1180,6 +1180,7 @@ export {
 } from './store-driver-releases.js';
 export type { SplitManifest } from './version-migrations.js';
 export {
+  admitImport,
   admitPeer,
   applyContractBindings,
   boundMarker,
@@ -1262,7 +1263,7 @@ export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HO
 export type { HomeClaimFacts } from './home-scope.js';
 export type { ChildDoorActor } from './scope-types.js';
 export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -1924,6 +1925,7 @@ export {
   CrossVerticalRegistry,
   type ExportRow,
   type RegisteredImport,
+  type RegisteredUse,
 } from './vertical-events.js';
 export { attributedView, type ConsumerDelivery, type HostAttribution } from './attribution.js';
 export {

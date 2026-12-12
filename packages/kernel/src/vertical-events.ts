@@ -665,6 +665,14 @@ export interface RegisteredImport {
   handler: ImportHandler;
 }
 
+/** D-89 (row 14 step 2): a handler for a contract member, taken through a use (`events.uses`). */
+export interface RegisteredUse {
+  moduleId: string;
+  contract: string;
+  event: string;
+  handler: ImportHandler;
+}
+
 /**
  * A host's cross-vertical declarations (#1705), accumulated module by module. It is held by
  * every place that registers modules (the pure host, the Cloudflare coordinator and the
@@ -696,6 +704,7 @@ export class CrossVerticalRegistry {
     { schemaVersion: number; policy: string; delivery?: ReceiverDelivery; declaredBy: string }
   >();
   private readonly registered: RegisteredImport[] = [];
+  private readonly usesRegistered: RegisteredUse[] = [];
   /** `exportTypes()`, kept current by `register`: an invoke reads it, and must not rebuild a map to. */
   private exportTypeList: string[] = [];
 
@@ -705,9 +714,16 @@ export class CrossVerticalRegistry {
   ): void {
     const declared = new Map<string, ConsumedEventRef>();
     for (const c of manifest.events.consumes) if (c.from !== undefined) declared.set(`${c.from}\u0000${c.type}`, c);
+    // D-89: a use's handler sits under the contract's name where an import's sits under the app's.
+    const usedKeys = new Set((manifest.events.uses ?? []).map((u) => `${u.use}\u0000${u.event}`));
+    const uses: RegisteredUse[] = [];
     const imports: RegisteredImport[] = [];
     for (const [from, byType] of Object.entries(handlers ?? {})) {
       for (const [type, handler] of Object.entries(byType)) {
+        if (usedKeys.has(`${from}\u0000${type}`)) {
+          uses.push({ moduleId: manifest.id, contract: from, event: type, handler });
+          continue;
+        }
         const decl = declared.get(`${from}\u0000${type}`);
         if (!decl) {
           throw new Error(
@@ -716,6 +732,14 @@ export class CrossVerticalRegistry {
           );
         }
         imports.push({ moduleId: manifest.id, from, type, schemaVersion: decl.schemaVersion, handler });
+      }
+    }
+    for (const u of manifest.events.uses ?? []) {
+      if (!uses.some((h) => h.contract === u.use && h.event === u.event)) {
+        throw new Error(
+          `${manifest.id} declares it takes '${u.event}' through ${u.use} but registers no handler for it ` +
+            `under \`imports['${u.use}']\` — the use would deliver into nothing`,
+        );
       }
     }
     for (const [key, decl] of declared) {
@@ -764,6 +788,28 @@ export class CrossVerticalRegistry {
       }
     }
     this.registered.push(...imports);
+    this.usesRegistered.push(...uses);
+  }
+
+  /**
+   * Which kinds of handler a delivered batch from `source` reaches here (`admitImport`'s question):
+   * a `from` import of one of its types, withheld ones included, and a use of a member it is stamped as.
+   */
+  wants(
+    source: string,
+    batch: { events: readonly { type: string; offered?: { contract: string; event: string } }[]; withheld: readonly { type: string }[] },
+  ): { peerHandled: boolean; useHandled: boolean } {
+    return {
+      peerHandled:
+        batch.withheld.some((w) => this.handlersFor(source, w.type).length > 0) ||
+        batch.events.some((e) => this.handlersFor(source, e.type).length > 0),
+      useHandled: batch.events.some((e) => e.offered !== undefined && this.useHandlersFor(e.offered.contract, e.offered.event).length > 0),
+    };
+  }
+
+  /** D-89: the handlers for one member of a used contract, in registration order. */
+  useHandlersFor(contract: string, event: string): RegisteredUse[] {
+    return this.usesRegistered.filter((u) => u.contract === contract && u.event === event);
   }
 
   /** type → export, over every registered module: what this deployment releases. */

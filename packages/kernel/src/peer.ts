@@ -585,6 +585,43 @@ export function boundToPeerDeclarations(
 const NO_KEYS: ReadonlySet<string> = new Set<string>();
 
 /**
+ * What a delivered batch runs as (#1705, and D-89 row 14 step 2), or why nothing of it runs.
+ *
+ * `peer` is `admitPeer`'s subject for a delivery: the producer is a declared peer here, or bound for a
+ * contract this app offers, with its switch on. Its `from` imports run as it, as they always have.
+ *
+ * `peer: null` admits a batch whose only handlers here are a USE's (`events.uses`): the producer is no
+ * peer of this app, and needs to be none. The tenant bound this install to it for the contract, the
+ * platform's directory chose this scope as the receiver from that binding, and the router vouched for
+ * the producer, as D-96's person question is admitted by no declaration and no marker. The kill switch
+ * still holds. Those handlers run as this app, so the producer is granted nothing here.
+ *
+ * Anything else pauses the whole batch, as before: a batch that also carries an event or a withheld
+ * row a `from` import would handle must not run half, since the pull path then moves the watermark past
+ * the half that did not.
+ */
+export type ImportAdmission = { peer: CheckSubject | null } | { paused: string };
+
+export function admitImport(
+  db: SwitchSql,
+  peers: PeerDeclarations,
+  caller: VerticalCaller,
+  offers: OfferDeclarations | undefined,
+  wants: { peerHandled: boolean; useHandled: boolean },
+): ImportAdmission {
+  try {
+    return { peer: admitPeer(db, peers, caller, null, offers) };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (wants.peerHandled || !wants.useHandled) return { paused: reason };
+    if (subjectSwitchedOff(db, peerSubjectRef(caller.vertical))) {
+      return { paused: `app '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on` };
+    }
+    return { peer: null };
+  }
+}
+
+/**
  * The door's admission (#1706), run inside the scope's own serialized task on every call, so a
  * switch pulled between two calls refuses the second. Throws `forbidden` — a door refusal, never
  * a K-35 denial: no permission was checked, exactly as for a capability's allowlist. Returns the

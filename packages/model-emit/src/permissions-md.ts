@@ -129,6 +129,8 @@ interface ScheduleLike {
 interface EventsLike {
   consumes?: { type: string; schemaVersion: number; from?: string }[];
   exports?: { type: string; schemaVersion: number; readPermission: string }[];
+  /** D-89 (row 14 step 2): events taken through a use, by contract and member. */
+  uses?: { use: string; event: string }[];
 }
 interface PeerLike {
   vertical: string;
@@ -857,6 +859,24 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `| From | Event type | Version | Handled by |`,
       `| --- | --- | --- | --- |`,
       ...imported.map((i) => `| ${code(i.from)} | ${code(i.type)} | ${i.schemaVersion} | ${code(i.module)} |`),
+      ``,
+    );
+    section += 1;
+  }
+  const used = modules
+    .flatMap((m) => (m.manifest.events?.uses ?? []).map((u) => ({ module: m.manifest.id, ...u })))
+    .sort((a, b) => a.use.localeCompare(b.use, 'en') || a.event.localeCompare(b.event, 'en'));
+  if (used.length) {
+    out.push(
+      `## ${section}. Events through a use — what this app takes from the app a tenant binds`,
+      ``,
+      `Delivered from the install a tenant's admin bound this app to for the contract, never from`,
+      `an app named here. The handler runs as this app, as its own consumers do: the offering app`,
+      `holds no key here, and its kill switch still stops the delivery.`,
+      ``,
+      `| Contract | Event | Handled by |`,
+      `| --- | --- | --- |`,
+      ...used.map((u) => `| ${code(u.use)} | ${code(u.event)} | ${code(u.module)} |`),
       ``,
     );
     section += 1;
