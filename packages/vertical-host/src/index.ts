@@ -1792,7 +1792,8 @@ export interface PlatformSurfaceDeps<Env> {
  */
 export type DelegatedPeerAnswer =
   /** `roles` (D-96): this app's roles the person holds for this one call, as the calling install answered. Seated nowhere. */
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[] }
+  /** `bound` (D-89, row 14): keys delegated through a contract, which the scope host counts only for an install bound for it. */
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[]; bound?: { contract: string; keys: string[] }[] }
   | { admitted: false; reason: DelegatedRefusal | 'not-delegated' | 'caller-conflict' };
 
 /** What a refused call for a person is told, whatever the reason: the reason is the operator's. */
@@ -3317,6 +3318,7 @@ export function mountPlatformSurface<Env extends object>(
             via: body.caller,
             ...(admitted.readOnly ? { readOnly: true as const } : {}),
             ...(admitted.roles !== undefined && admitted.roles.length > 0 ? { roles: admitted.roles } : {}),
+            ...(admitted.bound !== undefined && admitted.bound.length > 0 ? { bound: admitted.bound } : {}),
           },
         });
         // A host older than the field would run the call with no such hold (D-96).

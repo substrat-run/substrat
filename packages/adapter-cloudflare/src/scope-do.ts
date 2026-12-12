@@ -617,6 +617,7 @@ import {
   withheldKeysFor,
   capCoverage,
   delegationCeilingOf,
+  delegationThroughBindings,
   callRolesOf,
   withCallRoles,
   delegationStampOf,
@@ -4535,6 +4536,8 @@ function scopeClass(
         this.assertPeerDoor(delegated.via.vertical, doorInstance);
         admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
       }
+      // D-89 (row 14): as on invoke, the keys delegated through a binding count only for a bound install.
+      const readCeiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), delegated));
       const at = watch?.clock ?? instant.parse(new Date().toISOString());
       const records = new Map<string, ReadRecord>();
       /** The read being recorded now, handed to every context its pages build. */
@@ -4552,7 +4555,7 @@ function scopeClass(
         const ctx = this.operationContext(
           principal, tenantId, scopeId, undefined, undefined, undefined, { platformRequests: 0 }, impersonation,
           operation, undefined, [], at, undefined, undefined, undefined, checks, verifiedEmail,
-          delegationCeilingOf(delegated), delegated, undefined, undefined, current,
+          readCeiling, delegated, undefined, undefined, current,
         );
         ctx.pageContinuation = () => cursors;
         // `at`, not `ctx.now()`: an ordinary trash check reads no time. Only a purge held to its
@@ -5207,7 +5210,7 @@ function scopeClass(
     }> {
       // #3161: the RPC is a boundary of its own, so the ceiling is parsed here too, before anything.
       const delegated = parseScopeDelegation(delegation);
-      const ceiling = delegationCeilingOf(delegated);
+      let ceiling = delegationCeilingOf(delegated);
       await this.ensureMigrations();
       const handler = this.operations.get(operation);
       // `not_found`, not a bare throw (#113): every vertical hand-matched this message
@@ -5319,6 +5322,9 @@ function scopeClass(
         if (delegated?.via !== undefined) {
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
           admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+          // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
+          // here for their contract, read now, in this call's serialized turn.
+          if (delegated.bound) ceiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), delegated));
         }
         // #1672: the secrets this call mints — withheld from its idempotency recording, and
         // what the tripwire on its writes looks for.

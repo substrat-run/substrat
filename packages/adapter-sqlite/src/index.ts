@@ -426,6 +426,7 @@ import {
   capCoverage,
   assertDelegatedRead,
   delegationCeilingOf,
+  delegationThroughBindings,
   callRolesOf,
   withCallRoles,
   delegationStampOf,
@@ -8479,6 +8480,9 @@ export class SqliteScopeHost implements ScopeHost {
           // #3161: a person's call arriving through a peer passes that peer's admission too, on the
           // same terms and in the same place: declared, and switched on. No allowlist: the ceiling governs.
           if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
+          // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
+          // here for their contract, read now, in this task; without such keys the stub's ceiling stands.
+          const callCeiling = delegation?.bound ? delegationCeilingOf(delegationThroughBindings(switchSqlOf(rt.db), delegation)) : ceiling;
           const subject: CheckSubject =
             authority.kind === 'capability-session'
               ? {
@@ -8503,7 +8507,7 @@ export class SqliteScopeHost implements ScopeHost {
           const checks: CheckTally = { calls: 0 };
           const answers: ProcessAnswerTally = { rows: 0 };
           const ctx = this.operationContext(
-            rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, ceiling,
+            rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, callCeiling,
             delegation, processPass, answers,
           );
           const clonedInput = structuredClone(input);
@@ -8873,7 +8877,7 @@ export class SqliteScopeHost implements ScopeHost {
         const checks: CheckTally = { calls: 0 };
         const ctx = this.operationContext(
           rt, subject, undefined, { platformRequests: 0 }, session, operation, [], at, undefined, undefined, checks,
-          caller.verifiedEmail, delegationCeilingOf(delegation), delegation,
+          caller.verifiedEmail, delegationCeilingOf(delegationThroughBindings(switchSqlOf(rt.db), delegation)), delegation,
         );
         const recorder = current;
         if (recorder) this.markRecorded(ctx, recorder, at);

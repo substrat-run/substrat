@@ -2,7 +2,7 @@ import { env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { errorCodeOf, permissionKey, principalId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
+import { PEER_CALLER, PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -55,5 +55,22 @@ describe('the contract bindings a reconcile delivers (app contracts step 5b)', (
     });
     expect(await lists(notes)).toBe('forbidden');
     expect(await hostFor().peerCovers(t, s, notes.vertical, [READ])).toEqual([{ permission: READ, held: false }]);
+  });
+
+  // D-89 (row 14): a key delegated through a contract counts for a person's call only from an install bound for it.
+  it("counts a key delegated through a contract only for a call from an install bound for it", async () => {
+    const board: VerticalCaller = { vertical: PEER_CALLER, scope: scopeId.parse(ulid()) };
+    // The board room is a declared peer, so its call is admitted whatever is bound: only the ceiling moves.
+    const asPerson = (via: VerticalCaller) =>
+      hostFor()
+        .getScope(owner, t, s, { delegation: { actor: 'client-board', scope: [], via, bound: [{ contract: CONTRACT, keys: [READ] }] } })
+        .then((stub) => stub.invoke('peer/list'))
+        .then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+    await provision({ contractBindings: [] });
+    expect(await asPerson(board)).toBe('permission_denied');
+    await provision({ contractBindings: [{ callerScopeId: board.scope, vertical: board.vertical, contracts: [CONTRACT] }] });
+    expect(await asPerson(board)).toBe('admitted');
+    expect(await asPerson({ vertical: PEER_CALLER, scope: scopeId.parse(ulid()) })).toBe('permission_denied');
+    await provision({ contractBindings: [] });
   });
 });

@@ -376,13 +376,15 @@ export async function emitEntry(
   }
   // D-96: an app that owns its people takes a call made for one of them from an app its modules delegate
   // to on the `peer` channel. The door asks that app which client it is, which is a peer call.
-  const delegated = people !== undefined
+  const onPeer = people !== undefined
     ? []
-    : (provision.MODULES as { manifest?: { delegations?: { actor: string; permissions: unknown; channels?: string[] }[] } }[])
+    : (provision.MODULES as { manifest?: { delegations?: { actor?: string; permissions: unknown; channels?: string[] }[] } }[])
         .flatMap((m) => m.manifest?.delegations ?? [])
-        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'))
-        .map((d) => d.actor);
-  const unasked = delegated.find((actor) => !calls.includes(actor));
+        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'));
+  // The door is handed every one of them; only an entry naming an app is checked against `calls` by name.
+  // D-89 (row 14): an entry naming a contract names none, and the door asks the calling install instead.
+  const delegated = onPeer.length > 0;
+  const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
     throw new CannotRun(
       `${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call.\n` +
@@ -463,7 +465,7 @@ export async function emitEntry(
       ...(host !== undefined ? { host } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
-      ...(delegated.length > 0 ? { delegations: true } : {}),
+      ...(delegated ? { delegations: true } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
       // K-67: a route's store call follows the platform's switch, for an app with a store to call.
       ...(storeCalls ? { storeCalls: true } : {}),
@@ -497,7 +499,7 @@ export async function emitEntry(
   }
 
   // An older emitter ignores the field: every call the declaration admits would be refused.
-  if (delegated.length > 0 && !content.includes('delegations')) {
+  if (delegated && !content.includes('delegations')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the delegations ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an app that owns its people take a call made for one of them.`,
     );

@@ -987,6 +987,20 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * D-89 (row 14): the installs bound to `scopeId` for contracts, each with the contracts (the directory's
+   * `contractBindingsTo`). A plane without the read (404) records no such binding, so the list is empty.
+   */
+  async contractBindingsTo(scopeId: ScopeId): Promise<{ callerScopeId: string; contracts: string[] }[]> {
+    const { bindings } = await this.call<{ bindings: { callerScopeId: string; contracts: string[] }[] }>(
+      `/tenants/${this.tenantId}/scopes/${scopeId}/contract-bindings-to`,
+    ).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return { bindings: [] };
+      throw e;
+    });
+    return bindings;
+  }
+
+  /**
    * The host each of the tenant's plugin installs is bound to, by the plugin's scope (D-84). A plane
    * without the read (404) binds no plugin this way, so the map is empty.
    */

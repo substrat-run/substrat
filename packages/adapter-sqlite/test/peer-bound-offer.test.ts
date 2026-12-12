@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { errorCodeOf, platformActorId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
+import { errorCodeOf, platformActorId, principalId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
 import { boundMarker, PERSON_CONTRACT_OFFER, seatScopeTuple, ulid } from '@substrat-run/kernel';
-import { peerMod } from '@substrat-run/contract-tests';
+import { PEER_CALLER, PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 import { assertLiveCaller } from '../src/vertical-broker.js';
 
@@ -221,6 +221,44 @@ describe('a person question from the app serving a call of this install (pure ad
       expect(await outcome(other, asks, 'peer/list')).toBe('forbidden');
     } finally {
       await other.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // D-89 (row 14): a key delegated through a contract counts for a person's call only from an install bound for it.
+  it('counts a key delegated through a contract only for a call from an install bound for it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-delegated-bound-'));
+    const host = new SqliteScopeHost({ dir });
+    host.registerModule(peerMod);
+    try {
+      const staff = platformActorId.parse(ulid());
+      const t = tenantId.parse(ulid());
+      const s = scopeId.parse(ulid());
+      const board = scopeId.parse(ulid());
+      const alice = principalId.parse(ulid());
+      const READ = peerMod.manifest.permissions.find((p) => p.key === 'peer:read')!.key;
+      await host.admin.createTenant(staff, { id: t, slug: 'peer-delegated', name: 'Peer delegated' });
+      await host.admin.grantEntitlement(staff, t, 'peer');
+      await host.admin.defineRole(staff, t, { key: 'reader', permissions: [READ], source: 'vertical' });
+      await host.admin.assignRole(staff, { principalId: alice, roleKey: 'reader', node: { tenantId: t, scopeId: null } });
+      for (const [id, vertical] of [[s, 'board'], [board, PEER_CALLER]] as const) {
+        await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical });
+        await host.admin.activateScope(staff, t, id);
+      }
+      // The board room is a declared peer, so its call is admitted whatever is bound: only the ceiling moves.
+      const asPerson = (via: VerticalCaller) =>
+        host
+          .getScope(alice, t, s, { delegation: { actor: 'client-board', scope: [], via, bound: [{ contract: PEER_OFFERED_CONTRACT, keys: [READ] }] } })
+          .then((stub) => stub.invoke('peer/list'))
+          .then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('permission_denied');
+      await host.admin.setPeerBinding(staff, t, board, 'board', s, [PEER_OFFERED_CONTRACT]);
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('admitted');
+      expect(await asPerson({ vertical: PEER_CALLER, scope: scopeId.parse(ulid()) })).toBe('permission_denied');
+      await host.admin.setPeerBinding(staff, t, board, 'board', null);
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('permission_denied');
+    } finally {
+      await host.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

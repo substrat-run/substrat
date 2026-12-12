@@ -58,6 +58,7 @@ import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
 import { seatScopeTuple } from './scope-tuple-seat.js';
 import { homeScopeAmong } from './home-scope-candidate.js';
 import type { PermissionChecker } from './permission-checker.js';
+import type { ScopeDelegation } from './delegation-ceiling.js';
 import type { HostAdmin } from './scope-host.js';
 import { inheritTupleTrust } from './permission-eval.js';
 import {
@@ -218,6 +219,24 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
       BOUND_RELATION_PREFIX,
     )
     .map((r) => String(r.contract));
+}
+
+/**
+ * D-89 (row 14): a person's call through a peer, with the keys delegated through a binding resolved.
+ * Each `bound` entry's keys join the ceiling only when the calling install (`via`) holds a live bound
+ * marker here for that entry's contract, read in the caller's task, after the call was admitted, so
+ * a binding ended before the call is not honoured. The entries go once resolved. A delegation with
+ * none is returned as it is.
+ */
+export function delegationThroughBindings<D extends ScopeDelegation>(db: SwitchSql, delegation: D): D;
+export function delegationThroughBindings<D extends ScopeDelegation>(db: SwitchSql, delegation: D | undefined): D | undefined;
+export function delegationThroughBindings<D extends ScopeDelegation>(db: SwitchSql, delegation: D | undefined): D | undefined {
+  if (!delegation?.bound || delegation.via === undefined) return delegation;
+  const held = new Set(boundContractsOf(db, delegation.via));
+  const keys = new Set(delegation.scope);
+  for (const entry of delegation.bound) if (held.has(entry.contract)) for (const k of entry.keys) keys.add(k);
+  const { bound: _resolved, ...rest } = delegation;
+  return Object.freeze({ ...rest, scope: Object.freeze([...keys]) }) as unknown as D;
 }
 
 /**

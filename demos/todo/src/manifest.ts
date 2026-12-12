@@ -21,7 +21,7 @@ import {
   purgeSchedulesOf,
   type EntityGrantShape,
 } from '@substrat-run/contracts';
-import { todoContracts, todoEntities, todoOperations } from '../spec/model.js';
+import { TODO_LISTS_CONTRACT, todoContracts, todoEntities, todoOperations } from '../spec/model.js';
 
 export const TODO_PERM = {
   listCreate: permissionKey.parse('list:create'),
@@ -130,10 +130,11 @@ export const todoManifest = moduleManifest.parse({
   // may see a list or item (`@todo/lists@1`), is admitted by the binding its install makes, to those
   // three operations and nothing else (D-89, D-84).
   ...offersDeclaredBy(todoOperations, todoContracts),
-  // Notes may call here AS the person signed in to it (D-96), to read a list or an item the way that
-  // person sees it before it shows or keeps a note on one: the list key alone, on a peer call. Todo
-  // owns its people, so such a call is held to reads whatever the key allows, and the person is who
-  // this app's own directory says the login is.
-  delegations: [{ actor: 'notes', permissions: [TODO_PERM.listContribute], channels: ['peer'] }],
+  // An install bound here for `@todo/lists@1` (Notes is) may call here AS the person signed in to it
+  // (D-96), to read a list or an item the way that person sees it before it shows or keeps a note on
+  // one: the list key alone, on a peer call. Todo names no app: the binding decides which install
+  // (D-89). Todo owns its people, so such a call is held to reads whatever the key allows, and the
+  // person is who this app's own directory says the login is.
+  delegations: [{ contract: TODO_LISTS_CONTRACT, permissions: [TODO_PERM.listContribute], channels: ['peer'] }],
   entitlementKey: 'todo',
 });

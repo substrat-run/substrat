@@ -37,7 +37,14 @@ export const semverVersion = z
  */
 export const manifestDelegation = z
   .object({
-    actor: verticalSlug,
+    /** The other app of the tenant that may act here, by registry slug. Or name `contract` instead. */
+    actor: verticalSlug.optional(),
+    /**
+     * D-89 (row 14): instead of an app, a contract this vertical offers, in its canonical
+     * `@<owner>/<name>@<major>` spelling. Whichever install a tenant binds here for that contract may
+     * act for a person here, on the `peer` channel alone, and no other install: the host names no app.
+     */
+    contract: z.string().min(1).optional(),
     permissions: z.union([
       z
         .array(permissionKey)
@@ -49,6 +56,20 @@ export const manifestDelegation = z
     channels: delegationChannels.optional(),
   })
   .strict()
+  .refine((d) => (d.actor === undefined) !== (d.contract === undefined), {
+    message: 'a delegation names one app (`actor`) or one contract (`contract`)',
+    path: ['actor'],
+  })
+  .refine((d) => d.contract === undefined || parseContractName(d.contract)?.canonical === d.contract, {
+    message: 'a delegation names a contract in its canonical @<owner>/<name>@<major> spelling',
+    path: ['contract'],
+  })
+  // A contract names no app, so only a bound install's call reaches it: the `peer` channel, with a key
+  // list. The `mcp` channel's grant is addressed to one app, which a contract does not name.
+  .refine((d) => d.contract === undefined || (d.permissions !== OWN_KEYS && d.channels !== undefined && d.channels.length === 1 && d.channels[0] === 'peer'), {
+    message: 'a delegation to a contract lists its keys and names the peer channel alone',
+    path: ['channels'],
+  })
   // The issuer refuses a `peer` exchange for the person's own keys, so on `peer` alone they would
   // read as a delegation that works and admit nothing. Absent channels are `mcp`.
   .refine((d) => d.permissions !== OWN_KEYS || d.channels === undefined || d.channels.includes('mcp'), {
@@ -1007,16 +1028,26 @@ export const moduleManifest = z.object({
   }
   // #3161: one entry per actor, for the reason `peers` has one per vertical: two would be read
   // as their union, and a reviewer reading the second would not see the first.
+  // D-89 (row 14): so is one per contract, and a module delegates only through a contract it offers.
   const actors = new Set<string>();
+  const offers = new Set((m.offers ?? []).map((o) => o.contract));
   for (const [i, d] of (m.delegations ?? []).entries()) {
-    if (actors.has(d.actor)) {
+    const named = d.actor ?? d.contract ?? '';
+    if (actors.has(named)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['delegations', i, 'actor'],
-        message: `module '${m.id}' declares a delegation to '${d.actor}' more than once — declare it once`,
+        path: ['delegations', i, d.actor !== undefined ? 'actor' : 'contract'],
+        message: `module '${m.id}' declares a delegation to '${named}' more than once — declare it once`,
       });
     }
-    actors.add(d.actor);
+    actors.add(named);
+    if (d.contract !== undefined && !offers.has(d.contract)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['delegations', i, 'contract'],
+        message: `module '${m.id}' delegates through ${d.contract}, which it does not offer — only an install bound for a contract this module offers can be delegated to by it`,
+      });
+    }
   }
   // #1232: a freshness expectation naming a type this module neither emits nor
   // consumes would read as permanently stale forever — a typo becoming a permanent

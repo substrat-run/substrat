@@ -2211,7 +2211,9 @@ export type PermissionRegistryConnector = z.infer<typeof permissionRegistryConne
  * ceiling past what the person holds here, so it is the widest row an actor can have.
  */
 export const permissionRegistryDelegation = z.object({
-  actor: verticalSlug,
+  /** One of `actor` and `contract` (D-89, row 14): an app by slug, or whichever install is bound here for a contract. */
+  actor: verticalSlug.optional(),
+  contract: z.string().min(1).optional(),
   permissions: z.union([z.array(permissionKey).min(1).max(MAX_DELEGATED_PERMISSIONS), z.literal(OWN_KEYS)]),
   channels: delegationChannels.optional(),
   declaredBy: z.array(moduleId).min(1),
@@ -2343,16 +2345,24 @@ export const pushedPermissionRegistry = permissionRegistry
     // #3161: a delegated key is one the registry declares and does not reserve, each once, one row per actor.
     // The person's own keys (#3360) name none: what the person holds here is all a person can hold.
     const actors = new Set<string>();
+    const offered = new Set((registry.offers ?? []).map((o) => o.contract));
     for (const d of registry.delegations ?? []) {
-      const where = `delegations '${d.actor}'`;
+      // D-89 (row 14): a row names an app or a contract this registry offers, never both or neither.
+      const named = d.actor ?? d.contract ?? '';
+      const where = `delegations '${named}'`;
+      if ((d.actor === undefined) === (d.contract === undefined)) {
+        ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: names one app (\`actor\`) or one contract (\`contract\`)` });
+      } else if (d.contract !== undefined && !offered.has(d.contract)) {
+        ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates through a contract the registry does not offer` });
+      }
       for (const p of d.permissions === OWN_KEYS ? [] : d.permissions) {
         const key = keys.get(p);
         if (!key) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates ${p}, which the registry does not declare` });
         else if (key.holder === 'system') ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates ${p}, which is reserved to a system principal` });
       }
       if (d.permissions !== OWN_KEYS && new Set(d.permissions).size !== d.permissions.length) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: lists a key more than once` });
-      if (actors.has(d.actor)) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: declared more than once` });
-      actors.add(d.actor);
+      if (actors.has(named)) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: declared more than once` });
+      actors.add(named);
     }
   });
 
@@ -2529,13 +2539,16 @@ export function pushedDelegationProblems(
     JSON.stringify([sortedKeys(a.permissions), [...(a.channels ?? [])].sort(), [...a.declaredBy].sort()]) ===
     JSON.stringify([sortedKeys(b.permissions), [...(b.channels ?? [])].sort(), [...b.declaredBy].sort()]);
   const problems: string[] = [];
+  // D-89 (row 14): a row names an app or a contract, and is matched by whichever it names.
+  const named = (d: { actor?: string; contract?: string }) => (d.actor !== undefined ? `actor ${d.actor}` : `contract ${d.contract ?? ''}`);
+  const label = (d: { actor?: string; contract?: string }) => d.actor ?? d.contract ?? '';
   for (const row of rows) {
-    const declared = expected.find((e) => e.actor === row.actor);
-    if (!declared) problems.push(`delegations '${row.actor}': registry lists a delegation no module declares`);
-    else if (!same(row, declared)) problems.push(`delegations '${row.actor}': registry row disagrees with module declarations`);
+    const declared = expected.find((e) => named(e) === named(row));
+    if (!declared) problems.push(`delegations '${label(row)}': registry lists a delegation no module declares`);
+    else if (!same(row, declared)) problems.push(`delegations '${label(row)}': registry row disagrees with module declarations`);
   }
   for (const e of expected) {
-    if (!rows.some((r) => r.actor === e.actor)) problems.push(`delegations '${e.actor}': module declaration is absent from registry`);
+    if (!rows.some((r) => named(r) === named(e))) problems.push(`delegations '${label(e)}': module declaration is absent from registry`);
   }
   return problems;
 }
@@ -2552,7 +2565,8 @@ export function delegationsOf(manifest: {
 }): ManifestDelegationRow[] | null {
   if (manifest.registry?.delegations) {
     return manifest.registry.delegations.map((d) => ({
-      actor: d.actor,
+      ...(d.actor !== undefined ? { actor: d.actor } : {}),
+      ...(d.contract !== undefined ? { contract: d.contract } : {}),
       permissions: d.permissions === OWN_KEYS ? OWN_KEYS : [...d.permissions],
       ...(d.channels ? { channels: [...d.channels] } : {}),
     }));
@@ -2989,22 +3003,26 @@ function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id
   const cmp = (a: string, b: string) => a.localeCompare(b);
   const rows = new Map<string, { own: boolean; permissions: Set<string>; channels: string[]; declaredBy: string[] }>();
   const problems: string[] = [];
+  // D-89 (row 14): an app and a contract are two kinds of row, so the key says which. A slug holds no
+  // `@` and a canonical contract name starts with one, so the two can never meet.
+  const keyOf = (d: { actor?: string; contract?: string }) => d.actor ?? d.contract ?? '';
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const d of m.manifest.delegations ?? []) {
       const channels = [...(d.channels ?? DEFAULT_DELEGATION_CHANNELS)].sort(cmp);
       const own = d.permissions === OWN_KEYS;
-      const row = rows.get(d.actor);
+      const key = keyOf(d);
+      const row = rows.get(key);
       if (!row) {
-        rows.set(d.actor, { own, permissions: new Set(own ? [] : d.permissions), channels, declaredBy: [m.manifest.id] });
+        rows.set(key, { own, permissions: new Set(own ? [] : d.permissions), channels, declaredBy: [m.manifest.id] });
       } else if (row.own !== own) {
         problems.push(
-          `delegations '${d.actor}' (${m.manifest.id}): declares ${own ? "the person's own keys" : 'a key list'} where ${row.declaredBy.join(', ')} ` +
+          `delegations '${key}' (${m.manifest.id}): declares ${own ? "the person's own keys" : 'a key list'} where ${row.declaredBy.join(', ')} ` +
             `declares ${row.own ? "the person's own keys" : 'a key list'}; one actor has one form, so declare the same form in both`,
         );
       } else if (row.channels.join() !== channels.join()) {
         problems.push(
-          `delegations '${d.actor}' (${m.manifest.id}): declares channels ${channels.join(', ')} where ${row.declaredBy.join(', ')} ` +
+          `delegations '${key}' (${m.manifest.id}): declares channels ${channels.join(', ')} where ${row.declaredBy.join(', ')} ` +
             `declares ${row.channels.join(', ')}; one actor has one set of channels, so declare the same channels in both`,
         );
       } else {
@@ -3021,8 +3039,8 @@ function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id
   if (problems.length > 0) throw new Error(`buildPermissionRegistry: ${problems.join('; ')}`);
   return [...rows.entries()]
     .sort(([a], [b]) => cmp(a, b))
-    .map(([actor, row]) => ({
-      actor: actor as PermissionRegistryDelegation['actor'],
+    .map(([key, row]) => ({
+      ...(key.startsWith('@') ? { contract: key } : { actor: key as NonNullable<PermissionRegistryDelegation['actor']> }),
       permissions: row.own ? OWN_KEYS : ([...row.permissions].sort(cmp) as PermissionRegistryDelegation['permissions']),
       ...(row.channels.join() === DEFAULT_DELEGATION_CHANNELS.join() ? {} : { channels: row.channels as PermissionRegistryDelegation['channels'] }),
       declaredBy: [...new Set(row.declaredBy)].sort(cmp) as PermissionRegistryDelegation['declaredBy'],
