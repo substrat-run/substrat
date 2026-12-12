@@ -1,5 +1,21 @@
 # @substrat-run/cli
 
+## 0.92.0
+
+### Minor Changes
+
+- 1d8617a: `substrat serve` fulfils `provision-child`: the child scope is provisioned under the dev node, kept across restarts and drained; the rules it shares with the control plane's drain move to `@substrat-run/contracts`.
+
+  A child's id is reserved for its parent and slug before the entry is asked, the child types the home type declares are judged before anything is written (`childTypeRefusal`, shared with the kernel), and a child is recorded before its request settles `done`.
+
+- 142f702: Open sign-up can be narrowed to whom an app's own operation admits (`substrat.entry.signUp.admits`, #4578): the door runs it as the newcomer before the record, and a refusal admits nobody. The CLI refuses a model-emit that would drop it.
+
+### Patch Changes
+
+- 971fe3e: `substrat serve` says plainly when the entry answers un-routed requests from a different node than `DEV_NODE_*`, instead of every request answering 503 after a configure that said 200.
+- Updated dependencies [1d8617a]
+  - @substrat-run/contracts@0.258.0
+
 ## 0.91.0
 
 ### Minor Changes

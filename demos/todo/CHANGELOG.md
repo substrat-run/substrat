@@ -1,5 +1,27 @@
 # @substrat-run/demo-todo
 
+## 1.3.0
+
+### Minor Changes
+
+- 142f702: A person a list owner invited can sign in: sign-up is open to `member`, narrowed to an address an open invite names (`todo/invited`, #4578).
+
+### Patch Changes
+
+- Updated dependencies [7af9a6c]
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [6b4d98f]
+- Updated dependencies [1d8617a]
+- Updated dependencies [72e41d4]
+- Updated dependencies [142f702]
+- Updated dependencies [4f0820d]
+  - @substrat-run/adapter-cloudflare@0.264.0
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/adapter-sqlite@0.264.0
+  - @substrat-run/vertical-host@0.264.0
+  - @substrat-run/contracts@0.258.0
+
 ## 1.2.2
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/app-client",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Pages that stay current: an app names the declared reads it shows, and this library asks for them together, keeps them fresh and shows a pending write at once",
   "license": "Apache-2.0",
   "repository": {
