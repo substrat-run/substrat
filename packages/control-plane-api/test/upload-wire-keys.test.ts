@@ -15,7 +15,7 @@ import {
   WIRE_ENVELOPE_MIN_VAR,
   wireStateOf,
 } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, WIRE_NONCE_TABLE_NAMES } from '@substrat-run/kernel';
 import {
   createWfpUploader,
   deploymentRefFor,
@@ -23,7 +23,7 @@ import {
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { wireKeysRolloutOf, wireSettingsRefusal, wireUpCallsOf, wireUploadFor, type WireUploadSettings } from '../src/wire-upload.js';
+import { wireKeysRolloutOf, wireSettingsRefusal, wireUpCallsOf, wireUploadFor, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { heldManifest } from './held-manifest.js';
 
@@ -200,6 +200,17 @@ describe('the uploader gives the deployments the rollout names their lists, audi
         record: { envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'dual', audience: script, routerKids: kids.router, platformKids: kids.platform, withheld: null },
       });
     }
+  });
+
+  it('a push answers with a warning for a bundle older than the settings ask: its drain on the shared credential under the drain door, and no nonce store where the wire is live', async () => {
+    const tenant = await tenantOf('wire-old-bundle');
+    const older = "export default {}; fetch('/internal/drain-scope')";
+    const current = `export default {}; env.SUBSTRAT_SCOPE_PROMPTS.fetch('/internal/drain-scope'); claimWireNonceLocal; '${WIRE_NONCE_TABLE_NAMES[0]}'`;
+    const warningsOf = async (settings: WireUploadSettings | null, source: string) => ((await push(appWith(settings), tenant, source)) as { warnings?: string[] }).warnings;
+    expect(await warningsOf({ ...fleet(), scopePrompts: true }, older)).toEqual([WIRE_UPLOAD_WARNINGS.drainPrompt, WIRE_UPLOAD_WARNINGS.nonceStore]);
+    expect(await warningsOf({ ...fleet(), scopePrompts: true }, current)).toBeUndefined();
+    // Neither asked for: no door given, and no lists, so the wire is not live for the script.
+    expect(await warningsOf(null, older)).toBeUndefined();
   });
 
   it('off, unset or left out: no upload carries anything, the bindings are the ones sent with no setting at all, and each records that it gave nothing', async () => {
