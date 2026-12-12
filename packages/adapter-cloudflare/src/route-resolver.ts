@@ -396,7 +396,8 @@ export interface PeerCallTargetRowLike {
     /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
     pair?: string;
   };
-  outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
+  /** `master-unbound` (K-63): the target is the caller's people master, not bound as one (`readPeerCallTarget`). */
+  outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable' | 'master-unbound';
   count: number;
   target: {
     scope_id: string;
@@ -865,6 +866,16 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
       outcome: 'refused',
       code: 'conflict',
       message: `the bound instance of '${target}' is unavailable; rebind or clear this app's peer binding`,
+    };
+  }
+  // K-63: a directory enforcing the people binding (`PEOPLE_MASTER_BINDING=enforce`) answers a call to the
+  // caller's people master this way when the tenant has not bound which install that is.
+  if (row.outcome === 'master-unbound') {
+    return {
+      outcome: 'refused',
+      code: 'conflict',
+      message: `'${caller.vertical}' takes its people from '${target}', and this tenant has not bound which install of it; ` +
+        "choose its people master on this app's peers panel",
     };
   }
   const environment = row.caller.environment ?? null;

@@ -874,6 +874,8 @@ export const peerBindingAudit = z.object({
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
   /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
   contracts: z.array(z.string().min(1)).optional(),
+  /** K-63: the write records the target as the caller's people master. Absent on every other write. */
+  people: z.literal(true).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 

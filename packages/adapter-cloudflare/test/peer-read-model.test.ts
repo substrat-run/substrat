@@ -14,7 +14,8 @@ import {
   type PeerReadModelOnRead,
 } from '../src/route-resolver.js';
 import { peerCallKvKey, readModelPeerCallReader, RouteMemoryCache, type PeerCallKey } from '../src/route-read-model.js';
-import { RouteReadModelPublisher, type RouteKvWriter } from '../src/route-read-model-publisher.js';
+import { computeRouteReadModelEntry, peerCallEntryKey, RouteReadModelPublisher, type RouteKvWriter } from '../src/route-read-model-publisher.js';
+import { readPeerCallTarget } from '../src/peer-call-target.js';
 import { warmDurableObject } from './do-warmup.js';
 
 /**
@@ -458,6 +459,58 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
       expect(evidence.established, report).toBe(true);
       expect(evidence.bySource).toEqual({ memory: 1, kv: 1, directory: 3 });
       expect(evidence.fallbacks.map((f) => [f.reason, f.count])).toEqual([['unpublished', 1], ['pinned', 1], ['refusal', 1]]);
+    });
+  });
+
+  // K-63: an install's call to the app it takes its people from, under `PEOPLE_MASTER_BINDING=enforce`.
+  it('refuses a call to the people master the tenant did not bind as one, in the directory and in the read model alike', async () => {
+    await runInDurableObject(stub(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const takesPeople = (master: string | null) =>
+        sql.exec(`UPDATE vertical_versions SET manifest_json = ? WHERE id = ?`,
+          JSON.stringify({ outbound: [], calls: [w.to], ...(master ? { people: { master } } : {}) }), `${w.from}-v1`);
+      const read = (enforce: boolean) => readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, enforce ? { peopleMaster: true } : {}).row;
+      const entry = (enforce: boolean) => computeRouteReadModelEntry(sql, peerCallEntryKey(w.key), { peopleMaster: enforce });
+      const bind = (people: 1 | null) => {
+        sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
+        sql.exec(`INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, people) VALUES (?, ?, ?, ?, ?)`,
+          w.tenant, w.caller, w.to, w.target, people);
+      };
+
+      takesPeople(w.to);
+      // Off, the master resolves by name as it always has, and its answer is published.
+      expect(read(false)).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
+      expect(entry(false)).toMatchObject({ target: { scope_id: w.target } });
+      // Enforced: no binding, and a binding that does not record the master, are both refused, with no target.
+      for (const people of [undefined, null] as const) {
+        if (people === null) bind(null);
+        expect(read(true)).toMatchObject({ outcome: 'master-unbound', target: null });
+        expect(entry(true)).toBeNull();
+      }
+      expect(await decide(w.peer, w.to, read(true))).toMatchObject({ outcome: 'refused', code: 'conflict', message: expect.stringMatching(/people master/) });
+      bind(1);
+      expect(read(true)).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
+      expect(entry(true)).toMatchObject({ target: { scope_id: w.target } });
+      // A caller that takes its people from nobody, or from another app, is not judged.
+      sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
+      for (const master of [null, 'elsewhere']) {
+        takesPeople(master);
+        expect(read(true)).toMatchObject({ outcome: 'resolved' });
+      }
+
+      // A deploy that moves the position re-marks every published peer answer, once; the same position re-marks nothing.
+      const kv: RouteKvWriter = { get: async () => null, put: async () => undefined, delete: async () => undefined };
+      const queued = () => (sql.exec(`SELECT COUNT(*) AS n FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`).one() as { n: number }).n;
+      sql.exec(`INSERT INTO route_read_model_published (key, digest, at) VALUES (?, 'd', ?)`, peerCallEntryKey(w.key), AT);
+      const at = (peopleMaster: boolean) => new RouteReadModelPublisher(sql, kv, { peopleMaster }).applyPeopleMasterPosition();
+      const before = queued();
+      expect(at(true)).toBe(true);
+      expect(queued()).toBeGreaterThan(before);
+      expect(at(true)).toBe(false);
+      expect(at(false)).toBe(true);
+      expect(at(false)).toBe(false);
+      sql.exec(`DELETE FROM route_read_model_published WHERE key = ?`, peerCallEntryKey(w.key));
     });
   });
 });

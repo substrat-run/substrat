@@ -716,6 +716,28 @@ export function verticalResolutionContractSuite(
       await expect(read()).resolves.toEqual(home);
     });
 
+    // K-63: the binding records that its target is the caller's people master, and only a write that says so changes that.
+    it("records a binding as the caller's people master, keeps the record when the binding moves, and drops it with the row", async () => {
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: other });
+      await host.admin.activateScope(staff, t, caller);
+      const people = async () => (await host.admin.peerBinding(staff, t, caller, slug))?.people;
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary);
+      expect(await people()).toBeUndefined();
+      // The same target, with the record: a change, so a backfill's write is not lost as a no-op.
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary, undefined, { people: true })).resolves.toMatchObject({ changed: true });
+      expect(await host.admin.peerBindings(staff, t, caller)).toMatchObject([{ vertical: slug, targetScopeId: primary, people: true }]);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
+      expect(await people()).toBe(true);
+      await host.admin.setPeerBinding(staff, t, caller, slug, secondary, undefined, { people: false });
+      expect(await people()).toBeUndefined();
+      await host.admin.setPeerBinding(staff, t, caller, slug, secondary, undefined, { people: true });
+      await host.admin.setPeerBinding(staff, t, caller, slug, null);
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary);
+      expect(await people()).toBeUndefined();
+      await host.admin.archiveScope(staff, t, caller);
+    });
+
     // App contracts step 5b: what a receipt is compared with (`provisionReconcileTarget`), and what it says.
     it('answers the contracts bound to an install, and a receipt keeps the list its reconcile delivered', async () => {
       const caller = scopeId.parse(ulid());

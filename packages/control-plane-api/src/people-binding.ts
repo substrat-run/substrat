@@ -21,9 +21,15 @@
  * never widened to "any install of the master". A binding the scope already holds is the tenant's
  * earlier choice and is never replaced here, invalidated or not, with a choice or without one.
  *
+ * The row records that it is the master's (`peer_bindings.people`, K-63): every write the tenant makes
+ * of the dependent's binding to its master records it, this route's and the peers panel's, so the
+ * binding is the dependency's own record and not only where a call happens to go. A directory switched
+ * to enforce it (`PEOPLE_MASTER_BINDING=enforce`) refuses a dependent's call to a master no such row
+ * names. Rows written before the record existed are recorded by `POST /people-bindings/backfill`.
+ *
  * Target architecture: the binding is the first half of §3's "binding an install makes", written
- * through today's peer binding. The dependency's own record of the edge replaces it when §3 builds
- * one; the erasure fan-out (`dependent-people.ts`) still finds dependents by declaration.
+ * through today's peer binding. The erasure fan-out (`dependent-people.ts`) still finds dependents by
+ * declaration.
  */
 import {
   LIST_PAGE_MAX,
@@ -47,7 +53,8 @@ export type PeopleBindingAdmin = Pick<
  * the tenant's choice (it names no live install of the master), which the route answers as 409.
  */
 export type PeopleBindingPlan =
-  | { readonly done: PeopleMasterBinding }
+  /** `unmarked`: a `kept` row that does not yet record it is the master's (K-63), by the name it stands under. */
+  | { readonly done: PeopleMasterBinding; readonly unmarked?: string }
   | { readonly bind: { readonly master: string; /** The chosen install's registered app. */ readonly app: string; readonly targetScopeId: ScopeId } }
   | { readonly refused: string };
 
@@ -83,7 +90,7 @@ export async function planPeopleBinding(
   if (held) {
     return held.invalidated
       ? { done: { outcome: 'bound-unavailable', master, targetScopeId: held.targetScopeId } }
-      : { done: { outcome: 'kept', master, targetScopeId: held.targetScopeId } };
+      : { done: { outcome: 'kept', master, targetScopeId: held.targetScopeId }, ...(held.people ? {} : { unmarked: held.vertical }) };
   }
 
   const tenant = { id: scope.tenantId, slug: (await admin.getTenant(actor, scope.tenantId))?.slug ?? null };
@@ -105,4 +112,28 @@ export async function planPeopleBinding(
   const resolution = resolveVerticalInstanceFrom(scopes, tenant, master);
   if (resolution.outcome === 'resolved') return { bind: { master, app: candidates[0]!.vertical!, targetScopeId: resolution.instance.scopeId } };
   return { done: { outcome: 'not-installed', master } };
+}
+
+/** The most installs one page of `POST /people-bindings/backfill` walks. */
+export const PEOPLE_BACKFILL_PAGE_MAX = 100;
+
+/**
+ * One install's line on a page of the people-binding backfill (K-63). `current`: its binding already
+ * records its master. `would-mark`/`marked`: it holds a live binding to its master that did not record
+ * it, recorded on a real run with the target unchanged. `would-bind`/`bound`: it holds none, and the
+ * tenant has exactly one live install of the master, the one its calls reach today. `undecided`: none
+ * the platform may pick (several, none, or one that went away), for the tenant to choose. An install
+ * whose running version takes its people from nobody is left out.
+ */
+export type PeopleBackfillEntry =
+  | { readonly tenantId: TenantId; readonly scopeId: ScopeId; readonly outcome: 'current' | 'would-mark' | 'marked' | 'would-bind' | 'bound'; readonly master: string; readonly targetScopeId: ScopeId }
+  | { readonly tenantId: TenantId; readonly scopeId: ScopeId; readonly outcome: 'undecided'; readonly master: string; readonly reason: PeopleMasterBinding['outcome'] | 'refused' }
+  | { readonly tenantId: TenantId; readonly scopeId: ScopeId; readonly outcome: 'failed'; readonly master: string; readonly reason: string };
+
+/** What `POST /people-bindings/backfill` answers; `nextCursor` is null on the last page. */
+export interface PeopleBackfillPage {
+  readonly vertical: string;
+  readonly dryRun: boolean;
+  readonly nextCursor: string | null;
+  readonly installs: readonly PeopleBackfillEntry[];
 }

@@ -348,12 +348,23 @@ export function contractsColumnAfter(given: string | null, held: string | null |
   return contractListOf(given).length === 0 ? null : given;
 }
 
+/**
+ * K-63: the `peer_bindings.people` value a write leaves. `true` records that the tenant bound this
+ * install as the caller's people master, `false` takes the record off, and absent keeps what the row
+ * already holds, so a binding moved to another install of the master stays the master's. A cleared
+ * binding takes it with it. Null where the row holds none, which every row written before it was.
+ */
+export function peopleColumnAfter(given: boolean | undefined, held: number | null | undefined): 1 | null {
+  if (given === undefined) return held === 1 ? 1 : null;
+  return given ? 1 : null;
+}
+
 /** A `peer_bindings` row as `HostAdmin.peerBinding` answers it. */
 export function peerBindingOf(
   tenantId: TenantId,
   callerScopeId: ScopeId,
   vertical: string,
-  row: { target_scope_id: string; invalidated: number; contracts?: string | null },
+  row: { target_scope_id: string; invalidated: number; contracts?: string | null; people?: number | null },
 ): PeerBinding {
   const contracts = contractListOf(row.contracts);
   return {
@@ -363,7 +374,27 @@ export function peerBindingOf(
     targetScopeId: row.target_scope_id as ScopeId,
     invalidated: row.invalidated === 1,
     ...(contracts.length > 0 ? { contracts } : {}),
+    ...(row.people === 1 ? { people: true as const } : {}),
   };
+}
+
+/**
+ * K-63: whether a call to `vertical` is the caller's people master asked through a binding the tenant
+ * did not make as one. `master` is the name the caller's running version takes its people from (null:
+ * none); `binding` is the caller's row the name reaches (`peerBindingFor`), with its `people` record.
+ * True only for a call to that master's app whose row is absent or does not record the tenant's choice:
+ * a master the platform resolved by name, or a row an older write left, which the backfill records.
+ * The refusal itself is the caller's to switch on (`PEOPLE_MASTER_BINDING=enforce`).
+ */
+export function peopleMasterUnbound(
+  master: string | null | undefined,
+  vertical: string,
+  tenantSlug: string | null,
+  binding: { readonly people?: boolean | number | null } | undefined,
+): boolean {
+  // Either name may be the pinned `<tenantSlug>/<slug>` spelling of the other.
+  if (!master || !(samePeerVertical(master, vertical, tenantSlug) || samePeerVertical(vertical, master, tenantSlug))) return false;
+  return binding?.people !== true && binding?.people !== 1;
 }
 
 /** What `applyContractBindings` did to one scope. */

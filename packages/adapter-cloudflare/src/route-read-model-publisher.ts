@@ -76,6 +76,14 @@ export function routeKvWriterOf(value: unknown): RouteKvWriter | null {
  */
 export const ROUTE_LEDGER_MARKER_KEY = 'route/v1/meta/ledger';
 const LEDGER_SOURCE = 'ledger-namespace';
+/** K-63: the `route_read_model_cursor` row holding the people-binding position the peer entries were computed under. */
+const PEOPLE_MASTER_SOURCE = 'people-master-binding';
+
+/** What the directory's own switches make of an entry. Each is the CONTROL PLANE's, never a router's. */
+export interface RouteReadModelRules {
+  /** K-63, `PEOPLE_MASTER_BINDING=enforce`: a peer call to an unbound people master is no entry (`readPeerCallTarget`). */
+  readonly peopleMaster?: boolean;
+}
 
 const TABLES_DDL = [
   // Append-only: `id` is the rowid, so no insert here can meet a constraint.
@@ -697,7 +705,7 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
 }
 
 /** What a dirty key publishes now, read from the directory: an entry, or null for no entry. */
-export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null {
+export function computeRouteReadModelEntry(sql: Sql, key: string, rules: RouteReadModelRules = {}): Entry | null {
   if (key.startsWith('h:')) {
     const hostname = key.slice(2);
     const r = (sql.exec(ROUTE_ENTRY_SQL, hostname).toArray()[0] as Record<string, unknown> | undefined) ?? null;
@@ -714,6 +722,7 @@ export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null 
     if (!peer) return null;
     return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical, {
       ...(peer.scopeId === undefined ? {} : { scopeId: peer.scopeId }),
+      ...(rules.peopleMaster === true ? { peopleMaster: true } : {}),
     }));
   }
   if (key.startsWith('v:')) {
@@ -798,8 +807,36 @@ export class RouteReadModelPublisher {
   constructor(
     private readonly sql: Sql,
     private readonly kv: RouteKvWriter,
+    private readonly rules: RouteReadModelRules = {},
   ) {
     this.ledger = sqlPublishedLedger(sql);
+  }
+
+  /**
+   * K-63: a published peer entry was computed under the people-binding position it was published at. When
+   * the position moved since (a deploy switched `PEOPLE_MASTER_BINDING`), every published or queued peer
+   * answer is computed again, so a router answering from KV refuses an unbound master as the directory
+   * does, and stops refusing once switched back. The first position recorded re-marks nothing unless it
+   * enforces: before it, no entry was computed under any rule. True when it re-marked.
+   */
+  applyPeopleMasterPosition(): boolean {
+    const want = this.rules.peopleMaster === true ? 'enforce' : 'off';
+    const held = (this.sql.exec('SELECT after FROM route_read_model_cursor WHERE source = ?', PEOPLE_MASTER_SOURCE).toArray()[0] as
+      | { after: string }
+      | undefined)?.after;
+    if (held === want) return false;
+    const remark = held !== undefined || want === 'enforce';
+    if (remark) {
+      this.sql.exec(append(
+        `SELECT key FROM route_read_model_published WHERE key >= 'c:' AND key < 'c;'
+         UNION SELECT key FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`,
+      ));
+    }
+    this.sql.exec(
+      `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after`,
+      PEOPLE_MASTER_SOURCE, want,
+    );
+    return remark;
   }
 
   /**
@@ -1000,7 +1037,7 @@ export class RouteReadModelPublisher {
   private async publishOne({ key, id }: { key: string; id: number }, out: RouteReadModelFlush): Promise<void> {
     let value: Entry | null;
     try {
-      value = computeRouteReadModelEntry(this.sql, key);
+      value = computeRouteReadModelEntry(this.sql, key, this.rules);
     } catch (err) {
       // A directory row the read cannot parse: the router's own read throws on it too. Absent is
       // the safe entry — the router then asks the directory, as it does today.
@@ -1035,7 +1072,7 @@ export class RouteReadModelPublisher {
         checked += 1;
         let value: Entry | null;
         try {
-          value = computeRouteReadModelEntry(this.sql, key);
+          value = computeRouteReadModelEntry(this.sql, key, this.rules);
         } catch {
           value = null; // the flush publishes an unreadable key as absent, so compare it as that
         }

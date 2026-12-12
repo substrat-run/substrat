@@ -53,7 +53,8 @@ export function claimServingCheckIn(store: TouchStore, payer: string, at: string
 export interface PeerBindingWrite {
   callerScopeId: string;
   drop: readonly string[];
-  put: { vertical: string; targetScopeId: string; contracts: string | null } | null;
+  /** `people` (K-63): 1 where the row records the target as the caller's people master. Absent from a write made before it: none. */
+  put: { vertical: string; targetScopeId: string; contracts: string | null; people?: 1 | null } | null;
 }
 
 export function writePeerBindingIn(store: TouchStore, tenantId: string, write: PeerBindingWrite): void {
@@ -63,10 +64,10 @@ export function writePeerBindingIn(store: TouchStore, tenantId: string, write: P
     }
     if (!write.put) return;
     store.sql.exec(
-      `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts)
-       VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-       DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0, contracts = excluded.contracts`,
-      tenantId, write.callerScopeId, write.put.vertical, write.put.targetScopeId, write.put.contracts,
+      `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts, people)
+       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
+       DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0, contracts = excluded.contracts, people = excluded.people`,
+      tenantId, write.callerScopeId, write.put.vertical, write.put.targetScopeId, write.put.contracts, write.put.people ?? null,
     );
   });
 }

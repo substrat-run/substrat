@@ -318,6 +318,8 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ...APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS.map((c) => ['app_environments', c] as const),
   // App contracts step 5: the contracts a contract binding was made for.
   ['peer_bindings', 'contracts TEXT'],
+  // K-63: the tenant bound the target as the caller's people master.
+  ['peer_bindings', 'people INTEGER'],
 ];
 /** Added by `buildDirectorySchema` after #1764's held-back statements, which create the first table. */
 const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [

@@ -68,7 +68,7 @@ describe('the install binding a dependent to its master (K-63)', () => {
       authenticateTenantService: tenantTokenAuth(TENANT_SECRET, serviceActor),
       tenantTokenSecret: TENANT_SECRET,
     });
-    for (const slug of ['todo', 'notes']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+    for (const slug of ['todo', 'notes', 'jot']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
   });
 
   afterAll(async () => {
@@ -87,7 +87,8 @@ describe('the install binding a dependent to its master (K-63)', () => {
       status: 200,
       body: { outcome: 'bound', master: 'todo', targetScopeId: master, changed: true, operationId: expect.any(String) },
     });
-    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, invalidated: false });
+    // K-63: the row records that it is the master's, which is what an enforcing directory reads.
+    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, invalidated: false, people: true });
     const log = await app.request(`/admin-log?tenantId=${t}&scopeId=${dependent}&action=setPeerBinding`, { headers: asStaff });
     expect(((await log.json()) as { entries: { after: { phase: string } }[] }).entries.map((r) => r.after.phase)).toEqual(['intent', 'applied']);
 
@@ -146,5 +147,71 @@ describe('the install binding a dependent to its master (K-63)', () => {
     // The held binding is the tenant's earlier choice: a later one does not replace it.
     expect((await bind(t, dependent, headers, a)).body).toEqual({ outcome: 'kept', master: 'todo', targetScopeId: b });
     expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: b });
+  });
+
+  it("records the master on a person's pick of it on the peers panel, and on no other pick", async () => {
+    const { t, headers } = await newTenant();
+    const master = await todo(t);
+    const dependent = await notes(t);
+    const pick = (caller: ScopeId, vertical: string, target: ScopeId) =>
+      app.request(`/tenants/${t}/scopes/${caller}/peer-bindings`, { method: 'PUT', headers, body: JSON.stringify({ vertical, targetScopeId: target }) });
+    expect((await pick(dependent, 'todo', master)).status).toBe(200);
+    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, people: true });
+    // Todo calls Notes, and takes its people from nobody.
+    expect((await pick(master, 'notes', dependent)).status).toBe(200);
+    expect((await host.admin.peerBinding(staff, t, master, 'notes'))?.people).toBeUndefined();
+  });
+
+  // K-63: rows written before a binding recorded the master. Jot takes its people from Todo, as Notes does.
+  it('backfills the master record on held rows and the one-install binds, dry by default, and writes only where switched on', async () => {
+    const jot = (t: TenantId) => install(t, 'jot', { calls: ['todo'], people: { master: 'todo' } });
+    const held = await newTenant();
+    const heldMaster = await todo(held.t);
+    const heldJot = await jot(held.t);
+    await host.admin.setPeerBinding(staff, held.t, heldJot, 'todo', heldMaster);
+    const single = await newTenant();
+    const singleMaster = await todo(single.t);
+    const singleJot = await jot(single.t);
+    const several = await newTenant();
+    await todo(several.t);
+    await todo(several.t);
+    const severalJot = await jot(several.t);
+    const marked = await newTenant();
+    const markedMaster = await todo(marked.t);
+    const markedJot = await jot(marked.t);
+    await host.admin.setPeerBinding(staff, marked.t, markedJot, 'todo', markedMaster, undefined, { people: true });
+
+    const backfill = async (api: typeof app, body: object) => {
+      const res = await api.request('/people-bindings/backfill', { method: 'POST', headers: asStaff, body: JSON.stringify({ vertical: 'jot', ...body }) });
+      return { status: res.status, body: (await res.json()) as { installs?: { scopeId: string; outcome: string }[] } };
+    };
+    const outcomes = (b: { installs?: { scopeId: string; outcome: string }[] }) => Object.fromEntries((b.installs ?? []).map((i) => [i.scopeId, i.outcome]));
+    const rows = async () => Promise.all([[held.t, heldJot], [single.t, singleJot], [several.t, severalJot]].map(async ([t, s]) =>
+      host.admin.peerBindings(staff, t as TenantId, s as ScopeId)));
+
+    const before = await rows();
+    const dry = await backfill(app, {});
+    expect(dry.status).toBe(200);
+    expect(outcomes(dry.body)).toEqual({ [heldJot]: 'would-mark', [singleJot]: 'would-bind', [severalJot]: 'undecided', [markedJot]: 'current' });
+    expect(await rows()).toEqual(before);
+    // A tenant's token never reaches it, and a real run is refused where it is not switched on.
+    expect((await app.request('/people-bindings/backfill', { method: 'POST', headers: held.headers, body: JSON.stringify({ vertical: 'jot' }) })).status).toBe(403);
+    expect((await backfill(app, { dryRun: false })).status).toBe(501);
+    expect(await rows()).toEqual(before);
+
+    const switched = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth(TENANT_SECRET, serviceActor),
+      tenantTokenSecret: TENANT_SECRET,
+      peopleBindingBackfill: 'on',
+    });
+    const real = await backfill(switched, { dryRun: false, limit: 2 });
+    const next = await backfill(switched, { dryRun: false, limit: 2, cursor: (real.body as { nextCursor: string }).nextCursor });
+    expect({ ...outcomes(real.body), ...outcomes(next.body) }).toEqual({ [heldJot]: 'marked', [singleJot]: 'bound', [severalJot]: 'undecided', [markedJot]: 'current' });
+    expect(await host.admin.peerBinding(staff, held.t, heldJot, 'todo')).toMatchObject({ targetScopeId: heldMaster, people: true });
+    expect(await host.admin.peerBinding(staff, single.t, singleJot, 'todo')).toMatchObject({ targetScopeId: singleMaster, people: true });
+    expect(await host.admin.peerBindings(staff, several.t, severalJot)).toEqual([]);
+    expect(Object.values(outcomes((await backfill(switched, {})).body)).sort()).toEqual(['current', 'current', 'current', 'undecided']);
   });
 });

@@ -1208,6 +1208,8 @@ export {
   contractsColumnOf,
   contractsToInstalls,
   peerBindingOf,
+  peopleColumnAfter,
+  peopleMasterUnbound,
   seatedContractsOf,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,

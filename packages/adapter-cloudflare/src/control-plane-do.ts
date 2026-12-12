@@ -120,6 +120,7 @@ import {
   contractBindingTargetsIn,
   contractBindingsToIn,
   contractsColumnAfter,
+  peopleColumnAfter,
   type ContractBindingTo,
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
@@ -2366,6 +2367,11 @@ function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
   return c as DirectoryDumpCursor;
 }
 
+/** K-63: whether the directory enforces the people binding (`PEOPLE_MASTER_BINDING=enforce`). Anything else is off. */
+export function peopleMasterEnforcedIn(env: unknown): boolean {
+  return env !== null && typeof env === 'object' && Reflect.get(env, 'PEOPLE_MASTER_BINDING') === 'enforce';
+}
+
 /**
  * How long after the write an install's reconcile is due on its tenant's alarm (K-69): past the bind,
  * provision or switch call that made it due, which writes its own receipt last, and past the wake of an
@@ -2509,6 +2515,7 @@ export class ControlPlaneDO extends DurableObject {
     this.sql = ctx.storage.sql;
     this.kernelSql = switchSqlOver(this.sql);
     this.applyDirectorySchema();
+    this.peopleMasterEnforced = peopleMasterEnforcedIn(env);
     this.installRouteReadModel(routeKvWriterOf(Reflect.get(env as object, 'ROUTES')));
     this.directoryMirror = directoryMirrorFor(env, durableMirrorSender(env), {
       sql: this.sql,
@@ -2556,6 +2563,13 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   // -- K-68 step 3b: the dual-write to the split's objects (directory-mirror.ts) -----
+
+  /**
+   * K-63: `PEOPLE_MASTER_BINDING=enforce`. An install's peer call to its people master is answered only
+   * through the install the tenant bound as its master (`peer_bindings.people`), here and in the routing
+   * read model. Off (the default) answers as before.
+   */
+  private readonly peopleMasterEnforced: boolean;
 
   /** Set where `DIRECTORY_MIRROR` is on and the two object namespaces are bound; null otherwise. */
   private readonly directoryMirror: DirectoryMirror | null;
@@ -2908,9 +2922,11 @@ export class ControlPlaneDO extends DurableObject {
       uninstallRouteReadModel(this.sql);
       return;
     }
-    const publisher = new RouteReadModelPublisher(this.sql, kv);
+    const publisher = new RouteReadModelPublisher(this.sql, kv, { peopleMaster: this.peopleMasterEnforced });
     this.ctx.storage.transactionSync(() => {
       if (publisher.install()) publisher.markAll();
+      // K-63: the peer answers KV holds follow the people binding's position, which a deploy may have moved.
+      publisher.applyPeopleMasterPosition();
     });
     this.routePublisher = publisher;
     // The ledger must describe THIS namespace before anything is published against it. Checked in the
@@ -3532,6 +3548,9 @@ export class ControlPlaneDO extends DurableObject {
     // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or
     // people binding.
     this.addColumn('peer_bindings', 'contracts TEXT');
+    // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
+    // on every row written before it, which the people-binding backfill records (nothing here rewrites one).
+    this.addColumn('peer_bindings', 'people INTEGER');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -5652,7 +5671,7 @@ export class ControlPlaneDO extends DurableObject {
   private peerBindingHere(tenantId: string, callerScopeId: string, vertical: string) {
     const tenant = this.peerTenant(tenantId);
     const row = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical);
-    return row && { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0, contracts: row.contracts };
+    return row && { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0, contracts: row.contracts, people: row.people };
   }
 
   peerBindings(tenantId: string, callerScopeId: string) {
@@ -5661,9 +5680,9 @@ export class ControlPlaneDO extends DurableObject {
 
   private peerBindingsHere(tenantId: string, callerScopeId: string) {
     return this.sql.exec(
-      'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+      'SELECT vertical, target_scope_id, invalidated, contracts, people FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
       tenantId, callerScopeId,
-    ).toArray() as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
+    ).toArray() as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null; people: number | null }[];
   }
 
   /** App contracts step 5: the live contract bindings pointing at a scope, which its provision seats. */
@@ -5878,8 +5897,12 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false): PeerBindingSet | Promise<PeerBindingSet> {
-    const judge = () => this.judgePeerBinding(tenantId, callerScopeId, vertical, targetScopeId, contracts, keepHeld);
+  setPeerBinding(
+    tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false,
+    /** K-63: record the target as the caller's people master, take that off, or keep the row's (null). */
+    people: boolean | null = null,
+  ): PeerBindingSet | Promise<PeerBindingSet> {
+    const judge = () => this.judgePeerBinding(tenantId, callerScopeId, vertical, targetScopeId, contracts, keepHeld, people ?? undefined);
     if (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS)) {
       return this.scopeStep(tenantId, async () => {
         const { answer, write, rearm } = judge();
@@ -5895,6 +5918,7 @@ export class ControlPlaneDO extends DurableObject {
   /** The endpoint checks, and the rows the write drops and puts; no `write` for a refusal or where nothing changes. */
   private judgePeerBinding(
     tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null, keepHeld: boolean,
+    people: boolean | undefined,
   ): { answer: PeerBindingSet; write?: PeerBindingWrite; rearm?: (string | null)[] } {
     const refused = (code: 'not_found' | 'conflict', message: string) => ({ answer: { ok: false as const, code, message } });
     const caller = this.sql.exec(
@@ -5920,8 +5944,10 @@ export class ControlPlaneDO extends DurableObject {
     if (keepHeld && previous !== null && previous !== targetScopeId) {
       return refused('conflict', peerBindingHeldMessage(previous));
     }
-    const changed = write.changed || (targetScopeId !== null && held !== (write.held?.contracts ?? null));
-    const put = changed && targetScopeId !== null ? { vertical, targetScopeId, contracts: held } : null;
+    // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
+    const peopleHeld = peopleColumnAfter(people, write.held?.people);
+    const changed = write.changed || (targetScopeId !== null && (held !== (write.held?.contracts ?? null) || peopleHeld !== (write.held?.people === 1 ? 1 : null)));
+    const put = changed && targetScopeId !== null ? { vertical, targetScopeId, contracts: held, people: peopleHeld } : null;
     // A contract binding moved: what the old target and the new one last delivered names another list.
     const rearm = changed && (held !== null || !!write.held?.contracts) ? [previous, targetScopeId] : undefined;
     return {
@@ -5962,6 +5988,7 @@ export class ControlPlaneDO extends DurableObject {
     opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
+      ...(this.peopleMasterEnforced ? { peopleMaster: true } : {}),
       environments: opts?.environments === true,
       recorded: opts?.recorded === true,
       ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
