@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CannotRun } from '../src/changeset.js';
-import { emitClients, formatClientResult } from '../src/client.js';
+import { clientVerdict, emitClients, formatClientResult } from '../src/client.js';
+import { committedRevision } from '../src/surface.js';
 
 /**
  * `substrat client` (#4361): the browser client, emitted for an app outside this repository by the
@@ -100,6 +101,64 @@ describe('substrat client (#4361)', () => {
     const run = emitClients(root);
     await expect(run).rejects.toBeInstanceOf(CannotRun);
     await expect(run).rejects.toThrow(message);
+  });
+});
+
+const git = (dir: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, stdio: 'ignore' });
+
+describe("the platform build's check of a declared client (D-95)", () => {
+  it('holds the committed client to what the pinned model-emit renders: missing and stale are refused, by name and line', async () => {
+    pinEmitter(root, '9.9.9', RENDERER);
+    write(root, '.gitignore', 'node_modules\n');
+    await emitClients(root);
+    const file = readFileSync(join(root, OUT), 'utf8');
+    git(root, 'init', '-q');
+    git(root, 'add', '-A', `:!${OUT}`);
+    git(root, 'commit', '-qm', 'no client');
+
+    // The working tree holds a current client; the revision holds none, and the revision is judged.
+    expect((await clientVerdict(root, committedRevision(root)))?.refusal).toBe(
+      "the release's browser client is not what its declarations render (D-95). app/src/api.generated.ts is not in the " +
+        'revision, and package.json substrat.client declares it: a missing file is a difference. Fix: in the app\'s ' +
+        'directory run `substrat client`, which re-emits it from substrat.client with the @substrat-run/model-emit the app ' +
+        'pins. Commit the result and push again.',
+    );
+
+    git(root, 'add', OUT);
+    git(root, 'commit', '-qm', 'client');
+    expect(await clientVerdict(root, committedRevision(root))).toEqual({
+      line: `client (D-95): held\n  ✓ ${OUT} matches its declarations (rendered by @substrat-run/model-emit 9.9.9)`,
+      refusal: null,
+    });
+
+    // A hand edit committed, and a current file written beside it afterwards: the commit is what ships.
+    writeFileSync(join(root, OUT), file.replace('Desk', 'Bench'));
+    git(root, 'commit', '-qam', 'hand edit');
+    writeFileSync(join(root, OUT), file);
+    expect((await clientVerdict(root, committedRevision(root)))?.refusal).toMatch(
+      /^the release's browser client is not what its declarations render \(D-95\)\. app\/src\/api\.generated\.ts is not what @substrat-run\/model-emit 9\.9\.9 renders from substrat\.client, first at line 2: the revision has "Bench" where re-emitting gives "Desk"\. Fix: [^]*`substrat client`/,
+    );
+  });
+
+  // Each case its own fixture: the pinned model-emit is imported once per path.
+  it('judges no app that declares no client, and says it cannot compare one an old model-emit cannot render', async () => {
+    declare(root);
+    expect(await clientVerdict(root, committedRevision(root))).toBeUndefined();
+    declare(root, desk);
+    pinEmitter(root, '0.1.0', 'export const renderClient = () => "";\n');
+    expect(await clientVerdict(root, committedRevision(root))).toMatchObject({
+      line: expect.stringMatching(/^client \(D-95\): not judged\n  – @substrat-run\/model-emit 0\.1\.0 cannot render a client here/),
+      refusal: null,
+    });
+  });
+
+  it('refuses a client the emitter refuses to render, naming why', async () => {
+    pinEmitter(root, '9.9.9', RENDERER);
+    declare(root, { ...desk, name: undefined });
+    expect((await clientVerdict(root, committedRevision(root)))?.refusal).toMatch(
+      /^the release's browser client cannot be re-emitted from its declarations \(D-95\): acme-desk: substrat\.client is missing `name` Run `substrat client --check`/,
+    );
   });
 });
 
