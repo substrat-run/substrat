@@ -245,7 +245,8 @@ import type {
   ScopedConnectorConnection,
 } from './connector-transport.js';
 import type { TelemetryPruneReport } from './retention.js';
-import type { LiveReadSurface } from './live-read.js';
+import type { LiveReadSurface, LiveUpgradeRequest } from './live-read.js';
+import type { ReadTable } from './read-signals.js';
 import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
@@ -1233,6 +1234,13 @@ export interface ScopeStub {
    * every other door's stub and on one a vertical implements itself; a caller then uses `invoke`.
    */
   readTogether?(reads: readonly TogetherRead[], options?: ReadTogetherOptions): Promise<TogetherAnswer[]>;
+  /**
+   * Open the signal socket of `GET /api/reads` (#4361 row 6, `read-signals.ts`): answer the upgrade
+   * with the runtime's own response, a 101 or a refusal to return as it is. `table` is the reads the
+   * page may watch on it. Present only on a host that holds sockets, and only on a stub minted for a
+   * person acting as themselves: an impersonated or a delegated one polls.
+   */
+  watchReads?(request: LiveUpgradeRequest, table: ReadTable): Promise<unknown>;
   /**
    * A process run's status, for the person following it (D-90): the kernel's `processRunStatusFor`
    * over this scope. `null` when the run is not theirs to read, as when it does not exist.
@@ -4095,12 +4103,16 @@ export interface HostAdmin {
    * past it so the rows behind it still ship, and says what it stepped over in the answer's
    * optional `skipped` — absent on a clean read, so every caller that reads an array reads
    * the one it always did. See `readUndrainedOutbox` for the bound, and for the cost.
+   *
+   * `offset` (#4479) starts the read that many undrained rows in, so a drain whose whole batch the
+   * lake refused can read the batch behind it. The answer's `offset` echoes it when the host took it.
    */
   readUndrainedEvents(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     limit?: number,
+    options?: { offset?: number },
   ): Promise<UndrainedEvents>;
 
   /**

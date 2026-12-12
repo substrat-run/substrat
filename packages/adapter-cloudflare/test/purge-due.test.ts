@@ -349,7 +349,9 @@ describe('a scope runs its due work from its own alarm, without the sweeper (#35
 
   it('until a pass has left the work to it, the alarm asks the sweeper, since an older pass still runs it', async () => {
     // Armed by its commit alone: no pass has said anything. Off the roster, so the sweeper refuses it.
-    const w = await binned(false);
+    // Provisioned by a bundle with no host of its own, which takes nothing at provision.
+    delete slot[KEY];
+    const w = await binned(false).finally(() => register((e) => purgeDueHost(e.PURGE_DUE_SCOPE)));
     await hold(w.scope);
     expect((await stateOf(w.scope))?.passDefers).toBeUndefined();
     await runInDurableObject(scopeDo(w.scope), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));

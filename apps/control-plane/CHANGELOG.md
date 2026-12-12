@@ -1,5 +1,27 @@
 # @substrat-run/control-plane
 
+## 0.21.2
+
+### Patch Changes
+
+- dc3b321: An app serving a call made for a person may ask the install that made the call who that person is: the call reaches that install's `@substrat/identity.person@1` questions alone, holding that offer's permissions for the one call, with nothing seated (D-96).
+- dfd3315: The router's drain kick and the control plane's calls to the social relay go through their named entrypoints: the two bindings are added (K-58, #3374).
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [99199b7]
+- Updated dependencies [7fbd5f8]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+- Updated dependencies [028d439]
+- Updated dependencies [7aee94d]
+- Updated dependencies [e9d0590]
+  - @substrat-run/kernel@0.262.0
+  - @substrat-run/adapter-cloudflare@0.262.0
+  - @substrat-run/vertical-host@0.262.0
+  - @substrat-run/contracts@0.256.0
+  - @substrat-run/control-plane-api@0.262.0
+
 ## 0.21.1
 
 ### Patch Changes

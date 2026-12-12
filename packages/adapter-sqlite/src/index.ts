@@ -1144,6 +1144,7 @@ import {
   domainEventOf,
   readUndrainedOutbox,
   undrainedEventsOf,
+  undrainedOffsetOf,
   type UndrainedEvents,
   connectorCallRecord,
   noopConnectorCallRecorder,
@@ -2701,7 +2702,7 @@ function appliedMigrationsOf(db: Database.Database): AppliedMigration[] {
   }));
 }
 
-function undrainedEventsFrom(db: Database.Database, limit: number): UndrainedEvents {
+function undrainedEventsFrom(db: Database.Database, limit: number, offset?: number): UndrainedEvents {
   const page = db.prepare(
     `SELECT * FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT ? OFFSET ?`,
   );
@@ -2709,7 +2710,7 @@ function undrainedEventsFrom(db: Database.Database, limit: number): UndrainedEve
   // it (#1242, #1237) are decoded once, and a row that will not decode is stepped over
   // rather than stalling the scope on it (#1636).
   return undrainedEventsOf(
-    readUndrainedOutbox((offset, count) => page.all(count, offset) as OutboxRow[], Math.min(assertRowLimit('limit', limit), 1000)),
+    readUndrainedOutbox((at, count) => page.all(count, at) as OutboxRow[], Math.min(assertRowLimit('limit', limit), 1000), offset),
   );
 }
 
@@ -7587,8 +7588,8 @@ export class SqliteScopeHost implements ScopeHost {
     return scopeQueryOf(this.heldReadDb(scopeId), input).result;
   }
 
-  async undrainedEventsLocal(scopeId: ScopeId, limit: number): Promise<UndrainedEvents> {
-    return undrainedEventsFrom(this.heldReadDb(scopeId), Math.max(limit, 1));
+  async undrainedEventsLocal(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents> {
+    return undrainedEventsFrom(this.heldReadDb(scopeId), Math.max(limit, 1), offset);
   }
 
   async redrainCountLocal(scopeId: ScopeId, drainedBefore: string): Promise<number> {
@@ -13771,13 +13772,14 @@ export class SqliteScopeHost implements ScopeHost {
           () => this.recordAdmin(actor, 'setScopeExpiresAt', { tenantId, scopeId },
             { expiresAt: expectedExpiresAt }, { expiresAt }));
       },
-      readUndrainedEvents: async (actor, tenantId, scopeId, limit): Promise<UndrainedEvents> => {
+      readUndrainedEvents: async (actor, tenantId, scopeId, limit, options): Promise<UndrainedEvents> => {
         // The COMMITTED outbox (#1624). On the shared connection this read saw an in-flight
         // operation's uncommitted event, the drain shipped it, and the rollback left the lake
         // — which is append-only — holding an event the scope never had. The mark that
         // follows needs no such care: it stamps only rows that exist and are undrained.
-        const events = undrainedEventsFrom(this.scopeReadDbFor(tenantId, scopeId), limit ?? 200);
-        this.recordAccess(actor, 'readUndrainedEvents', { tenantId, scopeId }, { limit }, events.length);
+        const offset = undrainedOffsetOf(options?.offset);
+        const events = undrainedEventsFrom(this.scopeReadDbFor(tenantId, scopeId), limit ?? 200, offset);
+        this.recordAccess(actor, 'readUndrainedEvents', { tenantId, scopeId }, { limit, ...(offset > 0 ? { offset } : {}) }, events.length);
         return events;
       },
       markEventsDrained: async (actor, tenantId, scopeId, eventIds) => {

@@ -4086,8 +4086,10 @@ export function defineEngineRoutes<const Ops extends Record<string, object>>(ope
       out[name] = { ...(op as object), http };
     }
     assertPatchInputs(out);
-    // The method is only known here for an engine's operation, so its MCP hints are judged here too.
+    // The method is only known here for an engine's operation, so its MCP hints, and a `waits`
+    // served as GET, are judged here too.
     assertMcpHintsFitTheMethod(out);
+    assertWaitsOnAChange(out);
     return out as { [K in keyof R]: (K extends keyof Ops ? Ops[K] : never) & { http: R[K] } };
   };
 }

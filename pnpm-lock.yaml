@@ -2308,6 +2308,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
+      '@substrat-run/app-client':
+        specifier: workspace:^
+        version: link:../app-client
       '@substrat-run/attachment-extractors':
         specifier: workspace:^
         version: link:../attachment-extractors
@@ -2858,13 +2861,22 @@ importers:
 
   packages/portal-starter:
     dependencies:
+      '@substrat-run/app-client':
+        specifier: workspace:*
+        version: link:../app-client
       '@substrat-run/elements':
         specifier: workspace:*
         version: link:../elements
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       lit:
         specifier: ^3.3.0
         version: 3.3.3
     devDependencies:
+      '@substrat-run/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -13799,8 +13811,6 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
 
-  tweetnacl@1.0.3: {}
-
   turbo@2.11.14:
     optionalDependencies:
       '@turbo/darwin-64': 2.11.14
@@ -13809,6 +13819,8 @@ snapshots:
       '@turbo/linux-arm64': 2.11.14
       '@turbo/windows-64': 2.11.14
       '@turbo/windows-arm64': 2.11.14
+
+  tweetnacl@1.0.3: {}
 
   type-fest@5.10.0:
     dependencies:

@@ -38,6 +38,7 @@ const otherIssuer = scopeId.parse(ulid());
 type Call =
   | { at: string; verb: 'configure'; tenantId: string; entries: Array<{ key: string; value: string }> }
   | { at: string; verb: 'remove'; tenantId: string; appTenantId: string; appScopeId: string }
+  | { at: string; verb: 'pause'; tenantId: string; appScopeId: string; paused: boolean }
   | { at: string; verb: 'remove-studio'; tenantId: string; appTenantId: string }
   | { at: string; verb: 'workspace'; tenantId: string }
   | { at: string; verb: 'wipe' };
@@ -61,6 +62,12 @@ const issuerClient = {
     }
     calls.push({ at: input.scopeId, verb: 'remove', tenantId: input.tenantId, appTenantId: input.appTenantId, appScopeId: input.appScopeId });
     return { removed: `client-of-${input.appScopeId}`, unlisted: true };
+  },
+  pauseManagedClient: async (input: { tenantId: string; scopeId: string; appScopeId: string; paused: boolean }) => {
+    if (issuerMode === 'down') throw new Error('auth server unreachable');
+    if (issuerMode === 'legacy') throw new ControlPlaneError(501, 'the auth server predates paused clients — redeploy it');
+    calls.push({ at: input.scopeId, verb: 'pause', tenantId: input.tenantId, appScopeId: input.appScopeId, paused: input.paused });
+    return { clientId: `client-of-${input.appScopeId}` };
   },
   removeStudioClient: async (input: { tenantId: string; scopeId: string; appTenantId: string }) => {
     calls.push({ at: input.scopeId, verb: 'remove-studio', tenantId: input.tenantId, appTenantId: input.appTenantId });
@@ -192,6 +199,47 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
     await host.admin.archiveScope(staff, t, other);
     expect((await reapScope(t, other)).status).toBe(200);
     expect(calls.filter((c) => c.verb !== 'wipe')).toEqual([]);
+  });
+
+  it("archiving a plugin built for a scope turns its client off at the tenant's auth-servers, restoring it turns it on, and no other app's archive asks (D-94)", async () => {
+    const { t, s } = await business();
+    const issuer = scopeId.parse(ulid());
+    await scope(t, issuer, 'team-auth');
+    const slug = `plug-${ulid().toLowerCase()}`;
+    const at = scopeId.parse(ulid());
+    await host.admin.registerVertical(staff, { slug, name: 'Plugin', source: 'cli', ownerTenant: t, builtForScope: s });
+    await scope(t, at, slug);
+    const move = (id: ScopeId, action: 'archive' | 'unarchive') => api().request(`/tenants/${t}/scopes/${id}/${action}`, { method: 'POST', headers: auth });
+    const told = (paused: boolean) => [
+      { at: managerIssuer, verb: 'pause', tenantId: manager, appScopeId: at, paused },
+      { at: issuer, verb: 'pause', tenantId: t, appScopeId: at, paused },
+    ];
+
+    // The archive has happened and says what has not; the same request again finishes it.
+    issuerMode = 'down';
+    const failed = await move(at, 'archive');
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toMatchObject({ detail: expect.stringMatching(/is archived, but people may still be able to sign in/), reason: expect.stringContaining('auth server unreachable') });
+    expect((await host.admin.getScopeRecord(staff, t, at))?.status).toBe('archived');
+    issuerMode = 'ok';
+    const again = await move(at, 'archive');
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ status: 'archived' });
+    expect(calls).toEqual(told(true));
+
+    calls = [];
+    expect((await move(at, 'unarchive')).status).toBe(200);
+    expect(calls).toEqual(told(false));
+
+    // One that predates the verb holds no plugin's client.
+    calls = [];
+    issuerMode = 'legacy';
+    expect((await move(at, 'archive')).status).toBe(200);
+
+    issuerMode = 'ok';
+    expect((await move(s, 'archive')).status).toBe(200);
+    expect((await move(s, 'archive')).status).toBe(409);
+    expect(calls).toEqual([]);
   });
 
   it('an auth-server that cannot be told while deleting is answered, and repeating the request finishes it', async () => {
