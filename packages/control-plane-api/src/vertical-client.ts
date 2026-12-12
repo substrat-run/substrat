@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -935,21 +935,10 @@ export class VerticalClient {
     // body's only reader was `await res.json()` and everything beyond the ack died
     // with the response.
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    // #2993 part 3: a typed scope's provision is done only when the vertical fixed that type.
-    if (input.scopeType !== undefined && body['scopeType'] !== input.scopeType) {
-      throw new ControlPlaneError(
-        502,
-        `the app did not fix scope ${input.scopeId} as a '${input.scopeType}' scope (its answer named ` +
-          `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`,
-      );
-    }
-    // #2995: and a child's, only when the vertical fixed its parent: its doors judge the child by it.
-    if (input.childOf !== undefined && body['childOf'] !== input.childOf) {
-      throw new ControlPlaneError(
-        502,
-        `the app did not fix scope ${input.scopeId} as a child of ${input.childOf}; it predates child scopes — redeploy it`,
-      );
-    }
+    // #2993 part 3, #2995: a typed scope's provision is done only when the vertical fixed that type, and
+    // a child's only when it fixed the parent: its doors judge the child by it.
+    const shortfall = provisionAnswerShortfall(input, body);
+    if (shortfall) throw new ControlPlaneError(502, shortfall);
     const ack = { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner };
     const result = provisionResultFrom(body);
     return {

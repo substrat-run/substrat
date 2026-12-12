@@ -24,6 +24,11 @@
  *   5. **Drain its mail** into `<data>/outbox` as `.eml` files, settled as the platform's drain
  *      settles a sent mail. Hosted, a response carrying the kick header has the router drain at
  *      once; here a small proxy in front of wrangler reads the same header, plus a slow sweep.
+ *      The same drain fulfils a **`provision-child`** (#4592): the child is provisioned in the entry
+ *      under the dev node, its type and link fixed, marked a clean room as the dev node is, kept in
+ *      the data directory's `state.json`, and drained from then on like the dev node. A person
+ *      reaches a child through the app, as hosted: the router asserts the home scope, and the app
+ *      picks the child the request names, so nothing here routes by path.
  *
  * Files a vertical keeps (its attachments) land in a local R2 bucket, bound under the name the
  * host reads the dev tenant's bytes by, as the platform binds one per installed tenant.
@@ -76,8 +81,8 @@
  * receiver's ask fails and is retried the same way.
  *
  * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
- * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), more than one scope
- * of a vertical, and any intent but mail.
+ * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), a second install
+ * of a vertical (`provision-sibling`), and any intent but mail and `provision-child`.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
@@ -95,18 +100,26 @@ import {
   PLATFORM_REQUEST_HEADER,
   PLATFORM_WORKER_FIRST_PREFIXES,
   PLATFORM_SECRET_HEADER,
+  PROVISION_CHILD_KIND,
   SEED_WORLD_PATH,
   SEND_EMAIL_KIND,
   SHARED_ISSUER_CONFIG_KEY,
   outboxMailFileName,
   outboxMailOf,
   outboxMailSettlement,
+  childAsParentRefusal,
+  childSiblingRefusal,
   platformRequest,
   principalId,
+  provisionAnswerShortfall,
+  provisionChildPayload,
+  provisionedScopeIdOf,
   scopeId,
+  slug as slugSchema,
   seededPersonas,
   sendEmailRequest,
   tenantId,
+  type PlatformRequest,
   type PrincipalId,
   type ScopeId,
   type SeededPersona,
@@ -234,9 +247,23 @@ async function serveModelRelay(
   }
 }
 
-/** What a run keeps between runs, beside the scope's storage: who provisioned it. */
+/**
+ * A child scope this run provisioned for a `provision-child` request (#4592), as the directory would
+ * record it hosted. Kept in the data directory, so a restart drains it too and a repeated request for
+ * the same slug under the same parent finds it.
+ */
+export interface LocalChild {
+  scopeId: ScopeId;
+  parentScopeId: ScopeId;
+  scopeType: string;
+  slug: string;
+  name: string;
+}
+
+/** What a run keeps between runs, beside the scopes' storage: who provisioned the dev node, and its children. */
 interface LocalState {
   owner: PrincipalId;
+  children: LocalChild[];
 }
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -467,6 +494,10 @@ export interface LocalPlatformDeps {
   secret: string;
   /** Where mail is written. */
   outboxDir: string;
+  /** The children an earlier run provisioned (#4592): drained beside the dev node. */
+  children?: readonly LocalChild[];
+  /** Called with every child, the new one included, once one is provisioned, before its request settles. */
+  saveChildren?: (children: readonly LocalChild[]) => void;
   fetch?: typeof fetch;
   log?: (line: string) => void;
 }
@@ -533,6 +564,87 @@ export function localPlatform(deps: LocalPlatformDeps) {
     );
   };
 
+  const children: LocalChild[] = [...(deps.children ?? [])];
+  type Node = { tenantId: TenantId; scopeId: ScopeId };
+  const settle = (node: Node, id: string, outcome: Record<string, unknown>) =>
+    call('POST', '/internal/platform-requests/settle', { ...node, id, ...outcome });
+
+  /** One mail as an `.eml`, settled sent; the file, or null when it stays queued. */
+  const sendMail = async (node: Node, request: PlatformRequest): Promise<string | null> => {
+    const mail = sendEmailRequest.safeParse(request.payload);
+    if (!mail.success) return null;
+    try {
+      mkdirSync(deps.outboxDir, { recursive: true });
+      const file = join(deps.outboxDir, outboxMailFileName(request));
+      writeFileSync(file, outboxMailOf(request, mail.data, node));
+      await settle(node, request.id, outboxMailSettlement(request, mail.data, file));
+      log(`mail to ${mail.data.to}, "${mail.data.subject}": ${file}`);
+      return file;
+    } catch (e) {
+      log(`mail outbox: could not write ${request.id}: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  };
+
+  /**
+   * A `provision-child` (#4592), fulfilled as the control plane's drain fulfils it, with the parts of
+   * its rule it shares through `@substrat-run/contracts`: the child's id is the one an earlier pass
+   * recorded or a new one, the entry is asked to fix the type and the link (`childOf`) and its answer
+   * is held to having done so, and a child asking for a child is refused in the same words. What the
+   * directory judges hosted (the type the parent declares, the tenant, the state) is the entry's own
+   * provision's to refuse here. The child is then marked a clean room, as the dev node is, recorded in
+   * the data directory, and the request settled `done`. A refusal settles `failed`; anything else
+   * leaves it pending, its child's id recorded, for the next drain.
+   */
+  const provisionChild = async (node: Node, request: PlatformRequest): Promise<void> => {
+    const fail = (error: string, result?: { scopeId: ScopeId }) =>
+      settle(node, request.id, { status: 'failed', lastError: error, ...(result ? { result } : {}) });
+    const parsed = provisionChildPayload.safeParse(request.payload);
+    if (!parsed.success) {
+      await fail(`provision-child payload is malformed: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+      return;
+    }
+    const payload = parsed.data;
+    // Children are one level deep: a child's siblings are its parent's to provision, and a child holds none.
+    const asking = children.find((c) => c.scopeId === node.scopeId);
+    if (asking) {
+      await fail(payload.parent === 'home' ? childSiblingRefusal(node.scopeId, asking.parentScopeId) : childAsParentRefusal(node.scopeId));
+      return;
+    }
+    const slug = slugSchema.safeParse(payload.slug);
+    if (!slug.success) {
+      await fail(`provision-child slug '${payload.slug}' is not a slug: lowercase letters, digits and inner hyphens`);
+      return;
+    }
+    // The dev node is the app's home scope, so `parent: 'home'` names it too.
+    const parentScopeId = LOCAL_NODE.scopeId;
+    const known = children.find((c) => c.parentScopeId === parentScopeId && c.slug === slug.data);
+    const childId = provisionedScopeIdOf(request.result ?? (known ? { scopeId: known.scopeId } : null), localUlid);
+    const asked = { tenantId: node.tenantId, scopeId: childId, owner: payload.owner, parentScopeId, childOf: parentScopeId, slug: slug.data, name: payload.name, scopeType: payload.scopeType };
+    try {
+      const answer = await call('POST', '/internal/provision', asked);
+      const shortfall = provisionAnswerShortfall(asked, answer);
+      if (shortfall) throw new LocalPlatformError('/internal/provision', 502, shortfall);
+      await call('POST', '/internal/mark-copy', { scopeId: childId, lineage: { kind: 'preview', forkedFrom: null } });
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      if (e instanceof LocalPlatformError && e.status >= 400 && e.status < 500) {
+        await fail(error, { scopeId: childId });
+        log(`provision-child '${payload.slug}' refused: ${error}`);
+        return;
+      }
+      await settle(node, request.id, { status: 'pending', result: { scopeId: childId }, lastError: error });
+      log(`provision-child '${payload.slug}' stays pending: ${error}`);
+      return;
+    }
+    if (!known) {
+      children.push({ scopeId: childId, parentScopeId, scopeType: payload.scopeType, slug: slug.data, name: payload.name });
+      deps.saveChildren?.(children);
+    }
+    await settle(node, request.id, { status: 'done', result: { scopeId: childId } });
+    log(`${payload.scopeType} '${slug.data}' ("${payload.name}") provisioned as child scope ${childId}`);
+  };
+
   return {
     /**
      * Steps 1 to 4: provision, mark, seat, sign in. Answers the personas the world offers, or
@@ -575,33 +687,26 @@ export function localPlatform(deps: LocalPlatformDeps) {
     },
 
     /**
-     * Step 5: write every pending mail as an `.eml` and settle it. Any other intent is left
-     * pending, for a platform this process is not. One mail that fails stays queued for the next
-     * drain and does not hold back the rest. Answers the files written.
+     * Step 5, over the dev node and every child this run provisioned: write each pending mail as an
+     * `.eml` and settle it, and fulfil each `provision-child` (#4592). Any other intent is left
+     * pending, for a platform this process is not. One request that fails stays queued for the next
+     * drain and does not hold back the rest. Answers the mail files written.
      */
-    async drainMail(): Promise<string[]> {
-      const q = new URLSearchParams(LOCAL_NODE);
-      const listed = await call('GET', `/internal/platform-requests?${q}`);
+    async drain(): Promise<string[]> {
       const written: string[] = [];
-      for (const raw of Array.isArray(listed) ? listed : []) {
-        const entry = platformRequest.safeParse(raw);
-        // A row that did not decode is the platform drain's to refuse; nothing here acts on it.
-        if (!entry.success || entry.data.kind !== SEND_EMAIL_KIND || entry.data.decodeError !== undefined) continue;
-        const mail = sendEmailRequest.safeParse(entry.data.payload);
-        if (!mail.success) continue;
-        try {
-          mkdirSync(deps.outboxDir, { recursive: true });
-          const file = join(deps.outboxDir, outboxMailFileName(entry.data));
-          writeFileSync(file, outboxMailOf(entry.data, mail.data, LOCAL_NODE));
-          await call('POST', '/internal/platform-requests/settle', {
-            ...LOCAL_NODE,
-            id: entry.data.id,
-            ...outboxMailSettlement(entry.data, mail.data, file),
-          });
-          log(`mail to ${mail.data.to}, "${mail.data.subject}": ${file}`);
-          written.push(file);
-        } catch (e) {
-          log(`mail outbox: could not write ${entry.data.id}: ${e instanceof Error ? e.message : String(e)}`);
+      // The list as it stands at the start: a child provisioned in this pass is drained from the next.
+      for (const node of [LOCAL_NODE, ...children.map((c) => ({ tenantId: LOCAL_NODE.tenantId, scopeId: c.scopeId }))]) {
+        const listed = await call('GET', `/internal/platform-requests?${new URLSearchParams(node)}`);
+        for (const raw of Array.isArray(listed) ? listed : []) {
+          const entry = platformRequest.safeParse(raw);
+          // A row that did not decode is the platform drain's to refuse; nothing here acts on it.
+          if (!entry.success || entry.data.decodeError !== undefined) continue;
+          if (entry.data.kind === SEND_EMAIL_KIND) {
+            const file = await sendMail(node, entry.data);
+            if (file) written.push(file);
+          } else if (entry.data.kind === PROVISION_CHILD_KIND && entry.data.status === 'pending') {
+            await provisionChild(node, entry.data);
+          }
         }
       }
       return written;
@@ -609,13 +714,20 @@ export function localPlatform(deps: LocalPlatformDeps) {
   };
 }
 
-/** The state a previous run left, or a new owner and `fresh` when there is none. */
-function loadState(file: string): { state: LocalState; fresh: boolean } {
+/** The state a previous run left (one from before children holds none), or a new owner and `fresh` when there is none. */
+export function loadState(file: string): { state: LocalState; fresh: boolean } {
   if (existsSync(file)) {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { owner?: unknown };
-    return { state: { owner: principalId.parse(parsed.owner) }, fresh: false };
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { owner?: unknown; children?: unknown };
+    const children = (Array.isArray(parsed.children) ? parsed.children : []).map((c: Record<string, unknown>) => ({
+      scopeId: scopeId.parse(c['scopeId']),
+      parentScopeId: scopeId.parse(c['parentScopeId']),
+      scopeType: String(c['scopeType']),
+      slug: String(c['slug']),
+      name: String(c['name']),
+    }));
+    return { state: { owner: principalId.parse(parsed.owner), children }, fresh: false };
   }
-  return { state: { owner: principalId.parse(localUlid()) }, fresh: true };
+  return { state: { owner: principalId.parse(localUlid()), children: [] }, fresh: true };
 }
 
 /** A free loopback port for a worker, which only this process talks to. */
@@ -904,16 +1016,26 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
 
       const stateFile = join(s.local, 'state.json');
       const { state, fresh } = loadState(stateFile);
-      const platform = localPlatform({ origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, outboxDir: s.outboxDir });
+      const writeState = () => writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+      const platform = localPlatform({
+        origin: `http://127.0.0.1:${s.innerPort}`,
+        secret: s.secret,
+        outboxDir: s.outboxDir,
+        children: state.children,
+        saveChildren: (children) => {
+          state.children = [...children];
+          writeState();
+        },
+      });
       const clientId = clients.get(s.slug)!;
       const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1, contractBindings: bindings.to.get(s.slug)! });
-      writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+      writeState();
       // One drain at a time: a kick that lands while one runs is answered by one more after it.
       let draining: Promise<unknown> = Promise.resolve();
       const drain = () => {
         draining = draining
-          .then(() => platform.drainMail())
-          .catch((e: unknown) => process.stderr.write(`mail outbox (${s.slug}): ${e instanceof Error ? e.message : String(e)}\n`));
+          .then(() => platform.drain())
+          .catch((e: unknown) => process.stderr.write(`platform drain (${s.slug}): ${e instanceof Error ? e.message : String(e)}\n`));
       };
       drain();
       sweeps.push(setInterval(drain, MAIL_SWEEP_MS));
