@@ -5343,6 +5343,9 @@ function scopeClass(
         });
       }
       if (keys.size === 0) return;
+      // After the passes and messages before it, so none writes an older state over it. Not awaited:
+      // a pass waits on this queue for its runs.
+      this.signalWork(async () => this.clearOwed(principal, new Set(keys.keys()))).catch((err) => console.error('substrat: read signals could not clear an owed read', err));
       for (const ws of this.readsSockets()) {
         const state = this.socketState(ws);
         if (state?.principal !== principal) continue;
@@ -5354,6 +5357,28 @@ function scopeClass(
           this.signalShadow.missed++;
           console.error(JSON.stringify({ message: 'substrat: read signals missed a change an ask found', operation: watch.operation }));
         }
+      }
+    }
+
+    /**
+     * The person asked again for reads a socket of theirs owes (#4577): those watches are owed no more,
+     * so the next commit runs them. A page names a changed answer with `have`, but an app on an older
+     * client names none when the answer came back the same (a change undone before the re-read), and the
+     * watch would stay silent until the socket's end. Another tab of the same person asking clears it
+     * too, which costs at most one more `stale`. The object's own sockets only: a facet's are held by its
+     * supervisor, and are cleared by the `have` the client sends.
+     */
+    private clearOwed(principal: PrincipalId, keys: ReadonlySet<string>): void {
+      for (const ws of this.readsSockets()) {
+        const state = this.socketState(ws);
+        if (state?.principal !== principal) continue;
+        let cleared = false;
+        for (const watch of state.watches) {
+          if (!watch.owed || !keys.has(readKeyOf(watch.operation, watch.input, watch.pages))) continue;
+          delete watch.owed;
+          cleared = true;
+        }
+        if (cleared) this.objectSocket(ws).send([], state);
       }
     }
 

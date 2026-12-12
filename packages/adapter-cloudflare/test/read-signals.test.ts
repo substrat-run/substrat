@@ -182,6 +182,21 @@ describe('the signal socket of GET /api/reads', () => {
     page.ws.close(1000, 'done');
   });
 
+  it('runs a read again once its person asks for it, when the change was undone before the re-read (#4577)', async () => {
+    const { s, page, ask, commit } = await watchingCount();
+    await commit();
+    expect(await page.next(stale)).toEqual(['count']);
+    // Undone before the page re-reads: its ask comes back with the answer it holds, and a page on an
+    // older client names nothing.
+    await runInDurableObject(env.SIGNALS_SCOPE.get(env.SIGNALS_SCOPE.idFromName(s)), (instance) => {
+      (instance as unknown as { sql: SqlStorage }).sql.exec('DELETE FROM together_notes');
+    });
+    await ask();
+    await commit();
+    expect(await page.next(stale)).toEqual(['count']);
+    page.ws.close(1000, 'done');
+  });
+
   it('says nothing for a commit that wrote none of a read’s tables', async () => {
     const s = await freshScope();
     const stub = await host.getScope(alice, t, s);

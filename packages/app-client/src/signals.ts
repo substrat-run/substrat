@@ -214,8 +214,11 @@ export function signalsFor(options: SignalOptions): Signals {
         return;
       }
       w.answered = n;
-      if (w.owedSince !== undefined && n > w.owedSince) w.owedSince = undefined;
-      if (token === undefined || token === w.token) return;
+      // The ask a `stale` (or an own write) was owed. The scope waits for a `have` after it even when
+      // the answer came back the same (a change undone before the re-read), or it says nothing more (#4577).
+      const owed = w.owedSince !== undefined && n > w.owedSince;
+      if (owed) w.owedSince = undefined;
+      if (token === undefined || (token === w.token && !owed)) return;
       w.token = token;
       if (open && !w.read.alone) say({ have: [{ id: w.id, token }] });
     },
