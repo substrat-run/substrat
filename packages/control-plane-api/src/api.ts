@@ -1532,6 +1532,12 @@ export interface ControlPlaneApiOptions {
    */
   platformBaseDomains?: string[];
   /**
+   * The domain a clean-room preview's hostname is minted under, when it is not the shortest of
+   * `platformBaseDomains`: TEST's `test.substrat.run`, which its router answers as
+   * `*.global.test.substrat.run`. Absent, the shortest base domain is used, as production does.
+   */
+  platformHostnameDomain?: string;
+  /**
    * The CLI version advisory (#971) — what `substrat` reads off every response to nudge
    * a builder whose CLI has fallen behind (`packages/cli/src/version.ts`). The control
    * plane is the authority on whether a CLI is still *compatible*, which npm's `latest`
@@ -17651,7 +17657,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // detection (`substrat.run`, `global.substrat.run`, …); the registrable base is the
     // shortest, the one all jurisdiction domains are subdomains of. Taking `[0]` grabbed the
     // bare apex and stranded clean-room previews on a hostname that never resolves.
-    const baseDomain = [...platformBaseDomains].sort((a, b) => a.length - b.length)[0]!;
+    // TEST mints under its own domain, the one provisioning and its router use; without it a studio
+    // preview got a production-domain name that no router answers.
+    const baseDomain = options.platformHostnameDomain ?? [...platformBaseDomains].sort((a, b) => a.length - b.length)[0]!;
     const jurisdiction = 'global';
     const tenant = await admin.getTenant(actor, tenantId);
     const handle = tenant?.slug ?? tenantId;
