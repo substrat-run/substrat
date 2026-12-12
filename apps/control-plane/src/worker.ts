@@ -234,6 +234,7 @@ import {
   brokerDeliveryLakeApps,
   storeCallPersonApps,
   intentCapsBrokerApps,
+  readSignalsApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -2057,6 +2058,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_INTENT_CAPS_BROKER?: string;
   /**
+   * #4361 row 6 (RFC live-client §14): `all`, or exact registry app IDs, comma-separated, whose pushed
+   * scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes open the signal socket of `GET /api/reads`.
+   * Unset ⇒ none: the socket answers `501` and pages poll. Takes effect at the app's next upload or
+   * serve. Only TEST's wrangler config sets it.
+   */
+  VERTICAL_READ_SIGNALS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -2334,6 +2342,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...storeCallPersonUploadOptions(env),
     // B18: no app unless named; no wrangler config sets it.
     ...intentCapsUploadOptions(env),
+    // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
+    ...readSignalsUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -2462,6 +2472,18 @@ function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet
     console.warn(`No pushed app's intent caps are lifted. VERTICAL_INTENT_CAPS_BROKER: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { intentCapsBrokerApps: selection.apps } : {};
+}
+
+let readSignalsRefusalLogged = false;
+
+/** #4361 row 6: the apps whose scripts get `SUBSTRAT_READ_SIGNALS`; a refused setting names none, once logged. */
+function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<string> | 'all' } {
+  const selection = readSignalsApps(env.VERTICAL_READ_SIGNALS);
+  if (selection.state === 'refused' && !readSignalsRefusalLogged) {
+    readSignalsRefusalLogged = true;
+    console.warn(`No pushed app runs read signals. VERTICAL_READ_SIGNALS: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;

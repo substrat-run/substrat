@@ -662,7 +662,7 @@ import {
   type TableSet, type TextMarks,
 } from '@substrat-run/kernel';
 import {
-  pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_VERSION, readTableSchema, stillClean,
+  pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON, READ_SIGNALS_VERSION, readTableSchema, stillClean,
   type PageSignal, type ReadSignalLimits, type ReadTable,
 } from '@substrat-run/kernel';
 import {
@@ -859,8 +859,9 @@ export interface ScopeDoEnv {
   SUBSTRAT_SCOPE_FACET_MOVE?: string;
   /**
    * #4361 row 6 (RFC live-client §4): `on` opens the signal socket of `GET /api/reads` on this scope,
-   * and the passes behind it. Unset (the default), the socket answers `501` and pages poll. Set in no
-   * environment: TEST first, after the PRs of row 6 are in.
+   * and the passes behind it. Unset (the default), the socket answers `501` and pages poll. Bound by
+   * the uploader for the apps the control plane's `VERTICAL_READ_SIGNALS` names (`READ_SIGNALS_BINDING`),
+   * which only TEST's control plane sets.
    */
   SUBSTRAT_READ_SIGNALS?: string;
   /**
@@ -4704,9 +4705,9 @@ function scopeClass(
 
     // -- #4361 row 6: signals on the scope (RFC live-client §4, §5, §8) --------------------------------
 
-    /** Whether signals for reads are on here: `SUBSTRAT_READ_SIGNALS=on`, set in no environment yet. */
+    /** Whether signals for reads are on here: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. */
     private signalsOn(): boolean {
-      return this.env.SUBSTRAT_READ_SIGNALS === 'on';
+      return this.env.SUBSTRAT_READ_SIGNALS === READ_SIGNALS_ON;
     }
 
     /** The open signal sockets. */

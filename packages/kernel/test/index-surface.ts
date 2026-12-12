@@ -370,6 +370,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PermissionDenied',
   'RAISE_MEMBERSHIP_FENCE_SQL',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'READ_SIGNALS_BINDING',
+  'READ_SIGNALS_ON',
   'READ_SIGNALS_VERSION',
   'READ_SIGNAL_CLOSE',
   'READ_SIGNAL_LIMITS',
