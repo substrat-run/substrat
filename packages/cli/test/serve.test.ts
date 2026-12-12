@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, SHARED_ISSUER_CONFIG_KEY, principalId, scopeId, verticalSlug } from '@substrat-run/contracts';
-import { LOCAL_CLIENT_ID, LocalPlatformError, chooseInnerPorts, loadState, localClientIds, localConfigFor, localPlatform, localUlid, type LocalChild } from '../src/serve.js';
+import { LOCAL_CLIENT_ID, LocalPlatformError, childTypesOnce, chooseInnerPorts, loadState, localClientIds, localConfigFor, localPlatform, localUlid, type LocalChild } from '../src/serve.js';
 
 const dirs: string[] = [];
 const scratch = () => {
@@ -372,7 +372,9 @@ describe('localPlatform.drain: provision-child (#4592)', () => {
     expect(entry.calls.map((c) => c.path).slice(1)).toEqual(['/internal/provision', '/internal/mark-copy', '/internal/platform-requests/settle']);
     expect(entry.calls[2]!.body).toEqual({ scopeId: child, lineage: { kind: 'preview', forkedFrom: null } });
     expect(entry.calls[3]!.body).toMatchObject({ ...NODE, status: 'done', result: { scopeId: child } });
-    expect(saved).toEqual([[{ scopeId: child, parentScopeId: DEV_NODE_SCOPE_ID, scopeType: 'site', slug: 'acme', name: 'Acme' }]]);
+    // Reserved before the entry is asked, then recorded as provisioned before the request settles.
+    const kept = { scopeId: child, parentScopeId: DEV_NODE_SCOPE_ID, scopeType: 'site', slug: 'acme', name: 'Acme' };
+    expect(saved).toEqual([[{ ...kept, reserved: true }], [kept]]);
 
     // The next drain reads the child's requests too, under the child's own scope.
     entry.calls.length = 0;
@@ -415,6 +417,81 @@ describe('localPlatform.drain: provision-child (#4592)', () => {
     ]);
   });
 
+  /** `entry`, with its provision answering 500 the first `failures` times. */
+  const failingFirst = (entry: ReturnType<typeof scopedEntry>, failures: number) =>
+    (async (input: string, init?: RequestInit) =>
+      new URL(input).pathname === '/internal/provision' && failures-- > 0
+        ? (entry.calls.push({ path: '/internal/provision', body: JSON.parse(String(init?.body)) }), Response.json({ detail: 'busy' }, { status: 500 }))
+        : entry.fetch(input, init)) as typeof globalThis.fetch;
+
+  it('provisions one child for two requests naming one slug, though the first one\'s provision failed', async () => {
+    const [a, b] = ['01M8PRJV16JHVFDV278KR6AGB6', '01M8PRJV16JHVFDV278KR6AGB7'];
+    const requests: Record<string, unknown[]> = { [DEV_NODE_SCOPE_ID]: [signup(a), signup(b)] };
+    const entry = scopedEntry(requests);
+    let kept: readonly LocalChild[] = [];
+    const platform = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: failingFirst(entry, 1), log: () => {}, saveChildren: (c) => (kept = c) });
+    await platform.drain();
+    await platform.drain();
+    const provisioned = new Set(entry.calls.filter((c) => c.path === '/internal/provision').map((c) => c.body.scopeId));
+    const settled = entry.calls.filter((c) => c.path === '/internal/platform-requests/settle' && c.body.status === 'done');
+    expect([provisioned.size, settled.map((c) => c.body.id).sort()]).toEqual([1, [a, b]]);
+    expect(settled.map((c) => c.body.result.scopeId)).toEqual([...provisioned, ...provisioned]);
+    expect(kept).toEqual([expect.objectContaining({ scopeId: [...provisioned][0], slug: 'acme' })]);
+    expect(kept[0]).not.toHaveProperty('reserved');
+  });
+
+  it('refuses a child type the home type does not declare before anything is written, and provisions one it does', async () => {
+    const requests: Record<string, unknown[]> = {
+      [DEV_NODE_SCOPE_ID]: [signup('01M8PRJV16JHVFDV278KR6AGB8', { scopeType: 'room', slug: 'r' }), signup('01M8PRJV16JHVFDV278KR6AGB9')],
+    };
+    const entry = scopedEntry(requests);
+    const saved: (readonly LocalChild[])[] = [];
+    await localPlatform({
+      origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entry.fetch, log: () => {},
+      saveChildren: (c) => saved.push(c), childTypes: async () => new Set(['site']),
+    }).drain();
+    const settled = entry.calls.filter((c) => c.path === '/internal/platform-requests/settle').map((c) => [c.body.status, c.body.lastError]);
+    expect(settled).toEqual([['failed', "a 'home' scope holds no 'room' children (its type declares: site)"], ['done', undefined]]);
+    expect(entry.calls.filter((c) => c.path === '/internal/provision').map((c) => c.body.scopeType)).toEqual(['site']);
+    expect(saved.flat().map((c) => c.slug)).not.toContain('r');
+  });
+
+  it('keeps a request pending, and its child unprovisioned in memory, until the child is recorded', async () => {
+    const requests: Record<string, unknown[]> = { [DEV_NODE_SCOPE_ID]: [signup('01M8PRJV16JHVFDV278KR6AGBA')] };
+    const entry = scopedEntry(requests);
+    let saves = 0;
+    let kept: readonly LocalChild[] = [];
+    // The reservation is saved, then the provisioned child's save fails once.
+    const platform = localPlatform({
+      origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entry.fetch, log: () => {},
+      saveChildren: (c) => {
+        if (++saves === 2) throw new Error('disk full');
+        kept = c;
+      },
+    });
+    await platform.drain();
+    expect(requests[DEV_NODE_SCOPE_ID]).toEqual([expect.objectContaining({ lastError: expect.stringMatching(/could not be recorded.*disk full/) })]);
+    expect(kept).toEqual([expect.objectContaining({ reserved: true })]);
+    // Nothing is drained from a child only reserved.
+    entry.calls.length = 0;
+    await platform.drain();
+    expect(entry.calls.filter((c) => c.path === '/internal/platform-requests').map((c) => c.body.scopeId)).toEqual([DEV_NODE_SCOPE_ID]);
+    expect(requests[DEV_NODE_SCOPE_ID]).toEqual([]);
+    expect(kept).toEqual([expect.not.objectContaining({ reserved: true })]);
+  });
+
+  it('reads the declared child types once, and again only after a read that failed', async () => {
+    let reads = 0;
+    const types = childTypesOnce('/app', (async () => {
+      if (++reads === 1) throw new Error('not built');
+      return { scopeTypes: [{ name: 'home', children: ['site'] }, { name: 'site', children: [] }] };
+    }) as never);
+    await expect(types()).rejects.toThrow('not built');
+    expect([...(await types())]).toEqual(['site']);
+    await types();
+    expect(reads).toBe(2);
+  });
+
   it('reads the children a run kept, and a state file from before children as holding none', () => {
     const dir = scratch();
     const file = join(dir, 'state.json');
@@ -422,8 +499,9 @@ describe('localPlatform.drain: provision-child (#4592)', () => {
     writeFileSync(file, JSON.stringify({ owner }));
     expect(loadState(file)).toEqual({ state: { owner, children: [] }, fresh: false });
     const child = { scopeId: localUlid(), parentScopeId: DEV_NODE_SCOPE_ID, scopeType: 'site', slug: 'acme', name: 'Acme' };
-    writeFileSync(file, JSON.stringify({ owner, children: [child] }));
-    expect(loadState(file).state.children).toEqual([child]);
+    const reserved = { ...child, scopeId: localUlid(), slug: 'b', reserved: true };
+    writeFileSync(file, JSON.stringify({ owner, children: [child, reserved] }));
+    expect(loadState(file).state.children).toEqual([child, reserved]);
   });
 });
 

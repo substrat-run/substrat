@@ -11,6 +11,7 @@
  */
 import {
   childAsParentRefusal,
+  childTypeRefusal,
   HOME_SCOPE_TYPE,
   SCOPE_TYPE_NAME,
   scopeTypesOfManifestJson,
@@ -288,11 +289,7 @@ export function childScopeRefusal(
   }
   const allowed = plan.declared ? plan.children.get(parent.type) : undefined;
   if (!allowed?.has(child.type)) {
-    const names = allowed && allowed.size ? [...allowed].sort().join(', ') : 'none';
-    return substratError(
-      'validation_failed',
-      `a '${parent.type}' scope holds no '${child.type}' children (its type declares: ${names})`,
-    );
+    return substratError('validation_failed', childTypeRefusal(parent.type, child.type, allowed ?? []));
   }
   return null;
 }

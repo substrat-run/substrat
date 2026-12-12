@@ -275,6 +275,15 @@ export function provisionedScopeIdOf(prior: unknown, mint: () => string): z.infe
 export const childSiblingRefusal = (scopeId: string, parentScopeId: string): string =>
   `scope ${scopeId} is a child of ${parentScopeId}: its siblings are provisioned by its parent, through provision-child`;
 
+/**
+ * #2995: a parent holds only the child types its own type declares, so another is refused in these
+ * words, the declared ones named (none, where the app declares no types).
+ */
+export const childTypeRefusal = (parentType: string, childType: string, declared: Iterable<string>): string => {
+  const names = [...declared].sort();
+  return `a '${parentType}' scope holds no '${childType}' children (its type declares: ${names.length ? names.join(', ') : 'none'})`;
+};
+
 /** #2995 (K-64): children are one level deep, so a child named as a parent is refused in these words. */
 export const childAsParentRefusal = (parentScopeId: string): string =>
   `scope ${parentScopeId} is a child itself, and children are one level deep`;

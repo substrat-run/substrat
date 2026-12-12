@@ -108,6 +108,8 @@ import {
   outboxMailOf,
   outboxMailSettlement,
   childAsParentRefusal,
+  childTypeRefusal,
+  HOME_SCOPE_TYPE,
   childSiblingRefusal,
   platformRequest,
   principalId,
@@ -128,7 +130,7 @@ import {
   type TenantId,
   foldDependencies,
 } from '@substrat-run/contracts';
-import { deployConfigIfAny, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
+import { deployConfigIfAny, deriveRegistry, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
 import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
 import { bundleScopeFacet } from './scope-facet.js';
@@ -263,6 +265,11 @@ export interface LocalChild {
   scopeType: string;
   slug: string;
   name: string;
+  /**
+   * Its id is reserved for its parent and slug, and the entry has not yet provisioned it: a request
+   * for the same slug takes this id rather than another, and nothing is drained from it yet.
+   */
+  reserved?: true;
 }
 
 /** What a run keeps between runs, beside the scopes' storage: who provisioned the dev node, and its children. */
@@ -501,8 +508,16 @@ export interface LocalPlatformDeps {
   outboxDir: string;
   /** The children an earlier run provisioned (#4592): drained beside the dev node. */
   children?: readonly LocalChild[];
-  /** Called with every child, the new one included, once one is provisioned, before its request settles. */
+  /**
+   * Called with every child whenever the list changes: a new id reserved before the entry is asked,
+   * and that child once provisioned, before its request settles. A save that throws changes nothing.
+   */
   saveChildren?: (children: readonly LocalChild[]) => void;
+  /**
+   * The child types the dev node's type declares (the directory's judgement hosted, `childTypeRefusal`),
+   * read when the first `provision-child` comes. Absent, the types are not judged.
+   */
+  childTypes?: () => Promise<ReadonlySet<string>>;
   /** The node check's deadline (`NODE_CHECK_MS`). */
   nodeCheckMs?: number;
   fetch?: typeof fetch;
@@ -602,9 +617,11 @@ export function localPlatform(deps: LocalPlatformDeps) {
    * recorded or a new one, the entry is asked to fix the type and the link (`childOf`) and its answer
    * is held to having done so, and a child asking for a child is refused in the same words. What the
    * directory judges hosted (the type the parent declares, the tenant, the state) is the entry's own
-   * provision's to refuse here. The child is then marked a clean room, as the dev node is, recorded in
-   * the data directory, and the request settled `done`. A refusal settles `failed`; anything else
-   * leaves it pending, its child's id recorded, for the next drain.
+   * provision's to refuse here, except the child types the dev node's type declares, judged here before
+   * anything is written. The child's id is reserved for its parent and slug and recorded before the
+   * entry is asked, so every request for that slug provisions the same child. The child is then marked
+   * a clean room, as the dev node is, recorded as provisioned, and the request settled `done`. A refusal
+   * settles `failed`; anything else leaves it pending, its child's id recorded, for the next drain.
    */
   const provisionChild = async (node: Node, request: PlatformRequest): Promise<void> => {
     const fail = (error: string, result?: { scopeId: ScopeId }) =>
@@ -626,10 +643,47 @@ export function localPlatform(deps: LocalPlatformDeps) {
       await fail(`provision-child slug '${payload.slug}' is not a slug: lowercase letters, digits and inner hyphens`);
       return;
     }
-    // The dev node is the app's home scope, so `parent: 'home'` names it too.
+    const keepPending = async (error: string, result?: { scopeId: ScopeId }) => {
+      await settle(node, request.id, { status: 'pending', ...(result ? { result } : {}), lastError: error });
+      log(`provision-child '${payload.slug}' stays pending: ${error}`);
+    };
+    // The dev node is the app's home scope, so `parent: 'home'` names it too, and its type is `home`.
+    let declared: ReadonlySet<string> | undefined;
+    try {
+      declared = await deps.childTypes?.();
+    } catch (e) {
+      await keepPending(`the child types the app declares could not be read: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (declared && !declared.has(payload.scopeType)) {
+      await fail(childTypeRefusal(HOME_SCOPE_TYPE, payload.scopeType, declared));
+      log(`provision-child '${payload.slug}' refused: ${payload.scopeType} is no child type of ${HOME_SCOPE_TYPE}`);
+      return;
+    }
     const parentScopeId = LOCAL_NODE.scopeId;
-    const known = children.find((c) => c.parentScopeId === parentScopeId && c.slug === slug.data);
-    const childId = provisionedScopeIdOf(request.result ?? (known ? { scopeId: known.scopeId } : null), localUlid);
+    /** The list as `next`, kept in memory only once it is saved. */
+    const record = (next: LocalChild[]): string | null => {
+      try {
+        deps.saveChildren?.(next);
+      } catch (e) {
+        return `the child could not be recorded in the data directory: ${e instanceof Error ? e.message : String(e)}`;
+      }
+      children.splice(0, children.length, ...next);
+      return null;
+    };
+    // The id reserved for this slug under this parent wins over one a request carries: two requests
+    // for one slug provision one child, whichever of them got there first.
+    let known = children.find((c) => c.parentScopeId === parentScopeId && c.slug === slug.data);
+    if (!known) {
+      const reserved: LocalChild = { scopeId: provisionedScopeIdOf(request.result, localUlid), parentScopeId, scopeType: payload.scopeType, slug: slug.data, name: payload.name, reserved: true };
+      const unsaved = record([...children, reserved]);
+      if (unsaved) {
+        await keepPending(unsaved);
+        return;
+      }
+      known = reserved;
+    }
+    const childId = known.scopeId;
     const asked = { tenantId: node.tenantId, scopeId: childId, owner: payload.owner, parentScopeId, childOf: parentScopeId, slug: slug.data, name: payload.name, scopeType: payload.scopeType };
     try {
       const answer = await call('POST', '/internal/provision', asked);
@@ -643,13 +697,16 @@ export function localPlatform(deps: LocalPlatformDeps) {
         log(`provision-child '${payload.slug}' refused: ${error}`);
         return;
       }
-      await settle(node, request.id, { status: 'pending', result: { scopeId: childId }, lastError: error });
-      log(`provision-child '${payload.slug}' stays pending: ${error}`);
+      await keepPending(error, { scopeId: childId });
       return;
     }
-    if (!known) {
-      children.push({ scopeId: childId, parentScopeId, scopeType: payload.scopeType, slug: slug.data, name: payload.name });
-      deps.saveChildren?.(children);
+    if (known.reserved) {
+      const { reserved: _, ...provisioned } = known;
+      const unsaved = record(children.map((c) => (c === known ? provisioned : c)));
+      if (unsaved) {
+        await keepPending(unsaved, { scopeId: childId });
+        return;
+      }
     }
     await settle(node, request.id, { status: 'done', result: { scopeId: childId } });
     log(`${payload.scopeType} '${slug.data}' ("${payload.name}") provisioned as child scope ${childId}`);
@@ -705,7 +762,9 @@ export function localPlatform(deps: LocalPlatformDeps) {
     async drain(): Promise<string[]> {
       const written: string[] = [];
       // The list as it stands at the start: a child provisioned in this pass is drained from the next.
-      for (const node of [LOCAL_NODE, ...children.map((c) => ({ tenantId: LOCAL_NODE.tenantId, scopeId: c.scopeId }))]) {
+      // A child only reserved has no scope yet to hold requests.
+      const provisioned = children.filter((c) => !c.reserved);
+      for (const node of [LOCAL_NODE, ...provisioned.map((c) => ({ tenantId: LOCAL_NODE.tenantId, scopeId: c.scopeId }))]) {
         const listed = await call('GET', `/internal/platform-requests?${new URLSearchParams(node)}`);
         for (const raw of Array.isArray(listed) ? listed : []) {
           const entry = platformRequest.safeParse(raw);
@@ -724,6 +783,25 @@ export function localPlatform(deps: LocalPlatformDeps) {
   };
 }
 
+/**
+ * The child types the home type declares, read from the app's permission surface as a push reads it
+ * (`deriveRegistry`), once: on the first `provision-child`, so a run that provisions none never loads
+ * it. A failed read is tried again on the next request. No declared types: no child type at all.
+ */
+export function childTypesOnce(project: string, derive: typeof deriveRegistry = deriveRegistry): () => Promise<ReadonlySet<string>> {
+  let read: Promise<ReadonlySet<string>> | undefined;
+  return () => {
+    read ??= derive(project).then(
+      (registry) => new Set(registry.scopeTypes?.find((t) => t.name === HOME_SCOPE_TYPE)?.children ?? []),
+      (e: unknown) => {
+        read = undefined;
+        throw e;
+      },
+    );
+    return read;
+  };
+}
+
 /** The state a previous run left (one from before children holds none), or a new owner and `fresh` when there is none. */
 export function loadState(file: string): { state: LocalState; fresh: boolean } {
   if (existsSync(file)) {
@@ -734,6 +812,7 @@ export function loadState(file: string): { state: LocalState; fresh: boolean } {
       scopeType: String(c['scopeType']),
       slug: String(c['slug']),
       name: String(c['name']),
+      ...(c['reserved'] === true ? { reserved: true as const } : {}),
     }));
     return { state: { owner: principalId.parse(parsed.owner), children }, fresh: false };
   }
@@ -1033,9 +1112,16 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
         outboxDir: s.outboxDir,
         children: state.children,
         saveChildren: (children) => {
+          const before = state.children;
           state.children = [...children];
-          writeState();
+          try {
+            writeState();
+          } catch (e) {
+            state.children = before;
+            throw e;
+          }
         },
+        childTypes: childTypesOnce(s.project),
       });
       const clientId = clients.get(s.slug)!;
       const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1, contractBindings: bindings.to.get(s.slug)! });
