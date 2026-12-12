@@ -6422,7 +6422,7 @@ export class SqliteScopeHost implements ScopeHost {
     // D-89 (row 14 step 2): a type the consumer takes as a contract's member is released by its
     // binding here, and needs no key; every other type still needs the export's key.
     const released = input.offered?.length
-      ? bindingReleases(this.crossVertical.exports(), input.offered, boundContractsOfApp(switchSqlOf(db), input.consumer))
+      ? bindingReleases(this.crossVertical.exports(), this.offerDeclarations(), input.offered, boundContractsOfApp(switchSqlOf(db), input.consumer))
       : new Map<string, { contract: string; event: string }>();
     const missing = await this.peerMissing(tenantId, scopeId, input.consumer, keysStillNeeded(this.crossVertical.exports(), plan.types, released));
     if (missing.length > 0) return { ...quiet, paused: { missing } };

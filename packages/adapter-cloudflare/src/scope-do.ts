@@ -3193,7 +3193,7 @@ function scopeClass(
       // binding here, and needs no key. A held consumer holds nothing, and no binding releases to it.
       const released =
         !held && input.offered?.length
-          ? bindingReleases(this.crossVertical.exports(), input.offered, boundContractsOfApp(this.switchSql(), input.consumer))
+          ? bindingReleases(this.crossVertical.exports(), this.offers, input.offered, boundContractsOfApp(this.switchSql(), input.consumer))
           : new Map<string, { contract: string; event: string }>();
       const keys = keysStillNeeded(this.crossVertical.exports(), plan.types, released) as PermissionKey[];
       const missing = held

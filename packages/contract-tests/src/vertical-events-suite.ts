@@ -103,6 +103,9 @@ export const crmExportModManifest = moduleManifest.parse({
   // which releases crm's exports to it. It is admitted as a peer when it delivers into crm (the
   // loop's return leg), where its handler checks `customer:write`. It may invoke nothing.
   peers: [{ vertical: BOARD_VERTICAL, operations: [], permissions: ['customer:read', 'customer:write'] }],
+  // D-89: crm offers its customer contract by one event member and no call. `crm.customer-touched`
+  // is exported but no member of it, so a binding never releases it.
+  offers: [{ contract: CUSTOMERS_CONTRACT, operations: [], permissions: [], events: ['crm.customer-created'] }],
   migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
   attachmentTargets: [],
   lists: [ACCOUNT_LIST],
@@ -1058,6 +1061,12 @@ export function verticalEventsContractSuite(
       expect(bound.events.map((e) => [e.entity.entityId, e.offered])).toEqual([[a, { contract: CUSTOMERS_CONTRACT, event: 'customer-created' }]]);
       // Asked for without naming the member, the binding releases nothing.
       expect(await read({})).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
+      // A type the directory names as a member that crm's running offer does not list (a marker that
+      // outlived the offer, or a version the directory read and crm does not run) stays behind its key.
+      const touched = { type: 'crm.customer-touched', schemaVersion: 1 };
+      expect(
+        await read({ wants: [touched], offered: [{ type: touched.type, contract: CUSTOMERS_CONTRACT, event: 'customer-touched' }] }),
+      ).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
     });
 
     // -- the replay lever (#1705 PR 3) ---------------------------------------------------------

@@ -260,9 +260,10 @@ describe('release by a binding (D-89, row 14 step 2)', () => {
     { type: 'crm.created', contract: '@acme/crm.customers@1', event: 'created' },
     { type: 'crm.gone', contract: '@acme/crm.customers@1', event: 'gone' },
   ];
+  const offers = new Map([['@acme/crm.customers@1', { events: new Set(['crm.created', 'crm.gone']) }]]);
 
   it('releases an exported type named as a member of a bound contract, keeps every other key, and stamps what it released', () => {
-    const released = bindingReleases(exports, offered, ['@acme/crm.customers@1']);
+    const released = bindingReleases(exports, offers, offered, ['@acme/crm.customers@1']);
     expect([...released]).toEqual([['crm.created', { contract: '@acme/crm.customers@1', event: 'created' }]]);
     expect(keysStillNeeded(exports, ['crm.billed', 'crm.created'], released)).toEqual(['invoice:read']);
     expect(stampReleased([{ type: 'crm.created' }, { type: 'crm.billed' }], released)).toEqual([
@@ -272,8 +273,14 @@ describe('release by a binding (D-89, row 14 step 2)', () => {
   });
 
   it('releases nothing for a contract the consumer is not bound for', () => {
-    const released = bindingReleases(exports, offered, ['@acme/other@1']);
+    const released = bindingReleases(exports, offers, offered, ['@acme/other@1']);
     expect(released.size).toBe(0);
     expect(keysStillNeeded(exports, ['crm.billed', 'crm.created'], released)).toEqual(['customer:read', 'invoice:read']);
+  });
+
+  it("releases nothing the scope's running offer does not list, though the consumer is bound and the directory names it", () => {
+    const bound = ['@acme/crm.customers@1'];
+    expect(bindingReleases(exports, new Map(), offered, bound).size).toBe(0);
+    expect(bindingReleases(exports, new Map([['@acme/crm.customers@1', { events: new Set(['crm.gone']) }]]), offered, bound).size).toBe(0);
   });
 });

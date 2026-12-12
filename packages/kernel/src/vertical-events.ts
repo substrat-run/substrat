@@ -312,18 +312,25 @@ export function exportReadPlan(
 /**
  * D-89 (row 14 step 2): the wanted types this read releases by a binding instead of a key, each
  * with the stamp its events carry. A type is released so when this scope exports it, the read names
- * it as a member of a contract (`ExportReadInput.offered`), and the consumer is bound here for that
- * contract (`bound`, the live markers `boundContractsOfApp` reads). The member comes from the
- * directory, which read it off this app's running offer: this scope holds no model to read it from.
+ * it as a member of a contract (`ExportReadInput.offered`), this scope's running modules offer that
+ * contract with the type among its event members (`offers`), and the consumer is bound here for the
+ * contract (`bound`, the live markers `boundContractsOfApp` reads). The member's name comes from the
+ * directory, which read it off this app's offer; whether the type is offered at all is this scope's
+ * own code to say, since a marker outlives an offer that was dropped and the scope may not run the
+ * version the directory read. A marker for a contract offered without the type releases nothing, as
+ * it holds no key at the call door (`boundOfferedKeys`).
  */
 export function bindingReleases(
   exports: ReadonlyMap<string, EventExport>,
+  offers: ReadonlyMap<string, { readonly events: ReadonlySet<string> }>,
   offered: ExportReadInput['offered'],
   bound: readonly string[],
 ): Map<string, { contract: string; event: string }> {
   const out = new Map<string, { contract: string; event: string }>();
   for (const o of offered ?? []) {
-    if (exports.has(o.type) && bound.includes(o.contract)) out.set(o.type, { contract: o.contract, event: o.event });
+    if (exports.has(o.type) && offers.get(o.contract)?.events.has(o.type) && bound.includes(o.contract)) {
+      out.set(o.type, { contract: o.contract, event: o.event });
+    }
   }
   return out;
 }
