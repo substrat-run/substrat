@@ -1,5 +1,27 @@
 # @substrat-run/control-plane-api
 
+## 0.264.0
+
+### Minor Changes
+
+- 06cd0d2: The staff client gives a person one of a team's roles and takes it back (`assignRole`, `unassignRole`), over the audited role-assignment routes.
+- 23d3fd9: A push answers with a warning when its bundle is older than what the control plane's settings ask of it: its scope drains still ask with the shared credential while the platform gives the drain binding (an `@substrat-run/adapter-cloudflare` before 0.260), or it keeps no nonces where the signed wire is live (before 0.163). The push still succeeds; the CLI prints each warning.
+- 3b24792: Every delivery of `substrat:auth` records the sign-in it delivered: there is no setting for it any more. `createControlPlaneApi`, `ManagedTenantDeps` and `StudioInstallDeps` lose the optional `recordSignIns`; a host that implements no `recordScopeSignIn` records nothing, as before (K-67, #3567).
+
+### Patch Changes
+
+- 1d8617a: `substrat serve` fulfils `provision-child`: the child scope is provisioned under the dev node, kept across restarts and drained; the rules it shares with the control plane's drain move to `@substrat-run/contracts`.
+
+  A child's id is reserved for its parent and slug before the entry is asked, the child types the home type declares are judged before anything is written (`childTypeRefusal`, shared with the kernel), and a child is recorded before its request settles `done`.
+
+- 381f576: A clean-room preview's hostname is minted under `platformHostnameDomain` when the control plane names one, as provisioning's is.
+- fd6e7a2: The up-calls a wire record lists no longer read the container passes module. A pass runs in a container that reaches only its door, and one importing the contracts root listed every up-call family, the drain prompt included, so the push warned about an old adapter that was not there.
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [1d8617a]
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/contracts@0.258.0
+
 ## 0.263.0
 
 ### Minor Changes
