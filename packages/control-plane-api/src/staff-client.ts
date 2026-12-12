@@ -175,6 +175,21 @@ export interface ObservedEgressRow {
   unenforced: boolean;
 }
 
+/**
+ * #4374: the platform's mail over the last 24 hours against its daily quota, as `GET /api/mail-quota`
+ * answers it. Counts only. The read answers `null` while no quota is set, since nothing is counted then.
+ */
+export interface PlatformMailQuota {
+  /** The account's mails a day, as the control plane's setting names it. */
+  quota: number;
+  /** Mails the control plane sent as the platform over the last 24 hours, every app's and sign-in mail. */
+  used: number;
+  /** Where an app's mail stops and waits; the rest is kept for sign-in mail. */
+  appLine: number;
+  /** Where staff are told, once a day, in the failure digest. */
+  alertAt: number;
+}
+
 export interface EgressReport {
   rows: ObservedEgressRow[];
   byService: {
@@ -441,6 +456,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // tenant is charged for, over `days` closed UTC days (default 30) ending `until` (default yesterday).
   readPlatformCosts = (q: { days?: number; until?: string } = {}): Promise<StaffPlatformCosts> =>
     this.call(`/meters/platform-costs${query({ ...q })}`);
+  // #4374: the platform's mail over the last 24 hours against its daily quota; `null` while none is set.
+  readMailQuota = (): Promise<PlatformMailQuota | null> => this.call('/mail-quota');
   // The daily stale-scopes report (#3313): every scope nothing will clean up, as the latest daily
   // pass found it, with when each finding was first and last seen, and that report's record.
   readStaleScopes = (q: { tenantId?: TenantId; finding?: StaleScopeFindingKind; limit?: number } = {}): Promise<StaleScopesReading> =>

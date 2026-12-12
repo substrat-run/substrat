@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, Card, EmptyState, Select, Table, Tag } from '../components';
+import { MailQuotaCard } from './MailQuotaCard';
 import { ApiError } from '../lib/api';
 import type { Api, ServiceMetricsRow } from '../lib/api';
 import { LOGS_IDLE, LOGS_INCOMPLETE_NOTICE, loadLogs, logsLoading, logsPanelOf, type LogsView } from '../lib/logs-view';
@@ -152,10 +153,13 @@ export function Observability({ api }: ObservabilityProps) {
 
   if (state === 'unconfigured') {
     return (
-      <EmptyState
-        title="Observability is not configured"
-        description="The control plane has no observability backend, so there is nothing to proxy. For the Cloudflare backend, set CF_API_TOKEN / CF_ACCOUNT_ID — metrics need Account Analytics read, logs need Workers Observability read."
-      />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        <EmptyState
+          title="Observability is not configured"
+          description="The control plane has no observability backend, so there is nothing to proxy. For the Cloudflare backend, set CF_API_TOKEN / CF_ACCOUNT_ID — metrics need Account Analytics read, logs need Workers Observability read."
+        />
+        <MailQuotaCard api={api} />
+      </div>
     );
   }
 
@@ -257,6 +261,8 @@ export function Observability({ api }: ObservabilityProps) {
           <LogsCard view={logView} />
         </Card>
       )}
+
+      <MailQuotaCard api={api} />
     </div>
   );
 }
