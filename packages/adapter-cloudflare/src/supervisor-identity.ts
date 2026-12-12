@@ -11,8 +11,8 @@
  * exact body), and the supervisor runs K-58's verifier itself, with the router's public keys and the
  * deployment's audience from its own env.
  *
- * **What is admitted** is exactly one instance: a version 2 envelope (K-66: only version 2 binds the
- * caller, and the relay rests on no unverified caller, #3491's decision of 2026-11-30) that the
+ * **What is admitted** is exactly one instance: an envelope (K-66: it binds the caller,
+ * and the relay rests on no unverified caller, #3491's decision of 2026-11-30) that the
  * router signed for this deployment, naming the tenant, app and scope this supervisor serves, with
  * the relay body's tenant, target and caller equal to the signed lines (K-66: the router writes the
  * caller from its dispatch). A supervisor takes production's relays alone: one serving a named
@@ -63,8 +63,6 @@ export interface SupervisorServes {
 export type SupervisorRelayRefusal =
   /** No envelope, no signature, or no body: nothing is verified. */
   | 'missing'
-  /** An envelope other than a version 2 one, which alone binds the caller (K-66). */
-  | 'version'
   /** The verifier refused it: the signature, the audience, the window, the target, the body or a replay (`wire` says which). */
   | 'unverified'
   | 'tenant'
@@ -147,7 +145,6 @@ async function admitSigned<T>(
   const decoded = decodeWireEnvelope(proof.envelope);
   if (!decoded) return refuse('unverified', 'malformed');
   const lines = decoded.claims;
-  if (lines.v !== 2) return refuse('version');
   const before = early?.(lines) ?? null;
   if (before !== null) return refuse(before);
   if (serves.environment !== null) return refuse('environment');

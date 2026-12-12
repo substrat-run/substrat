@@ -5,14 +5,12 @@
  * given is the very one it would have had, and every call goes out exactly as it did before signing
  * existed.
  *
- * **Version 2 (K-66) is a second setting, off by default.** `WIRE_SIGN_VERSION` of exactly `2` signs
- * `substrat-wire/2`, naming no caller and the actor `platform`, the closed table's `(platform, call)`
- * row. Anything else, absent included, is version 1, exactly as before. Like the router's (#3797),
- * version 2 never falls back: a call that cannot be signed as version 2 (the `sign` flag off, no key, a
- * key that will not import, claims the encoder refuses, a streamed call to a route not listed as
- * unsigned) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never sent
- * with the legacy header alone. When to set it is a person's decision, read off the same fail-closed
- * preflight as the router's (`pnpm wire-keys version2-preflight`).
+ * **Always version 2 (K-66).** It signs `substrat-wire/2`, naming no caller and the actor `platform`,
+ * the closed table's `(platform, call)` row; version 1 and its setting (`WIRE_SIGN_VERSION`) are gone
+ * (W9). Like the router's, once the flag is on it never falls back: a call that cannot be signed (no
+ * key, a key that will not import, claims the encoder refuses, a streamed call to a route not listed
+ * as unsigned) is refused with {@link PlatformWireVersionRefused} and a `wire-sign-refused` line, never
+ * sent with the legacy header alone.
  *
  * **A streamed call (RFC §3.6, Q5).** The streamed attachment upload's body is the file, sent as it is
  * read, so its envelope binds a stream marker instead (contracts' `WIRE_STREAM_CALLS`): the size and
@@ -26,7 +24,6 @@ import {
   wireStreamCallOf,
   wireStreamSignerOf,
   wireUnsignedRouteOf,
-  type WireEnvelopeVersion,
   type WireRequestClaims,
   type WireSignResult,
   type WireStreamCall,
@@ -38,28 +35,18 @@ export interface PlatformWireSettings {
   readonly sign?: string;
   /** The issuer `platform` private key, PKCS8 Ed25519, base64url. */
   readonly key?: string;
-  /** `WIRE_SIGN_VERSION`: exactly `2` signs version 2 ({@link platformWireVersionOf}). */
-  readonly version?: string;
   /** Where the signer's count goes, one line per call. `console.log` unless a test injects one. */
   readonly log?: (line: string) => void;
 }
 
 /**
- * The version the control plane signs, from its `WIRE_SIGN_VERSION` setting: 2 for exactly `2` (around
- * whitespace), 1 for anything else, absent included. The router reads its own setting the same way.
- */
-export function platformWireVersionOf(value: unknown): WireEnvelopeVersion {
-  return typeof value === 'string' && value.trim() === '2' ? 2 : 1;
-}
-
-/**
- * A call the control plane was set to sign as version 2 and could not. Its `reason` is the signer's
- * (`unsigned` while the `sign` flag is off, `stream-unlisted` for a streamed call no route list names),
+ * A call the control plane could not sign. Its `reason` is the signer's
+ * (`stream-unlisted` for a streamed call no route list names, or why the signer failed),
  * never a key or a claim's value. The call was not sent.
  */
 export class PlatformWireVersionRefused extends Error {
   constructor(readonly reason: string) {
-    super(`this control plane is set to sign version 2 and could not sign this call (${reason}); it was not sent`);
+    super(`this control plane signs version 2 and could not sign this call (${reason}); it was not sent`);
     this.name = 'PlatformWireVersionRefused';
   }
 }
@@ -272,12 +259,11 @@ async function entryFault(answer: Response): Promise<boolean> {
  * The `fetch` a client for the deployment the dispatch namespace knows as `aud` is given: `send`
  * itself while the flag is off; on, `send` behind the signer, so every call, a retry included, is
  * signed afresh for that deployment (RFC §4). The caller builds it for the same name it makes the
- * dispatch stub from, so the envelope always names the script the call reaches. A signer that cannot
- * sign never fails the call: it goes with its legacy header and its whole body, and the line says
- * why, never a key. A streamed call's body is never read: to a streamed route it is signed with a
- * stream marker, its envelope added beside the headers it was given and its body object sent as it came;
- * to any other route it goes exactly as given, counted `skipped` when its route is listed as unsigned
- * by design, which is a decision, not a failure, and `failed` (`stream-unlisted`) when it is not.
+ * dispatch stub from, so the envelope always names the script the call reaches. A call the signer
+ * cannot sign is refused, and the line says why, never a key. A streamed call's body is never read: to a
+ * streamed route it is signed with a stream marker, its envelope added beside the headers it was given
+ * and its body object sent as it came. To a route listed as unsigned by design it goes exactly as given,
+ * counted `skipped`; to any other route it is refused (`stream-unlisted`).
  *
  * A signed call the entry answers with its own fault ({@link entryFault}) is signed again and sent
  * once more, its line marked `resent`; the second answer stands. A streamed call is not: its body is spent.
@@ -285,21 +271,18 @@ async function entryFault(answer: Response): Promise<boolean> {
  * `on` is the scope the client is resolved for, which completes what a call leaves out ({@link platformCallScope}).
  */
 export function platformSignedFetch(settings: PlatformWireSettings, aud: string, send: typeof fetch, on?: ClientScope | null): typeof fetch {
-  const version = platformWireVersionOf(settings.version);
   const signer = wireSignerOf(settings);
   const streamSigner = wireStreamSignerOf(settings);
-  if (!signer && version === 1) return send;
+  if (!signer) return send;
   const log = settings.log ?? ((line: string) => console.log(line));
-  const v2 = version === 2 ? { v: 2 } : {};
   const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string, resent = false) =>
-    log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, ...v2, outcome, ...(reason ? { reason } : {}), ...(resent ? { resent } : {}) }));
+    log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, v: 2, outcome, ...(reason ? { reason } : {}), ...(resent ? { resent } : {}) }));
   const refuse = (reason: string): never => {
     log(JSON.stringify({ substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason }));
     throw new PlatformWireVersionRefused(reason);
   };
-  // K-66's `(platform, call)` row: no caller, the actor `platform`. Version 1 names neither.
-  const claims: WireRequestClaims =
-    version === 2 ? { iss: 'platform', kind: 'call', aud, v: 2, actor: 'platform' } : { iss: 'platform', kind: 'call', aud };
+  // K-66's `(platform, call)` row: no caller, the actor `platform`.
+  const claims: WireRequestClaims = { iss: 'platform', kind: 'call', aud, actor: 'platform' };
   /** A streamed call to a streamed route: the marker's envelope beside its own headers, its body untouched. */
   const sendStream = async (input: RequestInfo | URL, init: RequestInit | undefined, to: NonNullable<ReturnType<typeof streamCallOf>>) => {
     if (!streamSigner) return refuse('unsigned');
@@ -311,10 +294,7 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
         ? ({ outcome: 'failed', reason: 'stream-meta' } as const)
         : await streamSigner(to, { ...claims, tenantId: bound.tenantId, scopeId: bound.scopeId }, { length: bound.length, header });
     count(result.outcome, result.outcome === 'failed' ? result.reason : undefined);
-    if (result.outcome === 'failed') {
-      if (version === 2) refuse(result.reason);
-      return send(input, init);
-    }
+    if (result.outcome === 'failed') return refuse(result.reason);
     for (const [name, value] of result.headers) headers.set(name, value);
     return send(input, { ...init, headers });
   };
@@ -323,16 +303,14 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
       const to = streamCallOf(input, init);
       if (to) return sendStream(input, init, to);
       if (listedStream(input, init)) count('skipped', 'stream');
-      else if (version === 2) refuse('stream-unlisted');
-      else count('failed', 'stream-unlisted');
+      else refuse('stream-unlisted');
       return send(input, init);
     }
-    if (!signer) return refuse('unsigned');
     const signedSend = async (resent: boolean) => {
       // Built from the caller's arguments each time: a body that is not a stream can be read again.
       const result = await signer(new Request(input, init), claims, (request, body) => platformCallScope(request, body, on));
       count(result.outcome, result.outcome === 'failed' ? result.reason : undefined, resent);
-      if (result.outcome === 'failed' && version === 2) refuse(result.reason);
+      if (result.outcome === 'failed') refuse(result.reason);
       return send(result.request);
     };
     const answer = await signedSend(false);

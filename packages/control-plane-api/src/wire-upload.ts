@@ -14,9 +14,7 @@
  * gives nothing instead, and says why. The state given is `dual`, unless the caller hands in the flip's
  * verdict (follow-on 7, `wire-down-channel.ts`): then a deployment whose own bundle can serve
  * `signed-only` (`wireSignedOnlyHolds`), and that nothing else holds, is given it, and any other is
- * given `dual`, with why. Beside the
- * lists, and only while the control plane's `WIRE_ENVELOPE_MIN` is `2`, a deployment is also told to
- * refuse version 1 (K-66).
+ * given `dual`, with why.
  *
  * Every upload has a record, given lists or not, written from what the uploader built: whether the
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
@@ -24,10 +22,9 @@
  */
 import { SCOPE_PROMPTS_BINDING, verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import {
-  wireEnvelopeMinOf,
-  wireEnvelopeTag,
   wireUploadSettings,
   wireVerificationKeys,
+  WIRE_ENVELOPE_TAG,
   WIRE_ENVELOPE_VERSION,
   WIRE_STREAM_MARKER_TAG,
   WIRE_UPLOAD_STATE,
@@ -45,12 +42,6 @@ export interface WireUploadSettings {
   readonly routerKeys?: string;
   /** `WIRE_PLATFORM_PUBLIC_KEYS`: the control plane's public keys, comma-separated. */
   readonly platformKeys?: string;
-  /**
-   * `WIRE_ENVELOPE_MIN`: exactly `2` refuses version 1 (K-66), by giving every deployment the rollout
-   * gives lists to the setting its entry reads (`SUBSTRAT_WIRE_ENVELOPE_MIN`). Unset or anything else
-   * gives nothing more. A person's step, once every signer has sent only version 2 for a week.
-   */
-  readonly envelopeMin?: string;
   /**
    * `WIRE_DOWN_CHANNEL` (RFC wire-signing §5, follow-on 7): unset, empty or `dual` keeps every
    * deployment `dual`; `signed-only` asks for the flip, which the uploader and the fleet walk give only
@@ -75,7 +66,7 @@ export type WireDownChannelVerdict = { readonly give: 'signed-only' } | { readon
 
 /** Why a script is given `dual` though the flip's gate holds: what its own bundle cannot serve. Fixed sentences. */
 export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
-  envelope: 'it was uploaded without the platform entry, so it verifies nothing: push it again',
+  envelope: 'it was uploaded without the platform entry, or with one from before envelope version 2, so it verifies nothing that is signed: push it again',
   streamMarker: 'its entry does not verify the stream marker, so it would refuse every signed streamed attachment upload: push it again',
   nonceStore:
     'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
@@ -85,15 +76,14 @@ export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
 
 /**
  * What keeps one script's bundle from serving `signed-only`, from what its record states (or its
- * upload read): the platform's entry, one that verifies the stream marker, and the scope's nonce store.
- * Empty when it can. The lists, the same for every script, are the gate's. An entry that verifies
- * version 1 only serves `signed-only` while the signers send version 1, and the version 2 preflight
- * holds them there while any live script records it (K-66), so it is not held here.
+ * upload read): a platform entry that verifies version 2, the only one signed (K-66), and the
+ * stream marker, and the scope's nonce store. Empty when it can. The lists, the same for every
+ * script, are the gate's.
  */
 export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'streamMarker' | 'nonceStore'>): string[] {
   const H = WIRE_SIGNED_ONLY_SCRIPT_HOLDS;
   const held: string[] = [];
-  if (entry.envelope === null) held.push(H.envelope);
+  if (entry.envelope !== WIRE_ENVELOPE_VERSION) held.push(H.envelope);
   if (entry.streamMarker !== 1) held.push(H.streamMarker);
   if (entry.nonceStore !== 1) held.push(H.nonceStore);
   return held;
@@ -246,13 +236,13 @@ export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number
 
 /**
  * The newest envelope version an already-uploaded entry module verifies, read from its own text: an
- * entry built to parse version 2 carries that version's tag (`wireEnvelopeTag(2)`), and one uploaded
- * before version 2 existed never does. For a script the walk reads back with no record, so it never
+ * entry built to parse version 2 carries its tag ({@link WIRE_ENVELOPE_TAG}), and one uploaded before
+ * version 2 existed never does. For a script the walk reads back with no record, so it never
  * records an older entry as verifying version 2 (K-66, #3372). An upload knows its bundle carries the
  * current entry and records {@link WIRE_ENVELOPE_VERSION} without reading it.
  */
 export function wireEntryEnvelopeOf(content: Uint8Array): 1 | 2 {
-  return new TextDecoder().decode(content).includes(wireEnvelopeTag(2)) ? 2 : 1;
+  return new TextDecoder().decode(content).includes(WIRE_ENVELOPE_TAG) ? 2 : 1;
 }
 
 /**
@@ -325,7 +315,6 @@ export async function wireUploadGiven(
   if ('refused' in rollout) return nothing('rollout-refused', rollout.refused);
   if (rollout.kind === 'off') return nothing('unconfigured');
   if (rollout.kind === 'canary' && rollout.vertical !== vertical) return nothing('not-in-rollout');
-  const envelopeMin = wireEnvelopeMinOf(settings?.envelopeMin);
   // The flip (follow-on 7): the gate's verdict, then what this script's own bundle can serve, and what holds it.
   const signedOnlyHeld = downChannel?.give === 'signed-only' ? [...wireSignedOnlyHolds(entry), ...held] : [];
   const state: WireGivenState = downChannel?.give === 'signed-only' && signedOnlyHeld.length === 0 ? 'signed-only' : WIRE_UPLOAD_STATE;
@@ -334,7 +323,6 @@ export async function wireUploadGiven(
       routerKeys: settings?.routerKeys ?? '',
       platformKeys: settings?.platformKeys ?? '',
       audience: deploymentRef,
-      envelopeMin,
       state,
     });
     return {
@@ -349,8 +337,6 @@ export async function wireUploadGiven(
         routerKids: given.routerKids,
         platformKids: given.platformKids,
         withheld: null,
-        // Recorded, so the walk's shortcut and the readiness report see a change of the setting (K-66).
-        ...(envelopeMin === 2 ? { envelopeMin } : {}),
       },
       refusal: null,
       ...(signedOnlyHeld.length > 0 ? { signedOnlyHeld } : {}),

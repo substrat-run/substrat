@@ -1,47 +1,29 @@
 /**
  * Which envelope version the router signs, and what a version 2 call names (K-66, #3372).
  *
- * **Off by default, and off is version 1.** `WIRE_SIGN_VERSION` asks for `substrat-wire/2` only when
- * it is exactly `2` (around whitespace). Absent, empty, `1` or anything else is version 1, and then
- * every request goes out exactly as it did before this module existed: the same claims, the same
- * fallback to the legacy credential when the signer cannot sign, the same lines.
+ * **Version 2 is the only version.** `WIRE_SIGN` off still sends every call unsigned, on the legacy
+ * credential alone, as before signing existed; that switch goes with the shared credential.
  *
- * **Version 2 names only what the router holds itself.** On a call that names its caller (the peer
+ * **It names only what the router holds itself.** On a call that names its caller (the peer
  * invocation and the broker relay, K-66's `peer` row), the calling app and scope are the dispatch's:
  * the caller the egress worker built from the parameters this router set when it dispatched the
  * caller, never a field of the caller's request. The actor is `app`, or `person:` and the SHA-256 of
  * the exact `onBehalf` token the call carries, which the target verifies itself (#3161). A call the
  * router makes for the platform (a connector call or probe) names no caller and the actor `platform`.
  *
- * **Version 2 never falls back.** A call asked to go as version 2 that cannot be signed as version 2
- * (the router's `sign` flag off, no key, a key that will not import, a caller the encoder refuses
- * such as a scope that is not one ULID) is refused with {@link WireVersionRefused}, and an alarm is
- * written. It is never sent as version 1 or with the legacy credential alone, so a receiver that
- * needs the caller or the actor never meets the call without them. A route carries no caller and no
- * actor in either version, so only its tag changes, and a route the signer cannot sign still goes
- * with its legacy headers, as today.
- *
- * **When to switch it on is a person's decision**, read off the readiness report: every script the
- * router reaches must verify version 2 first, or it refuses the envelope as malformed.
- * `pnpm wire-keys version2-preflight` folds every page of one walk into one fail-closed answer
- * (`secrets/wire-keys.md`). Nothing here reads the report or the preflight: the router holds no
- * trusted, current view of the fleet's records, so it cannot gate itself on them.
+ * **On, it never falls back.** A call that cannot be signed (no key, a key that will not import, a
+ * caller the encoder refuses such as a scope that is not one ULID) is refused with
+ * {@link WireVersionRefused}, and an alarm is written. It is never sent with the legacy credential
+ * alone, so a receiver that needs the caller or the actor never meets the call without them. A route
+ * off the internet carries no caller and no actor, and one the signer cannot sign still goes with its
+ * legacy headers.
  */
 import {
   wirePersonActor,
   type WireActor,
-  type WireEnvelopeVersion,
   type WireRequestClaims,
   type WireSigner,
 } from '@substrat-run/contracts/wire-signing';
-
-/**
- * The version the router signs, from its `WIRE_SIGN_VERSION` setting: 2 for exactly `2` (around
- * whitespace), 1 for anything else, absent included.
- */
-export function routerWireVersionOf(value: unknown): WireEnvelopeVersion {
-  return typeof value === 'string' && value.trim() === '2' ? 2 : 1;
-}
 
 /**
  * Who a router call names on version 2, from what the router holds. `peer`: the calling app and
@@ -69,41 +51,32 @@ export async function wireCallerLinesOf(identity: RouterCallIdentity): Promise<{
  */
 export class WireVersionRefused extends Error {
   constructor(readonly reason: string) {
-    super(`this router is set to sign version 2 and could not sign this call (${reason}); it was not sent`);
+    super(`this router signs version 2 and could not sign this call (${reason}); it was not sent`);
     this.name = 'WireVersionRefused';
   }
 }
 
 /**
- * One router call, as it goes out: unsigned while the signer is off on version 1, signed beside its
- * legacy headers when it can be, and, on version 1 only, with its legacy headers alone when it
- * cannot. On version 2, a call that cannot be signed throws {@link WireVersionRefused} instead.
- * Writes the signer's count line (RFC wire-signing §8) for every attempt it signs or tries to, and
- * the alarm for one it could not; a version 2 line says so.
+ * One router call, as it goes out: unsigned while `WIRE_SIGN` is off, exactly as before signing
+ * existed; on, signed as version 2 beside its legacy headers, and a call that cannot be signed throws
+ * {@link WireVersionRefused} rather than go without the envelope. Writes the signer's count line (RFC
+ * wire-signing §8) for every attempt, and the alarm for one it could not.
  */
 export async function routerCall(input: {
   readonly signer: WireSigner | null;
-  readonly version: WireEnvelopeVersion;
   readonly unsigned: () => Request;
-  /** What a version 1 call names; `kind` is always `call`. */
+  /** What every call names besides its caller lines; `kind` is always `call`. */
   readonly claims: WireRequestClaims & { readonly kind: 'call'; readonly aud: string };
   readonly identity: RouterCallIdentity;
 }): Promise<Request> {
-  const { signer, version, unsigned, claims, identity } = input;
+  const { signer, unsigned, claims, identity } = input;
   const aud = claims.aud;
-  if (version === 1) {
-    if (!signer) return unsigned();
-    const result = await signer(unsigned(), claims);
-    console.log(JSON.stringify({ router: 'wire-sign', kind: 'call', aud, outcome: result.outcome, ...(result.outcome === 'failed' ? { reason: result.reason } : {}) }));
-    if (result.outcome === 'failed') console.error(JSON.stringify({ router: 'wire-sign-failed', kind: 'call', aud, reason: result.reason }));
-    return result.request;
-  }
   const refuse = (reason: string): never => {
     console.error(JSON.stringify({ router: 'wire-sign-refused', kind: 'call', aud, v: 2, reason }));
     throw new WireVersionRefused(reason);
   };
-  if (!signer) return refuse('unsigned');
-  const result = await signer(unsigned(), { ...claims, v: 2, ...(await wireCallerLinesOf(identity)) });
+  if (!signer) return unsigned();
+  const result = await signer(unsigned(), { ...claims, ...(await wireCallerLinesOf(identity)) });
   console.log(JSON.stringify({ router: 'wire-sign', kind: 'call', aud, v: 2, outcome: result.outcome, ...(result.outcome === 'failed' ? { reason: result.reason } : {}) }));
   if (result.outcome === 'failed') return refuse(result.reason);
   return result.request;

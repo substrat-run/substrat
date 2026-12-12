@@ -3239,8 +3239,8 @@ export function mountPlatformSurface<Env extends object>(
     const host = deps.hostFor(c.env);
     const node = { tenantId: body.tenantId, scopeId: body.scopeId };
     // K-66: a version 2 envelope the platform entry verified signs who called and for whom. The body
-    // must say the same, or nothing runs. A call with no such envelope (version 1, the legacy
-    // credential alone, no entry) is judged exactly as before: nothing here reads a header instead.
+    // must say the same, or nothing runs. A call with no such envelope (the legacy credential
+    // alone, no entry) is judged exactly as before: nothing here reads a header instead.
     const signed = wireVerifiedCallerOf(c.req.raw);
     const mismatch = signed ? await signedCallerMismatch(signed, body) : null;
     if (mismatch !== null) {

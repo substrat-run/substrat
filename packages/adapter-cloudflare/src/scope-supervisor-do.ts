@@ -1102,7 +1102,7 @@ export function defineScopeSupervisorDO(
      *
      * A refusal comes back as the invoke's failure envelope, so its code survives the hop: a call
      * signed for another instance, or not as the script made it, is `forbidden`; one with no
-     * signature, a version 1 one or one the platform signed rather than the router (the control
+     * signature or one the platform signed rather than the router (the control
      * plane's own peer call), and a scope whose tenant no platform call has pinned, are `unavailable`
      * for now: a rollout out of order, which nothing about the call could correct.
      */
@@ -1145,8 +1145,8 @@ export function defineScopeSupervisorDO(
         if (verdict.reason === 'unverified' && verdict.wire === 'replay' && digest !== null && this.#movedOnce(digest)) {
           return failure('unavailable', 'scope supervisor: a peer call refused for now: the scope restarted after its door read it, and nothing ran; make the call again');
         }
-        if (verdict.reason === 'missing' || verdict.reason === 'version') {
-          return failure('unavailable', 'scope supervisor: a peer call refused for now: it carries no version 2 router signature; the router does not sign version 2 for this deployment yet');
+        if (verdict.reason === 'missing') {
+          return failure('unavailable', 'scope supervisor: a peer call refused for now: it carries no router signature; the router does not sign for this deployment yet');
         }
         if (verdict.reason === 'issuer') {
           return failure('unavailable', 'scope supervisor: a peer call refused for now: one the platform signed is not verified at the supervisor yet');
@@ -1189,8 +1189,7 @@ export function defineScopeSupervisorDO(
      * `SUBSTRAT_SUPERVISOR_SIGNED_RELAY` is `on`.
      *
      * Two answers. A signed envelope that names another instance is refused, finally (`forbidden`).
-     * A relay that carries no signature, or only a version 1 one, says the router is not signing
-     * version 2 for this deployment yet: a rollout out of order, not a forgery the sender could
+     * A relay that carries no signature says the router is not signing for this deployment yet: a rollout out of order, not a forgery the sender could
      * correct. That throws, so the sending broker keeps the message and retries (in time it reaches
      * the dead letter, where someone sees it), rather than dropping it as settled. A scope whose
      * tenant no platform call has pinned yet throws for the same reason.
@@ -1217,8 +1216,8 @@ export function defineScopeSupervisorDO(
         clockSeconds: now,
       });
       if (!verdict.ok) {
-        if (verdict.reason === 'missing' || verdict.reason === 'version') {
-          throw new Error('scope supervisor: a relay refused for now: it carries no version 2 router signature; the router does not sign version 2 for this deployment yet');
+        if (verdict.reason === 'missing') {
+          throw new Error('scope supervisor: a relay refused for now: it carries no router signature; the router does not sign for this deployment yet');
         }
         console.warn(JSON.stringify({ supervisor: 'signed-relay-refused', reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
         return { outcome: 'refused', reason: 'forbidden', message: 'the relay was not signed for this scope' };

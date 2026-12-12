@@ -12,7 +12,6 @@ import {
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
-  WIRE_ENVELOPE_MIN_VAR,
   wireStateOf,
 } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
@@ -434,18 +433,6 @@ describe('wireUploadFor: every setting gives `dual` or nothing', () => {
         expect(wire.record.withheld === null, `${rollout}`).toBe(state !== undefined);
       }
     }
-  });
-
-  it('`WIRE_ENVELOPE_MIN` of exactly `2` adds the refusal of version 1 beside the lists, and only where lists are given', async () => {
-    const [r, p] = await Promise.all([generateScopeStoreKeyPair(), generateScopeStoreKeyPair()]);
-    const bundle = { entry: 'worker.js', modules: [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }] };
-    const lists = { routerKeys: r.publicKey, platformKeys: p.publicKey };
-    const minOf = async (settings: WireUploadSettings, vertical = 'todo') =>
-      (await wireUploadFor(settings, { vertical, deploymentRef: 'todo-serving', bundle })).bindings.find((b) => b.name === WIRE_ENVELOPE_MIN_VAR)?.text;
-    expect(await minOf({ rollout: 'fleet', ...lists, envelopeMin: ' 2 ' })).toBe('2');
-    for (const envelopeMin of [undefined, '', '1', 'on']) expect(await minOf({ rollout: 'fleet', ...lists, envelopeMin }), `${envelopeMin}`).toBeUndefined();
-    expect(await minOf({ rollout: 'canary:todo', ...lists, envelopeMin: '2' }, 'other')).toBeUndefined();
-    expect(await minOf({ rollout: 'off', ...lists, envelopeMin: '2' })).toBeUndefined();
   });
 });
 

@@ -2935,7 +2935,7 @@ export const wireAuthRecord = z
     /**
      * The newest envelope version the uploaded entry verifies (`WIRE_ENVELOPE_VERSION`), or null when
      * the bundle was uploaded without the platform's entry, which carries the verifier. `2` verifies
-     * both versions (K-66); `1` is an entry uploaded before version 2 existed, which refuses a version 2
+     * version 2 (K-66); `1` is an entry uploaded before version 2 existed, which refuses a version 2
      * envelope as malformed, so the signers switch only once no live script records `1` (#3373). A
      * wrapped bundle whose default export has no `fetch` verifies nothing either; no upload can see
      * that, so the report reads it from the counts.
@@ -2965,8 +2965,9 @@ export const wireAuthRecord = z
      * endpoint. An upload of the current entry does, and the fleet walk reads it from the entry's own
      * text (the endpoint's path is in it only since the amendment). Absent on an entry built before
      * it, which verifies version 2 but refuses that row as `caller`, and on a record written before it
-     * was read: the readiness report names each such script as blocking the router's `MCP_LINE_CALLER`
-     * (#4159). Only beside an entry that verifies version 2.
+     * was read: the readiness report names each such script as blocking the MCP line's caller row,
+     * which a router built since W9 names on every delivery (#4159). Only beside an entry that verifies
+     * version 2.
      */
     mcpLineCaller: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
@@ -3015,14 +3016,6 @@ export const wireAuthRecord = z
       .strict()
       .optional(),
     /**
-     * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
-     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
-     * which every record written before version 1 could be refused is. Only beside lists given. The walk
-     * and the readiness report compare it, so a change of the control plane's `WIRE_ENVELOPE_MIN`
-     * makes every script's record stale until the script is given the new value.
-     */
-    envelopeMin: z.literal(2).optional(),
-    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload
@@ -3061,9 +3054,6 @@ export const wireAuthRecord = z
     }
     if (r.mcpLineCaller !== undefined && r.envelope !== 2) {
       ctx.addIssue({ code: 'custom', path: ['mcpLineCaller'], message: 'the MCP line’s caller row is admitted only by an entry that verifies version 2' });
-    }
-    if (r.envelopeMin !== undefined && r.withheld !== null) {
-      ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
     }
     if (r.withheld === 'unverified' && r.walkHold === undefined) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: '`unverified` is the fleet walk’s, and only beside its hold' });

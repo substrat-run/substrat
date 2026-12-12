@@ -11,8 +11,8 @@ import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import {
   importWireSigningKey,
   signWireEnvelope,
+  wireCallerShapeOf,
   WIRE_AUDIENCE_VAR,
-  WIRE_ENVELOPE_MIN_VAR,
   WIRE_ENVELOPE_HEADER,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
@@ -147,10 +147,19 @@ const legacyRoute = (over: Record<string, string> = {}) => ({
   ...over,
 });
 
+/** The caller lines each row of K-66's table carries; `peer` as the peer invocation's caller. */
+const ROW_LINES = {
+  none: {},
+  platform: { actor: 'platform' },
+  peer: { callerApp: 'acme/notes', callerScope: '01JZ0000000000000000SCP003', actor: 'app' },
+} as const;
+
+/** An envelope with the row its target takes, unless told otherwise. */
 async function sign(key: WireSigningKey, input: Omit<WireEnvelopeInput, 'method' | 'target'> & { method?: string; url: string }) {
   const { url, method = 'GET', ...rest } = input;
   const binding = wireRequestBinding({ method, url });
-  const issued = await signWireEnvelope(key, { iat: NOW, ...rest, method: binding.method, target: binding.target });
+  const row = ROW_LINES[wireCallerShapeOf(rest.iss, rest.kind, binding.target)];
+  const issued = await signWireEnvelope(key, { iat: NOW, ...row, ...rest, method: binding.method, target: binding.target });
   return { [WIRE_ENVELOPE_HEADER]: issued.header, [WIRE_SIGNATURE_HEADER]: issued.signature };
 }
 
@@ -266,7 +275,7 @@ describe('dual, a routed request: the legacy credential serves it as today', () 
         tenantId: TENANT,
         scopeId: SCOPE,
         versionId: '01JZ0000000000000000VER001',
-        envelope: 1,
+        envelope: 2,
       },
     ]);
   });
@@ -691,21 +700,6 @@ describe('signed-only: the envelope alone decides', () => {
       expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason });
     }
     expect([...answers]).toEqual([`401 ${PROBLEM_CONTENT_TYPE} ${WIRE_REFUSAL_BODY}`]);
-  });
-
-  it('set to refuse version 1, a validly signed version 1 envelope is the one refusal; version 2 is served, and dual still serves the legacy credential', async () => {
-    const refusing = (state: string) => envOf(state, { [WIRE_ENVELOPE_MIN_VAR]: '2' });
-    const g = gated();
-    const res = await g.fetch(new Request(URL_ROUTE, { headers: { ...legacyRoute(), ...(await routeEnvelope()) } }), refusing('signed-only'));
-    expect(res.status).toBe(401);
-    expect(g.seen).toEqual([]);
-    expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason: 'version', envelope: null });
-    const v2 = gated();
-    expect((await v2.fetch(new Request(URL_ROUTE, { headers: await routeEnvelope({ v: 2 }) }), refusing('signed-only'))).status).toBe(200);
-    expect(v2.wire()[0]).toMatchObject({ outcome: 'signed-accepted', envelope: 2 });
-    const dual = gated();
-    expect((await dual.fetch(new Request(URL_ROUTE, { headers: { ...legacyRoute(), ...(await routeEnvelope()) } }), refusing('dual'))).status).toBe(200);
-    expect(dual.wire()[0]).toMatchObject({ outcome: 'legacy-accepted', reason: 'version' });
   });
 
   it('a call that needs a nonce store this version lacks is the fixed 503; one that changes nothing is served', async () => {
@@ -1296,18 +1290,17 @@ describe('the nonce store the entry claims in (RFC wire-signing §4)', () => {
 });
 
 /**
- * K-66: the entry learns version 2 before any signer sends it, so a fleet walked once carries a
- * verifier that accepts both. Version 1 is served exactly as before; a version 2 call that verifies in
- * full hands its caller and actor to the vertical through the isolate's own record, never a header.
+ * K-66: a call that verifies in full hands its caller and actor to the vertical through the isolate's
+ * own record, never a header.
  */
-describe('both envelope versions (K-66)', () => {
+describe('the caller a call names (K-66)', () => {
   const INVOKE = 'https://vertical/internal/vertical-invoke';
   const CALLER_SCOPE = '01JZ0000000000000000SCP003';
   const body = '{"operation":"x"}';
   const stored = { nonceCache: () => ({ claim: () => true }) };
   const peer = (over: Partial<WireEnvelopeInput> = {}, key = router) =>
     sign(key, {
-      v: 2, iss: 'router', kind: 'call', aud: AUD, method: 'POST', body, url: INVOKE, vertical: VERTICAL, tenantId: TENANT, scopeId: SCOPE,
+      iss: 'router', kind: 'call', aud: AUD, method: 'POST', body, url: INVOKE, vertical: VERTICAL, tenantId: TENANT, scopeId: SCOPE,
       callerApp: 'acme/notes', callerScope: CALLER_SCOPE, actor: 'app', ...over,
     });
   const invoke = (headers: Record<string, string>, legacy: boolean) =>
@@ -1317,14 +1310,11 @@ describe('both envelope versions (K-66)', () => {
     ['dual, beside a valid legacy credential', 'dual', true],
     ['dual, on its envelope alone', 'dual', false],
     ['signed-only', 'signed-only', false],
-  ] as const)('%s: a version 1 call is served as before and names no caller; a version 2 call hands its caller on', async (_, state, legacy) => {
+  ] as const)('%s: a verified call hands its caller on', async (_, state, legacy) => {
     const g = gated(stored);
-    const v1 = await sign(router, { iss: 'router', kind: 'call', aud: AUD, method: 'POST', body, url: INVOKE, vertical: VERTICAL, tenantId: TENANT, scopeId: SCOPE });
-    expect((await g.fetch(invoke(v1, legacy), envOf(state))).status).toBe(200);
     expect((await g.fetch(invoke(await peer(), legacy), envOf(state))).status).toBe(200);
-    expect(g.wire().map((l) => [l.outcome, l.envelope])).toEqual([['signed-accepted', 1], ['signed-accepted', 2]]);
-    expect(wireVerifiedCallerOf(g.seen[0]!)).toBeNull();
-    expect(wireVerifiedCallerOf(g.seen[1]!)).toEqual({ iss: 'router', callerApp: 'acme/notes', callerScope: CALLER_SCOPE, actor: 'app' });
+    expect(g.wire().map((l) => [l.outcome, l.envelope])).toEqual([['signed-accepted', 2]]);
+    expect(wireVerifiedCallerOf(g.seen[0]!)).toEqual({ iss: 'router', callerApp: 'acme/notes', callerScope: CALLER_SCOPE, actor: 'app' });
     expect(await bodyOf((await g.fetch(invoke(await peer(), legacy), envOf(state))).clone())).toBe(body);
   });
 

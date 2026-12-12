@@ -2,7 +2,7 @@
  * #3466 (broker RFC §6.2): the supervisor checks the envelope of a message another app's broker
  * relays here. In local workerd, through the platform's own `CloudflareScopeHost`, against a
  * supervised scope with the switch on (`SignedRelayScopeDO`, fixture/worker.ts), signed as the router
- * signs a relay (`handleBrokerRelay`: a version 2 call naming the receiving instance and the caller).
+ * signs a relay (`handleBrokerRelay`: a call naming the receiving instance and the caller).
  *
  * What it holds:
  *   - exactly the tenant, app, scope and environment the supervisor serves is admitted, and its
@@ -11,8 +11,8 @@
  *     the signed one, a signature by another key and a replay are refused, finally, spending no
  *     nonce on a refusal it can see first; so is a body changed after signing, and the second of two
  *     overlapping uses of one proof;
- *   - a call with no signature or only a version 1 one is refused for now: it throws, so the sending
- *     broker retries (a rollout out of order, the router not signing version 2 yet), never settles;
+ *   - a call with no signature is refused for now: it throws, so the sending broker retries (a
+ *     rollout out of order, the router not signing yet), never settles;
  *   - off by default, and a scope whose tenant no platform call has pinned refuses for now.
  *
  * And a peer call's envelope, checked at the supervisor before the facet runs it (the same scope,
@@ -21,7 +21,7 @@
  *     and the facet runs the signed body's operation and input, whatever input the script passed;
  *   - another tenant, scope or environment, a caller or a call (operation, caller, idempotency key)
  *     other than the signed one, and a replay are refused, `forbidden`, each for its own reason;
- *   - no signature, a version 1 one, one the platform signed, and an unpinned scope are refused for
+ *   - no signature, one the platform signed, and an unpinned scope are refused for
  *     now, `unavailable`;
  *   - with the switch off, a peer call runs as it always did, whatever proof it carries.
  *
@@ -54,7 +54,6 @@ const host = platformHost(e.SIGNED_RELAY_SCOPE);
 const CALLER_APP = 'relay-sender';
 
 interface Signing {
-  readonly v?: 1 | 2;
   readonly tenantId?: string;
   readonly scopeId?: string;
   readonly vertical?: string;
@@ -75,14 +74,14 @@ async function relayTo(t: string, s: string, change: Signing = {}): Promise<{ pr
     message: { id: ulid(), kind: 'event', scopeId: callerScope, type: 'relay.probe', body: {}, committedAt: new Date().toISOString() },
   };
   const body = JSON.stringify(change.body ? change.body(envelope) : envelope);
-  const v = change.v ?? 2;
   const issued = await signWireEnvelope(await importWireSigningKey(change.privateKey ?? e.SIGNED_RELAY_ROUTER_PRIVATE), {
-    v,
     iss: 'router',
     kind: 'call',
     aud: change.aud ?? SIGNED_RELAY_AUDIENCE,
     ...signed,
-    ...(v === 2 ? { callerApp: CALLER_APP, callerScope, actor: 'app' as const } : {}),
+    callerApp: CALLER_APP,
+    callerScope,
+    actor: 'app' as const,
     method: 'POST',
     target: BROKER_RELAY_PATH,
     body,
@@ -161,13 +160,10 @@ describe('the supervisor checks a relayed message’s signed identity (#3466)', 
     expect(await guarded(s)).toBe(true);
   });
 
-  it('refuses a relay with no signature, or only a version 1 one, for now, so the sender retries', async () => {
+  it('refuses a relay with no signature for now, so the sender retries', async () => {
     const { t, s } = await pinnedScope();
     const unsigned = { ...(await relayTo(t, s)).proof, signature: '' };
-    const v1 = (await relayTo(t, s, { v: 1 })).proof;
-    for (const proof of [unsigned, v1]) {
-      await expect(() => host.relaySignedLocal(s, proof)).rejects.toThrow(/no version 2 router signature/);
-    }
+    await expect(() => host.relaySignedLocal(s, unsigned)).rejects.toThrow(/no router signature/);
     expect(await relayed(t)).toEqual([]);
   });
 
@@ -198,7 +194,6 @@ describe('admitSignedRelay (#3466)', () => {
 
     expect(await admit((await relayTo(t, s)).proof, 'staging')).toEqual({ ok: false, reason: 'environment' });
     expect(await admit((await relayTo(t, s, { scopeId: scopeId.parse(ulid()) })).proof, null)).toEqual({ ok: false, reason: 'scope' });
-    expect(await admit((await relayTo(t, s, { v: 1 })).proof, null)).toEqual({ ok: false, reason: 'version' });
     // D-83 (#3530): a relay between two environments' brokers names an environment, which no supervisor addresses yet.
     const between = await relayTo(t, s, { body: (envelope) => ({ ...envelope, target: { ...envelope.target, environment: 'staging' } }) });
     expect(await admit(between.proof, null)).toEqual({ ok: false, reason: 'environment' });
@@ -243,10 +238,8 @@ async function peerCallTo(t: string, s: string, change: PeerSigning = {}): Promi
     input: { binId },
   };
   const body = JSON.stringify(change.body ? change.body(call) : call);
-  const v = change.v ?? 2;
   const iss = change.iss ?? 'router';
   const issued = await signWireEnvelope(await importWireSigningKey(change.privateKey ?? e.SIGNED_RELAY_ROUTER_PRIVATE), {
-    v,
     iss,
     kind: 'call',
     aud: change.aud ?? SIGNED_RELAY_AUDIENCE,
@@ -254,7 +247,7 @@ async function peerCallTo(t: string, s: string, change: PeerSigning = {}): Promi
     scopeId: signed.scopeId,
     // A platform-signed call names no app: the control plane's own peer call.
     ...(iss === 'router' ? { vertical: signed.vertical } : {}),
-    ...(v === 2 ? (iss === 'router' ? { callerApp: PEER_APP, callerScope, actor: change.actor ?? ('app' as const) } : { actor: 'platform' as const }) : {}),
+    ...(iss === 'router' ? { callerApp: PEER_APP, callerScope, actor: change.actor ?? ('app' as const) } : { actor: 'platform' as const }),
     method: 'POST',
     target: SIGNED_PEER_PATH,
     body,
@@ -301,19 +294,17 @@ describe('the supervisor checks a peer call’s signed identity (#3466)', () => 
     for (const { binId } of [...refused, made]) expect(await binExists(host, t, s, binId)).toBe(false);
   });
 
-  it('refuses for now a call with no signature, a version 1 one or one the platform signed, and on an unpinned scope', async () => {
+  it('refuses for now a call with no signature or one the platform signed, and on an unpinned scope', async () => {
     const { t, s } = await pinnedScope();
     const unsigned = await peerCallTo(t, s);
-    const v1 = await peerCallTo(t, s, { v: 1 });
     const platform = await peerCallTo(t, s, { iss: 'platform' });
-    await expect(() => peerInvoke(host, unsigned.call)).rejects.toThrow(/no version 2 router signature/);
-    await expect(() => peerInvoke(host, v1.call, v1.proof)).rejects.toThrow(/no version 2 router signature/);
+    await expect(() => peerInvoke(host, unsigned.call)).rejects.toThrow(/no router signature/);
     await expect(() => peerInvoke(host, platform.call, platform.proof)).rejects.toThrow(/one the platform signed/);
     const fresh = scopeId.parse(ulid());
     await host.provisionScopeLocal({ tenantId: t, scopeId: fresh, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
     const early = await peerCallTo(t, fresh);
     await expect(() => peerInvoke(host, early.call, early.proof)).rejects.toThrow(/refused for now: no tenant is pinned/);
-    for (const { binId } of [unsigned, v1, platform]) expect(await binExists(host, t, s, binId)).toBe(false);
+    for (const { binId } of [unsigned, platform]) expect(await binExists(host, t, s, binId)).toBe(false);
   });
 
   it('keeps a moved call\'s proof spent: the re-gated send is told to call again, once, nothing runs, and a freshly signed call runs once', async () => {
@@ -407,7 +398,6 @@ describe('admitSignedPeer (#3466)', () => {
     };
 
     expect(await admit(null, askedOf((await peerCallTo(t, s)).call))).toEqual({ ok: false, reason: 'missing' });
-    expect(await reasonOf({ v: 1 })).toEqual({ ok: false, reason: 'version' });
     expect(await reasonOf({ iss: 'platform' })).toEqual({ ok: false, reason: 'issuer' });
     expect(await reasonOf({}, askedOf, 'staging')).toEqual({ ok: false, reason: 'environment' });
     expect(await reasonOf({ tenantId: tenantId.parse(ulid()) })).toEqual({ ok: false, reason: 'tenant' });

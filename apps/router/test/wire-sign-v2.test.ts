@@ -16,17 +16,14 @@ import {
 } from '@substrat-run/contracts/wire-signing';
 import { readRoutedNode } from '@substrat-run/vertical-host';
 import worker, { handleBrokerRelay, handleConnectorCall, handlePeerCall, type Env } from '../src/worker.js';
-import { routerWireVersionOf } from '../src/wire-version.js';
 import { handleSupervisorRelay } from '../src/supervisor-relay.js';
 
 /**
- * The router signing `substrat-wire/2` (K-66, #3372): opt-in by `WIRE_SIGN_VERSION`, off by default.
- * On, a peer invocation and a broker relay name the calling app and scope from the dispatch and the
- * actor; a connector call names the platform; a route changes only its tag. Every envelope is judged
- * by the verifier the platform's entry wraps around a deployment, in `signed-only`, and what the
- * receiver reads back is what the entry recorded. A call that cannot go as version 2 is refused and
- * never sent: not as version 1, not with the legacy credential alone. Version 1 itself is held by
- * `wire-sign.test.ts`, unchanged.
+ * What the calls the router signs name (K-66, #3372). A peer invocation and a broker relay name the
+ * calling app and scope from the dispatch and the actor; a connector call names the platform; a route
+ * names no caller. Every envelope is judged by the verifier the platform's entry wraps around a
+ * deployment, in `signed-only`, and what the receiver reads back is what the entry recorded. A call
+ * that cannot be signed is refused and never sent, not even on the legacy credential alone.
  */
 
 const T = '01JZ0000000000000000000001';
@@ -61,7 +58,7 @@ beforeAll(async () => {
 
 afterEach(() => vi.restoreAllMocks());
 
-const V2 = () => ({ WIRE_SIGN: 'on', WIRE_ROUTER_KEY: active.privateKey, WIRE_SIGN_VERSION: '2' });
+const V2 = () => ({ WIRE_SIGN: 'on', WIRE_ROUTER_KEY: active.privateKey });
 
 const claimsOf = (request: Request): WireClaims => decodeWireEnvelope(request.headers.get(WIRE_ENVELOPE_HEADER) ?? '')!.claims;
 
@@ -157,27 +154,19 @@ const binding = { scopeId: S, operation: 'docs/land', permission: 'documents:lan
 const sweep = (env: Env) =>
   handleConnectorCall(env, { deploymentRef: REF, slug: 'fsm', tenantId: T, hosts: [], scopeId: S }, { role: 'sweep', provider: 'acme.docbox', connection, binding, state: [] });
 
-describe('the setting: version 2 only when asked for exactly', () => {
-  it.each([
-    ['2', 2],
-    [' 2\n', 2],
-    [undefined, 1],
-    ['', 1],
-    ['1', 1],
-    ['two', 1],
-    ['2.0', 1],
-    ['v2', 1],
-    [2, 1],
-  ] as const)('%j is version %d', (value, version) => {
-    expect(routerWireVersionOf(value)).toBe(version);
-  });
-
-  it('a value that is not exactly 2 signs version 1, with the lines version 1 writes', async () => {
-    const d = deployment(PEER_REF);
+describe('off: every call goes as it did before signing existed', () => {
+  it('a peer invocation, a broker relay and a connector call each go unsigned, on the legacy credential', async () => {
+    const off = { ...V2(), WIRE_SIGN: 'off' };
+    const toPeer = deployment(PEER_REF);
+    const toConnector = deployment(REF);
     const log = captured();
-    expect(await peer(envOf(d, { ...V2(), WIRE_SIGN_VERSION: 'v2' }))).toMatchObject({ ok: true });
-    expect(claimsOf(d.sent[0]!)).toMatchObject({ v: 1, callerApp: null, callerScope: null, actor: null });
-    expect(log.lines).toEqual([{ router: 'wire-sign', kind: 'call', aud: PEER_REF, outcome: 'signed' }]);
+    // What left the router; the deployment here is signed-only, so its answer is beside the point.
+    await peer(envOf(toPeer, off));
+    await relay(envOf(toPeer, off));
+    await sweep(envOf(toConnector, off));
+    expect([toPeer.sent.length, toConnector.sent.length]).toEqual([2, 1]);
+    for (const sent of [...toPeer.sent, ...toConnector.sent]) expect(sent.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
+    expect([...log.lines, ...log.errors].filter((l) => String(l['router']).startsWith('wire-sign'))).toEqual([]);
   });
 });
 
@@ -186,7 +175,7 @@ describe('on: every row of K-66’s table, accepted by the entry in signed-only'
     const d = deployment(PEER_REF);
     const log = captured();
     expect(await peer(envOf(d, V2()))).toMatchObject({ ok: true });
-    expect(claimsOf(d.sent[0]!)).toMatchObject({ v: 2, iss: 'router', kind: 'call', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
+    expect(claimsOf(d.sent[0]!)).toMatchObject({ iss: 'router', kind: 'call', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
     expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', envelope: 2 })]);
     expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: 'acme/board-room', callerScope: CALLER_SCOPE, actor: 'app' });
     expect(log.lines).toEqual([{ router: 'wire-sign', kind: 'call', aud: PEER_REF, v: 2, outcome: 'signed' }]);
@@ -227,12 +216,12 @@ describe('on: every row of K-66’s table, accepted by the entry in signed-only'
     expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'router', callerApp: null, callerScope: null, actor: 'platform' });
   });
 
-  it('a route changes only its tag: no caller, no actor, nothing recorded', async () => {
+  it('a route names no caller and no actor, and nothing is recorded', async () => {
     const d = deployment(REF);
     captured();
     const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(d, V2()));
     expect(res.status).toBe(200);
-    expect(claimsOf(d.sent[0]!)).toMatchObject({ v: 2, kind: 'route', callerApp: null, callerScope: null, actor: null });
+    expect(claimsOf(d.sent[0]!)).toMatchObject({ kind: 'route', callerApp: null, callerScope: null, actor: null });
     expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', envelope: 2 })]);
     expect(wireVerifiedCallerOf(d.handed[0]!)).toBeNull();
   });
@@ -240,7 +229,6 @@ describe('on: every row of K-66’s table, accepted by the entry in signed-only'
 
 describe('on, a call that cannot go as version 2: refused, never sent another way', () => {
   it.each([
-    ['the sign flag off', { WIRE_SIGN: undefined }, PEER_REF, 'unsigned'],
     ['no key', { WIRE_ROUTER_KEY: undefined }, PEER_REF, 'unset'],
     ['a key that will not import', { WIRE_ROUTER_KEY: '!!not-a-key!!' }, PEER_REF, 'encoding'],
     ['claims the encoder refuses (an over-long deployment name)', {}, 'r'.repeat(256), 'claims'],
@@ -254,32 +242,14 @@ describe('on, a call that cannot go as version 2: refused, never sent another wa
     if ('WIRE_ROUTER_KEY' in over && over.WIRE_ROUTER_KEY) expect(JSON.stringify([outcome, log])).not.toContain(over.WIRE_ROUTER_KEY);
   });
 
-  it('its version 1 twin: the over-long deployment name goes with the legacy credential, as before', async () => {
-    const d = deployment('r'.repeat(256));
-    captured();
-    await peer(envOf(d, { ...V2(), WIRE_SIGN_VERSION: undefined }, 'r'.repeat(256)), undefined);
-    expect(d.sent).toHaveLength(1);
-    expect(d.sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-  });
-
-  it('a broker relay and a connector call with the sign flag off: a failure to retry, nothing sent', async () => {
-    const off = { ...V2(), WIRE_SIGN: 'off' };
-    const toPeer = deployment(PEER_REF);
-    const toConnector = deployment(REF);
-    captured();
-    expect(await relay(envOf(toPeer, off))).toEqual({ ok: false, status: 503, message: expect.stringContaining('(unsigned)') });
-    expect(await sweep(envOf(toConnector, off))).toEqual({ status: 503, body: { error: expect.stringContaining('(unsigned)') } });
-    expect([toPeer.sent, toConnector.sent]).toEqual([[], []]);
-  });
-
-  it('a route the signer cannot sign still goes with its legacy headers: it names no caller in either version', async () => {
+  it('a route the signer cannot sign still goes with its legacy headers: it names no caller', async () => {
     const d = deployment(REF);
     const log = captured();
     const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), envOf(d, { ...V2(), WIRE_ROUTER_KEY: undefined }));
     expect(d.sent).toHaveLength(1);
     expect(d.sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
     expect(d.sent[0]!.headers.get('x-substrat-router')).toBe(SECRET);
-    // signed-only refuses it, as it refuses every unsigned route: the fallback is version 1's, unchanged.
+    // signed-only refuses it, as it refuses every unsigned route: the route's fallback, unchanged.
     expect(res.status).toBe(401);
     expect(log.errors).toEqual([{ router: 'wire-sign-failed', kind: 'route', aud: REF, reason: 'unset' }]);
   });
