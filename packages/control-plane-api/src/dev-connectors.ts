@@ -153,7 +153,7 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
       probeCandidate: (tenantId, secret) => inspector(d.provider, tenantId).probeCandidate(secret),
       probe: (row) => inspector(row.provider, row.tenantId).probe(host, row),
       bind: (row, target) => inspector(row.provider, row.tenantId).bindScope(host, row, target),
-      sweep: (row) => verticalConnectorSweeper(deps, row)(host, row.id, { fetch: globalFetch }),
+      sweep: (row) => verticalConnectorSweeper(deps, row)(host, row.id, { fetch: globalFetch, of: { tenantId: row.tenantId } }),
     });
   }
   const platformConnectors = new Map<string, DevPlatformConnector>();
