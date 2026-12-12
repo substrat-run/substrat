@@ -221,6 +221,11 @@ export interface ServeOptions {
   tenant?: string;
   /** `--any-outbound`: every served app's own `fetch` may reach any host in this run (D-93 Q1). */
   anyOutbound?: boolean;
+  /**
+   * `--peer-query-only`, or `PEER_CALLS_QUERY_ONLY=on` as the router reads it: a synchronous peer call
+   * made as the calling app reaches only a declared query (D-90). Off by default, as hosted.
+   */
+  peerQueryOnly?: boolean;
 }
 
 /** The relay `dev-models.ts` starts, as far as `serve` needs it. */
@@ -1058,7 +1063,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     }
     const peers = localPeerRouter(
       served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.outbound ? { outbound: s.outbound } : {}) })),
-      { node: LOCAL_NODE, issuer },
+      { node: LOCAL_NODE, issuer, holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on' },
     );
     const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
     for (const note of bindings.notes) process.stdout.write(`${note}\n`);
