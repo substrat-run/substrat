@@ -38,9 +38,14 @@ answered as D-98 says.
 **The capability is bound to the verified object.** The tenant, the app and the scope it acts for are
 read from the object name the entry verified the object's own id against (`<tenant>/<app>/<scope>/<binding>`,
 K-52's check 5), never from the driver. A driver cannot name another scope or tenant to the
-capability, and the service behind it checks the scope against the directory again (D-97). An object
-that has not yet been bound to a verified name in this instance has no working capability, and the
-capability says so.
+capability, and the service behind it checks the scope against the directory again (D-97). The entry
+keeps the verified name in the object's storage. An alarm that wakes a fresh instance binds that stored
+name again, but only while the object's own id still derives from it. This lets work a driver paces
+across alarms (D-69) keep its capability after an eviction. A driver that rewrites or deletes the
+stored name only loses the capability until the next verified call; it cannot point the capability at
+another scope. Otherwise, an object that has not yet been bound to a verified name in this instance
+has no working capability, and the capability says so. (The alarm's binding was added by the owner on
+2026-12-12.)
 
 **Absent unless declared, and off by default** (this record's own rule). A driver whose registration does
 not declare a capability, or a script uploaded where the platform has not switched the capability on,
