@@ -7401,6 +7401,14 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /**
+   * #2993: whether `roleKey` exists on `scopeId`'s type — the question `refuseRoleOutsideType` answers
+   * with a throw. A caller seating a list of roles (a vertical's service accounts) seats only these.
+   */
+  async scopeTypeHasRole(scopeId: ScopeId, roleKey: string): Promise<boolean> {
+    return scopeTypeRoleRefusal(this.scopeTypePlan, this.scopeTypeOf(scopeId), roleKey) === null;
+  }
+
+  /**
    * #2447: refuse defining `role` for `tenantId` (`reservedRoleDefinitionRefusal`): against the keys
    * the modules registered or listed here reserve and declare, and the tenant's other roles.
    */
