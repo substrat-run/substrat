@@ -25,6 +25,15 @@ const script = (ref: string, over: Partial<WireReadinessScript> = {}): WireReadi
   ...over,
 });
 
+/** The window's tally as a page carries it: signed calls accepted, client noise aside, and `refused` envelopes. */
+const counts = (refused = 0) => ({
+  since: W0,
+  until: W1,
+  tally: { signedAccepted: 5, legacyAccepted: refused, dualMismatch: 0, fault: 0, refused, noise: 3, unknown: 0 },
+  sampled: false,
+  complete: true,
+});
+
 const page = (from: string | null, next: string | null, scripts: WireReadinessScript[], over: Partial<WireReadinessReport> = {}): WireReadinessReport => ({
   advisory: 'advisory',
   asOf: 'as of',
@@ -33,6 +42,7 @@ const page = (from: string | null, next: string | null, scripts: WireReadinessSc
   confirmation: { status: 'confirmed', startedAt: W0, passes: 1 },
   scripts,
   blockers: { signedOnly: [], credentialWithdrawal: [], version2: [], mcpLineCaller: [] },
+  counts: counts(),
   ...over,
 });
 
@@ -54,6 +64,10 @@ describe('the version 2 preflight holds unless it is shown a whole, current walk
     ['a script not confirmed that no blocker lists', () => [page(null, null, [script('crm-a', { confirmed: false })])], [`crm (crm-a): ${H.scriptUnconfirmed}`]],
     ['a script whose confirmation is not stated, on a confirmed page', () => [page(null, null, [script('crm-a', { confirmed: null })])], [`crm (crm-a): ${H.scriptUnconfirmed}`]],
     ['a walk that read no script', () => [page(null, null, [])], [H.noScripts]],
+    ['envelopes refused in the window (a version an entry does not read)', () => [page(null, null, [script('crm-a')], { counts: counts(2) })], [`${H.refused} (2, ${W0} to ${W1})`]],
+    ['a page with no counts', () => [page(null, null, [script('crm-a')], { counts: undefined })], [H.countsAbsent]],
+    ['counts that could not be read', () => [page(null, null, [script('crm-a')], { counts: { unread: 'HTTP 500' } })], [`${H.countsUnread}: HTTP 500`]],
+    ['counts sampled and cut short', () => [page(null, null, [script('crm-a')], { counts: { ...counts(), sampled: true, complete: false } })], [H.countsSampled, H.countsIncomplete]],
     ['a fleet-wide blocker', () => [page(null, null, [script('crm-a')], { blockers: { signedOnly: [], credentialWithdrawal: [], version2: [{ kind: 'confirmation', reason: 'the last confirming walk is unknown: x' }], mcpLineCaller: [] } })], ['the last confirming walk is unknown: x']],
   ] as const)('%s', (_, pages, reasons) => {
     expect(wireVersion2Preflight(pages())).toEqual({ recommend: 'hold', reasons });

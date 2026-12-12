@@ -431,7 +431,10 @@ Version 1, and the three settings that switched between them, are gone: the rout
 **Before a W9 router or control plane is deployed**, all of these, read right after a confirming pass:
 
 1. Both signers have sent only version 2 for a week (K-66), or for the shorter time the owner agrees
-   to: no `envelope: 1` across the fleet's wire lines in that time.
+   to: no `envelope: 1` across the fleet's wire lines in that time, and **no envelope refused** in the
+   cutover window outside the noise of a client that sent nothing (an entry that cannot read a version
+   refuses it as `version` or `malformed`). Set `WIRE_CUTOVER_WINDOW_HOURS` to that time first, so the
+   report reads the counts over it.
 2. Every script verifies version 2. Save every page of the readiness report, in order, one file each
    (the `curl` above, `> page-1.json`, then the same with each page's `next` as the `cursor`), then:
 
@@ -443,7 +446,8 @@ Version 1, and the three settings that switched between them, are gone: the rout
    Each reads only those files: no network, no setting, no key. It exits 0 and recommends the deploy
    only for a whole walk, every page read, from the start of the fleet to its end with no page missing
    or repeated, judged against one confirming walk, with no blocker and every script known and
-   confirmed. Anything else exits 1 and prints each reason to hold. The second answers for the MCP
+   confirmed, and with each page's cutover counts read whole and unsampled and showing no refused
+   envelope (step 1's lines, as the records cannot show them). Anything else exits 1 and prints each reason to hold. The second answers for the MCP
    line's caller row: an entry built before the amendment refuses that row as `caller`, and only a new
    push clears one, since a walk changes no code. It holds on a page saved before the report listed
    the row.

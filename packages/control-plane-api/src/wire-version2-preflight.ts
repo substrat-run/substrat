@@ -15,7 +15,11 @@
  *   unknown or unconfirmed, an unknown confirming walk;
  * - any script whose status is `unknown`, or that is not `confirmed: true`, even if a page leaves it
  *   off its blockers;
- * - a walk that read no script at all.
+ * - a walk that read no script at all;
+ * - any envelope refused in the cutover window outside the noise of a client that sent nothing, as
+ *   the flip's gate reads it (an entry answers a version it does not read `version` or `malformed`,
+ *   among others), or counts on a page that cannot show there was none: absent, unread, sampled or cut
+ *   short. The records say what each entry reads; only the lines say what was sent and refused.
  *
  * Asked about the MCP line's caller row (`gate: 'mcpLineCaller'`, #4159), which a router built since
  * W9 names on every line delivery, it folds that gate's blockers instead, which hold every `version2` blocker and every entry
@@ -60,6 +64,11 @@ export const WIRE_VERSION2_HOLDS = {
   noScripts: 'the pages list no script',
   scriptUnknown: 'its record is unknown',
   scriptUnconfirmed: 'its record is not confirmed by the last confirming walk',
+  countsAbsent: 'a page carries no cutover counts, so whether an envelope was refused for its version in the window is unknown',
+  countsUnread: 'the cutover counts could not be read',
+  countsSampled: 'the cutover counts are estimated from sampled lines, so a zero may hide a refused envelope',
+  countsIncomplete: 'the cutover counts do not hold every group of lines',
+  refused: 'envelopes were refused in the window, outside the noise of a client that sent nothing',
 } as const;
 
 const isFailure = (page: WireReadinessReport | WirePageFailure): page is WirePageFailure => 'failed' in page;
@@ -128,6 +137,16 @@ export function wireVersion2Preflight(
     }
   }
   if (read.length === pages.length && scripts === 0) hold(H.noScripts);
+  for (const page of read) {
+    const counts = page.counts;
+    if (!counts) hold(H.countsAbsent);
+    else if ('unread' in counts) hold(`${H.countsUnread}: ${counts.unread}`);
+    else {
+      if (counts.sampled) hold(H.countsSampled);
+      if (!counts.complete) hold(H.countsIncomplete);
+      if (counts.tally.refused > 0) hold(`${H.refused} (${counts.tally.refused}, ${counts.since} to ${counts.until})`);
+    }
+  }
   if (reasons.length > 0) return { recommend: 'hold', reasons };
   return { recommend: 'activate', confirmedAt: [...started][0]!, pages: read.length, scripts };
 }
