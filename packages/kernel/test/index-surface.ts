@@ -1536,6 +1536,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'shapeReadInput',
   'shapeTopUpBatch',
+  // #4361 row 7: the reads a host may run once for everyone their declared check admits.
+  'sharedReadChecksOf',
   'snapshotReapDueAt',
   'spineColumnAdditions',
   'splitManifestMigrations',

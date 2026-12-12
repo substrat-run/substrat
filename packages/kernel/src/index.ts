@@ -293,6 +293,7 @@ export {
   assertBoundOperations,
   checkHeldOperationsOf,
   operationsFor,
+  sharedReadChecksOf,
   undeclaredOperations,
   type BoundOperations,
   type HandlerMap,

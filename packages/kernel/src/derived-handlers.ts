@@ -29,14 +29,10 @@ type Input = Record<string, unknown> | undefined;
 /** `"col"` — a declared column is an identifier, quoted so a keyword-named one still reads as a column. */
 export const quoted = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`;
 
-/** The handler a plan describes. */
-export function derivedHandler(plan: DerivationPlan): OperationHandler<never, unknown> {
+/** The declared check a plan's handler makes first: on the row the input names, or on its parent, or scope-wide. */
+export function derivedCheck(plan: DerivationPlan): (ctx: OperationContext, input: Input) => Promise<void> {
   const key = permissionKey.parse(plan.permission.key);
-  const ref = (id: string): EntityRef => ({ entityType: plan.entity, entityId: id });
-  const rowOrThrow = lookup(plan.entity, plan.table, plan.primaryKey, plan.columns.map(quoted).join(', '));
-
-  /** The declared check: on the row the input names, or on its parent, or scope-wide. */
-  const check = async (ctx: OperationContext, input: Input): Promise<void> => {
+  return async (ctx, input) => {
     const { entity, idFrom } = plan.permission;
     const decision =
       entity === undefined || idFrom === undefined
@@ -44,6 +40,23 @@ export function derivedHandler(plan: DerivationPlan): OperationHandler<never, un
         : await ctx.check(key, { entityType: entity, entityId: String(input?.[idFrom]) });
     assertAllowed(decision);
   };
+}
+
+/**
+ * #4361 row 7 (RFC live-client §8): whether a plan's answer depends on the person only through its
+ * declared check. A `get` or a `list` reads the entity's own columns through `ctx.sql` and `ctx.page`,
+ * neither of which looks at who asks, so once the check passes every person gets the same answer. The
+ * bin (`trashed`) is checked row by row, so it is not one, and a write is never shared.
+ */
+export function sharesAnswer(plan: DerivationPlan): boolean {
+  return plan.kind === 'get' || plan.kind === 'list';
+}
+
+/** The handler a plan describes. */
+export function derivedHandler(plan: DerivationPlan): OperationHandler<never, unknown> {
+  const ref = (id: string): EntityRef => ({ entityType: plan.entity, entityId: id });
+  const rowOrThrow = lookup(plan.entity, plan.table, plan.primaryKey, plan.columns.map(quoted).join(', '));
+  const check = derivedCheck(plan);
 
   const body = bodyOf(plan, rowOrThrow, ref);
   // The bin is checked row by row, by `ctx.pageTrashed` itself (#119): a scope-wide check of the
