@@ -54,7 +54,8 @@
 	//
 	// MODEL_GATE (D-97): the model gate. Anything but "on" answers every call 503 not-offered and calls
 	// no provider. The daily figure per (tenant, app) is 4 GB of text unless MODEL_GATE_DAILY_BYTES or the
-	// control plane says otherwise.
+	// control plane says otherwise. Set MODEL_GATE_DAILY_BYTES on the control plane too: it shows a team
+	// the same default (contracts' modelGateDailyBytes).
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
 		"PLATFORM_CP_URL": "https://console.substrat.net",

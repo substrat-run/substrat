@@ -2983,6 +2983,19 @@ async function storeSettingsIn<T>(ctx: TeamContext, appScopeId: string, call: (c
   }
 }
 
+/**
+ * One call of an app's daily model budget (D-97): the owner/admin key first (D-74's door), then the
+ * plane, which holds the figure per (team, app), refuses a raise ending more than seven days ahead
+ * with a sentence, and records each raise and each early end under the signed-in member's name. The
+ * app is the vertical the install runs, since the budget is the app's across its installs (D-83, D-86).
+ */
+async function modelBudgetCall<T>(ctx: TeamContext, appScopeId: string, call: (cp: TenantNarrowedControlPlane, app: string) => Promise<T>): Promise<T> {
+  const { c, node } = ctx;
+  const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
+  await dash.invoke('dashboard/authorize-model-budget', {});
+  return call(controlPlaneFor(c.env, node.tenantId, node.principal), appRow.vertical_slug);
+}
+
 /** The helper checks restore permission before its safety copy and data replacement. */
 async function restoreInstalledAppIn(ctx: TeamContext, appScopeId: string, tables: ScopeDumpTable[], stores: ScopeStoreDump[], sourceScopeId: unknown) {
   const { c, host, node } = ctx;
@@ -6818,6 +6831,9 @@ const routeHandlers = {
     storeSettingsIn(ctx, app, (cp, scope) => cp.readStoreSettings(scope, binding, namespace)),
   'dashboard/write-app-store-settings': async (ctx, { scopeId: app, binding, namespace, document, ifRevision }) =>
     storeSettingsIn(ctx, app, (cp, scope) => cp.writeStoreSettings(scope, binding, namespace, { document, ifRevision })),
+  'dashboard/read-app-model-budget': async (ctx, { scopeId: app }) => modelBudgetCall(ctx, app, (cp, vertical) => cp.modelBudget(vertical)),
+  'dashboard/raise-app-model-budget': async (ctx, { scopeId: app, bytesPerDay, until }) =>
+    modelBudgetCall(ctx, app, (cp, vertical) => cp.raiseModelBudget(vertical, bytesPerDay === null || until === undefined ? { bytesPerDay: null } : { bytesPerDay, until })),
   'dashboard/app-peers': async (ctx, { scopeId: app }) => appPeersIn(ctx, app),
   'dashboard/switch-app-peer': async (ctx, { scopeId: app, vertical, to, reason }) => switchAppPeerIn(ctx, app, { vertical, to, reason }),
   'dashboard/set-app-peer-binding': async (ctx, { scopeId: app, vertical, targetScopeId }) => setAppPeerBindingIn(ctx, app, vertical, targetScopeId),

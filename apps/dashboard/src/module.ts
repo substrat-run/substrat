@@ -102,6 +102,12 @@ export const DASHBOARD_PERM = {
    * less than that. A read and a write need the same key.
    */
   storeSettings: dashboardKey('dashboard:store-settings'),
+  /**
+   * Read an app's daily model budget and raise it for a limited time (D-97): the bytes a day its
+   * stores may send to a model, which the team pays for. Owner and admin only, as the owner decided:
+   * a raise spends the team's money. A read and a raise need the same key.
+   */
+  modelBudget: dashboardKey('dashboard:model-budget'),
 };
 
 /**
@@ -117,8 +123,8 @@ export const DASHBOARD_PERM = {
  * but cannot manage the team or replace an app's data; `viewer` is read-only.
  */
 export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
-  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
-  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, DASHBOARD_PERM.modelBudget, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, DASHBOARD_PERM.modelBudget, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   // A member runs the apps, so triaging what they do wrong is theirs too; a viewer only reads.
   member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings],
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
@@ -167,6 +173,10 @@ export const dashboardManifest = moduleManifest.parse({
     {
       key: 'dashboard:store-settings',
       description: 'Read and change the settings of an app’s stores',
+    },
+    {
+      key: 'dashboard:model-budget',
+      description: 'Read an app’s daily model budget and raise it for a limited time',
     },
   ],
   // #1184: a removal is asked of the kernel's membership executor, as an add is by the invites engine.
@@ -886,6 +896,13 @@ const authorizeRewindOp = checkOnly(DASHBOARD_PERM.provisionApp);
  * plane's. A read and a write need the same key.
  */
 const authorizeStoreSettingsOp = checkOnly(DASHBOARD_PERM.storeSettings);
+
+/**
+ * Whether the caller may read an app's daily model budget or raise it (D-97), asked before the plane
+ * is called (D-74's door). The figure, the raise's limits and the admin row naming the member are the
+ * plane's. A read and a raise need the same key.
+ */
+const authorizeModelBudgetOp = checkOnly(DASHBOARD_PERM.modelBudget);
 
 const resumeAppInput = z.object({ appScopeId: z.string().min(1) });
 
@@ -1995,6 +2012,7 @@ export const DASHBOARD_PERMISSIONS = [
   DASHBOARD_PERM.subjectAccess,
   DASHBOARD_PERM.manageDeadLetters,
   DASHBOARD_PERM.storeSettings,
+  DASHBOARD_PERM.modelBudget,
 ] as const;
 
 export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
@@ -2111,6 +2129,14 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     // The route behind this door writes at the plane, which this dashboard calls with the person's
     // own name and no session stamp: under a staff session (read-only or write) the write would
     // read as the member's own. So no session passes it, and staff reach the plane's routes directly.
+    impersonation: 'refused',
+  },
+  'dashboard/authorize-model-budget': {
+    summary: 'Answer whether the caller may read an app’s daily model budget and raise it',
+    permission: DASHBOARD_PERM.modelBudget,
+    output: ok,
+    // As the store settings' door: the raise is written at the plane under the person's own name with
+    // no session stamp, so under a staff session it would read as the member's own. No session passes.
     impersonation: 'refused',
   },
   'dashboard/mark-app-failed': {
@@ -2373,6 +2399,7 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
     'dashboard/authorize-store-settings': authorizeStoreSettingsOp,
+    'dashboard/authorize-model-budget': authorizeModelBudgetOp,
     'dashboard/mark-app-failed': markAppFailedOp,
     'dashboard/record-install-step': recordInstallStepOp,
     'dashboard/install-steps': installStepsOp,

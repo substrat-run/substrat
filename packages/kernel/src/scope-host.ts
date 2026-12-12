@@ -1,6 +1,7 @@
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
+import type { ModelBudgetChange, ModelBudgetChanged } from './model-budgets.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
@@ -169,6 +170,7 @@ import type {
   SubjectReadRequest,
   SubjectAccessReceipt,
   StoreSettingsWriteRecord,
+  ModelBudgetView,
   ScopeQueryResult,
   ScopeId,
   ScopeStatus,
@@ -4790,6 +4792,24 @@ export interface HostAdmin {
     scopeId: ScopeId,
     row: StoreSettingsWriteRecord,
   ): Promise<void>;
+  /**
+   * D-97: an app's daily model budget in a tenant, as the directory holds it: the figure in force
+   * (null for the default, which the directory never holds), the standing figure and a raise
+   * before its end. A raise past its end reads as none and is cleared here, with no admin row. A pair
+   * with no figure reads as all null; the app is not checked. The read is on the access log (K-24).
+   */
+  modelBudget(actor: PlatformActorId, tenantId: TenantId, app: string): Promise<ModelBudgetView>;
+  /**
+   * D-97: change an app's daily model budget in a tenant (`ModelBudgetChange`): a raise ending at
+   * `until`, which replaces the one before it; the standing figure (`until: null`); the raise ended now
+   * (`bytesPerDay: null`); or the standing figure cleared (`bytesPerDay: null, until: null`). The figure and an admin row
+   * (`setModelBudget`, the app as its `vertical`, `before` and `after` as `modelBudgetView`; an
+   * attributed view adds the member it was made for and the K-42 stamp) commit together, and only
+   * when something changed. Who may set which, how far ahead a raise may end and whether the tenant
+   * runs the app are the caller's rules; a raise already ended is refused `validation_failed`, an
+   * unknown tenant `not_found`.
+   */
+  setModelBudget(actor: PlatformActorId, tenantId: TenantId, app: string, change: ModelBudgetChange): Promise<ModelBudgetChanged>;
   /**
    * Subjects whose key row is tombstoned (`shredded_at` set), in subject-id order.
    * A page is at most 100. `cursor` is the last id the caller already has.

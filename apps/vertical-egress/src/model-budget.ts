@@ -36,7 +36,7 @@
  * suites reach it.
  */
 import {
-  MODEL_GATE_DAILY_BYTES_DEFAULT,
+  modelGateDailyBytes,
   modelBudgetFigure,
   modelGateRecordAnswer,
   modelGateScope,
@@ -92,7 +92,7 @@ export type AdmitVerdict = { readonly ok: true; readonly hold: string; readonly 
 
 export interface ModelBudgetEnv {
   MODEL_GATE_CALLS?: ModelGateCallsBinding;
-  /** The bytes a `(tenant, app)` may send a day when the control plane names no figure. */
+  /** The bytes a `(tenant, app)` may send a day when the directory holds no figure (`modelGateDailyBytes`, which the control plane reads too). */
   MODEL_GATE_DAILY_BYTES?: string;
 }
 
@@ -128,13 +128,6 @@ const unavailable = (detail: string): AdmitVerdict => ({ ok: false, status: 503,
 const log = (event: string, detail: Record<string, unknown>): void => {
   console.error(JSON.stringify({ event, ...detail }));
 };
-
-/** The exit's default figure: a positive whole number of bytes, else 4 GB. */
-export function defaultDailyBytes(env: ModelBudgetEnv): number {
-  const raw = env.MODEL_GATE_DAILY_BYTES?.trim();
-  const n = Number(raw);
-  return raw && Number.isSafeInteger(n) && n > 0 ? n : MODEL_GATE_DAILY_BYTES_DEFAULT;
-}
 
 /** The day's figure at `at`: a raise before its end, else the standing figure, else `fallback`. */
 const limitOf = (figure: ModelBudgetFigure | undefined, at: string, fallback: number): number =>
@@ -221,7 +214,7 @@ export class ModelBudget {
         detail: `the team's apps are held from serving until ${scope.heldUntil}, so they make no model call (D-88)`,
       };
     }
-    const limit = limitOf(await this.figureOf(calls, ask, now, at), at, defaultDailyBytes(this.env));
+    const limit = limitOf(await this.figureOf(calls, ask, now, at), at, modelGateDailyBytes(this.env));
     const reserve = wholeBytes(ask.reserve);
     return this.serial(() => this.reserve(ask.app, reserve, limit));
   }

@@ -132,6 +132,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     to: 'tenant',
     rfc: 'D (not in the rfc: D-83, #3530), sealed as a connection’s credential is, beside the environment that holds it',
   },
+  app_model_budgets: {
+    to: 'tenant',
+    rfc: 'not in the rfc (D-97, after it)',
+    ambiguous: 'One row per app of the tenant that has a figure, read and set by the tenant’s own routes and the exit’s budget read: D.',
+  },
   store_driver_releases: { to: 'registry', rfc: 'G' },
   store_driver_approvals: { to: 'registry', rfc: 'G' },
   store_driver_revoke_walks: { to: 'registry', rfc: 'G' },

@@ -10,13 +10,14 @@
  * - `record`: one call's line, parsed before it is stored (the hosts store what they are given, and
  *   every read parses, so one bad row would fail a whole window's read), filed under the gate's
  *   request id (a replay writes nothing twice), then the serving ceiling's check for a new line.
- * - `budget`: the `(tenant, app)`'s daily figures: the standing figure (null for the exit's default)
- *   beside a raise until its end. Where the figures live is the directory's (the raise's routes and
- *   table are their own step); until a source is wired, every pair reads the exit's default.
+ * - `budget`: the `(tenant, app)`'s daily figures as the directory holds them (`HostAdmin.modelBudget`,
+ *   set through the model-budget routes): the standing figure (null while the default holds, the one
+ *   contracts' `modelGateDailyBytes` reads for the exit and the routes alike) beside a raise until its end.
  *
- * The scope and tenant reads land in the access log under the gate's actor, one row each: `scope`
- * once per scope per budget object every five minutes, `record` once per call (`docs/rfc/tenant-scale.md`
- * §8.4 counts it).
+ * Each read lands in the access log under the gate's actor, one row each: `scope` (the scope and
+ * tenant reads) once per scope per budget object every five minutes, `budget` (a `modelBudget` row)
+ * once per pair every five minutes, `record` once per call (`docs/rfc/tenant-scale.md` §8.4 counts
+ * them).
  *
  * Plain functions over their reads and writes, so the suites reach them without the workers runtime;
  * the entrypoint in `worker.ts` is a shell.
@@ -30,11 +31,13 @@ import {
   type ModelGateRecordAnswer,
   type ModelGateScope,
   type ModelUsageLine,
+  type PlatformActorId,
   type Scope,
   type ScopeId,
   type Tenant,
   type TenantId,
 } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
 
 /** The longest request id the gate draws for a call. */
 const REQUEST_ID_MAX = 128;
@@ -50,8 +53,8 @@ export interface ModelGateCallsDeps {
   recordUsage(input: { requestId: string; line: ModelUsageLine }): Promise<{ recorded: boolean }>;
   /** D-88: the serving ceiling's check after a new line. Never throws. */
   afterUsage(tenantId: TenantId): Promise<void>;
-  /** The pair's figures, or null when none are set. Absent: this control plane holds none yet. */
-  figure?(tenantId: TenantId, app: string): Promise<ModelBudgetFigure | null>;
+  /** The pair's figures as the directory holds them. Throws when they could not be read. */
+  figure(tenantId: TenantId, app: string): Promise<ModelBudgetFigure>;
   now(): Date;
 }
 
@@ -98,14 +101,25 @@ export async function gateRecord(deps: ModelGateCallsDeps, rawLine: unknown, req
 }
 
 /**
- * The `(tenant, app)`'s daily figures: the standing figure, null for the exit's default, and a raise
+ * The `(tenant, app)`'s daily figures: the standing figure, null while the default holds, and a raise
  * until its end. Throws for an ask that names no tenant or app, and when the figures could not be
  * read: the exit then keeps what it last read.
  */
 export async function gateBudgetFigure(deps: ModelGateCallsDeps, rawTenantId: unknown, rawApp: unknown): Promise<ModelBudgetFigure> {
   const tenantId = tenantIdSchema.parse(rawTenantId);
   const app = verticalSlug.parse(rawApp);
-  const held = deps.figure ? await deps.figure(tenantId, app) : null;
-  const raise = held?.raise && held.raise.until > deps.now().toISOString() ? held.raise : null;
-  return { standingBytes: held?.standingBytes ?? null, raise };
+  const held = await deps.figure(tenantId, app);
+  const raise = held.raise && held.raise.until > deps.now().toISOString() ? held.raise : null;
+  return { standingBytes: held.standingBytes, raise };
+}
+
+/**
+ * `ModelGateCallsDeps.figure` over the directory: the pair's standing figure and its raise, as
+ * `HostAdmin.modelBudget` holds them (a raise past its end already cleared there).
+ */
+export function directoryFigure(admin: Pick<HostAdmin, 'modelBudget'>, actor: PlatformActorId): ModelGateCallsDeps['figure'] {
+  return async (tenantId, app) => {
+    const { standing, raise } = await admin.modelBudget(actor, tenantId, app);
+    return { standingBytes: standing, raise };
+  };
 }

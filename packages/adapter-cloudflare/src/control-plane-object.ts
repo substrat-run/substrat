@@ -45,6 +45,8 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'resolvePeerInstance', 'peerBinding', 'peerBindings', 'contractBindingsTo', 'contractBindingTargets', 'homeScopeOf', 'listEnvironments',
   'defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit',
   'claimEnvironmentServe', 'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit', 'setEnvironmentConnectorRecordingAndAudit', 'setEnvironmentPeerPairAndAudit', 'setEnvironmentSettingAndAudit', 'setEnvironmentSecretAndAudit', 'environmentSecrets', 'connectionReach', 'recordedConnector',
+  // D-97: an app's model budget, read and set.
+  'modelBudgetOf', 'setModelBudgetAndAudit',
   'setPeerBinding', 'peerCallTarget', 'relaySubscribers', 'readRoute', 'demoteCanonical', 'upsertHostname',
   'bindHostnameInDirectory', 'setHostnameStatus', 'setHostnameIssuance', 'deleteHostname', 'listHostnames',
   'readVertical', 'insertVertical', 'updateVerticalManifestMeta', 'updateVerticalListed',

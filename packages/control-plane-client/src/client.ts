@@ -1,5 +1,8 @@
 import {
   denialQuery,
+  modelBudgetAnswer,
+  type ModelBudgetAnswer,
+  type ModelBudgetWriteBody,
   storeReadSettingsResult,
   storeSettingsList,
   storeWriteSettingsResult,
@@ -321,6 +324,32 @@ export class ControlPlaneClient extends ControlPlaneTransport {
   private storeSettingsPath(tenantId: TenantId, scopeId: ScopeId, binding: string, namespace?: string): string {
     const base = `/tenants/${tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings`;
     return namespace === undefined ? base : `${base}/${encodeURIComponent(namespace)}`;
+  }
+
+  // -- an app's daily model budget (D-97) --------------------------------------
+
+  /**
+   * An app's daily budget for embeddings through the platform's model gate, in UTF-8 bytes: the
+   * figure in force (`null` while the default holds), the standing figure, a raise with its end, and
+   * `default`, the deployment's default figure. An app the tenant does not run is refused (404).
+   */
+  async modelBudget(tenantId: TenantId, app: string): Promise<ModelBudgetAnswer> {
+    return this.parsed(modelBudgetAnswer, this.modelBudgetPath(tenantId, app));
+  }
+
+  /**
+   * Change an app's daily budget; answers the budget after. `{ bytesPerDay, until }` raises it until
+   * `until`, at most 7 days ahead, replacing any raise before it (a past or too distant `until` is 422
+   * with the reason as its sentence); `{ bytesPerDay: null }` ends the raise now. `until: null` sets the
+   * standing figure and `{ bytesPerDay: null, until: null }` clears it, which only staff may (403 for a
+   * tenant credential).
+   */
+  async setModelBudget(tenantId: TenantId, app: string, write: ModelBudgetWriteBody): Promise<ModelBudgetAnswer> {
+    return this.parsed(modelBudgetAnswer, this.modelBudgetPath(tenantId, app), { method: 'PUT', body: JSON.stringify(write) });
+  }
+
+  private modelBudgetPath(tenantId: TenantId, app: string): string {
+    return `/tenants/${tenantId}/apps/${encodeURIComponent(app)}/model-budget`;
   }
 
   /** A JSON answer held to `schema`: one of another shape is a `ControlPlaneError` flagged `malformed`, naming the path, never the body. */

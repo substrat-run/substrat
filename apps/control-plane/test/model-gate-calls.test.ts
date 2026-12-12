@@ -5,9 +5,9 @@
  * `(tenant, app)`'s daily figure, a raise only until its end.
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { Instant, ModelUsageLine, Scope, Tenant } from '@substrat-run/contracts';
+import type { Instant, ModelBudgetView, ModelUsageLine, Scope, Tenant } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { gateBudgetFigure, gateRecord, gateScope, type ModelGateCallsDeps } from '../src/model-gate-calls.js';
+import { directoryFigure, gateBudgetFigure, gateRecord, gateScope, type ModelGateCallsDeps } from '../src/model-gate-calls.js';
 import { modelGateUploadOptions } from '../src/worker.js';
 
 const [t, s, other] = [ulid(), ulid(), ulid()];
@@ -49,6 +49,7 @@ function deps(over: Partial<ModelGateCallsDeps> = {}) {
       return { recorded: true };
     }),
     afterUsage: vi.fn<ModelGateCallsDeps['afterUsage']>(async () => undefined),
+    figure: vi.fn<ModelGateCallsDeps['figure']>(async () => ({ standingBytes: null, raise: null })),
     now: () => NOW,
     ...over,
   } satisfies ModelGateCallsDeps;
@@ -176,11 +177,21 @@ describe('budget(tenantId, app)', () => {
       standingBytes: null,
       raise: null,
     });
-    expect(await gateBudgetFigure(deps({ figure: async () => null }).d, t, app)).toEqual({ standingBytes: null, raise: null });
   });
 
-  it('answers the exit default where the control plane holds no figures yet', async () => {
-    expect(await gateBudgetFigure(deps().d, t, app)).toEqual({ standingBytes: null, raise: null });
+  it("reads the directory's budget: the raise, the standing figure once the raise ends or is ended, then null once that is cleared", async () => {
+    const held = new Map<string, ModelBudgetView>([[`${t}/${app}`, { bytesPerDay: raise.bytesPerDay, standing: 1_000_000, raise }]]);
+    const none: ModelBudgetView = { bytesPerDay: null, standing: null, raise: null };
+    const modelBudget = vi.fn(async (_actor: unknown, tenantId: string, a: string) => held.get(`${tenantId}/${a}`) ?? none);
+    const figure = directoryFigure({ modelBudget } as never, 'gate' as never);
+    expect(await gateBudgetFigure(deps({ figure }).d, t, app)).toEqual({ standingBytes: 1_000_000, raise });
+    // A raise past its end (cleared as the directory reads it) or ended by the team: the standing figure is what is left.
+    held.set(`${t}/${app}`, { bytesPerDay: 1_000_000, standing: 1_000_000, raise: null });
+    expect(await gateBudgetFigure(deps({ figure }).d, t, app)).toEqual({ standingBytes: 1_000_000, raise: null });
+    // Staff cleared the standing figure: the directory holds no row, and the exit applies the default.
+    held.delete(`${t}/${app}`);
+    expect(await gateBudgetFigure(deps({ figure }).d, t, app)).toEqual({ standingBytes: null, raise: null });
+    expect(modelBudget).toHaveBeenLastCalledWith('gate', t, app);
   });
 
   it('refuses an ask that names no tenant or app, and throws when the figure cannot be read', async () => {

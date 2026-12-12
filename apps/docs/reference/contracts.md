@@ -607,9 +607,19 @@ the caller.
   `modelGateScope` (on record as the app's, active, in an active tenant, with its
   `jurisdiction` and the payer's `heldUntil`, or why not); `record(line, requestId)` answers `modelGateRecordAnswer` (the
   line parsed and recorded once per request id, or refused); `budget(tenantId, app)` answers
-  `modelBudgetFigure` (whole bytes a day: `standingBytes`, null for the exit's default,
-  `MODEL_GATE_DAILY_BYTES_DEFAULT`, 4 GB, beside a `raise` with the `until` that ends it, or
-  null). A method throws when the control plane could not answer.
+  `modelBudgetFigure` (whole bytes a day: `standingBytes`, null while the default holds, beside a
+  `raise` with the `until` that ends it, or null). A method throws when the control plane could not
+  answer.
+- `modelGateDailyBytes(env)` — the default daily figure, read from `MODEL_GATE_DAILY_BYTES` when it
+  is a positive whole number and `MODEL_GATE_DAILY_BYTES_DEFAULT`, 4 GB, otherwise. The exit and the
+  control plane both read it, each from its own variable of that name, so the default a team is shown
+  is the one applied.
+- An app's budget through the control plane's routes: `modelBudgetView` (the figure in force,
+  `standing` and `raise`), `modelBudgetAnswer` (the view and its `default`), `modelBudgetWriteBody`
+  (a raise `{ bytesPerDay, until }`, the standing figure with `until: null`, `{ bytesPerDay: null }`
+  ending the raise, `{ bytesPerDay: null, until: null }` clearing the standing figure), and
+  `raiseUntilProblem(until, now)`, the sentence for an end not in the future or past
+  `MODEL_BUDGET_RAISE_MAX_DAYS`, 7.
 
 ## MCP image content (`mcp-image.ts`)
 

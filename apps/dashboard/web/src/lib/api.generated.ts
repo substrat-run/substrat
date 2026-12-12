@@ -1466,6 +1466,13 @@ export interface DashboardClient {
   queryAppScope(input: { scopeId: string; sql: string }): Promise<{ columns: string[]; rows: unknown[][]; truncated: boolean }>;
 
   /**
+   * Raise this app's daily model budget until a time at most seven days ahead, replacing any raise in force, or end the raise now
+   *
+   * `PUT /apps/{scopeId}/model-budget` — `dashboard/raise-app-model-budget`
+   */
+  raiseAppModelBudget(input: { scopeId: string; bytesPerDay: number | null; until?: string }): Promise<{ bytesPerDay: number | null; standing: number | null; raise: { bytesPerDay: number; until: string } | null; default: number }>;
+
+  /**
    * What this app's delivery broker still owes each receiver, its pauses, and the oldest waiting messages with their content: owners and admins only
    *
    * `GET /apps/{scopeId}/broker-queue` — `dashboard/read-app-broker-queue`
@@ -1499,6 +1506,13 @@ export interface DashboardClient {
    * `GET /apps/{scopeId}/invocation` — `dashboard/read-app-invocation`
    */
   readAppInvocation(input: { scopeId: string; invocationId: string; limit?: number }): Promise<{ events: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null; entitySeq?: number | null })[]; truncated: boolean }>;
+
+  /**
+   * This app's daily model budget: the figure in force, the standing figure, a raise with its end and the platform's default
+   *
+   * `GET /apps/{scopeId}/model-budget` — `dashboard/read-app-model-budget`
+   */
+  readAppModelBudget(input: { scopeId: string }): Promise<{ bytesPerDay: number | null; standing: number | null; raise: { bytesPerDay: number; until: string } | null; default: number }>;
 
   /**
    * One settings namespace of one of this app's stores: its document, revision and the driver's status
@@ -2048,6 +2062,8 @@ export const reads = {
   readAppHistory: read("dashboard/read-app-history", "readAppHistory"),
   /** The events emitted by one invocation in this app scope */
   readAppInvocation: read("dashboard/read-app-invocation", "readAppInvocation"),
+  /** This app's daily model budget: the figure in force, the standing figure, a raise with its end and the platform's default */
+  readAppModelBudget: read("dashboard/read-app-model-budget", "readAppModelBudget"),
   /** One settings namespace of one of this app's stores: its document, revision and the driver's status */
   readAppStoreSettings: read("dashboard/read-app-store-settings", "readAppStoreSettings"),
   /** A bounded page of one of this app scope's tables */
@@ -2405,6 +2421,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/observability/public-reads", "GET", undefined, input),
     queryAppScope: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/query`, "POST", omit(input, ["scopeId"]), undefined),
+    raiseAppModelBudget: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/model-budget`, "PUT", omit(input, ["scopeId"]), undefined),
     readAppBrokerQueue: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/broker-queue`, "GET", undefined, omit(input, ["scopeId"])),
     readAppCause: (input: Args) =>
@@ -2415,6 +2433,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/history`, "GET", undefined, omit(input, ["scopeId"])),
     readAppInvocation: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/invocation`, "GET", undefined, omit(input, ["scopeId"])),
+    readAppModelBudget: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/model-budget`, "GET", undefined, omit(input, ["scopeId"])),
     readAppStoreSettings: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/stores/${encodeURIComponent(String(input.binding))}/settings/${encodeURIComponent(String(input.namespace))}`, "GET", undefined, omit(input, ["scopeId","binding","namespace"])),
     readAppTable: (input: Args) =>

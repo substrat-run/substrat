@@ -74,7 +74,10 @@ per day per `(tenant, app)`).
   new key, `dashboard:model-budget`, held by `owner` and `admin` as `dashboard:restore-app-data` is, and
   checked by a check-only dashboard operation before the plane is called. Every raise is one row on the
   admin log, under the name of the member who made it: the tenant, the app, the figure before and after,
-  the end date, and the staff stamp when there is one.
+  the end date, and the staff stamp when there is one. A figure is cleared on the same `PUT`: staff
+  clear the standing figure with `{ bytesPerDay: null, until: null }`, and the default holds again, and
+  a team's owner or admin ends a raise early with `{ bytesPerDay: null }`, each clear one admin row and
+  a clear of what is not set none.
 - **A raise cannot spend past what the team pays for.** D-88's ceiling and serving hold apply to a call
   under a raised budget as to any other, and the gate checks the hold before it checks the budget. So a
   raise has no cap of its own: a cap would stop exactly the large re-indexing a raise is for, and the

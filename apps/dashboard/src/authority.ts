@@ -98,7 +98,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, StoreReadSettingsResult, StoreSettingsList, StoreSettingsWriteBody, StoreWriteSettingsResult, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, ModelBudgetAnswer, StoreReadSettingsResult, StoreSettingsList, StoreSettingsWriteBody, StoreWriteSettingsResult, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { InstallReleaseNotice } from '@substrat-run/kernel';
@@ -2499,12 +2499,12 @@ export class TenantNarrowedControlPlane {
    * not declare.
    */
   listStoreSettings(scopeId: ScopeId, binding: string): Promise<StoreSettingsList> {
-    return this.call(this.storeSettingsPath(scopeId, binding));
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings`);
   }
 
   /** One namespace's document, its revision (both `null` when none is stored) and the driver's `status`. */
   readStoreSettings(scopeId: ScopeId, binding: string, namespace: string): Promise<StoreReadSettingsResult> {
-    return this.call(this.storeSettingsPath(scopeId, binding, namespace));
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings/${encodeURIComponent(namespace)}`);
   }
 
   /**
@@ -2512,12 +2512,24 @@ export class TenantNarrowedControlPlane {
    * on the admin log under the signed-in member's name, which is why this seam's token carries them.
    */
   writeStoreSettings(scopeId: ScopeId, binding: string, namespace: string, write: StoreSettingsWriteBody): Promise<StoreWriteSettingsResult> {
-    return this.call(this.storeSettingsPath(scopeId, binding, namespace), { method: 'PUT', body: JSON.stringify(write) });
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings/${encodeURIComponent(namespace)}`, { method: 'PUT', body: JSON.stringify(write) });
   }
 
-  private storeSettingsPath(scopeId: ScopeId, binding: string, namespace?: string): string {
-    const base = `/tenants/${this.tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings`;
-    return namespace === undefined ? base : `${base}/${encodeURIComponent(namespace)}`;
+  /**
+   * An app's daily model budget (D-97): the figure in force, the standing figure staff set, the raise
+   * with its end, and `default`, the platform's figure while `bytesPerDay` is null.
+   */
+  modelBudget(app: string): Promise<ModelBudgetAnswer> {
+    return this.call(`/tenants/${this.tenantId}/apps/${encodeURIComponent(app)}/model-budget`);
+  }
+
+  /**
+   * Raise an app's daily model budget until a time at most seven days ahead (D-97), replacing any
+   * raise in force, or end the raise now (`{ bytesPerDay: null }`). The plane records each change on
+   * the admin log under the signed-in member's name, which is why this seam's token carries them.
+   */
+  raiseModelBudget(app: string, raise: { bytesPerDay: number; until: string } | { bytesPerDay: null }): Promise<ModelBudgetAnswer> {
+    return this.call(`/tenants/${this.tenantId}/apps/${encodeURIComponent(app)}/model-budget`, { method: 'PUT', body: JSON.stringify(raise) });
   }
 
   /** The scope's data as a dump — always the masked form from this seam. */

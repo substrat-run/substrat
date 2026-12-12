@@ -496,7 +496,7 @@ import {
 import { lakePayloadSealOf } from './lake-seal.js';
 import { answerScopePrompt, scopePromptsUploadOptions } from './scope-prompts.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
-import { gateBudgetFigure, gateRecord, gateScope, type ModelGateCallsDeps } from './model-gate-calls.js';
+import { directoryFigure, gateBudgetFigure, gateRecord, gateScope, type ModelGateCallsDeps } from './model-gate-calls.js';
 import { boxCanaryOf } from './box-canary.js';
 import {
   BROKER_KICK,
@@ -1334,6 +1334,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * the entrypoint must exist before a script binds to it.
    */
   MODEL_GATE_SERVICE?: string;
+  /**
+   * D-97: the platform's default daily embedding budget per (tenant, app), in UTF-8 bytes. The exit
+   * reads its own var of the same name; both go through contracts' `modelGateDailyBytes`, so set them
+   * together. Unset, 4 GB.
+   */
+  MODEL_GATE_DAILY_BYTES?: string;
   /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
@@ -5601,6 +5607,7 @@ function modelGateCallsDepsOf(env: Env): ModelGateCallsDeps {
     tenant: (t) => admin.getTenant(MODEL_GATE_ACTOR, t),
     holdUntil: async (t) => (admin.servingHoldOf ? await admin.servingHoldOf(MODEL_GATE_ACTOR, t) : null),
     recordUsage: (input) => admin.recordModelUsage(input),
+    figure: directoryFigure(admin, MODEL_GATE_ACTOR),
     // D-88: the call's team, against the serving ceiling, as every other writer of model usage runs it.
     afterUsage: async (t) => {
       await servingCeilingOf(servingCeilingOptionsFor(env))?.afterUsage(admin, SWEEP_ACTOR, t);
@@ -8182,6 +8189,8 @@ export default {
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
+        // D-97: the default a model budget answers beside its figures, the one the exit holds to.
+        modelGateDailyBytesSetting: env.MODEL_GATE_DAILY_BYTES,
         verticals: verticalsFor(env),
         // #726 gap 2: what each connector this platform operates DECLARES it needs, so
         // every reconcile heals a connection toward it. Wired from the connector's own

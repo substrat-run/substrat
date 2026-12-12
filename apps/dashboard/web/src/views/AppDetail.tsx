@@ -27,6 +27,7 @@ import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
 import { AppDeadLetters } from './AppDeadLetters';
 import { StoreSettings } from './StoreSettings';
+import { ModelBudgetCard } from './ModelBudget';
 import { restoreSettingsWarnings, settingsDroppedSentence, type LiveStoreSettings } from '../../../src/restore-settings-warning';
 import { AppDeliveryQueue } from './AppDeliveryQueue';
 import { TenantLogs } from './ObservabilityPanels';
@@ -939,6 +940,8 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
           )}
         </div>
         <OwnerSeatCard key={app.app_scope_id} teamId={teamId} scopeId={app.app_scope_id} seat={seat} onClaimed={readSeat} canClaim={canClaimOwnerSeat} />
+        {/* D-97: owner and admin hold the model budget as they hold restore and the owner seat, so the same hint draws it. */}
+        <ModelBudgetCard key={`budget:${app.app_scope_id}`} teamId={teamId} app={app} canManage={canClaimOwnerSeat} />
         <AppPeers key={`peers:${app.app_scope_id}`} teamId={teamId} scopeId={app.app_scope_id} />
         <AppEdges key={`edges:${app.app_scope_id}`} teamId={teamId} scopeId={app.app_scope_id} />
         {provisionResult && (

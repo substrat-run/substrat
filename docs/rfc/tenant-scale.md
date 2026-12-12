@@ -611,7 +611,9 @@ any other row. Where staff-wide rows are stored is the owner's choice; that they
 reads the directory as the gate's own actor, through the audited seam, because no unlogged read
 answers a scope by its id (`resolveHostname` and `resolveVerticalInstance` answer other questions).
 `scope` reads the scope and its tenant once per scope per budget object every five minutes (a
-refusal every minute): two rows, bounded by the scopes that embed. `record` reads the scope once
+refusal every minute): two rows, bounded by the scopes that embed. `budget` reads the pair's daily
+figures once per `(tenant, app)` every five minutes: one `modelBudget` row, bounded by the pairs
+that embed. `record` reads the scope once
 per embedding call to check the line's attribution: one row per call. A store that embeds its
 whole daily budget of 4 GB in calls of 100 texts of 2 KB makes about 20,000 calls, so one busy
 `(tenant, app)` can write as many access-log rows a day as about 28 sweep passes. Whether those

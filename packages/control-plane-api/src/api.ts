@@ -1,6 +1,6 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { modelBudgetAnswer, modelGateDailyBytes, type ModelBudgetAnswer, type ModelBudgetView, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -395,6 +395,7 @@ import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
+import { judgeModelBudgetWrite, tenantRunsApp } from './model-budget-routes.js';
 import { failedWriteOutcome, StoreSettingsRefusal, storeSettingsCallFailure, storeSettingsPlaceOf, takenNamespace, type StoreSettingsPlace } from './store-settings-routes.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
@@ -784,6 +785,12 @@ export interface ControlPlaneApiOptions {
    * block with its review tokens, their would-be cost and what is charged. Unset: neither.
    */
   reviewUsage?: { readonly scope: ScopeId; readonly zeroRated: boolean };
+  /**
+   * D-97: the deployment's `MODEL_GATE_DAILY_BYTES`, the default daily figure the model-budget routes
+   * answer beside a pair's own (`default`). Read with contracts' `modelGateDailyBytes`, the exit's own
+   * rule, so set it as the exit's is set; unset, both hold the platform's 4 GB.
+   */
+  modelGateDailyBytesSetting?: string | undefined;
   /**
    * #1054: what `GET /model-usage/reconciliation` reads Cloudflare's side from, and which provider
    * rows send their calls through AI Gateway. Unset: the route answers 501.
@@ -2961,6 +2968,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings\/[^/]+$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings\/[^/]+$/, pin: 'path' },
+  // D-97: an app's daily model budget, read and raised for a limited time. The dashboard checks
+  // `dashboard:model-budget` (owner, admin) before calling; a standing figure is staff's, refused here.
+  { method: 'GET', re: /\/tenants\/[^/]+\/apps\/[^/]+\/model-budget$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/apps\/[^/]+\/model-budget$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/tables$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/tables\/[^/]+$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/activate$/, pin: 'path' },
@@ -11097,6 +11108,47 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // attributed view, and the staff stamp rides on it when staff acted as them.
       if (signed) await recordStoreSettingsWrite(c, place, { ...planned.data, ...ended });
     }
+  });
+
+  // -- an app's daily model budget (D-97) --------------------------------------
+  // The bytes a day an app's embeddings may send through the exit's model gate, per (tenant, app):
+  // a standing figure staff set, and a raise a team's owner or admin sets for a large re-indexing,
+  // ending at most seven days ahead. On TENANT_ROUTES, pinned by path, so the dashboard reaches them
+  // after its own `dashboard:model-budget` check; not in BUILDER_ROUTES. The exit reads the same row
+  // through `ModelGateCalls.budget`, so a change reaches it within its five-minute cache (D-77).
+  // What a write may be is `model-budget-routes.ts`'s; each change, a clear included, is one
+  // `setModelBudget` admin row, the member's through the attributed view, written with the figure.
+  // Both answers carry `default`, read by the exit's own rule (`modelGateDailyBytes`).
+  const budgetDefault = modelGateDailyBytes({ MODEL_GATE_DAILY_BYTES: options.modelGateDailyBytesSetting });
+  const budgetAnswer = (view: ModelBudgetView): ModelBudgetAnswer => modelBudgetAnswer.parse({ ...view, default: budgetDefault });
+
+  /** The app the path names, when the tenant runs it; else a 404 that says no more than that. */
+  const modelBudgetApp = async (c: Context<{ Variables: Vars }>): Promise<{ tenantId: TenantId; app: string } | Response> => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const app = c.req.param('app') ?? '';
+    if (!(await tenantRunsApp(c.var.admin, c.get('actor'), tenantId, app))) {
+      return refuse(c, 'not_found', `this team runs no app '${app}'`, { reason: 'model_budget_app' });
+    }
+    return { tenantId, app };
+  };
+
+  app.get('/tenants/:tenantId/apps/:app/model-budget', async (c) => {
+    const target = await modelBudgetApp(c);
+    if (target instanceof Response) return target;
+    return c.json(budgetAnswer(await c.var.admin.modelBudget(c.get('actor'), target.tenantId, target.app)));
+  });
+
+  app.put('/tenants/:tenantId/apps/:app/model-budget', async (c) => {
+    const verdict = judgeModelBudgetWrite(await c.req.json().catch(() => null), staffCaller(c), new Date());
+    if (!verdict.ok) {
+      return 'code' in verdict
+        ? refuse(c, verdict.code, verdict.detail, { reason: verdict.reason })
+        : refuseStatus(c, verdict.status, verdict.detail, { reason: verdict.reason });
+    }
+    const target = await modelBudgetApp(c);
+    if (target instanceof Response) return target;
+    const { after } = await c.var.admin.setModelBudget(c.get('actor'), target.tenantId, target.app, verdict.change);
+    return c.json(budgetAnswer(after));
   });
 
   // -- directory backups (#40) -----------------------------------------------

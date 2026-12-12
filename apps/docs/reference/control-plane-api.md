@@ -184,6 +184,25 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   write it refused before signing, and a read, leave none. A write whose row the log would not keep
   (a binding longer than 64 characters) is refused `422` before it is signed. When the row cannot be
   written after two tries, the write answers `500` and the row's fields go on a staff ops-failure row.
+- **An app's daily model budget** (D-97) — `GET /tenants/:t/apps/:app/model-budget` answers
+  `{ bytesPerDay, standing, raise, default }`: the figure in force, the standing figure, a raise with
+  its `until`, each in bytes a day, and the deployment's default. `bytesPerDay: null` means the
+  default holds. The control plane reads `default` from its `MODEL_GATE_DAILY_BYTES` by the rule the
+  model exit applies to its own variable of that name (contracts' `modelGateDailyBytes`, 4 GB when
+  unset), so a deployment sets both. `PUT` with `{ bytesPerDay, until }` raises the figure until a time
+  in the future at most 7 days ahead, and replaces any raise in force; a later or past `until` is
+  refused `422` with a sentence naming the latest allowed. `{ bytesPerDay: null }` ends the raise now.
+  `until: null` sets the standing figure and `{ bytesPerDay: null, until: null }` clears it, so the
+  default holds again; both are for staff only, and a team's credential sending either is refused
+  `403`. `bytesPerDay` is a positive whole number, with no cap of its own. `PUT` answers what `GET`
+  does. The app is named by its slug (encoded when namespaced) and must be one the team
+  runs, which means it has a scope that is provisioning, active or suspended; any other app answers
+  `404`. A team's own credential and staff reach these routes; a builder does not. Each `PUT` that
+  changes something leaves one `setModelBudget` admin row, with the app in its `vertical` field, the
+  budget before and after, and the person the credential acts for; a clear of what is not set leaves
+  none. A raise that has ended reads as gone, and is cleared the next time
+  its row is read or written; each read is on the access log. The model exit reads the figure and keeps it for at most five minutes,
+  and never past the raise's end.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
   installation of the app. The owning team's dashboard manages this under

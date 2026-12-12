@@ -39,6 +39,8 @@ import {
   brokerReceiverQueue,
   BROKER_QUEUE_MAX,
   defineRoutes,
+  instant,
+  modelBudgetAnswer,
   storeReadSettingsResult,
   storeSettingsList,
   storeSettingsNamespace,
@@ -1721,6 +1723,24 @@ export const dashboardRoutes = defineRoutes({
     }).strict(),
     output: storeWriteSettingsResult,
     http: { method: 'PUT', path: '/apps/{scopeId}/stores/{binding}/settings/{namespace}' },
+  },
+  // -- the app's daily model budget (D-97): each route asks `dashboard:model-budget` of the caller first --
+  'dashboard/read-app-model-budget': {
+    summary: "This app's daily model budget: the figure in force, the standing figure, a raise with its end and the platform's default",
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: modelBudgetAnswer,
+    http: { method: 'GET', path: '/apps/{scopeId}/model-budget' },
+  },
+  'dashboard/raise-app-model-budget': {
+    summary: "Raise this app's daily model budget until a time at most seven days ahead, replacing any raise in force, or end the raise now",
+    // A team raises for a limited time, or ends its raise (`bytesPerDay: null` and no `until`); the
+    // standing figure (`until: null`) is staff's to set or clear, at the plane.
+    input: z
+      .object({ scopeId: z.string().min(1), bytesPerDay: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(), until: instant.optional() })
+      .strict()
+      .refine((b) => (b.bytesPerDay === null) === (b.until === undefined), 'a raise names its end; ending one names none'),
+    output: modelBudgetAnswer,
+    http: { method: 'PUT', path: '/apps/{scopeId}/model-budget' },
   },
 
   // -- app owner, members and identity (#2170) -------------------------------

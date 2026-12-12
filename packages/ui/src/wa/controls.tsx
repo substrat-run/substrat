@@ -128,6 +128,9 @@ export interface InputProps {
   ariaLabel?: string;
   maxLength?: number;
   pattern?: string;
+  /** For a date, the first and the last day (`YYYY-MM-DD`) the picker offers. */
+  min?: string;
+  max?: string;
   hint?: string;
   /** Takes the hint's place, in the danger colour. */
   error?: string;
@@ -163,6 +166,8 @@ export const Input = forwardRef<FieldHandle, InputProps>(function Input(
     ariaLabel,
     maxLength,
     pattern,
+    min,
+    max,
     hint,
     error,
     prefix,
@@ -199,6 +204,8 @@ export const Input = forwardRef<FieldHandle, InputProps>(function Input(
       placeholder={placeholder}
       maxlength={maxLength}
       pattern={pattern}
+      min={min}
+      max={max}
       disabled={disabled || undefined}
       readonly={readOnly || undefined}
       autofocus={autoFocus || undefined}

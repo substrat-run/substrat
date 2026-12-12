@@ -154,6 +154,18 @@ export const MODEL_GATE_CALLS_ENTRYPOINT = 'ModelGateCalls';
 export const MODEL_GATE_DAILY_BYTES_DEFAULT = 4_000_000_000;
 
 /**
+ * The default daily figure where a deployment reads it (D-97): `MODEL_GATE_DAILY_BYTES` when it is a
+ * positive whole number of bytes, else {@link MODEL_GATE_DAILY_BYTES_DEFAULT}. The one rule for the
+ * exit, which applies it, and the control plane, which shows it beside a pair's own figures: each
+ * reads the variable of the same name, so a deployment that sets it sets it on both workers.
+ */
+export function modelGateDailyBytes(env: { readonly MODEL_GATE_DAILY_BYTES?: string | undefined }): number {
+  const raw = env.MODEL_GATE_DAILY_BYTES?.trim();
+  const n = Number(raw);
+  return raw && Number.isSafeInteger(n) && n > 0 ? n : MODEL_GATE_DAILY_BYTES_DEFAULT;
+}
+
+/**
  * What the directory says of the scope a call claims: on record as the claimed app's, in the claimed
  * tenant and active, with its jurisdiction (immutable, K-7) and the end of its payer's serving hold
  * (D-88), or null when it is not held; or not, with why.
@@ -168,7 +180,7 @@ const wholeBytesPerDay = z.number().int().positive();
 
 /**
  * A `(tenant, app)`'s daily figures as the control plane holds them (D-97), in whole bytes: the
- * standing figure, null for the exit's own default, and a temporary raise with its end, or null. Both
+ * standing figure, null while the default holds ({@link modelGateDailyBytes}), and a temporary raise with its end, or null. Both
  * travel together, so the exit stops applying a raise at its end, however recently it read it, and
  * falls back to the standing figure without asking again.
  */
@@ -179,6 +191,70 @@ export const modelBudgetFigure = z
   })
   .strict();
 export type ModelBudgetFigure = z.infer<typeof modelBudgetFigure>;
+
+/** How far ahead a raise may end (D-97): seven days. */
+export const MODEL_BUDGET_RAISE_MAX_DAYS = 7;
+const RAISE_MAX_MS = MODEL_BUDGET_RAISE_MAX_DAYS * 86_400_000;
+
+const modelBudgetRaise = z.object({ bytesPerDay: wholeBytesPerDay, until: instant }).strict();
+
+const modelBudgetFields = { bytesPerDay: wholeBytesPerDay.nullable(), standing: wholeBytesPerDay.nullable(), raise: modelBudgetRaise.nullable() };
+const inForce = (v: { bytesPerDay: number | null; standing: number | null; raise: { bytesPerDay: number } | null }): boolean =>
+  v.bytesPerDay === (v.raise?.bytesPerDay ?? v.standing);
+const IN_FORCE = 'the figure in force is the raise, else the standing figure';
+
+/**
+ * A `(tenant, app)`'s model budget as the directory holds it (D-97): `HostAdmin.modelBudget`'s answer,
+ * and the admin row's `before` and `after`.
+ *
+ * - `bytesPerDay`: the figure in force, the raise before its end, else the standing figure; null when
+ *   neither is set, and the deployment's default holds ({@link modelGateDailyBytes}).
+ * - `standing`: the figure staff set, null for none.
+ * - `raise`: the temporary raise and its end, null for none. A raise past its end reads as none.
+ */
+export const modelBudgetView = z.object(modelBudgetFields).strict().refine(inForce, IN_FORCE);
+export type ModelBudgetView = z.infer<typeof modelBudgetView>;
+
+/**
+ * What `GET` and `PUT /tenants/:t/apps/:app/model-budget` answer (D-97): the view, and `default`, the
+ * deployment's default figure ({@link modelGateDailyBytes}), which holds while `bytesPerDay` is null.
+ * The control plane reads it by the exit's own rule, so the baseline a team sees is the one applied.
+ */
+export const modelBudgetAnswer = z.object({ ...modelBudgetFields, default: wholeBytesPerDay }).strict().refine(inForce, IN_FORCE);
+export type ModelBudgetAnswer = z.infer<typeof modelBudgetAnswer>;
+
+/**
+ * The body of `PUT /tenants/:t/apps/:app/model-budget` (D-97), one of four writes:
+ *
+ * - `{ bytesPerDay, until }`: a raise of a whole, positive number of bytes a day until a time at most
+ *   {@link MODEL_BUDGET_RAISE_MAX_DAYS} days ahead. It replaces the raise in force.
+ * - `{ bytesPerDay, until: null }`: the standing figure, which only staff set.
+ * - `{ bytesPerDay: null }`: the raise in force ends now.
+ * - `{ bytesPerDay: null, until: null }`: the standing figure is cleared, so the default holds again.
+ *   Only staff clear it.
+ */
+export const modelBudgetWriteBody = z.union([
+  z.object({ bytesPerDay: wholeBytesPerDay.max(Number.MAX_SAFE_INTEGER), until: instant.nullable() }).strict(),
+  z.object({ bytesPerDay: z.null(), until: z.null() }).strict(),
+  z.object({ bytesPerDay: z.null() }).strict(),
+]);
+export type ModelBudgetWriteBody = z.infer<typeof modelBudgetWriteBody>;
+
+/**
+ * Why a raise ending at `until` is refused at `now`, as a sentence for the team, or null when it may
+ * end then: in the future, and at most {@link MODEL_BUDGET_RAISE_MAX_DAYS} days ahead. One rule for
+ * the control plane, which decides, and for the dashboard's form, which says it before sending.
+ */
+export function raiseUntilProblem(until: string, now: Date): string | null {
+  const end = Date.parse(until);
+  if (Number.isNaN(end)) return `a raise ends at a date and time; '${until}' is neither`;
+  if (end <= now.getTime()) return `a raise ends in the future, and ${new Date(end).toISOString()} has passed`;
+  const latest = now.getTime() + RAISE_MAX_MS;
+  if (end > latest) {
+    return `a raise ends at most ${MODEL_BUDGET_RAISE_MAX_DAYS} days ahead, by ${new Date(latest).toISOString()}; ${new Date(end).toISOString()} is later`;
+  }
+  return null;
+}
 
 /**
  * What recording one gate call's line came to: recorded, or already recorded under that request id

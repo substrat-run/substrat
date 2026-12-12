@@ -694,6 +694,9 @@ import {
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
   ENVIRONMENT_SECRETS_DDL,
+  APP_MODEL_BUDGETS_DDL,
+  modelBudgetIn,
+  setModelBudgetIn,
   assertEnvironmentSetting,
   environmentSecretsIn,
   environmentSettingAudit,
@@ -3249,6 +3252,8 @@ export class SqliteScopeHost implements ScopeHost {
       -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
       ${APP_ENVIRONMENTS_DDL}
       ${ENVIRONMENT_SECRETS_DDL}
+      -- D-97: an app's daily model budget, a standing figure and a raise, per (tenant, app).
+      ${APP_MODEL_BUDGETS_DDL}
       -- The hostname map (K-26). A single environment-wide router resolves against
       -- this before dispatching to the vertical's worker.
       --
@@ -14958,6 +14963,22 @@ export class SqliteScopeHost implements ScopeHost {
         // D-100: strict, so a row that carries the document, or anything else, is refused before it is kept.
         this.recordAdmin(actor, 'setStoreSettings', { tenantId, scopeId }, null, storeSettingsWriteRecord.parse(row));
       },
+      modelBudget: async (actor, tenantId, app) => {
+        // D-97: a read that clears an ended raise, so it runs as one unit, and is on the access log (K-24).
+        const view = this.directory.transaction(() => modelBudgetIn(switchSqlOf(this.directory), tenantId, app, this.clock()))();
+        this.recordAccess(actor, 'modelBudget', { tenantId }, { vertical: app }, view.bytesPerDay === null ? 0 : 1);
+        return view;
+      },
+      setModelBudget: async (actor, tenantId, app, change) => {
+        const at = this.clock();
+        let changed!: ReturnType<typeof setModelBudgetIn>;
+        this.directoryWriteAndAudit(() => {
+          if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+          changed = setModelBudgetIn(switchSqlOf(this.directory), { tenantId, app, change, actor, at });
+          return changed.changed;
+        }, () => this.recordAdmin(actor, 'setModelBudget', { tenantId, vertical: app }, changed.before, changed.after, at));
+        return changed;
+      },
       shredSubject: async (
         actor,
         tenantId,
@@ -15269,6 +15290,7 @@ export class SqliteScopeHost implements ScopeHost {
           '_substrat_scope_storage_attempts', // #1524: and the phase's last try at each
           '_substrat_scope_store_storage', // #2212: scope-store samples, gone with the tenant
           '_substrat_scope_attachment_storage', // #2501: attachment samples, gone with the tenant
+          'app_model_budgets', // D-97: the tenant's apps' model budgets
         ];
         this.directoryWriteAndAudit(() => {
           before = readTenant(tenantId);

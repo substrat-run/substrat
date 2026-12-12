@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModelBudgetView, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -504,6 +504,8 @@ import {
   openEnvironmentSecretRows,
   type EnvironmentSecretRow,
   type EnvironmentSettingWrite,
+  type ModelBudgetChange,
+  type ModelBudgetChanged,
   type SealedSecret,
   secretBoxCanaryPreflight,
   secretBoxCanaryReceipt,
@@ -1249,6 +1251,10 @@ export interface ControlPlaneStub {
   ): Promise<EnvironmentSettingWrite>;
   /** D-83 (#3530): an environment's secrets, sealed as they are held. */
   environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
+  /** D-97: an app's daily model budget, an ended raise cleared first. */
+  modelBudgetOf(tenantId: string, app: string, at: string): Promise<ModelBudgetView>;
+  /** D-97: a raise or the standing figure, with its admin row, written only when something changed. */
+  setModelBudgetAndAudit(tenantId: string, app: string, change: ModelBudgetChange, actor: string, at: string, audit: AdminEntry): Promise<ModelBudgetChanged>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   recordedConnector(tenantId: string, scopeId: string, provider: string): Promise<RecordedConnector | null>;
@@ -12600,6 +12606,16 @@ export class CloudflareScopeHost implements ScopeHost {
         // D-100: strict, so a row that carries the document, or anything else, is refused before it is kept.
         await this.recordAdmin(actor, 'setStoreSettings', { tenantId, scopeId }, null, storeSettingsWriteRecord.parse(row));
       },
+      // D-97: the DO clears an ended raise in the read's unit, and writes a change with its admin row,
+      // whose `before` and `after` it fills from what it read and wrote.
+      modelBudget: async (actor, tenantId, app) => {
+        const view = await this.cp.modelBudgetOf(tenantId, app, new Date().toISOString());
+        await this.recordAccess(actor, 'modelBudget', { tenantId }, { vertical: app }, view.bytesPerDay === null ? 0 : 1);
+        return view;
+      },
+      setModelBudget: async (actor, tenantId, app, change) =>
+        this.directory('setModelBudgetAndAudit', tenantId, app, change, actor, new Date().toISOString(),
+          this.adminEntry(actor, 'setModelBudget', { tenantId, vertical: app }, null, null)),
       shredSubject: async (actor, tenantId, scopeId, subjectId, fence): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         // #1722: a direct shred records the epoch it ran under, as an orchestrated one records the
