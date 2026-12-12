@@ -594,6 +594,7 @@ import {
   refuseTrashedTarget,
   assertBoundOperations,
   checkHeldOperationsOf,
+  sharedReadChecksOf,
   countChecks,
   noteUncheckedCompletion,
   assertReadsTogether,
@@ -2159,6 +2160,31 @@ export interface WatchedCheck {
   readonly rows: number;
 }
 
+const MARK_ORDER: readonly LiveMark[] = ['full', 'partly', 'poll'];
+
+/**
+ * #4361 row 7: one person's answer to a read run once for many (RFC live-client §8), from the run and
+ * that person's own check. It read what both read, used the clock or the outside if either did, and its
+ * mark is the worse of the two. It counts as checked where the person's check was, which ran first, so a
+ * write between the two makes it suspect again rather than clean.
+ */
+function sharedAnswer(answer: WatchedCheck, own: WatchedCheck, watch: { readonly have: string | null }): WatchedCheck {
+  const tables: TableSet =
+    answer.tables === EVERY_TABLE || own.tables === EVERY_TABLE ? EVERY_TABLE : new Set([...answer.tables, ...own.tables]);
+  const mark = MARK_ORDER[Math.max(MARK_ORDER.indexOf(answer.mark!), MARK_ORDER.indexOf(own.mark!))]!;
+  return {
+    ...answer,
+    id: own.id,
+    changed: answer.token !== null && answer.token !== watch.have,
+    mark,
+    tables,
+    checkedAt: own.checkedAt,
+    at: own.at,
+    clock: answer.clock || own.clock,
+    outside: answer.outside || own.outside,
+  };
+}
+
 /** A batched read's answer as it crosses to the coordinator: an error as data, so it keeps its code (#113). */
 export type TogetherAnswerWire =
   | Exclude<TogetherAnswer, { error: unknown }>
@@ -2556,6 +2582,11 @@ function scopeClass(
     private readonly operationImpersonationRefused = new Set<string>();
     /** #2387: the operations held to a `ctx.check` — the pure adapter's set, from the same kernel read. */
     private readonly operationCheckHeld = new Set<string>();
+    /**
+     * #4361 row 7 (RFC live-client §8): name → the declared check of a read whose answer depends on the
+     * person only through it (`sharedReadChecksOf`). A pass runs such a read once for everyone it admits.
+     */
+    private readonly operationSharedCheck = new Map<string, (ctx: OperationContext, input: unknown) => Promise<void>>();
     private readonly modules = new Map<string, RegisteredModule>();
     /** #2993 part 3: a bound operation → the module that declared it, which the scope's type runs or not. */
     private readonly operationModule = new Map<string, string>();
@@ -3058,10 +3089,13 @@ function scopeClass(
         );
       }
       const checkHeld = checkHeldOperationsOf(registration.operations);
+      const sharedChecks = sharedReadChecksOf(registration.operations);
       for (const [name, handler] of Object.entries(registration.operations?.handlers ?? {})) {
         this.defineOperation(name, handler);
         if (this.operations.has(name)) this.operationModule.set(name, manifest.id);
         if (checkHeld.has(name) && this.operations.has(name)) this.operationCheckHeld.add(name);
+        const sharedCheck = sharedChecks.get(name);
+        if (sharedCheck && this.operations.has(name)) this.operationSharedCheck.set(name, sharedCheck);
         // The schema follows the HANDLER, not the name: a withdrawn operation
         // never binds, and has nothing to parse for.
         const schema = declaredInputs[name];
@@ -4547,6 +4581,8 @@ function scopeClass(
      * The reads of a batch, run in one storage transaction that never commits (`readTogether`'s body).
      * With `watch` each read is also recorded for the live filter (#4361 row 6): what it read, its
      * clock, and every reach outside the scope, which `watch.stop` turns into a stop before the call.
+     * `watch.checkOnly` (#4361 row 7) runs only what comes before a shared read's body and its declared
+     * check, and answers `null` where the check admits: the body is run once, for another person.
      * Runs inside the queue; the caller owns `invocationId` and `traceId`.
      */
     private async readsInScope(
@@ -4560,7 +4596,7 @@ function scopeClass(
       verifiedEmail: string | null,
       delegated: ReturnType<typeof parseScopeDelegation>,
       doorInstance: string | undefined,
-      watch?: { readonly clock?: Instant; readonly stop: boolean },
+      watch?: { readonly clock?: Instant; readonly stop: boolean; readonly checkOnly?: boolean },
     ): Promise<{ answers: TogetherAnswer[]; failures: TogetherFailure[]; records: Map<string, ReadRecord>; rows: Map<string, number>; at: Instant }> {
       if (delegated?.via !== undefined) {
         this.assertPeerDoor(delegated.via.vertical, doorInstance);
@@ -4601,6 +4637,12 @@ function scopeClass(
         );
         await this.runGuards(operation, ctx, parsed);
         checks.calls = 0;
+        if (watch?.checkOnly) {
+          const shared = this.operationSharedCheck.get(operation);
+          if (!shared) throw new Error(`${operation}: its answer depends on who asks, so its check is not run alone`);
+          await shared(ctx, parsed);
+          return null;
+        }
         const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
         noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
         return result;
@@ -4675,7 +4717,7 @@ function scopeClass(
       scopeId: ScopeId,
       reads: TogetherRead[],
       entitlements: Record<string, string>,
-      watch: { readonly clock?: string; readonly stopOutside?: boolean } | undefined,
+      watch: { readonly clock?: string; readonly stopOutside?: boolean; readonly checkOnly?: boolean } | undefined,
       impersonation: ImpersonationSession | undefined,
       verifiedEmail: string | null,
       delegation: ScopeDelegation | undefined,
@@ -4691,7 +4733,11 @@ function scopeClass(
           const checkedAt: CheckedAt = { epoch: notes.epoch, stamp: notes.at, revision: this.revision.revisionNow() };
           const ran = await this.readsInScope(
             principal, tenantId, scopeId, reads, entitlements, READ_TOGETHER_LIMITS, impersonation, verifiedEmail, delegated, doorInstance,
-            { ...(watch?.clock !== undefined ? { clock: instant.parse(watch.clock) } : {}), stop: watch?.stopOutside === true },
+            {
+              ...(watch?.clock !== undefined ? { clock: instant.parse(watch.clock) } : {}),
+              stop: watch?.stopOutside === true,
+              ...(watch?.checkOnly === true ? { checkOnly: true } : {}),
+            },
           );
           const { answers, records, rows, at } = ran;
           return { checked: await this.judgeAnswers(reads, answers, records, rows, at, checkedAt) };
@@ -4944,13 +4990,14 @@ function scopeClass(
       state: SocketState,
       table: ReadTable,
       watches: readonly WatchState[],
-      watch: { readonly stopOutside: boolean; readonly clock?: string },
+      watch: { readonly stopOutside: boolean; readonly clock?: string; readonly checkOnly?: boolean },
     ): Promise<WatchedCheck[] | null> {
+      // A check is made once, whatever the pages. Its refusal is compared with the one the page holds.
       const reads: TogetherRead[] = watches.map((w, i) => ({
         id: String(i),
         operation: w.operation,
         ...(w.input === undefined ? {} : { input: w.input }),
-        ...(w.pages === undefined ? {} : { pages: w.pages }),
+        ...(w.pages === undefined || watch.checkOnly ? {} : { pages: w.pages }),
         ...(w.have === null ? {} : { have: w.have }),
       }));
       const entitlements: Record<string, string> = {};
@@ -5009,10 +5056,12 @@ function scopeClass(
       const limits = this.readSignalLimits;
       const now = Date.now();
       const version = this.env.SUBSTRAT_VERSION_ID ?? null;
-      const count = { sockets: sockets.length, watches: 0, suspect: 0, ran: 0, stale: 0, watching: 0, later: 0, failed: 0, rows: 0 };
-      type Item = { ws: WebSocket; watch: WatchState; tables: Map<string, TableSet> };
+      const count = {
+        sockets: sockets.length, watches: 0, suspect: 0, ran: 0, shared: 0, stale: 0, watching: 0, later: 0, failed: 0, rows: 0,
+      };
+      type Item = { ws: WebSocket; watch: WatchState; tables: Map<string, TableSet>; state: SocketState; table: ReadTable; clock?: string };
       type Out = { state: SocketState; watching: { id: string; live: LiveMark }[]; stale: string[] };
-      const groups = new Map<string, { state: SocketState; table: ReadTable; clock?: string; items: Item[] }>();
+      const suspect: Item[] = [];
       const touched = new Map<WebSocket, Out>();
       for (const ws of sockets) {
         const state = this.socketState(ws);
@@ -5043,37 +5092,98 @@ function scopeClass(
           if (!codeMoved && this.watchClean(watch, tables)) continue;
           count.suspect++;
           const clock = watch.usesClock && watch.clock !== null ? watch.clock : undefined;
-          const key = [state.principal, state.table, state.email ?? '', clock ?? ''].join('\u0000');
-          let group = groups.get(key);
-          if (!group) groups.set(key, (group = { state, table, ...(clock === undefined ? {} : { clock }), items: [] }));
-          group.items.push({ ws, watch, tables });
+          suspect.push({ ws, watch, tables, state, table, ...(clock === undefined ? {} : { clock }) });
           touched.set(ws, out);
         }
       }
       let again = false;
-      for (const group of groups.values()) {
-        for (let i = 0; i < group.items.length; i += PASS_TURN_READS) {
-          const turn = group.items.slice(i, i + PASS_TURN_READS);
-          const checked = await this.runWatches(group.state, group.table, turn.map((item) => item.watch), {
-            stopOutside: true,
-            ...(group.clock === undefined ? {} : { clock: group.clock }),
-          });
-          if (!checked) {
-            count.failed += turn.length;
-            for (const item of turn) item.watch.at = null;
-            again = true;
-            continue;
-          }
-          for (const check of checked) {
-            const item = turn[Number(check.id)]!;
-            count.ran++;
-            count.rows += check.rows;
-            if (check.kind === 'later') {
-              count.later++;
+      const settle = (item: Item, check: WatchedCheck): void => {
+        count.ran++;
+        if (check.kind === 'later') {
+          count.later++;
+          again = true;
+        }
+        this.applyCheck(item.watch, check, item.tables, touched.get(item.ws)!);
+      };
+      /** Run items as their people, a few reads a turn, grouped by person and held clock. */
+      const asTheirPeople = async (items: readonly Item[], checkOnly: boolean, each: (item: Item, check: WatchedCheck) => void) => {
+        const groups = new Map<string, Item[]>();
+        for (const item of items) {
+          const key = [item.state.principal, item.state.table, item.state.email ?? '', item.clock ?? ''].join('\u0000');
+          let group = groups.get(key);
+          if (!group) groups.set(key, (group = []));
+          group.push(item);
+        }
+        for (const group of groups.values()) {
+          const { state, table, clock } = group[0]!;
+          for (let i = 0; i < group.length; i += PASS_TURN_READS) {
+            const turn = group.slice(i, i + PASS_TURN_READS);
+            const checked = await this.runWatches(state, table, turn.map((item) => item.watch), {
+              stopOutside: true,
+              ...(clock === undefined ? {} : { clock }),
+              ...(checkOnly ? { checkOnly } : {}),
+            });
+            if (!checked) {
+              count.failed += turn.length;
+              for (const item of turn) item.watch.at = null;
               again = true;
+              continue;
             }
-            this.applyCheck(item.watch, check, item.tables, touched.get(item.ws)!);
+            for (const check of checked) {
+              count.rows += check.rows;
+              each(turn[Number(check.id)]!, check);
+            }
           }
+        }
+      };
+      // #4361 row 7 (RFC §8): a read whose answer depends on the person only through its declared check,
+      // watched by two people or more with the same input and clock, is run once. Each person's check
+      // is run alone, and every person it admits is given that one answer.
+      const shares = new Map<string, Item[]>();
+      for (const item of suspect) {
+        const operation = item.watch.operation;
+        if (!this.operationSharedCheck.has(operation) || this.guards.has(operation)) continue;
+        const key = [readKeyOf(operation, item.watch.input, item.watch.pages), item.clock ?? ''].join('\u0000');
+        let share = shares.get(key);
+        if (!share) shares.set(key, (share = []));
+        share.push(item);
+      }
+      const sharing = new Set<Item>();
+      for (const [key, share] of shares) {
+        if (new Set(share.map((item) => item.state.principal)).size < 2) shares.delete(key);
+        else for (const item of share) sharing.add(item);
+      }
+      await asTheirPeople(suspect.filter((item) => !sharing.has(item)), false, settle);
+      const admitted = new Map<Item, WatchedCheck>();
+      await asTheirPeople([...sharing], true, (item, check) => {
+        if (check.kind === 'answer') admitted.set(item, check);
+        else settle(item, check);
+      });
+      for (const share of shares.values()) {
+        const allowed = share.filter((item) => admitted.has(item));
+        const first = allowed[0];
+        if (first === undefined) continue;
+        const [answer] = (await this.runWatches(first.state, first.table, [first.watch], {
+          stopOutside: true,
+          ...(first.clock === undefined ? {} : { clock: first.clock }),
+        })) ?? [];
+        if (answer === undefined) {
+          count.failed += allowed.length;
+          for (const item of allowed) item.watch.at = null;
+          again = true;
+          continue;
+        }
+        count.rows += answer.rows;
+        // Only an answer is shared. A refusal may be this person's alone (a grant withdrawn since the
+        // checks ran), so the others are run as themselves.
+        if (answer.kind !== 'answer') {
+          settle(first, answer);
+          await asTheirPeople(allowed.slice(1), false, settle);
+          continue;
+        }
+        for (const item of allowed) {
+          if (item !== first) count.shared++;
+          settle(item, sharedAnswer(answer, admitted.get(item)!, item.watch));
         }
       }
       for (const [ws, out] of touched) {
