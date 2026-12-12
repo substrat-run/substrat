@@ -17471,6 +17471,34 @@
                                 "additionalProperties": false
                               }
                             },
+                            "uses": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "contract": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "as": {
+                                    "type": "string",
+                                    "enum": [
+                                      "app",
+                                      "person"
+                                    ]
+                                  },
+                                  "personalData": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "contract",
+                                  "as",
+                                  "personalData"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "stores": {
                               "type": "array",
                               "items": {
@@ -17967,6 +17995,34 @@
                                   "actor",
                                   "permissions",
                                   "declaredBy"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "uses": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "contract": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "as": {
+                                    "type": "string",
+                                    "enum": [
+                                      "app",
+                                      "person"
+                                    ]
+                                  },
+                                  "personalData": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "contract",
+                                  "as",
+                                  "personalData"
                                 ],
                                 "additionalProperties": false
                               }
