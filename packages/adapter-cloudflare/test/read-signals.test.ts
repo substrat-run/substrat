@@ -20,6 +20,7 @@ const carol = principalId.parse(ulid());
 const TABLE: ReadTable = {
   'together/count': { paged: false, takesInput: true },
   'together/list': { paged: true, takesInput: true },
+  'together/list-visible': { paged: true, takesInput: true },
   'together/clock': { paged: false, takesInput: false },
   'together/shuffled': { paged: false, takesInput: false },
   'together/refused': { paged: false, takesInput: false },
@@ -194,6 +195,27 @@ describe('the signal socket of GET /api/reads', () => {
     await ask();
     await commit();
     expect(await page.next(stale)).toEqual(['count']);
+    page.ws.close(1000, 'done');
+  });
+
+  it('tells a page `stale` when the control plane gives its person a role, and again when it takes it back (#4576)', async () => {
+    const s = await freshScope(local);
+    const dave = principalId.parse(ulid());
+    const stub = await local.getScope(dave, t, s);
+    const read = { id: 'visible', operation: 'together/list-visible', input: { limit: 2 }, pages: 1 };
+    const [refused] = await stub.readTogether!([read]);
+    expect(refused).toMatchObject({ error: expect.anything(), token: expect.any(String) });
+    const page = await open(stub);
+    page.send({ watch: [{ ...read, have: (refused as { token: string }).token }] });
+    expect(await page.next(marks)).toEqual({ visible: 'full' });
+    const reader = { principalId: dave, roleKey: 'reader', node: { tenantId: t, scopeId: null } };
+    await local.admin.assignRole(staff, reader);
+    expect(await page.next(stale)).toEqual(['visible']);
+    const [answered] = await stub.readTogether!([read]);
+    expect(answered).not.toHaveProperty('error');
+    page.send({ have: [{ id: 'visible', token: (answered as { token: string }).token }] });
+    await local.admin.unassignRole(staff, reader);
+    expect(await page.next(stale)).toEqual(['visible']);
     page.ws.close(1000, 'done');
   });
 

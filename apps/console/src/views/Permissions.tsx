@@ -31,8 +31,15 @@ import { usePagedList } from '../lib/use-paged-list';
  *   showing fabricated grants is worse than one admitting it cannot see them.
  */
 
-/** The three writes that create permission state at runtime. */
-const REVIEWABLE = ['defineRole', 'grant', 'grantToOrg'] as const;
+/**
+ * The writes that change permission state at runtime: the three that create it, and a role given to a
+ * person or taken back (#4576, the team page's Roles card).
+ */
+const REVIEWABLE = ['defineRole', 'grant', 'grantToOrg', 'assignRole', 'unassignRole'] as const;
+
+/** What a review card calls its write. */
+const REVIEW_TITLES: Readonly<Record<string, string>> = { defineRole: 'Role redefined', assignRole: 'Role given', unassignRole: 'Role taken back' };
+export const reviewTitle = (action: string): string => REVIEW_TITLES[action] ?? 'Capability grant';
 
 /** The review queue's page — kept at the pre-pagination read size. */
 const LOG_PAGE = 50;
@@ -153,7 +160,7 @@ export function Permissions({ api, tenants }: PermissionsProps) {
           {pending.map((r) => (
             <Card
               key={r.id}
-              title={r.action === 'defineRole' ? 'Role redefined' : 'Capability grant'}
+              title={reviewTitle(r.action)}
               description={`${r.tenantId ? (tenants.get(r.tenantId)?.slug ?? r.tenantId) : 'platform'}${r.scopeId ? ` · scope ${r.scopeId.slice(0, 8)}…` : ' (tenant-wide)'} · ${r.at.slice(0, 19).replace('T', ' ')}`}
               actions={
                 <span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
