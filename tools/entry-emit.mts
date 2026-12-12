@@ -46,6 +46,7 @@ import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../pack
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
 import { packageJson, TEMPLATE_NAME } from '../packages/create-substrat/project-files.js';
 import { syncTemplate } from './template-sync.mjs';
+import { foldDependencies } from '../packages/contracts/src/dependencies.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -92,6 +93,7 @@ interface Pkg {
     permissions?: string;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
+    dependencies?: unknown;
     entry?: EntryDeclaration;
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
   };
@@ -285,13 +287,18 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   // `substrat.people`, so the entry and the deploy manifest read one declaration; the entry adds the
   // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
   // its routes can call another app as the person, which only means something if it calls one.
-  const calls = s.calls ?? [];
+  // Target §3: `substrat.dependencies` folds into `calls` and `people` here as in the CLI's entry
+  // and at push, so the gate reads the same master whichever spelling the app wrote.
+  const folded = foldDependencies({ dependencies: s.dependencies, calls: s.calls, people: s.people });
+  if (folded.problems.length > 0) cannot(`${rel}: substrat.dependencies cannot be read: ${folded.problems.join('; ')}`);
+  const calls = (folded.calls ?? []) as string[];
+  const declaredPeople = folded.people as { master?: string; ttlSeconds?: number } | undefined;
   let people: { master: string; resolve: string; profile?: string; ttlSeconds?: number } | undefined;
   if (decl.people !== undefined) {
     if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
       cannot(`${rel}: substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
     }
-    const master = s.people?.master;
+    const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       cannot(
         `${rel}: substrat.entry.people takes its master from substrat.people, which declares none.\n` +
@@ -307,14 +314,14 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
       cannot(`${rel}: substrat.entry.people.profile names the master's profile operation: { "profile": "<master>/person-profile" }, or is absent`);
     }
-    const ttlSeconds = s.people!.ttlSeconds;
+    const ttlSeconds = declaredPeople!.ttlSeconds;
     people = {
       master,
       resolve: decl.people.resolve,
       ...(profile !== undefined ? { profile } : {}),
       ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
     };
-  } else if (s.people !== undefined) {
+  } else if (declaredPeople !== undefined) {
     cannot(
       `${rel}: substrat.people takes this app's people from another app, but substrat.entry does not.\n` +
         '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
