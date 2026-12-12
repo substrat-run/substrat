@@ -49,6 +49,7 @@ const createInput = organizationFields
   .omit({ id: true, created_at: true, updated_at: true })
   .partial({ website: true, industry: true, notes: true });
 const CREATE = {
+  summary: 's',
   permission: 'app:use',
   input: createInput,
   output: organizationFields,
@@ -63,6 +64,7 @@ describe('a create is not a field bag (#4610)', () => {
 
   it('loads a derived create over a natural key, which answers the row holding it rather than writing over it', () => {
     const labelCreate = {
+      summary: 's',
       permission: 'app:use',
       input: z.object({ name: z.string(), colour: z.string().optional(), note: z.string().optional() }),
       output: entities.label.fields,
@@ -92,6 +94,7 @@ describe('a create is not a field bag (#4610)', () => {
 describe('an update-shaped bag still declares concurrency (#129)', () => {
   const bag = { website: z.string().optional(), industry: z.string().optional() };
   const UPDATE = {
+    summary: 's',
     input: z.object({ organizationId: z.string(), ...bag }),
     output: organizationFields,
     emits: emits('organization', 'app.organization-updated'),
@@ -115,6 +118,7 @@ describe('an update-shaped bag still declares concurrency (#129)', () => {
 
   it('refuses one naming the row by its natural key, and guards on the id rather than the key', () => {
     const byName = {
+      summary: 's',
       permission: 'app:use',
       input: z.object({ name: z.string(), colour: z.string().optional(), note: z.string().optional() }),
       output: entities.label.fields,
