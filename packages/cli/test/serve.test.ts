@@ -250,6 +250,17 @@ describe('localPlatform.bootstrap: the node an un-routed request reaches (#4592)
     await localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: busy.fetch, log: (l) => quiet.push(l) }).bootstrap({ ...AUTH, fresh: false });
     expect(quiet).toEqual([]);
   });
+
+  it('gives up quietly on a sign-in door that never answers, so the run still starts', async () => {
+    const entry = fakeEntry({ '/internal/seed-world': { status: 501, body: {} } });
+    const hanging = (async (input: string, init?: RequestInit) =>
+      new URL(input).pathname === '/api/auth/login'
+        ? new Promise<Response>((_, fail) => init?.signal?.addEventListener('abort', () => fail(init.signal!.reason)))
+        : entry.fetch(input, init)) as typeof globalThis.fetch;
+    const lines: string[] = [];
+    await localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: hanging, nodeCheckMs: 20, log: (l) => lines.push(l) }).bootstrap({ ...AUTH, fresh: false });
+    expect(lines).toEqual([]);
+  });
 });
 
 describe('localClientIds', () => {
