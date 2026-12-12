@@ -477,7 +477,9 @@ export interface PagedCommon {
    * Opt-in, because it costs a read and says something the rows do not: when anything last
    * happened in this scope, also to a caller who may see few of its rows. `ctx.page` answers it
    * when asked (`position: true`); a handler that composes its own page takes it from the
-   * kernel's `streamPosition(ctx, input)`. The compiler holds the handler to it.
+   * kernel's `streamPosition(ctx, input)`. Every page of such a list also carries each row's
+   * newest number in its entity's stream (`rowSequences`, #4511), which `ctx.page` answers too
+   * and a composing handler reads with `rowSequencesOf`. The compiler holds the handler to both.
    *
    * It is part of what the operation answers: to another app's call, to a caller in process and
    * to an MCP tool. It is not on the HTTP route, whose body is the entries alone.

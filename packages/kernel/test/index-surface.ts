@@ -1442,6 +1442,7 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
   'rowCountTable',
+  'rowSequencesOf',
   'rowlessAttachmentIds',
   'runAttachmentExtractor',
   'runConnectorSweep',
