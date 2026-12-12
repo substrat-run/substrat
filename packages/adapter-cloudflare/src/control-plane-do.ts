@@ -303,6 +303,7 @@ import {
   uninstallRouteReadModel,
   type RouteKvWriter,
   type RouteReadModelFlush,
+  type RouteSourceRead,
   type RouteReadModelStatus,
 } from './route-read-model-publisher.js';
 import { readIdentityMemberships } from './login-teams-read-model.js';
@@ -2885,6 +2886,21 @@ export class ControlPlaneDO extends DurableObject {
   routeCallDepth = 0;
 
   /**
+   * K-68 step 3f: a route this directory's copy holds no active name for, read where its cut-over tenant's
+   * rows are, so the read model keeps a route whose tenant's copy was dropped rather than unpublish it.
+   * The tenant is the one this copy routes the name to (an owed bind), else the registry's live claim on
+   * it. `undefined` when no tenant is cut over, or the name's tenant is not: the copy's answer stands.
+   */
+  private async routeSourceElsewhere(hostname: string): Promise<RouteSourceRead | undefined> {
+    if (!this.directoryCutover?.anyCutOver()) return undefined;
+    const tenantId = hostnameTenantIn(this.sql, hostname) ?? (await durableRegistryReads(this.env)?.hostnameClaim(hostname))?.tenantId ?? null;
+    if (tenantId === null || !this.hostnamesCutOver(tenantId)) return undefined;
+    const sources = durableMirrorSender(this.env)?.routeSources;
+    if (!sources) return undefined;
+    return (await sources(tenantOwnerOf(tenantId), [hostname]))[0];
+  }
+
+  /**
    * On where a KV namespace is bound, off (triggers dropped, outbox emptied) where none is. A
    * directory that had no triggers before marks every key dirty, so switching on IS the backfill;
    * `publishRouteReadModel` is the operator's handle on the same thing.
@@ -2894,7 +2910,7 @@ export class ControlPlaneDO extends DurableObject {
       uninstallRouteReadModel(this.sql);
       return;
     }
-    const publisher = new RouteReadModelPublisher(this.sql, kv);
+    const publisher = new RouteReadModelPublisher(this.sql, kv, (hostname) => this.routeSourceElsewhere(hostname));
     this.ctx.storage.transactionSync(() => {
       if (publisher.install()) publisher.markAll();
     });

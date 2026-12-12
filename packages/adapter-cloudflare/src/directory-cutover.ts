@@ -1353,6 +1353,11 @@ export class DirectoryCutover {
     return this.tablesOf(tenantId)?.includes(table) ?? false;
   }
 
+  /** Whether any tenant reads and first-writes in its object now (on, or draining back). One row read. */
+  anyCutOver(): boolean {
+    return this.sql.exec(`SELECT 1 FROM ${FLAGS} WHERE state <> 'off' LIMIT 1`).toArray().length > 0;
+  }
+
   /** The tenant reads and first-writes its role definitions in its object (the first family). */
   isCutOver(tenantId: string): boolean {
     return this.cutOverFor(tenantId, '_substrat_roles');

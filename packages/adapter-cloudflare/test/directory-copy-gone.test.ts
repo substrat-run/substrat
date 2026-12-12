@@ -4,6 +4,8 @@ import { ulid } from '@substrat-run/kernel';
 import { CUTOVER_TABLES } from '../src/directory-cutover.js';
 import { tenantDirectoryStub } from '../src/directory-objects.js';
 import { mirrorOwnerRowsSql } from '../src/directory-mirror.js';
+import { computeRouteReadModelEntry, RouteReadModelPublisher, type RouteKvWriter, type RouteSourceRead } from '../src/route-read-model-publisher.js';
+import { routeKvKey } from '../src/route-read-model.js';
 import { insertOf, NOW, seed } from './directory-split-fixture.js';
 
 /**
@@ -72,6 +74,9 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
       directory.readTenantStorageGauge(w.t as never, 10),
     ]);
     const before = await reads();
+    const route = `h:${w.hostname}`;
+    const routed = await runInDurableObject(directory, (_i, state) => computeRouteReadModelEntry(state.storage.sql, route));
+    expect(routed).not.toBeNull();
     expect(before[0]).toMatchObject({ id: w.t, status: 'active' });
     expect((before[15] as { tenants: unknown[]; scopes: unknown[] })).toMatchObject({ tenants: [{ tenant_id: w.t }], scopes: [{ tenant_id: w.t }] });
 
@@ -108,6 +113,23 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     };
     expect(await dropCopy(true)).toEqual({ tenant: 0, scope: 0 });
     expect(await reads()).toEqual(before);
+
+    // The router's read model keeps the tenant's route, read from its object, where the copy would unpublish it.
+    const kv = new Map<string, string>();
+    const writer: RouteKvWriter = { get: async (k) => kv.get(k) ?? null, put: async (k, v) => void kv.set(k, v), delete: async (k) => void kv.delete(k) };
+    const queuedAgain = await runInDurableObject(directory, async (instance, state) => {
+      const sql = state.storage.sql;
+      const elsewhere = instance as unknown as { routeSourceElsewhere(hostname: string): Promise<RouteSourceRead | undefined> };
+      const publisher = new RouteReadModelPublisher(sql, writer, (hostname) => elsewhere.routeSourceElsewhere(hostname));
+      publisher.install();
+      expect(computeRouteReadModelEntry(sql, route)).toBeNull();
+      sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', route);
+      await publisher.flush();
+      await publisher.reconcile();
+      return sql.exec('SELECT COUNT(*) AS n FROM route_read_model_outbox WHERE key = ?', route).one()['n'];
+    });
+    expect(JSON.parse(kv.get(routeKvKey(w.hostname))!)).toEqual(routed);
+    expect(queuedAgain).toBe(0);
 
     // Writes judged on what the tenant's object holds, and routed by the tenant they name, each with the copy gone.
     await dropCopy();
