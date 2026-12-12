@@ -147,10 +147,14 @@ export function connect(client: ReadsClient, options: ConnectOptions = {}): Conn
       });
       const body = await bodyOf(res);
       const found = (body as { answers?: unknown } | undefined)?.answers;
-      if (res.ok && Array.isArray(found)) answers = found as WireAnswer[];
-      else if (res.ok || res.status === 404 || res.status === 405) {
-        // Not served here, or a page of the app's own answered. The routes are, so nothing is lost but the batching.
+      if (res.ok && Array.isArray(found)) {
+        answers = found as WireAnswer[];
+        signals.served(true);
+      } else if (res.ok || res.status === 404 || res.status === 405) {
+        // Not served here, or a page of the app's own answered. The routes are, so nothing is lost but the
+        // batching, and no socket is asked for where no batch is.
         together = false;
+        signals.served(false);
         return void asked.map(byItself);
       } else if (res.status === 400 || res.status === 413) {
         // One read the request could not carry refuses all of them; alone, only that one is.

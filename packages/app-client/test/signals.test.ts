@@ -167,6 +167,17 @@ describe('the signal socket', () => {
     expect(sockets).toHaveLength(5);
   });
 
+  it('asks for no socket where the app serves no batch, even when the tab is looked at again', async () => {
+    const app = fakeApp();
+    app.status = 404;
+    start(app);
+    show(count);
+    await wait();
+    look('visible');
+    await wait();
+    expect([sockets.length, app.requests.at(-1)]).toEqual([0, 'count']);
+  });
+
   it('owes a stale read in a hidden tab, and asks for it when it is looked at', async () => {
     start(fakeApp(), 60_000);
     const n = show(count);

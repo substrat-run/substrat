@@ -65,6 +65,11 @@ export interface Signals {
   due(everything: boolean): (() => void)[];
   /** The tab is looked at again: a socket that gave up may try once more. */
   lookedAt(): void;
+  /**
+   * Whether the app answered a batch. No socket opens before one has: an app that serves no batch
+   * at `/api/reads` serves no socket there either, so it is never asked for one.
+   */
+  served(batch: boolean): void;
   close(): void;
 }
 
@@ -80,6 +85,8 @@ export function signalsFor(options: SignalOptions): Signals {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let retryMs = FIRST_RETRY_MS;
   let closed = false;
+  /** Whether the app answered a batch; `undefined` until it has said either way. */
+  let batch: boolean | undefined;
 
   const url = (() => {
     if (options.signals === false) return undefined;
@@ -133,7 +140,7 @@ export function signalsFor(options: SignalOptions): Signals {
   };
 
   const connect = () => {
-    if (closed || socket || resting || !url || !openSocket || byKey.size === 0) return;
+    if (closed || socket || resting || batch !== true || !url || !openSocket || byKey.size === 0) return;
     let opened = false;
     const s = openSocket(url);
     socket = s;
@@ -226,6 +233,13 @@ export function signalsFor(options: SignalOptions): Signals {
     },
     lookedAt() {
       if (resting === 'later') resting = undefined;
+      connect();
+    },
+    served(answered) {
+      // Once only: a batch refused once is not asked for again (`together` in the core), so neither is a
+      // socket, and a later answer must not cut a retry's wait short.
+      if (batch !== undefined) return;
+      batch = answered;
       connect();
     },
     close() {
