@@ -673,7 +673,8 @@ import {
 } from '@substrat-run/kernel';
 import { READS_TAG } from './read-signals.js';
 import {
-  judgeReadAnswers, ReadSignalSession, socketStateOf, type SignalSocket, type SocketState, type WatchedCheck,
+  judgeReadAnswers, markOutsideMembers, ReadSignalSession, socketStateOf, type ReadRecorder, type SignalSocket, type SocketState,
+  type WatchedCheck,
 } from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
@@ -2105,42 +2106,6 @@ class WriteRevision {
       this.writes.set(query, known);
     }
     return known;
-  }
-}
-
-/** A read being recorded for the live filter (#4361 row 6): its record, and whether an outside reach stops it. */
-interface ReadRecorder {
-  readonly record: ReadRecord;
-  readonly stop: boolean;
-}
-
-/**
- * The context members whose value can come from outside the scope's database (RFC live-client §5): a
- * store proof, a sealed secret, a job and an attachment's stored bytes, and `canAssign` when roles are
- * read from the directory. Each is marked as it is called. The check and the entitlements are marked
- * deeper, at the directory read itself, since the same call reads the scope's own tables elsewhere.
- */
-function markOutsideMembers(ctx: OperationContext, outside: (what: string) => void, directory: () => boolean): void {
-  const wrap = <F extends (...args: never[]) => unknown>(fn: F, what: string): F =>
-    ((...args: Parameters<F>) => {
-      outside(what);
-      return fn(...args);
-    }) as F;
-  const mutable = ctx as { -readonly [K in keyof OperationContext]: OperationContext[K] };
-  mutable.storeProof = wrap(ctx.storeProof, 'a store proof');
-  mutable.sealToConnection = wrap(ctx.sealToConnection, 'a sealed secret');
-  const canAssign = ctx.canAssign;
-  mutable.canAssign = (roleKey) => {
-    if (directory()) outside('the directory');
-    return canAssign(roleKey);
-  };
-  for (const [key, what] of [['jobs', 'a job'], ['attachments', 'an attachment']] as const) {
-    const verbs = ctx[key] as unknown as Record<string, unknown>;
-    const gated: Record<string, unknown> = {};
-    for (const [name, value] of Object.entries(verbs)) {
-      gated[name] = typeof value === 'function' ? wrap(value as (...args: never[]) => unknown, what) : value;
-    }
-    (mutable as Record<string, unknown>)[key] = gated;
   }
 }
 

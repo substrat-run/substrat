@@ -57,6 +57,12 @@ export interface ReadSignalsFixture {
   readonly local: ScopeHost;
   /** Signals off. */
   readonly off: ScopeHost;
+  /**
+   * Whether `on`'s checks read grants from somewhere its write notes do not see (a hosted scope's
+   * directory, over a call): a refusal there is marked `partly`. A host that watches where its grants
+   * live (the node host's directory) marks it `full`.
+   */
+  readonly grantsOutside: boolean;
   /** Open a signal socket on `stub` for the reads `table` names: the page's end, or the refusal. */
   open(stub: ScopeStub, table: ReadTable, listener: ReadSignalsListener): Promise<ReadSignalsPage | { status: number; mode: string | null }>;
   /** Run `fn` inside the scope `scopeId` that `host` provisioned. */
@@ -314,9 +320,7 @@ export function readSignalsContractSuite(adapterName: string, makeFixture: () =>
       page.send({ watch: [{ id: 'count', operation: 'together/count', input: { label: 'c' }, have: tokenOf(answer) }] });
       expect(await page.next(marks)).toEqual({ count: 'full' });
       // A write the read never looks at, which the notes see: a pass runs, and the notes call the read clean.
-      await fixture.inside(fixture.on, s, (scope) =>
-        scope.write("INSERT INTO _substrat_meta (key, value) VALUES ('test-elsewhere', '1') ON CONFLICT (key) DO UPDATE SET value = value || '1'"),
-      );
+      await fixture.inside(fixture.on, s, (scope) => scope.write("INSERT OR REPLACE INTO derived_labels (id, name) VALUES ('elsewhere', 'Elsewhere')"));
       await sleep(120);
       expect(page.frames).toEqual([]);
       page.done();
@@ -329,7 +333,7 @@ export function readSignalsContractSuite(adapterName: string, makeFixture: () =>
       expect(refused).toMatchObject({ error: expect.anything(), token: expect.any(String) });
       const page = await open(stub);
       page.send({ watch: [{ id: 'no', operation: 'together/refused', have: tokenOf(refused) }] });
-      expect(await page.next(marks)).toEqual({ no: 'partly' });
+      expect(await page.next(marks)).toEqual({ no: fixture.grantsOutside ? 'partly' : 'full' });
       await sleep(60);
       expect(page.frames).toEqual([]);
       page.done();
@@ -380,7 +384,11 @@ export function readSignalsContractSuite(adapterName: string, makeFixture: () =>
       expect(await pages[0]!.next(stale)).toEqual(['notes']);
       expect(await pages[1]!.next(stale)).toEqual(['notes']);
       await sleep(60);
-      expect([pages[2]!.frames, runs.sort()]).toEqual([[], ['check', 'check', 'check', 'run']]);
+      // The body ran once, and each suspect person's check alone: Alice's and Bob's, and Carol's where
+      // her refused read reached a table the commit wrote (a host whose checks walk the scope's links).
+      expect(pages[2]!.frames).toEqual([]);
+      expect(runs.filter((r) => r === 'run')).toEqual(['run']);
+      expect(runs.filter((r) => r === 'check').length).toBeGreaterThanOrEqual(2);
       for (const page of pages) page.done();
     });
   });

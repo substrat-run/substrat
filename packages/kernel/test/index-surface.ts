@@ -475,6 +475,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ShadowRecorder',
   'SortNotDeclared',
   'StateColumnLost',
+  'StatementTables',
   'StorageReadUnsupported',
   'TABLE_OWNERS_DDL',
   // #2447: the same for a tenant's tenant-level tuples.
@@ -955,6 +956,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): the one read behind it.
   'intentStateQuery',
   'invocationLine',
+  'isAcceptedReadSignals',
   'isActiveContentType',
   'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
@@ -1074,6 +1076,7 @@ export const INDEX_VALUE_EXPORTS = [
   'markGuardRefusal',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'markOf',
+  'markOutsideMembers',
   'markSwitchOwed',
   'markupRecordValues',
   'markupScheduleOf',
@@ -1154,6 +1157,7 @@ export const INDEX_VALUE_EXPORTS = [
   'orphanSweepVersionRefusal',
   'outboxSubscribersOf',
   'outsideCeiling',
+  'outsideGate',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).

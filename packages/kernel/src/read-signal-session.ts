@@ -16,6 +16,7 @@
  */
 import { toWireFailure, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { moduleLog, type ModuleLog } from './module-log.js';
+import type { OperationContext } from './scope-host.js';
 import { answerToken, type TogetherAnswer, type TogetherRead } from './read-together.js';
 import {
   EVERY_TABLE,
@@ -892,4 +893,79 @@ export class ReadSignalSession {
  */
 function signalLog(state: Pick<SocketState, 'tenantId' | 'scopeId'>, operation: string | null): ModuleLog {
   return moduleLog({ tenantId: state.tenantId, scopeId: state.scopeId, operation, invocationId: () => null, principalKind: 'system' });
+}
+
+/** A read being recorded for the live filter (#4361 row 6): its record, and whether an outside reach stops it. */
+export interface ReadRecorder {
+  readonly record: ReadRecord;
+  readonly stop: boolean;
+}
+
+/** What a recorded run's context calls where a value comes from outside the scope: marked, and in a pass stopped. */
+export function outsideGate(recorder: ReadRecorder): (what: string) => void {
+  return (what) => {
+    recorder.record.outside = true;
+    if (recorder.stop) throw new OutsideStopped(what);
+  };
+}
+
+/**
+ * The context members whose value can come from outside the scope's database (RFC live-client §5): a
+ * store proof, a sealed secret, a job and an attachment's stored bytes, and `canAssign` when roles are
+ * read from somewhere the host does not see written (`directory`). Each is marked as it is called. The
+ * check and the entitlements are marked deeper by a host that reads them from outside, since the same
+ * call reads the scope's own tables elsewhere.
+ */
+export function markOutsideMembers(ctx: OperationContext, outside: (what: string) => void, directory: () => boolean): void {
+  const wrap = <F extends (...args: never[]) => unknown>(fn: F, what: string): F =>
+    ((...args: Parameters<F>) => {
+      outside(what);
+      return fn(...args);
+    }) as F;
+  const mutable = ctx as { -readonly [K in keyof OperationContext]: OperationContext[K] };
+  mutable.storeProof = wrap(ctx.storeProof, 'a store proof');
+  mutable.sealToConnection = wrap(ctx.sealToConnection, 'a sealed secret');
+  const canAssign = ctx.canAssign;
+  mutable.canAssign = (roleKey) => {
+    if (directory()) outside('the directory');
+    return canAssign(roleKey);
+  };
+  for (const [key, what] of [['jobs', 'a job'], ['attachments', 'an attachment']] as const) {
+    const verbs = ctx[key] as unknown as Record<string, unknown>;
+    const gated: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(verbs)) {
+      gated[name] = typeof value === 'function' ? wrap(value as (...args: never[]) => unknown, what) : value;
+    }
+    (mutable as Record<string, unknown>)[key] = gated;
+  }
+}
+
+/**
+ * The page's end of a signal socket, as a runtime with no socket object of its own hands it over (the
+ * node host, #4591): text out, and a close with its code.
+ */
+export interface ReadSignalPeer {
+  send(text: string): void;
+  close(code: number, reason: string): void;
+}
+
+/** The host's end, for the runtime to feed: each message the page sends, and the page going away. */
+export interface ReadSignalChannel {
+  message(text: string): void;
+  closed(): void;
+}
+
+/**
+ * A signal socket a host accepted where the runtime upgrades the connection itself (`watchReads` on the
+ * node host): the runtime completes the upgrade and attaches the page's end. A refusal is a `Response`,
+ * as on every host.
+ */
+export interface AcceptedReadSignals {
+  readonly accepted: 'read-signals';
+  attach(peer: ReadSignalPeer): ReadSignalChannel;
+}
+
+export function isAcceptedReadSignals(value: unknown): value is AcceptedReadSignals {
+  return value !== null && typeof value === 'object' && (value as { accepted?: unknown }).accepted === 'read-signals' &&
+    typeof (value as { attach?: unknown }).attach === 'function';
 }
