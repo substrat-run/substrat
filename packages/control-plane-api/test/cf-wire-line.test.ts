@@ -484,14 +484,15 @@ describe('the per-deployment counts (K-58, #3373): the entry’s wire lines by s
 });
 
 describe('the cutover counts (RFC wire-signing §8): every line is counted, whatever its null fields', () => {
-  /** A week of `wire` lines as entries write them: an accepted line carries no reason and no fault. */
+  /** A week of `wire` lines as two scripts' entries write them: an accepted line carries no reason and no fault. */
   const LINES = [
     ...Array.from({ length: 5 }, () => ({ outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid' })),
     ...Array.from({ length: 3 }, () => ({ outcome: 'legacy-accepted', reason: 'missing', fault: null, legacy: 'valid' })),
     ...Array.from({ length: 2 }, () => ({ outcome: 'refused', reason: 'missing', fault: null, legacy: 'absent' })),
     { outcome: 'refused', reason: 'signature', fault: null, legacy: 'invalid' },
     { outcome: 'fault', reason: null, fault: 'no-nonce-store', legacy: 'valid' },
-  ];
+  ].map((line) => ({ '$metadata.service': 'acme-a', versionId: 'v1', ...line }));
+  LINES.push(...Array.from({ length: 4 }, () => ({ '$metadata.service': 'acme-b', versionId: 'v2', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid' })));
 
   // Production read no line of any kind in a week its entries wrote thousands, grouped by all four
   // fields: a group-by over a field that is null on a line leaves the line out. Both behaviours a
@@ -519,7 +520,8 @@ describe('the cutover counts (RFC wire-signing §8): every line is counted, what
       since: '2026-12-02T00:00:00.000Z',
       until: '2026-12-09T00:00:00.000Z',
     });
-    expect(wireCutoverTally(counts.rows)).toEqual({ signedAccepted: 5, legacyAccepted: 3, dualMismatch: 0, fault: 1, refused: 4, noise: 2, unknown: 0 });
+    expect(wireCutoverTally(counts.rows.filter((r) => r.deploymentRef === 'acme-b' && r.versionId === 'v2'))).toMatchObject({ signedAccepted: 4, refused: 0, fault: 0 });
+    expect(wireCutoverTally(counts.rows.filter((r) => r.deploymentRef === 'acme-a' && r.versionId === 'v1'))).toEqual({ signedAccepted: 5, legacyAccepted: 3, dualMismatch: 0, fault: 1, refused: 4, noise: 2, unknown: 0 });
     expect(counts).toMatchObject({ sampled: false, complete: true });
   });
 });

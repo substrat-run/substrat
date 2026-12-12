@@ -7,7 +7,7 @@
  * people (`devPeople`, the person contract's door), and its three answers are the three
  * statuses below.
  */
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { invocationLog } from '@substrat-run/vertical-host';
 import type { DevCaller, DevLogin, DevPeople } from '@substrat-run/dev-issuer';
@@ -19,8 +19,13 @@ export interface AppOptions {
   host: Pick<ScopeHost, 'getScope'>;
   login: Pick<DevLogin, 'handle'>;
   people: DevPeople;
-  /** Ask Todo whether `principal` may see the list or item: the peer call to `todo/vouch-access`. */
-  vouch: (principal: string, at: VouchAt) => Promise<unknown>;
+  /**
+   * Ask Todo, as the person the request is signed in as, whether they may see the list or item:
+   * `seenAsPerson` over a call made for them (`devDelegate`'s `invoke`), as the generated entry asks
+   * through `door.peerAs`.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  vouch: (c: Context<any>, at: VouchAt) => Promise<unknown>;
 }
 
 /** What a signed-in person who is not let in is told. No answer says whether they exist. */
@@ -60,8 +65,7 @@ export function createApp({ host, login, people, vouch }: AppOptions): Hono {
   // Notes on Todo's items, behind Todo's word: the same routes the generated entry mounts.
   mountItemNotes(app, {
     caller: async (c) => {
-      const caller = await callerOf(c.req.raw.headers);
-      return { principal: caller.principal, scope: await scopeOf(caller) };
+      return { scope: await scopeOf(await callerOf(c.req.raw.headers)) };
     },
     vouch,
   });

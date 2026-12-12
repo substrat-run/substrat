@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CommerceChange } from '@substrat-run/contracts';
+import type { FetchLike } from '@substrat-run/kernel';
 import { WOOCOMMERCE_RECONCILE_EVERY_MS } from '../src/index.js';
 import { WooCommerceMock, type WooCommerceMockOptions } from '../src/mock.js';
 import { ORDERS, PRODUCTS, VARIATIONS, product } from './fixture.js';
@@ -30,7 +31,7 @@ async function swept(mock: WooCommerceMock, onLand?: (c: CommerceChange) => void
   let t = Date.parse('2026-11-16T10:00:00Z');
   w = await world(mock, { onLand });
   await w.bind();
-  const sweep = () => w!.sweep({ now: () => t });
+  const sweep = (over: Parameters<World['sweep']>[0] = {}) => w!.sweep({ now: () => t, ...over });
   await sweep();
   w.landed.length = 0;
   return { w, sweep, later: (ms = HOUR) => (t += ms) };
@@ -127,6 +128,34 @@ describe('woocommerce connector — deletes and the trash', () => {
     await s.sweep();
     expect(removals(s.w.landed)).toEqual(['p4249:deleted']);
     expect(reads().slice(0, 50)).toEqual(all.slice(200, 250));
+  });
+
+  it('goes on with a round where the pass left it, cut by its own limit or by the time running out, and starts no new one until the interval', async () => {
+    // Four batches of products; the last holds the one that was deleted.
+    const products = Array.from({ length: 350 }, (_, i) => product(4000 + i, new Date(Date.UTC(2026, 10, 1, 10, 0, i)).toISOString().slice(0, 19)));
+    const mock = store({ products, orders: [] });
+    const s = await swept(mock);
+    mock.products.splice(mock.products.findIndex((p) => p.id === 4349), 1);
+    s.later();
+    /** The first id of each batch asked about in one pass, over `limit` batches. */
+    const pass = async (over: Parameters<typeof s.w.sweep>[0] = {}) => {
+      mock.requests.length = 0;
+      const result = await s.sweep({ reconcileChunksPerSync: 2, ...over });
+      const asked = mock.requests.flatMap((r) => (r.includes('status=any') ? [Number(/include=(\d+)/.exec(decodeURIComponent(r))![1])] : []));
+      return { result, asked };
+    };
+
+    // The time runs out on the second batch: the first stays settled.
+    const spent: FetchLike = async (url, init) => {
+      if (decodeURIComponent(String(url)).includes('include=4100')) throw Object.assign(new Error('out of time'), { name: 'SweepBudgetSpent' });
+      return mock.fetch(url, init);
+    };
+    expect((await pass({ fetch: spent })).result.failed).toHaveLength(1);
+    expect((await pass()).asked).toEqual([4100, 4200]);
+    expect(removals(s.w.landed)).toEqual([]);
+    expect((await pass()).asked).toEqual([4300]);
+    expect(removals(s.w.landed)).toEqual(['p4349:deleted']);
+    expect((await pass()).asked).toEqual([]);
   });
 
   it('records what a binding synced before delivered ids were tracked already holds, by walking the store once more', async () => {

@@ -1,6 +1,7 @@
 /**
  * A push to a connected GitHub repository, accepted as a platform build of the pushed commit
- * (#2955, the GitHub half). The pure acceptance boundary only: nothing calls it yet.
+ * (#2955, the GitHub half). The pure acceptance boundary: the App webhook calls it through the
+ * repository's link object, behind `GITHUB_PUSH_BUILDS`, off (`github-build-deliveries.ts`).
  *
  * What it decides, in order, for one App webhook delivery:
  *
@@ -42,9 +43,10 @@
  * the whole commit (`pushBuildVersion`), and a label is unique per vertical, so an accept repeated
  * past the ledger (a claim gone stale after a lost answer) still publishes no second version.
  *
- * Not wired: no route calls this, no link stores an opt-in, and the dashboard has no credential
- * that may start a build (its tenant credential is deliberately kept off `.../deploy` and
- * `.../builds`). Both are decisions owed before wiring, named in #2955's PR.
+ * Wired off: the webhook route calls this behind a switch that is off, and the team owner's
+ * consent is the link's `pushBuilds` (#4214). What is missing is the accept: the dashboard has no
+ * credential that may start a build (its tenant credential is deliberately kept off `.../deploy`
+ * and `.../builds`), and the build-only credential D-66 decides is not built.
  *
  * Kept free of Cloudflare imports, like `github-webhook.ts`, so it compiles and tests under node.
  */

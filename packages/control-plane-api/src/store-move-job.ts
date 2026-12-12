@@ -76,6 +76,8 @@ export interface SnapshotJobPin {
    * fork takes once confirmed (null: it routes by its bound version). Null where no script was named.
    */
   move: { moveId: string; ref: string; servingRef: string | null; leaseMs: number } | null;
+  /** The snapshot was asked for with no expiry: the one its fork was born with is cleared at the finish. */
+  kept?: true;
 }
 
 export interface StoreMoveJobRecord {

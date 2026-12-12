@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
+  BUILT_FOR_SCOPE_HEADER,
   STUDIO_BUILDER_ANSWER_TTL_MS,
   appContractsOf,
   migrationDigestOf,
@@ -15,7 +16,7 @@ import {
   type SourceBuildService,
 } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { createControlPlaneApi, mintScopeBuilderToken, scopeBuilderTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { DEV_ACTOR_HEADER, createControlPlaneApi, mintScopeBuilderToken, scopeBuilderTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 /**
  * D-94: a person the app holding a scope let build pushes with a scope-builder credential, and the
@@ -61,6 +62,7 @@ describe('a scope builder’s push (D-94)', () => {
       registry: { permissions: [], roles: [], entityGrants: [], imports },
       digests: { manifest: 'manifest', permission: 'permission', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) },
       ...(model ? { model: { entities: {}, ...model } } : {}),
+      build: { id: 'build-1', projectId: 'project-1', revision: 'a'.repeat(40), toolchain: 'pinned-toolchain' },
     }));
     form.set('worker.js', new Blob(['export default {fetch(){return new Response("built")}}'], { type: 'application/javascript+module' }), 'worker.js');
     return { form, projectId: 'project-1', revision: 'a'.repeat(40), dataLoss: { status: 'passed', authored: 0 } };
@@ -121,6 +123,41 @@ describe('a scope builder’s push (D-94)', () => {
     expect(build.mock.calls.map((call) => call[4])).toEqual([store, store]);
     expect((await app.request('/verticals/board/deploy/b1', { headers: { 'x-service-token': await token() } })).status).toBe(404);
     expect(record).toHaveBeenCalledWith(tenant, 'b1', store);
+  });
+
+  it('accepts a build that asks to be, and judges its release within the scope’s bounds when the builder hands it over (D-66)', async () => {
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'build-1' }));
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: scopeBuilderTokenAuth(secret, staff, () => now),
+      sourceBuilds: { build, projects: vi.fn(), record, changes: vi.fn(), accept }, deployVertical: deploy,
+    });
+    const accepted = await app.request('/verticals/board/deploy', {
+      method: 'POST',
+      headers: { 'x-service-token': await token(), 'content-type': 'application/json', prefer: 'respond-async' },
+      body: JSON.stringify({ version: '1.0.0', revision: 'a'.repeat(40) }),
+    });
+    expect(accepted.status, await accepted.clone().text()).toBe(202);
+    expect(accept.mock.calls[0]!.slice(0, 2)).toEqual([tenant, 'acme/board']);
+    expect(accept.mock.calls[0]![3]).toEqual({ actor: staff, builtForScope: store });
+    expect(build).not.toHaveBeenCalled();
+
+    // The builder's own call, as staff, naming the scope the build was accepted for.
+    const handOver = async (slug = 'acme/board') => {
+      const { form, ...result } = await build(tenant, slug, { version: '1.0.0' } as never);
+      form.set('buildResult', JSON.stringify(result));
+      form.set('tenant', tenant);
+      return app.request(`/verticals/${encodeURIComponent(slug)}/builds/build-1/release`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, [BUILT_FOR_SCOPE_HEADER]: store }, body: form,
+      });
+    };
+    model = null;
+    expect((await handOver()).status).toBe(403);
+    model = pluginModel();
+    expect((await handOver('acme/shop')).status).toBe(403);
+    expect(deploy).not.toHaveBeenCalled();
+    const published = await handOver();
+    expect(published.status, await published.clone().text()).toBe(201);
+    expect((await host.admin.listVerticals(staff)).find((v) => v.slug === 'acme/board')?.builtForScope).toBe(store);
   });
 
   it('starts no build for an app that is not theirs, since a build saves its source', async () => {

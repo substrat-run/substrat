@@ -285,6 +285,89 @@ describe('R2 / R3', () => {
   });
 });
 
+describe("R3 in an app's connector file", () => {
+  const withConnectors = (files: Record<string, string>, connectors = 'src/connectors.ts') =>
+    lint(
+      project({
+        'package.json': JSON.stringify({ name: 'my-vertical', substrat: { connectors } }),
+        'src/module.ts': 'export const x = 1;',
+        ...files,
+      }),
+    );
+  const connector = (source: string) => withConnectors({ 'src/connectors.ts': source });
+
+  it('admits the fetch the context hands it, in every shape the guide shows', () => {
+    const source = `
+      import { defineConnectors } from '@substrat-run/vertical-host/connectors';
+      import type { FetchLike } from '@substrat-run/kernel';
+      // A connector never calls fetch() itself.
+      async function signIn(fetch: FetchLike, secret: Record<string, string>): Promise<{ ok: boolean }> {
+        const answer = await fetch('https://api.docbox.example/login', { method: 'POST', body: secret.user });
+        return { ok: answer.ok };
+      }
+      const list = (fetch: typeof globalThis.fetch, since?: string) => fetch(\`https://api.docbox.example/docs?since=\${since}\`);
+      const ping = (ctx: { fetch(url: string): Promise<Response> }) => ctx.fetch('https://api.docbox.example/ping');
+      interface Ctx {
+        secret: Record<string, string>
+        fetch(url: string): Promise<Response>
+      }
+      class Held {
+        #fetch: FetchLike;
+        constructor(fetch: FetchLike) { this.#fetch = fetch; }
+        me(ctx: Ctx) { return this.#fetch('https://api.docbox.example/me?of=' + ctx.secret.user); }
+      }
+      class Client {
+        constructor(private readonly fetch: FetchLike) {}
+        me() { return this.fetch('https://api.docbox.example/me'); }
+      }
+      export const connectors = defineConnectors({
+        'acme.docbox': {
+          async probeCandidate(secret, { fetch }) { return signIn(fetch, secret); },
+          async probe(ctx) { return signIn(ctx.fetch, ctx.secret); },
+          async sweep(ctx) {
+            const { fetch, secret } = ctx;
+            await ctx.fetch('https://api.docbox.example/docs');
+            await fetch('https://api.docbox.example/more');
+            return list(fetch, new Client(ctx.fetch).me.name);
+          },
+        },
+      });
+    `;
+    expect(connector(source)).toEqual([]);
+    // The same file, spelled as `package.json` may spell it.
+    expect(withConnectors({ 'src/docbox.ts': source }, './src/docbox.ts')).toEqual([]);
+  });
+
+  it.each([
+    ['called', `export const probe = async (ctx) => fetch('https://x.example');`],
+    ['called off the global object', `export const probe = async (ctx) => globalThis.fetch('https://x.example');`],
+    ['called through a cast', `export const probe = async (ctx) => (globalThis as any).fetch('https://x.example');`],
+    ['handed to a helper', `export const probe = async (ctx) => signIn(fetch, ctx.secret);`],
+    ['kept in a private field', `class C { #fetch = fetch; me() { return this.#fetch('x'); } }`],
+    ['called on its own line of a ternary', `export const probe = async (ctx) => ctx.secret ?\n  fetch('x') : null;`],
+    ['a default for a handed one', `export async function signIn(secret, f = fetch) { return f(secret); }`],
+    ['destructured off the global object', `export const probe = async () => { const { fetch: f } = globalThis; return f('x'); };`],
+    ['called where the parameter was renamed', `export const probe = async (s, { fetch: f }: { fetch: FetchLike }) => fetch('x');`],
+    ['called beside a function that is handed one', `const a = (fetch) => fetch('x');\nexport const b = () => fetch('x');`],
+    ['under the name the kernel gives it', `import { globalFetch as f } from '@substrat-run/kernel';\nexport const probe = () => f('x');`],
+  ])('refuses the global fetch %s', (_how, source) => {
+    expect(rules(connector(source))).toEqual(['R3']);
+  });
+
+  it('keeps every other rule, the HTTP client ban included', () => {
+    expect(rules(connector(`import axios from 'axios';\nimport { readFileSync } from 'node:fs';`)).sort()).toEqual(['R2', 'R3']);
+  });
+
+  it('admits nothing in module code, ctx.fetch included', () => {
+    const call = `export const op = async (ctx) => ctx.fetch('https://x.example');`;
+    expect(withConnectors({ 'src/connectors.ts': call, 'src/module.ts': call }).map((v) => [v.rule, v.file])).toEqual([
+      ['R3', 'src/module.ts'],
+    ]);
+    // No connector file declared: the filename alone buys nothing.
+    expect(rules(lint(project({ 'package.json': VERTICAL_PKG, 'src/connectors.ts': call })))).toContain('R3');
+  });
+});
+
 describe('harness exemption', () => {
   it('server.ts may touch node and the adapter; module code may not', () => {
     const harnessSrc = `
@@ -1979,5 +2062,64 @@ describe('R13 — a CSV joined by hand', () => {
   it('is module code only — a harness file and a test are not walked for it', () => {
     const shape = "export const toCsv = (rows) => rows.map((r) => r.join(',')).join('\\n');";
     expect(r13([], { 'src/seed.ts': shape, 'test/module.test.ts': shape })).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// R14 — an app's pages call its own API through the generated client (D-95)
+// ---------------------------------------------------------------------------
+
+describe('R14 — a hand-written call to the app’s own API', () => {
+  const declaring = (out = 'app/src/api.generated.ts') =>
+    JSON.stringify({ name: '@acme/desk', type: 'module', substrat: { client: { model: 'spec/model.ts', operations: 'ops', out, name: 'Desk' } } });
+  const r14 = (files: Record<string, string>) => lint(project({ 'src/module.ts': 'export {};\n', ...files })).filter((v) => v.rule === 'R14');
+
+  it('refuses fetch, a socket and an event stream to /api in an app that declares a client, and reads nothing else', () => {
+    const found = r14({
+      'package.json': declaring(),
+      'app/src/screens.ts': [
+        "const a = await fetch('/api/tickets');",
+        'const b = new WebSocket(`/api/live?x=1`);',
+        "const c = new EventSource('/api/stream');",
+        "// fetch('/api/in-a-comment') is prose, not a call",
+        'const d = await fetch(url); const e = await fetch("/apiary"); const f = await fetch(\'/auth/login\');',
+        "const g = await myfetch('/api/not-fetch');",
+      ].join('\n'),
+      'app/src/api.generated.ts': "export const x = () => fetch('/api/tickets');\n",
+      'app/src/screens.test.ts': "await fetch('/api/tickets');\n",
+      'web/src/other.ts': "await fetch('/api/tickets');\n",
+    });
+    expect(found.map((v) => [v.file, v.line, v.warning])).toEqual([
+      ['app/src/screens.ts', 1, undefined],
+      ['app/src/screens.ts', 2, undefined],
+      ['app/src/screens.ts', 3, undefined],
+    ]);
+    expect(found[0]!.message).toContain('call it through the client generated in app/src/api.generated.ts');
+  });
+
+  it('only warns in an app that declares no client, under app/src', () => {
+    const found = r14({ 'package.json': VERTICAL_PKG, 'app/src/main.tsx': "fetch('/api/me');\n" });
+    expect(found).toEqual([expect.objectContaining({ file: 'app/src/main.tsx', line: 1, warning: true })]);
+    expect(found[0]!.message).toContain('declare `substrat.client`');
+  });
+
+  it('reads the source a client is written into, up to its src: web/src for web/src/lib', () => {
+    const found = r14({ 'package.json': declaring('web/src/lib/api.generated.ts'), 'web/src/views/List.tsx': "fetch('/api/x');\n" });
+    expect(found.map((v) => v.file)).toEqual(['web/src/views/List.tsx']);
+  });
+
+  it('admits a call in an allow block that says why, and refuses an allow line with no reason', () => {
+    const found = r14({
+      'package.json': declaring(),
+      'app/src/me.ts': [
+        '// boundary-lint-allow R14 /api/me is the host’s session read, not a declared operation',
+        "const me = await fetch('/api/me');",
+        '// boundary-lint-end R14',
+        '// boundary-lint-allow R14 —',
+        "const other = await fetch('/api/other');",
+        '// boundary-lint-end R14',
+      ].join('\n'),
+    });
+    expect(found.map((v) => [v.line, v.message.slice(0, 40)])).toEqual([[4, '`boundary-lint-allow R14` says no reason']]);
   });
 });

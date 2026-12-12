@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-ticket0",
-  "version": "1.2.38",
+  "version": "1.2.42",
   "private": true,
   "description": "An AI-assisted support desk — chat widget, email relay, docs as knowledge base, tokens metered honestly",
   "license": "Apache-2.0",
@@ -95,7 +95,8 @@
       "entities": "ticket0Entities",
       "operations": "ticket0Operations",
       "out": "app/src/api.generated.ts",
-      "name": "Ticket0"
+      "name": "Ticket0",
+      "session": true
     },
     "entry": {
       "out": "src/worker.generated.ts",

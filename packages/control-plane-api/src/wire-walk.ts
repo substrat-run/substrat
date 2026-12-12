@@ -5,17 +5,20 @@
  * uploaded again at each promote, but a version's own script (its archive script, which a preview is
  * routed to) is uploaded once, at its push, and nothing else ever rewrites it.
  *
+ * **Live scripts only** (RFC §7): the ones something runs on (`wireInventory`). A version's script that
+ * no scope is bound to is left as its upload left it, and is walked once one is.
+ *
  * A person runs it, a pass at a time, and it reports before it changes anything:
  *
  * - **Dry run by default.** Without `apply` a pass only reads: the settings write is unreachable, no
  *   operational failure is filed and no hold is released.
  * - **Bounded and resumable.** A pass walks at most `limit` scripts in a fixed order (verticals by
- *   slug; each one's serving script, then its versions' scripts by id) and answers the cursor the next
+ *   slug; each one's serving script, then its other live scripts by name) and answers the cursor the next
  *   pass starts from, `null` when the fleet is done. A vertical deleted since it was listed, or named by
  *   a saved cursor, is passed over.
- * - **Only scripts it can attribute.** The inventory is the registry's: a vertical's serving script and
- *   each of its versions' scripts. A script the registry does not name is never touched, nor is one
- *   whose name is the platform's own.
+ * - **Only scripts it can attribute.** The inventory is the directory's: a vertical's serving script,
+ *   its earlier majors', and the one each scope of it runs on. A script the directory does not name is
+ *   never touched, nor is one whose name is the platform's own.
  * - **No call it does not need.** A script whose record already says it was given what the settings give
  *   now is not read. A script with no record, which the settings give nothing, is not read either: in an
  *   environment where the rollout was never set, a pass makes no call to the runtime at all. A
@@ -45,11 +48,16 @@ import {
   instant,
   LIST_PAGE_MAX,
   PLATFORM_SCRIPT_NAMES,
+  scopeStatus,
   storedDeployManifest,
   verticalSlug as verticalSlugSchema,
   WALK_HOLD_BINDINGS_MAX,
   type DeploymentWireAuth,
   type PlatformActorId,
+  type ScopeId,
+  type ScopeStatus,
+  type TenantId,
+  type VerticalServingState,
   type WireAuthRecord,
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
@@ -66,13 +74,12 @@ export const WIRE_WALK_LIMIT_MAX = 50;
 export const WIRE_WALK_RELEASE_MAX = 50;
 
 const PAGE = 50;
-const GONE: unique symbol = Symbol('gone');
 /** The cursor's position inside a vertical just after its serving script: nothing after the `|`. */
 const AFTER_SERVING = '';
 
 /**
- * Where a pass starts: inside a vertical, after its serving script (`after` empty) or after one of its
- * versions (`after` that version's id, whatever its spelling: the publish route takes any id).
+ * Where a pass starts: inside a vertical, after its serving script (`after` empty) or after another of
+ * its live scripts (`after` that script's name).
  */
 export interface WireWalkCursor {
   readonly vertical: string;
@@ -130,7 +137,7 @@ export interface WireWalkScript {
   readonly more?: number;
   /** Whether the pass left the script held. */
   readonly held?: true;
-  /** Why it was given `dual` though the pass gave `signed-only` (follow-on 7): what its bundle cannot serve. */
+  /** Why it was given `dual` though the pass gave `signed-only` (follow-on 7): what its bundle cannot serve, then what its own counts hold. */
   readonly signedOnlyHeld?: readonly string[];
   /** Whether it was held and a person released it for this pass. */
   readonly released?: true;
@@ -157,9 +164,16 @@ export interface WireWalkDeps {
   readonly settings: WireUploadSettings | undefined;
   /**
    * The flip's verdict for this pass (`wireDownChannelFor`, judged once as the pass begins): absent or
-   * `dual`, every script is given `dual`; `signed-only`, each script whose bundle can serve it is.
+   * `dual`, every script is given `dual`; `signed-only`, each script whose bundle can serve it, and
+   * whose own counts hold nothing against it, is.
    */
   readonly downChannel?: WireDownChannelVerdict;
+  /**
+   * What a script's own cutover counts and their window hold against `signed-only` (`wireScriptCutoverHolds`, `wireScriptWindow`), asked of
+   * each script not `signed-only` yet, and only while the pass gives it. One already `signed-only` is
+   * not judged on its counts again: taking it back is the setting, a person's act.
+   */
+  readonly scriptHolds?: (script: InventoryScript) => Promise<readonly string[]>;
   readonly api: WireSettingsApi;
   /** Reads a script's modules back, to learn whether a script with no record carries the platform's entry. */
   readonly fetchModules?: FetchVerticalModulesFn;
@@ -168,12 +182,16 @@ export interface WireWalkDeps {
   readonly now?: () => Date;
 }
 
-/** One script the registry names, as the walk and the readiness report reach it. */
+/** One live script, as the walk and the readiness report reach it. */
 export interface InventoryScript {
   readonly vertical: string;
   readonly deploymentRef: string;
+  /** The version it runs, as the directory says. */
   readonly versionId: string | null;
+  /** `version`: a version's own script, which never runs another. `serving`: any script a serve uploads onto. */
   readonly kind: 'serving' | 'version';
+  /** Set on a named environment's script: the tenant whose environment serves it. */
+  readonly tenantId?: TenantId;
   /** Where a pass that ends on this script answers the next one starts. */
   readonly cursor: string;
 }
@@ -222,36 +240,100 @@ export async function wireInventoryPass<T>(
   }
 }
 
-/** The registry's scripts in walk order, from `from` on: each vertical's serving script, then its versions' scripts. */
+/** Every scope status but the two whose scope nothing is routed to. */
+const LIVE_SCOPES: ScopeStatus[] = scopeStatus.options.filter((s) => s !== 'archived' && s !== 'reaped');
+
+/**
+ * The version a serving script runs, as the directory says now: the vertical's own serving script, an
+ * earlier major's (K-65), or, for a script of `tenantId`'s, one of its named environments' (#3530).
+ * `null` when none of them names it.
+ */
+async function servedVersionOf(admin: HostAdmin, actor: PlatformActorId, script: { readonly vertical: string; readonly deploymentRef: string; readonly tenantId?: TenantId }): Promise<string | null> {
+  const ofRef = (m: { readonly ref: string } | null | undefined) => m?.ref === script.deploymentRef;
+  const serving = await admin.verticalServing(actor, script.vertical);
+  if (ofRef(serving)) return serving!.versionId;
+  const earlier = serving?.earlier?.find(ofRef);
+  if (earlier || script.tenantId === undefined) return earlier?.versionId ?? null;
+  for (const env of await admin.listEnvironments(actor, script.tenantId, script.vertical)) {
+    const found = ofRef(env.serving) ? env.serving : env.earlierMajors?.find(ofRef);
+    if (found) return found.versionId;
+  }
+  return null;
+}
+
+/**
+ * One vertical's live scripts but its serving script, by name (RFC §7): its earlier majors', and the one
+ * each scope runs on: a version's own script (a preview, or an install never moved onto the serving
+ * script), or a named environment's. Read whole, so a pass resumes by name wherever the last one ended.
+ */
+async function otherLiveScripts(admin: HostAdmin, actor: PlatformActorId, vertical: string, serving: VerticalServingState | null): Promise<InventoryScript[]> {
+  const found = new Map<string, InventoryScript>();
+  const add = (script: Omit<InventoryScript, 'cursor' | 'vertical'>) => {
+    if (script.deploymentRef === serving?.ref || PLATFORM_SCRIPT_NAMES.has(script.deploymentRef) || found.has(script.deploymentRef)) return;
+    found.set(script.deploymentRef, { vertical, cursor: cursorText(vertical, script.deploymentRef), ...script });
+  };
+  for (const m of serving?.earlier ?? []) add({ deploymentRef: m.ref, versionId: m.versionId, kind: 'serving' });
+  const refs = new Map<string, string | null>();
+  const refOf = async (versionId: string): Promise<string | null> => {
+    if (!refs.has(versionId)) refs.set(versionId, (await admin.getVersion(actor, versionId, vertical))?.deploymentRef ?? null);
+    return refs.get(versionId)!;
+  };
+  // #417: a scope may name a prefixed vertical by its bare name. Its version says which it is bound to.
+  const bare = vertical.includes('/') ? vertical.slice(vertical.indexOf('/') + 1) : null;
+  for (const name of bare === null ? [vertical] : [vertical, bare]) {
+    let cursor: ScopeId | undefined;
+    for (;;) {
+      const scopes = await admin.listScopes(actor, { vertical: name, status: LIVE_SCOPES, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
+      for (const scope of scopes) {
+        const ref = scope.verticalVersionId ? await refOf(scope.verticalVersionId) : null;
+        if (name !== vertical && ref === null) continue;
+        if (!scope.servingRef) {
+          if (ref !== null) add({ deploymentRef: ref, versionId: scope.verticalVersionId, kind: 'version' });
+        } else if (scope.servingRef !== serving?.ref && !found.has(scope.servingRef)) {
+          const at = { deploymentRef: scope.servingRef, tenantId: scope.tenantId };
+          add({ ...at, versionId: await servedVersionOf(admin, actor, { vertical, ...at }), kind: 'serving' });
+        }
+      }
+      if (scopes.length < LIST_PAGE_MAX) break;
+      cursor = scopes.at(-1)!.id;
+    }
+  }
+  return [...found.values()].sort((a, b) => (a.deploymentRef < b.deploymentRef ? -1 : 1));
+}
+
+/**
+ * Row 11 step 1b: one vertical's live version scripts, as the walk finds them: each a scope runs on that
+ * no serving script holds (a preview, or an install never moved onto the serving script). The re-wrap's
+ * targets beside the serving scripts, so it reaches what the walk reaches.
+ */
+export async function liveVersionScripts(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  vertical: string,
+  serving: VerticalServingState | null,
+): Promise<(InventoryScript & { readonly versionId: string })[]> {
+  return (await otherLiveScripts(admin, actor, vertical, serving)).filter(
+    (s): s is InventoryScript & { readonly versionId: string } => s.kind === 'version' && s.versionId !== null,
+  );
+}
+
+/** The live scripts in walk order, from `from` on: each vertical's serving script, then its others by name. */
 export async function* wireInventory(admin: HostAdmin, actor: PlatformActorId, from: WireWalkCursor | null): AsyncGenerator<InventoryScript> {
-  /** A directory read of one vertical, or `gone` when the vertical no longer exists (deleted since it was listed, or named by a saved cursor). */
-  const ofVertical = async <T>(read: () => Promise<T>): Promise<T | typeof GONE> => {
+  async function* scriptsOf(vertical: string, after: string | null): AsyncGenerator<InventoryScript> {
+    let serving: VerticalServingState | null;
+    let others: InventoryScript[];
     try {
-      return await read();
+      serving = (await admin.verticalServing(actor, vertical)) ?? null;
+      others = await otherLiveScripts(admin, actor, vertical, serving);
     } catch (error) {
-      if (errorCodeOf(error) === 'not_found') return GONE;
+      // Deleted since it was listed, or named by a saved cursor.
+      if (errorCodeOf(error) === 'not_found') return;
       throw error;
     }
-  };
-  async function* scriptsOf(vertical: string, after: string | null): AsyncGenerator<InventoryScript> {
-    const serving = await ofVertical(() => admin.verticalServing(actor, vertical));
-    if (serving === GONE) return;
-    const servingRef = serving && !PLATFORM_SCRIPT_NAMES.has(serving.ref) ? serving.ref : null;
-    if (after === null && servingRef !== null) {
-      yield { vertical, deploymentRef: servingRef, versionId: serving!.versionId, kind: 'serving', cursor: cursorText(vertical, AFTER_SERVING) };
+    if (after === null && serving && !PLATFORM_SCRIPT_NAMES.has(serving.ref)) {
+      yield { vertical, deploymentRef: serving.ref, versionId: serving.versionId, kind: 'serving', cursor: cursorText(vertical, AFTER_SERVING) };
     }
-    let cursor = after !== null && after !== AFTER_SERVING ? after : undefined;
-    for (;;) {
-      const versions = await ofVertical(() => admin.listVersions(actor, vertical, { limit: PAGE, ...(cursor ? { cursor } : {}) }));
-      if (versions === GONE) return;
-      for (const v of versions) {
-        const ref = v.deploymentRef;
-        if (ref === null || ref === servingRef || PLATFORM_SCRIPT_NAMES.has(ref)) continue;
-        yield { vertical, deploymentRef: ref, versionId: v.id, kind: 'version', cursor: cursorText(vertical, v.id) };
-      }
-      if (versions.length < PAGE) return;
-      cursor = versions.at(-1)!.id;
-    }
+    for (const script of others) if (after === null || script.deploymentRef > after) yield script;
   }
   let slugCursor: string | undefined;
   if (from) {
@@ -418,7 +500,8 @@ export async function runWireWalk(
         if (read === 'no-entry' || read === 'no-manifest') return { ...base, action: 'skipped', reason: read };
         entry = read;
       }
-      const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry }, deps.downChannel);
+      const countHolds = deps.downChannel?.give === 'signed-only' && stored?.record.state !== 'signed-only' ? ((await deps.scriptHolds?.(script)) ?? []) : [];
+      const given = await wireUploadGiven(settings, { vertical: script.vertical, deploymentRef: script.deploymentRef, entry }, deps.downChannel, countHolds);
       const heldNote = given.signedOnlyHeld ? { signedOnlyHeld: given.signedOnlyHeld } : {};
       // Refused settings give nothing, and nothing is not a withdrawal to write: the route refuses such a
       // pass before it starts, and a script never acts on one here either.
@@ -444,7 +527,7 @@ export async function runWireWalk(
             ...(script.kind === 'serving' && script.versionId !== null
               ? {
                   servedVersion: script.versionId,
-                  servedVersionAfter: async () => (await admin.verticalServing(actor, script.vertical))?.versionId ?? null,
+                  servedVersionAfter: () => servedVersionOf(admin, actor, script),
                 }
               : {}),
           },

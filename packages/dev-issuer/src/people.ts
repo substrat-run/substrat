@@ -104,13 +104,13 @@ export interface DevPeople {
   caller(headers: Headers): Promise<{ caller: DevCaller } | { refused: PersonRefusal } | null>;
   /**
    * Who a peer call made for a person is (#3161): `token` is what the call's `onBehalf` carried,
-   * `callerVertical` the vertical the broker says is calling. The person is admitted as their own
-   * sign-in would be; `scope` is the ceiling the caller applies to this one call, and is written
-   * nowhere. `not-master` for any caller but `master`, `token-refused` for a token that does not
+   * `callerVertical` the vertical the broker says is calling, `install` its scope. The person is
+   * admitted on that install's answer and holds `roles` for this one call (D-96), seated nowhere;
+   * `scope` is the ceiling the caller applies to it, and is written nowhere. `not-master` for any caller but `master`, `token-refused` for a token that does not
    * verify as a `peer` delegation for this client.
    */
-  delegated(call: { token: string; callerVertical: string }): Promise<
-    { caller: DevCaller; scope: string[]; actor: string } | { refused: DelegatedRefusal }
+  delegated(call: { token: string; callerVertical: string; install?: string }): Promise<
+    { caller: DevCaller; scope: string[]; actor: string; roles: string[] } | { refused: DelegatedRefusal }
   >;
   /**
    * The other app erased this person (K-63): their roles here, their logins' links, their login and
@@ -222,6 +222,7 @@ export function devPeople(opts: DevPeopleOptions): DevPeople {
         },
         scope: answer.scope.filter((k) => ceiling.has(k)),
         actor: answer.actor,
+        roles: answer.roles,
       };
     },
   };

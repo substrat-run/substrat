@@ -62,6 +62,8 @@ const SHARED_SCOPES = [
   'METERED_SCOPE',
   'NARROWED_PEER_SCOPE',
   'OWN_PARENT_SCOPE',
+  // K-69: scopes whose ordinary schedules run from their own alarm (cadence-due.test.ts) — CP-less as well.
+  'CADENCE_DUE_SCOPE',
   // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.
   'PURGE_DUE_SCOPE',
   'REMOVED_PEER_SCOPE',
@@ -72,6 +74,8 @@ const SHARED_SCOPES = [
   'SHADOW_BROKER_SCOPE',
   // #3704: scopes whose version the test moves, handing off to that same broker (broker-shadow.test.ts) — the worker's own directory.
   'SHADOW_WAKE_SCOPE',
+  // #4361 row 6: scopes with the signal socket on (read-signals.test.ts) — the worker's own directory.
+  'SIGNALS_SCOPE',
   'SPINE_DROP_SCOPE',
   'SPINE_PARENT_SCOPE',
   'SPINE_SHADOW_SCOPE',

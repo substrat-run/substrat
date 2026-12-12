@@ -8,6 +8,7 @@ import { VERDICTS, compact, duration, errorRate, fleetRows, type FleetRow, type 
 /**
  * Fleet health as the Apps table (#1767, the redesign's round-2 placement of #1238):
  * one row per app, ordered by name, with the verdict, the sentence behind it, and traffic.
+ * A plugin's row comes right after its host app's, set in and naming it (D-84).
  * Chips above filter to one verdict and carry its count.
  *
  * `silent` stays as loud as `failing` here, as it was in the rollup this replaces: an
@@ -158,10 +159,10 @@ function FleetTableRow({ row, last, loading, onOpen, onRetry }: { row: FleetRow;
         onClick={(e) => { e.stopPropagation(); if (isPlainClick(e)) { e.preventDefault(); navigate(obsPath({ app: row.scopeId, view: 'failures', hours: '24' })); } }}
         aria-label={`Failures for ${row.name}`}
       ><Badge status={v.status}>{v.label}</Badge></a> : <Badge status={v.status}>{v.label}</Badge>}</span>
-      <span role="cell" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <span role="cell" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(row.pluginOf !== null ? { paddingLeft: 14, borderLeft: '2px solid var(--border-default)' } : {}) }}>
         <span style={{ fontSize: 13.5, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.name}</span>
         <span title={row.scopeId} style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--text-tertiary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {row.vertical} · {row.scopeId.slice(-8)}
+          {row.pluginOf !== null ? `Plugin of ${row.pluginOf}` : row.vertical} · {row.scopeId.slice(-8)}
         </span>
       </span>
       <span role="cell" style={{ fontSize: 13, lineHeight: '19px', color: 'var(--text-secondary)', textWrap: 'pretty' } as React.CSSProperties}>

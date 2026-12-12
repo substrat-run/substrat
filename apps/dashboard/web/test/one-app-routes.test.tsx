@@ -2,6 +2,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { mockTeam } from '../src/lib/mock-live';
+import { settle } from './settle';
+import { buttons, disabled } from './wa';
 
 vi.mock('../src/lib/version', () => ({ APP_VERSION: 'test', APP_SHA: 'test' }));
 vi.mock('../src/lib/mock', async (importOriginal) => ({ ...(await importOriginal<typeof import('../src/lib/mock')>()), DEV_MOCK: true }));
@@ -41,6 +44,7 @@ afterEach(() => {
 const open = async (path: string) => {
   window.history.replaceState(null, '', path);
   await act(async () => root.render(<App />));
+  await settle();
 };
 const text = () => container.textContent ?? '';
 const headings = () => [...container.querySelectorAll('h2')].map((h) => h.textContent);
@@ -71,6 +75,21 @@ describe('every link to an app or a vertical lands on the one object', () => {
     expect(text()).toContain('← All apps');
     expect(text()).toContain('Installed here:');
     expect(container.querySelector('[data-environment]')?.getAttribute('data-environment')).toBe('prod');
+  });
+
+  it('the promote buttons on the app’s page are held until the new list has come', async () => {
+    await open('/acme/verticals/acme%2Fhelpdesk');
+    const toProd = () => buttons(container).filter((b) => b.textContent?.trim() === '→ prod');
+    const read = mockTeam.listDeployments!;
+    let come!: () => void;
+    const slow = vi.spyOn(mockTeam, 'listDeployments').mockImplementation(() => new Promise((done) => (come = () => void read().then(done))));
+    await act(async () => toProd().find((b) => !disabled(b))!.click());
+    await settle();
+    expect(toProd().every(disabled)).toBe(true);
+    slow.mockRestore();
+    await act(async () => come());
+    await settle();
+    expect(toProd().every(disabled)).toBe(false);
   });
 
   it('an install of the team’s own app is handed the app, and a listed install is not', async () => {

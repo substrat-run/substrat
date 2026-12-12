@@ -141,6 +141,8 @@ const door = workerDoor<Env>({
     // What the master may do here for a person, as this version declares it: the token is capped to it.
     delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),
   },
+  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).
+  refreshTokens: true,
 });
 
 /** The caller's scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */

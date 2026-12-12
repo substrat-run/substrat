@@ -338,7 +338,7 @@ function EmptyState({ reading }: { reading: Reading }) {
 
 /**
  * What the team's apps used of the platform, per day, and what it would cost at the platform's
- * price. Nothing is charged yet: like code reviews, the price is shown before it is billed.
+ * price. Usage over the free allowance is charged monthly from January 2027 (D-88).
  */
 export function PlatformUsage({ teamId, names }: { teamId: string; names: VerticalNames }) {
   const [period, setPeriod] = useState<Period>('30');
@@ -434,7 +434,7 @@ export function PlatformUsage({ teamId, names }: { teamId: string; names: Vertic
         {body}
         <p style={{ margin: '16px 0 0', fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.5 }}>
           What your apps used of the platform, priced at the platform's rate: database rows written and read, storage, requests, compute and Durable Object requests.
-          Nothing is charged yet, so you can see what usage would cost before it is billed.
+          Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged.
           {reading && reading.state !== 'not-read' ? ` ${reading.readDays} of ${reading.totalDays} days read${reading.lastReadAt ? `, last on ${reading.lastReadAt.slice(0, 10)}` : ''}.` : ''}
           {reading?.truncated ? ' Some request or storage figures were capped, so totals are a lower bound.' : ''}
         </p>

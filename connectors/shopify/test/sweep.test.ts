@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CommerceChange } from '@substrat-run/contracts';
+import { SHOPIFY_SAVE_EVERY_ROWS } from '../src/index.js';
 import { ROW_COST, ShopifyMock, type ShopifyMockOptions } from '../src/mock.js';
 import { SHOPIFY_ORDERS_PAGE, SHOPIFY_PRODUCTS_PAGE } from '../src/api.js';
 import { NOW, ORDERS, PRODUCTS, gid, line, order, product, variant } from './fixture.js';
@@ -196,6 +197,27 @@ describe('shopify sweep', () => {
     refuse = false;
     await w.sweep({ reconcileEveryMs: 0 });
     expect(removedIds()).toEqual(['13', '11']);
+  });
+
+  it('goes on with a reconcile round where the pass left it, and saves where the walk is part-way through', async () => {
+    const products = Array.from({ length: 250 }, (_, i) => product(4000 + i, new Date(Date.UTC(2026, 10, 1, 10, 0, i)).toISOString().replace('.000Z', 'Z')));
+    const mock = new ShopifyMock({ products, orders: [], now: () => NOW });
+    const at: Promise<string | null | undefined>[] = [];
+    w = await world(mock, { onLand: () => void at.push(w!.binding().then((b) => b.lastSync?.products.at)) });
+    await w.bind();
+    await w.sweep();
+    // What a pass that died while landing the 26th record would leave behind.
+    expect([await at[0], await at[SHOPIFY_SAVE_EVERY_ROWS]]).toEqual([undefined, `2026-11-01T10:00:${SHOPIFY_SAVE_EVERY_ROWS - 1}.000Z`]);
+
+    mock.products.splice(mock.products.findIndex((p) => p.id === gid('Product', 4249)), 1);
+    const removed = () => w!.landed.filter((c) => c.change === 'removed').map((c) => (c as { productId: string }).productId);
+    // Three batches, one a pass: the deleted product is in the last.
+    for (const expected of [[], [], ['4249']]) {
+      await w.sweep({ reconcileEveryMs: 0, reconcileChunksPerSync: 1 });
+      expect(removed()).toEqual(expected);
+    }
+    expect((await w.binding()).lastSync).toMatchObject({ reconciledAt: expect.any(String) });
+    expect((await w.binding()).lastSync?.reconciling).toBeUndefined();
   });
 
   it('walks orders again from the start, once, when the app is given read_all_orders', async () => {

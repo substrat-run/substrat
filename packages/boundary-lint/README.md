@@ -38,7 +38,7 @@ the only thing that can tell them apart, which is why this is a linter and not a
 |---|---|
 | **R1** star topology | an engine never imports another `@substrat-run/engine-*` |
 | **R2** no raw access | module code imports no `better-sqlite3`, no adapters, no `node:*` — data access is `ctx.sql` only |
-| **R3** no network | module code never calls `fetch()` or imports an HTTP client |
+| **R3** no network | module code never calls `fetch()` or imports an HTTP client. The app's connector file, the module `substrat.connectors` names, calls the `fetch` its context hands it, and never the global one |
 | **R4** spine is sacred | module operations never *write* `_substrat_*` tables (reads are fine — timelines are projections); a generated migration may explicitly mark a permission-tuple revocation |
 | **R5** tables private | module code never references another module's tables in SQL |
 | **R6** no clock | module code never reads the wall clock (`new Date()`, `Date.now()`) — the operation's instant is `ctx.now()` |
@@ -46,6 +46,7 @@ the only thing that can tell them apart, which is why this is a linter and not a
 | **R8** no `SELECT *` | an **engine** never reads with a star — a read names its columns, so the shape it publishes is its schema's rather than its table's |
 | **R12** one list parameter | module code never writes `IN (${…})` with one `?` per value — a Durable Object refuses the 101st bound parameter, so a list goes in as ONE JSON array with `inList(values)` from `@substrat-run/contracts` |
 | **R13** guarded CSV | module code never writes CSV by joining cells with `','` itself — a spreadsheet runs a cell starting with `=`, `+`, `-` or `@` as a formula, quoted or not, so a file goes through `csvTable(header, rows)` from `@substrat-run/contracts` |
+| **R14** client calls | an app's pages call its own API through the client generated from its model: a `fetch`, `new WebSocket` or `new EventSource` to a literal `/api…` is refused in an app that declares `substrat.client`, and a warning in one that does not. A call the client cannot make opts out in a `boundary-lint-allow R14 <reason>` … `boundary-lint-end R14` block that says why |
 
 **Module code** is everything reachable from a `ModuleRegistration` — operations and
 consumers. Composition roots (`server.ts`, `seed.ts`, `worker.ts`, …) are harness, and are

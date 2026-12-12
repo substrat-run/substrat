@@ -1,5 +1,11 @@
 # @substrat-run/docs
 
+## 0.1.48
+
+### Patch Changes
+
+- a595ebf: Billing says that usage over the free allowance is charged monthly to the card on file, from January 2027, and that nothing before that is charged.
+
 ## 0.1.47
 
 ### Patch Changes

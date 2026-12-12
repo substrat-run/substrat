@@ -1,5 +1,221 @@
 # @substrat-run/builder
 
+## 0.19.1
+
+### Patch Changes
+
+- befc484: An app the studio builds calls its API through a client generated from its model, and its pages stay current with @substrat-run/app-client, in the preview as when deployed.
+- 7b1da1e: The platform's build re-emits a declared browser client from the release's source and refuses the release when it differs or is missing (D-95).
+- Updated dependencies [befc484]
+- Updated dependencies [7b1da1e]
+- Updated dependencies [f700a10]
+- Updated dependencies [e9227d4]
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [b7f9408]
+- Updated dependencies [87aaf44]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [b6ef1ab]
+- Updated dependencies [882e9e1]
+- Updated dependencies [1b7ac14]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [5fd620e]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [817a1f5]
+- Updated dependencies [fe62bde]
+- Updated dependencies [f370abb]
+- Updated dependencies [5e57633]
+- Updated dependencies [49ab03a]
+- Updated dependencies [e4bda66]
+  - @substrat-run/builder-workspace@0.14.38
+  - @substrat-run/cli@0.91.0
+  - @substrat-run/control-plane-api@0.263.0
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/kernel@0.263.0
+  - @substrat-run/adapter-cloudflare@0.263.0
+  - @substrat-run/builder-generator@0.12.74
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/model-providers@0.6.42
+
+## 0.19.0
+
+### Minor Changes
+
+- 028d439: D-94: a person an app lets build for one scope builds and installs their plugin from the studio. The dialog shows what the built version does, against the version it replaces, and installs only what was confirmed. Where the workspace lacks something the plugin needs, it names it and who adds it. The review itself is one component of the shared library, which any screen that installs an app can draw. Such a person sees the place they build for, and no team menu, app import or preview.
+- 028d439: D-94: a person an app lets build for one scope gets a studio workspace of that scope's own. An allowed answer to `studioBuilder` carries `place`: the tenant holding the scope, the app serving it, and the contracts it offers, which are all a plugin built there may use.
+
+### Patch Changes
+
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [99199b7]
+- Updated dependencies [7fbd5f8]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+- Updated dependencies [028d439]
+- Updated dependencies [7aee94d]
+- Updated dependencies [e9d0590]
+  - @substrat-run/kernel@0.262.0
+  - @substrat-run/adapter-cloudflare@0.262.0
+  - @substrat-run/contracts@0.256.0
+  - @substrat-run/control-plane-api@0.262.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.37
+  - @substrat-run/cli@0.90.1
+  - @substrat-run/model-providers@0.6.41
+  - @substrat-run/builder-generator@0.12.73
+
+## 0.18.0
+
+### Minor Changes
+
+- 2eedf53: D-94: reaping a scope deletes the studio workspace kept for the people its app let build there: the source and its repositories, the sandboxes and the chats. It is the last step before the directory ends the scope, after the scope can no longer be restored. While a turn or a build runs in the workspace, or the studio cannot be reached, the reap is refused before it backs up or wipes anything. A scope nobody was ever let in to build for has no workspace, and is reaped without asking the studio. A reap asked again with a backup after an earlier try was cut short still takes no second one, and its refusal now names the backup the earlier try stored. The dashboard's Delete and Retire then finish with that backup instead of failing.
+
+### Patch Changes
+
+- Updated dependencies [59da625]
+- Updated dependencies [1bf98cb]
+- Updated dependencies [75c84cd]
+- Updated dependencies [139c10c]
+- Updated dependencies [38662bd]
+- Updated dependencies [b2e6275]
+- Updated dependencies [7b4f0dc]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [dedb9ef]
+- Updated dependencies [b2e6275]
+- Updated dependencies [bd96d2b]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [35d913f]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [7176ba5]
+- Updated dependencies [29a4cf1]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [95b850d]
+- Updated dependencies [7124849]
+- Updated dependencies [2eedf53]
+- Updated dependencies [a595ebf]
+- Updated dependencies [7b57e9a]
+- Updated dependencies [7885317]
+- Updated dependencies [bd96d2b]
+  - @substrat-run/kernel@0.261.0
+  - @substrat-run/adapter-cloudflare@0.261.0
+  - @substrat-run/control-plane-api@0.261.0
+  - @substrat-run/contracts@0.255.0
+  - @substrat-run/cli@0.90.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.36
+  - @substrat-run/model-providers@0.6.40
+  - @substrat-run/builder-generator@0.12.72
+
+## 0.17.0
+
+### Minor Changes
+
+- 00060eb: D-94: a person an app lets build in a scope pushes with a scope-builder credential (`mintScopeBuilderToken`, `scopeBuilderTokenAuth`), handed to the studio with the app's `allowed` answer. It reaches only the deploy routes, and a push is refused before anything is published unless it is a plugin whose every use the app serving the scope offers, it names no other app (`calls`, `people`) and imports no events by name, and an app already registered was recorded as built for that scope (`scopeBuildRefusal`). The directory records that scope on the app (`builtForScope`). Which app it may push, and that the scope is an active one, is judged before the build starts too (`scopePushTarget`), the directory refuses a registration for one scope on an app not recorded as built for it, and the build's source is kept in the scope's own studio workspace (`BUILT_FOR_SCOPE_HEADER`, the optional `builtForScope` of `SourceBuildService`), so a refused push changes no source of the tenant's.
+
+### Patch Changes
+
+- cd15762: A push that asks for an accepted build is accepted whatever the size of its source: the control plane streams the snapshot to the builder, which keeps it as it arrives. Before, a source over 8 MiB encoded was built while the push waited. `SourceBuildService` gains the optional `acceptStream`.
+- 1240470: An accepted build keeps whose push it is: its release is recorded in the audit log as the pusher's, not the builder's. A push by someone who may build for one scope alone is now accepted too, and judged within that scope's bounds when it is published. Such a build starts within two minutes of the push, as one that is waited for does, or ends asking for a new push. `SourceBuildService.accept` and `acceptStream` take the push (`SourcePush`), and the control plane API takes `serviceActor`.
+- 85cfd75: Overlapping pushes of one team no longer run the builder out of memory: a build lets go of its source once the container has it, and sources are read one at a time.
+- cd15762: An accepted build whose release the control plane refuses as a conflict ends at once with that answer instead of being handed over four more times, and a release whose version label another build has already published is refused as one before anything is uploaded.
+- c334e0d: `model.json`, `openapi.json` and `asyncapi.json` write a nullable field one way whatever zod your lockfile resolves, and a release whose files carry the other spelling is no longer refused or counted as a breaking change. The first push of a new `npm create substrat` project works again.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [f666521]
+- Updated dependencies [f633fe3]
+- Updated dependencies [393f0b7]
+- Updated dependencies [a325431]
+- Updated dependencies [964b962]
+- Updated dependencies [841b22d]
+- Updated dependencies [ee65aed]
+- Updated dependencies [cd15762]
+- Updated dependencies [0e2dbbe]
+- Updated dependencies [6a3ead3]
+- Updated dependencies [5e7e2de]
+- Updated dependencies [80065ec]
+- Updated dependencies [5a8a1cb]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [3a3110e]
+- Updated dependencies [8c78b04]
+- Updated dependencies [831784f]
+- Updated dependencies [964b962]
+- Updated dependencies [99644ce]
+- Updated dependencies [d7003e9]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [98c2d06]
+- Updated dependencies [a972a9d]
+- Updated dependencies [cd15762]
+- Updated dependencies [1159002]
+- Updated dependencies [ce2b854]
+- Updated dependencies [847ae35]
+- Updated dependencies [21ae836]
+- Updated dependencies [195d1ac]
+- Updated dependencies [415223a]
+- Updated dependencies [676c789]
+- Updated dependencies [dfd0f83]
+- Updated dependencies [d02dea8]
+- Updated dependencies [56e2624]
+- Updated dependencies [ca65733]
+- Updated dependencies [964b962]
+- Updated dependencies [b5437b5]
+- Updated dependencies [b5437b5]
+- Updated dependencies [b5437b5]
+- Updated dependencies [c334e0d]
+- Updated dependencies [009a25d]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [5887016]
+- Updated dependencies [973c160]
+- Updated dependencies [34680c0]
+- Updated dependencies [f9fe0b4]
+- Updated dependencies [ca86112]
+- Updated dependencies [1159002]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [1aec389]
+- Updated dependencies [b5437b5]
+- Updated dependencies [964b962]
+- Updated dependencies [00060eb]
+- Updated dependencies [b5437b5]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [9c1ea2b]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+- Updated dependencies [a6510fd]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/control-plane-api@0.260.0
+  - @substrat-run/kernel@0.260.0
+  - @substrat-run/adapter-cloudflare@0.260.0
+  - @substrat-run/cli@0.89.0
+  - create-substrat@0.21.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.35
+  - @substrat-run/model-providers@0.6.39
+  - @substrat-run/builder-generator@0.12.71
+
 ## 0.16.34
 
 ### Patch Changes

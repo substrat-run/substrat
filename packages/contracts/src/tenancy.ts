@@ -322,8 +322,16 @@ export const scope = z.object({
    * `provisionedVersionId`, and it counts only while `versionId` EQUALS that receipt. Anything
    * else (null, an older version, or absent from a host that predates it) reads as unknown: the
    * binding-shape gate then counts every such shape of the version as bound.
+   *
+   * App contracts step 5b: `contracts` is the contract bindings that reconcile delivered to the scope,
+   * one line per (calling install, contract); absent for none. It is compared with the directory's
+   * list now, so an install whose bindings moved since is reconciled again.
    */
-  boundShapes: z.object({ versionId: z.string().min(1), types: z.array(z.string().min(1)) }).nullish(),
+  boundShapes: z.object({
+    versionId: z.string().min(1),
+    types: z.array(z.string().min(1)),
+    contracts: z.array(z.string().min(1)).optional(),
+  }).nullish(),
   // The scope's migration state: the count of applied (module, version) pairs,
   // as a string. Written host-side after migrations apply — never caller-supplied.
   // '0' means "provisioned, nothing applied yet". Comparing it against the host's

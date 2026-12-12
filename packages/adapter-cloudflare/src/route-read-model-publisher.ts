@@ -396,7 +396,7 @@ const REFUSED_ROUTE_SQL = `SELECT h.region, s.jurisdiction FROM hostnames h
 
 /**
  * The read model's own key for an entry: `h:<hostname>` for a route, `v:<slug>` for a policy,
- * `c:<tenant>/<caller scope>/<caller vertical>/<target>` for a peer-call answer, `m:…` for the teams
+ * `c:<tenant>/<caller scope>/<caller vertical>/<target>[/<named scope>]` for a peer-call answer, `m:…` for the teams
  * of a login (`loginTeamsEntryKey`).
  */
 export type RouteReadModelKey = `h:${string}` | `v:${string}` | `c:${string}` | `m:${string}`;
@@ -405,13 +405,14 @@ export const peerCallEntryKey = (k: PeerCallKey): RouteReadModelKey => `c:${peer
 /** A `c:` key back into what it is keyed by; undefined for one this code did not write. */
 function peerCallKeyOf(key: string): PeerCallKey | undefined {
   const parts = key.slice(2).split('/');
-  if (parts.length !== 4 || parts.some((p) => p === '')) return undefined;
+  if ((parts.length !== 4 && parts.length !== 5) || parts.some((p) => p === '')) return undefined;
   try {
     return {
       tenantId: parts[0]!,
       callerScopeId: parts[1]!,
       callerVertical: decodeURIComponent(parts[2]!),
       vertical: decodeURIComponent(parts[3]!),
+      ...(parts[4] === undefined ? {} : { scopeId: parts[4] }),
     };
   } catch {
     return undefined;
@@ -711,7 +712,9 @@ export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null 
   if (key.startsWith('c:')) {
     const peer = peerCallKeyOf(key);
     if (!peer) return null;
-    return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical));
+    return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical, {
+      ...(peer.scopeId === undefined ? {} : { scopeId: peer.scopeId }),
+    }));
   }
   if (key.startsWith('v:')) {
     const r = sql.exec(SERVING_POLICY_SQL, key.slice(2)).toArray()[0] as Record<string, unknown> | undefined;

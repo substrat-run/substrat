@@ -1,0 +1,79 @@
+---
+id: K-79
+date: 2026-12-11
+layer: kernel
+title: "A release that changes the database is served only after the data it migrates is copied"
+status: accepted
+aliases: []
+amends: ["K-33", "D-37"]
+tracking: ["#286", "#3314"]
+---
+
+# K-79 — A release that changes the database is served only after the data it migrates is copied
+
+> **Decided by the owner on 2026-12-11**, as item 6 of that day's list: "Jag godkänner 1-22" ("I approve
+> 1 to 22"). The item asked four questions, and each was answered as proposed: a failed copy refuses the
+> release, the people who may acknowledge the database change may release without a copy, the copy is a
+> backup in the platform's own store, and it is kept for 30 days.
+
+**The copy comes before the new code.** K-33 and D-37 serve a promoted version first and then move the
+installs onto it. The copy of each install was part of that second half, so it was read through code that was
+already replaced, and one that failed left the version live with no copy. Now the order is: every gate, the
+copies, the channel, the serve, the installs.
+
+**A copy that fails refuses the release.** Nothing is changed: prod names the version it named, the old code
+runs, and no acknowledgement is recorded. If one install of several cannot be copied, the release stops
+there. The copies already taken keep their ordinary end.
+
+**A person may release without a copy.** `acknowledge.withoutCopy`, `--without-copy` in the CLI. It is open to
+whoever may acknowledge the database change, and to nobody else. It acknowledges nothing but the missing copy:
+the migration itself is still acknowledged against its review. It is recorded on the promote's audit row, with
+who gave it, beside the other acknowledgements. An automatic release never carries it, so a release from CI
+whose copy fails is red.
+
+**Only a version that changes the database is copied for.** That is judged against the code each install
+runs, never against the version its record names. A record that stayed behind would make every release look
+like a database change. A prod channel that moved ahead of a failed serve would hide a real one. A running version that
+cannot be read counts as another database, since nothing says the data would be left as it is.
+
+**A version that would be refused gets no copy.** Every gate the promote has is asked first, and asked again
+by the promote itself, since copying takes time and something may have changed meanwhile.
+
+**The copy is a backup in the platform's store**: paged, sealed per person, and restorable at any size into
+the install it came from or another of the team's. Two kinds of install keep the fork K-33's order took, now
+before the serve: one pinned to a jurisdiction, whose data may not enter the platform's global bucket
+(K-32), and one on a control plane that has no backup store.
+
+**It is kept for 30 days, and that end belongs to this copy alone.** It is filed before the first page of the
+copy is stored, so a copy cut off half-way goes too. A backup a person took, and the copy a reap leaves, have
+no end and are never reached by the pass that deletes ended copies. Their rule is the window an operator
+chooses (#557).
+
+## What does not change
+
+- **The point-in-time bookmark** K-33 takes right before an install migrates stays the first-hours
+  backout. It also covers what this copy cannot: the writes between the copy and the migration.
+- **A listed app's installs get no copy at a release** (K-65). They got none before.
+- **An embedded app**, whose code is the host's own and not served in place, keeps the host's snapshot.
+- Attachments are not in the copy, as they are in no backup.
+
+## Why
+
+**A safety copy taken after the fact is not one.** It exists for the release that goes wrong, and the old
+order took it through the code of that release, or through none. When it failed, the only honest message was
+that the version was live and no copy existed.
+
+**Refusing is the cheap mistake.** A release that waits an hour costs an hour. One that loses data with no
+copy costs the data. The person who cannot wait has a way through, and the record says they took it.
+
+**A fork cannot be what a large install falls back to.** It lives in the app's own script, is written by the
+app's running code, and comes back only through a single file that a large install does not fit in. It also
+counts as one more scope for every pass that visits them. A backup has none of those limits and costs only its
+storage.
+
+## What it costs
+
+A release that changes the database takes longer, by the time it takes to copy each install in turn. A scope
+store past one request's budget (300 pages or 20 seconds, D-69) cannot be copied inside the promote, so the
+release is refused and goes on only without a copy. Moving the copies to a job is the next step, when an app
+needs it.

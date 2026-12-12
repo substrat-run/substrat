@@ -1,7 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
-import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
+import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import type { ScopeId, TenantId, SweepRunsPayload } from '@substrat-run/contracts';
 import type {
+  CADENCE_DUE_BY_ALARM,
   ExecutorDrainReport,
   JobDriveReport,
   JobRun,
@@ -96,7 +97,8 @@ export type ScopeSweepOutcome = ScopeSweepReport | { error: string };
  * directory read on a CP-less host (#461); none of it needs a platform actor.
  */
 export interface ScopeSweepHost {
-  drainDue(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDrainReport>;
+  /** K-69: `alarmRunsRetries`, the pass leaves the scope's executor retries to its alarm where it agrees. A host older than it ignores it. */
+  drainDue(tenantId: TenantId, scopeId: ScopeId, options?: { readonly alarmRunsRetries?: true }): Promise<ExecutorDrainReport>;
   /**
    * #1713: whether the scope's lifecycle holds its work — the ONE gate a pass asks before any
    * phase, so a held scope is skipped whole rather than refused phase by phase. Optional so a
@@ -128,10 +130,12 @@ export interface ScopeSweepHost {
   enqueueSweepRuns?(scopeId: ScopeId, payload: SweepRunsPayload): Promise<unknown>;
   /** #1232: declared freshness expectations + their evaluator — optional, like the two above. */
   registeredFreshness?(): FreshnessRegistration[];
+  /** K-69: `alarmRunsFreshness`, the pass leaves the scope's checks to its alarm where it agrees. A host older than it ignores it. */
   checkFreshness?(
     moduleId: FreshnessRegistration['moduleId'],
     tenantId: TenantId,
     scopeId: ScopeId,
+    options?: { readonly alarmRunsFreshness?: true },
   ): Promise<FreshnessReport>;
 }
 
@@ -206,6 +210,14 @@ export interface ScopeSweeperDo {
    * once a pass of this sweeper said it can (`ScheduleTick.alarmRunsDue`).
    */
   runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
+  /**
+   * K-69 (#3540): whether this sweeper's pass leaves a scope's due work to the scope's own alarm, as
+   * every pass of this version does (`alarmRunsPurges`, `alarmRunsDue`, and `alarmRunsCadence` where
+   * the deployment says so). A scope asks before it takes that work at provision rather than at its
+   * first pass. A sweeper from before this has no such method, and its pass may still run the work
+   * itself, so the scope waits for a pass to say so instead.
+   */
+  leavesDueWorkToScopes(): boolean;
 }
 
 /**
@@ -272,6 +284,12 @@ export interface ScopeSweeperDo {
  *   such schedule, job runs need `runJobs` on the pass.
  *   After that the pass is the net: it re-arms each scope's alarm and still runs cadence schedules
  *   and executor retries, so `intervalMs` remains their latency.
+ * - With `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
+ *   from the alarm too, its cadence after its last run, once a pass has reached the scope. Executor
+ *   retries stay the pass's.
+ * - "Once a pass has reached the scope" is also met at its provision and at every reconcile, when
+ *   the bundle registers the vertical's own host and this sweeper says it leaves the work to scopes
+ *   (`leavesDueWorkToScopes`): the scope then arms its alarm itself, as that pass would (K-69).
  */
 export function defineScopeSweeperDO<Env>(
   config: ScopeSweeperDoConfig<Env>,
@@ -342,6 +360,10 @@ export function defineScopeSweeperDO<Env>(
       return this.#runScopeAlarm(tenantId, scopeId, true);
     }
 
+    leavesDueWorkToScopes(): boolean {
+      return true;
+    }
+
     async #runScopeAlarm(tenantId: TenantId, scopeId: ScopeId, schedules: boolean): Promise<ScopePurgeAnswer> {
       const t = parseId<TenantId>(tenantId, 'tenantId');
       const s = parseId<ScopeId>(scopeId, 'scopeId');
@@ -350,6 +372,7 @@ export function defineScopeSweeperDO<Env>(
       }
       return runScopeDueWork(config.host(this.env), t, s, schedules, {
         versionId: config.versionId?.(this.env) ?? null,
+        cadence: cadenceDueByAlarm(this.env),
         kickPlatformDrain: () => this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, t, s)).catch(() => {})),
       });
     }
@@ -424,7 +447,9 @@ export function defineScopeSweeperDO<Env>(
           let needsPlatformDrain = false;
           if (config.drainRetries !== false) {
             try {
-              const r = await host.drainDue(tenantId, scopeId);
+              // K-69: the scope's alarm takes the retries where the scope agrees, and this pass the
+              // first attempts; a host older than the option drains every one, as before.
+              const r = await host.drainDue(tenantId, scopeId, { alarmRunsRetries: true });
               // #3365: a delivery this pass routed is the platform's to run, and one it left for
               // want of room waits for a drain to make it. Either asks for the drain now: before
               // this, only a schedule's intent did, and routed deliveries waited for the 15-minute sweep.
@@ -485,6 +510,8 @@ export function defineScopeSweeperDO<Env>(
                 // #3540: and `runScopeDue`, so a `due: 'event'` schedule that has run under that form
                 // is left to the scope's alarm too, which this pass only arms.
                 alarmRunsDue: true,
+                // K-69: and its ordinary schedules, where the deployment puts those on the alarm.
+                ...(cadenceDueByAlarm(this.env) ? { alarmRunsCadence: true as const } : {}),
               });
               if (r.fired > 0 || r.failed > 0) touched = true;
               report.schedules.fired += r.fired;
@@ -531,7 +558,8 @@ export function defineScopeSweeperDO<Env>(
             const freshRegs = host.registeredFreshness().filter((r) => r.freshness.length > 0);
             if (freshRegs.length > 0) {
               try {
-                const r = await host.checkFreshness(freshRegs[0]!.moduleId, tenantId, scopeId);
+                // K-69: the scope's alarm takes the checks where the scope agrees; then this records nothing.
+                const r = await host.checkFreshness(freshRegs[0]!.moduleId, tenantId, scopeId, { alarmRunsFreshness: true });
                 for (const check of r.checks) {
                   passRuns.push({
                     kind: 'freshness',
@@ -573,6 +601,12 @@ export function defineScopeSweeperDO<Env>(
   };
 }
 
+/** The kernel's `CADENCE_DUE_BY_ALARM`, written out: this module ships with every vertical and imports no runtime code from it. */
+const CADENCE_ON_ALARM: typeof CADENCE_DUE_BY_ALARM = 'alarm';
+/** K-69 (#3540): whether the deployment runs ordinary schedules from each scope's own alarm. */
+const cadenceDueByAlarm = (env: unknown): boolean =>
+  (env as { SUBSTRAT_CADENCE_DUE?: string }).SUBSTRAT_CADENCE_DUE === CADENCE_ON_ALARM;
+
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /**
@@ -596,20 +630,38 @@ export async function runScopeDueWork(
   t: TenantId,
   s: ScopeId,
   schedules: boolean,
-  options: { versionId: string | null; kickPlatformDrain: () => void },
+  /** `cadence`: the deployment puts ordinary schedules on the alarm as well (`CADENCE_DUE_BINDING`). */
+  /**
+   * `retries`: a pass left the scope's executor retries to its alarm (`PurgeAlarmState.retries`).
+   * `freshness`: and its freshness checks (`PurgeAlarmState.freshness`).
+   */
+  options: { versionId: string | null; kickPlatformDrain: () => void; cadence?: boolean; retries?: boolean; freshness?: boolean },
 ): Promise<ScopePurgeAnswer> {
   if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
   const answer = { ran: 0, failed: 0, skipped: 0 };
   let heldBy: string | null = null;
   let purgeRequests = 0;
   let needsPlatformDrain = false;
+  // K-69: the executor retries now due, drained as a pass drains them, with every due first attempt
+  // beside them. A delivery routed to the platform, or one waiting for room, asks for its drain.
+  if (options.retries) {
+    try {
+      const r = await host.drainDue(t, s);
+      answer.ran += r.delivered;
+      answer.failed += r.retrying + r.deadLettered;
+      if ((r.routedToPlatform ?? 0) > 0 || (r.awaitingRoom ?? 0) > 0) needsPlatformDrain = true;
+    } catch {
+      answer.failed += 1;
+    }
+  }
   const passAt = new Date().toISOString();
   const passRuns: SweepRunsPayload['entries'] = [];
-  const alarmed = (x: { purge?: unknown; due?: string }) => Boolean(x.purge) || (schedules && x.due === 'event');
+  const alarmed = (x: { purge?: unknown; due?: string }) => Boolean(x.purge) || (schedules && (options.cadence === true || x.due === 'event'));
   for (const reg of host.registeredSchedules().filter((r) => r.schedules.some(alarmed))) {
     try {
       const r = await host.runDueSchedules(reg.moduleId, t, s, {
         ...(schedules ? { dueAlarm: true as const } : { purgeAlarm: true as const }),
+        ...(schedules && options.cadence ? { alarmRunsCadence: true as const } : {}),
         earlierPurgeRequests: purgeRequests,
       });
       answer.ran += r.fired;
@@ -647,6 +699,27 @@ export async function runScopeDueWork(
       answer.failed += 1;
     }
   }
+  // K-69: the freshness verdicts, judged as a pass judges them, once for the scope; a recorded one is work done.
+  if (options.freshness && host.registeredFreshness && host.checkFreshness) {
+    const freshRegs = host.registeredFreshness().filter((r) => r.freshness.length > 0);
+    if (freshRegs.length > 0) {
+      try {
+        const r = await host.checkFreshness(freshRegs[0]!.moduleId, t, s);
+        answer.ran += r.checks.length;
+        for (const check of r.checks) {
+          passRuns.push({
+            kind: 'freshness',
+            eventType: check.eventType,
+            outcome: check.outcome,
+            at: passAt as SweepRunsPayload['entries'][number]['at'],
+            observedAt: check.observedAt as SweepRunsPayload['entries'][number]['observedAt'],
+          });
+        }
+      } catch {
+        answer.failed += 1;
+      }
+    }
+  }
   if (passRuns.length > 0 && host.enqueueSweepRuns) {
     try {
       await host.enqueueSweepRuns(s, { version: options.versionId, entries: passRuns.slice(0, 64) });
@@ -660,11 +733,5 @@ export async function runScopeDueWork(
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */
 export async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-  const platform = env as { CONTROL_PLANE_URL?: string; PLATFORM_SECRET?: string };
-  if (!platform.CONTROL_PLANE_URL || !platform.PLATFORM_SECRET) return;
-  await fetch(new URL('/internal/drain-scope', platform.CONTROL_PLANE_URL), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: platform.PLATFORM_SECRET },
-    body: JSON.stringify({ tenantId, scopeId, platformRequests: true, exports: false }),
-  });
+  await scopePromptOf(env as ScopePromptEnv)?.({ tenantId, scopeId, platformRequests: true, exports: false });
 }

@@ -55,9 +55,9 @@ export interface NeedsSetup {
 export type Identity = Session | NeedsSetup | null;
 
 export async function me(): Promise<Identity> {
-  const res = await fetch('/api/me', { credentials: 'same-origin' });
-  if (!res.ok) return null;
-  const body = (await res.json()) as Session | NeedsSetup;
+  // Any refusal but a 401 is read as nobody too, as before the client had the read.
+  const body = await api.me<Session>().catch(() => null);
+  if (!body) return null;
   return 'principal' in body
     ? body
     : { status: 'needs-setup', firstSignInOpen: body.firstSignInOpen === true, ownerAddressReserved: body.ownerAddressReserved === true };
@@ -68,12 +68,14 @@ export async function me(): Promise<Identity> {
  * Throws with the status so the screen can tell "sign in first" (401) from a dead link (400).
  */
 export async function claimOwner(token: string): Promise<void> {
+  // boundary-lint-allow R14 the owner claim is the host's door (#925), not a declared operation
   const res = await fetch('/api/claim-owner', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ token }),
   });
+  // boundary-lint-end R14
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { detail?: string; error?: string } | null;
     throw Object.assign(new Error(body?.detail ?? body?.error ?? `${res.status}`), { status: res.status });
@@ -230,7 +232,9 @@ export interface AssistantStatus {
  * `desk:configure` is what authorises this, exactly as for the failures it wraps.
  */
 export async function assistantStatus(): Promise<AssistantStatus> {
+  // boundary-lint-allow R14 the assistant's status is a harness route (harness/assistant-status.ts): which model answers is the host's fact, not the model's
   const res = await fetch('/api/assistant/status', { credentials: 'same-origin' });
+  // boundary-lint-end R14
   const text = await res.text();
   const body: unknown = text ? JSON.parse(text) : null;
   if (!res.ok) throw new ApiError(res.status, problemDetail(body) ?? res.statusText, body);
@@ -240,10 +244,12 @@ export async function assistantStatus(): Promise<AssistantStatus> {
 export async function refreshKbSource(
   sourceId: string,
 ): Promise<{ added: number; updated: number; unchanged: number }> {
+  // boundary-lint-allow R14 the source refresh is a harness route that fetches the source, which module code may not do
   const res = await fetch(`/api/kb/sources/${encodeURIComponent(sourceId)}/refresh`, {
     method: 'POST',
     credentials: 'same-origin',
   });
+  // boundary-lint-end R14
   const text = await res.text();
   const body: unknown = text ? JSON.parse(text) : null;
   if (!res.ok) throw new ApiError(res.status, problemDetail(body) ?? res.statusText, body);

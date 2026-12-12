@@ -1,5 +1,6 @@
 import { defineScopeDO } from '../../../packages/adapter-cloudflare/src/scope-do.js';
 import { CloudflareScopeHost } from '../../../packages/adapter-cloudflare/src/host.js';
+import { STORE_PROOF_CONFIRM_PATH, storeProofConfirmBody } from '@substrat-run/contracts';
 import {
   SCOPE_TYPE_CLINIC_ROLE,
   SCOPE_TYPE_MODULES,
@@ -33,6 +34,12 @@ const roles = [SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_RECORD_ROLE].map((key) => ({ k
 
 export default {
   async fetch(request: Request, env: { SCOPE: DurableObjectNamespace }): Promise<Response> {
+    // The router's ask whether a proof is live, answered by the host as vertical-host's route does.
+    if (new URL(request.url).pathname === STORE_PROOF_CONFIRM_PATH) {
+      const { scopeId, ...proof } = storeProofConfirmBody.parse(await request.json());
+      const confirmed = await hostFor(env).storeProofConfirmLocal(scopeId, proof).then(() => true, () => false);
+      return confirmed ? Response.json({ confirmed }) : new Response(null, { status: 403 });
+    }
     const ask = (await request.json()) as Ask;
     if (ask.do === 'raw') {
       return fetch('https://store.substrat.internal/invoke', {

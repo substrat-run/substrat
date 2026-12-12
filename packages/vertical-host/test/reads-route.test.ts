@@ -174,5 +174,42 @@ describe('POST /api/reads', () => {
     expect(() => appWith({ reads: true }, (app) => app.post('/api/reads', (c) => c.text('mine')))).toThrow(/registered before/);
     const clash = { 'together/add': { http: { method: 'POST', path: '/reads' } } };
     expect(() => mountOperations(new Hono(), clash, () => host.getScope(alice, t, s), { reads: true })).toThrow(/bound to POST/);
+    // GET there is the signal socket, so a read bound to it would never be reached.
+    const read = { 'together/count': { http: { method: 'GET', path: '/reads' } } };
+    expect(() => mountOperations(new Hono(), read, () => host.getScope(alice, t, s), { reads: true })).toThrow(/bound to GET \/reads/);
+  });
+});
+
+describe('GET /api/reads', () => {
+  const upgrade = { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' };
+  const watching = async (seen: { table?: unknown }) => {
+    const real = await host.getScope(alice, t, s);
+    return {
+      ...real,
+      watchReads: async (_request: Request, table: unknown) => {
+        seen.table = table;
+        return new Response(null, { status: 204 });
+      },
+    } as ScopeStub;
+  };
+
+  it('hands the host the reads a page may watch, and refuses what is not its own page', async () => {
+    const seen: { table?: unknown } = {};
+    // `together/count` has app code in front of it and `together/clock` sends a tag, so the batch answers
+    // neither and the socket leaves both out.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const app = appWith({ reads: true }, (a) => a.use('/api/count/*', async (_c, next) => next()), () => watching(seen));
+    warn.mockRestore();
+    expect((await app.request('/api/reads')).status).toBe(426);
+    expect((await app.request('http://app.test/api/reads', { headers: { ...upgrade, origin: 'http://elsewhere.test' } })).status).toBe(403);
+    expect((await app.request('http://app.test/api/reads', { headers: { ...upgrade, origin: 'http://app.test' } })).status).toBe(204);
+    expect(seen.table).toEqual({
+      'together/list': { paged: true, takesInput: false },
+      'together/refused': { paged: false, takesInput: false },
+      'together/noted': { paged: false, takesInput: false },
+    });
+    const plain = appWith();
+    const res = await plain.request('/api/reads', { headers: upgrade });
+    expect([res.status, res.headers.get('x-substrat-live')]).toEqual([501, 'poll']);
   });
 });

@@ -34,6 +34,7 @@ import {
   settleCrossingIn,
   tenantOwnerOf,
   type ClaimInput,
+  type ConnectionNamedBy,
   type ClaimNamespace,
   type ClaimOutcome,
   type ClaimRow,
@@ -99,6 +100,7 @@ import {
   directoryObjectExportConfigOf,
   exportsFrom,
   ensureDirectoryObjectExport,
+  expireDirectoryObjectExports,
   readDirectoryObjectExportState,
   runDirectoryObjectExport,
   type DirectoryObjectExportConfig,
@@ -120,7 +122,19 @@ import {
   type DirectorySummaryState,
 } from './directory-object-summary.js';
 import {
+  directoryObjectExportReaderOf,
+  DIRECTORY_OBJECT_RESTORE_REFUSED,
+  listTenantExports,
+  loadTenantExport,
+  readTenantExport,
+  type DirectoryObjectRestored,
+  type DirectoryObjectRestoreInput,
+  type ErasedSubject,
+  type ExportReader,
+} from './directory-object-restore.js';
+import {
   bookmarkBeforeSchema,
+  currentBookmark,
   directoryObjectBookmarksOn,
   listDirectoryObjectBookmarks,
   recordDirectorySchema,
@@ -163,7 +177,7 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected readonly sql: SqlStorage;
   protected readonly kernelSql: SwitchSql;
   /** The directory tables placed in this object: the only ones the dual-write may write (step 3b). */
-  private readonly placed: ReadonlySet<string>;
+  protected readonly placed: ReadonlySet<string>;
   /** D-78: the object's own export, or null when the deployment has not switched it on. */
   private readonly exportConfig: DirectoryObjectExportConfig | null;
   /** K-68: a tenant object's projection of its summary into the registry, or null where it is off. */
@@ -289,7 +303,10 @@ abstract class DirectoryObjectBase extends DurableObject {
   override async alarm(): Promise<void> {
     // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
     if (!this.exportConfig) clearDirectoryObjectExportDue(this.sql);
-    else await this.runExport(this.exportConfig);
+    else {
+      await this.runExport(this.exportConfig);
+      await expireDirectoryObjectExports(this.ctx.storage, this.exportIdentity(), this.exportConfig, Date.now());
+    }
     if (this.kind === 'tenant') {
       if (!this.summaryConfig) clearDirectorySummaryDue(this.sql);
       else await this.runSummaryProjection(this.summaryConfig);
@@ -522,6 +539,34 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
 export class TenantDirectoryDO extends DirectoryObjectBase {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env, 'tenant');
+  }
+
+  /** D-78: where this object's exports are read from, or null where no bucket is bound. */
+  private readonly exportReader: ExportReader | null = directoryObjectExportReaderOf(this.env);
+
+  /** D-78: this tenant's exports in the account, newest first. Reads only. */
+  async exports(owner: string, jurisdiction: Jurisdiction, tenantId: string): Promise<string[]> {
+    this.assertOwner(owner, jurisdiction, false);
+    return this.exportReader ? listTenantExports(this.exportReader, tenantId, jurisdiction) : [];
+  }
+
+  /**
+   * D-78: load one of this tenant's exports into this object (`directory-object-restore.ts`). The
+   * directory's staff door is the caller: it audits first, refuses a tenant cut over, and says which
+   * ledger number it has applied (`owedAbove`) and whom it has erased (`erased`).
+   */
+  async restoreExport(
+    owner: string, jurisdiction: Jurisdiction, tenantId: string, input: DirectoryObjectRestoreInput & { owedAbove: number; erased: readonly ErasedSubject[] },
+  ): Promise<DirectoryObjectRestored> {
+    this.assertOwner(owner, jurisdiction, false);
+    if (!this.exportReader) throw new Error(`${DIRECTORY_OBJECT_RESTORE_REFUSED}no bucket with exports is bound`);
+    const body = await readTenantExport(this.exportReader, tenantId, jurisdiction, input.key);
+    const undo = await currentBookmark(this.ctx.storage);
+    const loaded = this.tx(() => {
+      this.assertOwner(owner, jurisdiction, true);
+      return loadTenantExport(this.sql, body, this.placed, { force: input.force ?? false, owedAbove: input.owedAbove, erased: input.erased, nowMs: Date.now() });
+    });
+    return { key: input.key, capturedAt: body.capturedAt, ...loaded, undo };
   }
 
   /** Step 3d: a hostname's route read, per hostname, over this object's own hostnames, scopes and tenants. */
@@ -767,24 +812,34 @@ const isNamespace = (value: unknown): value is DurableObjectNamespace =>
 export function durableRegistryReads(env: unknown): {
   listTenants(query: RegistryTenantQuery): Promise<RegistryTenantPage>;
   hostnameClaim(hostname: string): Promise<{ hostname: string; tenantId: string; scopeId: string | null; state: 'leased' | 'confirmed'; claimedAt: string; confirmedAt: string | null } | null>;
+  /** The tenant a connection id or a minted mail tag is claimed for, or null. */
+  connectionTenant(by: ConnectionNamedBy): Promise<string | null>;
 } | null {
   const registry = Reflect.get(env as object, 'DIRECTORY_REGISTRY');
   if (!isNamespace(registry)) return null;
   const stub = registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>);
-  const tenantPrefix = tenantOwnerOf('');
   return {
     listTenants: async (query) => (await stub.listTenantSummaries(query)) as RegistryTenantPage,
     hostnameClaim: async (hostname) => {
-      const claim = (await stub.readClaim('hostname', hostname)) as ClaimRow | null;
-      if (!claim || claim.state === 'tombstone' || !claim.holder.startsWith(tenantPrefix)) return null;
-      // A lease that ran out is nobody's (`directory-crossing.ts`), though its row stays until the next claim.
-      if (claim.state === 'leased' && (claim.leaseUntil === null || claim.leaseUntil <= new Date().toISOString())) return null;
-      return {
-        hostname, tenantId: claim.holder.slice(tenantPrefix.length), scopeId: claim.scopeId, state: claim.state,
+      const claim = liveClaim((await stub.readClaim('hostname', hostname)) as ClaimRow | null);
+      return claim && {
+        hostname, tenantId: claim.holder, scopeId: claim.scopeId, state: claim.state,
         claimedAt: claim.claimedAt, confirmedAt: claim.confirmedAt,
       };
     },
+    connectionTenant: async (by) => {
+      const claim = 'connectionId' in by ? await stub.readClaim('connection', by.connectionId) : await stub.readClaim('mail-address', by.mailAddress);
+      return liveClaim(claim as ClaimRow | null)?.holder ?? null;
+    },
   };
+}
+
+/** A claim somebody holds now, its holder the tenant's id. A lease that ran out is nobody's
+ *  (`directory-crossing.ts`), though its row stays until the next claim. */
+function liveClaim(claim: ClaimRow | null): (ClaimRow & { state: 'leased' | 'confirmed' }) | null {
+  if (!claim || claim.state === 'tombstone') return null;
+  if (claim.state === 'leased' && (claim.leaseUntil === null || claim.leaseUntil <= new Date().toISOString())) return null;
+  return { ...claim, state: claim.state };
 }
 
 export function durableMirrorSender(env: unknown): MirrorSender | null {

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/billing",
-  "version": "0.0.1",
+  "version": "0.0.5",
   "private": true,
   "description": "The platform's billing app (D-88): holds the record of each team's saved card and tells the control plane when a team's payment standing changes",
   "type": "module",

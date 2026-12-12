@@ -148,6 +148,29 @@ describe('runCrossing: a crash between two commits leaves an intent a retry fini
     expect(await registry.readClaim('hostname', 'shop.example.test')).toMatchObject({ holder: TENANT_B, state: 'confirmed' });
   });
 
+  it('a crossing that copies a decision takes over its own holder’s older claim, and a late run of the older one does not take it back', async () => {
+    const { objects, clock } = world();
+    const registry = objects.registry();
+    const a = objects.tenant(TENANT_A);
+    const copied = (id: string, holder = TENANT_A) => ({ ...bind(id, holder), kind: 'mirror-hostname-bind' });
+    await a.recordCrossing(copied('old'));
+    clock.t += 10;
+    await expect(runCrossing(a, crashingAfter(registry, 'claim'), 'old')).rejects.toThrow();
+    clock.t += 10;
+    await a.recordCrossing(copied('new'));
+    expect(await runCrossing(a, registry, 'new')).toMatchObject({ state: 'done' });
+    expect(await runCrossing(a, registry, 'old')).toMatchObject({ state: 'failed', outcome: `held by ${TENANT_A}` });
+    expect(await registry.readClaim('hostname', 'shop.example.test')).toMatchObject({ claimId: 'new', state: 'confirmed' });
+
+    // Another holder's, and a crossing that is itself the decision, are refused as ever.
+    clock.t += 10;
+    const b = objects.tenant(TENANT_B);
+    await b.recordCrossing(copied('theirs', TENANT_B));
+    expect(await runCrossing(b, registry, 'theirs')).toMatchObject({ state: 'failed', outcome: `held by ${TENANT_A}` });
+    await a.recordCrossing(bind('again', TENANT_A));
+    expect(await runCrossing(a, registry, 'again')).toMatchObject({ state: 'failed', outcome: `held by ${TENANT_A}` });
+  });
+
   it('two tenants crossing for one hostname at once: exactly one is done, the other failed as held', async () => {
     const { objects } = world();
     const registry = objects.registry();

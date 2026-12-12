@@ -127,9 +127,20 @@ export const notesOperations = defineOperations(notesEntities, NOTES_PERMISSIONS
 });
 
 /**
- * Notes is a plugin (app-contracts §4): its host is the one app its use of the person contract is
- * bound to at install, which is how it learns who a login is and what they are called. It names no
- * host; any app offering `identity.person@1` with a fitting shape can be one.
+ * What Notes asks about one of Todo's lists or items before it shows or adds a note on it: may this
+ * person see it, and which list is it on. `src/item-notes.ts` reads the answer by the same schema.
+ */
+export const vouchQuestion = z.object({
+  principal: z.string(),
+  listId: z.string().optional(),
+  itemId: z.string().optional(),
+});
+export const vouchAnswer = z.object({ visible: z.boolean(), listId: z.string().nullable() });
+
+/**
+ * Notes is a plugin (app-contracts §4): its host is the one app every contract below is bound to at
+ * install. The person contract is how it learns who a login is and what they are called, and any
+ * app may offer that. `@todo/lists@1` is Todo's own: who may see a list. So the host is a Todo.
  */
 export const notesContracts = appContractsOf(notesOperations, {
   plugin: true,
@@ -140,6 +151,7 @@ export const notesContracts = appContractsOf(notesOperations, {
         profile: { input: personProfileInput, output: personProfileOutput },
       },
     },
+    '@todo/lists@1': { operations: { vouch: { input: vouchQuestion, output: vouchAnswer } } },
   },
 });
 

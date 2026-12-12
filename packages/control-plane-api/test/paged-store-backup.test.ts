@@ -11,6 +11,7 @@ import {
   type ScopeBackup,
   type ScopeDumpTable,
   type ScopeId,
+  type SourceBuildService,
   type StoreDriverRegistration,
 } from '@substrat-run/contracts';
 import {
@@ -76,7 +77,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
   });
 
   /** What the deployment was asked to load, and a switch to make its load refuse. */
-  const world = (budget?: StoreRequestBudget, opts: { backups?: boolean; jobs?: boolean } = {}) => {
+  const world = (budget?: StoreRequestBudget, opts: { backups?: boolean; jobs?: boolean; sourceBuilds?: SourceBuildService } = {}) => {
     const loads: unknown[] = [];
     const deployment = {
       refuseLoad: false,
@@ -109,6 +110,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       storeDrivers: [graph],
       ...(budget ? { storeMoveBudget: budget } : {}),
       ...(opts.jobs ? { storeMoveJobs: jobs } : {}),
+      ...(opts.sourceBuilds ? { sourceBuilds: opts.sourceBuilds } : {}),
     });
     /** Step every job until none is copying, as alarms would; answers how many steps it took. */
     const settle = async (): Promise<number> => {
@@ -331,18 +333,49 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     expect(ops(w)).not.toContain('substrat.export-page');
   });
 
-  it('a reap asked again on a scope its first try marked takes no new backup, and finishes with backup=false (D-71)', async () => {
+  it('a reap whose last step failed takes no second backup, names the one it took, and finishes with backup=false (D-71, D-94)', async () => {
+    let studio: Error | undefined = new Error('the studio is down');
+    const removed: string[] = [];
+    const w = world(undefined, {
+      sourceBuilds: {
+        scopeWorkspace: { assertIdle: async () => undefined, remove: async (_t: string, s: string) => { if (studio) throw studio; removed.push(s); } },
+      } as unknown as SourceBuildService,
+    });
+    const s = await install();
+    w.driver.put(store(s, 'GRAPH'), 3);
+    await host.admin.admitStudioBuilder!(staff, { tenantId: t, scopeId: scopeId.parse(s), vertical: VERTICAL, versionId: 'v1', issuer: 'https://login.example.test', sub: 'person-1' });
+    await host.admin.archiveScope(staff, t, s);
+    const reap = (backup: boolean) => w.app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ backup }) });
+    expect((await reap(true)).status).toBe(502);
+    const listed = async () => (await (await w.app.request(`/tenants/${t}/scopes/${s}/backups`, { headers: auth })).json()) as ScopeBackup[];
+    const [first] = await listed();
+    expect(w.driver.rowsOf(store(s, 'GRAPH'))).toBe(0);
+
+    studio = undefined;
+    const again = await reap(true);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ reason: 'reap_started', backups: [{ scopeId: s, capturedAt: first!.capturedAt }] });
+    expect((await reap(false)).status).toBe(200);
+    expect(await listed()).toHaveLength(1);
+    expect(removed).toEqual([s]);
+  });
+
+  it('a reap asked again on a marked scope with no copy taken since its archive names none, and finishes with backup=false (D-71)', async () => {
     const w = world();
     const { s, backup } = await backedUp(w);
     await host.admin.archiveScope(staff, t, s);
-    // The first try took its backup and marked the scope, then failed before the row was reaped.
+    // The first try marked the scope without taking a copy, then failed before the row was reaped. The one there is predates the archive.
     await host.admin.markScopeStoresFenced(staff, t, s);
     const reap = (body: unknown) =>
       w.app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
     const before = [...w.objects.keys()].filter((k) => k.startsWith(`scopes/${t}/${s}/`)).length;
     const again = await reap({});
     expect(again.status).toBe(409);
-    const refusal = JSON.stringify(await again.json());
+    const said = (await again.json()) as object;
+    expect(said).toMatchObject({ reason: 'reap_started' });
+    expect(said).not.toHaveProperty('backups');
+    const refusal = JSON.stringify(said);
+    expect(refusal).toContain('No backup holding all of its data');
     expect(refusal).toContain('backup=false');
     expect(refusal).toContain(`/scopes/${s}/backups`);
     expect([...w.objects.keys()].filter((k) => k.startsWith(`scopes/${t}/${s}/`)).length).toBe(before);

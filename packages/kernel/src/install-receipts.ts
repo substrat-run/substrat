@@ -59,18 +59,27 @@ export function provisionedVersionsParams(vertical: string, serving: ServingPoin
  * it reported bound, as one JSON value, so the pair is written and cleared together and a receipt
  * rewritten without it (a control plane that predates the column) reads as unknown. Null when
  * there is no receipt or the outcome does not say.
+ *
+ * App contracts step 5b: `contracts` is the contract bindings the reconcile delivered
+ * (`seatedContractsOf`), in the same value for the same reason; left out when there were none.
  */
-export function boundShapesColumn(versionId: string | null, types: readonly string[] | undefined): string | null {
-  return versionId !== null && types ? JSON.stringify({ version: versionId, types: [...new Set(types)].sort() }) : null;
+export function boundShapesColumn(
+  versionId: string | null,
+  types: readonly string[] | undefined,
+  contracts?: readonly string[] | null,
+): string | null {
+  if (versionId === null || !types) return null;
+  return JSON.stringify({ version: versionId, types: [...new Set(types)].sort(), ...(contracts?.length ? { contracts: [...contracts].sort() } : {}) });
 }
 
 /** #2184: `Scope.boundShapes` from the directory's `bound_shapes` value; null for null or anything unreadable. */
-export function boundShapesOfColumn(raw: string | null | undefined): { versionId: string; types: string[] } | null {
+export function boundShapesOfColumn(raw: string | null | undefined): { versionId: string; types: string[]; contracts?: string[] } | null {
   if (!raw) return null;
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((t) => typeof t === 'string');
   try {
-    const v = JSON.parse(raw) as { version?: unknown; types?: unknown };
-    const ok = typeof v.version === 'string' && Array.isArray(v.types) && v.types.every((t) => typeof t === 'string');
-    return ok ? { versionId: v.version as string, types: v.types as string[] } : null;
+    const v = JSON.parse(raw) as { version?: unknown; types?: unknown; contracts?: unknown };
+    if (typeof v.version !== 'string' || !strings(v.types)) return null;
+    return { versionId: v.version, types: v.types, ...(strings(v.contracts) && v.contracts.length > 0 ? { contracts: v.contracts } : {}) };
   } catch {
     return null;
   }

@@ -121,3 +121,12 @@ export const LOAD_STAMP_HEADER = 'x-substrat-load-stamp';
  * routed there before the bind) refuses the wipe and the copy is kept for recovery.
  */
 export const WRITE_REVISION_HEADER = 'x-substrat-write-revision';
+
+/** The name the uploader binds the control plane's entrypoint under, in every pushed script. */
+export const SCOPE_PROMPTS_BINDING = 'SUBSTRAT_SCOPE_PROMPTS';
+
+/** The control plane's entrypoint the binding names. */
+export const SCOPE_PROMPTS_ENTRYPOINT = 'ScopePrompts';
+
+/** The path the entrypoint answers: the route's own, so a caller builds one request for both. */
+export const SCOPE_PROMPT_PATH = '/internal/drain-scope';

@@ -106,6 +106,7 @@ code, pre, .mono { font-family: var(--font-mono, 'Geist Mono', ui-monospace, Men
 }
 .prompt-input::placeholder { color: var(--text-placeholder); }
 .prompt-input:focus { outline: none; border-color: var(--border-brand); box-shadow: var(--focus-ring); }
+.install-error { color: var(--status-danger-fg); }
 .prompt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .prompt-actions .primary {
 	height: 28px; border: 0; border-radius: 6px; padding: 0 12px;

@@ -11,7 +11,7 @@ import { requestPublish, setListing } from '../src/listing.js';
 import { exchangeLoginCode } from '../src/login.js';
 import { promote } from '../src/promote.js';
 import { createPreview, deletePreview, listPreviews } from '../src/preview.js';
-import { HELD_INDEX_WORTH_BYTES, followSourceBuild, followTarget, nextVersion, uploadSource } from '../src/push.js';
+import { asyncBuildAsked, HELD_INDEX_WORTH_BYTES, followSourceBuild, followTarget, nextVersion, uploadSource } from '../src/push.js';
 import {
   adoptScopeServing,
   adoptVerticalServing,
@@ -664,7 +664,6 @@ describe('the source submission', () => {
   });
 
   describe('an accepted build (#2951)', () => {
-    const asked = { ...target, asyncBuild: true };
     const status = '/verticals/acme%2Fcrm/deploy/b1';
     const accepted = () => json({ buildId: 'b1', slug: 'acme/crm', status }, 202, { 'preference-applied': 'respond-async' });
     const release = { id: 'v1', verticalSlug: 'acme/crm', version: '1.0.0', admission: 'admitted', deploymentRef: 'r', dataLoss: { status: 'passed', authored: 2 }, warnings: ['w'] };
@@ -680,7 +679,7 @@ describe('the source submission', () => {
       }
     }
 
-    it('asks only when told to, and follows the build to the version a waited-for deploy answers', async () => {
+    it('is asked for, and followed to the version a waited-for deploy answers', async () => {
       plane(
         accepted(),
         json({ state: 'building', buildId: 'b1' }),
@@ -688,7 +687,7 @@ describe('the source submission', () => {
         json({ state: 'publishing', buildId: 'b1' }),
         json({ state: 'published', buildId: 'b1', release }),
       );
-      await expect(settled(() => uploadSource(asked, source()))).resolves.toEqual(release);
+      await expect(settled(() => uploadSource(target, source()))).resolves.toEqual(release);
       expect(seen[0]).toMatchObject({ method: 'POST', headers: { ...HEADER, ...JSON_TYPE, prefer: 'respond-async', 'x-substrat-deploy-client': expect.stringMatching(/^cli\/\d+\.\d+\.\d+/) } });
       expect(seen.slice(1).map((r) => [r.method, r.url])).toEqual(Array(4).fill(['GET', `${CP}${status}`]));
       expect(out).toEqual([
@@ -698,31 +697,40 @@ describe('the source submission', () => {
         'build b1 built; publishing its release',
       ]);
 
-      // Not asked: no preference, and a 202 is never read as one.
+      // Told to wait: no preference.
       plane(json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm' }));
-      await uploadSource(target, source());
+      await uploadSource({ ...target, asyncBuild: false }, source());
       expect(seen[0]!.headers).not.toHaveProperty('prefer');
+    });
+
+    it('is the default, which SUBSTRAT_ASYNC_BUILD turns off and --async-build keeps', () => {
+      expect([{}, { SUBSTRAT_ASYNC_BUILD: '' }, { SUBSTRAT_ASYNC_BUILD: '1' }].map((env) => asyncBuildAsked([], env))).toEqual([true, true, true]);
+      expect(['0', 'false', ' No '].map((SUBSTRAT_ASYNC_BUILD) => asyncBuildAsked([], { SUBSTRAT_ASYNC_BUILD }))).toEqual([false, false, false]);
+      expect(asyncBuildAsked(['--async-build'], { SUBSTRAT_ASYNC_BUILD: '0' })).toBe(true);
     });
 
     it('reads a platform that builds while it waits as it always has', async () => {
       plane(json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'acme/crm', dataLoss: { status: 'passed', authored: 0 } }, 201));
-      await expect(uploadSource(asked, source())).resolves.toMatchObject({ id: 'v1' });
+      await expect(uploadSource(target, source())).resolves.toMatchObject({ id: 'v1' });
       expect(seen).toHaveLength(1);
     });
 
     it('fails with the build\'s own sentence, and names a build the platform does not hold', async () => {
       plane(accepted(), json({ state: 'failed', buildId: 'b1', detail: 'install failed (build b1)' }));
-      expect(String(await settled(() => uploadSource(asked, source())))).toBe('Error: platform build failed: install failed (build b1)');
+      expect(String(await settled(() => uploadSource(target, source())))).toBe('Error: platform build failed: install failed (build b1)');
       plane(accepted(), problem(404, 'no such build', 'not_found'));
-      expect(String(await settled(() => uploadSource(asked, source())))).toMatch(/reading build b1 failed \(404 not_found\): no such build/);
+      expect(String(await settled(() => uploadSource(target, source())))).toMatch(/reading build b1 failed \(404 not_found\): no such build$/);
+      // The push's own login ran out: the build goes on, and is picked up once logged in again.
+      plane(accepted(), problem(401, 'authentication required', 'unauthenticated'));
+      expect(String(await settled(() => uploadSource(target, source())))).toMatch(/reading build b1 failed \(401[^]*; the build goes on, and `substrat push --follow/);
     });
 
     it('reads past a network failure or a 5xx, and stops after ten in a row', async () => {
       plane(accepted(), new TypeError('fetch failed'), problem(503, 'busy', 'unavailable'), json({ state: 'published', buildId: 'b1', release: { ...release, dataLoss: undefined } }));
       // A builder that kept no data-loss check is reported as such, never as passed.
-      await expect(settled(() => uploadSource(asked, source()))).resolves.toMatchObject({ id: 'v1', dataLoss: { status: 'skipped' } });
+      await expect(settled(() => uploadSource(target, source()))).resolves.toMatchObject({ id: 'v1', dataLoss: { status: 'skipped' } });
       plane(accepted(), problem(502, 'down', 'upstream'));
-      expect(String(await settled(() => uploadSource(asked, source())))).toMatch(
+      expect(String(await settled(() => uploadSource(target, source())))).toMatch(
         /reading build b1 failed \(502[^]*; the build goes on, and `substrat push --follow '\/verticals\/acme%2Fcrm\/deploy\/b1'` picks it up again$/,
       );
       expect(seen).toHaveLength(11);
@@ -731,7 +739,7 @@ describe('the source submission', () => {
     it('names the whole progress route to resume by, the workspace a staff one names included', async () => {
       const staff = '/verticals/acme%2Fcrm/deploy/b1?tenantId=T1';
       plane(json({ buildId: 'b1', slug: 'acme/crm', status: staff }, 202), new TypeError('fetch failed'));
-      expect(String(await settled(() => uploadSource(asked, source())))).toMatch(
+      expect(String(await settled(() => uploadSource(target, source())))).toMatch(
         new RegExp(`reading build b1 failed: fetch failed; the build goes on, and \`substrat push --follow '${staff.replace(/[?]/g, '\\?')}'\` picks it up again$`),
       );
       expect(out[2]).toBe(`  if this push stops before then, the build goes on: \`substrat push --follow '${staff}'\` picks it up again`);

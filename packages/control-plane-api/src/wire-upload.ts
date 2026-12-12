@@ -13,13 +13,14 @@
  * (`wireUploadSettings`), so a deployment is never given lists its verifier would refuse: the upload
  * gives nothing instead, and says why. The state given is `dual`, unless the caller hands in the flip's
  * verdict (follow-on 7, `wire-down-channel.ts`): then a deployment whose own bundle can serve
- * `signed-only` (`wireSignedOnlyHolds`) is given it, and any other is given `dual`, with why.
+ * `signed-only` (`wireSignedOnlyHolds`), and that nothing else holds, is given it, and any other is
+ * given `dual`, with why.
  *
  * Every upload has a record, given lists or not, written from what the uploader built: whether the
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { SCOPE_PROMPTS_BINDING, verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import {
   wireUploadSettings,
   wireVerificationKeys,
@@ -52,6 +53,8 @@ export interface WireUploadSettings {
    * week (`wireCutoverWindowOf`). Unset reads as the week; anything else holds the flip and reads as it.
    */
   readonly cutoverWindowHours?: string;
+  /** Whether an upload gives its script the drain door (`SCOPE_PROMPTS_SERVICE`, #3374), which its drain asks then take. */
+  readonly scopePrompts?: boolean;
 }
 
 /**
@@ -67,6 +70,8 @@ export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
   streamMarker: 'its entry does not verify the stream marker, so it would refuse every signed streamed attachment upload: push it again',
   nonceStore:
     'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
+  /** An upload's alone: the counts are judged by a walk, so an upload keeps the state a walk left. */
+  notWalked: 'an upload does not move a script from `dual`: the next applied walk does, on the script’s own counts',
 } as const;
 
 /**
@@ -111,7 +116,8 @@ export function wireKeysRolloutOf(value: unknown): WireKeysRollout | { readonly 
 }
 
 /**
- * K-58 step 7 (W6): whether an app's serving uploads are given values of their own in place of the
+ * K-58 step 7 (W6): whether an app's uploads (its serving script, a version's own script, an
+ * environment's script: row 11 step 1) are given values of their own in place of the
  * shared legacy credentials (`WIRE_CREDENTIAL_WITHDRAW`, read as the rollout setting is: `off`,
  * `canary:<app>` or `fleet`). A refused value withdraws nothing and says why, so a typo keeps every
  * script as it is rather than reaching one it did not name.
@@ -132,7 +138,7 @@ export interface WireUpload {
   readonly record: WireAuthRecord;
   /** Why the setting or the lists were refused, when they were. Never a key. */
   readonly refusal: string | null;
-  /** Why this script was given `dual` though the flip's gate gave `signed-only`: its bundle's holds. */
+  /** Why this script was given `dual` though the flip's gate gave `signed-only`: its bundle's holds, then the caller's. */
   readonly signedOnlyHeld?: readonly string[];
 }
 
@@ -149,11 +155,12 @@ export async function wireUploadFor(
     readonly bundle: Pick<VerticalBundle, 'entry' | 'modules'> & Partial<Pick<VerticalBundle, 'supplySweeper' | 'supplyBroker'>>;
   },
   downChannel?: WireDownChannelVerdict,
+  held: readonly string[] = [],
 ): Promise<WireUpload> {
   // The up-calls are read from the modules as uploaded: the platform's sweeper and broker, which
   // the uploader adds, make one of them (`withPlatformEntry` is what the uploader runs, and is pure).
-  const entry: WireEntry = { ...wireEntryOf(upload.bundle), upCalls: wireUpCallsOf(withPlatformEntry(upload.bundle).modules) };
-  return wireUploadGiven(settings, { vertical: upload.vertical, deploymentRef: upload.deploymentRef, entry }, downChannel);
+  const entry: WireEntry = { ...wireEntryOf(upload.bundle), upCalls: wireUpCallsOf(withPlatformEntry(upload.bundle).modules, settings?.scopePrompts === true) };
+  return wireUploadGiven(settings, { vertical: upload.vertical, deploymentRef: upload.deploymentRef, entry }, downChannel, held);
 }
 
 /**
@@ -207,14 +214,20 @@ const UP_CALL_PATTERNS = WIRE_UP_CALL_FAMILIES.map((family) => [family, new RegE
  * The up-call families (`WIRE_UP_CALLS`) whose route path the script modules write as text, in that
  * table's order. Every script module is read, the platform's included, since the supplied sweeper
  * makes one; an asset or a data module is not. Text only: a path assembled at run time is not seen.
+ *
+ * With `scopePrompts`, the script is given the drain door (#3374), and a module that names the door's
+ * binding beside the drain route asks over it (`scopePromptOf`, which is the one place a kernel that
+ * knows the door writes the route), so its drain prompt is no credential up-call. A module from before
+ * the door names the route alone and still counts.
  */
-export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number][]): WireUpCall[] {
+export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number][], scopePrompts = false): WireUpCall[] {
   const decoder = new TextDecoder();
   const found = new Set<WireUpCall>();
   for (const m of modules) {
     if (!isScriptModule(m)) continue;
     const text = decoder.decode(m.content);
     for (const [family, pattern] of UP_CALL_PATTERNS) {
+      if (family === 'drain-prompt' && scopePrompts && text.includes(SCOPE_PROMPTS_BINDING)) continue;
       if (!found.has(family) && pattern.test(text)) found.add(family);
     }
   }
@@ -269,12 +282,15 @@ export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCa
  * script's upload): what the settings give the script now, and the record of it. The fleet walk's
  * reading of the same rule, so a walked script and an uploaded one are given the same. Without the
  * flip's verdict, or with one that gives `dual`, the state is `dual`; with one that gives
- * `signed-only`, a script whose bundle can serve it is given it (`wireSignedOnlyHolds`).
+ * `signed-only`, a script whose bundle can serve it (`wireSignedOnlyHolds`) and that the caller does not
+ * hold is given it. `held` is the caller's reasons: the walk's, from the script's own counts
+ * (`wireScriptCutoverHolds`), or an upload's, for a script a walk left `dual`.
  */
 export async function wireUploadGiven(
   settings: WireUploadSettings | undefined,
   upload: { readonly vertical: string; readonly deploymentRef: string; readonly entry: WireEntry },
   downChannel?: WireDownChannelVerdict,
+  held: readonly string[] = [],
 ): Promise<WireUpload> {
   const { vertical, deploymentRef } = upload;
   const entry: WireEntry = {
@@ -299,8 +315,8 @@ export async function wireUploadGiven(
   if ('refused' in rollout) return nothing('rollout-refused', rollout.refused);
   if (rollout.kind === 'off') return nothing('unconfigured');
   if (rollout.kind === 'canary' && rollout.vertical !== vertical) return nothing('not-in-rollout');
-  // The flip (follow-on 7): the gate's verdict, then what this script's own bundle can serve.
-  const signedOnlyHeld = downChannel?.give === 'signed-only' ? wireSignedOnlyHolds(entry) : [];
+  // The flip (follow-on 7): the gate's verdict, then what this script's own bundle can serve, and what holds it.
+  const signedOnlyHeld = downChannel?.give === 'signed-only' ? [...wireSignedOnlyHolds(entry), ...held] : [];
   const state: WireGivenState = downChannel?.give === 'signed-only' && signedOnlyHeld.length === 0 ? 'signed-only' : WIRE_UPLOAD_STATE;
   try {
     const given = await wireUploadSettings({

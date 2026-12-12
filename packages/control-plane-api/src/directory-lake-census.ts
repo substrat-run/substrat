@@ -1,12 +1,13 @@
 import { LAKE_LITERAL, type PlatformActorId } from '@substrat-run/contracts';
 import {
   DIRECTORY_LAKE_DATASETS,
+  directoryLakeWindowStart,
   type DirectoryLakeDataset,
   type DirectoryLakeDatasetSpec,
   type DirectoryLakePruneVerdict,
   type HostAdmin,
 } from '@substrat-run/kernel';
-import { DirectoryLakeMismatchError, directoryWindowStart } from './directory-lake-reads.js';
+import { DirectoryLakeMismatchError, lakeKeyLiteral } from './directory-lake-reads.js';
 import type { LakeQueryEngine } from './lake-gateway.js';
 
 /**
@@ -28,8 +29,9 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  * A data set is ready for its prune when a walk from `after = 0` to `done` found nothing `missing`
  * and the verdict refuses nothing. Reading that is a person's step; the prune switch is set after it.
  *
- * Only data sets keyed by one column are counted: a composite key ships as a JSON array, which is
- * outside the lake's literal alphabet. Those are the day-keyed rollups, which no prune may name.
+ * A key of several columns (the day-keyed rollups) ships as a JSON array of its parts. The array's own
+ * characters are outside the lake's literal alphabet, so its parts are judged one by one and the
+ * literal is written from them (`lakeKeyLiteral`).
  */
 
 /** The most keys one census page checks: one lake query of `row_key IN (…)`. */
@@ -44,7 +46,7 @@ const VERSIONS_PER_KEY = 8;
 
 const LAKE_TABLE = 'kernel.directory';
 
-export type DirectoryLakeCensusRefusal = 'unsupported' | 'no-lake' | 'composite-key' | 'key-outside-alphabet' | 'answer-full';
+export type DirectoryLakeCensusRefusal = 'unsupported' | 'no-lake' | 'key-outside-alphabet' | 'answer-full';
 
 export class DirectoryLakeCensusRefused extends Error {
   constructor(readonly reason: DirectoryLakeCensusRefusal, message: string) {
@@ -55,7 +57,7 @@ export class DirectoryLakeCensusRefused extends Error {
 
 export interface DirectoryLakeCensusInput {
   dataset: DirectoryLakeDataset;
-  /** The cut; the directory's window start (`DIRECTORY_LAKE_WINDOW_DAYS` before now) by default. */
+  /** The cut; the directory's window start (`directoryLakeWindowStart`) by default. */
   before?: string;
   after: number;
   limit: number;
@@ -88,24 +90,23 @@ export async function censusDirectoryLake(deps: DirectoryLakeCensusDeps, input: 
   if (!admin.directoryLakeCensus) throw new DirectoryLakeCensusRefused('unsupported', 'this host keeps no directory outbox to the lake');
   if (!lake) throw new DirectoryLakeCensusRefused('no-lake', 'this control plane has no lake query engine, so the census has nothing to count against');
   const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[input.dataset];
-  if (spec.key.length !== 1) {
-    throw new DirectoryLakeCensusRefused('composite-key', `${input.dataset} is keyed by ${spec.key.join(', ')}; the census counts only data sets keyed by one column`);
-  }
   if (input.limit > DIRECTORY_LAKE_CENSUS_PAGE_MAX) {
     throw new DirectoryLakeCensusRefused('answer-full', `a census page checks at most ${DIRECTORY_LAKE_CENSUS_PAGE_MAX} keys`);
   }
-  const before = input.before ?? directoryWindowStart(deps.nowMs);
+  const before = input.before ?? directoryLakeWindowStart(input.dataset, deps.nowMs);
   const page = await admin.directoryLakeCensus(actor, input.dataset, before, input.after, input.limit);
   const result = { dataset: input.dataset, verdict: page.verdict, after: input.after, next: page.next, done: page.done };
   if (page.rows.length === 0) return { ...result, checked: 0, missing: [] };
 
-  const outside = page.rows.find((r) => !LAKE_LITERAL.test(r.rowKey));
-  if (outside) throw new DirectoryLakeCensusRefused('key-outside-alphabet', `a ${input.dataset} key is outside the lake's literal alphabet, so it cannot be asked for`);
   const keys = [...new Set(page.rows.map((r) => r.rowKey))];
+  const literals = keys.map((key) => lakeKeyLiteral(key, spec.key.length));
+  if (literals.includes(null)) {
+    throw new DirectoryLakeCensusRefused('key-outside-alphabet', `a ${input.dataset} key is outside the lake's literal alphabet, so it cannot be asked for`);
+  }
   const cap = keys.length * VERSIONS_PER_KEY;
   const query =
     `SELECT dataset, row_key FROM ${LAKE_TABLE} WHERE dataset = '${input.dataset}' ` +
-    `AND row_key IN (${keys.map((k) => `'${k}'`).join(', ')}) LIMIT ${cap + 1}`;
+    `AND row_key IN (${literals.join(', ')}) LIMIT ${cap + 1}`;
   let held = new Set<string>();
   try {
     const answered = await lake.query(query);

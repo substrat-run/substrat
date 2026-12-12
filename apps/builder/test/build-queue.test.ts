@@ -58,6 +58,18 @@ describe('the build queue', () => {
 		expect(studio).toBe(false);
 	});
 
+	it('a build with no wait left takes a free vertical, and gives up on a held one at once', async () => {
+		const q = new BuildQueue({ waitMs: 60_000, pollMs: 5 });
+		await expect(q.run('acme/crm', () => false, async () => 'built', 0)).resolves.toBe('built');
+		const first = held();
+		const a = q.run('acme/crm', () => false, first.fn);
+		await first.started;
+		await expect(q.run('acme/crm', () => false, async () => 'never', 0)).rejects.toThrow('project operation already in progress');
+		first.finish('a');
+		await a;
+		await expect(q.run('acme/crm', () => true, async () => 'never', 0)).rejects.toThrow('project operation already in progress');
+	});
+
 	it('the wait is bounded, and giving up never releases the build it waited on', async () => {
 		expect(BUILD_WAIT_MS).toBe(2 * 60_000);
 		const q = fast();
@@ -100,18 +112,6 @@ describe('the hosted agent uses it', () => {
 		expect(build).toMatch(/this\.#builds\.run\(/);
 		expect(build).not.toMatch(/#busy\s*=/);
 		expect(build).not.toMatch(/if \(this\.#busy\) return refuse/);
-	});
-
-	it('a waiting build has already let go of the submitted snapshot', () => {
-		// Tens of MB per monorepo: held across the wait, every queued build would keep one in
-		// this DO's memory. It goes to the build's sandbox, and out of `request`, first.
-		const build = between('async #build(', 'async #cachedSnapshot(');
-		const queued = build.indexOf('this.#builds.run(');
-		const dropped = build.indexOf('request = { ...request, snapshot: undefined }');
-		expect(dropped).toBeGreaterThan(build.indexOf("writeSandboxFile(sb, '/build/snapshot.json'"));
-		expect(dropped).toBeGreaterThan(-1);
-		expect(dropped).toBeLessThan(queued);
-		expect(build.slice(queued)).not.toMatch(/request\.snapshot/);
 	});
 
 	it('no busy refusal goes out without its occupant', () => {

@@ -19,6 +19,7 @@ import {
   assertBoundOperations,
   checkHeldOperationsOf,
   operationsFor,
+  sharedReadChecksOf,
   undeclaredOperations,
   type ModuleRegistration,
   type OperationHandler,
@@ -115,6 +116,7 @@ describe('operationsFor (#1835)', () => {
     expect(bound.concurrency).toEqual({ 'notes/rename': { entity: 'note', idFrom: 'id' } });
     expect(bound.idempotencyOptOuts).toEqual(['notes/rename']);
     expect(bound.impersonationRefused).toEqual(['notes/add']);
+    expect(bound.queries).toEqual([]);
     expect(() => bound.inputs?.['notes/add']?.parse({})).toThrow();
   });
 });
@@ -366,6 +368,11 @@ describe('the operations held to a check (#2387)', () => {
     expect(() => Object.defineProperty(operations, key, { value: [] })).toThrow(TypeError);
     expect(() => ((operations as unknown as Record<symbol, string[]>)[key]!).pop()).toThrow(TypeError);
     expect(checkHeldOperationsOf(operations).size).toBe(2);
+  });
+
+  it('shares only a derived read: its answer depends on the person through its check alone (#4361 row 7)', () => {
+    expect([...sharedReadChecksOf(bind().operations).keys()]).toEqual(['cards/get']);
+    expect(sharedReadChecksOf(undeclaredOperations('a fixture', handlers).operations).size).toBe(0);
   });
 
   it('holds nothing for a module that declares no operations, or the test seam', () => {

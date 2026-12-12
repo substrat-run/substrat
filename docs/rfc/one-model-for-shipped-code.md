@@ -266,6 +266,7 @@ person today (dependent-people.md §5.3), and a peer call names a vertical, not 
 (`packages/contracts/src/peer-transport.ts`). Most real cases need both. *Costs:* a token exchange
 per receiver, and a new kind of trust: the calling app holds the person's refresh token while the
 session lives. The history has to show which app made a call before this is used widely.
+*Decided in [D-96](../decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md).*
 
 **5.7 Master data and entity contracts.** A contract carries lifecycle events, a paged list for
 start-up and a sequence number per entity. A consumer that does not handle merge and erasure is not

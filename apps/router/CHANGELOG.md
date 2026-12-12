@@ -1,5 +1,124 @@
 # @substrat-run/router
 
+## 0.10.2
+
+### Patch Changes
+
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [b7f9408]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [882e9e1]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [fe62bde]
+- Updated dependencies [f370abb]
+- Updated dependencies [5e57633]
+- Updated dependencies [49ab03a]
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/adapter-cloudflare@0.263.0
+
+## 0.10.1
+
+### Patch Changes
+
+- dc3b321: An app serving a call made for a person may ask the install that made the call who that person is: the call reaches that install's `@substrat/identity.person@1` questions alone, holding that offer's permissions for the one call, with nothing seated (D-96).
+- dfd3315: The router's drain kick and the control plane's calls to the social relay go through their named entrypoints: the two bindings are added (K-58, #3374).
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+  - @substrat-run/adapter-cloudflare@0.262.0
+  - @substrat-run/contracts@0.256.0
+
+## 0.10.0
+
+### Minor Changes
+
+- 2224604: D-96: a peer call may name the scope it means (`scopeId` on `peerClient(...).invoke` and `door.peerAs`): an install of the target app in the caller's tenant, or a child scope under one. It reaches that scope or is refused with `not_found`, never another one. A caller bound to one install may name that install and the scopes under it.
+
+### Patch Changes
+
+- 7e21262: An event another app receives says where it stands in its entity's own stream: `event.sequence` has its number, and the number of the last event before it that the receiver was due, so a copy of the entity can tell a loss from an event it never subscribed to. An app that offers an entity keys its events on it, so they arrive in order (K-75). `RelayRouter.subscribers` answers each app with the types it imports.
+- b18c31a: An operation that only reads can say `query: true`, as one served by `GET` already does by its method. Behind a router switch that is off by default, another app's synchronous call made as that app may reach only such an operation, and a write in another app is queued (D-90).
+- 7176ba5: The platform's own workers can call each other over a binding that names the caller, with no shared credential. `SocialRelayOptions` takes a `door`, and `platformSecret` is optional.
+- Updated dependencies [59da625]
+- Updated dependencies [75c84cd]
+- Updated dependencies [38662bd]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [dedb9ef]
+- Updated dependencies [b2e6275]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [35d913f]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [7124849]
+- Updated dependencies [2eedf53]
+- Updated dependencies [7b57e9a]
+- Updated dependencies [7885317]
+  - @substrat-run/adapter-cloudflare@0.261.0
+  - @substrat-run/contracts@0.255.0
+
+## 0.9.31
+
+### Patch Changes
+
+- 841b22d: The router admits a store call for an active child of the dispatched scope, judged by the directory's parent link (K-64, #2995). `createScopeLinkReader` on the routing entry reads the link.
+- ee65aed: A subject erasure in a child scope finds the person's store actors at the parent, whose sign-in the child's store calls are made under, and the router signs a person into a child's store (K-64, K-67). The sign-in readiness read names child scopes apart from the instances missing a sign-in.
+- ee65aed: The router always asks the scope a store call names whether the call's proof is live, and always admits an active child of the dispatched scope (K-64, #2996, #2995). Its settings `STORE_PROOF_CONFIRM` and `CHILD_STORE_CALLS` are gone, and with them `STORE_PROOF_CONFIRM_SETTING` and `storeProofConfirmOn` in `@substrat-run/contracts`. An app built on a `@substrat-run/vertical-host` older than 0.251.0 cannot answer the ask, so its store calls are refused until it is pushed again.
+- 2d3255b: The store envelope's version 1 is gone (K-67): a store call always names its actor. Contracts signs, parses and verifies version 2 alone (`SCOPE_STORE_ENVELOPE_VERSION` is `2`, and `issueScopeStoreEnvelope` requires `actor`), and both store entries refuse a version 1 call as malformed. `STORE_CALLER_ENVELOPE_V2_SCRIPT` (router), `STORE_PLATFORM_ENVELOPE_V2_SCRIPT` and `STORE_ENVELOPE_MIN_SCRIPT` (control plane) are no longer read. Removed from contracts: `SCOPE_STORE_ENVELOPE_VERSIONS`, `ScopeStoreEnvelopeVersion`, `STORE_SETTING_ALL`, `storeSettingSelects` and the `v` option. Removed from control-plane-api: `envelopeMin`, `envelopeV2Script` and `envelopeMinScript`.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [f633fe3]
+- Updated dependencies [a325431]
+- Updated dependencies [841b22d]
+- Updated dependencies [5e7e2de]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [8c78b04]
+- Updated dependencies [831784f]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [98c2d06]
+- Updated dependencies [1159002]
+- Updated dependencies [ce2b854]
+- Updated dependencies [21ae836]
+- Updated dependencies [195d1ac]
+- Updated dependencies [415223a]
+- Updated dependencies [b5437b5]
+- Updated dependencies [b5437b5]
+- Updated dependencies [c334e0d]
+- Updated dependencies [009a25d]
+- Updated dependencies [973c160]
+- Updated dependencies [1159002]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [b5437b5]
+- Updated dependencies [00060eb]
+- Updated dependencies [b5437b5]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/adapter-cloudflare@0.260.0
+
 ## 0.9.30
 
 ### Patch Changes

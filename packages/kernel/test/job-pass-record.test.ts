@@ -71,7 +71,7 @@ describe('the pass record (D-85)', () => {
 describe('a pass record on its way to the usage ledger (D-85, K-70)', () => {
   const OUTBOX = `CREATE TABLE _substrat_outbox (id TEXT PRIMARY KEY, type TEXT, schema_version INTEGER, occurred_at TEXT,
     tenant_id TEXT, scope_id TEXT, actor TEXT, entity_type TEXT, entity_id TEXT, pii_class TEXT, subject_id TEXT,
-    authorization TEXT, impersonation TEXT, operation TEXT, version TEXT, caused_by TEXT, invocation_id TEXT, payload TEXT)`;
+    authorization TEXT, impersonation TEXT, operation TEXT, version TEXT, caused_by TEXT, invocation_id TEXT, entity_seq INTEGER, payload TEXT)`;
   const ledger = () => {
     const db = scope();
     db.exec(OUTBOX);

@@ -1,0 +1,53 @@
+{
+  "entities": {
+    "answer": {
+      "table": "edge_answers",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "scope_id",
+          "created_at"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "exports": {
+    "answer.given": {
+      "schemaVersion": 1,
+      "readPermission": "answer:read",
+      "payload": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "scope_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

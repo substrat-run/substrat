@@ -453,6 +453,10 @@ describe('wireUpCallsOf: the up-calls a bundle can make with the shared credenti
     const bundle = { entry: 'worker.js', modules: [js('worker.js', 'export default {}')] };
     expect(wireUpCallsOf(withPlatformEntry(bundle).modules)).toEqual([]);
     expect(wireUpCallsOf(withPlatformEntry({ ...bundle, supplySweeper: true }).modules)).toEqual(['drain-prompt']);
+    // #3374: given the drain door, the supplied sweeper asks over it. A vertical's own kernel from before the door still calls up.
+    expect(wireUpCallsOf(withPlatformEntry({ ...bundle, supplySweeper: true }).modules, true)).toEqual([]);
+    const older = { entry: 'worker.js', modules: [js('worker.js', "export default {}; fetch('/internal/drain-scope')")] };
+    expect(wireUpCallsOf(withPlatformEntry({ ...older, supplySweeper: true }).modules, true)).toEqual(['drain-prompt']);
   });
 
   it('the self-heal path is the social relay’s own constant', () => {

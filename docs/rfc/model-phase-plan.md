@@ -141,12 +141,12 @@ So the recommendation below is not only in-house precedent — **it deletes roug
 largest tool in their toolchain.** That is their measurement, arrived at independently, and it
 is worth more than my argument from `definePermissions`.
 
-### 3.1 Spiked, and the claim held — `spikes/model-phase/`
+### 3.1 Spiked, and the claim held
 
 435 lines, ~1 hour, `tsc --strict`. **Nine of the 22 checks are compile errors in a typed TS
-model, plus the SDL adopter's `satisfies Impl` seam.** The findings are in
-[`spikes/model-phase/`](../../spikes/model-phase/README.md); the code is in the history at the
-commit that README names.
+model, plus the SDL adopter's `satisfies Impl` seam.** The spike's code and
+findings are in the history at commit `f9a9ef5b74`, under `spikes/model-phase/`; the table below is
+what it showed.
 
 | check | what it catches | bites |
 |---|---|---|

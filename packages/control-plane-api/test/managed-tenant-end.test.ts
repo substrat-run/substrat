@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type ScopeId, type SourceBuildService, type TenantId } from '@substrat-run/contracts';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { ControlPlaneError, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 
@@ -38,7 +38,9 @@ const otherIssuer = scopeId.parse(ulid());
 type Call =
   | { at: string; verb: 'configure'; tenantId: string; entries: Array<{ key: string; value: string }> }
   | { at: string; verb: 'remove'; tenantId: string; appTenantId: string; appScopeId: string }
+  | { at: string; verb: 'pause'; tenantId: string; appScopeId: string; paused: boolean }
   | { at: string; verb: 'remove-studio'; tenantId: string; appTenantId: string }
+  | { at: string; verb: 'workspace'; tenantId: string }
   | { at: string; verb: 'wipe' };
 let calls: Call[];
 let issuerMode: 'ok' | 'down' | 'legacy';
@@ -61,6 +63,12 @@ const issuerClient = {
     calls.push({ at: input.scopeId, verb: 'remove', tenantId: input.tenantId, appTenantId: input.appTenantId, appScopeId: input.appScopeId });
     return { removed: `client-of-${input.appScopeId}`, unlisted: true };
   },
+  pauseManagedClient: async (input: { tenantId: string; scopeId: string; appScopeId: string; paused: boolean }) => {
+    if (issuerMode === 'down') throw new Error('auth server unreachable');
+    if (issuerMode === 'legacy') throw new ControlPlaneError(501, 'the auth server predates paused clients — redeploy it');
+    calls.push({ at: input.scopeId, verb: 'pause', tenantId: input.tenantId, appScopeId: input.appScopeId, paused: input.paused });
+    return { clientId: `client-of-${input.appScopeId}` };
+  },
   removeStudioClient: async (input: { tenantId: string; scopeId: string; appTenantId: string }) => {
     calls.push({ at: input.scopeId, verb: 'remove-studio', tenantId: input.tenantId, appTenantId: input.appTenantId });
     return { removed: `studio-of-${input.appTenantId}` };
@@ -75,11 +83,15 @@ const appClient = {
   },
 } as unknown as VerticalClient;
 
+/** The studio's half of a reap (D-94), for the tests that have one. */
+let workspaces: SourceBuildService | null = null;
+
 const api = () =>
   createControlPlaneApi({
     host,
     authenticate: UNSAFE_devPlatformActorAuth(),
     verticals: { 'team-auth': issuerClient, crm: appClient, 'managed-product': appClient },
+    ...(workspaces ? { sourceBuilds: workspaces } : {}),
   });
 
 async function scope(t: TenantId, s: ScopeId, vertical: string) {
@@ -127,6 +139,7 @@ beforeEach(() => {
   calls = [];
   issuerMode = 'ok';
   paused = null;
+  workspaces = null;
 });
 
 /** Hold the next removal open; resolves once the reap reaches it, with the release. */
@@ -154,6 +167,79 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
     await host.admin.archiveScope(staff, t, s);
     expect((await reapTenant(t)).status).toBe(200);
     expect(calls).toEqual([{ at: s, verb: 'wipe' }]);
+  });
+
+  it("the reap of a plugin built for a scope takes its sign-in off the tenant's own auth-server, and no other app's does (D-94)", async () => {
+    const { t, s } = await business(false);
+    const issuer = scopeId.parse(ulid());
+    await scope(t, issuer, 'team-auth');
+    const plugin = async () => {
+      const slug = `plug-${ulid().toLowerCase()}`;
+      const at = scopeId.parse(ulid());
+      await host.admin.registerVertical(staff, { slug, name: 'Plugin', source: 'cli', ownerTenant: t, builtForScope: s });
+      await scope(t, at, slug);
+      await host.admin.archiveScope(staff, t, at);
+      return at;
+    };
+    const asked = (at: ScopeId) => calls.filter((c) => c.verb !== 'wipe' && 'appScopeId' in c && c.appScopeId === at);
+    const first = await plugin();
+    expect((await reapScope(t, first)).status).toBe(200);
+    expect(asked(first)).toEqual([{ at: issuer, verb: 'remove', tenantId: t, appTenantId: t, appScopeId: first }]);
+
+    // One that predates the verb holds none, and the tenant's set of places is not cleared there.
+    calls = [];
+    issuerMode = 'legacy';
+    expect((await reapScope(t, await plugin())).status).toBe(200);
+    expect(calls.filter((c) => c.verb === 'configure')).toEqual([]);
+
+    calls = [];
+    issuerMode = 'ok';
+    const other = scopeId.parse(ulid());
+    await scope(t, other, 'crm');
+    await host.admin.archiveScope(staff, t, other);
+    expect((await reapScope(t, other)).status).toBe(200);
+    expect(calls.filter((c) => c.verb !== 'wipe')).toEqual([]);
+  });
+
+  it("archiving a plugin built for a scope turns its client off at the tenant's auth-servers, restoring it turns it on, and no other app's archive asks (D-94)", async () => {
+    const { t, s } = await business();
+    const issuer = scopeId.parse(ulid());
+    await scope(t, issuer, 'team-auth');
+    const slug = `plug-${ulid().toLowerCase()}`;
+    const at = scopeId.parse(ulid());
+    await host.admin.registerVertical(staff, { slug, name: 'Plugin', source: 'cli', ownerTenant: t, builtForScope: s });
+    await scope(t, at, slug);
+    const move = (id: ScopeId, action: 'archive' | 'unarchive') => api().request(`/tenants/${t}/scopes/${id}/${action}`, { method: 'POST', headers: auth });
+    const told = (paused: boolean) => [
+      { at: managerIssuer, verb: 'pause', tenantId: manager, appScopeId: at, paused },
+      { at: issuer, verb: 'pause', tenantId: t, appScopeId: at, paused },
+    ];
+
+    // The archive has happened and says what has not; the same request again finishes it.
+    issuerMode = 'down';
+    const failed = await move(at, 'archive');
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toMatchObject({ detail: expect.stringMatching(/is archived, but people may still be able to sign in/), reason: expect.stringContaining('auth server unreachable') });
+    expect((await host.admin.getScopeRecord(staff, t, at))?.status).toBe('archived');
+    issuerMode = 'ok';
+    const again = await move(at, 'archive');
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ status: 'archived' });
+    expect(calls).toEqual(told(true));
+
+    calls = [];
+    expect((await move(at, 'unarchive')).status).toBe(200);
+    expect(calls).toEqual(told(false));
+
+    // One that predates the verb holds no plugin's client.
+    calls = [];
+    issuerMode = 'legacy';
+    expect((await move(at, 'archive')).status).toBe(200);
+
+    issuerMode = 'ok';
+    expect((await move(s, 'archive')).status).toBe(200);
+    expect((await move(s, 'archive')).status).toBe(409);
+    expect(calls).toEqual([]);
   });
 
   it('an auth-server that cannot be told while deleting is answered, and repeating the request finishes it', async () => {
@@ -279,5 +365,88 @@ describe("a managed tenant's end at its manager's auth-servers (#3261, D-72)", (
       { at: managerIssuer, verb: 'remove-studio', tenantId: manager, appTenantId: t },
       { at: s, verb: 'wipe' },
     ]);
+  });
+});
+
+describe('a reap takes the studio workspace kept for the scope (D-94)', () => {
+  const statusOf = async (t: TenantId, s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.status;
+  /** The studio, where `running` refuses the question before the reap and `fail` the removal itself. */
+  const removing = (fail?: () => Error | undefined, running?: () => Error | undefined) => {
+    const refuse = (error: Error | undefined) => { if (error) throw error; };
+    return {
+      scopeWorkspace: {
+        assertIdle: async () => refuse(running?.()),
+        remove: async (t: string, s: string) => {
+          refuse(fail?.());
+          calls.push({ at: s, verb: 'workspace', tenantId: t });
+        },
+      },
+    } as unknown as SourceBuildService;
+  };
+
+  /** Somebody was let in to build for the scope, as `studioBuilderAnswerFor` records it. */
+  const letIn = (t: TenantId, s: ScopeId) =>
+    host.admin.admitStudioBuilder!(staff, { tenantId: t, scopeId: s, vertical: 'managed-product', versionId: 'v1', issuer: 'https://login.example.test', sub: 'person-1' });
+
+  it('after its data and before the directory ends it; one that fails leaves the reap to be repeated', async () => {
+    const { t, s } = await business(false);
+    await letIn(t, s);
+    await host.admin.archiveScope(staff, t, s);
+    let busy: Error | undefined = new ControlPlaneError(409, 'a turn is running');
+    workspaces = removing(() => busy);
+    const refused = await reapScope(t, s);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ detail: expect.stringMatching(/data is wiped.*\(a turn is running\)/) });
+    expect(await statusOf(t, s)).toBe('archived');
+    // Its data is gone, so it cannot come back.
+    await expect(host.admin.unarchiveScope(staff, t, s)).rejects.toThrow();
+
+    busy = undefined;
+    calls = [];
+    expect((await reapScope(t, s)).status).toBe(200);
+    expect(calls.map((c) => c.verb)).toEqual(['wipe', 'workspace']);
+    expect(calls[1]).toEqual({ at: s, verb: 'workspace', tenantId: t });
+    expect(await statusOf(t, s)).toBe('reaped');
+  });
+
+  it('a build running there refuses the reap before anything of the scope is touched, whoever reaps it', async () => {
+    const { t, s } = await business(false);
+    await letIn(t, s);
+    await host.admin.archiveScope(staff, t, s);
+    let running: Error | undefined = new ControlPlaneError(409, 'a build is running');
+    workspaces = removing(undefined, () => running);
+    const refused = await reapScope(t, s);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'workspace_busy', detail: expect.stringMatching(/wiped nothing.*\(a build is running\)/) });
+    expect(calls).toEqual([]);
+    // Nothing was committed either: the scope can still come back.
+    expect(await host.admin.scopeStoresFencedAt(staff, t, s)).toBeNull();
+    await host.admin.setTenantStatus(staff, t, 'deleting');
+    expect((await reapTenant(t)).status).toBe(409);
+    expect(calls).toEqual([]);
+
+    running = undefined;
+    expect((await reapTenant(t)).status).toBe(200);
+    expect(calls.map((c) => c.verb)).toEqual(['wipe', 'workspace']);
+  });
+
+  it("a tenant's reap takes each of its scopes', and no copy's", async () => {
+    const { t, s } = await business(false);
+    await letIn(t, s);
+    const copy = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: copy, vertical: 'managed-product', forkedFrom: s, forkedAt: new Date().toISOString() });
+    await host.admin.setTenantStatus(staff, t, 'deleting');
+    workspaces = removing();
+    expect((await reapTenant(t)).status).toBe(200);
+    expect(calls.filter((c) => c.verb === 'workspace').map((c) => c.at)).toEqual([s]);
+    expect(await statusOf(t, copy)).toBe('reaped');
+  });
+
+  it('a scope nobody was let in to build for is reaped without asking the studio', async () => {
+    const { t, s } = await business(false);
+    await host.admin.archiveScope(staff, t, s);
+    workspaces = removing(() => new Error('the studio is down'));
+    expect((await reapScope(t, s)).status).toBe(200);
+    expect(await statusOf(t, s)).toBe('reaped');
   });
 });

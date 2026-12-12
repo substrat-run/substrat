@@ -132,11 +132,17 @@ it: **the fleet walk** does (below). Run it after every change to the rollout or
 
 ## The fleet walk
 
-The walk brings every script the registry names (each vertical's serving script, and every version's
-own script, the ones previews are routed to) to what the control plane gives now: the two lists, the
+The walk brings every **live** script (each vertical's serving script, its earlier majors', and the one
+each scope of it runs on: a version's own script, or a named environment's) to what the control plane
+gives now: the two lists, the
 script's own name and `dual`, or none of them where the rollout gives none. It changes those four
 settings through the runtime's script-settings endpoint and nothing else. Every other binding goes
 back as it was read, and secrets are never read or sent. It does not upload any script again.
+
+An old version's script that no scope is bound to is not walked, and not in the readiness report:
+nothing is routed to it. It keeps the lists and the state its upload gave it, so **after a preview is
+bound to a version pushed before the last walk, walk again.** An archived scope does not make its script
+live; walk again after one is brought back to a version's own script.
 
 It is a person's act, run a pass at a time, and **a dry run unless told otherwise**. **Do not run it
 while a push or a promote of a vertical it will reach is in flight.** In this order:
@@ -224,7 +230,7 @@ records, and registering the slug again.
 
 **Run it before any flip to `signed-only`, any key drop and any withdrawal of the shared credential,
 and read every page.** Its `signed-only` gate is **enforced** (RFC follow-on 7): the walk and every
-upload give `signed-only` only while that gate holds ([The flip to signed-only](#the-flip-to-signed-only)),
+upload give `signed-only` only while that gate holds, script by script ([The flip to signed-only](#the-flip-to-signed-only)),
 so the report shows what they will say, with the cutover counts it judged (`counts`) and the flip's
 state (`downChannel`). A key drop and the withdrawal are **advisory**: it tells the person doing the
 step what still blocks it, and no tooling enforces those yet. It is read-only: it reads the registry,
@@ -264,8 +270,9 @@ most a setting or a vertical, never a key, a key id or a tenant.
 - **What blocks `signed-only` fleet-wide.** No route is left unsigned by design any more (the streamed
   attachment upload, `POST /internal/connector-attachment-stream`, is signed with a stream marker,
   RFC §3.6, Q5). The cutover counts (§8) are blockers of kind `counters` until an applied walk has
-  admitted the flip: each kind of line that holds it, with its count over the last week, or why the
-  counts could not be judged (no reader, unread, sampled, cut short, no signed call accepted). A list
+  admitted the flip, and only when nothing can be judged: no reader, unread, sampled, cut short, or no
+  signed call accepted. What a script's own lines say is a blocker on that script, by name, one for each
+  kind of line with its count over the window; it holds that script and no other. A list
   with no standby key is a `settings` blocker, beside a rollout that is not `fleet`. A script whose
   entry cannot verify a stream marker, or whose record does not say its bundle carries the nonce store
   (`nonceStore`), is named on its own, and blocks `signed-only` until it is pushed again on a release
@@ -305,18 +312,23 @@ most a setting or a vertical, never a key, a key id or a tenant.
   every install that runs the version. Nothing happens at the date yet.
 - **The re-wrap of a version that will not be pushed again** (#3374 decision (c), Q10). A person posts
   `POST /verticals/:slug/rewrap` with `{}` for a dry run, which lists the app's serving scripts (the
-  current one, then each earlier major's) and what it would do to each: `would-rewrap` for a script
+  current one, then each earlier major's), then each version's own script a live scope runs on (a
+  preview, or an install never moved onto the serving script; `versionScript: true`, as the fleet walk
+  finds them), and what it would do to each: `would-rewrap` for a script
   whose record says it makes up-calls with the shared credential, `already`, `not-needed`,
-  `no-record` (walk first) or `no-lists`. `{ "apply": true }` answers 501 unless the control plane's
-  `VERSION_REWRAP` is `on`, which it is not by default. Applied, each `would-rewrap` script is served
-  again in place, running the version it runs now, with the current platform entry and two values
-  minted for it alone in place of the two legacy credentials. Its capability record keeps their
+  `no-record` (walk first), `no-lists` or `no-nonce-store` (push it again). `{ "apply": true }` answers 501 unless the control plane's
+  `VERSION_REWRAP` is `on`, which it is not by default. Applied, each `would-rewrap` serving script is
+  served again in place, running the version it runs now, and each version's own script is uploaded
+  again onto itself as its push uploaded it (the same bytes, judged against the version's digest, its
+  push's class set and no migration; nothing about the version, its scopes or the serving moves), both
+  with the current platform entry and two values minted for that script alone in place of the two
+  legacy credentials. Its capability record keeps their
   digests, never the values, and the control plane accepts the platform one only for the scopes that
   script serves. **Apply only once the router and the control plane sign every call they make to it**
   (every answer says so): a script holding values of its own refuses a call no envelope proves. A
   later ordinary push or serve of the script gives it the shared credentials again, unless
-  `WIRE_CREDENTIAL_WITHDRAW` names its app (below), which mints it new values of its own. An install routed
-  to a version's own archive script is not reached; the readiness report still names that script.
+  `WIRE_CREDENTIAL_WITHDRAW` names its app (below), which mints it new values of its own. A named environment's script is
+  not reached: its next serve gives it values of its own where `WIRE_CREDENTIAL_WITHDRAW` names its app.
 - **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
   not load, the report names that refusal and not the rollout state it hides: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the
@@ -326,30 +338,40 @@ most a setting or a vertical, never a key, a key id or a tenant.
 ## Withdrawing the shared credentials from an app
 
 K-58 step 7 (W6). The control plane's `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>` or `fleet`,
-read as `WIRE_KEYS_ROLLOUT` is, the app named by its registry slug) makes every **serving** upload of
-an app it names (a promote, a serve, a re-serve) carry two values minted for that script alone in
+read as `WIRE_KEYS_ROLLOUT` is, the app named by its registry slug) makes every upload of an app it
+names (a push, a promote, a serve, a re-serve, an environment's serve) carry two values minted for
+that script alone in
 place of the two shared legacy credentials, as the re-wrap does. Its capability record keeps their
 digests, never the values. The platform entry hands the app's own checks that value for a call an
 envelope proved, and the control plane accepts the app's up-calls on it for the scopes that script
-serves. Unset or `off`, nothing changes. A value it cannot read withdraws nothing, and each serving
+serves. Unset or `off`, nothing changes. A value it cannot read withdraws nothing, and each
 upload records an operational failure (`deploy.wire-upload`, stage `credential-withdraw`) saying why.
 
 - **Only where the entry verifies and the lists are given.** A script whose entry would verify nothing,
   or that is given no lists, keeps the shared ones: it could be reached on nothing else.
-- **A version's own script keeps the shared ones**, so a preview routed to it still works. The
-  readiness report still names those scripts for the withdrawal.
+- **Only where the envelope alone proves every call.** Its record must say its scope host keeps
+  nonces and its entry binds streamed uploads (the same two holds `signed-only` reads). In `dual` the
+  entry hands a call it cannot prove all the way (no store to spend a state-changing call's nonce in,
+  a streamed upload with no marker) on as it came, with the shared value, and the app's own check
+  would refuse that against a value of its own (403 `not a platform call`). Such an app keeps the
+  shared ones until a push gives it the store; the re-wrap answers `no-nonce-store` for it.
+- **Every upload of an app it names**, not only the serving one: a version's own script at its push
+  (what an install bound to that version, a preview of it and a named environment before its first
+  serve run on), and an environment's script at its serve. A version pushed **before** the app was
+  named keeps the shared ones, since no upload reaches it again; the readiness report still names it,
+  and only the re-wrap of a version's own script can give it values of its own.
 - **Before naming an app**, the router and the control plane must sign every call they make to it
   (`WIRE_SIGN` set on both), and its serving script must read `verifies` in the readiness report.
   A script holding values of its own refuses a call no envelope proves, `dual` or not.
-- **It takes effect at the app's next serving upload.** A walk does not upload, so promote or serve the
-  app again (or wait for its owner's next promote). The record then reads `perDeployment`, and the
+- **It takes effect at the app's next upload of each script.** A walk does not upload, so promote or
+  serve the app again (or wait for its owner's next push and promote). The record then reads `perDeployment`, and the
   readiness report stops naming that script's up-calls.
 - **Check it:** one request to the app answers as before, and its `wire` line reads
   `signed-accepted` with `legacy: invalid` (the router still sends the shared value, which no longer
   matches). The control plane's `up-call` lines for its scopes read `admitted: per-deployment`.
-- **Every serving upload opens a short window.** The script takes its new values before its record
+- **Every upload opens a short window.** The script takes its new values before its record
   names their digests, and an isolate of the control plane reads those again on an unknown value at
-  most every 5 seconds. For about that long after each serving upload (plus the record write), its
+  most every 5 seconds. For about that long after each upload (plus the record write), its
   up-calls that carry no dispatch proof (drain prompts and other calls from inside a Durable Object)
   may answer 401. A 401 that outlasts it is a broken withdrawal; the first ones are not. Up-calls from
   the outgoing upload still running with the old values are refused once an isolate reads the new record.
@@ -358,6 +380,23 @@ upload records an operational failure (`deploy.wire-upload`, stage `credential-w
   minute on an isolate that read it.
 
 The router still sends the shared value to such a script until the legacy headers are removed (W10).
+
+## The drain prompts without the credential
+
+A script's scopes, sweeper and delivery broker ask the control plane to drain a scope. With
+`SCOPE_PROMPTS_SERVICE` set on a control plane to that control plane's own Worker service name, every
+upload and in-place serve binds the drain door (`SUBSTRAT_SCOPE_PROMPTS`, #3374) with the app in the
+binding's props, and a script whose `@substrat-run/adapter-cloudflare` knows the door asks over it and
+sends no credential. No committed config and no env file carries the setting.
+
+- **When.** Only after a control plane that serves `ScopePrompts` is deployed: before that, an ask over
+  the binding has nothing to answer it. It reaches a script at its next upload, so nothing changes
+  until then.
+- **Check.** Push one app. Its record in the readiness report no longer names `drain-prompt` among its
+  up-calls, and its `up-call` lines of that family stop while its intents are still drained.
+- **Revert.** Delete the setting and serve the app again: the upload leaves the binding out, and the
+  script asks on the credential. A script that still holds the door keeps working meanwhile, since the
+  control plane answers it whatever the setting says.
 
 ## Version 2 only (W9)
 
@@ -428,24 +467,42 @@ up-channel still uses it, and only step 7 withdraws it.
   `--env <env>` outside prod), which a deploy keeps and the signers' release gate reads; a variable set
   in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
-  settings usable, `WIRE_KEYS_ROLLOUT=fleet`, a standby key in both lists, and the cutover counts over
-  the window clean (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below): at least one signed call accepted, and no legacy acceptance, no `dual-mismatch`,
-  no fault and no refusal outside the noise of a client that sent nothing (no envelope and no legacy
-  credential). Counts that are sampled, cut short or unread hold it. A held pass gives `dual`, and its
-  answer and its `walkWireAuth` row say why (`downChannel`, `downChannelHeld`).
+  settings usable, `WIRE_KEYS_ROLLOUT=fleet`, a standby key in both lists, and cutover counts over
+  the window (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below) that can be judged and
+  show at least one signed call accepted. Counts that are sampled, cut short or unread hold it. A held
+  pass gives every script `dual`, and its answer and its `walkWireAuth` row say why (`downChannel`,
+  `downChannelHeld`).
+- **Each script on its own lines.** Once the gate holds, a script that is not `signed-only` yet gets it
+  only with no legacy acceptance, no `dual-mismatch`, no fault and no refusal outside the noise of a
+  client that sent nothing (no envelope and no legacy credential), over the same window, in the lines it
+  wrote at the version it runs. One that has any stays `dual`, and the pass names it with the counts
+  (`signedOnlyHeld`); it holds no other script, and a later pass gives it once its window is clean. A
+  script that wrote no line is not held by its lines. Test and production write to one log store, and a version id
+  belongs to one of them, so neither holds the other.
+- **The window must say something about the script.** The version it runs has to have run for the whole
+  window on that script: counted from the last serve that put it there (a promote, a release into an
+  earlier major, or a named environment's serve, which may name a version pushed long before), or from its
+  push for a version's own script. And no schedule the app declares may run less often than the window is
+  long; a script whose stored manifest does not parse is held by name, since its schedules are not known. So after a rebuild round a day's window waits a
+  day, and an app with a weekly job waits for a pass over the week, held by name meanwhile.
+- **The window is read by the hour.** The log store estimates a long window's counts and answers an hour's
+  exactly, so the gate reads each hour and adds them up; an hour still estimated is read in halves, and
+  one estimated even at seven and a half minutes holds the flip.
 - **The window** is the control plane's `WIRE_CUTOVER_WINDOW_HOURS`: a whole number of hours from 1 to
   168. Unset or empty is the week; anything else holds the flip (the pass names the setting) and the
   week is read meanwhile, so a mistake only makes the gate stricter. Set it as a secret the same way as
   `WIRE_DOWN_CHANNEL`. The readiness report judges the counts, and each script's traffic, over the same
-  window. A short window proves less: set it only when the rollout's soak says the hour is enough, with
-  the counts over it read clean on the report first.
+  window. A short window proves less: production uses 24 hours or the week; an hour is for test.
 - **Each script on its own bundle.** A script gets `signed-only` only with the platform entry, an entry
   that verifies the stream marker, and a scope host that keeps nonces; any other is given `dual`, and
   the pass names it (`signedOnlyHeld`). The fix is a push on a current release.
 - **Uploads follow the walk.** An upload gives `signed-only` only once the newest applied pass gave it,
-  and never reads the counts itself. Once a pass gave it, later passes and uploads keep giving it
-  without judging the counts again: a refusal after the flip is the page of RFC §8, not a revert.
-- **When.** The readiness report clean on every page, then: set it, deploy the control plane, and run a
+  and never reads the counts itself, so a script that pass left `dual` stays `dual` through a push until
+  the next pass; a script uploaded for the first time is given it. Once a script is `signed-only`, later
+  passes and uploads keep giving it without judging its counts again: a refusal after the flip is the
+  page of RFC §8, not a revert.
+- **When.** The readiness report read on every page, with nothing fleet-wide left on it and every script
+  it names either fixed or meant to stay `dual` for now, then: set it, deploy the control plane, and run a
   walk with its confirming pass, test first and production after the soak the rollout sets (#3373).
 - **Revert.** Delete it on the control plane (`pnpm exec wrangler secret delete WIRE_DOWN_CHANNEL`, from
   `apps/control-plane`, `--env <env>` outside prod; `dual` works too, but holds the release gate below),

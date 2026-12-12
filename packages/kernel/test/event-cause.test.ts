@@ -37,7 +37,8 @@ const DDL = `
     operation TEXT,
     version TEXT,
     caused_by TEXT,
-    invocation_id TEXT
+    invocation_id TEXT,
+    entity_seq INTEGER
   )`;
 
 /** A ULID-shaped id, since `eventId` is branded and the walk binds it as one. */

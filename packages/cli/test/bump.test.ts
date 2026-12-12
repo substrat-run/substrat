@@ -475,6 +475,31 @@ describe('model.json — app contracts', () => {
     expect(classifyModel(base, offer(two, one, one)).bump).toBe('minor');
   });
 
+  it('an offered entity (K-75): offering one is minor; a type lost or gained, a field lost or another identity is major; another list serving it is minor', () => {
+    const row = (...fields: string[]) => ({ type: 'object', properties: Object.fromEntries(fields.map((f) => [f, { type: 'string' }])), required: fields });
+    const event = (type: string) => [{ type, payload: row('id') }];
+    const account = () => ({
+      entity: 'account',
+      identity: 'id',
+      list: { operation: 'crm/list', row: row('id', 'name') },
+      events: { created: event('crm.created'), changed: event('crm.renamed'), deleted: event('crm.deleted') },
+    });
+    const base = (m: Json) => (offering(m), (m.offers[C].entities = { account: account() }));
+    const moved = (mutate: (a: Json) => void) => {
+      const [before, after] = [clone(MODEL), clone(MODEL)];
+      base(before);
+      base(after);
+      mutate(after.offers[C].entities.account);
+      return classifyModel(JSON.stringify(before), JSON.stringify(after)).bump;
+    };
+    expect(offered((m) => (m.offers[C].entities = { account: account() })).bump).toBe('minor');
+    expect(moved((a) => a.events.changed.push(...event('crm.moved')))).toBe('major');
+    expect(moved((a) => delete a.events.deleted)).toBe('major');
+    expect(moved((a) => (a.list.row = row('id')))).toBe('major');
+    expect(moved((a) => (a.identity = 'name'))).toBe('major');
+    expect(moved((a) => (a.list.operation = 'crm/page'))).toBe('minor');
+  });
+
   it('a use added, or the plugin marker set, is major; a use dropped or a definition changed is minor', () => {
     const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
     expect(model((m) => (m.uses = { [C]: use })).bump).toBe('major');
@@ -669,6 +694,10 @@ describe('alternatives are a set (#3569)', () => {
 
   it('a reordered union ranks no change, in openapi.json and model.json, at any depth', () => {
     expect(oas((d) => due(d).anyOf.reverse()).bump).toBe('none');
+    // zod 4.5 respelled it: the lockfile moved, the document did not. Losing a type with it is a change.
+    const respell = (type: string[]) => (d: Json) => (d.components.schemas.List.properties.due = { type });
+    expect(oas(respell(['string', 'null'])).bump).toBe('none');
+    expect(oas(respell(['number', 'null'])).bump).toBe('major');
     for (const k of ['anyOf', 'oneOf', 'allOf'] as const) {
       expect(between(union(k, [S, N, NULL]), union(k, [NULL, S, N])).bump, k).toBe('none');
     }

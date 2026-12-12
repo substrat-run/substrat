@@ -24,7 +24,7 @@
  * is the thing that refuses a malformed call, rather than a description of a
  * refusal each handler was trusted to implement.
  */
-import { LIST_PAGE_MAX, type CountedPage, type Page } from './pagination.js';
+import { LIST_PAGE_MAX, type CountedPage, type Page, type PositionedPage } from './pagination.js';
 import { z } from 'zod';
 import { entityStateName, entityStateOutput } from './entity-state.js';
 import {
@@ -48,7 +48,8 @@ import {
   type EmittedContractMembers,
   type EmittedContractOffer,
 } from './app-contracts.js';
-import { contractSchemaOutsideSubset } from './contract-shape.js';
+import { CONTRACT_ENTITY_EVENTS, contractSchemaOutsideSubset, type ContractEntityEvent } from './contract-shape.js';
+import { oneSchemaShape } from './schema-shape.js';
 
 // ---------------------------------------------------------------------------
 // Reading an operation's own declarations back off itself.
@@ -468,6 +469,20 @@ export interface PagedCommon {
    * must then return `countedPageOf`, and the compiler holds it to that.
    */
   readonly total?: boolean;
+  /**
+   * Also return `position` on the first page: where the scope's event stream stood when the rows
+   * were read (K-75, `PositionedPage`). Say `true` on a list another app starts a copy from, so
+   * that it can read the events on from there.
+   *
+   * Opt-in, because it costs a read and says something the rows do not: when anything last
+   * happened in this scope, also to a caller who may see few of its rows. `ctx.page` answers it
+   * when asked (`position: true`); a handler that composes its own page takes it from the
+   * kernel's `streamPosition(ctx, input)`. The compiler holds the handler to it.
+   *
+   * It is part of what the operation answers: to another app's call, to a caller in process and
+   * to an MCP tool. It is not on the HTTP route, whose body is the entries alone.
+   */
+  readonly position?: boolean;
 }
 
 /**
@@ -786,6 +801,29 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    */
   readonly impersonation?: 'refused';
   /**
+   * This operation only reads, said where its method cannot say it (D-90). Served by `GET`, an
+   * operation is a query already and needs no line; one with no `http` (a question another app
+   * asks through the peer door) or a `POST` whose body is a search declares `query: true`.
+   *
+   * Another app's synchronous call, made as that app, may reach only a query: an operation that is
+   * neither is refused at this app's door, and its caller queues the request instead. Declaring
+   * it on an operation that announces a change (`emits`), or is served by a method that makes one,
+   * is refused. A handler that writes rows and says nothing about it is not: that is the author's to keep.
+   */
+  readonly query?: true;
+  /**
+   * This operation starts a process and its route waits for it (D-90, K-77 "It answers 200 or 202"):
+   * `job` names the process job, which a module of the same host declares, that the handler starts
+   * with `ctx.jobs.start`. The route answers 200 with the operation's result and the run's final
+   * status when the run ends within the wait, and otherwise 202 with the run's status address
+   * (`declared-wait.ts` holds the shapes and the wait bounds). An operation that does not declare
+   * it answers when its handler returns, whatever the handler started.
+   *
+   * Refused beside `query: true`, on a `GET` and on a paged read: each says the operation only
+   * reads, and a process is a change.
+   */
+  readonly waits?: { readonly job: string };
+  /**
    * This operation reaches an entity IN THE TRASH (#119). Absent — the default, and the right
    * answer for nearly every operation — the HOST refuses it on a trashed entity before the
    * guards and the handler run: `not_found` to a caller who holds the operation's key on the
@@ -922,6 +960,8 @@ export function defineOperations<
       assertJoinTakesNoAddress,
       assertOneIdPerCheckedEntity,
       assertMcpHintsFitTheMethod,
+      assertQueriesOnlyRead,
+      assertWaitsOnAChange,
     ]);
     return operations;
   };
@@ -1604,6 +1644,44 @@ function assertMcpHintsFitTheMethod(operations: Record<string, unknown>): void {
   }
 }
 
+/** `query: true` (D-90) beside something that says the operation changes data contradicts itself. */
+function assertQueriesOnlyRead(operations: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(operations)) {
+    const op = value as { query?: unknown; emits?: unknown; http?: { method?: string } };
+    if (op.query === undefined) continue;
+    const method = op.http?.method;
+    const why =
+      op.query !== true
+        ? `declares \`query: ${JSON.stringify(op.query)}\`, and only \`true\` means anything; leave the line out`
+        : op.emits !== undefined
+          ? 'declares `query: true` and `emits`, which announces a change; drop one of the two'
+          : method !== undefined && method !== 'GET' && method !== 'POST'
+            ? `declares \`query: true\` and is served as ${method}, which makes a change; drop one of the two`
+            : undefined;
+    if (why !== undefined) throw new Error(`model: '${name}' ${why}`);
+  }
+}
+
+/** `waits` (D-90) names a job, on an operation that may change data: a process is a change. */
+function assertWaitsOnAChange(operations: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(operations)) {
+    const op = value as { waits?: { job?: unknown }; query?: unknown; paged?: unknown; http?: { method?: string } };
+    if (op.waits === undefined) continue;
+    const job = op.waits?.job;
+    const why =
+      typeof job !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(job)
+        ? 'declares `waits` without a `job` naming a declared job (a lower-case slug)'
+        : op.query !== undefined
+          ? 'declares `waits` and `query: true`, which says it only reads; drop one of the two'
+          : op.http?.method === 'GET'
+            ? 'declares `waits` and is served as GET, which only reads; serve it with the method of the change it starts'
+            : op.paged !== undefined
+              ? 'declares `waits` and `paged`, which makes it a list read; drop one of the two'
+              : undefined;
+    if (why !== undefined) throw new Error(`model: '${name}' ${why}`);
+  }
+}
+
 /**
  * An entity-narrowed check reads ONE id, so the input carries that id once.
  *
@@ -1797,6 +1875,8 @@ export type DerivationPlan = {
       /** input field → the column it filters, the parent's id field included. */
       readonly filters: readonly { readonly field: string; readonly column: string }[];
       readonly total: boolean;
+      /** The first page also answers the stream position (K-75). */
+      readonly position?: boolean;
       /** The parent the check narrows to, which must exist — absent for a scope-wide page. */
       readonly parent?: DerivedParent;
       /** The input field that picks the view of an archivable entity (#119), when declared. */
@@ -1864,7 +1944,7 @@ type DeclarationRead = {
     subjectId?: unknown;
     payload?: readonly string[];
   };
-  paged?: { over?: { entity?: unknown; filterable?: readonly string[] }; total?: unknown };
+  paged?: { over?: { entity?: unknown; filterable?: readonly string[] }; total?: unknown; position?: unknown };
   concurrency?: { over?: unknown; idFrom?: unknown };
   gates?: unknown;
   trashed?: unknown;
@@ -2055,6 +2135,7 @@ function listPlan(decl: DeclarationRead, entities: Record<string, EntityDef>): D
     permission,
     filters,
     total: decl.paged?.total === true,
+    ...(decl.paged?.position === true ? { position: true } : {}),
     ...(parent ? { parent } : {}),
     ...(viewFrom !== undefined ? { viewFrom } : {}),
   };
@@ -2364,6 +2445,7 @@ function trashedPlan(decl: DeclarationRead, entities: Record<string, EntityDef>)
   if (decl.emits !== undefined) return 'it emits, and a read announces nothing';
   if (decl.http?.method !== 'GET') return 'it is not served as GET, the method that says it only reads';
   if (decl.paged?.total !== undefined) return 'it asks for a total, and a page of the bin carries none';
+  if (decl.paged?.position !== undefined) return 'it asks for the stream position, and a page of the bin carries none';
   const name = over.entity as string;
   if (decl.output !== entities[name]?.fields) return `its output is not '${name}'s own \`fields\``;
   const base = derivableEntity(name, entities);
@@ -2800,6 +2882,20 @@ export function operationImpersonationRefusalsOf(
 }
 
 /**
+ * The operations that only read, as declared (D-90): served by `GET`, or saying `query: true`. The
+ * host's peer door answers another app's synchronous call for these and no other.
+ */
+export function operationQueriesOf(operations: Readonly<Record<string, object>>): string[] {
+  return Object.entries(operations)
+    .filter(([, op]) => {
+      const { http, query } = op as { http?: { method?: unknown }; query?: unknown };
+      return query === true || http?.method === 'GET';
+    })
+    .map(([name]) => name)
+    .sort();
+}
+
+/**
  * The permission keys an operation set actually requires, for the manifest.
  *
  * Read structurally rather than through a `{ permission?: string }` parameter:
@@ -3027,6 +3123,40 @@ function payloadOfEmittedType(
 export interface ContractMembersDeclaration {
   readonly operations?: Readonly<Record<string, { readonly input: z.ZodType; readonly output: z.ZodType }>>;
   readonly events?: Readonly<Record<string, { readonly payload: z.ZodType }>>;
+  readonly entities?: Readonly<Record<string, ContractEntityDeclaration>>;
+}
+
+/**
+ * An entity other apps keep copies of (K-75), as a definition states it: the field that identifies it,
+ * the row of the list a copy starts from, and the payload of each kind of event. An event's envelope
+ * already names the entity and its place in that entity's stream.
+ */
+export interface ContractEntityDeclaration {
+  readonly identity: string;
+  readonly row: z.ZodObject;
+  readonly events?: Partial<Readonly<Record<ContractEntityEvent, { readonly payload: z.ZodType }>>>;
+}
+
+/**
+ * A use's members. An entity's copy has to follow what the offering app removes, so the use says it
+ * handles both: a merge (`merged` ends the entity, `absorbed` is the one that stays), and an erasure.
+ * No event carries an erasure to another app: one about a person is withheld, erased or not, so the copy
+ * reads the entity again when an event of it did not arrive. An install of a use that does not say so is
+ * refused (`contractEntityFits`).
+ */
+export interface ContractUseDeclaration extends Omit<ContractMembersDeclaration, 'entities'> {
+  readonly entities?: Readonly<Record<string, ContractEntityDeclaration & { readonly handles: { readonly merge: true; readonly erasure: true } }>>;
+}
+
+/**
+ * An offered entity: the app's own name for it, the list a copy starts from (an operation declaring
+ * `paged.position`, callable with no input but the page), and the event types of each kind.
+ */
+export interface ContractEntityOfferDeclaration<O extends string = string> {
+  readonly entity: string;
+  readonly list: O;
+  readonly events: Readonly<Record<'created' | 'changed' | 'deleted', string | readonly string[]>> &
+    Partial<Readonly<Record<'merged' | 'absorbed', string | readonly string[]>>>;
 }
 
 /**
@@ -3036,6 +3166,7 @@ export interface ContractMembersDeclaration {
 export interface ContractOfferDeclaration<O extends string = string> {
   readonly operations?: Readonly<Record<string, O>>;
   readonly events?: Readonly<Record<string, string>>;
+  readonly entities?: Readonly<Record<string, ContractEntityOfferDeclaration<O>>>;
 }
 
 /** What an app declares about contracts (app-contracts.md §3–§4): every list keyed by contract name. */
@@ -3043,7 +3174,7 @@ export interface AppContractsDeclaration<O extends string = string> {
   /** The contracts this app defines, each under `@<its own slug>/<name>@<major>`. */
   readonly contracts?: Readonly<Record<string, ContractMembersDeclaration>>;
   readonly offers?: Readonly<Record<string, ContractOfferDeclaration<O>>>;
-  readonly uses?: Readonly<Record<string, ContractMembersDeclaration>>;
+  readonly uses?: Readonly<Record<string, ContractUseDeclaration>>;
   /** C8: this app is a plugin. Its host is the one app its uses bind to, so it uses at least one contract. */
   readonly plugin?: true;
 }
@@ -3073,16 +3204,19 @@ export interface AppContractsDeclaration<O extends string = string> {
  * - a contract with no member;
  * - an offer naming an operation the app does not declare, or an event type no operation emits;
  * - a schema outside the comparable subset of §4, with the keyword that takes it out;
- * - a plugin that uses no contract.
+ * - a plugin that uses no contract;
+ * - an offered entity (K-75) whose copies could not be kept right: see `offeredEntity`. It is judged
+ *   against the app's own entities, so an app that offers one passes them.
  */
 export function appContractsOf<O extends Readonly<Record<string, object>>>(
   operations: O,
   declared: AppContractsDeclaration<keyof O & string>,
+  entities: Readonly<Record<string, EntityDef>> = {},
 ): EmittedAppContracts {
   const problem = pluginWithoutUse(declared);
   if (problem) throw new Error(`appContractsOf: ${problem}`);
   const contracts = contractList('defines', declared.contracts, (c, m) => writtenMembers(c, m, 'defines'));
-  const offers = contractList('offers', declared.offers, (c, m) => offeredMembers(c, m, operations));
+  const offers = contractList('offers', declared.offers, (c, m) => offeredMembers(c, m, operations, entities));
   const uses = contractList('uses', declared.uses, (c, m) => writtenMembers(c, m, 'uses'));
   return {
     ...(contracts ? { contracts } : {}),
@@ -3092,7 +3226,7 @@ export function appContractsOf<O extends Readonly<Record<string, object>>>(
   };
 }
 
-function contractList<D extends { readonly operations?: object; readonly events?: object }, E>(
+function contractList<D extends { readonly operations?: object; readonly events?: object; readonly entities?: object }, E>(
   role: 'defines' | 'offers' | 'uses',
   declared: Readonly<Record<string, D>> | undefined,
   render: (contract: string, members: D) => E,
@@ -3104,8 +3238,8 @@ function contractList<D extends { readonly operations?: object; readonly events?
     const name = parseContractName(text);
     if (!name) throw new Error(`appContractsOf: ${role} '${text}', which is not a contract name — write @<owner>/<name>@<major>`);
     if (canonical.has(name.canonical)) throw new Error(`appContractsOf: ${role} ${name.canonical} twice`);
-    if (Object.keys(members.operations ?? {}).length + Object.keys(members.events ?? {}).length === 0) {
-      throw new Error(`appContractsOf: ${role} ${name.canonical} with no operation or event`);
+    if ([members.operations, members.events, members.entities].every((m) => Object.keys(m ?? {}).length === 0)) {
+      throw new Error(`appContractsOf: ${role} ${name.canonical} with no operation, event or entity`);
     }
     canonical.set(name.canonical, members);
   }
@@ -3133,7 +3267,7 @@ function sortedRecord<V, E>(record: Readonly<Record<string, V>> | undefined, ren
   return keys.length ? Object.fromEntries(keys.map((k) => [k, render(k, record![k]!)])) : undefined;
 }
 
-function writtenMembers(contract: string, members: ContractMembersDeclaration, role: 'defines' | 'uses'): EmittedContractMembers {
+function writtenMembers(contract: string, members: ContractMembersDeclaration | ContractUseDeclaration, role: 'defines' | 'uses'): EmittedContractMembers {
   // A definition stands where the offer does: it accepts the input and produces the output and
   // the payload. A use is the other side of each: it produces the input and accepts the rest.
   const [inputAs, readAs] = role === 'defines' ? (['input', 'output'] as const) : (['output', 'input'] as const);
@@ -3144,13 +3278,102 @@ function writtenMembers(contract: string, members: ContractMembersDeclaration, r
   const events = sortedRecord(members.events, (m, e) => ({
     payload: contractSchemaOf(`${role} ${contract} ${m}.payload`, e.payload, readAs),
   }));
-  return { ...(operations ? { operations } : {}), ...(events ? { events } : {}) };
+  const entities = sortedRecord<ContractEntityDeclaration & { readonly handles?: object }, NonNullable<EmittedContractMembers['entities']>[string]>(members.entities, (m, e) => {
+    const where = `${role} ${contract} ${m}`;
+    const row = contractSchemaOf(`${where}.row`, e.row, readAs);
+    assertIdentifies(where, row, e.identity);
+    return {
+      identity: e.identity,
+      row,
+      events: Object.fromEntries(
+        CONTRACT_ENTITY_EVENTS.flatMap((kind) => {
+          const event = e.events?.[kind];
+          return event ? [[kind, { payload: contractSchemaOf(`${where}.${kind}.payload`, event.payload, readAs) }]] : [];
+        }),
+      ),
+      ...(role === 'uses' ? { handles: (['erasure', 'merge'] as const).filter((h) => (e.handles as Record<string, unknown> | undefined)?.[h] === true) } : {}),
+    };
+  });
+  return { ...(operations ? { operations } : {}), ...(events ? { events } : {}), ...(entities ? { entities } : {}) };
+}
+
+/** A copy is keyed by `identity`, so every row carries it as a string. */
+function assertIdentifies(where: string, row: Record<string, unknown>, identity: string): void {
+  const field = (row.properties as Record<string, { type?: unknown }> | undefined)?.[identity];
+  if (field?.type !== 'string' || !((row.required as string[] | undefined) ?? []).includes(identity)) {
+    throw new Error(`appContractsOf: ${where} is identified by '${identity}', which is not a required text field of its list's row`);
+  }
+}
+
+/**
+ * An entity offered for copies (K-75), with what a wrong copy would come from refused:
+ *
+ * - an entity this app does not declare, or one with a composite key, which no event can be about;
+ * - an entity that can be archived or trashed. The platform's own events announce those moves, under
+ *   one type for every entity, and the list leaves the rows out: a copy started before a move and one
+ *   started after it would differ;
+ * - a list that hands out no position (`paged.position`), walks another entity, or cannot be called
+ *   without input: the reader knows the contract and nothing else of the app;
+ * - an event type no operation emits, or one emitted about another entity;
+ * - `merged` without `absorbed`, or the other way: one of the two entities' streams would not say it;
+ * - a field the entity declares `erasable` or `outsideText`, in the row or in a payload. A person's
+ *   name and address come from the platform's own copy of a profile (K-63), which the platform erases.
+ */
+function offeredEntity(
+  where: string,
+  declared: ContractEntityOfferDeclaration,
+  operations: Readonly<Record<string, object>>,
+  entities: Readonly<Record<string, EntityDef>>,
+): NonNullable<EmittedContractOffer['entities']>[string] {
+  const refuse = (why: string): never => {
+    throw new Error(`appContractsOf: ${where} ${why}`);
+  };
+  const { entity, list } = declared;
+  const def = Object.hasOwn(entities, entity) ? entities[entity]! : refuse(`is the entity '${entity}', which is not among the entities passed to appContractsOf`);
+  const key = def.primaryKey ?? ['id'];
+  if (key.length !== 1) refuse(`is the entity '${entity}', whose key is ${key.join(' + ')}: an event names an entity by one id`);
+  if (def.archive || def.trash) refuse(`is the entity '${entity}', which can be ${def.trash ? 'trashed' : 'archived'}: a copy in another app does not hear of that`);
+
+  const withheld = new Set([...(def.erasable ?? []), ...(def.outsideText ?? [])]);
+  const carriesNone = (at: string, schema: Record<string, unknown>) => {
+    const field = Object.keys((schema.properties as object | undefined) ?? {}).find((f) => withheld.has(f) || withheld.has(snakeCaseField(f)));
+    if (field) refuse(`would copy '${field}' to other apps (${at}): ${entity} declares it as personal data or text from outside. Carry the person's id; their name comes from the platform`);
+    return schema;
+  };
+
+  const op = operations[list] as DeclarationRead & { input?: z.ZodType; output?: z.ZodType };
+  if (!op?.output) refuse(`is listed by '${list}', which is not a declared operation`);
+  if (op.paged?.position !== true) refuse(`is listed by '${list}', which hands out no position: declare \`paged: { position: true }\`, so a copy can read the events on from there`);
+  const over = op.paged?.over?.entity;
+  if (over !== undefined && over !== entity) refuse(`is listed by '${list}', which walks '${String(over)}'`);
+  const needs = op.input ? ((eventPayloadJsonSchemaOf(op.input, 'input').required as string[] | undefined) ?? []) : [];
+  if (needs.length > 0) refuse(`is listed by '${list}', which cannot be called without ${needs.join(', ')}`);
+  const row = carriesNone(`the list ${list}`, contractSchemaOf(`${where}.row (${list})`, op.output!, 'output'));
+  const fields = Object.keys((row.properties as object | undefined) ?? {});
+  const identity = fields.find((f) => f === key[0] || snakeCaseField(f) === key[0]) ?? key[0]!;
+  assertIdentifies(where, row, identity);
+
+  if (!declared.events.merged !== !declared.events.absorbed) refuse('declares one half of a merge: `merged` is the event on the entity that goes, `absorbed` the one on the entity that stays');
+  const events = Object.fromEntries(
+    CONTRACT_ENTITY_EVENTS.flatMap((kind) => {
+      const types = [declared.events[kind] ?? []].flat();
+      if (types.length === 0) return kind === 'merged' || kind === 'absorbed' ? [] : refuse(`names no '${kind}' event`);
+      return [[kind, [...new Set(types)].sort().map((type) => {
+        const payload = payloadOfEmittedType('appContractsOf', operations, type, 'offered event') ?? refuse(`is ${kind} by '${type}', which no operation emits`);
+        const about = Object.values(operations).map((o) => (o as { emits?: { type?: unknown; entity?: unknown } }).emits).find((e) => e?.type === type && e.entity !== entity);
+        if (about) refuse(`is ${kind} by '${type}', an event about '${String(about.entity)}'`);
+        return { type, payload: carriesNone(`the event ${type}`, inSubset(`${where}.${kind}.payload (${type})`, payload)) };
+      })]];
+    }),
+  );
+  return { entity, identity, list: { operation: list, row }, events };
 }
 
 function offeredMembers(
   contract: string,
   members: ContractOfferDeclaration,
   operations: Readonly<Record<string, object>>,
+  entities: Readonly<Record<string, EntityDef>>,
 ): EmittedContractOffer {
   const ops = sortedRecord(members.operations, (m, name) => {
     const op = operations[name] as { input?: z.ZodType; output?: z.ZodType } | undefined;
@@ -3170,7 +3393,8 @@ function offeredMembers(
     }
     return { type, payload: inSubset(`offers ${contract} ${m}.payload (${type})`, payload) };
   });
-  return { ...(ops ? { operations: ops } : {}), ...(events ? { events } : {}) };
+  const copied = sortedRecord(members.entities, (m, e) => offeredEntity(`offers ${contract} ${m}, which`, e, operations, entities));
+  return { ...(ops ? { operations: ops } : {}), ...(events ? { events } : {}), ...(copied ? { entities: copied } : {}) };
 }
 
 /**
@@ -3201,10 +3425,9 @@ function emittedPayloadSchema(caller: string, name: string, op: object): Record<
  * `model.json` and `asyncapi.json` goes through this one conversion.
  */
 export function eventPayloadJsonSchemaOf(payload: z.ZodType, io: 'input' | 'output' = 'output'): Record<string, unknown> {
-  const { $schema: _drop, ...schema } = z.toJSONSchema(payload, { io, target: 'draft-2020-12' }) as Record<
-    string,
-    unknown
-  >;
+  const { $schema: _drop, ...schema } = oneSchemaShape(
+    z.toJSONSchema(payload, { io, target: 'draft-2020-12' }),
+  ) as Record<string, unknown>;
   return schema;
 }
 
@@ -3282,7 +3505,8 @@ export function eventPayloadSchemasOf(
  * A module manifest's `offers` (app-contracts §6, build step 5), from the contracts its model
  * declares (`appContractsOf`): for each offered contract, the operations serving its members and
  * the keys those operations check, read off their declarations as `peersDeclaredBy` reads a
- * peer's. An offer serving only events admits no call and is left out.
+ * peer's. The list an offered entity's copies start from is one of them (K-75), and `copied` names
+ * the events that carry the entity on. An offer serving only events admits no call and is left out.
  *
  * ```ts
  * export const todoManifest = { …, ...peersDeclaredBy(…), ...offersDeclaredBy(todoOperations, todoContracts) };
@@ -3291,18 +3515,20 @@ export function eventPayloadSchemasOf(
 export function offersDeclaredBy(
   operations: Readonly<Record<string, object>>,
   contracts: Pick<EmittedAppContracts, 'offers'>,
-): { offers: { contract: string; operations: string[]; permissions: string[] }[] } {
+): { offers: { contract: string; operations: string[]; permissions: string[]; copied?: string[] }[] } {
   const offers = Object.entries(contracts.offers ?? {})
     .sort(([a], [b]) => a.localeCompare(b))
     .flatMap(([contract, offer]) => {
-      const named = [...new Set(Object.values(offer.operations ?? {}).map((o) => o.operation))].sort();
+      const served = [...Object.values(offer.operations ?? {}), ...Object.values(offer.entities ?? {}).map((e) => e.list)];
+      const named = [...new Set(served.map((o) => o.operation))].sort();
       if (named.length === 0) return [];
       const unknown = named.filter((op) => !(op in operations));
       if (unknown.length > 0) {
         throw new Error(`offersDeclaredBy: ${contract} is served by ${unknown.join(', ')}, which this module does not declare`);
       }
       const permissions = permissionsUsedBy(Object.fromEntries(named.map((op) => [op, operations[op]!])));
-      return [{ contract, operations: named, permissions }];
+      const copied = Object.values(offer.entities ?? {}).flatMap((e) => Object.values(e.events).flat().map((event) => event.type));
+      return [{ contract, operations: named, permissions, ...(copied.length ? { copied: [...new Set(copied)].sort() } : {}) }];
     });
   return { offers };
 }
@@ -3860,8 +4086,10 @@ export function defineEngineRoutes<const Ops extends Record<string, object>>(ope
       out[name] = { ...(op as object), http };
     }
     assertPatchInputs(out);
-    // The method is only known here for an engine's operation, so its MCP hints are judged here too.
+    // The method is only known here for an engine's operation, so its MCP hints, and a `waits`
+    // served as GET, are judged here too.
     assertMcpHintsFitTheMethod(out);
+    assertWaitsOnAChange(out);
     return out as { [K in keyof R]: (K extends keyof Ops ? Ops[K] : never) & { http: R[K] } };
   };
 }
@@ -3892,7 +4120,9 @@ export type HandlerInput<O> = ImplInput<O>;
 
 export type HandlerOutput<O> = O extends { output: infer R }
   ? R extends z.ZodType
-    ? O extends { paged: { total: true } }
+    ? O extends { paged: { position: true } }
+      ? PositionedPage<z.infer<R>> & (O extends { paged: { total: true } } ? CountedPage<z.infer<R>> : unknown)
+      : O extends { paged: { total: true } }
       ? CountedPage<z.infer<R>>
       : O extends { paged: unknown }
         ? Page<z.infer<R>>

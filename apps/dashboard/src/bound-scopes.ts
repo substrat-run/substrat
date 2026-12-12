@@ -1,5 +1,5 @@
 import { rebindReviewReasonIn, type PromotionReviewBinding, type RebindReviewReason, type Scope, type ScopeId } from '@substrat-run/contracts';
-import { ControlPlaneError, type RebindReview, type TenantNarrowedControlPlane } from './authority.js';
+import { ControlPlaneError, wipeRefusal, type RebindReview, type TenantNarrowedControlPlane } from './authority.js';
 
 /**
  * The installs a vertical still backs — and what a builder may do about them (#1592).
@@ -282,16 +282,18 @@ export async function retireBoundScopes(
   const retired: string[] = [];
   for (const s of chosen) {
     const id = s.id as ScopeId;
+    let offline = false;
     try {
       if (!s.fork && s.status !== 'archived') await cp.archiveScope(id);
       // Names before the wipe: the plane refuses to reap a scope that still resolves one, and a
       // still-serving install must never be wiped by accident.
       await cp.unbindScopeHostnames(id);
+      offline = !s.fork;
       await (s.fork ? cp.deleteSnapshot(id) : cp.reapScope(id));
       retired.push(s.id);
     } catch (e) {
-      if (e instanceof ControlPlaneError) return { retired, failure: { scopeId: s.id, message: e.message } };
-      throw e;
+      if (!(e instanceof ControlPlaneError)) throw e;
+      return { retired, failure: { scopeId: s.id, message: offline ? wipeRefusal(e, s.id) : e.message } };
     }
     await onRetired?.(s.id);
   }

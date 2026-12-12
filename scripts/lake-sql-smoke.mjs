@@ -1,32 +1,32 @@
 #!/usr/bin/env node
 /**
- * The smoke test that turns the control plane's lake query engine on (#1334, K-70). The R2 SQL
- * client (`packages/control-plane-api/src/r2-sql-engine.ts`) has never been run against the real
- * lake, so the control plane is deployed without the `LAKE_BUCKET` var that switches it on. This
- * runs the client and the SQL the control plane compiles, with the token the control plane holds,
+ * The smoke test to pass before the control plane's lake query engine is on (#1334, K-70). Prod's
+ * config names the lake's bucket (`LAKE_BUCKET`), so the query token reaching the control plane is
+ * all it takes to switch the R2 SQL client (`packages/control-plane-api/src/r2-sql-engine.ts`) on.
+ * This runs the client and the SQL the control plane compiles, with the read-only token from the secrets file,
  * against the lake as it is, and says whether each shape works:
  *
  *   pnpm --filter @substrat-run/control-plane-api build      # the client and compilers are run from dist
  *   node scripts/lake-sql-smoke.mjs                          # every query shape, matching no row
- *   node scripts/lake-sql-smoke.mjs --sample                 # also one row per data set, decoded
+ *   node scripts/lake-sql-smoke.mjs --sample                 # also one event and one row per data set, decoded
+ *   node scripts/lake-sql-smoke.mjs --trace-id               # also the read by `trace_id`, once the table has it
  *
  * **Read-only, and quiet by default.** Every shape query carries a predicate that matches no row
  * (a tenant, kind and cursor no tenant has), so it proves the token's permissions, the endpoint,
  * the response envelope and that R2 SQL accepts the SQL (the timestamp comparisons included), and
- * reads nothing. `--sample` reads the newest row of each data set the lake holds, to prove the
+ * reads nothing. `--sample` reads one recent event and the newest row of each data set the lake holds, to prove the
  * decode path (the `row` JSON, the time columns' types, an admin-log row becoming an entry). It
- * prints only counts and types, never a value. It is a person's read with the control plane's
+ * prints only counts and types, never a value. It is a person's read with the lake's
  * query token, outside the control plane, so it is not in the access log: run `--sample` only as
- * part of turning the engine on.
+ * part of turning the engine on or of replacing its token.
  *
  * Credentials from the secrets file, never argv: `CF_ACCOUNT_ID` and `R2_LAKE_SQL_TOKEN` (the
  * token `scripts/env-provision.mjs` mints as `substrat-<env>-lake-sql` and `scripts/secrets.mjs`
  * pushes as `R2_SQL_TOKEN`). The bucket and tables are `scripts/lake/lakes.mjs`'s.
  *
- * When every line is ✓, the next step is a reviewed PR that sets `LAKE_BUCKET` in prod's vars
- * (`apps/control-plane/wrangler.jsonc`). That switches on BOTH readers of the engine: the staff
- * events gateway (`GET /tenants/:id/lake/events`, 501 until then) and the directory history reads,
- * which stay `off` until `DIRECTORY_LAKE_READS` says otherwise.
+ * When every line is ✓, the token may be pushed (`secrets/README.md`, "Lake queries"). That switches
+ * on the events reads (`GET /tenants/:id/lake/events`, 501 until then) and the trace read's lake
+ * half; the directory history reads stay `off` until `DIRECTORY_LAKE_READS` says otherwise.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -46,6 +46,7 @@ const flag = (n) => {
 };
 const secretsFile = flag('file') ?? 'secrets/platform.prod.env';
 const sample = has('sample');
+const traceId = has('trace-id');
 
 function fail(msg) {
   console.error(`✗ ${msg}`);
@@ -87,7 +88,8 @@ const load = async (file) => {
   return import(pathToFileURL(path).href);
 };
 const { createR2SqlEngine } = await load('r2-sql-engine.js');
-const { compileLakeEvents } = await load('lake-gateway.js');
+const { compileContainerPasses, compileLakeCausedEvents, compileLakeEvents, compileLakeTraceEvents, compileLakeTraceIdEvents, queryLakeEvents } =
+  await load('lake-gateway.js');
 const { compileDirectoryLakeQuery, queryDirectoryLake, adminLogEntryOfLakeRow, directoryWindowStart } = await load('directory-lake-reads.js');
 const { DIRECTORY_LAKE_DATASET_NAMES } = await import(pathToFileURL(join(ROOT, 'packages/kernel/dist/index.js')).href);
 
@@ -115,8 +117,9 @@ const none = (rows) => {
   return '0 rows';
 };
 
-// The events gateway's one shape (#1334), every conjunct it can carry.
+// The events page's shape (#1334), every conjunct it can carry, then the trace read's and the pass ledger's.
 const events = LAKES.events;
+const week = { since: weekBefore, until: windowStart };
 await check(`${events.namespace}.${events.table}: a tenant's page, every filter`, async () =>
   none(
     await engine.query(
@@ -126,6 +129,24 @@ await check(`${events.namespace}.${events.table}: a tenant's page, every filter`
       }),
     ),
   ),
+);
+
+await check(`${events.namespace}.${events.table}: a trace's events, by invocation`, async () =>
+  none(await engine.query(compileLakeTraceEvents(NONE, [NONE, `${NONE}.2`], week))),
+);
+await check(`${events.namespace}.${events.table}: the events those caused`, async () =>
+  none(await engine.query(compileLakeCausedEvents(NONE, [NONE, `${NONE}.2`], week))),
+);
+// Only a table recreated with the column has it, and the trace read asks only where the host says so.
+if (traceId) {
+  await check(`${events.namespace}.${events.table}: a trace's events, by trace id`, async () =>
+    none(await engine.query(compileLakeTraceIdEvents(NONE, NONE, week))),
+  );
+} else {
+  console.log(`  - ${events.namespace}.${events.table}: a trace's events, by trace id  not checked (--trace-id, once the table has the column)`);
+}
+await check(`${events.namespace}.${events.table}: container passes, by type`, async () =>
+  none(await engine.query(compileContainerPasses(NONE, week, { limit: 1, cursor: NONE }))),
 );
 
 // The directory history read's shapes (directory-lake-reads.ts): a tenant's page with every
@@ -150,6 +171,20 @@ await check(`${table}: a day-keyed data set's window`, async () =>
 
 if (sample) {
   const typeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+  // The gateway reads one tenant at a time, so the row's own tenant is asked for first and never printed.
+  await check(`${events.namespace}.${events.table}: an event decodes as the gateway answers it`, async () => {
+    const [row] = await engine.query(
+      `SELECT tenant_id FROM ${events.namespace}.${events.table} WHERE occurred_at >= '${new Date(nowMs - 7 * 86_400_000).toISOString()}' LIMIT 1`,
+    );
+    if (!row) return 'no event in the last 7 days';
+    const { events: page } = await queryLakeEvents(engine, row.tenant_id, { limit: 1 }).catch((err) => {
+      // The fields that failed, never their values.
+      const fields = (err?.issues ?? []).map((i) => i.path.join('.')).filter(Boolean);
+      throw new Error(fields.length ? `the row does not decode (fields: ${fields.join(', ')})` : `the read failed (${err?.name ?? 'Error'})`);
+    });
+    if (page.length !== 1) throw new Error(`the gateway answered ${page.length} events for a tenant that has some`);
+    return '1 event decoded';
+  });
   for (const dataset of DIRECTORY_LAKE_DATASET_NAMES) {
     await check(`${table}: newest ${dataset} row decodes`, async () => {
       const raw = await engine.query(compileDirectoryLakeQuery(dataset, { order: 'desc', limit: 1 }));
@@ -175,12 +210,12 @@ if (sample) {
 }
 
 if (failed > 0) {
-  console.log(`\n${failed} check(s) failed. Leave LAKE_BUCKET unset: the control plane would answer these reads with the errors above.`);
+  console.log(`\n${failed} check(s) failed. Keep the query token off the control plane, or take it off: it would answer these reads with the errors above.`);
   process.exit(1);
 }
 console.log(`
 Every check passed. To switch the engine on:
-  1. A reviewed PR adds "LAKE_BUCKET": "${bucket}" to prod's vars in apps/control-plane/wrangler.jsonc.
-     Its release turns on the staff events gateway and lets DIRECTORY_LAKE_READS mean something.
+  1. The control plane needs the query token (scripts/secrets.mjs push) beside "LAKE_BUCKET": "${bucket}",
+     which prod's vars set. The events reads answer from then, and DIRECTORY_LAKE_READS means something.
   2. Then DIRECTORY_LAKE_READS=compare, once each data set read from the lake is captured and backfilled
      (node scripts/directory-lake-backfill.mjs).`);

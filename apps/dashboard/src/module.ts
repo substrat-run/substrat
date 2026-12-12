@@ -642,6 +642,31 @@ const provisionAppOp: OperationHandler<z.infer<typeof provisionAppInput>, Dashbo
   return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE id = ?', [id])[0]!;
 };
 
+const adoptAppInput = z.object({
+  appScopeId: z.string().min(1),
+  verticalSlug,
+  name: z.string().min(1),
+  hostname: z.string().min(1).nullable(),
+});
+
+/**
+ * Record an app that is already installed in this team's tenant and was not installed here: a plugin
+ * one of its app's people built and confirmed in the studio (D-94, `studio-installs.ts`). From then on
+ * it is an app of the team like any other, so the team can see, disable and delete it. Same authority
+ * as provisioning one. A scope the dashboard already knows, a deleted app's included, is left as it is.
+ * Nobody here created it, so `created_by` says the studio, and the trail does not open with a
+ * 'created' line naming whoever loaded the page: who confirmed it is in the tenant's admin log.
+ */
+const adoptAppOp: OperationHandler<z.infer<typeof adoptAppInput>, DashboardAppRow> = async (ctx, input) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
+  ctx.sql.exec(
+    `INSERT INTO dashboard_apps (id, app_scope_id, vertical_slug, name, status, hostname, created_by, created_at)
+     VALUES (?, ?, ?, ?, 'active', ?, 'studio', ?) ON CONFLICT (app_scope_id) DO NOTHING`,
+    [ulid(), input.appScopeId, input.verticalSlug, input.name, input.hostname, ctx.now()],
+  );
+  return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [input.appScopeId])[0]!;
+};
+
 const markAppActiveInput = z.object({
   appScopeId: z.string().min(1),
   hostname: z.string().min(1).optional(),
@@ -994,7 +1019,8 @@ const listAppsOp: OperationHandler<Partial<z.infer<typeof listAppsInput>> & Page
     : keysetPage<DashboardAppRow>(ctx, `${live} AND app_scope_id = ?`, [input.appScopeId], ['id'], input);
 };
 
-const deleteAppInput = z.object({ appScopeId: z.string().min(1) });
+/** The app by its scope, or by its row `id`, which also finds one already deleted. */
+const deleteAppInput = z.object({ appScopeId: z.string().min(1).optional(), id: z.string().min(1).optional() });
 
 /**
  * Soft-delete an app's record (same authority as creating it). The scope is
@@ -1005,20 +1031,24 @@ const deleteAppInput = z.object({ appScopeId: z.string().min(1) });
 const deleteAppOp: OperationHandler<z.infer<typeof deleteAppInput>, DashboardAppRow> = async (ctx, raw) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = deleteAppInput.parse(raw);
+  const named =
+    input.appScopeId ??
+    ctx.sql.query<{ app_scope_id: string }>('SELECT app_scope_id FROM dashboard_apps WHERE id = ?', [input.id ?? ''])[0]?.app_scope_id;
+  if (named === undefined) throw substratError('not_found', 'app not found');
   const wasLive = ctx.sql.query<{ deleted_at: string | null }>(
     'SELECT deleted_at FROM dashboard_apps WHERE app_scope_id = ?',
-    [input.appScopeId],
+    [named],
   )[0];
   ctx.sql.exec('UPDATE dashboard_apps SET deleted_at = ? WHERE app_scope_id = ? AND deleted_at IS NULL', [
     ctx.now(),
-    input.appScopeId,
+    named,
   ]);
   // Only record on the transition (first delete), not on an idempotent repeat.
-  if (wasLive && !wasLive.deleted_at) recordAppEvent(ctx, input.appScopeId, 'deleted');
+  if (wasLive && !wasLive.deleted_at) recordAppEvent(ctx, named, 'deleted');
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
-    input.appScopeId,
+    named,
   ])[0];
-  if (!row) throw new Error(`no app for scope ${input.appScopeId}`);
+  if (!row) throw new Error(`no app for scope ${named}`);
   return row;
 };
 
@@ -1955,6 +1985,12 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     input: provisionAppInput,
     output: dashboardAppRow,
   },
+  'dashboard/adopt-app': {
+    summary: 'Record an app one of the team’s people installed from the studio',
+    permission: DASHBOARD_PERM.provisionApp,
+    input: adoptAppInput,
+    output: dashboardAppRow,
+  },
   'dashboard/mark-app-active': {
     summary: 'Mark a provisioned app active',
     permission: DASHBOARD_PERM.provisionApp,
@@ -2290,6 +2326,7 @@ export const dashboardModule: ModuleRegistration = {
   migrations: dashboardMigrations,
   ...operationsFor(dashboardOperations)({
     'dashboard/provision-app': provisionAppOp,
+    'dashboard/adopt-app': adoptAppOp,
     'dashboard/mark-app-active': markAppActiveOp,
     'dashboard/update-app': updateAppOp,
     'dashboard/reconcile-app-vertical': reconcileAppVerticalOp,

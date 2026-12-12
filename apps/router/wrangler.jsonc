@@ -59,7 +59,7 @@
 	// `/internal/drain-scope` so a scope's just-enqueued platform intent runs in seconds
 	// rather than at the next sweep (platform-intents.md §"router kick"). Gated by
 	// PLATFORM_SECRET; unset ⇒ the kick no-ops and the sweep is the backstop.
-	"services": [{ "binding": "CONTROL_PLANE_KICK", "service": "substrat-control-plane" }],
+	"services": [{ "binding": "CONTROL_PLANE_KICK", "service": "substrat-control-plane" }, { "binding": "ROUTER_KICKS", "service": "substrat-control-plane", "entrypoint": "RouterKicks" }],
 
 	// The routing read model (#3395): the KV namespace the control plane publishes routes to and
 	// this worker only reads. The id is an account id, so the committed config names a
@@ -167,7 +167,7 @@
 					"outbound": { "service": "substrat-vertical-egress-test", "parameters": ["OUTBOUND_POLICY"] } // differs: test egress worker
 				}
 			],
-			"services": [{ "binding": "CONTROL_PLANE_KICK", "service": "substrat-control-plane-test" }], // differs: test CP worker
+			"services": [{ "binding": "CONTROL_PLANE_KICK", "service": "substrat-control-plane-test" }, { "binding": "ROUTER_KICKS", "service": "substrat-control-plane-test", "entrypoint": "RouterKicks" }], // differs: test CP worker
 			"kv_namespaces": [{ "binding": "ROUTES", "id": "${CF_KV_ROUTES_ID_TEST}" }], // differs: the test control plane's namespace
 			"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_router_test" }], // differs: test data stays out of prod charts
 			// #130, same budgets as prod. Own namespaces, so test traffic never shares a counter.

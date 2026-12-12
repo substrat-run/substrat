@@ -48,11 +48,13 @@ import {
   type OperationTarget,
   type ModuleId,
   type PermissionKey,
+  type ProcessRunStatus,
   type ScopeId,
   type TenantId,
   type z,
 } from '@substrat-run/contracts';
 import { assertNoSecret } from './capability.js';
+import { operationDeclarationOf } from './module-operations.js';
 import {
   approvalOf,
   assertProcessDeclaration,
@@ -223,6 +225,83 @@ export function declaredJobsOf(
 }
 
 /**
+ * D-90: every operation of a module that declares `waits` names a process job the same module
+ * declares. Thrown at registration, beside `declaredJobsOf`: a wait on a job nobody starts as a
+ * process would answer every call at once, and look like a wait that worked.
+ */
+export function assertWaitsNameProcesses(
+  moduleId: string,
+  /** The registration's `operations`: a bound value carries its declaration (`operationDeclarationOf`). */
+  operations: unknown,
+  jobs: JobDeclarations | undefined,
+): void {
+  for (const [name, op] of Object.entries(operationDeclarationOf(operations) ?? {})) {
+    const job = (op as { waits?: { job?: unknown } }).waits?.job;
+    if (job === undefined) continue;
+    if (typeof job !== 'string' || !jobs?.[job]?.process) {
+      throw new Error(
+        `module '${moduleId}' declares that '${name}' waits for job '${String(job)}', which it does not declare as a process ` +
+          '(a job with `process`): a route waits only for a process the same module starts',
+      );
+    }
+  }
+}
+
+/** What `processRunStatusFor` reads, from one scope's spine. */
+export interface ProcessRunStatusDeps {
+  sql: ScopedSql;
+  /** The declared jobs (`declaredJobsOf`). */
+  jobs: ReadonlyMap<string, DeclaredJob>;
+  /** Who is asking. Only a person follows a process. */
+  subject: CheckSubject;
+  /** The asker's check, for the job's start key on the entity the run holds. */
+  check: (permission: PermissionKey, entity: EntityRef) => Promise<Decision>;
+}
+
+/** The longest run id a status read looks up; a ulid is 26 characters. */
+const MAX_RUN_ID_LENGTH = 64;
+
+/**
+ * A process run's status, for the person following it (D-90, the status address of an operation
+ * declared to wait): the person who started it, or one who holds the job's start key on the entity
+ * the run holds (K-77 Q4). `null` for every other asker, as for a run that does not exist, a run of a
+ * job that is not a declared process, and an asker who is not a person, so the answer never tells a
+ * stranger that a run is there.
+ */
+export async function processRunStatusFor(deps: ProcessRunStatusDeps, runId: string): Promise<ProcessRunStatus | null> {
+  if (deps.subject.kind !== 'principal') return null;
+  if (typeof runId !== 'string' || runId.length === 0 || runId.length > MAX_RUN_ID_LENGTH) return null;
+  const [run] = deps.sql.query<{
+    id: string;
+    module_id: string;
+    job: string;
+    status: string;
+    started_by: string | null;
+    hold_entity_type: string | null;
+    hold_entity_id: string | null;
+    started_at: string;
+    ended_at: string | null;
+  }>(
+    `SELECT id, module_id, job, status, started_by, hold_entity_type, hold_entity_id, started_at, ended_at
+       FROM _substrat_job_runs WHERE id = ?`,
+    [runId],
+  );
+  if (!run) return null;
+  const declared = deps.jobs.get(run.job);
+  if (!declared?.declaration.process || declared.moduleId !== run.module_id) return null;
+  if (run.started_by === null || run.started_by !== String(deps.subject.id)) {
+    if (run.hold_entity_type === null || run.hold_entity_id === null) return null;
+    const decision = await deps.check(declared.declaration.start.permission, {
+      entityType: run.hold_entity_type,
+      entityId: run.hold_entity_id,
+    } as EntityRef);
+    if (!decision.allowed) return null;
+  }
+  const status = run.status === 'done' || run.status === 'failed' ? run.status : 'running';
+  return { id: run.id, job: run.job, status, startedAt: run.started_at, endedAt: run.ended_at };
+}
+
+/**
  * #3752: the keys a module's declared jobs hold as its system principal, deduplicated. Each host seats
  * them where it seats the module's schedule keys, with the same statement, so a revoked one stays
  * revoked and a module switched off gets none.
@@ -274,6 +353,12 @@ export interface JobVerbDeps {
    * writes carry it and a trace read of this call follows it into the run. Absent or null = none.
    */
   traceId?: string | null;
+  /**
+   * D-90 (`waits`): told of the process run each start started or joined, inside the transaction. A
+   * host reports what it heard to the caller (`InvokeOptions.onProcessStarted`) only once the call
+   * commits, so a route declared to wait learns the run without the handler handing it out.
+   */
+  onProcessStarted?: (started: { job: string; runId: string }) => void;
 }
 
 const VERB = 'ctx.jobs.start';
@@ -496,6 +581,7 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
           reason: 'process_started_by_another',
         });
       }
+      if (process) deps.onProcessStarted?.({ job, runId: live.id });
       // A run started by host code before this field existed has none; it reads as the oldest.
       return { runId: live.id, joined: live.id !== runId, version: live.definition_version ?? 1 };
     },

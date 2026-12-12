@@ -1,5 +1,18 @@
 # @substrat-run/connector-fortnox
 
+## 0.16.3
+
+### Patch Changes
+
+- 5e5d669: A ledger sweep reads a Fortnox SIE4 export as it arrives instead of holding the whole file. Apps that receive the whole file still get it in one call, and only a year that changed is held for that.
+
+## 0.16.2
+
+### Patch Changes
+
+- 7aad3ed: An app taken off a Fortnox connection, or bound to it again, while a sync is running stays as it was left: the running sync no longer writes the old binding back.
+- 50f154d: A changed Fortnox export is read a voucher at a time, so landing a year of books no longer holds it many times over in memory.
+
 ## 0.16.1
 
 ### Patch Changes

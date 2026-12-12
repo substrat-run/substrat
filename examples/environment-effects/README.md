@@ -29,9 +29,11 @@ its owner scope and the message id.
 ## Push it
 
 ```sh
-npm install
-npm run typecheck
-npm run push       # renders the entry, then `substrat push` to the plane you are logged in to
+pnpm install
+pnpm typecheck
+pnpm run push      # renders the entry, then `substrat push` to the plane you are logged in to
 ```
+
+It has a `pnpm-workspace.yaml` of its own, so a push packs this app and not the repo around it (#4433).
 
 The app needs the email-sender capability (staff) before either mail path sends anything.

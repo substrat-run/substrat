@@ -23,6 +23,26 @@ describe('fleetRows (#1767)', () => {
     expect(initial.map((r) => r.scopeId)).toEqual(rows.map((r) => r.scopeId));
   });
 
+  it('puts a plugin right after its host, and one whose host is not listed in its own place (D-84)', () => {
+    const plugin = (id: string, hostScopeId: string) => ({ ...health(id, 'ok'), hostScopeId });
+    const rows = fleetRows({
+      apps: [app('a'), app('b-plugin'), app('c-host'), app('d-plugin')],
+      health: [health('a', 'ok'), plugin('b-plugin', 'c-host'), health('c-host', 'ok'), plugin('d-plugin', 'gone')],
+      metrics: null,
+    });
+    expect(rows.map((r) => [r.scopeId, r.pluginOf])).toEqual([['a', null], ['c-host', null], ['b-plugin', 'App c-host'], ['d-plugin', null]]);
+  });
+
+  it('keeps a plugin whose host became a plugin itself in its own place, never dropping it (D-84)', () => {
+    const plugin = (id: string, hostScopeId: string) => ({ ...health(id, 'ok'), hostScopeId });
+    const rows = fleetRows({
+      apps: [app('x-a'), app('x-b'), app('x-c')],
+      health: [plugin('x-a', 'x-b'), plugin('x-b', 'x-c'), health('x-c', 'ok')],
+      metrics: null,
+    });
+    expect(rows.map((r) => r.scopeId)).toEqual(['x-a', 'x-c', 'x-b']);
+  });
+
   it('judges an app that is not running by its install state, not by sweeps', () => {
     const rows = fleetRows({ apps: [app('p', 'provisioning'), app('f', 'failed')], health: [health('p', 'silent'), health('f', 'silent')], metrics: null });
     expect(rows.map((r) => [r.scopeId, r.verdict])).toEqual([['f', 'install-failed'], ['p', 'installing']]);

@@ -1,5 +1,155 @@
 # @substrat-run/console
 
+## 0.14.181
+
+### Patch Changes
+
+- e9227d4: The staff client reads the platform's mail over the last 24 hours against its daily quota (`readMailQuota`), and the console's Observability page shows it as a "Platform mail" card.
+- 68e95a6: The permission registry carries the contracts an app offers, so an offer gaining an operation or a key moves the permission digest and a promote asks before an app bound for the contract may do more. The promote diff, in the dashboard, the console and `substrat promote`, names each change.
+- Updated dependencies [e9227d4]
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [87aaf44]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [882e9e1]
+- Updated dependencies [1b7ac14]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [817a1f5]
+- Updated dependencies [fe62bde]
+- Updated dependencies [f370abb]
+- Updated dependencies [5e57633]
+- Updated dependencies [49ab03a]
+- Updated dependencies [e4bda66]
+  - @substrat-run/control-plane-api@0.263.0
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/kernel@0.263.0
+
+## 0.14.180
+
+### Patch Changes
+
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [99199b7]
+- Updated dependencies [7fbd5f8]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [028d439]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+- Updated dependencies [028d439]
+- Updated dependencies [7aee94d]
+- Updated dependencies [e9d0590]
+  - @substrat-run/kernel@0.262.0
+  - @substrat-run/contracts@0.256.0
+  - @substrat-run/control-plane-api@0.262.0
+  - @substrat-run/ui@0.5.0
+
+## 0.14.179
+
+### Patch Changes
+
+- Updated dependencies [59da625]
+- Updated dependencies [1bf98cb]
+- Updated dependencies [75c84cd]
+- Updated dependencies [139c10c]
+- Updated dependencies [38662bd]
+- Updated dependencies [b2e6275]
+- Updated dependencies [7b4f0dc]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [dedb9ef]
+- Updated dependencies [b2e6275]
+- Updated dependencies [bd96d2b]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [7176ba5]
+- Updated dependencies [29a4cf1]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [95b850d]
+- Updated dependencies [2eedf53]
+- Updated dependencies [a595ebf]
+- Updated dependencies [7b57e9a]
+- Updated dependencies [bd96d2b]
+  - @substrat-run/kernel@0.261.0
+  - @substrat-run/control-plane-api@0.261.0
+  - @substrat-run/contracts@0.255.0
+
+## 0.14.178
+
+### Patch Changes
+
+- 80065ec: The install review shows the contracts a version defines, offers and uses, in its digest (now `install-review/2`), and a tenant's read adds which of its active installs each use would bind to and whether it fits. The console's admission review shows the contracts.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [f666521]
+- Updated dependencies [f633fe3]
+- Updated dependencies [393f0b7]
+- Updated dependencies [a325431]
+- Updated dependencies [964b962]
+- Updated dependencies [ee65aed]
+- Updated dependencies [6a3ead3]
+- Updated dependencies [5e7e2de]
+- Updated dependencies [80065ec]
+- Updated dependencies [5a8a1cb]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [3a3110e]
+- Updated dependencies [8c78b04]
+- Updated dependencies [964b962]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [a972a9d]
+- Updated dependencies [cd15762]
+- Updated dependencies [ce2b854]
+- Updated dependencies [847ae35]
+- Updated dependencies [21ae836]
+- Updated dependencies [415223a]
+- Updated dependencies [676c789]
+- Updated dependencies [dfd0f83]
+- Updated dependencies [d02dea8]
+- Updated dependencies [56e2624]
+- Updated dependencies [ca65733]
+- Updated dependencies [964b962]
+- Updated dependencies [c334e0d]
+- Updated dependencies [009a25d]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [5887016]
+- Updated dependencies [973c160]
+- Updated dependencies [34680c0]
+- Updated dependencies [f9fe0b4]
+- Updated dependencies [ca86112]
+- Updated dependencies [1159002]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [1aec389]
+- Updated dependencies [964b962]
+- Updated dependencies [00060eb]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [9c1ea2b]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+- Updated dependencies [a6510fd]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/control-plane-api@0.260.0
+  - @substrat-run/kernel@0.260.0
+
 ## 0.14.177
 
 ### Patch Changes

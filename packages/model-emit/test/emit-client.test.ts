@@ -322,6 +322,69 @@ describe('rendering a client', () => {
   });
 });
 
+describe('an operation declared to wait (D-90)', () => {
+  const waiting = {
+    ...operations,
+    'demo/review-note': {
+      summary: 'Review a note',
+      permission: 'note:write',
+      input: z.object({ noteId: z.string() }),
+      output: entities.note.fields,
+      http: { method: 'POST', path: '/notes/{noteId}/review' },
+      waits: { job: 'review' },
+    },
+  };
+  const printed = render(waiting);
+  const note = { id: 'n1', body: 'b', pinned: 0, created_at: 't' };
+  const runOf = (status: string) => ({ id: 'r1', job: 'review', status, startedAt: 't0', endedAt: status === 'running' ? null : 't1' });
+
+  it('answers its result and the run’s end, and emits none of it for a client with no such operation', () => {
+    expect(printed).toContain('reviewNote(input: { noteId: string }): Promise<Waited<Note>>;');
+    expect(printed).toContain('waited(`/notes/${encodeURIComponent(String(input.noteId))}/review`, "POST", omit(input, ["noteId"]), undefined)');
+    const plain = render();
+    expect(plain).not.toContain('Waited');
+    expect(plain).not.toContain('runPollMs');
+  });
+
+  it.each([
+    ['a 200 as it came', [{ status: 200, body: { outcome: 'done', result: note, run: runOf('done') } }], 'done', []],
+    [
+      'a 202 by following its status address, on this client’s own origin, until the run ends',
+      [
+        { status: 202, body: { outcome: 'accepted', handle: 'r1', result: note }, location: 'https://api.example/api/runs/r1' },
+        { status: 200, body: runOf('running') },
+        { status: 200, body: runOf('failed') },
+      ],
+      'failed',
+      ['/api/runs/r1', '/api/runs/r1'],
+    ],
+  ])('takes %s', async (_, answers, ended, followed) => {
+    const { stripTypeScriptTypes } = await import('node:module');
+    const url = `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(printed, { mode: 'transform' })).toString('base64')}`;
+    const { createClient } = (await import(url)) as {
+      createClient(o: { fetch: typeof fetch; runPollMs: number }): { reviewNote(i: { noteId: string }): Promise<unknown> };
+    };
+    const asked: string[] = [];
+    const queue = [...answers];
+    const client = createClient({
+      runPollMs: 1,
+      fetch: async (input) => {
+        asked.push(String(input));
+        const next = queue.shift() as { status: number; body: unknown; location?: string };
+        return new Response(JSON.stringify(next.body), { status: next.status, headers: next.location ? { location: next.location } : {} });
+      },
+    });
+    expect(await client.reviewNote({ noteId: 'n1' })).toEqual({ result: note, run: runOf(ended) });
+    expect(asked).toEqual(['/api/notes/n1/review', ...followed]);
+  });
+
+  it('refuses one that is also concurrency-checked, which it cannot follow yet', () => {
+    expect(() =>
+      render({ 'demo/review-note': { ...waiting['demo/review-note'], concurrency: { over: 'note', idFrom: 'noteId' } } }),
+    ).toThrow(/`waits` cannot be combined with a concurrency-checked operation/);
+  });
+});
+
 describe('reads, as data (#4361)', () => {
   const guarded = {
     ...operations,
@@ -410,5 +473,41 @@ describe('what rendering refuses', () => {
     // The decision belongs in the diff, not in a tool's memory.
     expect(withOverride).toContain('// HAND-STATED TYPES (substrat.client.types)');
     expect(withOverride).toContain('//   demo/create-note.input.body → string | string[]');
+  });
+});
+
+describe('the session read, substrat.client.session (RFC live-client §11)', () => {
+  const withSession = renderClient('demos/demo', { ...config, session: true }, 'model.ts', entities, operations, {});
+  const load = async (respond: () => Response) => {
+    const { stripTypeScriptTypes } = await import('node:module');
+    const url = `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(withSession, { mode: 'transform' })).toString('base64')}`;
+    const { createClient } = (await import(url)) as {
+      createClient(o: { fetch: typeof fetch }): { me(): Promise<unknown> };
+    };
+    const asked: string[] = [];
+    const client = createClient({ fetch: async (input) => (asked.push(String(input)), respond()) });
+    return { client, asked };
+  };
+
+  it('answers the person, the unclaimed seat, or null for nobody, from GET /api/me; anything else throws', async () => {
+    const signedIn = await load(() => Response.json({ principal: 'p1', display: 'Ada', role: 'owner' }));
+    expect(await signedIn.client.me()).toEqual({ principal: 'p1', display: 'Ada', role: 'owner' });
+    expect(signedIn.asked).toEqual(['/api/me']);
+    const seat = await load(() => Response.json({ status: 'needs-setup', firstSignInOpen: true }));
+    expect(await seat.client.me()).toEqual({ status: 'needs-setup', firstSignInOpen: true });
+    expect(await (await load(() => new Response('', { status: 401 }))).client.me()).toBeNull();
+    await expect((await load(() => Response.json({ error: 'down' }, { status: 500 }))).client.me()).rejects.toMatchObject({ status: 500, message: 'down' });
+    expect(withSession).toContain('me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;');
+  });
+
+  it('is emitted only when declared, and refuses a name it would take from the model', () => {
+    expect(render()).not.toMatch(/\bme\b.*Promise|interface Session|NeedsSetup/);
+    expect(() =>
+      renderClient('demos/demo', { ...config, session: true }, 'model.ts', entities, { ...operations, 'demo/me': { ...operations['demo/create-note'], http: { method: 'GET', path: '/whoami' } } }, {}),
+    ).toThrow(/'the session read, substrat.client.session' and 'demo\/me' both name the client method `me`/);
+    const session = defineEntities({ session: { table: 'demo_sessions', fields: z.object({ id: z.string() }) } });
+    expect(() => renderClient('demos/demo', { ...config, session: true }, 'model.ts', { ...entities, ...session }, operations, {})).toThrow(
+      /substrat.client.session names the type `Session`, and entity session has that name too/,
+    );
   });
 });

@@ -32,7 +32,8 @@ export default defineConfig({
       // `{ target, changeOrigin: true }`, which rewrites Host — and the API derives
       // its OIDC `redirect_uri` from the Host it is handed, so the login callback
       // would come back to the API's port, where this app is not (#1388).
-      '/api': { target: `http://localhost:${API_PORT}`, changeOrigin: false },
+      // `ws: true`: the signal socket is `GET /api/reads` with an upgrade (#4361 row 6).
+      '/api': { target: `http://localhost:${API_PORT}`, changeOrigin: false, ws: true },
     },
   },
 });

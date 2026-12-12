@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_LAKE_KEEP',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
+  // D-93 Q3: the connector recordings an environment holds, a column both adapters' directories carry.
+  'APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS',
   // D-83 with K-65: the scripts a listed app's environment left for a newer major, a column both adapters carry.
   'APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS',
   // #3530 step 6: an environment's choice of outside effects, a column both adapters' directories carry.
@@ -82,6 +84,9 @@ export const INDEX_VALUE_EXPORTS = [
   'BrokerStore',
   // #3474: a broker's reporter — a point per step, its state on change; both adapters' brokers.
   'BrokerTelemetry',
+  // K-69 (#3540): the cadence switch's binding and value; the uploader binds it and the scope host reads it.
+  'CADENCE_DUE_BINDING',
+  'CADENCE_DUE_BY_ALARM',
   'CANCELLED_JOB_NOTE',
   'CAPABILITY_BECOME_MINT_OPERATION',
   // #2817: a principal's bind link mint — the pseudo-operation, the bound, and the write.
@@ -187,10 +192,15 @@ export const INDEX_VALUE_EXPORTS = [
   'EMITTED_REPORT_CAP',
   // Track C process v0: the hold and the step re-check both adapters run (`process.ts`).
   'ENTITY_HELD',
+  'ENTITY_SEQ_SQL',
   'ENTITY_STATE_MOVES_DDL',
   'ENTITY_UNBIND_OPERATION',
   'ENVIRONMENT_SCRIPT_JOIN_SQL',
+  'ENVIRONMENT_SECRETS_DDL',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'EVERY_TABLE',
   'EXPORT_HOPS_SQL',
+  'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
@@ -299,10 +309,14 @@ export const INDEX_VALUE_EXPORTS = [
   'ORPHAN_SWEEP_LICENCE_CAP',
   'ORPHAN_SWEEP_UNLICENSED',
   'OUTBOX_ENTITY_INDEX',
+  // K-74: what `pipelineMisfit` judges an event by; a test holds it to the stream's schema.
+  'OUTBOX_LAKE_COLUMNS',
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'OutsideStopped',
   'PARENT_SCOPE_META_KEY',
   // D-85: the pass-record switch — the uploader binds it, the scope object reads it.
   'PASS_RECORDS_BINDING',
@@ -317,6 +331,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4183: the drain's pending read in bounded pages, one reader both adapters run.
   'PENDING_PAGE_BYTES',
   'PENDING_PAGE_ROWS',
+  // D-96 (#3436): the offer a question about a person is held to, when an app serving a call asks its caller.
+  'PERSON_CONTRACT_OFFER',
   // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
   'PIPELINES_MAX_REQUEST_BYTES',
   'PLATFORM_REQUEST_COLUMNS',
@@ -353,6 +369,12 @@ export const INDEX_VALUE_EXPORTS = [
   'PURGE_DUE_BY_EVENT',
   'PermissionDenied',
   'RAISE_MEMBERSHIP_FENCE_SQL',
+  // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'READ_SIGNALS_BINDING',
+  'READ_SIGNALS_ON',
+  'READ_SIGNALS_VERSION',
+  'READ_SIGNAL_CLOSE',
+  'READ_SIGNAL_LIMITS',
   // #4361: many reads over one moment; both adapters run the one runner, and the HTTP mount bounds a request by the same limits.
   'READ_TOGETHER_LIMITS',
   'REDACTED_DELIVERY_NOTE',
@@ -463,6 +485,8 @@ export const INDEX_VALUE_EXPORTS = [
   'TTL_PASSED',
   'UNCHECKED_OPERATION_FINDING',
   'UNCHECKED_OPERATION_TEMPLATE',
+  // #4479: how far in a drain may ask a read to start, so it can step past a batch the lake refused.
+  'UNDRAINED_MAX_OFFSET',
   // The sweep's cap on unreadable directory rows named per pass, which the control plane's
   // hostname reconcile applies too.
   'UNREADABLE_SCOPE_ROWS_NAMED',
@@ -493,6 +517,8 @@ export const INDEX_VALUE_EXPORTS = [
   'WITHHELD_SECRET',
   'WRITE_REVISION_KEY',
   'WatermarkPruned',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'WriteNotes',
   // K-70: the directory outbox's statements, run by both adapters; so are advanceDirectoryLakeBackfill,
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
@@ -513,8 +539,12 @@ export const INDEX_VALUE_EXPORTS = [
   'afterRuntimeDdl',
   'allowedFor',
   'ancestorsWithin',
+  // #4361 row 6: a read's token, for the live filter's refusal answers.
+  'answerToken',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
+  // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
+  'applyContractBindings',
   'applyRegistryTenantSummaryIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
@@ -524,7 +554,11 @@ export const INDEX_VALUE_EXPORTS = [
   'assertAttachmentExtractors',
   'assertBecomeLinkStateIds',
   'assertBoundOperations',
+  'assertDelegatedRead',
+  'assertEnvironmentSetting',
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
+  'assertFindingPage',
+  'assertFindingRuleExpiry',
   'assertIdempotencyKey',
   'assertIfMatch',
   // #2821: both scope hosts refuse an operation declaring `impersonation: 'refused'` through it.
@@ -558,6 +592,8 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSessionUsable',
   'assertSpineTablesBuilt',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
+  // D-90: an operation declared to wait names a process of its own module.
+  'assertWaitsNameProcesses',
   'assertWireAuthFilter',
   'asyncInvocationId',
   'asyncLinePass',
@@ -572,6 +608,7 @@ export const INDEX_VALUE_EXPORTS = [
   'attachmentTextJob',
   'attachmentTextRecheckJob',
   'attributeCostDay',
+  'attributeScopeObjectCost',
   'attributedView',
   'auditWarningOf',
   'auditedCapabilityRevoke',
@@ -609,7 +646,12 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
   'bytesStream',
+  // K-69 (#3540): when a fixed cadence is next due, and how early the alarm may run it; the Durable Object host times by them.
+  'cadenceDueAt',
+  'cadenceSlackMs',
   'callReservedStoreOperation',
+  // D-96 (#3436): the roles a person holds for one call another app made for them (both adapters).
+  'callRolesOf',
   'callScopeStore',
   // §11: the trace id a call's events are stamped with, which both adapters and the hosted coordinator read.
   'callTraceIdOf',
@@ -622,6 +664,8 @@ export const INDEX_VALUE_EXPORTS = [
   'capabilityTokenHash',
   'carriedAwayDump',
   'changeScopeRole',
+  // #4361 row 6: the live filter's write notes forget the schema on a schema change.
+  'changesSchema',
   'checkBecomeInput',
   'checkHeldOperationsOf',
   'checkedWithin',
@@ -685,6 +729,15 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeScheduleDue',
   'consumersFor',
   'containerPassRegistration',
+  // App contracts step 5: the directory's live contract bindings pointing at a scope, and a row's contract list; both directories.
+  'contractBindingTargetsIn',
+  'contractBindingsToIn',
+  'contractListOf',
+  // App contracts step 5: a binding's contracts as the directory stores them, and a row as `peerBinding` answers it; both directories.
+  'contractsColumnAfter',
+  'contractsColumnOf',
+  // App contracts step 5b: the fleet's bindings, as the provision reconcile's readers compare them.
+  'contractsToInstalls',
   'copyBackfillParams',
   'copyBackfillRefusal',
   'copyMoveConfirmParams',
@@ -692,6 +745,9 @@ export const INDEX_VALUE_EXPORTS = [
   'copyMoveRenewParams',
   'copyRestoreFence',
   'copyRestoreFenceLapsed',
+  // K-70: the stored day rows as the host's list reads them, for the days read back from the lake.
+  'costDayOfRow',
+  'costDayTotaller',
   'countChecks',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'countDumpRows',
@@ -747,6 +803,8 @@ export const INDEX_VALUE_EXPORTS = [
   'derivedMigrationDigest',
   'derivesAnything',
   'directAccessRefusal',
+  // K-70: where the directory's window starts; the history readers split there.
+  'directoryLakeWindowStart',
   'domainEventOf',
   // K-69: one scope's lake shipment, for a scope's own wake as well as the pass.
   'drainScopeEvents',
@@ -768,10 +826,15 @@ export const INDEX_VALUE_EXPORTS = [
   'emittedReportOf',
   'emittedSinceQuery',
   'emptyImportResult',
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  'emptyOrphanAttachmentReport',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'emptyRecord',
   'enqueueAttachmentText',
   'ensureDirectoryLakeTriggers',
   'entitlementDenial',
   'entitlementDenialLine',
+  'entitySeqParams',
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
@@ -790,8 +853,12 @@ export const INDEX_VALUE_EXPORTS = [
   'environmentPeerResolutionIn',
   // #3638: the named environment a scope is the preview of, or null.
   'environmentPreviewOfScopeIn',
+  // D-93 Q3 and Q4: whether a scope's environment answers a provider from its recording, read by every open.
+  'environmentRecordedConnectorIn',
+  'environmentSecretsIn',
   'environmentServeChangeAudit',
   'environmentServedVersionIn',
+  'environmentSettingAudit',
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
   'eraseSubjectFromModules',
@@ -809,6 +876,7 @@ export const INDEX_VALUE_EXPORTS = [
   'exportBreakRefusal',
   'exportBreaksOf',
   // K-74 (#3469): a broker relays an event only through the producer's own export read.
+  'exportDue',
   'exportOneVia',
   'exportReadPlan',
   'exportReadQuery',
@@ -889,6 +957,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isActiveContentType',
   'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
+  'isBoundPeerTarget',
   'isCheckedWithin',
   'isConnectorRefusal',
   'isCopyLoad',
@@ -909,6 +978,8 @@ export const INDEX_VALUE_EXPORTS = [
   'isPeerInstanceOf',
   'isPrimaryScope',
   'isPrimaryScopeRow',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'isRefusalCode',
   'isRetentionReapDue',
   'isSearchIndexTable',
   'isSecretBoxConfigured',
@@ -999,6 +1070,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-68 (directory split), step 3a: a crossing's claimed step, run by both directory objects.
   'markCrossingClaimedIn',
   'markGuardRefusal',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'markOf',
   'markSwitchOwed',
   'markupRecordValues',
   'markupScheduleOf',
@@ -1012,6 +1085,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-74: a handoff read's rows as the messages they become; both adapters.
   'messagesOf',
   'metaValueIn',
+  'meterDayOfRow',
   'migratesFrom',
   'migrationChangeRefusal',
   'migrationDigest',
@@ -1062,8 +1136,11 @@ export const INDEX_VALUE_EXPORTS = [
   'openAttachmentByteStream',
   // K-68 (directory split), step 3a: what the safety net resumes, read by both directory objects.
   'openCrossingsIn',
+  'openEnvironmentSecretRows',
   'openSealed',
   'openVerticalOwnerRow',
+  // D-93 Q4: a recorded connection opens only for a caller that can answer from the recording.
+  'openedRecorded',
   'operationKeyOf',
   'operationNotInScopeType',
   'operationSeriesQuery',
@@ -1077,6 +1154,8 @@ export const INDEX_VALUE_EXPORTS = [
   'outsideCeiling',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
+  // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'pageSignalSchema',
   // #2995: a type other than home is provisioned under a parent (the owner's word on #3604).
   'parentlessScopeRefusal',
   // K-70: the control plane's capture switch.
@@ -1088,7 +1167,9 @@ export const INDEX_VALUE_EXPORTS = [
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerBindingFor',
+  'peerBindingHeldMessage',
   'peerBindingName',
+  'peerBindingOf',
   'peerBindingWrite',
   'peerCallerAt',
   'peerGrantsStatus',
@@ -1102,6 +1183,8 @@ export const INDEX_VALUE_EXPORTS = [
   // to count each statement's rows only when it is, as `guardSpine` does.
   'piecesReproduce',
   // K-74: the outbox lake writer, shared by the control plane's sink and the app script's broker-owned lake.
+  // K-74: the check of a lake row against its stream's columns, shared by the event sink and the directory's.
+  'pipelineMisfit',
   'pipelineRowBytes',
   // #3232: a preview fork's sample, planned and read by the hosting adapter's own SQL.
   'planDumpSample',
@@ -1125,6 +1208,8 @@ export const INDEX_VALUE_EXPORTS = [
   'processDeadlineOf',
   'processDueBy',
   'processPassHolds',
+  // D-90: a process run's status, for the person following it (the status address of a declared wait).
+  'processRunStatusFor',
   'processStepRefusal',
   'projectDirectoryLakeRow',
   'projectLakeColumn',
@@ -1196,6 +1281,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readScopeTimeline',
   'readStoreDump',
   'readSubjectPage',
+  // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'readTableSchema',
   'readTenantRequestMeterRows',
   'readTimeline',
   'readUndrainedOutbox',
@@ -1226,9 +1313,12 @@ export const INDEX_VALUE_EXPORTS = [
   'recordOrphanSweepLicence',
   'recordOwnershipSteps',
   'recordRequestDayRows',
+  'recordScopeObjectIdRow',
   'recordScopeObjectRow',
   'recordScopeStorageRows',
   'recordStaleScopeRows',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'recordStatement',
   'recordStoreDriverReleaseIn',
   'recordStoreDriverRevokeWalkIn',
   'recordSwitchedOff',
@@ -1236,6 +1326,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2351: both directories' read and write of the digest of the migrations read from a bundle.
   'recordVersionMigrationsExtracted',
   'recordWriteSuperseded',
+  // D-93 Q4: the network a recorded connection's connector is handed, the one place a recording answers.
+  'recordedConnectorFetch',
   'recordedOffFromWire',
   'redactSecretText',
   'redactSecrets',
@@ -1250,6 +1342,8 @@ export const INDEX_VALUE_EXPORTS = [
   'refusalJournalText',
   'refusalListQuery',
   'refusalOf',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'refusalText',
   'refusalsAdmitGuards',
   'refuseCondemnedAttachment',
   'refuseCondemnedInDump',
@@ -1300,6 +1394,7 @@ export const INDEX_VALUE_EXPORTS = [
   'requestConnectLinkRevoke',
   'requestConnectionBind',
   'requestConnectionUnbind',
+  'requestDayOfRow',
   'requestEmail',
   'requestMailInAddressChange',
   'requeueUnsupportedAttachmentText',
@@ -1320,6 +1415,7 @@ export const INDEX_VALUE_EXPORTS = [
   'resolveByteRange',
   'resolveCapabilitySession',
   'resolveDownloadLink',
+  'resolveNamedPeerScopeFrom',
   'resolvePeerInstanceFrom',
   'resolveRetryPolicy',
   'resolveScopeRecord',
@@ -1366,6 +1462,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3540: the earliest due-by-event schedule, which a scope arms its alarm for.
   'scheduleDueAt',
   'scheduleStateHasKind',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'schemaOf',
   'scopeMoveOf',
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
@@ -1398,6 +1496,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3108: a vertical's sample world, seated alike by the dev server and a seeded preview.
   'seatWorld',
   'seatWorldWith',
+  'seatedContractsOf',
   // #3625 (K-64): a second install refused, in both adapters' directory write.
   'secondHomeRefusal',
   // #3464: the canary's read-only preflight, behind a staff route on the control plane.
@@ -1414,10 +1513,13 @@ export const INDEX_VALUE_EXPORTS = [
   'servesNowParams',
   'servingRaceRefusal',
   'setDirectoryLakeCapture',
+  // D-93 Q3: a connector recording an environment holds, recorded by both adapters' directories.
+  'setEnvironmentConnectorRecordingIn',
   // #3530 step 6: an environment given connections of its own, recorded by both adapters' directories.
   'setEnvironmentEffectsIn',
   'setEnvironmentPeerPairIn',
   'setEnvironmentPeerRecordingIn',
+  'setEnvironmentSecretIn',
   // #3530 step 4: what an environment's own script runs, recorded by both adapters' directories.
   'setEnvironmentServingIn',
   // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
@@ -1431,7 +1533,11 @@ export const INDEX_VALUE_EXPORTS = [
   'settleOutcomeParamsOf',
   'settlePlatformRequestIn',
   'shapeProtectedTypesQuery',
+  // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
+  'shapeReadInput',
   'shapeTopUpBatch',
+  // #4361 row 7: the reads a host may run once for everyone their declared check admits.
+  'sharedReadChecksOf',
   'snapshotReapDueAt',
   'spineColumnAdditions',
   'splitManifestMigrations',
@@ -1444,6 +1550,9 @@ export const INDEX_VALUE_EXPORTS = [
   'startJobRun',
   'startPlatformSweeper',
   'statefulTablesOf',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'stillClean',
+  'storageRetentionHorizon',
   'storeDriverApprovalsIn',
   'storeDriverRebuildIn',
   'storeDriverReleaseIn',
@@ -1456,11 +1565,13 @@ export const INDEX_VALUE_EXPORTS = [
   'storeOnBehalfUnverifiable',
   'storesFencedRefusal',
   'strandJudgmentsOf',
+  'streamPosition',
   'subjectErasureClaimParams',
   'subjectGrantState',
   'sumCostDayRows',
   'supersedeMajor',
   'supersededMajorsJson',
+  'survivingChanges',
   'sweepOrphanAttachments',
   'sweepRunsIntentHasKind',
   'switchActionOf',
@@ -1484,6 +1595,10 @@ export const INDEX_VALUE_EXPORTS = [
   'systemScheduleState',
   'systemSwitchedOff',
   'systemSwitchedOffMessage',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'tablesNamed',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'tablesWritten',
   // K-69 (#3540): one scope's storage-gauge reading, taken by the tenant's alarm the gauge phase handed it to.
   'takeScopeStorageReading',
   'telemetryRetentionStatements',
@@ -1494,6 +1609,8 @@ export const INDEX_VALUE_EXPORTS = [
   'tenantOwnerOf',
   'tenantReapDueAt',
   'tenantSystemSwitchedOffMessage',
+  // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
+  'textMarks',
   'tooManyResultColumns',
   'tooManyTableColumns',
   'topUpEntityGrantShapes',
@@ -1501,12 +1618,16 @@ export const INDEX_VALUE_EXPORTS = [
   // #3474: a traceparent's trace id, for the handoff point.
   'traceIdOf',
   'ulid',
+  // K-70: the lowest id of an instant, so a history page knows when it is past the seam.
+  'ulidFloor',
   'ulidTime',
   'unbindEntityHolderBounded',
   'uncheckedView',
   'unconfiguredSecretBox',
   'undeclaredOperations',
   'undrainedEventsOf',
+  'undrainedOffsetOf',
+  'undrainedReadOf',
   'unknownOutcomeOf',
   'unknownRoleError',
   'unsettledCopyRefusal',
@@ -1521,6 +1642,8 @@ export const INDEX_VALUE_EXPORTS = [
   'verticalOwnerNow',
   'verticalScopeStoresOf',
   'visibleContinuation',
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  'visitOrphanAttachmentScope',
   'vouchedWithin',
   'walkEventCause',
   'walkEventEffects',
@@ -1529,6 +1652,7 @@ export const INDEX_VALUE_EXPORTS = [
   'webCryptoSecretBox',
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.
   'wireAuthAccessTarget',
+  'withCallRoles',
   'withRecorded',
   'withTransitions',
   'withheldKeysFor',

@@ -45,7 +45,7 @@ waiting on.
 A store per (tenant, vertical, scope, binding) cannot be that. Two verticals of one tenant
 never name the same object: the vertical slug is in the object name (K-49), and the script
 is per (driver, vertical), so even the same name in two scripts is two objects
-(spike finding 5, `spikes/scope-store-binding/FINDINGS.md`).
+(item 5 of [what the spike showed](scope-stores.md#what-the-spike-showed)).
 
 The maintainer's proposal is the subject of this RFC:
 
@@ -1103,8 +1103,8 @@ Not in this repository, or not shown by anything in it:
   the window it opens on every first connect.
 - **A real dispatch-namespace upload of a store script, Python or JS.** It has not been run.
   #2299, #2300 and #2301 (now merged) say the same.
-- **Isolate sharing between objects of one script.** It has not been exercised (spike
-  FINDINGS, "Not shown"). The §3 exposure is argued from the design, not measured.
+- **Isolate sharing between objects of one script.** It has not been exercised (scope-stores.md,
+  "Not yet evidenced"). The §3 exposure is argued from the design, not measured.
 - **A filtered environment for the driver (§3).** Whether the entry module can hand the driver's
   class an environment without the namespace and verification-key bindings, with no other
   route left to them, has not been shown for either runtime (JS, or Python through its FFI).

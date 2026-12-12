@@ -97,6 +97,20 @@ export function parsePlatformBaseDomains(value: string | undefined | null): stri
 }
 
 /**
+ * The domain a platform hostname is minted under, `<label>.global.<this>`: `PLATFORM_HOSTNAME_DOMAIN`
+ * when the deployment sets one, else the first of `PLATFORM_BASE_DOMAINS`. Production sets only the
+ * latter, so it mints under `substrat.run`. The test environment keeps `substrat.run` as its zone (the
+ * custom-domain refusal and the cname default read that) and mints under `test.substrat.run`, the
+ * name its router answers (`*.global.test.substrat.run`). Undefined when neither is set.
+ */
+export function platformHostnameDomain(env: {
+  PLATFORM_HOSTNAME_DOMAIN?: string | null;
+  PLATFORM_BASE_DOMAINS?: string | null;
+}): string | undefined {
+  return env.PLATFORM_HOSTNAME_DOMAIN?.trim().toLowerCase() || parsePlatformBaseDomains(env.PLATFORM_BASE_DOMAINS)[0];
+}
+
+/**
  * Is this host on one of our own zones?
  *
  * Matches a base domain itself or any subdomain of it — `substrat.run`,

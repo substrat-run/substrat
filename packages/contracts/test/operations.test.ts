@@ -21,6 +21,7 @@ import {
   eventsEmittedBy,
   offersDeclaredBy,
   operationInputsOf,
+  operationQueriesOf,
   peersDeclaredBy,
   permissionsUsedBy,
 } from '../src/operations.js';
@@ -48,6 +49,41 @@ const entities = defineEntities({
 
 const PERMS = ['customer:manage', 'customer:amounts', 'contract:write'] as const;
 const ops = defineOperations(entities, PERMS);
+
+describe('a query: what another app may call synchronously (D-90)', () => {
+  const shape = { summary: 's', permission: 'customer:manage', input: z.object({}), output: z.object({}) } as const;
+
+  it('is an operation served by GET, or one that says so', () => {
+    const declared = ops({
+      'customer/get': { ...shape, http: { method: 'GET', path: '/customers' } },
+      'customer/resolve': { ...shape, query: true },
+      'customer/search': { ...shape, query: true, http: { method: 'POST', path: '/customers/search' } },
+      'customer/recount': shape,
+      'customer/add': { ...shape, http: { method: 'POST', path: '/customers' } },
+    });
+    expect(operationQueriesOf(declared)).toEqual(['customer/get', 'customer/resolve', 'customer/search']);
+  });
+
+  it.each([
+    ['an event', { ...shape, query: true, emits: { entity: 'customer', type: 'customer.seen' } }, /`emits`, which announces a change/],
+    ['a method that changes data', { ...shape, query: true, http: { method: 'DELETE', path: '/customers' } }, /served as DELETE, which makes a change/],
+    ['any value but true', { ...shape, query: false }, /only `true` means anything/],
+  ])('refuses one declared beside %s', (_name, op, why) => {
+    expect(() => ops({ 'customer/odd': op as never })).toThrow(why);
+  });
+});
+
+describe('an operation declared to wait (D-90)', () => {
+  const shape = { summary: 's', permission: 'customer:manage', input: z.object({}), output: z.object({}) } as const;
+
+  it.each([
+    ['a job name that is not a slug', { ...shape, waits: { job: 'Review' } }, /without a `job` naming a declared job/],
+    ['query: true', { ...shape, query: true, waits: { job: 'review' } }, /`waits` and `query: true`/],
+    ['GET', { ...shape, http: { method: 'GET', path: '/customers' }, waits: { job: 'review' } }, /served as GET, which only reads/],
+  ])('refuses one declared beside %s', (_name, op, why) => {
+    expect(() => ops({ 'customer/odd': op as never })).toThrow(why);
+  });
+});
 
 describe('operation surface', () => {
   const operations = ops({
@@ -856,13 +892,13 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
   });
 
   it('the manifest takes one entry per contract, spelled canonically', () => {
-    const manifest = (offers: unknown) =>
+    const manifest = (offers: unknown, emits: unknown[] = []) =>
       moduleManifest.safeParse({
         id: '@test/target',
         version: '1.0.0',
         kernelContract: '^0.0.1',
         permissions: [],
-        events: { emits: [], consumes: [] },
+        events: { emits, consumes: [] },
         migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
         attachmentTargets: [],
         entitlementKey: 'target',
@@ -873,6 +909,13 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
     expect(manifest([entry, entry]).success).toBe(false);
     expect(manifest([{ ...entry, contract: 'directory.person' }]).success).toBe(false);
     expect(manifest([{ ...entry, operations: [] }]).success).toBe(false);
+    // K-75: what carries an offered entity on is sent in order per entity.
+    const copied = [{ ...entry, copied: ['person.changed'] }];
+    const changed = { type: 'person.changed', schemaVersion: 1 };
+    expect(manifest(copied, [{ ...changed, delivery: { key: 'entity' } }]).success).toBe(true);
+    for (const emits of [[], [changed], [{ ...changed, delivery: { key: { field: 'id' } } }]]) {
+      expect(manifest(copied, emits).error?.issues.map((i) => i.message)).toEqual([expect.stringMatching(/follow person\.changed — declare/)]);
+    }
   });
 });
 

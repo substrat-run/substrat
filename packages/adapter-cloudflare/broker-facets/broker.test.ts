@@ -41,6 +41,8 @@ interface BrokerStub {
   misuseCarried(other: string): Promise<{ what: string; error: string | null }[]>;
 }
 interface FakeScope {
+  serveFrom(to: 'object' | 'supervised'): Promise<void>;
+  drained(): Promise<void>;
   commit(id: string): Promise<void>;
   reads(): Promise<number>;
 }
@@ -49,7 +51,7 @@ const brokerOf = (t: string) => e.BROKER.get(e.BROKER.idFromName(brokerName(t, F
 /** The same broker behind a supervisor whose script binds the telemetry dataset and both lake streams. */
 const observedOf = (t: string) =>
   e.OBSERVED_BROKER.get(e.OBSERVED_BROKER.idFromName(brokerName(t, FIXTURE_APP))) as DurableObjectStub & BrokerStub;
-const scopeOf = (s: string) => e.FAKE_SCOPE.get(e.FAKE_SCOPE.idFromName(s)) as unknown as FakeScope;
+const scopeOf = (s: string, ns = e.FAKE_SCOPE) => ns.get(ns.idFromName(s)) as unknown as FakeScope;
 
 /** A rollout or an eviction of the facet: the supervisor stays, the broker is constructed again. */
 const reloadFacet = (t: string) =>
@@ -83,9 +85,9 @@ const alarmAt = (t: string) => runInDurableObject(brokerOf(t), (_instance, state
 const armedAt = (t: string, ms = 1_000) => until(() => alarmAt(t), (at) => at !== null, ms);
 
 /** A pending intent committed in its scope, as a scope's handoff carries it. */
-async function intent(t: string, s: string): Promise<BrokerMessage> {
+async function intent(t: string, s: string, ns = e.FAKE_SCOPE): Promise<BrokerMessage> {
   const id = ulid();
-  await scopeOf(s).commit(id);
+  await scopeOf(s, ns).commit(id);
   return { id, kind: 'intent', tenantId: t, scopeId: s, type: 'notify', body: '{}', committedAt: new Date().toISOString() };
 }
 
@@ -112,7 +114,7 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
       const status = answers.shift() ?? 200;
       if (status !== 200) return new Response('busy', { status });
       // The drain ran: the scope's intents are settled, as the drain engine would leave them.
-      await (e.FAKE_SCOPE.get(e.FAKE_SCOPE.idFromName(body.scopeId)) as unknown as { drained(): Promise<void> }).drained();
+      for (const ns of [e.FAKE_SCOPE, e.FAKE_SUPERVISED_SCOPE]) await scopeOf(body.scopeId, ns).drained();
       return Response.json({ broker: 'driven' });
     });
   });
@@ -174,6 +176,15 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     expect(mine()).toHaveLength(3);
     expect(await live(t)).toEqual({ retried: 2, delivered: 1 });
     expect(await brokerOf(t).deadLetters()).toEqual([]);
+  });
+
+  it('reads a scope moved into a facet where the facet serves it, so its intent is driven', async () => {
+    const t = ulid();
+    const s = ulid();
+    await scopeOf(s).serveFrom('supervised');
+    await brokerOf(t).handOff([await intent(t, s, e.FAKE_SUPERVISED_SCOPE)], { mode: 'live' });
+    expect(await until(() => live(t), (c) => c.delivered === 1)).toEqual({ delivered: 1 });
+    expect(drains.filter((d) => d.body.scopeId === s)).toHaveLength(1);
   });
 
   it('refuses every call naming another tenant, and every reach into a scope no handoff came from', async () => {

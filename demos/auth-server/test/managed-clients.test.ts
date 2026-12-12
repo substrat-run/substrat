@@ -11,9 +11,9 @@ import { buildAuth } from '../src/auth.js';
 import type { SqlExec } from '../src/introspect.js';
 import type { RegisterClientFn } from '../src/preview-clients.js';
 import { PreviewClientRefusal } from '../src/preview-clients.js';
-import { syncPlaceRegistrations } from '../src/places.js';
+import { placesOf, syncPlaceRegistrations } from '../src/places.js';
 import { syncClientRedirects } from '../src/client-redirects.js';
-import { ensureManagedClient, ensureStudioClient, removeManagedClient, removeStudioClient } from '../src/managed-clients.js';
+import { ensureManagedClient, ensureStudioClient, pauseManagedClient, removeManagedClient, removeStudioClient } from '../src/managed-clients.js';
 
 /**
  * A managed tenant's sign-in client at its manager's team auth-server (#3202, D-72, #3261), on
@@ -84,8 +84,8 @@ async function authenticates(clientId: string, secret: string): Promise<boolean>
 const input = (app: string, appTenant: string, hostname: string): ManagedClientEnsure =>
   ({ tenantId: MANAGER, scopeId: ISSUER_SCOPE, appTenantId: appTenant, appScopeId: app, hostname, clientName: 'Acme AB' }) as ManagedClientEnsure;
 
-const ensure = (app = ACME_SCOPE, appTenant = ACME, hostname = 'acme-shop.global.substrat.test') =>
-  ensureManagedClient(sql, register, input(app, appTenant, hostname), transaction);
+const ensure = (app = ACME_SCOPE, appTenant = ACME, hostname = 'acme-shop.global.substrat.test', place?: string) =>
+  ensureManagedClient(sql, register, { ...input(app, appTenant, hostname), ...(place === undefined ? {} : { place }) }, transaction, Date.now());
 const remove = (app = ACME_SCOPE, appTenant = ACME) =>
   transaction(() => removeManagedClient(sql, { tenantId: MANAGER, scopeId: ISSUER_SCOPE, appTenantId: appTenant, appScopeId: app } as never, Date.now()));
 
@@ -200,6 +200,95 @@ describe("a managed tenant's sign-in client (#3261)", () => {
     expect(places()).toEqual([{ app_scope_id: ACME_SCOPE, tenant_id: ACME }]);
     expect(redirectRecords()).toEqual([{ app_scope_id: ACME_SCOPE }]);
     expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(true);
+  });
+});
+
+describe('a place listed with its client (D-94)', () => {
+  const PLUGIN_SCOPE = scopeId.parse(ulid());
+  const names = () => db.prepare('SELECT app_scope_id, client_id, hostname, name FROM place_app ORDER BY name').all();
+
+  it("lists the app beside the tenant's other places, and the tenant's next set leaves it listed", async () => {
+    const shop = await ensure();
+    expect(places()).toEqual([]);
+    deliverPlace(ACME_SCOPE, ACME, shop.clientId, 'acme-shop.global.substrat.test');
+    const plugin = await ensure(PLUGIN_SCOPE, ACME, 'acme-loyalty.global.substrat.test', 'Loyalty');
+    const both = [
+      { app_scope_id: ACME_SCOPE, client_id: shop.clientId, hostname: 'acme-shop.global.substrat.test', name: 'Acme AB' },
+      { app_scope_id: PLUGIN_SCOPE, client_id: plugin.clientId, hostname: 'acme-loyalty.global.substrat.test', name: 'Loyalty' },
+    ];
+    expect(names()).toEqual(both);
+
+    deliverPlace(ACME_SCOPE, ACME, shop.clientId, 'acme-shop.global.substrat.test');
+    expect(names()).toEqual(both);
+
+    // Again, renamed: the same row and the same client.
+    expect((await ensure(PLUGIN_SCOPE, ACME, 'acme-loyalty.global.substrat.test', 'Points')).clientId).toBe(plugin.clientId);
+    expect(names().map((r) => (r as { name: string }).name)).toEqual(['Acme AB', 'Points']);
+  });
+
+  it('is unlisted by an empty set, the end of its tenant, and by the removal of its client', async () => {
+    await ensure(PLUGIN_SCOPE, ACME, 'acme-loyalty.global.substrat.test', 'Loyalty');
+    transaction(() => syncPlaceRegistrations(sql, { tenantId: ACME, registrations: [] }, Date.now()));
+    expect(places()).toEqual([]);
+
+    await ensure(PLUGIN_SCOPE, ACME, 'acme-loyalty.global.substrat.test', 'Loyalty');
+    expect(remove(PLUGIN_SCOPE)).toMatchObject({ unlisted: true });
+    expect(places()).toEqual([]);
+  });
+
+  it('a call pairing the scope with another tenant lists nothing', async () => {
+    await ensure(PLUGIN_SCOPE, ACME, 'acme-loyalty.global.substrat.test', 'Loyalty');
+    await expect(ensure(PLUGIN_SCOPE, BETA, 'beta.global.substrat.test', 'Beta')).rejects.toBeInstanceOf(PreviewClientRefusal);
+    expect(places()).toEqual([{ app_scope_id: PLUGIN_SCOPE, tenant_id: ACME }]);
+  });
+});
+
+describe('a client paused while its app is archived (D-94)', () => {
+  const pause = (paused: boolean, appTenant = ACME) =>
+    transaction(() => pauseManagedClient(sql, { tenantId: MANAGER, scopeId: ISSUER_SCOPE, appTenantId: appTenant, appScopeId: ACME_SCOPE, paused } as never));
+  const tokens = () => db.prepare('SELECT client_id FROM oauth_refresh_token ORDER BY client_id').all().map((r) => (r as { client_id: string }).client_id);
+
+  it('signs nobody in, holds no token and is on no list, and comes back with its secret and its place', async () => {
+    const acme = await ensure(ACME_SCOPE, ACME, 'acme-shop.global.substrat.test', 'Shop');
+    const beta = await ensure(BETA_SCOPE, BETA, 'beta-shop.global.substrat.test', 'Beta');
+    db.prepare(`INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at) VALUES ('ann', 'Ann', 'ann@shop.test', 1, 1, 1)`).run();
+    for (const [c, app] of [[acme, ACME_SCOPE], [beta, BETA_SCOPE]] as const) {
+      db.prepare('INSERT INTO place_member (sub, app_scope_id) VALUES (?, ?)').run('ann', app);
+      db.prepare(`INSERT INTO oauth_refresh_token (id, token, client_id, user_id, scopes, created_at, expires_at) VALUES (?, ?, ?, 'ann', '[]', 1, 2)`).run(app, app, c.clientId);
+    }
+    const listed = () => placesOf(sql, 'ann').map((p) => p.name);
+    expect(listed()).toEqual(['Beta', 'Shop']);
+
+    expect(pause(true)).toEqual({ clientId: acme.clientId });
+    expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(false);
+    expect(tokens()).toEqual([beta.clientId]);
+    expect(listed()).toEqual(['Beta']);
+    expect(await authenticates(beta.clientId, beta.clientSecret)).toBe(true);
+
+    // A repeat of the pause must not take "paused" for what the client was before it.
+    pause(true);
+    expect(pause(false)).toEqual({ clientId: acme.clientId });
+    expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(true);
+    expect(listed()).toEqual(['Beta', 'Shop']);
+  });
+
+  it('a resume leaves a client an operator had disabled off, and one the platform never paused alone', async () => {
+    const acme = await ensure();
+    db.prepare('UPDATE oauth_client SET disabled = 1 WHERE client_id = ?').run(acme.clientId);
+    pause(false);
+    expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(false);
+    pause(true);
+    pause(false);
+    expect(await authenticates(acme.clientId, acme.clientSecret)).toBe(false);
+  });
+
+  it('is nothing for an app with no client here, refused under another tenant, and gone with the client', async () => {
+    expect(pause(true)).toEqual({ clientId: null });
+    await ensure();
+    expect(() => pause(true, BETA)).toThrow(PreviewClientRefusal);
+    pause(true);
+    remove();
+    expect(db.prepare('SELECT * FROM managed_client').all()).toEqual([]);
   });
 });
 

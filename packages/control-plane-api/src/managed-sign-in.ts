@@ -28,6 +28,10 @@ import type { VerticalClient } from './vertical-client.js';
  *     the tenant (`DELETE /internal/studio-client`, D-94), which the studio re-ensures while the
  *     tenant still has an app signing in there.
  *
+ *   - **`pauseManagedSignIn`** — a plugin built for a scope (D-94) was archived or restored. Its
+ *     client is turned off or on (`PATCH /internal/managed-client`). Archived, its hostname is released
+ *     to anyone, so a live client would be sending people's sign-ins to an address its app no longer has.
+ *
  * ## Where to look
  *
  * Every active scope of the MANAGER's tenant (the directory's `provisionedByTenant`, never anything
@@ -37,17 +41,22 @@ import type { VerticalClient } from './vertical-client.js';
  * managed tenant's key and scope, and an issuer that holds nothing answers that it removed
  * nothing. A tenant no manager provisioned has nothing at any team's issuer, and is skipped.
  *
+ * One app is registered at a tenant's OWN auth-servers the same way: a plugin the studio installed
+ * for one of its scopes (D-94, `studio-install.ts`). So the reap of a scope whose app was built for a
+ * scope asks those too. No other reap does: what the dashboard registered there is the dashboard's.
+ *
  * ## Failure
  *
  * Every issuer is tried, and then any that could not be reached are named in one throw
  * (`ManagedSignInIncomplete`). The callers do not swallow it: a reap stops before it wipes
  * anything and is retried (the sweep's next pass, or the staff route again), and a status change
  * answers an error saying the place may still be listed. Both operations are idempotent, so a
- * retry repeats nothing that landed.
+ * retry repeats nothing that landed. An archive or a restore is answered the same way as a status change:
+ * it has happened, and the same request repeated finishes the client.
  */
 
 export interface ManagedSignInDeps {
-  admin: Pick<ScopeHost['admin'], 'getTenant' | 'listScopes' | 'listVerticals'>;
+  admin: Pick<ScopeHost['admin'], 'getTenant' | 'listScopes' | 'listVerticals' | 'getScopeRecord'>;
   actor: PlatformActorId;
   /** The deployment serving a scope, or undefined when none is bound. */
   resolveVerticalForScope: (scope: Scope) => Promise<VerticalClient | undefined>;
@@ -82,16 +91,25 @@ interface Issuer {
   client: VerticalClient | undefined;
 }
 
-/** The managing tenant and its active team auth-servers, or null for a tenant no manager provisioned. */
-async function managerIssuersOf(deps: ManagedSignInDeps, tenantId: TenantId): Promise<{ manager: TenantId; issuers: Issuer[] } | null> {
+/**
+ * The managing tenant and its active team auth-servers, with the tenant's own when `reaped` runs an
+ * app built for a scope. Null when there is nobody to ask.
+ */
+async function issuersFor(deps: ManagedSignInDeps, tenantId: TenantId, reaped?: ScopeId): Promise<{ manager: TenantId | null; issuers: Issuer[] } | null> {
   const tenant = await deps.admin.getTenant(deps.actor, tenantId);
-  const manager = tenant?.provisionedByTenant;
-  if (!manager) return null;
-  const slugs = (await deps.admin.listVerticals(deps.actor)).filter((v) => v.provides?.includes('oidc-issuer')).map((v) => v.slug);
+  const manager = tenant?.provisionedByTenant ?? null;
+  const verticals = await deps.admin.listVerticals(deps.actor);
+  const app = reaped && (await deps.admin.getScopeRecord(deps.actor, tenantId, reaped))?.vertical;
+  const own = app ? Boolean(verticals.find((v) => v.slug === app)?.builtForScope) : false;
+  const owners = [...(manager ? [manager] : []), ...(own ? [tenantId] : [])];
+  if (owners.length === 0) return null;
+  const slugs = verticals.filter((v) => v.provides?.includes('oidc-issuer')).map((v) => v.slug);
   const issuers: Issuer[] = [];
-  for (const vertical of slugs) {
-    for (const scope of await deps.admin.listScopes(deps.actor, { tenantId: manager, status: 'active', vertical })) {
-      issuers.push({ scope, client: await deps.resolveVerticalForScope(scope) });
+  for (const owner of owners) {
+    for (const vertical of slugs) {
+      for (const scope of await deps.admin.listScopes(deps.actor, { tenantId: owner, status: 'active', vertical })) {
+        issuers.push({ scope, client: await deps.resolveVerticalForScope(scope) });
+      }
     }
   }
   return { manager, issuers };
@@ -100,13 +118,13 @@ async function managerIssuersOf(deps: ManagedSignInDeps, tenantId: TenantId): Pr
 async function eachIssuer(
   deps: ManagedSignInDeps,
   tenantId: TenantId,
-  act: (issuer: { scope: Scope; client: VerticalClient }, manager: TenantId) => Promise<Array<string | null>>,
-  commit?: () => Promise<void>,
+  act: (issuer: { scope: Scope; client: VerticalClient }) => Promise<Array<string | null>>,
+  reap?: { scopeId: ScopeId; commit?: () => Promise<void> },
 ): Promise<ManagedSignInOutcome> {
-  const found = await managerIssuersOf(deps, tenantId);
+  const found = await issuersFor(deps, tenantId, reap?.scopeId);
   if (!found) return { manager: null, reached: [], removedClients: [] };
   // Only when an auth-server is about to be told: a tenant with nothing there commits nothing.
-  if (commit && found.issuers.length > 0) await commit();
+  if (reap?.commit && found.issuers.length > 0) await reap.commit();
   const outcome: ManagedSignInOutcome = { manager: found.manager, reached: [], removedClients: [] };
   const failed: Array<{ issuerScopeId: ScopeId; reason: string }> = [];
   for (const { scope, client } of found.issuers) {
@@ -117,7 +135,7 @@ async function eachIssuer(
       continue;
     }
     try {
-      const removed = await act({ scope, client }, found.manager);
+      const removed = await act({ scope, client });
       outcome.reached.push(scope.id);
       for (const id of removed) if (id) outcome.removedClients.push(id);
     } catch (e) {
@@ -135,9 +153,9 @@ async function eachIssuer(
  * no-op.
  */
 export function unlistManagedTenant(deps: ManagedSignInDeps, tenantId: TenantId): Promise<ManagedSignInOutcome> {
-  return eachIssuer(deps, tenantId, async ({ scope, client }, manager) => {
+  return eachIssuer(deps, tenantId, async ({ scope, client }) => {
     await client.configureInstance({
-      tenantId: manager,
+      tenantId: scope.tenantId,
       scopeId: scope.id,
       entries: [{ key: `${PLACES_CONFIG_PREFIX}${tenantId}`, value: '' }],
     });
@@ -147,7 +165,8 @@ export function unlistManagedTenant(deps: ManagedSignInDeps, tenantId: TenantId)
 
 /**
  * One of the managed tenant's scopes is being reaped: remove its client, its place and its
- * redirect record at every one of its manager's auth-servers.
+ * redirect record at every one of its manager's auth-servers, and at the tenant's own when the scope
+ * runs an app built for a scope (D-94), whether or not the tenant is a managed one.
  *
  * `commit` runs first, once it is known an auth-server will be asked: the reap's point of no
  * return, `markScopeStoresFenced` (D-71). It refuses in the same write unless the scope is still
@@ -164,18 +183,21 @@ export function removeManagedSignIn(
   scopeId: ScopeId,
   commit?: () => Promise<void>,
 ): Promise<ManagedSignInOutcome> {
-  return eachIssuer(deps, tenantId, async ({ scope, client }, manager) => {
+  return eachIssuer(deps, tenantId, async ({ scope, client }) => {
     try {
-      const removed = await client.removeManagedClient({ tenantId: manager, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId });
+      const removed = await client.removeManagedClient({ tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId });
       // D-94: the studio's client for the tenant goes too, whichever of its scopes is reaped, so it
       // is gone by the time its last one is. The studio re-ensures it while the tenant still has an
       // app signing in there (`studio-sign-in.ts`), which costs it one ensure.
-      const studio = await removeStudioClientAt(client, { tenantId: manager, scopeId: scope.id, appTenantId: tenantId });
+      const studio = await removeStudioClientAt(client, { tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId });
       return [removed.removed, studio];
     } catch (e) {
       if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
+      // The tenant's own, deployed before the verb, holds no plugin's client, and its set of places
+      // is the dashboard's: clearing it would unlist the tenant's other apps.
+      if (scope.tenantId === tenantId) return [];
       await client.configureInstance({
-        tenantId: manager,
+        tenantId: scope.tenantId,
         scopeId: scope.id,
         entries: [
           { key: `${CLIENT_REDIRECTS_CONFIG_PREFIX}${scopeId}`, value: '' },
@@ -184,7 +206,25 @@ export function removeManagedSignIn(
       });
       return [];
     }
-  }, commit);
+  }, { scopeId, commit });
+}
+
+/**
+ * A plugin built for a scope (D-94) was archived, or restored: turn its client off, or on, at every
+ * auth-server that may hold it. Called after the transition, so an archive never waits on an
+ * auth-server. Whether the app is such a plugin is the caller's to know. An auth-server that answers
+ * 501 predates this verb; no plugin was ever registered at one, since the setting that lets one be
+ * installed needs the release carrying both.
+ */
+export function pauseManagedSignIn(deps: ManagedSignInDeps, tenantId: TenantId, scopeId: ScopeId, paused: boolean): Promise<ManagedSignInOutcome> {
+  return eachIssuer(deps, tenantId, async ({ scope, client }) => {
+    try {
+      await client.pauseManagedClient({ tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId, paused });
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
+    }
+    return [];
+  }, { scopeId });
 }
 
 /** Remove the studio's client for a tenant at one issuer (D-94); an issuer deployed before the verb holds none, and answers 501. */

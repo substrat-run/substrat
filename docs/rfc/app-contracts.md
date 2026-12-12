@@ -205,14 +205,22 @@ The row is keyed by (tenant, caller install, app) and names one target install.
   installs of ONE app cannot be held by one row, and the install is refused, naming both installs and
   the contracts, rather than one row overwriting the other. The admin picks one install of that app
   for every contract it offers.
+- A use is bound to one install, the last one a person picked. Picking another app's install that offers
+  a contract the app uses takes that contract off the row that held it, so a plugin moved to another
+  host on the panel has that one host, and the old one no longer admits it. The old row stays as the
+  app's pick for calls. The install's binding moves nothing: it is refused while another install holds
+  the contract.
 - A row the install already holds is never replaced by a binding: a different choice is refused, and
   the binding is moved on the app's peers panel, as a peer binding is today.
+- Picking an install on that panel binds the contracts the app's running version uses and that
+  install offers with a fitting shape, and no other. A contract a later version adds is admitted once
+  a person picks the install again: a person confirms a match (guard 2), an update does not.
 - Both ends are active when the row is written; the plan counts only active installs. A row whose
   target was archived stops working and stays, and binding to the same install again makes it work.
 - The retire guard reads the same row: an install is not archived while a live install whose running
-  version uses a contract the first one offers holds a row naming it that is not invalidated. The same
-  holds for an app's own request to archive one of its installs, and for moving an install onto
-  another app, since the row names the app its target runs.
+  version uses a contract the first one offers holds a row naming it that carries the contract and is not
+  invalidated. The same holds for an app's own request to archive one of its installs, and for moving
+  an install onto another app, since the row names the app its target runs.
 - The dashboard's install makes the binding as its last step, after the people step, with the
   admin's choice where one is needed. The install route judges the preflight's plan by the same
   decision first, so an install the binding would refuse is refused before anything is made; a
@@ -222,6 +230,14 @@ The row is keyed by (tenant, caller install, app) and names one target install.
   the one row: at install and at resume the dashboard answers either from the other, and refuses two
   installs of that app before anything is made (`oneInstallChoice`). A plugin's people come from its host,
   whichever of the master's names that app has.
+- The offering install converges on the directory's rows. A binding records its contracts on its row,
+  and every reconcile and provision of an install carries the live bindings to it: its deployment
+  writes or revives a marker for each, tombstones every other, and seats the offered keys. A seated key
+  is never taken back, and admits nothing without its marker. The install's receipt keeps the list that
+  was delivered, and an install whose receipt names another list than the directory holds is reconciled
+  by the next pass, so a delivery that failed, a caller archived and back, and a binding cleared and
+  made again all arrive the same way. A suspended caller stays listed, since its calls are refused
+  before any door.
 - A removal reads the guard's answer before its first write (`GET …/bound-installs`), since it clears
   more than the scope: the dashboard's row, the issuer's registrations, the hostnames. Retiring archives
   before it releases a hostname, so a refused install keeps serving. Deleting a team takes the plugins
@@ -311,7 +327,10 @@ Each is filed as its own issue and labelled `dibs`. None waits for facets or sco
 3. **The install refusal, the binding and the retire guard** (#3611, rewritten onto contracts),
    with a plugin's two refusals: uses bound to more than one app, and a use bound to a plugin. The
    first pair is Todo offering `@substrat/identity.person@1` and Notes using it.
-4. **The push check against bound installs.** After 2 and 3.
+4. **The push check against bound installs.** After 2 and 3. Built 2026-12-10: both control-plane
+   push routes refuse, before the upload, a version whose offer no longer fits, or no longer
+   offers, a use bound to one of the app's installs in any tenant, where the version running now
+   did fit it; a confined pusher is shown its own workspace's installs and the others as a count.
 5. **Admission by binding**: an offer's operations admit the bound install, and a host stops naming
    its plugins in `peers`. After 3. Built in two parts. The first is the door: a module manifest's
    `offers` (each offered contract's operations and the keys they check, `offersDeclaredBy`), its

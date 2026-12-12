@@ -15,12 +15,13 @@
  */
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { listPageQuery, LIST_SORT_PARAM, serializeWithoutRowCursors, substratError, z, type Problem } from '@substrat-run/contracts';
-import { READ_TOGETHER_LIMITS, type ReadTogetherLimits, type ScopeStub, type TogetherRead } from '@substrat-run/kernel';
-import { classifyError, problemOf, withRequestIdMember } from './errors.js';
+import { serializeWithoutRowCursors, substratError, z, type Problem } from '@substrat-run/contracts';
+import { isUpgradeRequest, READ_TOGETHER_LIMITS, shapeReadInput, type ReadTable, type ReadTogetherLimits, type ScopeStub, type TogetherRead } from '@substrat-run/kernel';
+import { classifyError, problemOf, refuse, withRequestIdMember } from './errors.js';
 import { INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { carriesAct, routeAnsweringAt, servedPathOf, type RegisteredRoute } from './mcp-guard.js';
-import { externalInput } from './wire.js';
+import { refuseLivePoll, refuseNotAnUpgrade } from './live.js';
+import { sameOrigin } from './same-origin.js';
 
 /** The exchange's own version, apart from any package's: the first a page and an app can both speak. */
 export const READS_VERSION = 1;
@@ -48,7 +49,8 @@ export interface ReadDecl {
 export type ReadsAnswer =
   | { readonly id: string; readonly result: unknown; readonly more?: boolean; readonly total?: number; readonly token: string }
   | { readonly id: string; readonly same: true; readonly token: string }
-  | { readonly id: string; readonly problem: Problem }
+  /** `token` names a refusal (#4361 row 6), so a page that shows one can say so on the signal socket. */
+  | { readonly id: string; readonly problem: Problem; readonly token?: string }
   | { readonly id: string; readonly later: true }
   | { readonly id: string; readonly alone: true };
 
@@ -135,22 +137,7 @@ export function mountReads(
     );
   }
 
-  const inputOf = (read: ReadDecl, sent: Record<string, unknown> | undefined): unknown => {
-    const input = { ...sent, ...read.pinned };
-    if (!read.paged) return read.takesInput ? externalInput(input) : undefined;
-    if (input['cursor'] !== undefined) {
-      throw substratError('validation_failed', 'a read asked for in a batch takes `pages`, never a cursor');
-    }
-    // The page trio comes from the platform, with the one schema the routes parse it with (#811).
-    const page = listPageQuery.parse({ limit: input['limit'], order: input['order'] });
-    const { order: _order, ...rest } = input;
-    return externalInput({
-      ...rest,
-      limit: page.limit,
-      ...(page.order === undefined ? {} : { order: page.order }),
-      ...(input[LIST_SORT_PARAM] === undefined ? {} : { sort: input[LIST_SORT_PARAM] }),
-    });
-  };
+  const inputOf = (read: ReadDecl, sent: Record<string, unknown> | undefined): unknown => shapeReadInput(read, sent);
 
   const answer = async (c: Context, record: InvocationRecord | undefined): Promise<Response> => {
     // #1824: refused before anything resolves it, as on every operation route.
@@ -166,10 +153,10 @@ export function mountReads(
       throw substratError('validation_failed', 'two reads in one request have the same `id`');
     }
 
-    const problem = async (id: string, operation: string, err: unknown): Promise<ReadsAnswer> => {
+    const problem = async (id: string, operation: string, err: unknown, token?: string): Promise<ReadsAnswer> => {
       const seen = classifyError(err);
       if (!seen || (await options.onError?.(c, err, operation))) return { id, alone: true };
-      return { id, problem: withRequestIdMember(problemOf(seen, err).body, c) };
+      return { id, problem: withRequestIdMember(problemOf(seen, err).body, c), ...(token === undefined ? {} : { token }) };
     };
 
     const answers = new Map<string, ReadsAnswer>();
@@ -195,7 +182,7 @@ export function mountReads(
       const invocationId = requestIdOf(c);
       const names = new Map(together.map((r) => [r.id, r.operation]));
       for (const found of await stub.readTogether!(together, { limits, ...(invocationId === undefined ? {} : { invocationId }) })) {
-        answers.set(found.id, 'error' in found ? await problem(found.id, names.get(found.id)!, found.error) : found);
+        answers.set(found.id, 'error' in found ? await problem(found.id, names.get(found.id)!, found.error, found.token) : found);
       }
     }
     if (record) {
@@ -207,6 +194,30 @@ export function mountReads(
     const body = serializeWithoutRowCursors({ v: READS_VERSION, answers: asked.map((r) => answers.get(r.id)) });
     return c.body(body as string, 200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   };
+
+  /**
+   * The signal socket on the same path (#4361 row 6, RFC live-client §4): the upgrade, this app's own
+   * pages only, then the host's socket as the person the stub is for. The page may watch the reads a
+   * batch would run; one the app answers in its own way is left out, and a watch on it is told `poll`.
+   */
+  const table: ReadTable = Object.fromEntries(
+    declared
+      .filter((read) => !leftOff.has(read.operation) && !read.tagged)
+      .map((read) => [read.operation, {
+        paged: read.paged, takesInput: read.takesInput,
+        ...(Object.keys(read.pinned).length === 0 ? {} : { pinned: read.pinned }),
+      }]),
+  );
+  app.get(path, async (c) => {
+    if (!isUpgradeRequest(c.req.raw)) return refuseNotAnUpgrade(c, 'signals for reads are a WebSocket surface; the reads themselves are a POST');
+    if (!sameOrigin(c.req.raw)) return refuse(c, 'forbidden', 'signals for reads are only offered to this app’s own pages');
+    if (carriesAct(c.req.header('authorization'))) {
+      throw new HTTPException(401, { message: 'a delegated token is accepted only at the MCP endpoint' });
+    }
+    const stub = await resolveStub(c);
+    if (!stub.watchReads) return refuseLivePoll(c, 'signals for reads are not offered here; poll instead');
+    return (await stub.watchReads(c.req.raw, table)) as Response;
+  });
 
   app.post(path, async (c) => {
     const record =

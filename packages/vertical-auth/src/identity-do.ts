@@ -59,7 +59,7 @@ import {
   type MemberBinding,
 } from './member-directory.js';
 export type { InviteRow, MemberBinding } from './member-directory.js';
-import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type LoginCopy } from './people.js';
+import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type CallLoginCopy, type LoginCopy } from './people.js';
 import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
 
@@ -483,6 +483,16 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     return sqlPeopleStore(this.registrySql).saveLogin(scopeId, sub, copy);
   }
 
+  /** D-96: what one install of the master answered for its calls — `PeopleStore.callLogin`. */
+  async personCallLogin(scopeId: string, install: string, sub: string): Promise<CallLoginCopy | null> {
+    return sqlPeopleStore(this.registrySql).callLogin(scopeId, install, sub);
+  }
+
+  /** `PeopleStore.saveCallLogin`. */
+  async savePersonCallLogin(scopeId: string, install: string, sub: string, copy: CallLoginCopy): Promise<void> {
+    return sqlPeopleStore(this.registrySql).saveCallLogin(scopeId, install, sub, copy);
+  }
+
   /** `PeopleStore.seated`: the roles seated here for a person the master answers for. */
   async personSeated(scopeId: string, principal: string): Promise<string[]> {
     return sqlPeopleStore(this.registrySql).seated(scopeId, principal);
@@ -589,6 +599,8 @@ export type IdentityStub = {
   listMemberBindings(scopeId: string): Promise<MemberBinding[]>;
   personLogin(scopeId: string, sub: string): Promise<LoginCopy | null>;
   savePersonLogin(scopeId: string, sub: string, copy: LoginCopy): Promise<void>;
+  personCallLogin(scopeId: string, install: string, sub: string): Promise<CallLoginCopy | null>;
+  savePersonCallLogin(scopeId: string, install: string, sub: string, copy: CallLoginCopy): Promise<void>;
   personSeated(scopeId: string, principal: string): Promise<string[]>;
   savePersonSeated(scopeId: string, principal: string, roles: string[]): Promise<void>;
   forgetPerson(scopeId: string, principal: string): Promise<PersonErasure>;

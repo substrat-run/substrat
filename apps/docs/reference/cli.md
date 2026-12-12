@@ -56,7 +56,7 @@ whatever the setting says.
 | `substrat status [slug]` | One app at a glance: what prod serves, the promote waiting for a person and what it needs, recent versions, live previews and recent failures. `--json` for a script. |
 | `substrat changes [slug]` | The open changes: GitHub pull requests, or a hosted repository's studio chat branches, each with its checks and preview. |
 | `substrat installs <slug>` | This workspace's installs of an app, with each one's directory status and served hostname. |
-| `substrat environment ls\|add\|rm\|serve\|effects\|record\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
+| `substrat environment ls\|add\|rm\|serve\|effects\|record\|connector-recording\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
 | `substrat review upload [dir]` / `review list` / `review <id>` | Upload a committed branch for the hosted code review, list your reviews, and print one in the checklist's report shape (`--wait` polls until it has run). Needs the `review` entitlement on the workspace. |
 | `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
 | `substrat preview create [dir] --tag <t>` | Run a version against a fork of prod (or `--empty` clean room) at its own URL — the non-prod environment primitive. |
@@ -177,7 +177,7 @@ written from the declarations the rest of the project is emitted from.
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
-| `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
+| `signUp` | `{ "role", "admits"?, "record"?, "setting"? }`: open sign-up, below |
 
 **Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
 owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
@@ -188,6 +188,14 @@ It is off unless declared: a tenant cannot open it. With `setting`, a non-secret
 module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
+
+With `admits`, an operation that takes no input, the door runs it as the newcomer before it seats
+the role or runs `record`, and a refusal (`permission_denied` or `forbidden`) lets them not in, as if
+sign-up were closed: nothing is written and the request is answered 401. The newcomer holds no role
+when it runs, so it checks nothing that needs one: declare it `narrows: { reason, checks: [],
+unchecked: true }` and read only what is theirs, such as `ctx.verifiedEmail`. That opens sign-up only to the people your own
+records expect. Todo's `todo/invited` refuses everyone no pending invite names, so its invite mail,
+"sign in with this address", is true and nobody else can let themselves in.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is
@@ -237,6 +245,7 @@ is and where the file goes:
 | `types` | a hand-stated type for a schema the printer cannot spell, keyed by the path its refusal prints |
 | `out` | the file to write, a `*.generated.ts` inside the project |
 | `name` | the interface becomes `<name>Client` |
+| `session` | `true`: the app signs in through `@substrat-run/vertical-auth`, so the client gets `me()`, the session read at `/api/me`. It answers the `Session` signed in, a `NeedsSetup` while nobody holds the owner seat, and `null` on a 401. `me<Extra>()` types fields your own session route adds |
 
 `substrat.client` may also be a list, one entry for each base URL the app serves.
 
@@ -265,20 +274,30 @@ Three files describe an app's surface for review: `model.json` (the entities, em
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
 
 A project that declares [`substrat.client`](#client) has that file written and checked by this command
-too. The platform's build does not judge it.
+too, and the platform's build holds it to the source the same way. A project pinning a
+`@substrat-run/model-emit` older than 0.25 cannot render one, so its client is not compared: this command
+and the build both say so and refuse nothing.
 
 **The platform's build holds them to the source.** Every release is built from your source, and
-before the build assembles anything it re-emits each of the three files your source declares and
-compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
+before the build assembles anything it re-emits each of the three files your source declares, and a
+declared client, and compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
 and no version is recorded, and the refusal names the file, its first differing line and this
 command. Run `substrat surface`, read the diff (`PERMISSIONS.md` is a human checkpoint), commit it
 and push again. `substrat surface --check` in CI catches the same thing before a push.
+
+**When your lockfile moves zod**, run `substrat surface` and commit what it changes. Zod decides how a
+schema is written out. Where a newer version only spells the same thing differently (a nullable
+string as `"type": ["string", "null"]` instead of an `anyOf`, from zod 4.5), the build accepts either
+spelling and you need do nothing. Where it changes what your app accepts, the file changes with it
+and the release is refused until you commit it: from zod 4.5 an ISO date-time without seconds is no
+longer valid, for one, so an `openapi.json` with a `z.iso.datetime()` in it changes.
 
 What is judged, and what is not:
 
 | Your source and your files | What the build does |
 |---|---|
 | The file is there, and re-emitting gives the same bytes | Holds it |
+| The file is there, and only the way a union of plain types is spelled differs | Holds it |
 | The file is there, and re-emitting gives other bytes | Refuses the release |
 | The file is there, and nothing in the source emits it (an `openapi.json` with no `src/api.ts`) | Refuses the release |
 | The file is not there, and your source declares what it describes (a model, `src/api.ts`, `substrat.permissions`) | Refuses the release, naming the missing file |
@@ -605,9 +624,15 @@ under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its scre
 too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
 it does hosted: every fetch your worker makes passes through `serve`, which plays the platform's
 part. The call is refused unless your `substrat.calls` names the target (with the words a push
-would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration
-and switch decide what runs, as on the platform. A target you do not serve answers as an app not
-installed in the tenant.
+would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration,
+the contracts it offers and its switch decide what runs, as on the platform. A target you do not
+serve answers as an app not installed in the tenant.
+
+**Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
+it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that
+offers everything it uses. Hosted, a person makes that choice when installing. Here the first app
+served that fits is taken, and a line in the output says so when there was more than one, or why a
+contract is bound to nothing. Restart `serve` after you emit a new `model.json`.
 
 What it does not do: it runs one scope per app, with no router assertion (the entry's
 `ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends
@@ -622,8 +647,9 @@ substrat recording scrub <recording.json> <out.json> [--secret-env <NAME>]…
 
 It writes a copy of a recording fit to keep outside `.data/`. Credential headers, query parameters
 and body fields are removed, and so are the values of the named environment variables, e-mail
-addresses and binary bodies. It cannot tell which other strings are a person's data, so read the
-copy before you commit it.
+addresses, binary bodies, and tokens it knows by their shape. A credential under a name that does not
+say so needs its `--secret-env`, and it cannot tell which other strings are a person's data, so read
+the copy before you commit it.
 
 ### `whoami`
 
@@ -863,6 +889,12 @@ clears each of your workspaces, and counts the others. Grant the key, promote ag
 `substrat scope provision <scopeId>` for each install. `--ack-entitlement-change` promotes anyway,
 for a workspace whose key you cannot grant yourself.
 
+A version that changes the database of a private app is released only after the platform has copied
+each install's data, and the promote prints the copies it took. When a copy fails the promote is
+refused, nothing has changed, and the refusal prints the same command with `--without-copy`, which
+releases the version without one and is recorded with the acknowledgements. See
+[a release that changes the database](/guide/deploying#copy-before-the-release).
+
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second
 channel; you run the version against a scope with data. See [`preview`](#preview),
 [`scope bind`](#scope-bind), and the [Environments & previews](/guide/environments-and-previews)
@@ -962,7 +994,7 @@ a long-lived test environment, the release candidate — in
 substrat environment ls                          # production, then each named environment
 substrat environment add test                    # name the pinned preview tagged 'test'
 substrat environment serve test --version <id>   # serve a version on the environment's own script
-substrat environment effects test own-connections   # or 'none': connections of its own, or inert
+substrat environment effects test own-connections   # or 'recorded-connections', or 'none': inert
 substrat environment rm test                     # take the name off; the preview stays
 substrat environment rm test --delete-data       # reap it, and delete its own script
 ```
@@ -984,7 +1016,13 @@ cannot go after the reap (storage that could not be wiped) is kept, and the answ
 `effects` gives the environment connections of its own (a provider's sandbox account) or takes that
 back; it never uses production's. `record <name> <app> <file>|--remove` and
 `pair <name> <app> <env>|--remove` decide what the environment's calls to another app reach when
-that app has no environment of the same name; both are answered only once the platform switches them on. Every
+that app has no environment of the same name; both are answered only once the platform switches them on.
+`connector-recording <name> <provider> <file>|--remove` keeps a
+[scrubbed recording](#recording-scrub) of a connector's calls with the environment, one per
+provider and at most 128 KiB each. The headers and bodies your connector sent are not kept, since
+nothing reads them back. A recording that was not scrubbed is refused, and production holds
+none. With `effects <name> recorded-connections` those recordings answer the environment's connector
+calls and nothing is sent to a provider; it too works only once the platform switches it on. Every
 subcommand takes `--slug <s>`, defaulting to the project's. The workflow is in [Environments &
 previews](/guide/environments-and-previews#named-environments).
 

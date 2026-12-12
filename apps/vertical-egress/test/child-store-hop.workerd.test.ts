@@ -3,7 +3,7 @@ import { Miniflare } from 'miniflare';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { scopeStoreObjectName, scopeStoreScriptName } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, issueScopeStoreEnvelope } from '@substrat-run/contracts/scope-store-envelope';
 import { storeScriptAsUploaded } from '../../../tools/workerd-as-uploaded.mjs';
@@ -66,7 +66,6 @@ const post = async (worker: string, body: unknown) => {
   const res = await (await mf.getWorker(worker)).fetch('https://suite/', { method: 'POST', body: JSON.stringify(body) });
   return { status: res.status, text: await res.text() };
 };
-const setting = (value: string | null) => post('router', { setting: value });
 
 /** What the store object of `scope` counts, read by a call signed straight at the store script. */
 async function counted(scope: string, tenant = TENANT, app = APP): Promise<string> {
@@ -115,9 +114,9 @@ beforeAll(async () => {
         modules: module(await bundle('./child-store-router-entry.ts')),
         compatibilityDate,
         compatibilityFlags: ['nodejs_als'],
-        bindings: { STORE_CALLER_KEY: callerKey, STORE_SCRIPT },
+        bindings: { STORE_CALLER_KEY: callerKey, PLATFORM_SECRET: 'platform-secret', STORE_SCRIPT, SERVING },
         durableObjects: { CONTROL_PLANE: { className: 'SeededControlPlaneDO', useSQLite: true } },
-        serviceBindings: { STORE: STORE_SCRIPT },
+        serviceBindings: { STORE: STORE_SCRIPT, APP: 'app' },
       },
       {
         name: STORE_SCRIPT,
@@ -155,20 +154,16 @@ afterAll(async () => {
   await mf?.dispose();
 });
 
-beforeEach(() => setting('on'));
-
 const increment = () => post('app', { do: 'child', tenantId: TENANT, parent: PARENT, child: CHILD, person: OWNER, operation: 'increment' });
 /** A call written by code that skipped the host's door: whose scope it may name is the router's alone to say. */
 const raw = (scopeId: string) =>
   post('app', { do: 'raw', body: { scopeId, binding: 'NOTES', operation: 'increment', input: { by: 5 }, proof: 'sbsp_' + 'A'.repeat(43) } });
 
-it("a deployed app's call reaches its child's own store object with the setting on, and is refused with it off", async () => {
-  await setting(null);
-  const off = await increment();
-  expect(off).toMatchObject({ status: 500, text: expect.stringContaining('substrat.scope_mismatch') as string });
+it("a deployed app's call reaches its child's own store object, and a proof the child never minted is refused", async () => {
+  // The right scope, and a made-up proof: the router asks the child, through the app, and it says no.
+  expect(await raw(CHILD)).toMatchObject({ status: 403, text: expect.stringContaining('substrat.proof_required') as string });
   expect(await counted(CHILD)).toBe('{"result":0}');
 
-  await setting('on');
   expect(await increment()).toEqual({ status: 200, text: JSON.stringify({ result: 3 }) });
   expect(await counted(CHILD)).toBe('{"result":3}');
   // The parent's own object is another one, and was not touched.

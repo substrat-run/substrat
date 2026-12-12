@@ -64,7 +64,7 @@ export interface ClientOptions {
   /**
    * Pull a message out of an error body.
    *
-   * The one thing here the model does NOT declare: a vertical picks its error
+   * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
    * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
    * answers something else says so here rather than being guessed at.

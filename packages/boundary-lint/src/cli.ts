@@ -3,7 +3,8 @@
  * substrat-boundary-lint [--root <dir>] [--verbose]
  *
  * Exit 0 = the layer rules hold. Exit 1 = violations. Exit 2 = the linter could
- * not do its job (see below).
+ * not do its job (see below). A warning (R14 in an app that declares no client) is
+ * printed and never fails the run.
  */
 import { lint, loadConfig, resolvePackages, declaredEngines, formatViolations } from './index.js';
 
@@ -63,7 +64,14 @@ if (owners.length === 0 && declared.length > 0) {
   process.exit(2);
 }
 
-const violations = lint(root, config);
+const found = lint(root, config);
+const violations = found.filter((v) => !v.warning);
+const warned = found.filter((v) => v.warning);
+if (warned.length) {
+  console.log(`boundary-lint: ${warned.length} warning(s)\n`);
+  console.log(formatViolations(warned));
+  console.log('');
+}
 
 if (violations.length) {
   console.error(`boundary-lint: ${violations.length} violation(s)\n`);

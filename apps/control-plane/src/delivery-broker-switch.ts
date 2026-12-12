@@ -48,13 +48,18 @@
  *   gives the drain back its backstop at the next kick.
  * - `DELIVERY_BROKER_RELAY` (K-74, the relay's sending half): the tenants or exact tenant/app pairs
  *   whose scopes owe their events to their app's relay as well, which hands each to every app of the
- *   tenant importing its type. Like the lake, it means something only where the app is live, and
- *   only for production's scopes: a named environment's events cross by #1705's sweep, as before.
+ *   tenant importing its type. Like the lake, it means something only where the app is live.
+ *   Production's scopes only, unless `ENVIRONMENT_BROKER_RELAY` is on as well (below).
  *   It is the scope's half only: a broker relays only where the uploader gave its script the
  *   router's binding (`SUPERVISOR_RELAY_SERVICE`), so the control plane tells no scope to owe the
  *   relay while that is unset. Removing an entry stops owing new events to the relay; one already
  *   owed is still relayed, and the receiving scope's import door drops a repeat by event id, so the
  *   sweep carrying it as well imports it once. **Off by default.**
+ * - `ENVIRONMENT_BROKER_RELAY` (D-83, #3530): `on` lets a named environment's scope owe its events to
+ *   the relay too, where `DELIVERY_BROKER_RELAY` names its app. It is the sending half of the router's
+ *   switch of the same name, which carries them to the environment's pair: turn the router's on
+ *   first, since a router that is off refuses them and the broker retries. #1705's sweep runs between
+ *   installs alone, so while this is off an environment's event reaches no other app. **Off by default.**
  *
  * Every driver runs the same engine over the scope's own rows, through the same per-scope drain
  * object, and an intent leaves `pending` once: whichever asks first runs it, and the rest find it
@@ -124,6 +129,7 @@ export function deliveryBrokerSwitchesOf(
     DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
     DELIVERY_DRAIN_RETIRED?: string;
     DELIVERY_BROKER_RELAY?: string;
+    ENVIRONMENT_BROKER_RELAY?: string;
   },
   /** False: the same switches without what only a proven version gets (the additional tenants and live's `all`). */
   provisional = true,
@@ -155,8 +161,9 @@ export function deliveryBrokerSwitchesOf(
   /** G (#3473): the drain no longer runs this tenant and app's intents. Only ever true where `modeFor` is `live`. */
   drainRetiredFor(tenantId: string, app?: string | null): boolean;
   /**
-   * K-74: whether this tenant and app's production scopes owe their events to the relay. Only ever
-   * true where `modeFor` is `live`; a named environment never does.
+   * K-74: whether this tenant and app's scopes in `environment` (production when omitted) owe their
+   * events to the relay. Only ever true where `modeFor` is `live`; a named environment needs
+   * `ENVIRONMENT_BROKER_RELAY` as well.
    */
   relayFor(tenantId: string, app?: string | null, environment?: string): boolean;
 } {
@@ -205,7 +212,8 @@ export function deliveryBrokerSwitchesOf(
     lakeEnvironmentsFor,
     drainRetiredFor: (tenantId, app) => modeFor(tenantId, app) === 'live' && listed(retired, tenantId, app),
     relayFor: (tenantId, app, environment) =>
-      (environment === undefined || environment === PRODUCTION_ENVIRONMENT) && modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
+      (environment === undefined || environment === PRODUCTION_ENVIRONMENT || env.ENVIRONMENT_BROKER_RELAY === 'on') &&
+      modeFor(tenantId, app) === 'live' && listed(relay, tenantId, app),
   };
 }
 

@@ -154,7 +154,7 @@ const answerOf = (d: PeerCallDecision | undefined): string =>
   JSON.stringify(d?.outcome === 'dispatch' ? { ...d, depth: undefined } : d);
 
 const keyOf = (k: PeerReadModelComparison['key']): string =>
-  `${k.tenantId}/${k.callerScopeId}/${k.callerVertical}/${k.vertical}`;
+  `${k.tenantId}/${k.callerScopeId}/${k.callerVertical}/${k.vertical}${k.scopeId === undefined ? '' : `/${k.scopeId}`}`;
 
 /** A line `compare` wrote, read strictly. `undefined` when it is not one; `'old'` for the pre-judge shape. */
 function comparisonOf(line: Record<string, unknown>): PeerReadModelComparison | 'old' | undefined {

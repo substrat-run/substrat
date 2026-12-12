@@ -16,8 +16,12 @@
  * attempt ceiling, which files an ops-failure row (#570). The batched pass stays on behind its own
  * switch until the progress count has been watched through several promotes, so a scope whose
  * intent gave up is still reached.
+ *
+ * What no ask covers runs from the tenant's alarm instead (`runOwnedReconcile`, `RECONCILE_OWNER`):
+ * an install with no receipt, one whose receipt left something open, and one the warm-up woke that
+ * did not ask. Same rule, same reach, same receipt.
  */
-import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
+import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, seatedContractsOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
 import { platformActorId, verticalSlug, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { PlatformRequestHandler } from './platform-drain.js';
 
@@ -37,9 +41,16 @@ export const RECONCILE_ON_WAKE_ACTOR: PlatformActorId = platformActorId.parse('0
  */
 export const PLATFORM_SWEEP_ACTOR: PlatformActorId = platformActorId.parse('01JZ00000000000000000000SW');
 
-export interface ProvisionReconcileIntentDeps {
-  admin: Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'markScopeProvisioned'>;
-  /** `RECONCILE_ON_WAKE_ACTOR` in the control plane, so the receipt's admin-log row names this path. */
+/**
+ * The actor a tenant's alarm reconciles an install as (K-69, `RECONCILE_OWNER`), so its receipts are told
+ * apart in the admin log from the scope's own ask and from the batched pass. The parity reading counts
+ * it under `other`.
+ */
+export const RECONCILE_ALARM_ACTOR: PlatformActorId = platformActorId.parse('01JZ00000000000000000000RA');
+
+export interface InstallReconcileDeps {
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'markScopeProvisioned' | 'contractBindingsTo'>;
+  /** Who reads the directory and writes the receipt, so its admin-log row names the path. */
   actor: PlatformActorId;
   /**
    * Reach the scope's deployment and run its reconcile against `target`, the version it runs. Throws
@@ -47,6 +58,9 @@ export interface ProvisionReconcileIntentDeps {
    * reconcile that never ran.
    */
   reconcile: (tenantId: TenantId, scopeId: ScopeId, target: string) => Promise<'unsupported' | ReconcileOutcome>;
+}
+
+export interface ProvisionReconcileIntentDeps extends InstallReconcileDeps {
   /** The switch (`PROVISION_RECONCILE_ON_WAKE`). Off: settled without reconciling, and the batched pass reconciles. */
   enabled: boolean;
   /** The control plane's drain attribution for an app running broker-live. */
@@ -77,28 +91,54 @@ export function provisionReconcileHandler(deps: ProvisionReconcileIntentDeps): P
     status: 'done' as const,
     result: deps.deliveryPath === undefined ? result : { ...result, deliveryPath: deps.deliveryPath },
   });
-  return async (ctx) => {
-    if (!deps.enabled) return done({ outcome: 'switched-off' });
-    const rec = await deps.admin.getScopeRecord(deps.actor, ctx.tenantId, ctx.scopeId);
-    // The drain already holds an inactive scope's intents and settles a copy's inert (#1713, #2005);
-    // said again here, since a reconcile with platform authority is the one place it must not slip.
-    if (!rec) return done({ outcome: 'not-an-install', reason: 'the scope has no directory record' });
-    if (!rec.vertical) return done({ outcome: 'not-an-install', reason: 'the scope is bound to no app' });
-    if (rec.status !== 'active') return done({ outcome: 'not-an-install', reason: `the scope is ${rec.status}` });
-    if (!isPrimaryScope(rec)) return done({ outcome: 'not-an-install', reason: 'the scope is a preview or a fork' });
-    // Only a scope on the stable serving script can run anything but its bound version.
-    const state = rec.servingRef ? await deps.admin.verticalServing(deps.actor, rec.vertical) : null;
-    const serving: ServingPointer | null = state
-      ? { ref: state.ref, versionId: state.versionId, ...(state.earlier ? { earlier: state.earlier } : {}) }
-      : null;
-    const due = provisionReconcileTarget(rec, serving);
-    if (!due) return done({ outcome: 'up-to-date', versionId: runningVersionOf(rec, serving) });
-    const outcome = await deps.reconcile(ctx.tenantId, ctx.scopeId, due.target);
-    // A 501: nothing ran, so nothing is recorded, as the batched pass counts it. Settled, since asking
-    // again on every drain changes nothing; the pass still counts the install `unsupported`.
-    if (outcome === 'unsupported') return done({ outcome: 'unsupported', versionId: due.target });
-    // The version reconciled against, read before the call, as the pass marks it (#1653).
-    await deps.admin.markScopeProvisioned(deps.actor, ctx.tenantId, ctx.scopeId, due.target, outcome);
-    return done({ outcome: 'reconciled', versionId: due.target });
-  };
+  return async (ctx) => done(deps.enabled ? await reconcileInstall(deps, ctx.tenantId, ctx.scopeId) : { outcome: 'switched-off' });
+}
+
+/** What one install is owed, read from the directory now: a reconcile against `due`, or the settled answer. */
+async function judgeInstall(
+  deps: InstallReconcileDeps,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+): Promise<{ due: string } | { settled: ProvisionReconcileResult }> {
+  const notAnInstall = (reason: string) => ({ settled: { outcome: 'not-an-install' as const, reason } });
+  const rec = await deps.admin.getScopeRecord(deps.actor, tenantId, scopeId);
+  // The drain already holds an inactive scope's intents and settles a copy's inert (#1713, #2005);
+  // said again here, since a reconcile with platform authority is the one place it must not slip.
+  if (!rec) return notAnInstall('the scope has no directory record');
+  if (!rec.vertical) return notAnInstall('the scope is bound to no app');
+  if (rec.status !== 'active') return notAnInstall(`the scope is ${rec.status}`);
+  if (!isPrimaryScope(rec)) return notAnInstall('the scope is a preview or a fork');
+  // Only a scope on the stable serving script can run anything but its bound version.
+  const state = rec.servingRef ? await deps.admin.verticalServing(deps.actor, rec.vertical) : null;
+  const serving: ServingPointer | null = state
+    ? { ref: state.ref, versionId: state.versionId, ...(state.earlier ? { earlier: state.earlier } : {}) }
+    : null;
+  const contracts = seatedContractsOf(await deps.admin.contractBindingsTo(deps.actor, tenantId, scopeId));
+  const due = provisionReconcileTarget(rec, serving, contracts);
+  return due ? { due: due.target } : { settled: { outcome: 'up-to-date', versionId: runningVersionOf(rec, serving) } };
+}
+
+async function reconcileInstall(deps: InstallReconcileDeps, tenantId: TenantId, scopeId: ScopeId): Promise<ProvisionReconcileResult> {
+  const judged = await judgeInstall(deps, tenantId, scopeId);
+  if ('settled' in judged) return judged.settled;
+  const outcome = await deps.reconcile(tenantId, scopeId, judged.due);
+  // A 501: nothing ran, so nothing is recorded, as the batched pass counts it. Settled, since asking
+  // again changes nothing until another version is bound or served.
+  if (outcome === 'unsupported') return { outcome: 'unsupported', versionId: judged.due };
+  // The version reconciled against, read before the call, as the pass marks it (#1653).
+  await deps.admin.markScopeProvisioned(deps.actor, tenantId, scopeId, judged.due, outcome);
+  return { outcome: 'reconciled', versionId: judged.due };
+}
+
+/**
+ * One run of an install's `reconcile` row on its tenant's alarm (K-69, `RECONCILE_OWNER`). `retry` when
+ * the install is still owed something after the reconcile: a retirement or a bound shape left open, or a
+ * receipt withheld while a switch's re-assert is owed (#2045). The alarm then backs off, as it does on a
+ * throw. Everything else is `done`, an app that cannot reconcile at all included: the next bind or
+ * promote makes it due again.
+ */
+export async function runOwnedReconcile(deps: InstallReconcileDeps, tenantId: TenantId, scopeId: ScopeId): Promise<'done' | 'retry'> {
+  const result = await reconcileInstall(deps, tenantId, scopeId);
+  if (result.outcome !== 'reconciled') return 'done';
+  return 'due' in (await judgeInstall(deps, tenantId, scopeId)) ? 'retry' : 'done';
 }

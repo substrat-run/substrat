@@ -22,6 +22,7 @@ export * from './ids.js';
 export * from './registry.js';
 // D-84, D-89: does an offered contract's shape fit a use (app-contracts.md §4).
 export * from './contract-shape.js';
+export * from './schema-shape.js';
 // D-84, D-89: the contracts an app defines, offers and uses, as model.json carries them.
 export * from './app-contracts.js';
 export * from './release-version.js';
@@ -127,6 +128,7 @@ export * from './relay-caller.js';
 export * from './errors.js';
 export * from './rate-limit.js';
 export * from './platform-request.js';
+export * from './declared-wait.js';
 export * from './denial.js';
 export * from './refusal.js';
 export * from './manifest.js';
@@ -155,10 +157,12 @@ export * from './outbox-mail.js';
 export * from './dev-node.js';
 export * from './connect-intent.js';
 export * from './relay-intents.js';
+export * from './peer-call-outcome.js';
 export * from './entity-state.js';
 export * from './job-run.js';
 export * from './public-read.js';
 export * from './pass-public-reads.js';
+export * from './scope-prompts.js';
 export * from './entity-stamps.js';
 export * from './subject-erasure.js';
 export * from './subject-access.js';

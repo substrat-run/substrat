@@ -18,7 +18,7 @@
  * here and its object is sent untouched. Whether the bytes that arrived are the ones sent is the
  * client's to check against the record the deployment answers with (`connectorUploadAttachment`).
  */
-import { ULID_PATTERN } from '@substrat-run/contracts';
+import { ULID_PATTERN, type Scope } from '@substrat-run/contracts';
 import {
   wireSignerOf,
   wireStreamCallOf,
@@ -50,6 +50,12 @@ export class PlatformWireVersionRefused extends Error {
     this.name = 'PlatformWireVersionRefused';
   }
 }
+
+/**
+ * The scope a client is resolved for, by a caller that holds it: who a call the client makes is signed
+ * for when the call itself names no tenant, or no scope ({@link platformCallScope}). A `Scope` is one.
+ */
+export type ClientScope = Pick<Scope, 'tenantId' | 'id'>;
 
 /** Bodies that are bytes rather than JSON (a multipart attachment, an octet stream) name no scope. */
 const BYTES = /^(multipart\/|application\/octet-stream)/i;
@@ -136,21 +142,30 @@ export function topLevelIds(bytes: Uint8Array): { tenantId?: unknown; scopeId?: 
  * The tenant and scope a call names itself: its JSON body's top-level `tenantId` and `scopeId`
  * ({@link topLevelIds}), else its query's, both or neither, each one ULID. The envelope names the pair
  * (RFC §3.1: with the scope, or neither), and a call that changes state spends its nonce in that
- * scope (§4). A call that names only a scope, or nothing, is signed naming neither: where its nonce
- * is spent is follow-on 5's to decide.
+ * scope (§4).
+ *
+ * `on`, the scope the client was resolved for, completes a call that names only a scope (its tenant),
+ * only a tenant (the app's delivery broker) or neither, so no call that changes state is left without a
+ * store for its nonce. What the call names wins; a call that names another tenant than `on`'s is not
+ * completed. Without `on`, a call that names half a pair is signed naming neither.
  */
-export function platformCallScope(request: Request, body: ArrayBuffer | undefined): { tenantId: string; scopeId: string } | null {
+export function platformCallScope(
+  request: Request,
+  body: ArrayBuffer | undefined,
+  on?: ClientScope | null,
+): { tenantId: string; scopeId: string } | null {
   const pair = (tenantId: unknown, scopeId: unknown) =>
     typeof tenantId === 'string' && typeof scopeId === 'string' && ULID_PATTERN.test(tenantId) && ULID_PATTERN.test(scopeId)
       ? { tenantId, scopeId }
       : null;
-  if (body !== undefined && body.byteLength > 0 && !BYTES.test(request.headers.get('content-type') ?? '')) {
-    const named = topLevelIds(new Uint8Array(body));
-    const fromBody = pair(named.tenantId, named.scopeId);
-    if (fromBody) return fromBody;
-  }
+  const json = body !== undefined && body.byteLength > 0 && !BYTES.test(request.headers.get('content-type') ?? '');
+  const inBody: ReturnType<typeof topLevelIds> = json ? topLevelIds(new Uint8Array(body)) : {};
   const query = new URL(request.url).searchParams;
-  return pair(query.get('tenantId'), query.get('scopeId'));
+  const inQuery = { tenantId: query.get('tenantId') ?? undefined, scopeId: query.get('scopeId') ?? undefined };
+  const whole = pair(inBody.tenantId, inBody.scopeId) ?? pair(inQuery.tenantId, inQuery.scopeId);
+  if (whole || !on) return whole;
+  const { tenantId = on.tenantId, scopeId = on.id } = 'tenantId' in inBody || 'scopeId' in inBody ? inBody : inQuery;
+  return tenantId === on.tenantId ? pair(tenantId, scopeId) : null;
 }
 
 /** A body sent as it is read rather than held. */
@@ -227,7 +242,7 @@ function listedStream(input: RequestInfo | URL, init: RequestInit | undefined): 
 export const WIRE_FAULT_DETAIL = 'this request could not be verified';
 
 /**
- * Whether an answer is the entry's own fault: its nonce store threw, or did not answer in a second,
+ * Whether an answer is the entry's own fault: its nonce store threw, or did not answer in five seconds,
  * as a scope object that is only now starting may not. The entry answers it before the vertical is
  * handed the request, so nothing ran and the call may be made again.
  */
@@ -252,8 +267,10 @@ async function entryFault(answer: Response): Promise<boolean> {
  *
  * A signed call the entry answers with its own fault ({@link entryFault}) is signed again and sent
  * once more, its line marked `resent`; the second answer stands. A streamed call is not: its body is spent.
+ *
+ * `on` is the scope the client is resolved for, which completes what a call leaves out ({@link platformCallScope}).
  */
-export function platformSignedFetch(settings: PlatformWireSettings, aud: string, send: typeof fetch): typeof fetch {
+export function platformSignedFetch(settings: PlatformWireSettings, aud: string, send: typeof fetch, on?: ClientScope | null): typeof fetch {
   const signer = wireSignerOf(settings);
   const streamSigner = wireStreamSignerOf(settings);
   if (!signer) return send;
@@ -291,7 +308,7 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
     }
     const signedSend = async (resent: boolean) => {
       // Built from the caller's arguments each time: a body that is not a stream can be read again.
-      const result = await signer(new Request(input, init), claims, platformCallScope);
+      const result = await signer(new Request(input, init), claims, (request, body) => platformCallScope(request, body, on));
       count(result.outcome, result.outcome === 'failed' ? result.reason : undefined, resent);
       if (result.outcome === 'failed') refuse(result.reason);
       return send(result.request);

@@ -55,9 +55,9 @@ jobs:
       # A version npm does not serve within the bound stops the publish before its dependents.
       #
       # A publish can fail part-way: the packages before the failure are on npm, the rest
-      # are not, and every prod deploy below is skipped with them. Two transients are known —
-      # a provenance-signing conflict in the transparency log, and a version npm has taken but
-      # not listed yet — and tools/publish-packages.mjs retries both. When a publish still fails, the maintainer's move is
+      # are not, and every prod deploy below is skipped with them. Three transients are known —
+      # a provenance-signing conflict in the transparency log, that log being down, and a version
+      # npm has taken but not listed yet — and tools/publish-packages.mjs retries each. When a publish still fails, the maintainer's move is
       # "Re-run failed jobs" on THIS run: the re-run resumes the publish (the skip above)
       # and the gate below still fires, since the commit message has not changed. Only do
       # that if no LATER release run has STARTED since, finished or not: a re-run deploys

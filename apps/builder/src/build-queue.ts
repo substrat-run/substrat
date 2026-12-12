@@ -131,8 +131,10 @@ export class BuildQueue {
 	/**
 	 * Run `fn` once every earlier build of `key` has ended and `blocked()` is false — a
 	 * studio operation on the same project, which is not a build and so is not queued here.
+	 * `waitMs` shortens the wait for a build that may not start that late; a free vertical is
+	 * taken even when nothing is left of it.
 	 */
-	async run<T>(key: string, blocked: () => boolean, fn: () => Promise<T>): Promise<T> {
+	async run<T>(key: string, blocked: () => boolean, fn: () => Promise<T>, waitMs = this.opts.waitMs): Promise<T> {
 		const prev = this.#tails.get(key) ?? Promise.resolve();
 		let release!: () => void;
 		const mine = new Promise<void>((resolve) => { release = resolve; });
@@ -143,9 +145,9 @@ export class BuildQueue {
 		// Forgotten once the whole chain has run, not when this build stops waiting: a build
 		// that gives up while an earlier one runs must leave that one queued in front.
 		void tail.then(() => { if (this.#tails.get(key) === tail) this.#tails.delete(key); });
-		const deadline = Date.now() + this.opts.waitMs;
+		const deadline = Date.now() + waitMs;
 		try {
-			if (!(await before(prev, this.opts.waitMs))) throw new BuildWaitExpired(this.occupant(key) ?? { what: `a build of ${key}` });
+			if (!(await before(prev, waitMs))) throw new BuildWaitExpired(this.occupant(key) ?? { what: `a build of ${key}` });
 			while (blocked()) {
 				if (Date.now() >= deadline) throw new BuildWaitExpired();
 				await new Promise((resolve) => setTimeout(resolve, this.opts.pollMs));

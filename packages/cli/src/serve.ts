@@ -43,7 +43,9 @@
  * local egress (`serve-peers.ts`): a call to the reserved peer address is carried to the target's
  * `/internal/vertical-invoke` as the router carries it, the caller named by this process, never by
  * the request, and held to its declared `substrat.calls` and the chain depth. The target's own door
- * then decides what runs. A peer given a port is served there too, for its screens. Served with
+ * then decides what runs: its declared `peers`, or a contract it offers that the caller is bound to.
+ * What binds them is each app's `model.json` (`serve-contracts.ts`), delivered on the offering app's
+ * provision as the control plane delivers an install's bindings. A peer given a port is served there too, for its screens. Served with
  * peers, each app signs in at the issuer as a client of its own, named by its slug, and is told the
  * issuer is shared (as on a team auth-server), so the person contract can tell them apart and a
  * bearer minted for one is refused by another (`localClientIds`); a project served alone keeps
@@ -78,9 +80,9 @@
  * of a vertical, and any intent but mail.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer, request as httpRequest, type Server } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { createRequire } from 'node:module';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -109,13 +111,15 @@ import {
   type ScopeId,
   type SeededPersona,
   type AssetsNeed,
+  type EmittedAppContracts,
   type TenantId,
   foldDependencies,
 } from '@substrat-run/contracts';
-import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
+import { deployConfigIfAny, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
 import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
 import { bundleScopeFacet } from './scope-facet.js';
+import { localContractBindings, type LocalContractBinding } from './serve-contracts.js';
 import { localPeerRouter } from './serve-peers.js';
 import { ANY_OUTBOUND_ENV } from './dev-env.js';
 import { localOutboundOf } from './dev-outbound.js';
@@ -287,6 +291,7 @@ export function localConfigFor(
   if (typeof main !== 'string' || main.length === 0) throw new Error(`the deploy config in ${project} names no entry (main)`);
   const vars = (cfg.vars && typeof cfg.vars === 'object' ? cfg.vars : {}) as Record<string, unknown>;
   const assets = readAssetsNeed(cfg, readRuntimeNeeds(project));
+  const build = cfg.build && typeof cfg.build === 'object' ? (cfg.build as { cwd?: unknown }) : undefined;
   const { assets: _authored, ...rest } = cfg;
   const buckets = Array.isArray(cfg.r2_buckets) ? (cfg.r2_buckets as { binding?: unknown }[]) : [];
   // An authored bucket under the attachment store's name would be a second meaning for it, which
@@ -314,6 +319,9 @@ export function localConfigFor(
   return {
     ...rest,
     main: isAbsolute(main) ? main : resolve(project, main),
+    // The declared build runs in the project it belongs to, as a push runs it. Unset, wrangler runs it
+    // in this process's own directory, which for a peer is another project's.
+    ...(build ? { build: { ...build, cwd: resolve(project, typeof build.cwd === 'string' ? build.cwd : '.') } } : {}),
     ...(brokerFacet !== undefined
       ? {
           durable_objects: { ...objects, bindings: [...bindings, { name: DELIVERY_BROKER_BINDING, class_name: DELIVERY_BROKER_CLASS }] },
@@ -497,8 +505,14 @@ export function localPlatform(deps: LocalPlatformDeps) {
       clientSecret: string;
       /** The issuer signs other served apps in too: their bearers are not this app's (#1683). */
       sharedIssuer: boolean;
+      /** The whole list of served apps bound to a contract this one offers (`serve-contracts.ts`). */
+      contractBindings: readonly LocalContractBinding[];
     }): Promise<SeededPersona[] | null> {
-      await call('POST', '/internal/provision', { ...LOCAL_NODE, owner: input.owner });
+      const provisioned = await call('POST', '/internal/provision', { ...LOCAL_NODE, owner: input.owner, contractBindings: input.contractBindings });
+      if (input.contractBindings.length > 0 && !(provisioned as { contractBindings?: unknown } | null)?.contractBindings) {
+        const names = input.contractBindings.map((b) => b.vertical).join(', ');
+        log(`the entry did not take the contract bindings of ${names}: its @substrat-run packages predate them, so only its \`peers\` admits a caller`);
+      }
       await call('POST', '/internal/mark-copy', { scopeId: LOCAL_NODE.scopeId, lineage: { kind: 'preview', forkedFrom: null } });
       let personas: SeededPersona[] | null = null;
       try {
@@ -588,15 +602,25 @@ export async function chooseInnerPorts(publicPorts: readonly (number | undefined
   return chosen;
 }
 
+const isInternal = (path: string) => path === '/internal' || path.startsWith('/internal/');
+
+/** An HTTP answer's head, written on a raw socket: what `upgrade` hands on. */
+const headOf = (answer: IncomingMessage): string => {
+  const lines = [`HTTP/1.1 ${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}`];
+  for (let i = 0; i < answer.rawHeaders.length; i += 2) lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
+  return `${lines.join('\r\n')}\r\n\r\n`;
+};
+
 /**
  * The local router: every request passed to the entry with its Host kept (the entry builds its
  * sign-in callback from it, as hosted), `/internal/*` refused as the router refuses it, and a
- * response carrying the kick header answered by a drain.
+ * response carrying the kick header answered by a drain. A WebSocket handshake is passed on too, and
+ * then the two sockets are joined: the signal socket at `GET /api/reads` (#4361 row 6) and live reads.
  */
-function localRouter(upstreamPort: number, onKick: () => void): Server {
-  return createServer((req, res) => {
+export function localRouter(upstreamPort: number, onKick: () => void): Server {
+  const server = createServer((req, res) => {
     const path = req.url ?? '/';
-    if (path === '/internal' || path.startsWith('/internal/')) {
+    if (isInternal(path)) {
       res.writeHead(404, { 'content-type': 'application/problem+json' });
       res.end(JSON.stringify({ type: 'about:blank', title: 'Not found', status: 404, detail: 'the platform verbs are not served to the outside' }));
       return;
@@ -615,6 +639,41 @@ function localRouter(upstreamPort: number, onKick: () => void): Server {
     });
     req.pipe(upstream);
   });
+  server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    socket.on('error', () => socket.destroy());
+    if (isInternal(req.url ?? '/')) {
+      socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n');
+      return;
+    }
+    const upstream = httpRequest({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers: req.headers });
+    upstream.on('upgrade', (answer, inner: Socket, innerHead: Buffer) => {
+      inner.on('error', () => socket.destroy());
+      socket.on('close', () => inner.destroy());
+      inner.on('close', () => socket.destroy());
+      socket.write(headOf(answer));
+      if (innerHead.length > 0) socket.write(innerHead);
+      if (head.length > 0) inner.write(head);
+      inner.pipe(socket);
+      socket.pipe(inner);
+    });
+    // A handshake the entry refused (`426`, `501`, `403`): its answer, as it is.
+    upstream.on('response', (answer) => {
+      const body: Buffer[] = [];
+      answer.on('data', (chunk: Buffer) => body.push(chunk));
+      answer.on('end', () => {
+        const whole = Buffer.concat(body);
+        const lines = [`HTTP/1.1 ${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}`];
+        for (let i = 0; i < answer.rawHeaders.length; i += 2) {
+          if (!/^(transfer-encoding|content-length|connection)$/i.test(answer.rawHeaders[i]!)) lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
+        }
+        lines.push(`content-length: ${whole.length}`, 'connection: close');
+        socket.end(Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`), whole]));
+      });
+    });
+    upstream.on('error', () => socket.destroy());
+    upstream.end();
+  });
+  return server;
 }
 
 /** Another project served beside the main one (`--peer <dir>[=<port>]`), reached by peer calls. */
@@ -647,6 +706,16 @@ export function servedIdentity(project: string): { slug: string; calls: string[]
   const declared = folded.calls;
   const calls = Array.isArray(declared) ? declared.filter((c): c is string => typeof c === 'string') : [];
   return { slug: meta.slug, calls };
+}
+
+/** What a project's `model.json` offers and uses. One that cannot be read is a push's refusal, not this run's: it binds nothing. */
+function servedContracts(project: string): EmittedAppContracts {
+  try {
+    return readDeclaredModel(project) ?? {};
+  } catch (e) {
+    process.stderr.write(`no contract of ${project} is bound: ${e instanceof Error ? e.message : String(e)}\n`);
+    return {};
+  }
 }
 
 /** The part of wrangler's programmatic API a local run uses (`unstable_startWorker`). */
@@ -693,6 +762,8 @@ interface Served {
   outboxDir: string;
   /** Serves its broker through the supervisor (#3466): checked before any workerd starts. */
   broker: boolean;
+  /** The contracts its checked-in `model.json` offers and uses. */
+  contracts: EmittedAppContracts;
   /** The hosts its own fetches are held to; absent for a run with `--any-outbound`. */
   outbound?: LocalOutbound;
 }
@@ -738,12 +809,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       mkdirSync(p.local, { recursive: true });
       const { outbound, problem } = localOutboundOf(p.dir);
       if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, ...(anyOutbound ? {} : { outbound }) });
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), ...(anyOutbound ? {} : { outbound }) });
     }
     const peers = localPeerRouter(
       served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.outbound ? { outbound: s.outbound } : {}) })),
       { node: LOCAL_NODE, issuer },
     );
+    const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
+    for (const note of bindings.notes) process.stdout.write(`${note}\n`);
 
     // Wrangler builds with the project's own bins on PATH, as a push does.
     process.env.PATH = wranglerEnv(project).PATH;
@@ -764,7 +837,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (brokerFacet !== undefined) {
         process.stdout.write(`${s.slug}: the broker served through the supervisor too, its facet packaged once\n`);
       }
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, models?.vars, facet, brokerFacet), null, 2)}\n`);
+      // #4361 row 6: the signal socket is off here as everywhere, unless this run is started with it on.
+      const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'on' ? { SUBSTRAT_READ_SIGNALS: 'on' } : {};
+      if ('SUBSTRAT_READ_SIGNALS' in signals) process.stdout.write(`${s.slug}: signals for reads are on\n`);
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {
@@ -786,7 +862,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       const { state, fresh } = loadState(stateFile);
       const platform = localPlatform({ origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, outboxDir: s.outboxDir });
       const clientId = clients.get(s.slug)!;
-      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1 });
+      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1, contractBindings: bindings.to.get(s.slug)! });
       writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
       // One drain at a time: a kick that lands while one runs is answered by one more after it.
       let draining: Promise<unknown> = Promise.resolve();

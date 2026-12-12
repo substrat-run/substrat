@@ -122,6 +122,9 @@ beforeAll(async () => {
 
   ada = await signIn('dev|ada');
   bjorn = await signIn('dev|bjorn');
+  // Ada at Notes herself holds what her own sign-in there seats; a call through Todo seats
+  // nothing (D-96), so the reads below made as her at Notes stand on this seat.
+  await pair.notes.admin.assignRole(world.staff, { principalId: world.ada.principal, roleKey: 'writer', node: pair.node });
   expect((await access(world.ada.principal, 'POST')).status).toBe(200);
 });
 

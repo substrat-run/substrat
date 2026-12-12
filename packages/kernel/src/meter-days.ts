@@ -263,7 +263,8 @@ export function recordMeterDayRows(sql: RedactionSql, input: MeterDayTakeInput):
   return { day, taken: true, tenants: rows.length };
 }
 
-interface MeterDayRow {
+/** A meter-day row as the directory stores it, and as the lake's copy of it reads. */
+export interface MeterDayRow {
   day: string;
   tenant_id: string;
   read_at: string;
@@ -292,19 +293,20 @@ export function listMeterDayRows(sql: RedactionSql, filter: MeterDayFilter = {})
       ORDER BY day, tenant_id LIMIT ?`,
     params,
   ) as MeterDayRow[];
-  return rows.map((r) =>
-    meterDay.parse({
-      day: r.day,
-      tenantId: r.tenant_id,
-      readAt: r.read_at,
-      status: r.status,
-      billable: r.billable === 1,
-      scopes: JSON.parse(r.scopes),
-      verticals: JSON.parse(r.verticals),
-      entitlements: JSON.parse(r.entitlements),
-    }),
-  );
+  return rows.map(meterDayOfRow);
 }
+
+export const meterDayOfRow = (r: MeterDayRow): MeterDay =>
+  meterDay.parse({
+    day: r.day,
+    tenantId: r.tenant_id,
+    readAt: r.read_at,
+    status: r.status,
+    billable: r.billable === 1,
+    scopes: JSON.parse(r.scopes),
+    verticals: JSON.parse(r.verticals),
+    entitlements: JSON.parse(r.entitlements),
+  });
 
 /** The record of each day a pass tried to snapshot, in day order — see `MeterDayTakeFilter`. */
 export function listMeterDayTakeRows(sql: RedactionSql, filter: MeterDayTakeFilter = {}): MeterDayTake[] {

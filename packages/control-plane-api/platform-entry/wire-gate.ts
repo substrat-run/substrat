@@ -107,8 +107,14 @@ export interface WireGateOptions<Env> {
   readonly log?: (line: string) => void;
 }
 
-/** RFC §4: a claim that has not settled in this long is the store's failure, answered as one. */
-export const WIRE_CLAIM_TIMEOUT_MS = 1000;
+/**
+ * RFC §4: a claim that has not settled in this long is the store's failure, answered as one. Only a
+ * platform call that changes state claims, never a person's request, so the wait is paid by the
+ * platform alone. Five seconds, not one: a scope object busy with its own work (the drain after a
+ * paused store resumes, a connector pass writing into it) missed a second twice in a row, the
+ * control plane's resend included.
+ */
+export const WIRE_CLAIM_TIMEOUT_MS = 5000;
 
 /**
  * The module-worker shape the gate wraps: the stamp's output, a plain object whose other handlers
@@ -396,7 +402,26 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // them in: a static fault, reached only now, as a claim is always the last check. One that
     // names no scope has no store in any version (RFC §4), so it is counted apart, as `unscoped`.
     if (claims && keepsNonces && noStore) {
-      return staticFault(claims.scopeId == null ? 'unscoped' : 'no-nonce-store', servedAs(legacy.identity ?? claims));
+      const fault: WireFault = claims.scopeId == null ? 'unscoped' : 'no-nonce-store';
+      // K-58 step 7: in `dual`, beside no valid legacy credential, the envelope proved every part of
+      // this call but its nonce. A script holding values of its own (the withdrawal) has nothing else
+      // to be reached on, and a record can say a bundle keeps nonces when its host is never registered
+      // (an app with no kernel scope host). So it is handed on as a proven call is, with the script's
+      // own value, and counted as the fault it still is. No weaker than `dual` already is: a valid
+      // shared value beside no envelope is served with no nonce spent either. `signed-only` answers it.
+      if (state === 'dual' && legacy.credential !== 'valid') {
+        let proven: Request;
+        try {
+          const bound = streamCall ? request.headers.get(streamCall.header) : null;
+          proven = provenAs(downstream, claims, env, options, streamCall && bound !== null ? [[streamCall.header, bound]] : []);
+        } catch {
+          return faulted('verifier', legacy.credential);
+        }
+        line('fault', legacy.credential, { fault, ...servedAs(claims) });
+        recordWireVerifiedCaller(proven, claims);
+        return serve(proven, env, ctx);
+      }
+      return staticFault(fault, servedAs(legacy.identity ?? claims));
     }
 
     // Two valid credentials naming different requests: a router defect to count in every state (Q9),

@@ -18,6 +18,7 @@ const NEVER = [
   'reason', 'note', 'label', 'name', 'title', 'description', 'sql', 'query', 'error', 'message', 'detail', 'text',
   'externalId', 'externalAccountRef', 'accountRef', 'accountLabel', 'reference', 'folder', 'hostname', 'email', 'address',
   'gitRepo', 'gitRef', 'keys', 'entrySkipped', 'skipped', 'evidence', 'revokedReason', 'plan', 'organizationId',
+  'issuer', 'sub',
 ];
 /** `slug` is a vertical's slug in these and a person's choice (a tenant's, an org's, a scope's) anywhere else. */
 const VERTICAL_SLUG = ['registerVertical', 'deleteVertical', 'requestPublish', 'listVerticalOwners'];

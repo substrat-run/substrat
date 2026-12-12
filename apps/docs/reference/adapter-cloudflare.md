@@ -101,6 +101,9 @@ pnpm add @substrat-run/adapter-cloudflare
   `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
   decision uses. Who decides a flip is `DIRECTORY_CUTOVER_AUTHORITY`: the directory by default, or,
   set to `registry`, the registry object, whose recorded want the directory then adopts.
+  A provider's callback and a delivered mail name no tenant, only a connection id or a minted
+  address; `DIRECTORY_CONNECTION_LOOKUP` says whether the one directory answers whose it is (the
+  default) or the registry, where each tenant's object claims them.
 - **A written RPC surface** — Workers RPC answers every function on a Durable Object's prototype,
   and TypeScript's `private` is gone at run time, so a class's internal helpers are callable by
   whoever holds its namespace. `defineScopeDO(modules, ops, { rpc: 'listed' })` serves the scope
@@ -247,7 +250,9 @@ listed them as deferred:
   `due: 'event'`, arms the scope's one alarm for its earliest due row and runs there, without the
   sweeper in between. The hosted control plane's uploader binds
   `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
-  alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. The
+  alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. With
+  `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
+  from the same alarm, its cadence after its last run, and the sweeper's pass only re-arms it. The
   platform-intent and lake drains can arm the scope's own wake too (behind `SCOPE_WAKE_PHASES`,
   unset by default). The `*/15` pass still runs, as the check.
 - **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the

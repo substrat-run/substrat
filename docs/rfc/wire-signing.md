@@ -260,15 +260,26 @@ request is handed on as it came, so `dual` still refuses nothing new: a valid le
 served as today, and anything else meets the vertical's own checks. The count blocks the flip. In
 `signed-only` either is the fixed 5xx.
 
-**A store that exists and throws, or does not answer within a second**, is the 5xx in `signed-only`,
+**Refined for step 7 (row 11).** A missing nonce store with no valid legacy credential beside it is
+handed on as a proven call is, not as it came: the envelope passed every check but the claim, so the
+vertical is handed the identity it proved and the script's own value, and the fault is still counted.
+A script holding values of its own (the withdrawal) has nothing else to be reached on, and a record
+can say a bundle keeps nonces when its host is never registered (an app with no kernel scope host,
+such as the auth server), so without this it refused every state-changing platform call. It admits
+nothing `dual` did not: a valid shared value with no envelope is served with no nonce spent either.
+
+**A store that exists and throws, or does not answer within five seconds**, is the 5xx in `signed-only`,
 and in `dual` for a call with no valid legacy credential beside it. In `dual` with one, the fault is
 counted as `nonce-store` and the request is served on the legacy credential, as it came. This amends
 the rule as first written, which answered the 5xx in every state. A scope object that is only now
-starting can take longer than the second, so that rule made `dual` refuse calls it served before
+starting can take longer than that, so that rule made `dual` refuse calls it served before
 signing existed. Serving admits nothing new: the same credential with no envelope at all is served in
 `dual`, so an attacker who could make the store fail gains nothing by it. The claims of an envelope
 whose nonce was not spent are never handed to the vertical, and the count still blocks the flip. The
-control plane also resends such a call once where it is answered (#4356). The store (§10, follow-on 5) reaches a version only when it is
+control plane also resends such a call once where it is answered (#4356). The wait was one second until
+production showed a scope object busy with its own work (the drain after a paused store resumed, a
+connector pass writing into it) miss it twice in a row, resend included; it is five seconds, which only
+the platform's own state-changing calls ever wait. The store (§10, follow-on 5) reaches a version only when it is
 rebuilt on a vertical-host and adapter that carry it, so a version built before counts that fault on
 every call that keeps nonces (§4), and §7's gate on `signed-only` names the store as a standing
 blocker until a record can say which versions carry it.
@@ -380,13 +391,14 @@ payload (Q7).
   last second the verifier still allows, answers `false` and is counted as `replay`.
 
 The entry's seam (step 1) is filled by the store (follow-on 5): a call that keeps nonces and names
-a scope claims its nonce in that scope, bounded at a second. The seam is reached only when the
+a scope claims its nonce in that scope, bounded at five seconds. The seam is reached only when the
 nonce is claimed, which is the verifier's last check: after the signature, the body and the scope
 pin, so only for the scope the verified envelope names, and never for an envelope refused for
 anything else. With the seam empty, or a seam that answers it has no store for that scope (a bundle
 that registers no host, or a host from before the store), such a call meets §3.4's statically
-absent store: counted, and in `dual` handed on as it came. One that names no scope is the same,
-counted as `unscoped`.
+absent store: counted, and in `dual` handed on as it came beside a valid legacy credential, as a
+proven call beside none (§3.4, refined for step 7). One that names no scope is the same, counted as
+`unscoped`.
 Except a claim that would come too late: with the seam set, the verifier is handed a store, so it
 reads its claim clock before the seam is asked, and a call whose body finishes after `until` is
 refused as `claim-after-until` (a `reason`: served by a valid legacy credential in `dual`, the 401
@@ -562,19 +574,22 @@ step 6, withdraws the credential.
   (`not_found`), so a slug's later registrant never reads a record of an upload made before it held
   the slug.
 - **A readiness report per environment** lists every live version: the serving version of every
-  install, every preview, and every version a scope is bound to. For each it shows whether it
+  install, every preview, and every version a scope is bound to (an archived or reaped scope is none
+  of these). The fleet walk reaches the same scripts. For each it shows whether it
   verifies, which key lists it carries (the standby keys included), which state it is in, and
   which up-calls its bundle can make. A version the uploader sent without the platform's entry
   module (the entry's own skip rules leave some older bundles unwrapped) cannot verify, and
   neither can one whose default export has no `fetch` (a class entrypoint, which carries the entry
   but is handed back ungated, Q2). The report counts each as not ready, by name.
 - **The gates.**
-  - The control plane refuses to set an environment to `signed-only` unless the report is clean,
-    the standby keys are listed everywhere, the cutover criterion holds (§8: no legacy
-    acceptance, no `dual-mismatch`, no `fault`, and no `refused:*`, read on `reason` whatever the
+  - The control plane refuses to give a script `signed-only` unless the standby keys are listed
+    everywhere, nothing in the report holds that script, the cutover criterion holds for it (§8: no
+    legacy acceptance, no `dual-mismatch`, no `fault`, and no `refused:*`, read on `reason` whatever the
     `outcome`, outside expected noise from clients that send nothing), and the informational
     headers (§5) reach a request admitted on
-    its envelope alone, signed or listed, in the router and in every live version's entry.
+    its envelope alone, signed or listed, in the router and in every live version's entry. A script
+    held stays `dual` and is named, and the rest flip without it. An environment is `signed-only` once
+    every live version is.
   - It refuses to drop a public key unless every live version carries its replacement, except on
     the break-glass path (§6).
   - It refuses to stop injecting the shared credentials unless every live version is ready for
@@ -646,10 +661,16 @@ step 6, withdraws the credential.
   every environment it signs for is still `dual`, that is degraded but serving. In a
   `signed-only` environment it is an outage that pages, and the fix is at the signer: its standby
   key (§6).
-- **The cutover criterion** for an environment: a clean readiness report, and over a window with
-  traffic on every live version (a week is proposed) zero `legacy-accepted`, zero `dual-mismatch`,
+- **The cutover criterion** for one script: over the window (a week, or the hours a person sets), in
+  the lines that script wrote at the version it runs, zero `legacy-accepted`, zero `dual-mismatch`,
   zero `fault`, and zero `refused:*` (a line with a `reason`, whatever its `outcome`) outside
-  expected noise from clients that send nothing. §7's
+  expected noise from clients that send nothing. The window is read hour by hour and added up, since the log store estimates a
+  long window's counts. The version has to have run for all of it, and no schedule the app declares may be
+  slower than it. A script with no line has nothing against it: the
+  fleet's counts must be readable and show signed calls accepted before any script flips, and a
+  refusal after it is a page, with `dual` one walk away. It was first written for a whole environment;
+  one app's fault then held every other app, and test and production write to one log store, so either
+  held both. §7's
   gate on `signed-only` reads exactly this. Reasons appear in counters only, never in an answer.
 
 ## 9. Rollout that breaks no live app
@@ -669,7 +690,7 @@ step 6, withdraws the credential.
 | 1 | The verifier, `dual`-capable, inert without key lists, in the platform's entry module (Q2) | revert the package | a pushed demo with no keys behaves exactly as before |
 | 2 | Keys generated per environment, the standby keys with them. The uploader injects the lists, the deployment's name and the capability record, and refuses to inject a list `wireVerificationKeys` refuses. The first deployment in each environment given lists is a single canary, before the rest (`WIRE_KEYS_ROLLOUT=canary:<vertical>`, then `fleet`). The signers' `sign` flag on, `legacy` still on. The informational headers the router sends (the field-coverage sample, a peer call's parent request id) are listed by the entry as carrying no authority, decided by name (§5). Lands as two pull requests, the signers (follow-on 2) and then the uploader (follow-on 3); the check to the right is made once both are deployed. Test environment first. | `sign` off (refused by §7 once any environment is `signed-only`) | in test, a re-pushed demo counts `signed-accepted`, an untouched vertical counts `legacy-accepted`, and no envelope is refused (no `reason` but the untouched vertical's `missing`, whatever the `outcome`), each read from the environment's own log query (below) |
 | 3 | The fleet re-uploaded so every live version the entry wraps carries the verifier and the lists. Readiness report and tooling. A version uploaded without the entry is not reached by any re-upload, and is named in the report until its author pushes again (§7). | none needed: `dual` accepts legacy | the report is clean, or lists only named exceptions, counters steady |
-| 4 | Watch. Fix every `refused:*` and `dual-mismatch`. | none | the cutover criterion (§8) holds for the environment |
+| 4 | Watch. Fix every `refused:*` and `dual-mismatch`. | none | the cutover criterion (§8) holds for the scripts about to flip; a script it holds stays `dual` at step 5, by name |
 | 5 | A person flips one environment's down-channel to `signed-only` (test, then production), and the fleet is walked again. **The shared credential stays injected**, because the up-channel still uses it. | the setting back to `dual` and walk, or re-upload one deployment | full demo walk in test, zero `legacy-accepted` on the down-channel, every live app answering, its up-channel features included, field coverage still arming and peer-call lines still naming their parent (§5) |
 | 6 | **On the critical path:** the up-channel goes, one PR each (below). It can run in parallel with steps 1 to 5, and nothing after it starts until it is done. | revert that PR | the feature works end to end on a test deployment, and the readiness report shows no live version still making that up-call |
 | 7 | The uploader stops injecting the shared credential, the signers stop sending legacy headers, and the shared secrets are retired from every vertical path and rotated out. Gated by §7's two tests for every live version: its up-calls (step 6 complete for it) and its legacy down-checks (none, or each satisfied by the entry with a per-deployment value, Q10). A version never rebuilt fails both until Q10's values reach it. | inject it again and turn `legacy` back on | every environment `signed-only`, both of §7's tests hold for every live version, the report clean |
@@ -694,8 +715,7 @@ time. It holds when, over the window:
 - the untouched vertical's script counts `legacy-accepted`, every one with `reason` `missing`, and
   zero lines with any other `reason`, zero `refused` and zero `dual-mismatch`;
 - every script counts zero `fault`, except `no-nonce-store` on a call that keeps nonces from a
-  version built before the store (follow-on 5), and `unscoped` on a call that keeps nonces and
-  names no scope, which follow-on 5 leaves open.
+  version built before the store (follow-on 5).
 
 The person who checks records the query and its counts on the step's pull request.
 Follow-on 4 replaces this reading with the report's own query, over the same lines; from step 3 on,
@@ -767,6 +787,19 @@ the list above does not yet describe; the vertical with no outbox of its own (th
 server), which needs an intent table to write to; and the policy for versions never rebuilt, which
 the entry narrows but does not end.
 
+*Owner decision, 2026-12-11 ([#3374](https://github.com/substrat-run/substrat/issues/3374)), for the
+drain prompts:* they go over the second of those two transports, a service binding, and not over a
+queue. Every pushed script is given `SUBSTRAT_SCOPE_PROMPTS`, a binding to the control plane's
+`ScopePrompts`, with the app in its `props`, which only an upload sets. The scope's wake, the sweeper
+and the delivery broker ask over it with the request they made before, and with no credential. The
+binding proves the app and not the install: the tenant and the scope are the script's claim, and an ask
+is refused unless the directory has that scope on record as the app's, in that tenant. The most a
+hostile app can do is hurry the drain of its own installs, which is the bound the list above accepts.
+Why not a queue: the broker and the wake read the answer (who owns each phase, the delivery mode,
+whether the ask was kept), and a queue gives none. It is on where `SCOPE_PROMPTS_SERVICE` names the
+control plane, unset by default, and a script gets it at its next upload. A script without the binding,
+or on a kernel from before it, asks on the shared credential as it did.
+
 ## 10. The follow-on pull requests
 
 1. **The verifier** with `dual` acceptance, the counters and the agreement check, behind the
@@ -800,8 +833,11 @@ the entry narrows but does not end.
      a version that routes them worker-first.
    - **Calls that name a scope alone.** Several platform calls name only a `scopeId` (the drain's
      event reads and marks, a scope's table reads), and a platform envelope names its tenant with
-     its scope or neither, so they are signed naming neither. The ones that change state keep
-     nonces with no scope to spend them in: follow-on 5 decides where their nonces are spent.
+     its scope or neither, so they were signed naming neither. **Answered:** the control plane's client
+     is resolved for a scope the caller holds, and its signer completes the pair from that scope: the
+     tenant of a call that names a scope alone, the scope of a call that names a tenant alone (the
+     delivery broker's reads and moves), both for one that names neither (a snapshot names its source
+     and its copy). What a call names itself wins, and a call naming another tenant is not completed.
 3. **The uploader** injects the key lists (standby keys included), the deployment's name and the
    state, and writes the capability record. It refuses a list `wireVerificationKeys` refuses before
    injecting it, and gives an environment's lists to one canary deployment first. A list that
@@ -928,7 +964,7 @@ the entry narrows but does not end.
      claim, so the store fills the seam without moving it;
    - a call that names a scope whose own object may not exist (a preview client's, or a configure
      call naming a preview or its parent) needs an explicit answer for where its nonce is spent, and
-     so does a call that names a scope alone, which its signer cannot name in the envelope
+     so did a call that names a scope alone, until its signer could complete the pair
      (follow-on 2's note).
    It also counts an unscoped call that keeps nonces under a fault kind of its own (§4).
    The store for calls pinned to a scope lands first, and decided:
@@ -957,9 +993,9 @@ the entry narrows but does not end.
      that had such a call in their window, and no record says yet which versions carry it.
    - **Store-local and short** (§4): no dump carries it, a claim advances no write revision, and a
      load, restore, wipe or delete empties it, and a rewind returns it to the bookmark.
-   Left open, for this item's next PR: calls that keep nonces and name no scope (a call naming a
-   scope alone, the configure call naming a preview or its parent), counted `unscoped`, and the
-   streamed upload, since answered (§3.6, Q5).
+   Left open here and answered since: the streamed upload (§3.6, Q5), and the platform's calls that
+   keep nonces and named a scope alone, a tenant alone or neither, counted `unscoped`, which its
+   signer now completes from the scope the call's client is resolved for (follow-on 2's note).
 6. **The up-channel removals**, one PR each (§9, step 6). On the critical path: they can start
    now, in parallel with 1 to 5, and the credential cannot be withdrawn until all are merged and
    live. Under §9's proposed amendment the order becomes: the spike; then the two transports (the
@@ -969,13 +1005,17 @@ the entry narrows but does not end.
 7. **The flip**: the per-environment down-channel setting, triggered by a person, test first.
    Built as the control plane's `WIRE_DOWN_CHANNEL` (`packages/control-plane-api/src/wire-down-channel.ts`):
    a fleet walk gives `signed-only` only while §7's gate holds as the pass begins, reading §8's counts
-   from the entries' `wire` lines, and records it; an upload follows the newest applied pass; each
-   script also needs a bundle that can serve it (an entry that verifies the stream marker, and a scope
-   host that keeps nonces, recorded as `nonceStore`). The readiness report's `signed-only` gate is no
+   from the entries' `wire` lines, and records it; each script needs clean lines of its own and a
+   bundle that can serve it (an entry that verifies the stream marker, and a scope
+   host that keeps nonces, recorded as `nonceStore`); an upload follows the newest applied pass, and
+   leaves a script that pass left `dual` as it is. The readiness report's `signed-only` gate is no
    longer advisory. The signers' release gate (follow-on 4's last part) is `tools/wire-release-gate.mjs`,
    run by both signers' `cf:deploy` before `wrangler deploy`: while any environment's control plane
    holds the setting, a signer without its `sign` flag, or a bundle without the signer, is refused.
 8. **Withdrawing and retiring the shared secrets** from every vertical path, after 6.
+   Between the platform's own workers the proof is the binding: a named entrypoint that only a worker
+   bound to it reaches, so no credential travels. Each caller finds out whether the other side answers
+   there and otherwise calls as before, so the two can be deployed in either order.
 
 ## 11. Not in scope
 

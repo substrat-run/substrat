@@ -1356,7 +1356,7 @@ export function outboundOfManifestJson(manifestJson: string | null | undefined):
  * `plain_text` and never kept across uploads, so an in-place serve (promote, backout, rollback)
  * replaces it with the served version's, or drops it; an upload from before it existed has none.
  * The name is in the platform's reserved namespace, so no vertical can declare it.
- * Nothing reads it yet: the egress gate is bound nowhere.
+ * The uploader reads it for the egress gate's props ({@link egressGateBindingProps}).
  */
 export const SERVED_OUTBOUND_BINDING = `${PLATFORM_BINDING_PREFIX}OUTBOUND_HOSTS`;
 
@@ -1407,6 +1407,42 @@ export function servedOutboundOfBinding(raw: unknown): ServedOutbound {
 }
 
 /**
+ * The binding an app's script reaches the platform's egress gate through (#3476, D-91): a service
+ * binding to the gate worker's {@link EGRESS_GATE_ENTRYPOINT}, whose props only the upload sets. A
+ * supervised scope's facet exit (`SubstratFacetEgress`) hands its calls to it. In the platform's
+ * reserved namespace, so no vertical can declare it.
+ */
+export const EGRESS_GATE_BINDING = `${PLATFORM_BINDING_PREFIX}EGRESS_GATE`;
+
+/** The entrypoint the platform's gate worker exports (`defineEgressGate` in adapter-cloudflare). */
+export const EGRESS_GATE_ENTRYPOINT = 'EgressGate';
+
+/**
+ * What the gate judges a script's calls by: the app, the version, and the hosts that version declares
+ * (`null` for a version pushed before the declaration, which the gate takes as no declared-host rule).
+ * Static: the upload sets them, and nothing the script runs can change them.
+ */
+export interface EgressGateBindingProps {
+  readonly app: string;
+  readonly version: string;
+  readonly hosts: readonly string[] | null;
+}
+
+/**
+ * The gate binding's props for one upload, read from the same upload's {@link SERVED_OUTBOUND_BINDING}
+ * text, so the hosts are exact to the code it runs. Null when that carrier is absent or invalid: the
+ * upload then gets no gate binding, and a facet pointed at the gate has no network rather than one
+ * judged without the version's hosts.
+ */
+export function egressGateBindingProps(app: string, version: string, servedOutbound: unknown): EgressGateBindingProps | null {
+  if (app === '' || version === '') return null;
+  const served = servedOutboundOfBinding(servedOutbound);
+  if (served.kind === 'hosts') return { app, version, hosts: served.hosts };
+  if (served.kind === 'legacy') return { app, version, hosts: null };
+  return null;
+}
+
+/**
  * What a STORED manifest says about cross-vertical imports (#1705), in three answers:
  *
  * - `none`: no manifest, no registry, or a registry with no `imports` key. A version pushed
@@ -1431,7 +1467,7 @@ export type ManifestImports =
  */
 function registryRowsOfManifestJson<T>(
   manifestJson: string | null | undefined,
-  key: 'imports' | 'exports' | 'entityGrants' | 'connections',
+  key: RegistryListKey,
   row: z.ZodType<T>,
 ): { rows: T[] } | { unreadable: string } | null {
   if (!manifestJson) return null;
@@ -1441,6 +1477,13 @@ function registryRowsOfManifestJson<T>(
   } catch {
     return { unreadable: 'the stored manifest is not JSON' };
   }
+  return registryRowsOf(m, key, row);
+}
+
+type RegistryListKey = 'imports' | 'exports' | 'entityGrants' | 'connections' | 'delegations';
+
+/** {@link registryRowsOfManifestJson} on a manifest already parsed. */
+function registryRowsOf<T>(m: unknown, key: RegistryListKey, row: z.ZodType<T>): { rows: T[] } | { unreadable: string } | null {
   const registry = (m as { registry?: unknown } | null)?.registry;
   if (registry === undefined || registry === null) return null;
   if (typeof registry !== 'object' || !(key in registry)) return null;
@@ -1456,7 +1499,10 @@ function registryRowsOfManifestJson<T>(
 }
 
 export function importsOfManifestJson(manifestJson: string | null | undefined): ManifestImports {
-  const read = registryRowsOfManifestJson(manifestJson, 'imports', permissionRegistryImport);
+  return manifestImportsOf(registryRowsOfManifestJson(manifestJson, 'imports', permissionRegistryImport));
+}
+
+function manifestImportsOf(read: { rows: z.infer<typeof permissionRegistryImport>[] } | { unreadable: string } | null): ManifestImports {
   if (read === null) return { kind: 'none' };
   if ('unreadable' in read) return { kind: 'unreadable', reason: read.unreadable };
   return { kind: 'imports', rows: read.rows.map((r) => ({ from: r.from, type: r.type, schemaVersion: r.schemaVersion })) };
@@ -1699,34 +1745,101 @@ export const exportBreak = z.object({
 export type ExportBreak = z.infer<typeof exportBreak>;
 
 /**
- * The declared outgoing peer calls of a STORED manifest (#1706) — `outboundOfManifestJson`'s
- * sibling, and null on the same terms: no manifest, unparseable, or a version pushed before the
- * declaration existed. The directory read lifts it with the outbound surface, in one query, so
- * the router judges both from the dispatch it already resolved.
+ * ONE READER of what an app depends on (D-89, target §3), from its deploy manifest as pushed or
+ * stored. Every reader of a version's dependencies takes it, so each reads the same answer whichever
+ * spelling the app wrote:
+ *
+ * - **calls**: the apps it makes peer calls to, `calls` and then each `dependencies` entry, once
+ *   each. Null when the manifest declares neither: a version pushed before #1706, unenforced.
+ * - **people**: where it takes its people from (K-63), `people` or the dependency that takes them.
+ * - **consumes**: the events it consumes from another app (`registry.imports`, #1705), in
+ *   {@link ManifestImports}' three answers.
+ * - **delegations**: the apps that may act for a person here (`registry.delegations`, #3161), in
+ *   the same three answers: `none` is also what a version pushed before the field reads.
+ * - **needs**: the capabilities it needs wired (`requires`): an issuer, a connector such as `scrive`.
+ *
+ * A push folds `dependencies` into `calls` and `people` before upload and both push routes refuse
+ * a stored disagreement (`pushedDependencyProblems`), so today the fold here changes no answer; it
+ * is what keeps every reader right for a manifest that carries the dependency alone. The serving
+ * side's `peers` are not in it: they are a module's, read by the scope host from the modules it
+ * registers (`collectPeers`), and a deploy manifest does not carry them. Directory reads that lift
+ * `$.calls` in SQL read the field the push folds into, for the same reason.
  */
-export function callsOfManifestJson(manifestJson: string | null | undefined): string[] | null {
-  if (!manifestJson) return null;
-  try {
-    const m = JSON.parse(manifestJson) as { calls?: unknown };
-    return Array.isArray(m.calls) ? m.calls.filter((v): v is string => typeof v === 'string') : null;
-  } catch {
-    return null;
-  }
+export interface AppDependencyRead {
+  readonly calls: string[] | null;
+  readonly people: PeopleDeclaration | null;
+  readonly consumes: ManifestImports;
+  readonly delegations: ManifestDelegations;
+  readonly needs: readonly string[];
+}
+
+/** A manifest's `registry.delegations`, in {@link ManifestImports}' three answers. */
+export type ManifestDelegations =
+  | { kind: 'none' }
+  | { kind: 'delegations'; rows: PermissionRegistryDelegation[] }
+  | { kind: 'unreadable'; reason: string };
+
+/** {@link AppDependencyRead} of a deploy manifest, parsed or as raw JSON; a value that is no object reads as declaring nothing. */
+export function appDependenciesOf(manifest: unknown): AppDependencyRead {
+  const m = (manifest !== null && typeof manifest === 'object' ? manifest : {}) as {
+    calls?: unknown;
+    people?: unknown;
+    dependencies?: unknown;
+    requires?: unknown;
+  };
+  // A stored manifest's dependency that does not parse was refused at push, so only a hand-made row
+  // has one; it adds nothing, and the folded fields beside it still answer.
+  const dependencies = appDependencies.safeParse(m.dependencies ?? []);
+  const deps = dependencies.success ? dependencies.data : [];
+  const declared = Array.isArray(m.calls) ? m.calls.filter((v): v is string => typeof v === 'string') : null;
+  const calls = declared === null && deps.length === 0 ? null : [...(declared ?? [])];
+  for (const d of deps) if (calls && !calls.includes(d.app)) calls.push(d.app);
+  const explicit = peopleDeclaration.safeParse(m.people);
+  const master = deps.find((d) => d.people);
+  const people: PeopleDeclaration | null = explicit.success
+    ? explicit.data
+    : master?.people
+      ? { master: master.app, ...(master.people.ttlSeconds !== undefined ? { ttlSeconds: master.people.ttlSeconds } : {}) }
+      : null;
+  const delegations = registryRowsOf(manifest, 'delegations', permissionRegistryDelegation);
+  return {
+    calls,
+    people,
+    consumes: manifestImportsOf(registryRowsOf(manifest, 'imports', permissionRegistryImport)),
+    delegations:
+      delegations === null
+        ? { kind: 'none' }
+        : 'unreadable' in delegations
+          ? { kind: 'unreadable', reason: delegations.unreadable }
+          : { kind: 'delegations', rows: delegations.rows },
+    needs: Array.isArray(m.requires) ? m.requires.filter((v): v is string => typeof v === 'string') : [],
+  };
 }
 
 /**
- * Where a STORED manifest says the vertical takes its people from (K-63), or null: no manifest,
- * unparseable, no declaration, or one that does not parse. What the control plane reads to find a
- * master's dependents when the master erases a person.
+ * {@link appDependenciesOf} a STORED manifest, or null: no manifest, or JSON that does not parse.
+ * The directory read lifts it with the outbound surface, in one query, so the router judges both
+ * from the dispatch it already resolved.
  */
-export function peopleOfManifestJson(manifestJson: string | null | undefined): PeopleDeclaration | null {
+export function appDependenciesOfManifestJson(manifestJson: string | null | undefined): AppDependencyRead | null {
   if (!manifestJson) return null;
+  let m: unknown;
   try {
-    const parsed = peopleDeclaration.safeParse((JSON.parse(manifestJson) as { people?: unknown }).people);
-    return parsed.success ? parsed.data : null;
+    m = JSON.parse(manifestJson);
   } catch {
     return null;
   }
+  return appDependenciesOf(m);
+}
+
+/** A STORED manifest's peer calls (#1706): {@link appDependenciesOfManifestJson}'s `calls`. */
+export function callsOfManifestJson(manifestJson: string | null | undefined): string[] | null {
+  return appDependenciesOfManifestJson(manifestJson)?.calls ?? null;
+}
+
+/** Where a STORED manifest takes its people from (K-63): {@link appDependenciesOfManifestJson}'s `people`. */
+export function peopleOfManifestJson(manifestJson: string | null | undefined): PeopleDeclaration | null {
+  return appDependenciesOfManifestJson(manifestJson)?.people ?? null;
 }
 
 /**
@@ -2105,6 +2218,23 @@ export const permissionRegistryDelegation = z.object({
 });
 export type PermissionRegistryDelegation = z.infer<typeof permissionRegistryDelegation>;
 
+/**
+ * One contract this vertical offers (app-contracts §6, build step 5), as the module manifests'
+ * `offers` for it, merged: the operations an install a tenant binds for the contract may call here,
+ * and the keys that caller holds while it does. The door admits the caller on the binding, so this
+ * is authority handed to another app, and a widening is a permission change the promote checkpoint
+ * acknowledges, as a delegation's is. `copied` is left out: it says which events carry an offered
+ * entity on, which opens nothing.
+ */
+export const permissionRegistryOffer = z.object({
+  contract: z.string().min(1),
+  // May be empty: an offer serving only events admits no call (D-89, row 14 step 2).
+  operations: z.array(z.string().min(1)),
+  permissions: z.array(permissionKey),
+  declaredBy: z.array(moduleId).min(1),
+});
+export type PermissionRegistryOffer = z.infer<typeof permissionRegistryOffer>;
+
 /** One scope store's keys in the registry (#2996): its binding, and each operation with its key, sorted. */
 export const permissionRegistryStore = z.object({
   binding: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
@@ -2151,6 +2281,10 @@ export const permissionRegistry = z.object({
   // vertical that delegates nothing keeps its digest. Absent therefore does NOT say "delegates to
   // nobody": whether a version's CLI knew the field is read off its `modules` (`delegationsOf`).
   delegations: z.array(permissionRegistryDelegation).optional(),
+  // App contracts §6: the contracts the vertical offers to an app a tenant binds for one. Optional
+  // and omitted when none, likewise, so a vertical that offers nothing keeps its digest. Present,
+  // an offer gaining an operation or a key cannot be promoted unacknowledged.
+  offers: z.array(permissionRegistryOffer).optional(),
   // #2996 (K-64): the key each scope-store operation is called under. Optional and omitted when
   // none, likewise, so a vertical with no scope store keeps its digest; present, widening what a
   // store operation needs, or moving it to another key, cannot be promoted unacknowledged.
@@ -2653,6 +2787,7 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
   );
   if (delegationProblems.length > 0) throw new Error(`buildPermissionRegistry: ${delegationProblems.join('; ')}`);
   const delegations = delegationRowsOf(input.modules);
+  const offers = offerRowsOf(input.modules);
   // #2996: every store key is one a module declares, as `definePermissions` holds at load.
   const storeProblems = storeOperationKeyOffences(input);
   if (storeProblems.length > 0) throw new Error(`buildPermissionRegistry: ${storeOperationKeyMessage(storeProblems)}`);
@@ -2674,6 +2809,8 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
     ...(connections.length ? { connections } : {}),
     // Omitted when none, so a vertical that delegates nothing keeps the digest it had.
     ...(delegations.length ? { delegations } : {}),
+    // Omitted when none, so a vertical that offers nothing keeps the digest it had.
+    ...(offers.length ? { offers } : {}),
     // #2996: omitted when none, so a vertical with no scope store keeps the digest it had.
     ...(stores.length ? { stores } : {}),
     // #2993 part 4: omitted when the vertical declares no types, likewise.
@@ -2825,6 +2962,29 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  * are: one module's `own` would hand the actor every other module's keys, which only that module's
  * list consented to.
  */
+function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
+  const cmp = (a: string, b: string) => a.localeCompare(b);
+  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; declaredBy: Set<string> }>();
+  // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
+  for (const m of modules) {
+    for (const o of m.manifest.offers ?? []) {
+      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), declaredBy: new Set() };
+      for (const op of o.operations) row.operations.add(op);
+      for (const p of o.permissions) row.permissions.add(p);
+      row.declaredBy.add(m.manifest.id);
+      rows.set(o.contract, row);
+    }
+  }
+  return [...rows.entries()]
+    .sort(([a], [b]) => cmp(a, b))
+    .map(([contract, r]) => ({
+      contract,
+      operations: [...r.operations].sort(cmp),
+      permissions: [...r.permissions].sort(cmp).map((p) => permissionKey.parse(p)),
+      declaredBy: [...r.declaredBy].sort(cmp).map((id) => moduleId.parse(id)),
+    }));
+}
+
 function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'delegations'> }[]): PermissionRegistryDelegation[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
   const rows = new Map<string, { own: boolean; permissions: Set<string>; channels: string[]; declaredBy: string[] }>();

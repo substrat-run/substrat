@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { connectionId, instant, platformActorId, tenantId } from '@substrat-run/contracts';
+import { connectionId, instant, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import type { SweepRunEntry } from '@substrat-run/contracts';
 import { CONNECTOR_SWEEP_PAUSED, runConnectorSweep, runPlatformSweep, type ConnectorSweepOptions } from '../src/platform-sweep.js';
 import type { FetchLike } from '../src/connector-transport.js';
@@ -193,6 +193,31 @@ describe("each connection's share of the pass (#3324)", () => {
     expect(outcome(big)).toMatchObject({ outcome: 'failed' });
     expect(outcome(small)).toMatchObject({ outcome: 'ok' });
     expect(report.errors).toEqual([expect.objectContaining({ id: big, error: expect.stringMatching(/1000 bytes of response bodies/) })]);
+  });
+
+  it('says a limit ran out, not that nothing landed, for a binding the pass had no time left for, beside one that was refused', async () => {
+    const clock = { now: Date.parse('2026-11-22T10:00:00Z') };
+    const id = cid();
+    const [late, refused] = [scopeId.parse('01JZ00000000000000000000SA'), scopeId.parse('01JZ00000000000000000000SB')];
+    const w = world({ [id]: 'acme' }, clock);
+    const filed: { scopeId?: string | null; message: string }[] = [];
+    await runConnectorSweep(w.host, {
+      ...options(w, clock, {
+        acme: async (_h, _id, deps) => {
+          clock.now += 10 * MIN;
+          const spent = await deps.fetch('https://p.example').then(() => '', (e: Error) => e.message);
+          return { found: 3, failed: [{ scopeId: late, error: spent }, { scopeId: refused, error: 'closed for the year' }] };
+        },
+      }),
+      recordFailure: (f) => void filed.push(f as never),
+      connectionLandings: { read: async () => ({ kind: 'none' }), binders: { acme: { list: async () => [], bind: async () => undefined } } },
+    });
+    expect(w.ledger.find((r) => r.kind === 'connector')?.error).toMatch(
+      /^1 of 3 bindings did not land; this connection's time limit for one pass ran out before 1 of 3 bindings finished; what was landed is kept \(reference/,
+    );
+    const said = (scope: string) => filed.filter((f) => f.scopeId === scope).map((f) => f.message);
+    expect(said(late)).toEqual([expect.stringMatching(/time limit for one pass ran out before the acme sweep finished in this app/)]);
+    expect(said(refused)).toEqual([expect.stringMatching(/^the acme sweep did not land in this app/)]);
   });
 });
 

@@ -5,22 +5,17 @@ import {
   api,
   connectGithub,
   teamApi,
-  type ChannelHistoryEntry,
-  type DeployFailureRow,
-  type FailureGroupRow,
-  type ReleasesView,
-  type TrafficSeries,
   type Deployment,
   type DeploymentVersion,
   type GitReposResult,
   type PreviewMode,
-  type VerticalPreview,
   type WorkflowPreview,
   type AppRow,
 } from '../lib/api';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { Ic } from '../lib/icons';
-import { DEV_MOCK, MOCK_FAILURES, MOCK_FAILURE_GROUPS, MOCK_RELEASES, MOCK_PREVIEWS, MOCK_TRAFFIC } from '../lib/mock';
+import { act, reads, refreshLive, useLive } from '../lib/live';
+import { DEV_MOCK } from '../lib/mock';
 import { Page } from '../components/layout';
 import { relativeTime } from '../lib/format';
 import { TrafficChart } from '../components/TrafficChart';
@@ -165,34 +160,17 @@ export function versionColumns(
  * would rewind to, which is why it is kept here and not reconstructed later.
  */
 function ProdHistory({
-  teamId,
   d,
   busy,
   onPromote,
 }: {
-  teamId: string;
   d: Deployment;
   busy: boolean;
   onPromote: (versionId: string, channel: 'prod') => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [entries, setEntries] = useState<ChannelHistoryEntry[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const history = useLive(open ? reads.listChannelHistory({ slug: d.slug, channel: 'prod' }) : undefined);
   const prod = d.channels.find((c) => c.channel === 'prod');
-
-  useEffect(() => {
-    if (!open || DEV_MOCK) return;
-    let live = true;
-    setFailed(false);
-    teamApi(teamId)
-      .listChannelHistory({ slug: d.slug, channel: 'prod' })
-      .then((h) => live && setEntries(h))
-      .catch(() => live && setFailed(true));
-    return () => {
-      live = false;
-    };
-    // Re-fetch when the pointer moves (a promote just happened).
-  }, [open, teamId, d.slug, prod?.versionId]);
 
   if (!prod) return null; // never went live — nothing to roll back to
   const label = (id: string) => d.versions.find((v) => v.id === id)?.version ?? id;
@@ -210,17 +188,17 @@ function ProdHistory({
         {open ? 'Hide go-live history' : 'Go-live history'}
       </a>
       {open &&
-        (failed ? (
+        (history.status === 'refused' || history.status === 'failed' ? (
           <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>History is unavailable right now.</div>
-        ) : entries === null ? (
+        ) : history.status !== 'ready' ? (
           <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Loading…</div>
-        ) : entries.length === 0 ? (
+        ) : history.data.length === 0 ? (
           <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>No promotions recorded yet.</div>
         ) : (
           <div style={{ ...card, overflow: 'hidden' }}>
             <Table
               label="Go-live history"
-              rows={entries}
+              rows={history.data}
               rowKey={(h) => h.id}
               columns={[
                 { header: 'Went live', render: (h) => <MonoTag>{label(h.versionId)}</MonoTag> },
@@ -270,8 +248,11 @@ function ProdHistory({
  * (crm-test.…). Available for a vertical you own whether private or listed (#513).
  */
 function PreviewsPanel({ teamId, d, busy }: { teamId: string; d: Deployment; busy: boolean }) {
-  const [previews, setPreviews] = useState<VerticalPreview[] | null>(DEV_MOCK ? MOCK_PREVIEWS : null);
-  const [err, setErr] = useState<string | null>(null);
+  const live = useLive(reads.listPreviews({ slug: d.slug }));
+  const previews = live.data ?? null;
+  const [refused, setErr] = useState<string | null>(null);
+  // 501 = no shared control plane (embedded/self-host) — the surface simply isn't available.
+  const err = refused ?? (previews === null && live.error && live.error.status !== 501 ? live.error.message : null);
   const [working, setWorking] = useState(false);
   const admitted = useMemo(() => d.versions.filter((v) => v.admission === 'admitted'), [d.versions]);
 
@@ -284,30 +265,16 @@ function PreviewsPanel({ teamId, d, busy }: { teamId: string; d: Deployment; bus
   const [domainFor, setDomainFor] = useState<string | null>(null);
   const [domain, setDomain] = useState('');
 
-  const reload = () => {
-    if (DEV_MOCK) return;
-    void teamApi(teamId)
-      .listPreviews({ slug: d.slug })
-      .then((p) => {
-        setPreviews(p);
-        setErr(null);
-      })
-      // 501 = no shared control plane (embedded/self-host) — the surface simply isn't available.
-      .catch((e) => setErr(e instanceof TeamApiError && e.status === 501 ? null : e instanceof Error ? e.message : 'failed to load'));
-  };
-  useEffect(reload, [teamId, d.slug]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const create = async () => {
     if (!tag || !versionId) return;
     setWorking(true);
     setErr(null);
     try {
-      await teamApi(teamId).createPreview({ slug: d.slug, tag, versionId, ...(pin ? { ttlHours: null } : {}), ...(empty ? { empty: true } : {}) });
+      await act(() => teamApi(teamId).createPreview({ slug: d.slug, tag, versionId, ...(pin ? { ttlHours: null } : {}), ...(empty ? { empty: true } : {}) }));
       setTag('');
       setVersionId('');
       setPin(false);
       setEmpty(false);
-      reload();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'could not create preview');
     } finally {
@@ -317,9 +284,9 @@ function PreviewsPanel({ teamId, d, busy }: { teamId: string; d: Deployment; bus
 
   const remove = async (t: string) => {
     setWorking(true);
+    setErr(null);
     try {
-      await teamApi(teamId).deletePreview({ slug: d.slug, tag: t });
-      reload();
+      await act(() => teamApi(teamId).deletePreview({ slug: d.slug, tag: t }));
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'could not delete preview');
     } finally {
@@ -332,10 +299,9 @@ function PreviewsPanel({ teamId, d, busy }: { teamId: string; d: Deployment; bus
     setWorking(true);
     setErr(null);
     try {
-      await teamApi(teamId).bindPreviewDomain({ slug: d.slug, tag: t, domain });
+      await act(() => teamApi(teamId).bindPreviewDomain({ slug: d.slug, tag: t, domain }));
       setDomain('');
       setDomainFor(null);
-      reload();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'could not attach domain');
     } finally {
@@ -474,25 +440,9 @@ function PreviewsPanel({ teamId, d, busy }: { teamId: string; d: Deployment; bus
  * the misreading. A failed fetch is the one silent case: an older worker has no
  * route to answer, which costs the chart and should not annotate the panel.
  */
-function TrafficPanel({ teamId, slug }: { teamId: string; slug: string }) {
-  const [series, setSeries] = useState<TrafficSeries | null>(DEV_MOCK ? MOCK_TRAFFIC : null);
-
-  useEffect(() => {
-    if (DEV_MOCK) return;
-    let live = true;
-    // Cleared first: the panel is not keyed on the vertical, so switching verticals
-    // reruns the effect with the previous one's chart still on screen — a traffic shape
-    // attributed to the wrong vertical is the misreading this whole view exists to stop.
-    setSeries(null);
-    teamApi(teamId)
-      .getDeploymentTraffic({ slug, hours: 24 })
-      .then((s) => live && setSeries(s))
-      // Tolerated to nothing: a worker or plane predating the route costs the chart, not the panel.
-      .catch(() => live && setSeries(null));
-    return () => {
-      live = false;
-    };
-  }, [teamId, slug]);
+function TrafficPanel({ slug }: { slug: string }) {
+  // Nothing when it fails: a worker or plane predating the route costs the chart, not the panel.
+  const series = useLive(reads.getDeploymentTraffic({ slug, hours: 24 })).data;
 
   if (!series) return null;
   if (!series.available) {
@@ -515,30 +465,9 @@ function TrafficPanel({ teamId, slug }: { teamId: string; slug: string }) {
  * quiet" is exactly the misreading that would invite. Newest eight versions —
  * the ledger is a health view, not the archive (the Versions table above is).
  */
-function ReleasesPanel({ teamId, d, revision }: { teamId: string; d: Deployment; revision: number }) {
-  const [view, setView] = useState<ReleasesView | null>(DEV_MOCK ? MOCK_RELEASES : null);
-  // The vertical the panel last showed: a refetch for the SAME vertical (installs were moved or
-  // retired, so adoption changed) keeps the current view until the fresh one lands, where a
-  // different vertical's would be wrong to leave up.
-  const shown = useRef(d.slug);
-
-  useEffect(() => {
-    if (DEV_MOCK) return;
-    let live = true;
-    // Same reason as the chart above: unkeyed, so clear before refetching.
-    if (shown.current !== d.slug) {
-      shown.current = d.slug;
-      setView(null);
-    }
-    teamApi(teamId)
-      .getDeploymentReleases({ slug: d.slug })
-      .then((r) => live && setView(r))
-      // Tolerated to nothing: a worker or plane predating the route costs the panel, not the page.
-      .catch(() => live && setView(null));
-    return () => {
-      live = false;
-    };
-  }, [teamId, d.slug, revision]);
+function ReleasesPanel({ d }: { d: Deployment }) {
+  // Nothing when it fails: a worker or plane predating the route costs the panel, not the page.
+  const view = useLive(reads.getDeploymentReleases({ slug: d.slug })).data;
 
   if (!view || view.releases.length === 0) return null;
   const rows = view.releases.slice(0, 8);
@@ -552,7 +481,7 @@ function ReleasesPanel({ teamId, d, revision }: { teamId: string; d: Deployment;
           traffic from the last 24 hours{view.metricsAvailable ? '' : ' (metrics unavailable on this plane)'}.
         </p>
       </div>
-      <TrafficPanel teamId={teamId} slug={d.slug} />
+      <TrafficPanel slug={d.slug} />
       <div style={{ ...card, overflow: 'hidden' }}>
         <Table
           label="Releases"
@@ -642,21 +571,9 @@ function ReleasesPanel({ teamId, d, revision }: { teamId: string; d: Deployment;
   );
 }
 
-function IssuesPanel({ teamId, d }: { teamId: string; d: Deployment }) {
-  const [rows, setRows] = useState<FailureGroupRow[] | null>(DEV_MOCK ? MOCK_FAILURE_GROUPS : null);
-
-  useEffect(() => {
-    if (DEV_MOCK) return;
-    let live = true;
-    teamApi(teamId)
-      .listDeploymentIssues({ slug: d.slug })
-      .then((r) => live && setRows(r))
-      // Tolerated to nothing: a worker or plane predating the route costs the panel, not the page.
-      .catch(() => live && setRows(null));
-    return () => {
-      live = false;
-    };
-  }, [teamId, d.slug]);
+function IssuesPanel({ d }: { d: Deployment }) {
+  // Nothing when it fails: a worker or plane predating the route costs the panel, not the page.
+  const rows = useLive(reads.listDeploymentIssues({ slug: d.slug })).data;
 
   // Rendered only when grouping actually compresses — a recurred shape. A list
   // of singletons is already its own best summary, and the flat panel below has it.
@@ -716,21 +633,9 @@ function IssuesPanel({ teamId, d }: { teamId: string; d: Deployment }) {
   );
 }
 
-function FailuresPanel({ teamId, d }: { teamId: string; d: Deployment }) {
-  const [rows, setRows] = useState<DeployFailureRow[] | null>(DEV_MOCK ? MOCK_FAILURES : null);
-
-  useEffect(() => {
-    if (DEV_MOCK) return;
-    let live = true;
-    teamApi(teamId)
-      .listDeploymentFailures({ slug: d.slug })
-      .then((r) => live && setRows(r))
-      // Tolerated to nothing: a worker or plane predating the route costs the panel, not the page.
-      .catch(() => live && setRows(null));
-    return () => {
-      live = false;
-    };
-  }, [teamId, d.slug]);
+function FailuresPanel({ d }: { d: Deployment }) {
+  // Nothing when it fails: a worker or plane predating the route costs the panel, not the page.
+  const rows = useLive(reads.listDeploymentFailures({ slug: d.slug })).data;
 
   if (!rows || rows.length === 0) return null;
 
@@ -814,10 +719,10 @@ export function OwnerPanels({
 }) {
   return (
     <>
-      <ProdHistory teamId={teamId} d={d} busy={busy} onPromote={onPromote} />
+      <ProdHistory d={d} busy={busy} onPromote={onPromote} />
       <PreviewsPanel teamId={teamId} d={d} busy={busy} />
-      <IssuesPanel teamId={teamId} d={d} />
-      <FailuresPanel teamId={teamId} d={d} />
+      <IssuesPanel d={d} />
+      <FailuresPanel d={d} />
     </>
   );
 }
@@ -853,9 +758,6 @@ export function VerticalDetail({
   onOpenInstall: (scopeId: string) => void;
 }) {
   const prod = d.channels.find((c) => c.channel === 'prod');
-  // Bumped when installs are moved or retired: the Releases panel's adoption counts
-  // (pinned / following prod) are read from the same scopes and would otherwise go stale.
-  const [installsRevision, setInstallsRevision] = useState(0);
   // Pressing Remove opens Bound scopes: whatever would refuse the removal is listed there.
   const [manageInstalls, setManageInstalls] = useState(false);
   return (
@@ -920,7 +822,8 @@ export function VerticalDetail({
           all={deployments}
           expanded={manageInstalls}
           onExpand={() => setManageInstalls(true)}
-          onChanged={() => setInstallsRevision((n) => n + 1)}
+          // The Releases panel counts the same installs (pinned / following prod).
+          onChanged={refreshLive}
         />
         {d.versions.length === 0 ? (
           <div style={{ padding: 16, color: 'var(--text-tertiary)', fontSize: 13 }}>
@@ -934,7 +837,7 @@ export function VerticalDetail({
                 <Table label="Versions" columns={versionColumns(d, busy, onPromote)} rows={d.versions} rowKey={(v) => v.id} />
               </div>
             </div>
-            <ReleasesPanel teamId={teamId} d={d} revision={installsRevision} />
+            <ReleasesPanel d={d} />
             <OwnerPanels teamId={teamId} d={d} busy={busy} onPromote={onPromote} />
           </>
         )}

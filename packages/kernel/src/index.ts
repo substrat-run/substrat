@@ -18,6 +18,7 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ConnectionNamedBy,
   ConnectionOfTenant,
   ServingCheckClaim,
   MigrateScopeOutcome,
@@ -292,6 +293,7 @@ export {
   assertBoundOperations,
   checkHeldOperationsOf,
   operationsFor,
+  sharedReadChecksOf,
   undeclaredOperations,
   type BoundOperations,
   type HandlerMap,
@@ -485,7 +487,8 @@ export {
   withheldKeysFor,
 } from './entity-trash.js';
 export type { PurgeDue, PurgeDueSchedule, PurgeGateFacts, PurgePass, TrashRefusalDeps } from './entity-trash.js';
-export { capCoverage, delegationCeilingOf, heldKeysOf, delegationStampOf, outsideCeiling, parseScopeDelegation } from './delegation-ceiling.js';
+export { assertDelegatedRead, capCoverage, delegationCeilingOf, heldKeysOf, delegationStampOf, outsideCeiling, parseScopeDelegation } from './delegation-ceiling.js';
+export { callRolesOf, withCallRoles } from './call-roles.js';
 export type { ScopeDelegation } from './delegation-ceiling.js';
 export type { EntityStateDeps, EntityStatePlan, EntityStateVerbs, StateColumns } from './entity-state.js';
 export { addUpdatedStampPlans, watchUpdatedStamps } from './entity-stamps.js';
@@ -500,10 +503,20 @@ export {
 export type { DerivedPlans } from './derived-objects.js';
 export { createTrashedReads, searchStateWhere, uncheckedView } from './entity-state-reads.js';
 export type { TrashedReadDeps, TrashedReads } from './entity-state-reads.js';
-export { assertReadsTogether, READ_TOGETHER_LIMITS, runReadsTogether } from './read-together.js';
+export { answerToken, assertReadsTogether, READ_TOGETHER_LIMITS, runReadsTogether } from './read-together.js';
 export type {
   HeldCursors, ReadTogetherDoor, ReadTogetherLimits, ReadTogetherOptions, TogetherAnswer, TogetherFailure, TogetherRead,
 } from './read-together.js';
+export {
+  EVERY_TABLE, OutsideStopped, WriteNotes, emptyRecord, isRefusalCode, markOf, recordStatement, refusalText, schemaOf,
+  stillClean, tablesNamed, tablesWritten, textMarks,
+} from './read-filter.js';
+export type { AnswerKind, CheckedAt, LiveMark, ReadRecord, SchemaRow, ScopeSchema, TableSet, TextMarks } from './read-filter.js';
+export {
+  pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_BINDING, READ_SIGNALS_ON, READ_SIGNALS_VERSION, readTableSchema,
+  shapeReadInput,
+} from './read-signals.js';
+export type { PageSignal, ReadShape, ReadSignalLimits, ReadTable, ScopeSignal, WatchRequest } from './read-signals.js';
 export { createAtomic } from './sub-transaction.js';
 export type { RunSub, AtomicMarks } from './sub-transaction.js';
 export {
@@ -661,7 +674,7 @@ export {
 } from './scope-work-bindings.js';
 export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
-export { createUlid, ulid, ulidTime, type UlidMint } from './ulid.js';
+export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export {
   personaPrincipal,
   seatWorld,
@@ -675,7 +688,7 @@ export {
   type WorldSeating,
 } from './seed-world.js';
 export { assertReadOnlyQuery } from './read-only-sql.js';
-export { guardSpine, piecesReproduce } from './spine-guard.js';
+export { changesSchema, guardSpine, piecesReproduce } from './spine-guard.js';
 export {
   DO_SQL_LIMITS,
   tooManyResultColumns,
@@ -771,6 +784,8 @@ export type {
 export {
   FINDINGS_DDL,
   FINDING_RETENTION_DAYS,
+  assertFindingPage,
+  assertFindingRuleExpiry,
   createFindingRule,
   findingOfOpsFailure,
   findingOfSweepRun,
@@ -819,6 +834,7 @@ export {
   type RoleState,
   type StoredRoles,
 } from './reserved-roles.js';
+export { ENTITY_SEQ_SQL, entitySeqParams } from './entity-seq.js';
 export { repointScopeGrants, type RepointSource } from './scope-repoint.js';
 export {
   OUTBOX_PRUNED_DDL,
@@ -971,6 +987,7 @@ export type {
   RelayRequest,
   RelayResume,
   RelayRouter,
+  RelaySubscription,
   ResumeResult,
   ResumeTarget,
   WaitRecord,
@@ -1170,10 +1187,20 @@ export {
 export type { SplitManifest } from './version-migrations.js';
 export {
   admitPeer,
+  applyContractBindings,
   boundMarker,
   boundOfferedKeys,
+  PERSON_CONTRACT_OFFER,
   collectOffers,
   collectPeers,
+  contractBindingTargetsIn,
+  contractBindingsToIn,
+  contractListOf,
+  contractsColumnAfter,
+  contractsColumnOf,
+  contractsToInstalls,
+  peerBindingOf,
+  seatedContractsOf,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   peerGrantsStatus,
@@ -1184,6 +1211,7 @@ export {
   switchPeer,
 } from './peer.js';
 export {
+  APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS,
   APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS,
   APP_ENVIRONMENT_EFFECTS_COLUMNS,
   APP_ENVIRONMENT_PEER_PAIRS_COLUMNS,
@@ -1191,6 +1219,7 @@ export {
   APP_ENVIRONMENT_SERVING_COLUMNS,
   APP_ENVIRONMENT_SETTINGS_COLUMNS,
   APP_ENVIRONMENTS_DDL,
+  assertEnvironmentSetting,
   checkpointSideIn,
   claimEnvironmentServeIn,
   connectionReachIn,
@@ -1199,6 +1228,7 @@ export {
   deliveryEnvironmentIn,
   deliveryEnvironmentOf,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
+  ENVIRONMENT_SECRETS_DDL,
   environmentBindRefusalIn,
   environmentCheckpointRefusal,
   environmentOfPreviewSlug,
@@ -1208,27 +1238,37 @@ export {
   environmentPeerResolutionIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
+  environmentRecordedConnectorIn,
+  environmentSecretsIn,
   environmentServedVersionIn,
+  environmentSettingAudit,
   environmentsOf,
+  openedRecorded,
+  openEnvironmentSecretRows,
   previewScopeSlug,
+  recordedConnectorFetch,
   releaseEnvironmentServeIn,
   removeEnvironmentIn,
+  setEnvironmentConnectorRecordingIn,
   setEnvironmentEffectsIn,
   setEnvironmentPeerPairIn,
   setEnvironmentPeerRecordingIn,
+  setEnvironmentSecretIn,
   setEnvironmentSettingIn,
   scrubbedPeerRecordingOf,
   setEnvironmentServingIn,
   environmentServeChangeAudit,
   type CheckpointSide,
   type DefineEnvironmentInput,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
 } from './app-environments.js';
 // #3625 (K-64): the home scope of (tenant, app, environment), the install it refuses, and the parent a typed child defaults to.
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
 export type { HomeClaimFacts } from './home-scope.js';
 export type { ChildDoorActor } from './scope-types.js';
-export { PEER_BINDINGS_DDL, isPeerInstanceOf, peerBindingFor, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -1295,7 +1335,7 @@ export {
 } from './dependent-erasure.js';
 // K-63: the read of the platform's profile copy behind `ctx.personProfile`, one function both hosts call.
 export { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from './person-profile.js';
-export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';
+export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, streamPosition, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';
 export type { ScopeWalkPage } from './timeline.js';
 export type { TimelineReader } from './timeline.js';
 // #1636: one undecodable spine row no longer takes a list — or a delivery loop — with it.
@@ -1304,6 +1344,9 @@ export {
   domainEventOf,
   readUndrainedOutbox,
   undrainedEventsOf,
+  undrainedReadOf,
+  undrainedOffsetOf,
+  UNDRAINED_MAX_OFFSET,
 } from './outbox-event.js';
 export type {
   OutboxEnvelopeRow,
@@ -1322,6 +1365,7 @@ export {
   replayFor,
   type IdempotencyRow,
   type IdempotentReplay,
+  type StartedRun,
 } from './idempotency.js';
 export {
   JOB_RUN_DDL,
@@ -1386,8 +1430,10 @@ export type {
 } from './job-run.js';
 // D-85 (#3752): jobs a module declares, and the verb an operation starts one with.
 export {
+  assertWaitsNameProcesses,
   createJobVerbs,
   declaredJobsOf,
+  processRunStatusFor,
   JOB_LEDGER_READ_SQL,
   JOB_STEP_RECORDS_MAX,
   JOB_STEPS_DROP_SQL,
@@ -1443,6 +1489,7 @@ export {
   processPassHolds,
   processStepRefusal,
   refuseHeldEntity,
+  survivingChanges,
   totalChanges,
   watchHeldTarget,
 } from './process.js';
@@ -1501,6 +1548,9 @@ export {
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
   ORPHAN_ATTACHMENT_SWEEP_BATCH,
   ORPHAN_SWEEP_DRY_RUN_WINDOW_MS,
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  visitOrphanAttachmentScope,
+  emptyOrphanAttachmentReport,
   runCrossVerticalFrom,
   registryImportCandidates,
   crossVerticalHealth,
@@ -1527,7 +1577,11 @@ export type { ConnectionBinder, ConnectionLandingOptionsInput, DeclaredLanding, 
 export { binderOf, declaredLandingFor, exclusiveLandingsOf, onRequestLandingFor } from './connection-landings.js';
 export { SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, scheduleStateHasKind } from './schedule-state.js';
 export {
+  CADENCE_DUE_BINDING,
+  CADENCE_DUE_BY_ALARM,
   SCHEDULE_DUE_NONE,
+  cadenceDueAt,
+  cadenceSlackMs,
   consumeScheduleDue,
   dueByEventSchedulesOf,
   noteScheduleDue,
@@ -1577,6 +1631,7 @@ export type {
   OrphanAttachmentOutcome,
   OrphanAttachmentSweepOptions,
   OrphanAttachmentSweepReport,
+  OrphanAttachmentOwner,
 } from './platform-sweep.js';
 // #1653: which scopes are the real install, and which version runs on them — shared so
 // every receipt writer and the sweep answer both questions the same way.
@@ -1721,6 +1776,7 @@ export {
   forgetScopeStorage,
   listScopeAttachmentStorageRows,
   retireScopeStorage,
+  storageRetentionHorizon,
   listScopeStorageAttemptRows,
   listScopeStorageRows,
   listScopeStoreStorageRows,
@@ -1739,6 +1795,8 @@ export {
   REQUEST_ROLLUP_LIMIT_MAX,
   RequestRollupSaturated,
   listRequestDayRows,
+  requestDayOfRow,
+  type RequestDayRow,
   listRequestRollupDayRows,
   pruneRequestDayRows,
   recordRequestDayRows,
@@ -1757,10 +1815,16 @@ export {
   COST_ROLLUP_LIMIT_MAX,
   attributeCostDay,
   listCostDayRows,
+  costDayOfRow,
+  costDayTotaller,
+  type CostDayRow,
+  type CostTotalRow,
   listCostRollupDayRows,
   pruneCostDayRows,
   readCostDirectory,
   recordCostDayRows,
+  attributeScopeObjectCost,
+  recordScopeObjectIdRow,
   recordScopeObjectRow,
   scopeObjectsDueRows,
   sumCostDayRows,
@@ -1794,6 +1858,8 @@ export {
   METER_DAYS_LIMIT_DEFAULT,
   METER_DAYS_LIMIT_MAX,
   listMeterDayRows,
+  meterDayOfRow,
+  type MeterDayRow,
   listMeterDayTakeRows,
   pruneMeterDayRows,
   recordMeterDayRows,
@@ -1848,6 +1914,7 @@ export type {
 export {
   VERTICAL_EVENTS_DDL,
   EXPORT_HOPS_SQL,
+  EXPORT_PREVIOUS_SQL,
   emptyImportResult,
   IMPORT_CURSORS_SQL,
   IMPORT_CURSOR_OF_SQL,
@@ -1860,6 +1927,7 @@ export {
   importCursorSourceOf,
   exportedSinceQuery,
   exportReadQuery,
+  exportDue,
   exportReadPlan,
   planExportBatch,
   withheldNote,
@@ -1901,6 +1969,7 @@ export {
   DIRECTORY_LAKE_DATASET_NAMES,
   DIRECTORY_LAKE_DDL,
   DIRECTORY_LAKE_WINDOW_DAYS,
+  directoryLakeWindowStart,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
   advanceDirectoryLakeBackfill,
@@ -1989,8 +2058,11 @@ export { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary, type AccessSum
 // K-74: the Pipelines event sink, shared by the control plane's drain and a script-side lake writer.
 export {
   createPipelinesEventSink,
+  OUTBOX_LAKE_COLUMNS,
   MAX_REQUEST_BYTES as PIPELINES_MAX_REQUEST_BYTES,
+  pipelineMisfit,
   byteLength as pipelineRowBytes,
   sendPacked,
   type EventRowShape,
+  type PipelineColumn,
 } from './pipelines-sink.js';

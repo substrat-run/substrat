@@ -22,7 +22,12 @@
 		// (`PLATFORM_CP_URL`) goes here with the caller the router dispatched, because the
 		// relay's own authentication says a platform script is calling, not which vertical.
 		// Deploy the control plane first: the entrypoint must exist before this binds to it.
-		{ "binding": "RELAY", "service": "substrat-control-plane", "entrypoint": "RelayGateway" }
+		{ "binding": "RELAY", "service": "substrat-control-plane", "entrypoint": "RelayGateway" },
+		// CREDENTIALS: D-91 (#3476), the control plane's `CredentialResolverCalls` entrypoint, which answers the
+		// value of a credential an app's request names, for the caller the router dispatched. Inert until both
+		// switches are on: this worker reads the reference only with CREDENTIAL_INJECTION, and the resolver
+		// answers only with the control plane's CREDENTIAL_RESOLVER. Deploy the control plane first.
+		{ "binding": "CREDENTIALS", "service": "substrat-control-plane", "entrypoint": "CredentialResolverCalls" }
 	],
 
 	// What counts as "our own zone" — same var + meaning as the control plane. Any host that
@@ -71,7 +76,10 @@
 				{ "binding": "ROUTER", "service": "substrat-router-test" },
 				{ "binding": "PEER_CALLS", "service": "substrat-router-test", "entrypoint": "PeerCalls" },
 				{ "binding": "STORE_CALLS", "service": "substrat-router-test", "entrypoint": "ScopeStoreCalls" },
-				{ "binding": "RELAY", "service": "substrat-control-plane-test", "entrypoint": "RelayGateway" }
+				{ "binding": "RELAY", "service": "substrat-control-plane-test", "entrypoint": "RelayGateway" },
+				// D-91 (#3476): who answers the value of a credential an app's request names (see the prod entry). The
+				// caller is the one the router dispatched, never something the app says.
+				{ "binding": "CREDENTIALS", "service": "substrat-control-plane-test", "entrypoint": "CredentialResolverCalls" }
 			], // differs
 			// Test hosts (`*.global.test.substrat.run`) still end in `substrat.run`, so the same
 			// base-domain match routes them; the differing ROUTER binding keeps test loops off prod.
@@ -81,7 +89,10 @@
 				"PLATFORM_BASE_DOMAINS": "substrat.run",
 				"PLATFORM_CP_URL": "https://console-test.substrat.net", // differs
 				// D-86: see the prod entry. On in TEST, for the evidence the prod switch waits on.
-				"PUBLIC_READ": "on" // differs
+				"PUBLIC_READ": "on", // differs
+				// D-91 (#3476): a request that names a credential gets it added here, at the exit. The control plane's
+				// CREDENTIAL_RESOLVER answers the value. Unset in prod. Off again: remove the line.
+				"CREDENTIAL_INJECTION": "on" // differs
 			},
 			"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress_test" }], // differs: test data stays out of prod charts
 			"durable_objects": { "bindings": [{ "name": "PUBLIC_READ_BUDGET", "class_name": "PublicReadBudget" }] },

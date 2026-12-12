@@ -22,7 +22,8 @@
  * - a monorepo command CI does not run: it must appear in `.github/workflows/ci.yml` with the same
  *   arguments (`pnpm X` and `pnpm run X` are one spelling; `<ref>` in the checklist stands for one
  *   argument CI computes, such as `--base "$base"`). A root script whose CI form is the recursive
- *   sweep it wraps (`pnpm test`, `pnpm typecheck`) counts when CI runs `pnpm -r … <script>`;
+ *   sweep it wraps (`pnpm test`, `pnpm typecheck`) counts when CI runs `pnpm -r … <script>`, or
+ *   the Turborepo run it wraps (`pnpm exec turbo run <script> …`, tools/turbo-run.mjs);
  * - a scaffold command (`npm test`, `npm run <script>`) that is not one of the gates a scaffolded
  *   project ships with — `tools/scaffold-gates.mjs`, the list `tools/scaffold-check.mjs` runs
  *   against a real scaffold.
@@ -217,9 +218,15 @@ function ciRuns(want, ci) {
   return ci.some((have) => have.length === target.length && target.every((t, i) => /^<[^>]+>$/.test(t) || t === have[i]));
 }
 
-/** The recursive sweep a root script wraps: CI runs `pnpm -r [filters…] <script>`. */
+/**
+ * The sweep a root script wraps: CI runs `pnpm -r [filters…] <script>`, or the same task through
+ * Turborepo, `pnpm exec turbo run <script> [filters…]`.
+ */
 function ciRunsRecursive(script, ci) {
-  return ci.some((have) => have[0] === 'pnpm' && have[1] === '-r' && have[have.length - 1] === script);
+  return ci.some((have) =>
+    have[0] === 'pnpm' &&
+    ((have[1] === '-r' && have[have.length - 1] === script) ||
+      (have[1] === 'exec' && have[2] === 'turbo' && have[3] === 'run' && have[4] === script)));
 }
 
 /**

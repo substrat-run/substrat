@@ -229,6 +229,21 @@ describe('the local peer broker (#1706)', () => {
       expect((await outbox(t, crm)).some((row) => row.entity_id === id)).toBe(true);
     });
 
+    it('a call that names a scope reaches it, and a scope the caller may not name is never answered by another (D-96)', async () => {
+      const from = { vertical: PEER_CALLER, tenantId: t, scopeId: caller };
+      const at = (scopeId: ScopeId, id: string) => broker.clientFor(from).invoke(TARGET, 'peer/note', { id, body: 'named' }, { scopeId });
+      const wrote = async (scope: ScopeId, id: string) => (await outbox(t, scope)).some((r) => r.entity_id === id);
+      const [named, foreign, outside] = [ulid(), ulid(), ulid()];
+      await at(crmSecond, named);
+      expect([await wrote(crmSecond, named), await wrote(crm, named)]).toEqual([true, false]);
+      expect(errorCodeOf(await refusal(at(crmElsewhere, foreign)))).toBe('not_found');
+      // Bound to one install, it may not name the other.
+      await broker.setBinding(from, TARGET, crmSecond);
+      expect(errorCodeOf(await refusal(at(crm, outside)))).toBe('not_found');
+      await broker.setBinding(from, TARGET, null);
+      expect([await wrote(crm, foreign), await wrote(crm, outside), await wrote(crmSecond, outside)]).toEqual([false, false, false]);
+    });
+
     it('binds across the two hosts, calls the chosen target, then clears back to the home scope', async () => {
       const from = { vertical: PEER_CALLER, tenantId: t, scopeId: caller };
       expect(errorCodeOf(await refusal(broker.setBinding(from, TARGET, crmElsewhere)))).toBe('not_found');

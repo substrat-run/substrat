@@ -141,6 +141,37 @@ export function readScheduleDue(sql: ScopedSql, schedule: DueSchedule): Schedule
 }
 
 /**
+ * K-69 (#3540): the plain-text binding that puts a pushed vertical's ordinary schedules on its scopes'
+ * own alarms too, and its one value. A schedule with a fixed cadence has no event to write its date:
+ * its next time is its last run plus its cadence, which its `_substrat_schedule_state` row already
+ * holds, so nothing more is stored. A `due: 'event'` schedule that has not run under that form yet is
+ * timed the same way. Needs `PURGE_DUE_BINDING` as well, which is what puts any due work on the alarm.
+ * Named here because the uploader (control-plane-api) binds it and the scope host
+ * (adapter-cloudflare) reads it, and neither may import the other.
+ */
+export const CADENCE_DUE_BINDING = 'SUBSTRAT_CADENCE_DUE';
+export const CADENCE_DUE_BY_ALARM = 'alarm';
+
+/**
+ * When a schedule timed by its cadence is next due, in epoch milliseconds: `now` if it has never run,
+ * otherwise its last run, failed or not, plus the cadence.
+ */
+export function cadenceDueAt(sql: ScopedSql, schedule: DueSchedule, now: number): number {
+  const { lastRunAt } = readScheduleDue(sql, schedule);
+  const last = lastRunAt === null ? Number.NaN : Date.parse(lastRunAt);
+  return Number.isFinite(last) ? last + schedule.everyMinutes * 60_000 : now;
+}
+
+/**
+ * How early an alarm may run a schedule timed by its cadence, in milliseconds. A scope's schedules are
+ * recorded a moment apart, so their next times are too; without this, each would wake the scope on its
+ * own where one pass ran them together. A minute, or a quarter of a shorter cadence.
+ */
+export function cadenceSlackMs(everyMinutes: number): number {
+  return Math.min(60_000, everyMinutes * 15_000);
+}
+
+/**
  * The earliest instant any of `schedules` is due, in epoch milliseconds, or null when none is
  * (nothing due, or none established). What a scope arms its one alarm for, beside its purges.
  */

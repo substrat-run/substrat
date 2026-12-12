@@ -91,6 +91,7 @@ function deps(): TokenExchangeDeps {
     sql,
     issuer: ISSUER,
     personExchange: personSwitch,
+    userinfoAudience: `${ISSUER}/api/auth/oauth2/userinfo`,
     nowSeconds: now,
     authenticate: async (id, secret) => secrets.get(id) === secret,
     verify: async (token) => {
@@ -873,6 +874,8 @@ describe("token exchange C for the host's MCP endpoint: the person exchange (#33
       await bearerAtHelp({ aud: DESK_MCP }),
       await bearerAtHelp({ aud: CRM_MCP }),
       await bearerAtHelp({ aud: [HELP_MCP, DESK_MCP] }),
+      // Another issuer's userinfo is not this one's: only this issuer's own is set aside.
+      await bearerAtHelp({ aud: [HELP_MCP, 'https://elsewhere.test/api/auth/oauth2/userinfo'] }),
       await idTokenFor(CLIENT.help.id),
       // Already delegated: no chaining.
       await bearerAtHelp({ act: { iss: ISSUER, sub: CLIENT.crm.id } }),
@@ -883,6 +886,8 @@ describe("token exchange C for the host's MCP endpoint: the person exchange (#33
     for (const subject of cases) expect((await person(subject)).body['error']).toBe('invalid_grant');
     // The twin: `client_id` naming the same client as `azp` is one client.
     expect((await person(await bearerAtHelp({ client_id: MCP_CLIENT }))).status).toBe(200);
+    // A client that asked `openid` holds this issuer's userinfo as a second audience: still the person's bearer.
+    expect((await person(await bearerAtHelp({ aud: [HELP_MCP, `${ISSUER}/api/auth/oauth2/userinfo`] }))).status).toBe(200);
   });
 
   it('refuses a grant naming only one of the two channels', async () => {

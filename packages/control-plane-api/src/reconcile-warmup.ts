@@ -27,6 +27,7 @@
 import {
   STALE_SCOPES_LIMIT_MAX,
   isPrimaryScope,
+  contractsToInstalls,
   provisionReconcileTarget,
   type HostAdmin,
   type ServingPointer,
@@ -70,7 +71,7 @@ export interface ReconcileWarmupPlan {
  * the ones the latest stale-scopes report lists `idle`. Read from the directory; nothing is woken.
  */
 export async function reconcileWarmupPlan(
-  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'listStaleScopes' | 'listStaleScopeTakes'>,
+  admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'listStaleScopes' | 'listStaleScopeTakes'> & Partial<Pick<HostAdmin, 'contractBindingTargets'>>,
   actor: PlatformActorId,
   vertical: string,
 ): Promise<ReconcileWarmupPlan> {
@@ -86,14 +87,15 @@ export async function reconcileWarmupPlan(
     return { targets: [], idle: 0, skipped: `the stale-scopes report lists ${STALE_SCOPES_LIMIT_MAX} or more idle scopes, more than one read holds` };
   }
   const idle = new Set(idleRows.filter((row) => row.vertical === vertical).map((row) => row.scopeId as string));
-  const [scopes, state] = await Promise.all([
+  const [scopes, state, contractsTo] = await Promise.all([
     admin.listScopes(actor, { vertical, status: 'active' }),
     admin.verticalServing(actor, vertical),
+    contractsToInstalls(admin, actor),
   ]);
   const serving: ServingPointer | null = state
     ? { ref: state.ref, versionId: state.versionId, ...(state.earlier ? { earlier: state.earlier } : {}) }
     : null;
-  const behind = scopes.filter((s) => isPrimaryScope(s) && provisionReconcileTarget(s, serving) !== null);
+  const behind = scopes.filter((s) => isPrimaryScope(s) && provisionReconcileTarget(s, serving, contractsTo && (contractsTo.get(s.id) ?? [])) !== null);
   const targets = behind
     .filter((s) => !idle.has(s.id))
     .map((s) => ({ tenantId: s.tenantId, scopeId: s.id }))

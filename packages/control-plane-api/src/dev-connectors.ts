@@ -19,6 +19,10 @@
  * cron, so a sweep runs when `sweep()` is called; a routed event is dispatched once the invoke that
  * emitted it has ended, and a failed dispatch is logged rather than retried; and the credential is the one passed
  * to `connect()`, held sealed in the dev host's directory like any other.
+ *
+ * A platform connector (Planima, Fortnox, Scrive) runs here too, named in `platform` with the network
+ * that answers it (D-93 Q2, `dev-platform-connectors.ts`): its own code under the control plane's
+ * drivers, connected, bound, swept and dispatched through the same verbs.
  */
 import {
   CONNECTOR_DISPATCH_KIND_PREFIX,
@@ -36,8 +40,9 @@ import {
   type TenantId,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
-import { globalFetch, isPrimaryScope, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { globalFetch, isPrimaryScope, ulid, type ConnectorContext, type ScopeHost } from '@substrat-run/kernel';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
+import { devPlatformDriver, dispatchDevPlatformEvent, type DevConnectorDriver, type DevPlatformConnector, type DevPlatformConnectors } from './dev-platform-connectors.js';
 import {
   verticalConnectorDispatchHandler,
   verticalConnectorInspector,
@@ -65,6 +70,8 @@ export interface DevConnectorPlatformOptions {
   outbound: readonly string[];
   /** The transport into the vertical: `localConnectorCalls(...)` from `@substrat-run/vertical-host/connectors`. */
   call(target: VerticalConnectorTarget, request: ConnectorCallRequest): Promise<{ status: number; body: unknown }>;
+  /** The platform's own connectors this run answers from a recording or a mock, never from the provider (D-93 Q2). */
+  platform?: DevPlatformConnectors;
   now?: () => string;
   /** Where a dispatch's outcome is written. Default `console.log`. */
   log?: (line: string) => void;
@@ -88,17 +95,21 @@ export interface DevConnectorPlatform {
   /**
    * The dashboard's connect door, locally: probe the credential first (the relay's connect-time
    * gate), then create the tenant's connection for `provider` — or replace the credential of the
-   * one it holds — and grant it the declaration's standing grants on `scopeId`. Refused when the
-   * vertical does not declare the provider or the probe does not pass.
+   * one it holds — and grant it the connector's standing grants on `scopeId`. Refused when this run
+   * has no connector for the provider or the probe does not pass. `externalAccountRef` is the account
+   * a keyed platform connector's connection is for (Fortnox's company).
    */
-  connect(input: DevConnectorNode & { provider: string; secret: Record<string, string>; label?: string }): Promise<{ connectionId: ConnectionId; created: boolean; probe: ConnectionProbe }>;
+  connect(input: DevConnectorNode & { provider: string; secret: Record<string, string>; label?: string; externalAccountRef?: string }): Promise<{ connectionId: ConnectionId; created: boolean; probe: ConnectionProbe }>;
   /** `probe-candidate`: does a credential work, and for whom, before anything is stored. */
   probeCandidate(input: { tenantId: TenantId; provider: string; secret: Record<string, string> }): Promise<ConnectionProbe>;
   /** `probe`: the live connection, with its state; uses are recorded against it. */
   probe(connectionId: ConnectionId): Promise<ConnectionProbe>;
-  /** Bind a connection to one scope's landing operation (`bind`, when the connector normalises options). */
+  /**
+   * Bind a connection to one scope's landing operation (`bind`, when the connector normalises options).
+   * A platform connector's connection is granted the landing key first, as the dashboard's door does.
+   */
   bind(connectionId: ConnectionId, target: { scopeId: ScopeId; operation: string; permission: string } & Record<string, unknown>): Promise<ConnectionScopeBinding>;
-  /** One pass of the poll floor: every bound scope of `connectionId`, or of every live vertical-defined connection. */
+  /** One pass of the poll floor: every bound scope of `connectionId`, or of every live connection of a connector this run has. */
   sweep(connectionId?: ConnectionId): Promise<DevConnectorSweep[]>;
   /** Resolves once every routed event delivered so far has been dispatched (or failed to be). */
   settled(): Promise<void>;
@@ -133,12 +144,29 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
     },
   };
 
-  const declarationOf = (provider: string): VerticalConnectorDeclaration => {
-    const d = declared.get(provider);
-    if (!d) throw new Error(`'${vertical}' does not declare the connector '${provider}' (it declares ${[...declared.keys()].join(', ') || 'none'})`);
+  const inspector = (provider: string, tenantId: TenantId) => verticalConnectorInspector(deps, provider, { tenantId, vertical, scopeId: null });
+  const drivers = new Map<string, DevConnectorDriver>();
+  for (const d of options.declarations) {
+    drivers.set(d.provider, {
+      label: d.label,
+      grants: d.grants,
+      probeCandidate: (tenantId, secret) => inspector(d.provider, tenantId).probeCandidate(secret),
+      probe: (row) => inspector(row.provider, row.tenantId).probe(host, row),
+      bind: (row, target) => inspector(row.provider, row.tenantId).bindScope(host, row, target),
+      sweep: (row) => verticalConnectorSweeper(deps, row)(host, row.id, { fetch: globalFetch }),
+    });
+  }
+  const platformConnectors = new Map<string, DevPlatformConnector>();
+  for (const c of options.platform?.connectors ?? []) {
+    if (drivers.has(c.provider)) throw new Error(`this run has two connectors for '${c.provider}' (one '${vertical}' declares, or one named twice in \`platform\`): a provider has one`);
+    platformConnectors.set(c.provider, c);
+    drivers.set(c.provider, devPlatformDriver(host, vertical, c, options.platform!.networkFor));
+  }
+  const driverOf = (provider: string): DevConnectorDriver => {
+    const d = drivers.get(provider);
+    if (!d) throw new Error(`'${vertical}' does not declare the connector '${provider}' (this run has ${[...drivers.keys()].join(', ') || 'none'})`);
     return d;
   };
-  const inspector = (provider: string, tenantId: TenantId) => verticalConnectorInspector(deps, provider, { tenantId, vertical, scopeId: null });
   const connectionOf = async (id: ConnectionId) => {
     const row = (await host.admin.listConnections(actor, { vertical })).find((c) => c.id === id);
     if (!row) throw new Error(`no live connection ${id} of '${vertical}'`);
@@ -157,85 +185,109 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
   // dispatch that fails is not retried here, where hosted the drain would retry it.
   const dispatch = verticalConnectorDispatchHandler(deps);
   const dispatched = new Set<Promise<void>>();
-  const deliver = async (provider: string, executorId: string, ctx: { tenantId: TenantId; scopeId: ScopeId; vertical: string }, event: DomainEvent) => {
-    const at = instant.parse(now());
-    const request: PlatformRequest = {
-      id: platformRequestId.parse(ulid()),
-      kind: `${CONNECTOR_DISPATCH_KIND_PREFIX}${provider}`,
-      payload: { executorId, event },
-      requestedBy: event.actor,
-      impersonation: null,
-      status: 'pending',
-      attempts: 0,
-      lastError: null,
-      failure: null,
-      result: null,
-      requestedAt: at,
-      settledAt: null,
-    };
+  const deliver = async (provider: string, executorId: string, ctx: ConnectorContext, event: DomainEvent) => {
     try {
-      const outcome = await dispatch(ctx, request);
+      const platform = platformConnectors.get(provider);
+      if (platform?.dispatch) {
+        await dispatchDevPlatformEvent(host, { ...platform, dispatch: platform.dispatch }, options.platform!.networkFor, ctx, event);
+        log(`connectors: ${provider} dispatched ${event.type} ${event.id}`);
+        return;
+      }
+      const at = instant.parse(now());
+      const request: PlatformRequest = {
+        id: platformRequestId.parse(ulid()),
+        kind: `${CONNECTOR_DISPATCH_KIND_PREFIX}${provider}`,
+        payload: { executorId, event },
+        requestedBy: event.actor,
+        impersonation: null,
+        status: 'pending',
+        attempts: 0,
+        lastError: null,
+        failure: null,
+        result: null,
+        requestedAt: at,
+        settledAt: null,
+      };
+      const outcome = await dispatch({ tenantId: ctx.tenantId, scopeId: ctx.scopeId, vertical: ctx.vertical }, request);
       if (outcome.status === 'done') log(`connectors: ${provider} dispatched ${event.type} ${event.id}`);
       else log(`connectors: ${provider} did not dispatch ${event.type} ${event.id} (${outcome.status}): ${outcome.error ?? 'no reason given'}`);
     } catch (e) {
       log(`connectors: ${provider} did not dispatch ${event.type} ${event.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
-  for (const d of options.declarations) {
-    for (const eventType of d.events) {
-      const executorId = `${d.provider}:${eventType}`;
+  const routed = [
+    ...options.declarations.map((d) => ({ provider: d.provider, events: d.events })),
+    ...[...platformConnectors.values()].map((c) => ({ provider: c.provider, events: c.dispatch?.events ?? [] })),
+  ];
+  for (const { provider, events } of routed) {
+    for (const eventType of events) {
+      const executorId = `${provider}:${eventType}`;
       host.registerConnector(
         executorId,
         eventType,
         (ctx, event) => {
-          const node = { tenantId: ctx.tenantId, scopeId: ctx.scopeId, vertical: ctx.vertical };
-          const run = new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => deliver(d.provider, executorId, node, event));
+          const run = new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => deliver(provider, executorId, ctx, event));
           dispatched.add(run);
           void run.finally(() => dispatched.delete(run));
         },
-        { provider: d.provider },
+        { provider },
       );
     }
   }
 
   return {
-    async connect({ tenantId, scopeId, provider, secret, label }) {
-      const declaration = declarationOf(provider);
-      const probe = await inspector(provider, tenantId).probeCandidate(secret);
+    async connect({ tenantId, scopeId, provider, secret, label, externalAccountRef }) {
+      const driver = driverOf(provider);
+      const probe = await driver.probeCandidate(tenantId, secret);
       if (!probe.ok) throw new Error(`the ${provider} connector refused the credential: ${probe.error ?? 'its probe did not pass'}`);
+      // A platform connector's connection is keyed on the account, and its probe says whose the credential is.
+      if (platformConnectors.has(provider) && externalAccountRef !== undefined && probe.accountRef && probe.accountRef !== externalAccountRef) {
+        throw new Error(`this credential belongs to ${provider} account ${probe.accountRef}, not ${externalAccountRef}; nothing was stored`);
+      }
       const live = (await host.admin.listConnections(actor, { tenantId, vertical, provider, ownerScopeId: null })).filter(
-        (r) => r.externalAccountRef === null,
+        (r) => r.externalAccountRef === (externalAccountRef ?? null),
       );
       let id: ConnectionId;
       let created: boolean;
       if (live.length === 0) {
         id = connectionIdSchema.parse(ulid());
-        await host.admin.createConnection(actor, { id, tenantId, vertical, provider, label: label ?? declaration.label, scopes: [], secret });
+        await host.admin.createConnection(actor, { id, tenantId, vertical, provider, label: label ?? driver.label, scopes: [], secret, ...(externalAccountRef === undefined ? {} : { externalAccountRef }) });
         created = true;
       } else {
         id = live[0]!.id;
         await host.admin.updateConnectionSecret(actor, id, secret, undefined, { tenantId });
         created = false;
       }
-      for (const permission of declaration.grants) {
+      for (const permission of driver.grants) {
         await host.admin.grantToConnection(actor, { connectionId: id, permission: permissionKey.parse(permission), node: { tenantId, scopeId }, grantedBy: actor });
       }
       return { connectionId: id, created, probe };
     },
 
     probeCandidate: ({ tenantId, provider, secret }) => {
-      declarationOf(provider);
-      return inspector(provider, tenantId).probeCandidate(secret);
+      return driverOf(provider).probeCandidate(tenantId, secret);
     },
 
     async probe(connectionId) {
       const row = await connectionOf(connectionId);
-      return inspector(row.provider, row.tenantId).probe(host, row);
+      return driverOf(row.provider).probe(row);
     },
 
     async bind(connectionId, target) {
       const row = await connectionOf(connectionId);
-      return inspector(row.provider, row.tenantId).bindScope(host, row, { ...target, tenantId: row.tenantId, vertical });
+      const bind = () => driverOf(row.provider).bind(row, { ...target, tenantId: row.tenantId, vertical });
+      if (!platformConnectors.has(row.provider)) return bind();
+      const landing = { connectionId: row.id, permission: permissionKey.parse(target.permission), node: { tenantId: row.tenantId, scopeId: target.scopeId } };
+      const held = (await host.connectionGrantsInScope(row.tenantId, target.scopeId)).some((g) => g.connectionId === row.id && g.permission === landing.permission);
+      if (held) return bind();
+      await host.admin.grantToConnection(actor, { ...landing, grantedBy: actor });
+      try {
+        return await bind();
+      } catch (err) {
+        // As the hosted door: a key this call added has nothing to land for, so it is taken back.
+        await host.admin.revokeFromConnection(actor, { ...landing, revokedBy: actor });
+        throw err;
+      }
     },
 
     async settled() {
@@ -244,13 +296,13 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
 
     async sweep(connectionId) {
       const rows = (await host.admin.listConnections(actor, { vertical })).filter(
-        (r) => declared.has(r.provider) && (connectionId === undefined || r.id === connectionId),
+        (r) => drivers.has(r.provider) && (connectionId === undefined || r.id === connectionId),
       );
-      if (connectionId !== undefined && rows.length === 0) throw new Error(`no live connection ${connectionId} of a connector '${vertical}' declares`);
+      if (connectionId !== undefined && rows.length === 0) throw new Error(`no live connection ${connectionId} of a connector '${vertical}' declares or this run names`);
       const out: DevConnectorSweep[] = [];
       for (const row of rows) {
         try {
-          out.push({ connectionId: row.id, provider: row.provider, result: await verticalConnectorSweeper(deps, row)(host, row.id, { fetch: globalFetch }) });
+          out.push({ connectionId: row.id, provider: row.provider, result: await driverOf(row.provider).sweep(row) });
         } catch (e) {
           out.push({ connectionId: row.id, provider: row.provider, result: null, error: e instanceof Error ? e.message : String(e) });
         }

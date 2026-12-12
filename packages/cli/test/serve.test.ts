@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, SHARED_ISSUER_CONFIG_KEY, principalId } from '@substrat-run/contracts';
+import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, SHARED_ISSUER_CONFIG_KEY, principalId, scopeId, verticalSlug } from '@substrat-run/contracts';
 import { LOCAL_CLIENT_ID, LocalPlatformError, chooseInnerPorts, localClientIds, localConfigFor, localPlatform, localUlid } from '../src/serve.js';
 
 const dirs: string[] = [];
@@ -49,7 +49,7 @@ function fakeEntry(answers: Record<string, { status: number; body: unknown }> = 
   return { calls, fetch };
 }
 
-const AUTH = { owner: principalId.parse(localUlid()), issuer: 'http://localhost:8879', clientId: LOCAL_CLIENT_ID, clientSecret: 's', sharedIssuer: false };
+const AUTH = { owner: principalId.parse(localUlid()), issuer: 'http://localhost:8879', clientId: LOCAL_CLIENT_ID, clientSecret: 's', sharedIssuer: false, contractBindings: [] };
 
 describe('localConfigFor', () => {
   it("is the push's derived config, run from the data directory, with a dev node and this run's secret", () => {
@@ -61,6 +61,7 @@ describe('localConfigFor', () => {
         substrat: {
           runtimeNeeds: {
             entry: 'src/worker.generated.ts',
+            build: 'pnpm --dir app build',
             stores: [{ binding: 'SCOPE', class: 'ScopeDO' }],
             assets: { directory: 'app/dist', notFoundHandling: 'single-page-application', runWorkerFirst: ['/api/*'] },
           },
@@ -70,6 +71,8 @@ describe('localConfigFor', () => {
     const cfg = localConfigFor(project, SECRET);
     expect(cfg).toMatchObject({
       main: join(project, 'src/worker.generated.ts'),
+      // In the project's own directory: a peer's build must not run in the directory of the app serving it.
+      build: { command: 'pnpm --dir app build', cwd: project },
       durable_objects: { bindings: [{ name: 'SCOPE', class_name: 'ScopeDO' }] },
       migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO'] }],
       vars: { ALLOW_DEV_NODE: 'true', PLATFORM_SECRET: SECRET },
@@ -148,7 +151,8 @@ describe('localPlatform.bootstrap', () => {
     expect(personas?.map((p) => p.sub)).toEqual(['dev|ada']);
     expect(entry.calls.map((c) => c.path)).toEqual(['/internal/provision', '/internal/mark-copy', '/internal/seed-world', '/internal/configure']);
     expect(entry.calls.every((c) => c.secret === SECRET)).toBe(true);
-    expect(entry.calls[0]!.body).toEqual({ ...NODE, owner: AUTH.owner });
+    // No binding is delivered as an empty list, which takes back what an earlier run bound.
+    expect(entry.calls[0]!.body).toEqual({ ...NODE, owner: AUTH.owner, contractBindings: [] });
     expect(entry.calls[1]!.body).toEqual({ scopeId: DEV_NODE_SCOPE_ID, lineage: { kind: 'preview', forkedFrom: null } });
     expect(entry.calls[2]!.body).toEqual({ ...NODE, build: true });
     const configured = entry.calls[3]!.body as { entries: { key: string; value: string }[] };
@@ -170,6 +174,20 @@ describe('localPlatform.bootstrap', () => {
     const configured = entry.calls.at(-1)!.body as { entries: { key: string; value: string }[] };
     expect(JSON.parse(configured.entries[0]!.value)).toMatchObject({ clientId: 'notes' });
     expect(configured.entries[1]).toEqual({ key: SHARED_ISSUER_CONFIG_KEY, value: 'true' });
+  });
+
+  it('delivers the bindings of the apps served beside it on its provision, and says when the entry cannot take them', async () => {
+    const contractBindings = [{ callerScopeId: scopeId.parse(NODE.scopeId), vertical: verticalSlug.parse('notes'), contracts: ['@todo/access@1'] }];
+    const said = async (provision: { status: number; body: unknown }) => {
+      const entry = fakeEntry({ '/internal/provision': provision, '/internal/seed-world': { status: 501, body: {} } });
+      const lines: string[] = [];
+      const platform = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entry.fetch, log: (l) => lines.push(l) });
+      await platform.bootstrap({ ...AUTH, contractBindings, fresh: false });
+      expect(entry.calls[0]!.body).toMatchObject({ contractBindings });
+      return lines;
+    };
+    expect(await said({ status: 200, body: { ok: true, contractBindings: { bound: 1, unbound: 0 } } })).toEqual([]);
+    expect(await said({ status: 200, body: { ok: true } })).toEqual([expect.stringContaining('did not take the contract bindings of notes')]);
   });
 
   it('signs in at the issuer with nobody seated when the entry names no world, and stops on any other refusal', async () => {

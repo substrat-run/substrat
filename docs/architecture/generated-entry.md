@@ -150,6 +150,11 @@ platform's version. The generated entry is the app's, at the version it pinned.
   own can call another app as the signed-in person with `door.peerAs(c, vertical, operation,
   input)`. What that app lets the person do there is its own door's to decide: its declared
   `delegations` for this app on the `peer` channel, capped again by the token's scope.
+- `delegations` is not a field. An app without `people` whose registered modules delegate to another
+  app on the `peer` channel takes the calls that app makes for a person (D-96): the entry hands the
+  door those declarations, and such a call reads as a person this app already knows and never writes.
+  The door asks the caller which client it is, so that app must be in `substrat.calls`. An app that
+  declares no such delegation gets the entry it had.
 - `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>" }`, open
   sign-up (#3378).
   Someone signed in whom nothing else lets in (no binding, no open owner seat, no invite or invite
@@ -194,8 +199,8 @@ defines or that is the owner's or a service account's, a `signUp` record operati
 declared or takes input, a `signUp` setting its `envSpec` does not declare or declares secret,
 `signUp` beside `people`, `people` without a
 `substrat.people` to take the master from, a master `substrat.calls` does not name, or no
-`rolesFromMaster`, a `substrat.people` the entry does not take its people from, and `refreshTokens`
-in an app whose `substrat.calls` names nothing to call.
+`rolesFromMaster`, a `substrat.people` the entry does not take its people from, a delegation on the
+`peer` channel to an app `substrat.calls` does not name, and `refreshTokens` in an app whose `substrat.calls` names nothing to call.
 
 ## Routes of an app's own
 

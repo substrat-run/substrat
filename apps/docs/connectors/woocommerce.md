@@ -160,8 +160,10 @@ Each pass, for each bound install:
    block checkout (`checkout-draft`) is passed over.
 4. Once an hour (every fourth pass), check the products and orders it has delivered: which are
    still there, which are in the trash, and, read one by one, which the store says no longer
-   exist. Land each newly trashed or deleted one as a removal.
-5. Remember how far it got, and which ids it has delivered.
+   exist. Land each newly trashed or deleted one as a removal. A pass asks about at most 2,000 of
+   them; the next goes on from there.
+5. Remember how far it got, and which ids it has delivered. That is saved along the way too, so a
+   pass cut short does not start over.
 
 The walk restarts from the last change landed on every request rather than paging by number, so a
 product saved while a pass is reading cannot push another one out of sight. A pass reads at most

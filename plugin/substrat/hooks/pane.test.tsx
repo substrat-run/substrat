@@ -108,6 +108,7 @@ describe('the guard', () => {
     ['cd demos/acme && substrat push --promote prod --ack-migrations', '--ack-migrations'],
     ['pnpm exec substrat promote acme --version 01J --ack-permissions --review x:y', '--ack-permissions'],
     ['npx @substrat-run/cli scope rebind s1 --to other --ack-migrations=1', '--ack-migrations'],
+    ['substrat promote acme --version 01J --without-copy', '--without-copy'],
   ] as const) {
     test(`refuses ${command}`, () => {
       expect(refusalFor(command)).toContain(flag)

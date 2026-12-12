@@ -356,7 +356,7 @@ export async function backfillScopeScriptCopies(
       const at = { ...base, scriptRef };
       if (tl.route === scriptRef) { entries.push({ ...at, outcome: 'route' }); continue; }
       if (tl.known.has(scriptRef)) { entries.push({ ...at, outcome: 'ledgered' }); continue; }
-      const holder = await input.resolveRef(scriptRef).catch(() => undefined);
+      const holder = await input.resolveRef(scriptRef, { tenantId, id: scopeId }).catch(() => undefined);
       if (!holder) { failure(scriptRef, 'no deployment resolves for this script'); continue; }
       if (opts.dryRun) { entries.push({ ...at, outcome: 'would-record' }); continue; }
       try {

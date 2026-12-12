@@ -99,9 +99,12 @@ export function substratCalls(command: string): SubstratCall[] {
   return calls;
 }
 
-/** The approval flags in one call's arguments: every `--ack-*`, and `--approve` on `plan`. */
+/** The flag that releases a database change without its safety copy (K-79): a person's choice, as an `--ack-*` is. */
+const WITHOUT_COPY = '--without-copy';
+
+/** The approval flags in one call's arguments: every `--ack-*`, `--without-copy`, and `--approve` on `plan`. */
 export function approvalFlags(args: readonly string[]): string[] {
-  const flags = args.filter((a) => a.startsWith('--ack-')).map((a) => a.split('=')[0]!);
+  const flags = args.filter((a) => a.startsWith('--ack-') || a.split('=')[0] === WITHOUT_COPY).map((a) => a.split('=')[0]!);
   if (args[0] === 'plan' && args.some((a) => a === '--approve' || a.startsWith('--approve='))) flags.unshift('--approve');
   return [...new Set(flags)];
 }
@@ -110,6 +113,13 @@ export function approvalFlags(args: readonly string[]): string[] {
 export function refusalFor(command: string): string | undefined {
   const flags = substratCalls(command).flatMap((c) => approvalFlags(c.args));
   if (flags.length === 0) return undefined;
+  // The pane shows diffs to acknowledge, and a copy that failed is not one, so it has no button for it.
+  if (flags.includes(WITHOUT_COPY)) {
+    return (
+      `${WITHOUT_COPY} releases a database change with no copy of the data, and that is the person's choice, not yours. ` +
+      'Show them the refusal and the command it printed, and let them run it.'
+    );
+  }
   return (
     `${flags.join(', ')} ${flags.length === 1 ? 'is' : 'are'} the person's approval, not yours. ` +
     'The Substrat approvals pane shows what is being approved, with a button only they can press. ' +

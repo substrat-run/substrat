@@ -158,6 +158,7 @@ export const adminAction = z.enum([
   'restoreScope', // §8's write half — load a dump into an EXISTING scope in place (backup restore / backout)
   'rewindScope', // #286's backout — PITR-rewind a scope to a pre-migration bookmark (schema AND data)
   'rewindDirectoryObject', // D-78 — PITR-rewind a directory object (the registry or a tenant's) to a point in time
+  'restoreDirectoryObject', // D-78 — load a tenant's exported directory object into a fresh one, under a new epoch
   'deleteSnapshot', // preview-and-snapshots.md §9 — reap an expired fork: storage + directory row
   'suspendScope', // §4.2
   'unsuspendScope', // §4.2
@@ -336,16 +337,23 @@ export const adminAction = z.enum([
   // D-83 (#3530): a named environment given a recording to answer its calls to an app with no pair, or that
   // taken away. Names the app, the preview's scope and the target app; never the recording, which holds its data.
   'setEnvironmentPeerRecording',
+  // D-93 Q3: a named environment given a recording of a connector's provider, or that taken away. Names the
+  // app, the preview's scope and the provider; never the recording, which holds what the provider answered.
+  'setEnvironmentConnectorRecording',
   // D-83 (#3530): a named environment paired with an environment of another name of a target app, or
   // paired by name again. Names the app, the preview's scope, the target app and the pair.
   'setEnvironmentPeerPair',
   // D-83 (#3530): a named environment given its own value for a declared setting, or that taken away.
-  // Names the app, the preview's scope and the key; never the value, which a person typed.
+  // Names the app, the preview's scope and the key, and whether it is held as a secret; never the value.
   'setEnvironmentSetting',
   // D-94 — the platform let a login build in the studio for a scope, because the app holding it
   // answered `@substrat/studio.builder@1` with `allowed`. Written to the tenant holding the scope;
   // names the scope, the app, the version that answered, and the login's issuer and subject.
   'admitStudioBuilder',
+  // D-94 — a login the app lets build for a scope confirmed the install of a plugin built for it.
+  // Written to the tenant holding the scope before the install is made; names the scope, the plugin,
+  // its version and scope, the digest of the review confirmed, and the login's issuer and subject.
+  'confirmStudioInstall',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,
@@ -864,12 +872,16 @@ export const peerBindingAudit = z.object({
   previousScopeId: scopeId.nullable().optional(),
   changed: z.boolean().optional(),
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
+  /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
+  contracts: z.array(z.string().min(1)).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
-/** Intent and outcome of an explicit poll-connector landing binding. */
+/** Intent and outcome of an explicit poll-connector landing binding, or of taking one off. */
 export const connectionBindingAudit = z.object({
   phase: z.enum(['intent', 'applied', 'refused', 'failed', 'unknown']),
+  /** Set when the binding was taken off: `operation` and `permission` are what it held. */
+  removed: z.literal(true).optional(),
   tenantId,
   scopeId,
   operationId: auditOperationId,
@@ -1052,7 +1064,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue',
+  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
@@ -1069,7 +1081,7 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
@@ -2877,7 +2889,11 @@ export const WALK_HOLD_BINDINGS_MAX = 64;
  * built before; until then a bundle naming the path is counted as making the call.
  */
 export const WIRE_UP_CALLS = {
-  /** A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt. */
+  /**
+   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
+   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
+   * and a script uploaded with the door asks over it, so such a module is not counted.
+   */
   'drain-prompt': ['/internal/drain-scope'],
   /** B1, B2: the outbound mail relay. */
   'email-relay': ['/internal/email/send'],

@@ -11,6 +11,10 @@
  * by one row, so they are refused (`two_installs_of_one_app`) rather than one overwriting the other.
  * A row already held for another install is never replaced. The retire guard reads the same row (`installsBoundTo`).
  *
+ * **A child scope of an app (K-64) is a host for a plugin alone** (D-84 as D-94 amends it: a plugin is
+ * installed for the app's home scope or one of its children). An app's uses bind to no child, so
+ * adding a child, a store say, never leaves an app's use with two installs to choose between.
+ *
  * A use names a contract, never an app. Its candidates are every active install in the tenant whose
  * running version OFFERS that contract (guard 1: only a declared offer can match), and a candidate
  * fits when the offer's shape fits the use's, by the one comparison push and install share
@@ -23,22 +27,32 @@
  *   plugin does not depend on another plugin), or uses that installs of different apps fit and no
  *   one install fits all.
  *
+ * An app recorded as built for one scope (D-94, `Vertical.builtForScope`) binds to that scope alone:
+ * only it is a candidate, and where other installs would have fitted the refusal names the scope
+ * (`built_for_another_scope`). `auditedPeerBinding` in `api.ts` holds the same at the write.
+ *
  * When more than one candidate fits, the tenant's admin picks (guard 2); the plan lists them all.
  */
 import {
-  contractEventFits,
-  contractOperationFits,
+  contractUseMisfits,
   type ContractMisfit,
   type EmittedAppContracts,
-  type EmittedContractMembers,
   type EmittedContractOffer,
+  type PeerBinding,
+  type PlatformActorId,
+  type ScopeId,
+  type TenantId,
 } from '@substrat-run/contracts';
+import type { HostAdmin } from '@substrat-run/kernel';
+import type { ContractTargetSeat } from './contract-binding-reconcile.js';
 
 /** An active install of the tenant, as far as contracts go: what its running version offers. */
 export interface OfferingInstall {
   readonly scopeId: string;
   readonly app: string;
   readonly plugin: boolean;
+  /** The install is a child scope of another (K-64): a candidate for a plugin only. */
+  readonly child: boolean;
   readonly offers: Readonly<Record<string, EmittedContractOffer>>;
 }
 
@@ -47,6 +61,8 @@ export interface UseCandidate {
   readonly scopeId: string;
   readonly app: string;
   readonly plugin: boolean;
+  /** The install is a child scope of another. Absent when it is not. */
+  readonly child?: true;
   readonly misfits: readonly ContractMisfit[];
 }
 
@@ -62,7 +78,9 @@ export type ContractBindingRefusal =
   /** A plugin's use that only installs of plugins fit, naming them. */
   | { readonly code: 'plugin_host_is_plugin'; readonly contract: string; readonly scopeIds: readonly string[] }
   /** A plugin whose uses are each fitted, but by no one install: the apps that fit some of them. */
-  | { readonly code: 'plugin_host_split'; readonly apps: readonly string[] };
+  | { readonly code: 'plugin_host_split'; readonly apps: readonly string[] }
+  /** An app built for one scope (D-94) that only other installs could hold: the scope it was built for. */
+  | { readonly code: 'built_for_another_scope'; readonly scopeId: string };
 
 export interface ContractBindingPlan {
   readonly plugin: boolean;
@@ -73,47 +91,35 @@ export interface ContractBindingPlan {
   readonly refusals: readonly ContractBindingRefusal[];
 }
 
+/** Where an offer does not fit a use: contracts' one judgement, which `substrat serve` binds by too. */
+export const useMisfits = contractUseMisfits;
+
 /**
- * Where `offer` does not fit `use`, member by member: a member the use names and the offer lacks,
- * then each misfit of the shapes, with the member's name in front of its path.
+ * The plan for an install of an app declaring `declared`, among the tenant's live `installs`.
+ * `builtForScope` is the app's own record (D-94), null for an app built for no one scope. It is
+ * required, so a caller cannot plan such an app's install into another scope by leaving it out.
  */
-export function useMisfits(use: EmittedContractMembers, offer: EmittedContractOffer): ContractMisfit[] {
-  const out: ContractMisfit[] = [];
-  const under = (member: string, misfits: readonly ContractMisfit[]) =>
-    misfits.map((m) => ({ path: `${member}.${m.path}`, reason: m.reason }));
-  for (const [member, shape] of Object.entries(use.operations ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
-    const offered = offer.operations?.[member];
-    if (!offered) out.push({ path: member, reason: `the offer serves no operation '${member}'` });
-    else out.push(...under(member, judged(() => contractOperationFits(shape, offered))));
-  }
-  for (const [member, shape] of Object.entries(use.events ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
-    const offered = offer.events?.[member];
-    if (!offered) out.push({ path: member, reason: `the offer emits no event '${member}'` });
-    else out.push(...under(member, judged(() => contractEventFits(shape, offered))));
-  }
-  return out;
+export function contractBindingPlan(
+  declared: EmittedAppContracts,
+  installs: readonly OfferingInstall[],
+  builtForScope: string | null,
+): ContractBindingPlan {
+  if (builtForScope === null) return planAmong(declared, installs);
+  const own = planAmong(declared, installs.filter((i) => i.scopeId === builtForScope));
+  if (own.refusals.length === 0 || planAmong(declared, installs).refusals.length > 0) return own;
+  return { ...own, refusals: [{ code: 'built_for_another_scope', scopeId: builtForScope }] };
 }
 
-/** A schema outside the subset is a misfit, not a crash: a push refuses one, so only an old row has it. */
-function judged(compare: () => ContractMisfit[]): ContractMisfit[] {
-  try {
-    return compare();
-  } catch (e) {
-    return [{ path: '', reason: e instanceof Error ? e.message : String(e) }];
-  }
-}
-
-/** The plan for an install of an app declaring `declared`, among the tenant's live `installs`. */
-export function contractBindingPlan(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
+function planAmong(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
   const plugin = declared.plugin === true;
-  const sorted = [...installs].sort((a, b) => a.scopeId.localeCompare(b.scopeId));
+  const sorted = installs.filter((i) => plugin || !i.child).sort((a, b) => a.scopeId.localeCompare(b.scopeId));
   const uses: PlannedUse[] = Object.keys(declared.uses ?? {})
     .sort()
     .map((contract) => {
       const use = declared.uses![contract]!;
       const candidates = sorted
         .filter((i) => i.offers[contract])
-        .map((i) => ({ scopeId: i.scopeId, app: i.app, plugin: i.plugin, misfits: useMisfits(use, i.offers[contract]!) }));
+        .map((i) => ({ scopeId: i.scopeId, app: i.app, plugin: i.plugin, ...(i.child ? { child: true as const } : {}), misfits: useMisfits(use, i.offers[contract]!) }));
       return { contract, candidates };
     });
   const fitting = (u: PlannedUse) => u.candidates.filter((c) => c.misfits.length === 0);
@@ -139,6 +145,17 @@ export function contractBindingPlan(declared: EmittedAppContracts, installs: rea
     refusals.push({ code: 'plugin_host_split', apps: [...apps].sort() });
   }
   return { plugin, uses, hosts, refusals };
+}
+
+/**
+ * The hosts a plugin's installer is asked to choose among: the parentless ones where there are any. An
+ * app with child scopes, a store each say, has one home scope, so its plugins bind there unless somebody
+ * names a child, and adding a child changes no install.
+ */
+export function offeredHostsOf(plan: ContractBindingPlan): readonly string[] {
+  const children = new Set(plan.uses.flatMap((u) => u.candidates).filter((c) => c.child).map((c) => c.scopeId));
+  const parentless = plan.hosts.filter((h) => !children.has(h));
+  return parentless.length > 0 ? parentless : plan.hosts;
 }
 
 /** The admin's choice (guard 2): a plugin's host, or the install each use of an app binds to. */
@@ -172,7 +189,151 @@ export interface ContractBindingAnswer {
   readonly outcome: 'no-uses' | 'bound';
   readonly bindings: readonly (ContractBindingTarget & {
     readonly written: { readonly app: string; readonly operationId: string; readonly auditWarning?: string } | null;
+    /** Step 5b: where the target's bound markers stand. Absent from a control plane that predates it. */
+    readonly seated?: ContractTargetSeat;
   })[];
+}
+
+/**
+ * The contracts a binding of an install declaring `declared` to `target` carries, sorted: the ones it
+ * uses that `target` offers with a fitting shape. For a person's choice on the peers panel, which names
+ * an install and no contract. A plugin's bindings are its host's alone, so an install that is not a
+ * possible host carries none (§4).
+ */
+export function boundContractsWith(declared: EmittedAppContracts, target: OfferingInstall, builtForScope: string | null): string[] {
+  const plan = contractBindingPlan(declared, [target], builtForScope);
+  if (plan.plugin && plan.hosts.length === 0) return [];
+  return plan.uses.filter((u) => u.candidates.some((c) => c.misfits.length === 0)).map((u) => u.contract);
+}
+
+/** One of a caller's peer bindings, with the registered app its install runs and whether a row naming it can be written now. */
+export type HeldBinding = PeerBinding & { readonly app: string | null; readonly active: boolean };
+
+/** A caller's peer bindings, each with the app of the install it names. */
+export async function heldBindingsOf(
+  admin: Pick<HostAdmin, 'peerBindings' | 'getScopeRecord'>,
+  actor: PlatformActorId,
+  caller: { readonly tenantId: TenantId; readonly scopeId: ScopeId },
+): Promise<HeldBinding[]> {
+  const rows = await admin.peerBindings(actor, caller.tenantId, caller.scopeId);
+  return Promise.all(rows.map(async (b) => {
+    const target = await admin.getScopeRecord(actor, caller.tenantId, b.targetScopeId);
+    return { ...b, app: target?.vertical ?? null, active: target?.status === 'active' };
+  }));
+}
+
+/**
+ * What a person's pick of an install of `app` does to the caller's rows for OTHER apps, so a use is bound
+ * to one install, the last one picked: each gives up the contracts the pick carries (`carried`), and any
+ * the caller no longer uses (`used` is every one it does). So a plugin, whose host offers every contract it
+ * uses, has one host. The row stays as the caller's pick for calls; one whose install cannot take a write
+ * now (suspended) is cleared. The app's own row is the directory's to move (kernel `peerBindingWrite`).
+ */
+export function usesMovedBy(
+  rows: readonly HeldBinding[],
+  pick: { /** The name its row was written under: that row is the pick, whatever it named before. */ readonly name: string; readonly app: string; readonly carried: readonly string[]; readonly used: readonly string[] },
+): { readonly row: HeldBinding; readonly to: ScopeId | null; readonly contracts: readonly string[] }[] {
+  if (pick.carried.length === 0) return [];
+  return rows.filter((b) => b.vertical !== pick.name && b.app !== pick.app && !b.invalidated).flatMap((row) => {
+    const held = row.contracts ?? [];
+    const contracts = held.filter((c) => pick.used.includes(c) && !pick.carried.includes(c));
+    return contracts.length === held.length ? [] : [{ row, to: row.active ? row.targetScopeId : null, contracts }];
+  });
+}
+
+/** The installs whose contracts from one caller differ between two reads of its bindings: the ones to reconcile. */
+export function targetsWithOtherContracts(before: readonly PeerBinding[], after: readonly PeerBinding[]): ScopeId[] {
+  const of = (rows: readonly PeerBinding[], id: ScopeId) => rows.filter((b) => !b.invalidated && b.targetScopeId === id).flatMap((b) => b.contracts ?? []);
+  return [...new Set([...before, ...after].map((b) => b.targetScopeId))].filter((id) => !sameContracts(of(before, id), of(after, id)));
+}
+
+/** Whether a held row already records exactly these contracts (both sorted, as the directory keeps them). */
+export function sameContracts(held: readonly string[] | undefined, wanted: readonly string[]): boolean {
+  const a = [...new Set(held ?? [])].sort();
+  const b = [...new Set(wanted)].sort();
+  return a.length === b.length && a.every((c, i) => c === b[i]);
+}
+
+/**
+ * The choice a caller's own rows already make, for the backfill of installs made before an install bound its
+ * contracts: the host among a plugin's that one of its live rows names, or that install per use of an app.
+ * Nothing where no row says, so the plan then binds only what has one candidate.
+ */
+export function choiceHeld(plan: ContractBindingPlan, rows: readonly HeldBinding[]): ContractBindingChoice {
+  const live = new Set<string>(rows.filter((b) => b.active && !b.invalidated).map((b) => b.targetScopeId));
+  const one = (candidates: readonly string[]) => {
+    const held = candidates.filter((id) => live.has(id));
+    return held.length === 1 ? held[0] : undefined;
+  };
+  if (plan.plugin) {
+    const host = one(plan.hosts);
+    return host === undefined ? {} : { host };
+  }
+  const uses = plan.uses.flatMap((u) => {
+    const to = one(u.candidates.filter((c) => c.misfits.length === 0).map((c) => c.scopeId));
+    return to === undefined ? [] : [[u.contract, to] as const];
+  });
+  return uses.length === 0 ? {} : { uses: Object.fromEntries(uses) };
+}
+
+/** A row a contract binding writes: its target, the name it stands under, and whether it was held and had stopped working. */
+export interface ContractBindingWrite extends ContractBindingTarget {
+  readonly name: string;
+  readonly stopped: boolean;
+}
+
+/**
+ * Why the backfill leaves what it would write to the tenant, or null where `rows` or the app's own calls
+ * already say it (app-contracts §6, guard 2: a person confirms a match, an update does not):
+ *
+ * - a row that ended when its install was archived is the tenant's to make work again;
+ * - an install that already carries contracts gets no contract a later version added;
+ * - an install no row names is one its calls go to today: its app is one the running version calls or
+ *   takes its people from (`named`), and no other row of the caller has ended or names an install that
+ *   is not active, since that one is the tenant's choice and may come back.
+ */
+export function backfillUndecided(
+  toWrite: readonly ContractBindingWrite[],
+  rows: readonly HeldBinding[],
+  named: (app: string) => boolean,
+): string | null {
+  const stopped = toWrite.find((t) => t.stopped);
+  if (stopped) return `binding_stopped: this app's binding to ${stopped.targetScopeId} (${stopped.app}) ended when that install was archived`;
+  const carried = new Set(rows.filter((b) => b.active && !b.invalidated).flatMap((b) => b.contracts ?? []));
+  const added = carried.size === 0 ? undefined : toWrite.flatMap((t) => t.contracts).find((k) => !carried.has(k));
+  if (added !== undefined) return `contract_added: a later version of this app uses ${added}; a person picks the install again to admit it`;
+  const away = rows.find((b) => b.invalidated || !b.active);
+  for (const t of toWrite) {
+    if (rows.some((b) => b.targetScopeId === t.targetScopeId)) continue;
+    if (away) return `binding_away: this app is bound to ${away.targetScopeId} (${away.app ?? away.vertical}), which is not active; ${t.targetScopeId} (${t.app}) would be another install`;
+    if (!named(t.app)) return `app_not_named: ${t.app} fits, but this app's running version neither calls it nor takes its people from it`;
+  }
+  return null;
+}
+
+/** Installs one backfill call reads at most: each may be a write and a reconcile of the install it binds. */
+export const CONTRACT_BACKFILL_PAGE_MAX = 50;
+
+/**
+ * One install of the app being backfilled. `current`: its rows carry its contracts already. `would-bind`
+ * (dry run) and `bound`: the rows written, `seated` saying where each target's markers stand. `undecided`:
+ * nothing was written, and `reason` says what the tenant has to choose. `failed`: the directory refused a row.
+ */
+export interface ContractBackfillEntry {
+  readonly tenantId: string;
+  readonly scopeId: string;
+  readonly outcome: 'current' | 'would-bind' | 'bound' | 'undecided' | 'failed';
+  readonly bindings?: readonly ContractBindingTarget[];
+  readonly seated?: readonly ContractTargetSeat[];
+  readonly reason?: string;
+}
+
+/** What `POST /contract-bindings/backfill` answers; `nextCursor` is null on the last page. An install that uses no contract is left out. */
+export interface ContractBackfillPage {
+  readonly vertical: string;
+  readonly dryRun: boolean;
+  readonly nextCursor: string | null;
+  readonly installs: readonly ContractBackfillEntry[];
 }
 
 /** A plan's refusal in words, naming what a person needs to act on. */
@@ -184,6 +345,8 @@ export function refusalText(r: ContractBindingRefusal): string {
       return `${r.contract} is offered with a fitting shape only by installs of plugins (${r.scopeIds.join(', ')}), and a plugin's host is not a plugin`;
     case 'plugin_host_split':
       return `no one install offers every contract this plugin uses; installs of ${r.apps.join(', ')} each offer some, and a plugin has one host`;
+    case 'built_for_another_scope':
+      return `this app was built for scope ${r.scopeId}, which does not offer every contract it uses, and it binds to no other scope`;
   }
 }
 
@@ -206,9 +369,10 @@ export function contractBindingTargets(plan: ContractBindingPlan, choice: Contra
 
   if (plan.plugin) {
     if (choice.uses) return { refused: { code: 'choice_invalid', message: 'a plugin binds to one host: choose it as `host`, not per use' } };
-    const host = choice.host ?? (plan.hosts.length === 1 ? plan.hosts[0] : undefined);
+    const offered = offeredHostsOf(plan);
+    const host = choice.host ?? (offered.length === 1 ? offered[0] : undefined);
     if (host === undefined) {
-      return { refused: { code: 'choice_required', message: `several installs could host this plugin (${plan.hosts.join(', ')}): choose one` } };
+      return { refused: { code: 'choice_required', message: `several installs could host this plugin (${offered.join(', ')}): choose one` } };
     }
     if (!plan.hosts.includes(host)) {
       return { refused: { code: 'choice_invalid', message: `${host} is not an install that offers every contract this plugin uses` } };
@@ -264,7 +428,10 @@ export interface PeopleChoice {
 /** An install's two choices as one: where its contracts bind, and where its people come from. */
 export type InstallChoice = { readonly contracts: ContractBindingChoice; readonly peopleMaster?: string } & (
   | { readonly refused?: undefined }
-  /** `people_elsewhere`: the two choices name two installs of one app. Any other code is the plan's own. */
+  /**
+   * `people_elsewhere`: the two choices name two installs of one app. `people_at_home_scope`: the contracts
+   * would bind to a child scope of the app the people come from. Any other code is the plan's own.
+   */
   | { readonly refused: { readonly code: string; readonly message: string } }
 );
 
@@ -277,6 +444,8 @@ export type InstallChoice = { readonly contracts: ContractBindingChoice; readonl
  * - The install the contracts bind to is where the people come from, where no other was chosen. A plugin runs
  *   against its host alone, so its people come from the host whichever of the master's names that app has.
  * - Two different installs of that one app are refused, since the second write would meet the first's row.
+ * - So is a plugin's host that is a child scope of that app: the app answers for its people in its home
+ *   scope only (K-63, `planPeopleBinding`), and the one row would send the person question to the child.
  */
 export function oneInstallChoice(
   plan: ContractBindingPlan,
@@ -290,6 +459,13 @@ export function oneInstallChoice(
   const answer = { contracts, ...(chosen !== undefined ? { peopleMaster: chosen } : {}) };
   if ('refused' in decision) return { ...answer, refused: decision.refused };
   if (!people) return answer;
+  const peopleApps = peopleApp === undefined ? people.installs.map((i) => i.app) : [peopleApp];
+  const child = decision.bind.find(
+    (t) =>
+      (t.app === people.master || peopleApps.includes(t.app)) &&
+      plan.uses.some((u) => u.candidates.some((c) => c.child && c.scopeId === t.targetScopeId)),
+  );
+  if (child) return { ...answer, refused: { code: 'people_at_home_scope', message: peopleAtHomeScopeText(people.master, child.targetScopeId) } };
   if (peopleApp !== undefined) {
     // The people's binding stands under the master's name, which is also the name an app registered as
     // exactly that is bound under: those two meet in one row, as two installs of one app do.
@@ -310,6 +486,14 @@ export function oneInstallChoice(
   const app = people.installs.some((i) => i.app === people.master) ? people.master : people.installs[0]?.app;
   const shared = decision.bind.find((t) => (plan.plugin || t.app === app) && people.installs.some((i) => i.scopeId === t.targetScopeId));
   return shared ? { ...answer, peopleMaster: shared.targetScopeId } : answer;
+}
+
+/** Why an app that takes its people from `master` is not bound to `childScopeId`, a child scope of it. */
+export function peopleAtHomeScopeText(master: string, childScopeId: string): string {
+  return (
+    `this app takes its people from ${master}, which answers for them in its home scope only, and an app holds one binding to ${master}. ` +
+    `Bound to ${childScopeId}, a child scope, it would let nobody in: choose the home scope`
+  );
 }
 
 /** `choice`, with what it leaves open answered by `install`, the install of `app` the people come from. */

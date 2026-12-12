@@ -334,6 +334,9 @@ export type CommandAnswer = z.infer<typeof commandAnswer>;
  *   for two installs and no binding, …) or the target's door. A row settled before the drain
  *   attributed peer refusals reads `code: null`.
  *
+ * The settle also writes `peer-call.done` or `peer-call.refused` into the scope (D-90), so a consumer
+ * learns of the end without polling, and reads the answer here.
+ *
  * The target itself cannot yet answer `accepted`: an operation answers when it has run.
  */
 export function peerInvokeAnswerOf(request: PlatformRequest): CommandAnswer {

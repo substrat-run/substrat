@@ -30,7 +30,7 @@ describe('capabilityDelegationOver (#1686)', () => {
       };
     });
     await expect(delegation.revoke({ tenantId: t, scopeId: s, served, capabilityId: id, actor })).resolves.toBeNull();
-    expect(asked).toEqual([[actor, { tenantId: t, ...served }]]);
+    expect(asked).toEqual([[actor, { tenantId: t, id: s, ...served }]]);
     expect(sent).toEqual([{ scopeId: s, capabilityId: id, actor }]);
   });
 

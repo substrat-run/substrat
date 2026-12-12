@@ -14,6 +14,7 @@ describe('woocommerce — how a failure on one record is judged (#3241)', () => 
     ['a mapping refusal', new WooCommerceMappingError('price'), 'unreadable'],
     ["a row Zod refuses", (() => { try { wcProduct.parse({ id: 1, price: 3 }); } catch (e) { return e; } })(), 'unreadable'],
     ['the store refusing the key', new WooCommerceApiError('no', 401), 'pass'],
+    ["the pass's time running out mid-record", Object.assign(new Error('ran out'), { name: 'SweepBudgetSpent' }), 'pass'],
     ['the store rate-limiting', new WooCommerceApiError('slow', 429), 'pass'],
     ["the store failing on the record's variations", new WooCommerceApiError('boom', 500), 'failing'],
     ['the app refusing the record (in process)', refusal(substratError('conflict', 'UNIQUE')), 'failing'],

@@ -1,5 +1,5 @@
 import { EmailError, type EmailTransport } from '@substrat-run/adapter-email';
-import type { PlatformActorId, ScopeId } from '@substrat-run/contracts';
+import type { PlatformActorId, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { SendEmailDeps } from '@substrat-run/control-plane-api';
 import type { MailSender, ScopeHost } from '@substrat-run/kernel';
 import type { EmailAddress } from '@substrat-run/adapter-email';
@@ -17,7 +17,11 @@ import { sendAsTenant } from './tenant-mail.js';
 export interface EmailIntentWiring {
   host: ScopeHost;
   actor: PlatformActorId;
-  transport: EmailTransport;
+  /**
+   * The platform's sender for one app's mail (#4374: an app's and an issuer's mail are counted apart,
+   * and a tenant's app against its own share when `tenantId` says whose it is).
+   */
+  transportOf(vertical: string, tenantId?: TenantId): EmailTransport;
   platformFrom(name?: string): EmailAddress;
   senders: Readonly<Record<string, MailSender>>;
 }
@@ -26,9 +30,9 @@ export function sendEmailDepsOf(w: EmailIntentWiring): SendEmailDeps {
   return {
     mayEmail: async (vertical) =>
       (await w.host.admin.listVerticals(w.actor)).find((v) => v.slug === vertical)?.emailSender === true,
-    sendAsPlatform: async (mail) => {
+    sendAsPlatform: async (mail, vertical, tenantId) => {
       try {
-        const result = await w.transport.send({
+        const result = await w.transportOf(vertical, tenantId).send({
           to: mail.to,
           from: w.platformFrom(mail.fromName),
           subject: mail.subject,

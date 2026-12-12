@@ -304,6 +304,7 @@ Semantics:
     precondition a handler evaluates is a precondition a handler can forget.
   - `idempotencyOptOuts` — the operations that declared `idempotency: false`.
   - `impersonationRefused` — the operations that declared `impersonation: 'refused'`.
+  - `queries` — the operations that only read: served by `GET`, or declared `query: true`.
 - **`consumers`** — event handlers keyed by event type; the types must appear in
   `manifest.events.consumes`. Idempotency required (at-least-once delivery).
 - **In-scope functions** — plain exports (not registered anywhere) that an app's own

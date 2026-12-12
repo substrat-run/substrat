@@ -10,6 +10,7 @@ import {
   scopeSignIn,
   isServingHeld,
   SERVING_HELD_DETAIL,
+  namedScopeRefusedMessage,
   undeclaredCallMessage,
   type PeerCaller,
   type PeerRecording,
@@ -368,14 +369,17 @@ export function createReadModelRouteResolver(opts: ReadModelResolverOptions): Ro
 export interface PeerCallReader {
   /**
    * `publish` (#3395 follow-up) asks the directory to publish a dispatchable answer to the read
-   * model. A directory that predates it ignores the argument and answers the same row.
+   * model. A directory that predates it ignores the argument and answers the same row. `scopeId`
+   * (D-96) is the scope the call names; a directory that predates it answers another, which
+   * `peerCallDecisionOf` refuses. `serving` (D-96, #3436) is the install whose call the caller is
+   * serving; a directory that predates it never answers `asks`, so such a call is refused as before.
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
   ): Promise<PeerCallTargetRowLike>;
 }
 
@@ -412,6 +416,8 @@ export interface PeerCallTargetRowLike {
    * router that asked (`recorded`), beside `not-installed`, as JSON text. A directory from before never sets it.
    */
   recorded?: string;
+  /** D-96 (#3436): the target was reached only as the install the caller serves; set only when `serving` was asked. */
+  asks?: 'person';
 }
 
 /**
@@ -450,6 +456,12 @@ export type PeerCallDecision =
        * is the one it always was, in a log line and a read-model comparison alike.
        */
       targetEnvironment?: string;
+      /**
+       * D-96 (#3436): the target is the install whose call the caller is serving, reached for that
+       * alone, so its door admits the person contract's questions and nothing more. The router hands
+       * it to the door on the verified caller (`asks`), where the caller's own code cannot reach it.
+       */
+      asks?: 'person';
     }
   | {
       /**
@@ -602,7 +614,8 @@ const logPeerComparison = (c: PeerReadModelComparison): void => {
  * 5. **The target resolves** to exactly one live primary instance in the SAME tenant, by the
  *    kernel's one rule. Never guessed when a tenant runs two. A named environment's caller
  *    resolves to the same environment of the target app, or is refused: nothing but production
- *    calls production.
+ *    calls production. A call that names a scope (`scopeId`, D-96) reaches that scope or is refused,
+ *    with one refusal for every reason.
  * 6. **The target has a script to dispatch.**
  *
  * Gates 1 and 2 read only the dispatch parameters. Gates 3 to 6 read the directory's answer, which
@@ -619,10 +632,10 @@ export function createPeerCallResolver(
    * for the target app (`ENVIRONMENT_RECORDED_PEER_CALLS`). Off, such a caller is refused as before.
    */
   opts?: { recorded?: boolean },
-): (caller: PeerCaller, target: string) => Promise<PeerCallDecision> {
+): (caller: PeerCaller, target: string, scopeId?: string) => Promise<PeerCallDecision> {
   // Per call, never held: a stub belongs to the request that created it (see above).
   // `explain` (#3707): only `on` asks the directory to say why it answers, so `compare`'s ask is unchanged.
-  const directory = (publish: boolean, explain = false) => (k: PeerCallKey): Promise<PeerCallTargetRowLike> => {
+  const directory = (publish: boolean, explain = false) => (k: PeerCallKey & { serving?: string }): Promise<PeerCallTargetRowLike> => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as PeerCallReader;
     // `environments`: this resolver dispatches a named environment's pair as no install (D-83), so
     // it asks for the pair. A directory that predates it ignores the argument and refuses the caller.
@@ -631,10 +644,12 @@ export function createPeerCallResolver(
       environments: true,
       ...(explain ? { explain: true } : {}),
       ...(opts?.recorded === true ? { recorded: true } : {}),
+      ...(k.scopeId === undefined ? {} : { scopeId: k.scopeId }),
+      ...(k.serving === undefined ? {} : { serving: k.serving }),
     });
   };
   const read = peerCallRead(directory, readModel);
-  return async (caller, target) => {
+  return async (caller, target, scopeId) => {
     if (caller.depth >= PEER_CALL_DEPTH_MAX) {
       return { outcome: 'refused', code: 'forbidden', message: callDepthMessage(caller.depth) };
     }
@@ -645,10 +660,26 @@ export function createPeerCallResolver(
         message: undeclaredCallMessage(caller.vertical, target),
       };
     }
-    const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target };
-    return read(key, (row) => peerCallDecisionOf(caller, target, row));
+    const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target, ...(scopeId === undefined ? {} : { scopeId }) };
+    // D-96 (#3436): naming the install whose call it serves, of the app that made it. Asked of the
+    // directory alone and never published: the answer is this call's, and the read model's key has no
+    // place for it. Any other call reads as it always did. The app is matched by the peer spelling rule:
+    // a pinned app serves as `<tenant>/<slug>` and is named by its bare slug. The directory judges the
+    // name against the tenant's own slug, which is not known here.
+    if (scopeId !== undefined && caller.serving?.scopeId === scopeId && servingNamed(caller.serving.vertical, target)) {
+      const row = await directory(false)({ ...key, serving: scopeId });
+      return peerCallDecisionOf(caller, target, row, scopeId, true);
+    }
+    return read(key, (row) => peerCallDecisionOf(caller, target, row, scopeId));
   };
 }
+
+/** `registered` is the app the call names, by the peer spelling rule; the tenant prefix the directory checks. */
+const servingNamed = (registered: string, target: string): boolean => {
+  if (registered === target) return true;
+  const [prefix, slug, ...rest] = registered.split('/');
+  return !target.includes('/') && rest.length === 0 && Boolean(prefix) && slug === target;
+};
 
 /** The single read behind gates 3 to 6, by mode. `decide` is the gates, so `compare` compares decisions. */
 function peerCallRead(
@@ -788,7 +819,7 @@ function recordingOf(raw: string | undefined): PeerRecording | null {
 }
 
 /** Gates 3 to 6 over the directory's answer (or the read model's copy of it). */
-function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike): PeerCallDecision {
+function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike, named?: string, serving = false): PeerCallDecision {
   if (row.caller.state === 'unknown') {
     return {
       outcome: 'refused',
@@ -812,6 +843,11 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   // are one tenant). Judged on the clock here, so the hold lapses at its instant with no write.
   if (isServingHeld(row.caller.heldUntil, Date.now())) {
     return { outcome: 'refused', code: 'unavailable', message: SERVING_HELD_DETAIL };
+  }
+  // D-96: the scope the call named, or one refusal. Judged on the target the row holds, not on the row's
+  // own word: a directory from before `scopeId` ignores it and answers the scope a call by name reaches.
+  if (named !== undefined && (row.outcome !== 'resolved' || row.target?.scope_id !== named)) {
+    return { outcome: 'refused', code: 'not_found', message: namedScopeRefusedMessage(target) };
   }
   // Ambiguity first: an ambiguous answer carries no target either, so testing for a missing
   // target before the count would report "not installed" for a tenant that runs two.
@@ -871,6 +907,8 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     depth: caller.depth + 1,
     environment,
     ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment }),
+    // Only for a call the resolver asked as serving: a row is never trusted to widen a call on its own.
+    ...(serving && row.asks === 'person' ? { asks: 'person' as const } : {}),
   };
 }
 

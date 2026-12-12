@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { eventType } from './events.js';
 import { auditOperationId, instant, permissionKey, platformActorId, scopeId, tenantId, verticalSlug } from './ids.js';
 
 /**
@@ -35,6 +36,16 @@ export const verticalCaller = z.object({
   vertical: verticalSlug,
   scope: scopeId,
   tenantSlug: z.string().min(1).optional(),
+  /**
+   * D-96 (#3436): this call is a dependent asking the install whose call it is serving who a person
+   * is. The router sets it, from the caller it verified and the install that caller is serving, never
+   * from anything the dependent sends. The door admits such a call to the person contract's questions
+   * this app offers and nothing more, with that offer's keys for this one call, and seats nothing.
+   * Never on the wire inside a caller: the router sends it as a field of the strict invoke body, which a
+   * door that predates it refuses whole, and the door sets it here. One read inside a caller would be
+   * dropped by such a door, and the call judged by its `peers` entry instead.
+   */
+  asks: z.literal('person').optional(),
 });
 export type VerticalCaller = z.infer<typeof verticalCaller>;
 
@@ -88,6 +99,9 @@ export type PeerSpec = z.infer<typeof peerSpec>;
  *
  * `contract` is held to the canonical `@<owner>/<name>@<major>` spelling by the module manifest.
  * An offer that serves events only admits no call, so it carries no entry.
+ *
+ * `copied` is the event types that carry an offered entity on (K-75). The module manifest holds each to
+ * the entity as its ordering key, so a receiver that asks for order gets one entity's events in order.
  */
 export const offerSpec = z.object({
   contract: z.string().min(1),
@@ -100,6 +114,7 @@ export const offerSpec = z.object({
     .array(permissionKey)
     .max(PEER_PERMISSIONS_MAX)
     .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
+  copied: z.array(eventType).min(1).optional(),
 });
 export type OfferSpec = z.infer<typeof offerSpec>;
 
@@ -131,10 +146,14 @@ export const verticalResolution = z.discriminatedUnion('outcome', [
     instance: verticalInstance,
     /**
      * Present only when the home scope was chosen among several live installs: how many there are
-     * (#3625). What needs the tenant's ONE install (an edge's ends, its replay lever) reads a
-     * resolution carrying it as ambiguous, since a grant naming a slug cannot tell installs apart.
+     * (#3625). An event edge's ends and its replay lever take the home scope as a peer call does.
      */
     among: z.number().int().min(2).optional(),
+    /**
+     * D-96 (#3436): reached as the install whose call the caller is serving, which the caller may ask
+     * the person contract's questions and nothing more, whatever install it is bound to.
+     */
+    via: z.literal('serving').optional(),
   }),
   z.object({ outcome: z.literal('not-installed'), tenantId, vertical: verticalSlug }),
   z.object({
@@ -153,8 +172,33 @@ export const peerBinding = z.object({
   vertical: verticalSlug,
   targetScopeId: scopeId,
   invalidated: z.boolean(),
+  /**
+   * App contracts step 5: the contracts a contract binding was made for, sorted. Absent on a peer or
+   * people binding, which admits by the target's `peers` declaration instead.
+   */
+  contracts: z.array(z.string().min(1)).optional(),
 });
 export type PeerBinding = z.infer<typeof peerBinding>;
+
+/**
+ * App contracts step 5b: one live contract binding to a target scope, as the platform's directory
+ * reads it and a reconcile delivers it to the target's deployment — the caller install's scope, its
+ * app, and the contracts it is bound for there. The target writes one bound marker per contract and
+ * seats each one's offered keys for `vertical:<app>`; a marker the list no longer names is tombstoned.
+ */
+export const contractBindingTo = z.object({
+  callerScopeId: scopeId,
+  vertical: verticalSlug,
+  /** The tenant's slug, by which the target reads a pinned caller's name as its `peers` spells it. */
+  tenantSlug: z.string().min(1).optional(),
+  contracts: z.array(z.string().min(1)).min(1),
+});
+
+/** What a target's deployment did with the delivered list: markers written new, markers tombstoned. */
+export const contractBindingsApplied = z.object({
+  bound: z.number().int().nonnegative(),
+  unbound: z.number().int().nonnegative(),
+});
 
 /**
  * K-63, target §4: what an install's binding of a dependent to its master found or did.

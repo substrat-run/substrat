@@ -11,6 +11,7 @@ import {
   type CheckSubject,
   type Coverage,
   type Decision,
+  type EntityRef,
   type Node,
   type PermissionKey,
 } from '@substrat-run/contracts';
@@ -165,6 +166,30 @@ describe('#2263 boundToPeerDeclarations', () => {
         ['holdings', s, node],
         ['grantedEntities', s, KEYS[0], node, 'note', cb, { limit: 3 }],
       ]);
+    }
+  });
+
+  it('a person question (D-96) holds the person offer’s keys for its call, from no tuple, and enumerates nothing', async () => {
+    const asks: CheckSubject = { kind: 'vertical', id: VERTICALS[1]!, scope: peerScope, asks: 'person' };
+    // Every key held as tuples, so anything the inner checker answered would show.
+    const inner = scripted(new Map([[refOf(asks), new Set<string>(KEYS)]]));
+    const [READ, WRITE] = [KEYS[0]!, KEYS[1]!];
+    const bounded = boundToPeerDeclarations(inner, () => new Map(), undefined, () => new Set([READ]));
+    expect(await bounded.check(asks, READ, node)).toEqual({
+      allowed: true,
+      proof: [{ subject: objectRef.parse(`vertical:${asks.id}`), relation: 'asks-person', object: objectRef.parse(`scope:${node.scopeId}`) }],
+    });
+    expect(await bounded.check(asks, WRITE, node)).toEqual({ allowed: false, checked: WRITE, node });
+    expect(await bounded.covers(asks, [READ, WRITE], node)).toEqual({ covered: false, missing: [WRITE] });
+    expect(await bounded.holdings!(asks, node)).toEqual({ permissions: [READ], roles: [], granted: [], narrowed: [] });
+    expect(await bounded.grantedEntities!(asks, READ, node, 'note', async () => true)).toEqual({ kind: 'ids', ids: [], nextCursor: null });
+    // Nor through the context's read, whose node-wide check would otherwise answer `all`.
+    const runCheck = (p: PermissionKey, e?: EntityRef) => bounded.check(asks, p, node, e);
+    expect(await grantedEntitiesForContext(bounded, asks, READ, node, 'note', undefined, runCheck, undefined, true)).toEqual({ kind: 'ids', ids: [], nextCursor: null });
+    expect(inner.calls).toEqual([]);
+    // No offer to read, or one that throws: nothing.
+    for (const keys of [undefined, () => { throw new Error('unreadable'); }]) {
+      expect((await boundToPeerDeclarations(inner, () => new Map(), undefined, keys).check(asks, READ, node)).allowed).toBe(false);
     }
   });
 

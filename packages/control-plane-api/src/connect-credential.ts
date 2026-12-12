@@ -13,6 +13,9 @@ import {
   principalId,
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
+  instant,
+  z,
+  type ConnectionId,
   type ConnectCredentialField,
   type ConnectCredentialOutcomeEvent,
   type ConnectCredentialRefusal,
@@ -41,8 +44,9 @@ import type { PlatformRequestHandler } from './platform-drain.js';
  * into the PLATFORM's page; its submission is probed and sealed by the upsert relay's own core, and
  * the outcome goes back into the scope as an event. The vertical calls nothing, and its operations and
  * its scope never hold the value. A namespaced provider's candidate probe is the app's own connector
- * code (`probeCandidate`), which is handed the value to check it, as on the relay; that is the only
- * place app code meets it.
+ * code (`probeCandidate`), which is handed the value to check it, as on the relay, except a field its
+ * version declares `injectAs` for (sealed for that one call and injected at the exit,
+ * `credential-candidate.ts`); that is the only place app code meets it.
  *
  * ## Trust model
  *
@@ -261,6 +265,10 @@ async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | 
 
   const expiresAtMs = connectCredentialExpiry(request, payload);
   if (expiresAtMs === null || expiresAtMs <= now()) {
+    // Its settle was lost after the value was stored: the drain settles it `done`, with its event.
+    if (await storedOutcomeOf(deps, { tenantId, vertical: rec.vertical, provider, requestId: request.id })) {
+      return { kind: 'stored', location: returnTo ? returnWith(returnTo, null, subjectRef) : null };
+    }
     return refuse('connect_expired', 410, 'the credential request expired before the form was sent', provider, returnTo, subjectRef);
   }
 
@@ -382,29 +390,63 @@ export async function submitConnectCredentialForm(
     return { kind: 'refused', refusal, status, location: returnTo ? returnWith(returnTo, refusal, payload.subjectRef) : null };
   }
 
-  const event: ConnectCredentialOutcomeEvent = {
-    type: CONNECTION_CREDENTIAL_STORED,
-    entity: { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: request.id },
-    payload: { request: request.id, provider: payload.provider, connectionId: stored.connectionId, created: stored.created, code: null, status: null },
-  };
-  const result = { connectionId: stored.connectionId, created: stored.created, storedAt: new Date((deps.now ?? Date.now)()).toISOString() };
+  const result: StoredOutcome = { connectionId: stored.connectionId, created: stored.created, storedAt: new Date((deps.now ?? Date.now)()).toISOString() };
+  const event = storedEvent(request, payload.provider, result);
   // The event-bearing settle, retried while it fails transiently: the kernel writes the event only on
   // the settle that moves the row out of `pending`, so a retry never writes it twice. Only a `400`, an
   // app whose platform surface predates the event and refuses to parse it, settles the row without it,
-  // so the outcome is still on the intent. A settle that never lands leaves the request pending, and the
-  // connection, which is stored either way, is what the app's connection list shows.
+  // so the outcome is still on the intent. One that never lands leaves the request pending with the outcome
+  // noted on the connection, where the drain finds it and settles the request `done` (`storedOutcomeOf`).
+  let settled = false;
   for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt++) {
     try {
       await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result, event });
+      settled = true;
       break;
     } catch (e) {
       if ((e as { status?: unknown } | null)?.status === 400) {
-        await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result }).catch(() => undefined);
+        await client.settlePlatformRequest(tenantId, scopeId, request.id, { status: 'done', result }).then(() => (settled = true), () => undefined);
         break;
       }
     }
   }
+  if (!settled) {
+    await deps.host.admin
+      .putConnectorState(stored.connectionId, storedOutcomeKey(request.id), { created: result.created, storedAt: result.storedAt }, { tenantId })
+      .catch(() => undefined);
+  }
   return { kind: 'stored', location: returnTo ? returnWith(returnTo, null, payload.subjectRef) : null };
+}
+
+/** What a stored credential's request ends with. */
+type StoredOutcome = { connectionId: ConnectionId; created: boolean; storedAt: string };
+
+function storedEvent(request: Pick<PlatformRequest, 'id'>, provider: string, outcome: StoredOutcome): ConnectCredentialOutcomeEvent {
+  return {
+    type: CONNECTION_CREDENTIAL_STORED,
+    entity: { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: request.id },
+    payload: { request: request.id, provider, connectionId: outcome.connectionId, created: outcome.created, code: null, status: null },
+  };
+}
+
+const storedOutcomeKey = (requestId: string) => `connect-credential:stored:${requestId}`;
+const storedOutcomeNote = z.object({ created: z.boolean(), storedAt: instant });
+
+/**
+ * The outcome of a request whose credential was stored and whose settle never landed, read off the
+ * connection it was noted on; `null` when none was. Asked only of a request about to be refused, so a
+ * stored credential is never reported as a refused one.
+ */
+async function storedOutcomeOf(
+  { host, actor }: Pick<ConnectCredentialDeps, 'host' | 'actor'>,
+  of: { tenantId: TenantId; vertical: string; provider: string; requestId: string },
+): Promise<StoredOutcome | null> {
+  const rows = await host.admin.listConnections(actor, { tenantId: of.tenantId, vertical: of.vertical, provider: of.provider });
+  for (const row of rows) {
+    const note = storedOutcomeNote.safeParse(await host.admin.getConnectorState(row.id, storedOutcomeKey(of.requestId), { tenantId: of.tenantId }));
+    if (note.success) return { connectionId: row.id, ...note.data };
+  }
+  return null;
 }
 
 /** How many times the form tries the settle that carries a stored credential's event. */
@@ -423,16 +465,24 @@ export function storeRefusalSentence(status: number): string {
 /**
  * The drain's handler for `connect-credential`. A request is used by the platform's form, never by
  * the drain, so with the setting on a fresh one is left alone (`deferred`) and one past its expiry is
- * settled `failed` as `expected`, with its event. Off, each request is refused with its event.
+ * settled `failed` as `expected`, with its event. Off, each request is refused with its event. One
+ * whose credential was stored, though its settle was lost, is settled `done` instead.
  */
-export function connectCredentialDrainHandler(opts: { enabled: boolean; now?: () => number }): PlatformRequestHandler {
+export function connectCredentialDrainHandler(
+  opts: Pick<ConnectCredentialDeps, 'host' | 'actor' | 'enabled'> & { now?: () => number },
+): PlatformRequestHandler {
   const now = opts.now ?? Date.now;
-  return async (_ctx, request) => {
+  return async (ctx, request) => {
     const parsed = connectCredentialRequest.safeParse(request.payload);
     if (!parsed.success) {
       return { status: 'failed', error: 'the connect-credential request does not parse', failure: refusedBy(400) };
     }
     const { provider } = parsed.data;
+    const expiresAtMs = connectCredentialExpiry(request, parsed.data);
+    const expired = expiresAtMs === null || expiresAtMs <= now();
+    if (opts.enabled && !expired) return { status: 'deferred' };
+    const stored = await storedOutcomeOf(opts, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, requestId: request.id });
+    if (stored) return { status: 'done', result: stored, event: storedEvent(request, provider, stored) };
     if (!opts.enabled) {
       return {
         status: 'failed',
@@ -441,17 +491,13 @@ export function connectCredentialDrainHandler(opts: { enabled: boolean; now?: ()
         event: refusalEvent(request, provider, 503),
       };
     }
-    const expiresAtMs = connectCredentialExpiry(request, parsed.data);
-    if (expiresAtMs === null || expiresAtMs <= now()) {
-      return {
-        status: 'failed',
-        error: 'the credential request expired before the form was sent',
-        failure: refusedBy(410),
-        event: refusalEvent(request, provider, 410),
-        expected: true,
-      };
-    }
-    return { status: 'deferred' };
+    return {
+      status: 'failed',
+      error: 'the credential request expired before the form was sent',
+      failure: refusedBy(410),
+      event: refusalEvent(request, provider, 410),
+      expected: true,
+    };
   };
 }
 

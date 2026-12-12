@@ -11,19 +11,47 @@ on:
   schedule:
     - cron: '23 2 * * *'
 
-# A new push to a PR cancels that PR's run still in progress, so a replaced commit stops
-# holding ~12 runners in a saturated queue. Only that case shares a group. Every other run
-# gets a group of its own, keyed on the run id and attempt, and nothing else is ever in
-# that group to cancel it or be cancelled by it:
-#   * a push to main, and so deploy-test, which runs only there;
-#   * the release PR (changeset-release/main, "Version packages"), the last gate before
-#     a publish;
+# Who shares a group, and so who can be dropped by whom:
+#   * A new push to a PR cancels that PR's run still in progress, so a replaced commit stops
+#     holding ~12 runners.
+#   * Pushes to main queue behind one another. The run in progress always finishes, deploy-test
+#     included, and GitHub keeps only the newest one waiting: a merge another merge overtook is
+#     "cancelled" before any of its jobs start. The newest commit holds the overtaken ones, its test
+#     shards run every unit no earlier run passed with the same inputs (ci-scope's "Passed units"),
+#     and the deploy ships the whole tree, so nothing is left untested or undeployed. A red run can
+#     therefore be about any merge since the last run that finished.
+# Every other run gets a group of its own, keyed on the run id and attempt, with nothing in it to
+# cancel it or be cancelled by it:
+#   * the release commit on main ("Version packages"): the release is judged by its own run;
+#   * the release PR (changeset-release/main), the last gate before a publish;
+#   * the nightly run;
 #   * a re-run (run_attempt > 1), which checks one exact head on purpose.
-# A cancelled run still runs the `test` aggregate below (`if: always()`), which fails on
-# the replaced commit. That is deliberate: a cancelled run must never read as a pass.
+# A run cancelled while it runs still runs the `test` aggregate below (`if: always()`), which fails
+# on the replaced commit. That is deliberate: a cancelled run must never read as a pass.
 concurrency:
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.run_attempt == '1' && !startsWith(github.event.head_commit.message, 'Version packages')) && 'main' || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main' }}
+
+# Turborepo's remote cache (turbo.json; set up by `node scripts/turbo-cache.mjs setup`). Every
+# build and typecheck below runs through Turborepo, which replays a package's task from the cache
+# when its inputs are byte-identical to a run that already did it, and stores what it ran.
+# Each artifact is signed with the key, and one that does not verify is a miss.
+#
+# Only a push to main and the nightly run may write. A pull request runs code nobody has merged,
+# so it gets the read-only token: the worker refuses its upload, and an unmerged branch cannot put
+# an artifact under a hash main will compute, by accident (an input turbo.json does not declare) or
+# on purpose. TURBO_CACHE says the same, so turbo does not try. The token and the signing key are
+# handed to the steps that run Turborepo and to nothing else, so a test step never holds either;
+# each such step carries the same two lines. The token's expression falls to '' rather than the
+# read-write token when the read-only one is missing: in `a && b || c` an empty `b` selects `c`.
+# A pull request from a fork sees no secret, so it builds everything itself: slower, never wrong.
+# The nightly run trusts no artifact (TURBO_FORCE): it rebuilds everything, and writes what it built.
+env:
+  TURBO_API: ${{ vars.TURBO_API }}
+  TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+  TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+  TURBO_TELEMETRY_DISABLED: '1'
+  TURBO_FORCE: ${{ github.event_name == 'schedule' }}
 
 # Five jobs, one verdict. `checks` builds everything and runs every lint and the
 # typecheck — the lints import built output from all over the workspace, so their
@@ -130,13 +158,21 @@ jobs:
       # A working deploy token in the env file is adopted, never minted over; a prod mint needs
       # --mint-deploy-token; --only-token mints exactly one token.
       - run: pnpm test:env-provision-tokens
+      # The Turborepo wrapper the builds below run through, and the remote cache's worker: the
+      # read token refused a write, an unknown token refused, a hash or team that is not a name.
+      - run: pnpm test:turbo-cache
       - id: scope
         run: node tools/ci-scope.mjs
       # Whole on purpose, scoped PR or not: the lints below read built output from
       # packages the PR never touched (declared-deps reads every package's emitted
       # .d.ts; permissions, api, model, conformance and client import engines and
       # verticals through their dist). The test shards are where the build is scoped.
-      - run: pnpm -r build
+      # Through Turborepo (the root script), so a package whose inputs did not change is
+      # replayed from the remote cache instead of compiled.
+      - run: pnpm build
+        env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # The layer rules run from packages/boundary-lint (published as
       # @substrat-run/boundary-lint), so they need the build above — the repo
       # lints itself with the same code a from-scratch vertical runs.
@@ -156,6 +192,12 @@ jobs:
       - run: pnpm test:worker-node-imports
       - run: pnpm lint:worker-node-imports
       - run: pnpm lint:worker-entry-exports
+      # The module scope of the dashboard, the control plane, the router and meridian, held to a heap
+      # budget (tools/worker-startup.mjs). Cloudflare refuses a Worker whose startup takes too much CPU
+      # (validation 10021) and nothing else runs a bundle that way, so a refused upload was the first
+      # thing to say one had grown over. Its own step: it runs wrangler in each worker's directory and
+      # loads whole bundles.
+      - run: pnpm lint:worker-startup
       # Every gate below reads the built tree and writes nothing another reads, so they run side by side
       # (tools/ci-parallel.mjs): each is still its own command with its own verdict, every one runs
       # whatever the others did, and each one's output is printed whole in its own group. One per line;
@@ -641,11 +683,15 @@ jobs:
       # asking the post-release one: does a real npm install work.
       - name: typecheck
         env:
-          # Empty when the scope is everything: an unfiltered `pnpm -r`, as always.
+          # Empty when the scope is everything: every package, as always. Through Turborepo
+          # (turbo.json `typecheck`), so a package whose sources and dependencies' builds are
+          # unchanged since a run that passed is replayed, not checked again.
           SCOPE_FILTERS: ${{ steps.scope.outputs.filters }}
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
         run: |
           read -ra filters <<< "$SCOPE_FILTERS"
-          pnpm -r "${filters[@]}" typecheck
+          pnpm exec turbo run typecheck "${filters[@]}"
 
   # The rule the tests exist to enforce: the pure-SQLite adapter stays green in CI
   # forever (master plan D-14). Contract tests + the FSM demo's nine-step scenario —
@@ -695,18 +741,23 @@ jobs:
         run: node tools/ci-scope.mjs --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --passed "$RUNNER_TEMP/test-passed/passed.txt"
       # What this slice's tests import: its packages and their workspace dependencies
       # (`--filter=<name>...`). When the scope is everything, the whole build, exactly
-      # as before the split.
+      # as before the split. Through Turborepo, which reads the same filter syntax, so most of
+      # a shard's build is replayed from the remote cache. Its `<name>...` also takes in the
+      # root package's dependencies (contracts, the kernel, the engines and what they build
+      # against) whatever the name: more than pnpm selects, never less.
       - name: build
         if: steps.scope.outputs.count != '0'
         env:
           MODE: ${{ steps.scope.outputs.mode }}
           BUILD_FILTERS: ${{ steps.scope.outputs.build_filters }}
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
         run: |
           if [ "$MODE" = "everything" ]; then
-            pnpm -r build
+            pnpm build
           else
             read -ra filters <<< "$BUILD_FILTERS"
-            pnpm -r "${filters[@]}" build
+            pnpm exec turbo run build "${filters[@]}"
           fi
       # What `typecheck` used to generate on its way past, when it ran in this job just
       # before the tests: a demo's `pretypecheck` inlines its built app into the gitignored
@@ -814,14 +865,16 @@ jobs:
       # The CLI and what it imports, plus what its suites read off disk: the kernel and
       # adapter-sqlite the push links into a fixture vertical, and the engines the two
       # demos' permission entries import (tools/ci-scope.mjs READS has the same edges).
-      - run: >-
-          pnpm -r
+      - env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+        run: >-
+          pnpm exec turbo run build
           --filter "@substrat-run/cli..."
           --filter "@substrat-run/kernel..."
           --filter "@substrat-run/adapter-sqlite..."
           --filter "@substrat-run/demo-meridian^..."
           --filter "@substrat-run/demo-ticket0..."
-          build
       - name: test
         env:
           NODE_OPTIONS: --require=${{ github.workspace }}/tools/vitest/like-pattern-limit.cjs --require=${{ github.workspace }}/tools/vitest/sql-limits.cjs --require=${{ github.workspace }}/tools/vitest/unchecked-operations.cjs
@@ -1045,9 +1098,9 @@ jobs:
             && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED" \
             && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED"
 
-  # Deploy the prod apps to the shared TEST environment on every green push to
-  # main. Prod itself is deployed separately, only on an actual changeset
-  # release (see release.yml) — main → test, changeset → prod.
+  # Deploy the prod apps to the shared TEST environment after every green run of main
+  # (a merge overtaken while it waited is in the next run's tree). Prod itself is deployed
+  # separately, only on an actual changeset release (see release.yml) — main → test, changeset → prod.
   #
   # GATED OFF until the test environment exists. Set the repository VARIABLE
   # TEST_ENV_READY=true to enable. Prerequisites before flipping it on:
@@ -1098,8 +1151,12 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Workers bundle the built @substrat-run/* dist, so build the workspace first.
-      - run: pnpm -r build
+      # Workers bundle the built @substrat-run/* dist, so build the workspace first. Through
+      # Turborepo: the test job just built this commit, so this is mostly replayed.
+      - run: pnpm build
+        env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # control-plane owns the dispatch namespace the router/dashboard read, so it
       # deploys first; each step fails fast (no continue-on-error) on a bad deploy.
       # Source builds are required by every push (D-66). Deploy the test builder first.

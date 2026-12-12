@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { substratError, type CommerceChange } from '@substrat-run/contracts';
+import { WOOCOMMERCE_SAVE_EVERY_ROWS } from '../src/index.js';
 import { WooCommerceMock, type WooCommerceMockOptions } from '../src/mock.js';
 import { ORDERS, PRODUCTS, VARIATIONS, product } from './fixture.js';
 import { touch, world, type World } from './world.js';
@@ -21,6 +22,20 @@ const store = (over: WooCommerceMockOptions = {}) =>
 const ids = (changes: CommerceChange[]) => changes.map((c) => (c.record === 'product' ? `p${c.productId}` : `o${c.orderId}`));
 
 describe('woocommerce connector — inbound sync', () => {
+  it('saves where it is part-way through the walk, so a pass that dies there does not start over', async () => {
+    const products = Array.from({ length: WOOCOMMERCE_SAVE_EVERY_ROWS + 5 }, (_, i) => product(4000 + i, new Date(Date.UTC(2026, 10, 1, 10, 0, i)).toISOString().slice(0, 19)));
+    const at: Promise<string | null | undefined>[] = [];
+    w = await world(store({ products, orders: [] }), {
+      // What a pass that died while landing this record would leave behind.
+      onLand: () => void at.push(w!.bindings().then(([b]) => b!.lastSync?.products.at)),
+    });
+    await w.bind();
+    await w.sweep();
+    const saved = await Promise.all(at);
+    expect(saved[0]).toBeUndefined();
+    expect(saved.at(-1)).toBe(`2026-11-01T10:00:${WOOCOMMERCE_SAVE_EVERY_ROWS - 1}.000Z`);
+  });
+
   it('lands every product, then every order, in the neutral commerce shape', async () => {
     w = await world(store());
     await w.bind();

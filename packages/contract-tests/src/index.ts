@@ -229,6 +229,7 @@ export {
   PEER_CALLER,
   PEER_LISTENER,
   PEER_BARE,
+  PEER_OFFERED_CONTRACT,
   scheduleMod,
   schedRequestMod,
   SCHED_REQUEST_KIND,

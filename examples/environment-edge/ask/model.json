@@ -1,0 +1,50 @@
+{
+  "entities": {
+    "question": {
+      "table": "edge_questions",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "created_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "received": {
+      "table": "edge_received",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "answered_by": {
+            "type": "string"
+          },
+          "received_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "answered_by",
+          "received_at"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

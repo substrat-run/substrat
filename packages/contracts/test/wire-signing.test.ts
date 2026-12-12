@@ -1271,10 +1271,11 @@ describe('wireSignerOf: one signer decision for the router and the control plane
 describe('WIRE_UNSIGNED_HEADERS: the router headers listed as carrying no authority (RFC §5)', () => {
   const ID = '01JZ0000000000000000CVG001';
 
-  it('names exactly the field-coverage sample and the three geo headers on a route and the parent request id on a call, spelled as their readers spell them', () => {
+  it('names exactly the field-coverage sample and the three geo headers on a route, and the parent request id and the hold to queries on a call, spelled as their readers spell them', () => {
     expect(WIRE_UNSIGNED_HEADERS).toEqual({
       [FIELD_COVERAGE_HEADER]: 'route',
       [PARENT_REQUEST_ID_HEADER]: 'call',
+      'x-substrat-peer-hold': 'call',
       [GEO_COUNTRY_HEADER]: 'route',
       [GEO_REGION_HEADER]: 'route',
       [GEO_CONTINENT_HEADER]: 'route',
@@ -1310,6 +1311,10 @@ describe('WIRE_UNSIGNED_HEADERS: the router headers listed as carrying no author
     for (const value of ['', ID.toLowerCase(), `${ID} ${ID}`, `${ID},${ID}`, ID.slice(1), `${ID}0`, 'IIIIIIIIIIIIIIIIIIIIIIIIII']) {
       expect(wireUnsignedHeadersOf('route', new Headers({ [FIELD_COVERAGE_HEADER]: value })), JSON.stringify(value)).toEqual([]);
     }
+    // D-90: the hold is one word, on a call only, and any other value is dropped.
+    expect(wireUnsignedHeadersOf('call', new Headers({ 'x-substrat-peer-hold': 'query' }))).toEqual([['x-substrat-peer-hold', 'query']]);
+    expect(wireUnsignedHeadersOf('call', new Headers({ 'x-substrat-peer-hold': 'query, query' }))).toEqual([]);
+    expect(wireUnsignedHeadersOf('route', new Headers({ 'x-substrat-peer-hold': 'query' }))).toEqual([]);
     const twice = new Headers();
     twice.append(PARENT_REQUEST_ID_HEADER, ID);
     twice.append(PARENT_REQUEST_ID_HEADER, ID);

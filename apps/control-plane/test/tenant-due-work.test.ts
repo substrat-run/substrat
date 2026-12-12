@@ -412,6 +412,46 @@ describe('K-69 tenant due work', () => {
     }
   });
 
+  it("unbinds an archived scope's hostname on its tenant's alarm, armed by the archive, not the pass (#3540)", async () => {
+    const { h, t, s } = await provision(false);
+    const name = `gone-${t.toLowerCase()}.example.com`;
+    await h.admin.bindHostname(actor, { hostname: name, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
+    await h.admin.setHostnameIssuance(actor, name, { status: 'active', customHostnameId: 'ch_gone', validationRecords: [] });
+    const released: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).startsWith('https://api.cloudflare.com/client/v4/zones/test-zone/custom_hostnames')) return realFetch(input, init);
+      released.push(`${init?.method ?? 'GET'} ${String(input).split('/').pop()}`);
+      return Response.json({ success: true, result: { id: 'ch_gone' }, errors: [] });
+    }) as typeof fetch;
+    const bindings = { HOSTNAME_OWNER: 'tenant', CF_API_TOKEN: 'test-token', CF_SAAS_ZONE_ID: 'test-zone', PLATFORM_BASE_DOMAINS: 'substrat.run' };
+    const row = async () => (await h.admin.listHostnames(actor, { tenantId: t })).find((r) => r.hostname === name);
+    const armed = { kind: 'hostname', unit: name, dueAt: expect.any(Number) };
+    try {
+      const write = captureHandoffs();
+      const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+      await runInDurableObject(directory, async (_instance, state) => {
+        const owned = new ControlPlaneDO(state, { ...env, ...bindings, TENANT_DUE_WORK: write.TENANT_DUE_WORK } as never);
+        expect((await owned.archiveScopeFamilyOrRefusal(t, s, ['active'], 'archiveScope')).ok).toBe(true);
+        // Armed after the archive answered, so it is waited for here.
+        await vi.waitFor(() => expect(write.handoffs.has(t)).toBe(true));
+      });
+      expect(write.handoffs.get(t)).toEqual([armed]);
+
+      // The pass unbinds nothing; it only checks that the alarm holds it.
+      const check = captureHandoffs();
+      await pass({ ...bindings, TENANT_DUE_WORK: check.TENANT_DUE_WORK });
+      expect(check.handoffs.get(t)).toEqual([armed]);
+      expect(await row()).toBeDefined();
+
+      await fire(t, write.handoffs.get(t)!.map((i) => ({ ...i, dueAt: Date.now() - 1 })), bindings);
+      expect(released).toEqual(['DELETE ch_gone']);
+      expect(await row()).toBeUndefined();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it("heals a platform hostname on its tenant's alarm, not the pass, apart from issuance (#3540)", async () => {
     const { h, t, s } = await provision(false);
     const name = `app-${t.toLowerCase()}.substrat.run`;
@@ -540,6 +580,51 @@ describe('K-69 tenant due work', () => {
     await fire(t, handed, bindings);
     expect(asked).toContain('/internal/database-size');
     expect(await samples()).toEqual([8192]);
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it("makes a scope's orphan-attachment visit on its tenant's alarm, not the pass (#3540)", async () => {
+    const { h, t, s } = await provision(false);
+    const ref = `orphans-due-${s.toLowerCase()}`;
+    // The visit asks the directory which version the scope runs, so the app must be on record.
+    const app = `orphans-${s.toLowerCase().slice(-10)}`;
+    await h.admin.registerVertical(actor, { slug: app, name: 'Orphans', source: 'cli', ownerTenant: t });
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET vertical = ?, vertical_version_id = 'v-1', serving_ref = ? WHERE scope_id = ?", app, ref, s);
+    });
+    const asked: boolean[] = [];
+    const bindings = {
+      ORPHAN_ATTACHMENT_SWEEP: 'dry-run',
+      ORPHAN_ATTACHMENT_SWEEP_BATCH: '100000',
+      ORPHAN_ATTACHMENT_OWNER: 'tenant',
+      PLATFORM_SECRET: 'test-secret',
+      DISPATCH: {
+        get: (script: string) => ({
+          fetch: async (url: string, init: RequestInit) => {
+            if (script !== ref || new URL(url).pathname !== '/internal/attachment-sweep') return new Response('not here', { status: 404 });
+            const body = JSON.parse(String(init.body)) as { dryRun: boolean; expectedVersionId: string };
+            expect(body.expectedVersionId).toBe('v-1');
+            asked.push(body.dryRun);
+            return Response.json({ listed: 2, candidates: 1, orphans: 1, deleted: 0, keys: ['a/orphan'], dryRun: body.dryRun });
+          },
+        }),
+      },
+    };
+    const rows = () => h.admin.auditLog(actor, { scopeId: s, action: 'sweepOrphanAttachments' });
+
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    expect(asked).toEqual([]);
+    expect(await rows()).toEqual([]);
+    const handed = (handoffs.get(t) ?? []).filter((i) => i.kind === 'orphans');
+    expect(handed).toEqual([expect.objectContaining({ kind: 'orphans', unit: s })]);
+
+    await fire(t, handed, bindings);
+    expect(asked).toEqual([true]);
+    expect(await rows()).toEqual([expect.objectContaining({ scopeId: s, after: expect.objectContaining({ dryRun: true, orphans: 1, keys: ['a/orphan'] }) })]);
     await runInDurableObject(ownerOf(t), async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
     });

@@ -18,9 +18,14 @@
  * read with, and the control plane refuses a token whose base or stored rows have moved since
  * (and a consumed permission or migration acknowledgement sent without one), so a person
  * never acknowledges a diff they were not shown.
+ *
+ * K-79: a version that changes the database is released after the platform has copied the data it
+ * migrates. A copy that fails refuses the promote with nothing changed; `--without-copy` releases it
+ * without one, and is recorded with the acknowledgements.
  */
 import {
   delegationNote,
+  offerNote,
   scopeTypeNote,
   scopeTypesRunning,
   diffRegistries,
@@ -28,9 +33,11 @@ import {
   RESERVED_KEY_MARK,
   reservationNote,
   roleHolderNote,
+  isPrePromoteCopyRefusal,
   promoteReviewReasonIn,
   clipReviewText,
   discardTally,
+  reviewLine,
   reviewSql,
   reviewText,
   unitemisedRegistryChanges,
@@ -43,6 +50,7 @@ import {
   ControlPlaneError,
   type ExportBreaks,
   type MintedStore,
+  type PromoteAcknowledge,
   type PromoteResult,
   type PromoteReviewBinding,
 } from '@substrat-run/control-plane-client';
@@ -55,7 +63,7 @@ export interface PromoteOptions {
   slug: string;
   channel: string;
   versionId: string;
-  acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; review?: PromoteReviewBinding };
+  acknowledge?: PromoteAcknowledge;
   /** K-65: when this promote releases a listed app's new major, when the major it supersedes ends. */
   earlierMajorEndsAt?: string;
   /** K-65 (#3539): release the version into this earlier major of a listed app, on its own script. */
@@ -130,6 +138,9 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
         ? `\n  (${parsed.exportBreaksUnavailable}; re-run with --ack-export-break to promote anyway)`
         : '';
     const message = failureMessage('promote failed', e.status, body);
+    if (isPrePromoteCopyRefusal(body)) {
+      throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand(opts)}`);
+    }
     // A review that moved under the acknowledgement, or an acknowledgement sent with none
     // (#2333), is answered like a digest refusal: by the diffs as they stand now, and their token.
     const review = promoteReviewReasonIn(parsed);
@@ -143,6 +154,30 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     });
     throw new Error(`${message}${listing}\n\n${lines.join('\n')}\n\n${waitingLine(opts.slug)}`);
   }
+}
+
+/** The promote that was refused for want of a safety copy (K-79), with what it acknowledged, and without the copy. */
+export function withoutCopyCommand(opts: Pick<PromoteOptions, 'slug' | 'versionId' | 'acknowledge'>): string {
+  const ack = opts.acknowledge;
+  return [
+    `substrat promote ${idOf(opts.slug)} --version ${idOf(opts.versionId)}`,
+    ...(ack?.permissionChange ? ['--ack-permissions'] : []),
+    ...(ack?.migrationChange ? ['--ack-migrations'] : []),
+    ...(ack?.exportBreak ? ['--ack-export-break'] : []),
+    ...(ack?.entitlementChange ? ['--ack-entitlement-change'] : []),
+    ...(ack?.review ? [`--review ${idOf(reviewToken(ack.review))}`] : []),
+    '--without-copy',
+  ].join(' ');
+}
+
+/** What a promote says of the copies it took, one line each (K-79). */
+export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies'>): string[] {
+  return (result.safetyCopies ?? []).map((copy) => {
+    const until = `kept until ${copy.expiresAt.slice(0, 10)}`;
+    return copy.kind === 'backup'
+      ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}`
+      : `  copied install ${copy.scopeId} before the release: snapshot ${copy.snapshotScopeId}, ${until}`;
+  });
 }
 
 /**
@@ -259,6 +294,10 @@ export function formatRegistryDiff(from: PermissionRegistry | null, to: Permissi
     ]),
     // #3161: another app acting for the people here, by actor.
     ...diff.delegationChanges.map((c) => `${c.isGone ? '-' : c.isNew ? '+' : '~'} delegation ${delegationNote(c)}`),
+    // App contracts §6: what an app a tenant binds for a contract may call and hold here.
+    // The operation names are the pusher's text and the registry admits any string, so the line goes
+    // through `reviewLine`: a control or newline in one prints as `<U+XXXX>`, never as itself.
+    ...diff.offerChanges.map((c) => reviewLine(`${c.isGone ? '-' : c.isNew ? '+' : '~'} offer ${offerNote(c)}`)),
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '-' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
   ];

@@ -17,7 +17,9 @@
  * it changes nothing the scope class does.
  *
  * The pool's main module is the generated entry re-exported beside one plain object, `ScratchDO`,
- * whose storage the fence test fills before it constructs the generated scope class over it.
+ * whose storage the fence test fills before it constructs the generated scope class over it. Beside it
+ * runs the same declaration with `scopes: "new-supervised"`, the entry of an app that runs both scope
+ * classes: its own two classes under bindings of their own, reached as `https://both.test`.
  *
  * Everything is written to `.workerd-uploaded/supervised/` (gitignored), the directory a vertical's
  * worker as the platform would upload it is written to (tools/workerd-as-uploaded.mjs). Built
@@ -48,6 +50,7 @@ interface Declaration {
   document?: string;
   routes?: string;
   refreshTokens?: boolean;
+  signUp?: { role: string; admits?: string; record?: string; setting?: string };
 }
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
   substrat: { slug: string; name: string; permissions: string; entry: Declaration & Record<string, unknown> };
@@ -55,7 +58,7 @@ const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
 const { slug, name, permissions, entry: decl } = pkg.substrat;
 // A field this config does not map would be dropped silently, and the guard below would say why
 // only by a diff: name it instead.
-const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'refreshTokens']);
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'refreshTokens', 'signUp']);
 const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
 if (unmapped.length) throw new Error(`vitest.supervised.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
 
@@ -64,7 +67,17 @@ const specifier = (dir: string, file: string) => {
   const rel = relative(dir, join(here, file)).split('\\').join('/').replace(/\.ts$/, '.js');
   return rel.startsWith('.') ? rel : `./${rel}`;
 };
-const configAt = (dir: string, envSpec: boolean): EntryConfig => ({
+/**
+ * The two facts the tool reads from the provision module rather than the declaration: whether it
+ * exports `envSpec`, and whether its modules delegate to another app on the `peer` channel (D-96,
+ * `delegations`). The guard below tries each pair and keeps the one that renders the checked-in entry.
+ */
+interface ModuleFacts {
+  envSpec: boolean;
+  delegations: boolean;
+}
+const FACT_PAIRS: ModuleFacts[] = [false, true].flatMap((envSpec) => [false, true].map((delegations) => ({ envSpec, delegations })));
+const configAt = (dir: string, { envSpec, delegations }: ModuleFacts): EntryConfig => ({
   name,
   sources: ['package.json', decl.model, permissions],
   provision: specifier(dir, permissions),
@@ -75,20 +88,24 @@ const configAt = (dir: string, envSpec: boolean): EntryConfig => ({
   ...(decl.world !== undefined ? { world: specifier(dir, decl.world) } : {}),
   ...(decl.document !== undefined ? { document: specifier(dir, decl.document) } : {}),
   ...(decl.routes !== undefined ? { routes: specifier(dir, decl.routes) } : {}),
+  ...(delegations ? { delegations: true } : {}),
   ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+  ...(decl.signUp !== undefined ? { signUp: decl.signUp } : {}),
 });
 
-// The guard: this mapping renders Todo's checked-in entry exactly (whether the provision module
-// exports `envSpec` is the one fact the tool reads from the module rather than the declaration).
+// The guard: this mapping renders Todo's checked-in entry exactly (`ModuleFacts` are what the tool
+// reads from the provision module rather than the declaration).
 const checkedIn = readFileSync(join(here, decl.out), 'utf8');
 const src = join(here, dirname(decl.out));
-const envSpec = [false, true].find((e) => renderEntry(configAt(src, e)) === checkedIn);
-if (envSpec === undefined) {
+const facts = FACT_PAIRS.find((f) => renderEntry(configAt(src, f)) === checkedIn);
+if (facts === undefined) {
   throw new Error(`vitest.supervised.config.ts: Todo's declaration no longer renders ${decl.out}; run \`pnpm lint:entry\`, or map what changed`);
 }
 
 const entry = join(out, 'worker.generated.ts');
-writeFileSync(entry, renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug } }));
+writeFileSync(entry, renderEntry({ ...configAt(out, facts), supervisor: { app: slug } }));
+// The entry of an app that runs both classes, under the names a push binds (`SCOPE`, `SCOPE_SUPERVISED`).
+writeFileSync(join(out, 'both.generated.ts'), renderEntry({ ...configAt(out, facts), supervisor: { app: slug, newScopesOnly: true } }));
 // The packaged facet, as a push would carry it; the probe below is bundled on top of it.
 writeFileSync(join(out, 'scope-facet.js'), await bundleScopeFacet(here));
 writeFileSync(
@@ -113,11 +130,19 @@ export class ScopeFacet extends Derived {
 
 writeFileSync(
   join(out, 'test-worker.ts'),
-  `// The generated entry, unchanged, and a plain object for the fence test. Never part of an upload.
+  `// The generated entries, unchanged, and a plain object for the fence test. Never part of an upload.
 import { DurableObject } from 'cloudflare:workers';
+import supervised from './worker.generated.js';
+import both from './both.generated.js';
 export * from './worker.generated.js';
-export { default } from './worker.generated.js';
+export { ScopeDO as BothScopeDO, SupervisedScopeDO } from './both.generated.js';
 export class ScratchDO extends DurableObject {}
+export default {
+  fetch: (request: Request, env: any, ctx: ExecutionContext) =>
+    new URL(request.url).hostname === 'both.test'
+      ? both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE, SCOPE_SUPERVISED: env.BOTH_SUPERVISED }, ctx)
+      : supervised.fetch(request, env, ctx),
+};
 `,
 );
 
@@ -131,8 +156,15 @@ writeFileSync(
   JSON.stringify({
     ...derived,
     main: join(out, 'test-worker.ts'),
-    durable_objects: { bindings: [...bindings, { name: 'SCRATCH', class_name: 'ScratchDO' }] },
-    migrations: [...migrations, { tag: 'supervised-test-scratch', new_sqlite_classes: ['ScratchDO'] }],
+    durable_objects: {
+      bindings: [
+        ...bindings,
+        { name: 'SCRATCH', class_name: 'ScratchDO' },
+        { name: 'BOTH_SCOPE', class_name: 'BothScopeDO' },
+        { name: 'BOTH_SUPERVISED', class_name: 'SupervisedScopeDO' },
+      ],
+    },
+    migrations: [...migrations, { tag: 'supervised-test-scratch', new_sqlite_classes: ['ScratchDO', 'BothScopeDO', 'SupervisedScopeDO'] }],
     // Facets and the Worker Loader, at the date the Track B spikes and the scope-facets suite ran.
     compatibility_date: '2026-07-01',
     compatibility_flags: [...new Set([...((derived.compatibility_flags as string[] | undefined) ?? []), 'nodejs_compat'])],

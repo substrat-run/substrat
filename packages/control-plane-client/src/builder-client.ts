@@ -106,6 +106,11 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
     return this.read(`/tenants/${seg(tenantId)}/connections/${seg(connectionId)}/bindings/${seg(scopeId)}`, this.write('PUT', input));
   }
 
+  /** Take one scope off the connection: its landing key there and its binding. The connection and its other bindings stay. */
+  removeConnectionBinding(tenantId: string, connectionId: string, scopeId: string): Promise<{ connectionId: string; scopeId: string; unbound: true; auditWarning?: string }> {
+    return this.read(`/tenants/${seg(tenantId)}/connections/${seg(connectionId)}/bindings/${seg(scopeId)}`, this.write('DELETE'));
+  }
+
   listConnectionBindings(tenantId: string, connectionId: string): Promise<ConnectionScopeBinding[]> {
     return this.read(`/tenants/${seg(tenantId)}/connections/${seg(connectionId)}/bindings`);
   }

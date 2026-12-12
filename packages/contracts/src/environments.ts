@@ -15,8 +15,9 @@ import { promotionAcknowledgement } from './registry.js';
  *
  * A named environment causes no outside effects unless a person gives it connections of its own
  * (#3530 step 6, `effects: 'own-connections'`): then it may make, bind and use connections owned by
- * its own scope, and never the tenant's, which are production's. Without that choice it is inert, as
- * every preview is, whatever it serves from.
+ * its own scope, and never the tenant's, which are production's. With `recorded-connections` (D-93 Q4)
+ * the same holds and every call is answered from a recording the environment was given, never sent.
+ * Without either choice it is inert, as every preview is, whatever it serves from.
  *
  * A serve into a named environment is judged by the two checkpoints against what THAT environment
  * serves (#3638, D-83's third position): a permission or migration change is refused until it is
@@ -93,8 +94,11 @@ export interface EnvironmentServeChange {
  * - `own-connections`: its outside effects go through connections owned by its own scope, and only
  *   those. It never reaches the tenant's connections, which are production's, and it is still never
  *   an end of an edge, never sends mail through the platform and runs no schedule.
+ * - `recorded-connections`: as `own-connections`, with every call to a provider answered from the
+ *   connector recording the environment holds for it and none sent (D-93 Q4). A call its recording has
+ *   no answer for is refused, and so is every call to a provider it holds no recording for.
  */
-export const environmentEffects = z.enum(['none', 'own-connections']);
+export const environmentEffects = z.enum(['none', 'own-connections', 'recorded-connections']);
 export type EnvironmentEffects = z.infer<typeof environmentEffects>;
 
 /**
@@ -141,6 +145,11 @@ export const appEnvironment = z.object({
    */
   peerRecordings: z.array(z.string()).optional(),
   /**
+   * D-93 Q3: the connectors a named environment holds a recording for (`setEnvironmentConnectorRecording`),
+   * by provider. Absent on production, which is never answered from one.
+   */
+  connectorRecordings: z.array(z.string()).optional(),
+  /**
    * D-83 (#3530): the environment of each target app a named environment's calls reach in place of the
    * one of its own name (`setEnvironmentPeerPair`), by target app. Absent on production, which is
    * paired with production alone, and on an environment paired by name only.
@@ -149,14 +158,21 @@ export const appEnvironment = z.object({
   /**
    * D-83 (#3530): the settings a person gave a named environment of its own (`setEnvironmentSetting`),
    * by declared key. Delivered to its scope at once and again on every serve, after anything the app
-   * carries from production (`previewCarry`), so its own value wins. Never a secret or a model choice.
-   * Absent on production, whose settings are each install's, and on an environment given none.
+   * carries from production (`previewCarry`), so its own value wins. Never a secret, which `secrets`
+   * names, or a model choice. Absent on production, whose settings are each install's, and on an
+   * environment given none.
    */
   settings: z.record(z.string(), z.string()).optional(),
+  /**
+   * D-83 (#3530): the declared keys of the secret settings a person gave a named environment of its own.
+   * Names only: the values are held sealed and no read answers one. Delivered as `settings` are. Absent on
+   * production and on an environment given none.
+   */
+  secrets: z.array(z.string()).optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
 
-/** The most settings one named environment holds of its own. */
+/** The most settings one named environment holds of its own, plain and secret counted together. */
 export const ENVIRONMENT_SETTINGS_MAX = 64;
 
 /** The longest value an environment's own setting may hold, in characters. */
@@ -164,10 +180,16 @@ export const ENVIRONMENT_SETTING_VALUE_MAX = 4096;
 
 /**
  * `PUT /verticals/:slug/environments/:name/settings/:key`: the named environment's own value for a
- * setting the app declares (D-83, #3530). Only a declared setting that is neither secret nor a model
- * choice; `DELETE` on the same path stops delivering it.
+ * setting the app declares (D-83, #3530), never a model choice. A setting the served version declares
+ * secret is sealed before it is stored, and the answer says `secret: true`; no read answers its value.
+ * `secret: false` says the caller took the key for a plain setting (a command line whose value the shell
+ * keeps in its history): a key declared secret is then refused, and nothing is stored. `DELETE` on the
+ * same path stops delivering it.
  */
-export const setEnvironmentSettingBody = z.object({ value: z.string().max(ENVIRONMENT_SETTING_VALUE_MAX) });
+export const setEnvironmentSettingBody = z.object({
+  value: z.string().max(ENVIRONMENT_SETTING_VALUE_MAX),
+  secret: z.literal(false).optional(),
+});
 export type SetEnvironmentSettingBody = z.infer<typeof setEnvironmentSettingBody>;
 
 /** The most target apps one environment is paired with an environment of another name for. */

@@ -28,7 +28,7 @@ import {
 import { bindExportBreakRefusal, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
-import { ControlPlaneError, TenantNarrowedControlPlane, type DnsRecordRow, type SnapshotRecord } from './authority.js';
+import { ControlPlaneError, TenantNarrowedControlPlane, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice, type RegisterOidcClientFn } from './auth-wiring.js';
 import { clearAppMcpResources, isSharedIssuer, registerAppMcpResources, type TeamIssuer } from './mcp-resources.js';
@@ -735,7 +735,12 @@ export async function deprovisionApp(
   //    hostname rows an earlier attempt left bound (unbind is itself idempotent).
   if (input.controlPlane) {
     const cur = await input.controlPlane.scopeStatus(input.appScopeId);
-    if (cur && ARCHIVABLE_STATUSES.has(cur.status)) {
+    // A plugin the team's people installed from the studio (D-94) is the exception: archiving it also
+    // turns its sign-in client off, and a repeat finishes what an attempt could not. Before the
+    // hostname goes, since that client still sends people there.
+    const unfinished =
+      cur?.status === 'archived' && (await input.controlPlane.listVerticals()).some((v) => v.slug === cur.vertical && v.builtForScope);
+    if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) {
       await input.controlPlane.archiveScope(input.appScopeId);
     }
     await input.controlPlane.unbindScopeHostnames(input.appScopeId);
@@ -803,10 +808,11 @@ const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
  * script copies wiped, the directory row kept as a tombstone). Archived alone, a deleted
  * app's bytes stayed forever unless a retention window was configured.
  *
- * Connected, the reap asks for the backup (`reapScope` sends `backup: true`), so a plane
- * with no backup store refuses and the data stays intact rather than going unrecoverably.
- * The refusal is thrown after the app is already offline; the archived scope is still
- * listed under the vertical's installs, where Retire finishes the wipe.
+ * Connected, the reap asks for the backup (`reapScope` sends `backup: true`), so a plane that
+ * cannot take one holding the app's data refuses, and the data stays rather than going
+ * unrecoverably. By then the app is offline and off the team's list, so a failure there is not
+ * thrown, which would read as "nothing happened". The answer is why the data is kept and what to
+ * do (`wipeRefusal`), or null where the wipe finished. A second delete tries the wipe again.
  *
  * Only the per-app delete wipes. Deleting a team archives its apps through
  * `deprovisionApp` and leaves the bytes to the tenant reap after its grace window, and
@@ -815,16 +821,24 @@ const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
  * Idempotent: a fork already deleted is no longer listed, and a scope already reaped
  * (or never in the directory) is not reaped again.
  */
-export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<string | null> {
   await deprovisionApp(host, input);
   const { tenantId } = input.node;
   if (input.controlPlane) {
-    for (const fork of await input.controlPlane.listSnapshots(input.appScopeId)) {
-      await input.controlPlane.deleteSnapshot(scopeIdSchema.parse(fork.id));
+    try {
+      for (const fork of await input.controlPlane.listSnapshots(input.appScopeId)) {
+        await input.controlPlane.deleteSnapshot(scopeIdSchema.parse(fork.id));
+      }
+      // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
+      // scope left unarchived (its status could not be read above) is refused by the reap itself.
+      const cur = await input.controlPlane.scopeStatus(input.appScopeId, { strict: true });
+      if (cur && cur.status !== 'reaped') await input.controlPlane.reapScope(input.appScopeId);
+      return null;
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError)) throw e;
+      console.error('dashboard: a deleted app keeps its data', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
+      return wipeRefusal(e, input.appScopeId);
     }
-    const cur = await input.controlPlane.scopeStatus(input.appScopeId);
-    if (cur?.status === 'archived') await input.controlPlane.reapScope(input.appScopeId);
-    return;
   }
   const staff = platformActorId.parse(ulid());
   for (const fork of await host.admin.listScopes(staff, { tenantId })) {
@@ -832,6 +846,7 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
   }
   const cur = await host.admin.getScopeRecord(staff, tenantId, input.appScopeId);
   if (cur?.status === 'archived') await host.admin.reapScope(staff, tenantId, input.appScopeId);
+  return null;
 }
 
 /**

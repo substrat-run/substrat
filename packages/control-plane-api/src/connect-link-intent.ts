@@ -82,8 +82,8 @@ export interface ConnectLinkSendDeps {
   revoke(key: LinkKey): Promise<unknown>;
   /** Does this vertical hold the email-sender capability? As `send-email` asks it. */
   mayEmail(vertical: string): Promise<boolean>;
-  /** Send as the platform's own address. A refusal throws with `status` (and `retryAfter`), as for `send-email`. */
-  sendAsPlatform(mail: { to: string; subject: string; html: string; text: string; fromName?: string }): Promise<EmailSent>;
+  /** Send as the platform's own address, for the app `vertical`. A refusal throws with `status` (and `retryAfter`), as for `send-email`. */
+  sendAsPlatform(mail: { to: string; subject: string; html: string; text: string; fromName?: string }, vertical: string, tenantId?: TenantId): Promise<EmailSent>;
   now?(): Date;
   maxAttempts?: number;
 }
@@ -256,7 +256,7 @@ export function connectLinkSendHandler(deps: ConnectLinkSendDeps): PlatformReque
     const mail = connectLinkMail(payload, minted.url, minted.link.expiresAt);
     let sent: EmailSent;
     try {
-      sent = await deps.sendAsPlatform({ to: payload.to, ...mail, ...(payload.fromName ? { fromName: payload.fromName } : {}) });
+      sent = await deps.sendAsPlatform({ to: payload.to, ...mail, ...(payload.fromName ? { fromName: payload.fromName } : {}) }, ctx.vertical, ctx.tenantId);
     } catch (e) {
       const status = sendFailureStatus(e);
       const failure = attributeFailure(e);

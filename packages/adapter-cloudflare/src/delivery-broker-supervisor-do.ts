@@ -80,6 +80,7 @@ import {
 import { brokerDeliveryLakeStream, brokerLakeStream, pipelineBrokerDeliveryEventSink, pipelineBrokerLakeSink } from './broker-lake.js';
 import { brokerTelemetryDataset } from './broker-telemetry.js';
 import { askControlPlaneToDrain, askControlPlaneToShip, type PlatformBrokerEnv, type ScopeDeliveryRpc } from './delivery-broker-platform.js';
+import { servingScopeStub } from './scope-facet-move.js';
 import { servedBySupervisor } from './scope-facets.js';
 
 /** What the inert broker bundle is: modules as text, and the export `defineDeliveryBrokerFacet` produced. */
@@ -262,7 +263,7 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
     }
     const ns = this.#env.SCOPE;
     if (!ns) throw new Error(`broker supervisor: ${what} refused: no scope namespace is bound`);
-    return ns.get(ns.idFromName(scopeId)) as unknown as ScopeDeliveryRpc;
+    return servingScopeStub<ScopeDeliveryRpc>(ns, scopeId, this.#env.SCOPE_SUPERVISED);
   }
 
   #message(what: string, m: { tenantId?: unknown; scopeId?: unknown } | undefined): { tenantId: string; scopeId: string } {

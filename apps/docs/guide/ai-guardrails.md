@@ -56,7 +56,7 @@ consumers. Composition roots (`server.ts`, `seed.ts`, `worker.ts`) are harness a
 |---|---|
 | **R1** star topology | a published module never imports another `@substrat-run/engine-*` |
 | **R2** no raw access | no `better-sqlite3`, no adapters, no `node:*`, no `cloudflare:workers` — data access is `ctx.sql` only |
-| **R3** no network | module code never calls `fetch()` or imports an HTTP client |
+| **R3** no network | module code never calls `fetch()` or imports an HTTP client. The app's [connector file](/connectors/your-own) calls the `fetch` its context hands it, and never the global one |
 | **R4** spine is sacred | module code never *writes* `_substrat_*` tables (reads are fine — timelines are projections) |
 | **R5** tables private | module code never references another module's tables in SQL |
 | **R6** one clock | time comes from `ctx.now()`, stable for the whole invocation |

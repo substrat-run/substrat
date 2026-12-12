@@ -283,6 +283,8 @@ export interface AppHealthRow {
   lastSweepAt: string | null;
   /** A setting the app cannot run without and does not have (#3462), with its remedy. */
   setup: { setting: 'sign-in'; reason: string; remedy: string } | null;
+  /** The app this one is a plugin of (D-84). Null for an app of its own. */
+  hostScopeId: string | null;
 }
 
 /**

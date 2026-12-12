@@ -43,7 +43,7 @@ const sorted = (o: Record<string, number>) => Object.fromEntries(Object.entries(
 describe('the directory split inventory (K-68)', () => {
   it('lists every transaction site in control-plane-do.ts, per method', () => {
     expect(sorted(inventoried(DIRECTORY_TRANSACTION_SITES))).toEqual(sorted(sitesBy(/\.transactionSync\(|storage\.transaction\(/)));
-    expect(DIRECTORY_TRANSACTION_SITES.reduce((n, r) => n + r.sites, 0)).toBe(56);
+    expect(DIRECTORY_TRANSACTION_SITES.reduce((n, r) => n + r.sites, 0)).toBe(63);
   });
 
   it('lists every caller of writeAndAudit, and of audited and auditedConnectLink', () => {
@@ -51,8 +51,8 @@ describe('the directory split inventory (K-68)', () => {
     expect(sorted(inventoried(AUDITED_CALLERS))).toEqual(sorted(sitesBy(/this\.(audited|auditedConnectLink)\(/)));
   });
 
-  it('splits writeAndAudit’s callers as rfc §7.2 does (19 registry, 21 tenant, 2 lake, 4 crossing), plus step 2’s 4 per-object callers (#3403, #3406) and D-83’s 9 tenant ones (#3530 steps 3, 4 and 6, the peer recordings and pairs, and an environment’s own settings), and K-63’s 1 (#3624), and K-65’s 2 registry ones (#3539), and #3374 (c)’s 1 registry one, and K-67’s 2 tenant ones, and D-88’s 1 crossing one (the serving hold, projected to the edge)', () => {
+  it('splits writeAndAudit’s callers as rfc §7.2 does (19 registry, 21 tenant, 2 lake, 4 crossing), plus step 2’s 4 per-object callers (#3403, #3406), and K-63’s 1 (#3624), and K-65’s 2 registry ones (#3539), and #3374 (c)’s 1 registry one, and K-67’s 2 tenant ones, and D-88’s 1 crossing one (the serving hold, projected to the edge), and K-68’s 1 crossing one (the same hold written apart, tenant by tenant), less the 4 of the two store ledgers and the support sessions, which write in transactions of their own, as D-83’s environments do (step 3e)', () => {
     const by = (lands: string, crossing = 'none') => WRITE_AND_AUDIT_CALLERS.filter((r) => r.lands === lands && r.crossing === crossing).length;
-    expect([by('registry'), by('tenant'), by('lake'), WRITE_AND_AUDIT_CALLERS.filter((r) => r.crossing !== 'none').length, by('both')]).toEqual([19 + 2 + 1, 21 + 9 + 1 + 2, 2, 4 + 1, 4]);
+    expect([by('registry'), by('tenant'), by('lake'), WRITE_AND_AUDIT_CALLERS.filter((r) => r.crossing !== 'none').length, by('both')]).toEqual([19 + 2 + 1 - 1, 21 + 1 + 2 - 4, 2, 4 + 1 + 1, 4]);
   });
 });

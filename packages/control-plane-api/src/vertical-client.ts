@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { DELIVERY_COMPARISON_PATH, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -51,11 +51,13 @@ import type {
   PreviewClientMint,
   PreviewClientRetire,
   ManagedClientEnsure,
+  ManagedClientPause,
   ManagedClientRemove,
   RemovedStudioClient,
   StudioClientEnsure,
   StudioClientRemove,
   EnsuredManagedClient,
+  PausedManagedClient,
   RemovedManagedClient,
   PrincipalId,
   RetiredPreviewClients,
@@ -111,6 +113,7 @@ import {
   PREVIEW_CLIENT_PATH,
   MANAGED_CLIENT_PATH,
   ensuredManagedClient,
+  pausedManagedClient,
   removedManagedClient,
   STUDIO_CLIENT_PATH,
   removedStudioClient,
@@ -181,8 +184,8 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
-import type { CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, ulid, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
+import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -655,6 +658,13 @@ export interface ProvisionInstanceInput {
   tenantHeldPeers?: string[];
   /** #2045: each recorded-off subject's fence, by tuple subject. A vertical that predates it ignores it. */
   switchFences?: Record<string, string>;
+  /**
+   * App contracts step 5b: the directory's live contract bindings to this scope, an empty list
+   * included, gathered by the platform (`switchCarryFor`), never the caller's body. The deployment
+   * converges the scope's bound markers on it and seats each bound contract's offered keys. A
+   * deployment that predates the field strips it and answers no `contractBindings`.
+   */
+  contractBindings?: ContractBindingTo[];
 }
 
 export interface ConfigureInstanceInput {
@@ -694,10 +704,15 @@ export interface ProvisionedInstance {
    * Absent from a deployment that dropped the address, which then opened a first-sign-in window.
    */
   ownerAddressReserved?: true;
+  /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
+   *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
+  contractBindings?: { bound: number; unbound: number };
+  /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
+  seatedContracts?: string[];
 }
 
 /** The ack fields every provision response carries — everything else is `result` material. */
-const PROVISION_ACK_FIELDS = new Set(['tenantId', 'scopeId', 'owner', 'result', 'switchedOff', 'ownerAddressReserved']);
+const PROVISION_ACK_FIELDS = new Set(['tenantId', 'scopeId', 'owner', 'result', 'switchedOff', 'ownerAddressReserved', 'contractBindings']);
 
 /**
  * A deployment's report of what it switched off in the unit (#1742). Read only to audit
@@ -708,6 +723,18 @@ function switchedOffFrom(raw: unknown): { switchedOff?: SwitchedOffInUnit[] } {
   if (raw === undefined) return {};
   const parsed = switchedOffInUnit.array().safeParse(raw);
   return parsed.success ? { switchedOff: parsed.data } : {};
+}
+
+/** App contracts step 5b: what the deployment did with the delivered contract bindings, when it said. */
+function contractBindingsFrom(raw: unknown): { contractBindings?: { bound: number; unbound: number } } {
+  if (raw === undefined) return {};
+  const parsed = contractBindingsApplied.safeParse(raw);
+  return parsed.success ? { contractBindings: parsed.data } : {};
+}
+
+/** The contract bindings a provision or reconcile carried, as its receipt records them. */
+function deliveredContracts(sent: readonly ContractBindingTo[] | undefined): { seatedContracts?: string[] } {
+  return sent?.length ? { seatedContracts: seatedContractsOf(sent) } : {};
 }
 
 /** #2185: the reconcile's count of retirements left open, kept only when it is one (a whole number, 0 or more). */
@@ -789,6 +816,13 @@ export interface ReconcileInstanceInput {
    * built before the field ignores it and refuses too.
    */
   ownerless?: 'seat';
+  /**
+   * D-83: the scope is a named environment's, given connections of its own (`isOwnEnvironmentScope`).
+   * Beside `ownerless`, a vertical that keeps an owner of record and finds none for it seats it
+   * ownerless too, and either seat projects `connectionKeys`, answering `sealingKeys`. Never set for
+   * an install. A vertical built before the field strips it: 409 with a record kept, no keys without.
+   */
+  environment?: true;
   /** Of `switchedOff`, the modules held only by a tenant-level grant (#1823) — as at provision. */
   tenantHeld?: ModuleId[];
   /** #2029: the recorded-off peers, and those held only by a tenant grant — as at provision. */
@@ -803,6 +837,13 @@ export interface ReconcileInstanceInput {
    * name the version, and then nothing is reconciled. A vertical that predates it ignores it.
    */
   entityGrants?: EntityGrantShape[];
+  /**
+   * App contracts step 5b: the directory's live contract bindings to this scope, an empty list
+   * included, gathered by the platform (`switchCarryFor`), never the caller's body. The deployment
+   * converges the scope's bound markers on it and seats each bound contract's offered keys. A
+   * deployment that predates the field strips it and answers no `contractBindings`.
+   */
+  contractBindings?: ContractBindingTo[];
 }
 
 /**
@@ -851,6 +892,16 @@ export interface ReconciledInstance {
    * answer that does not parse: both read as unknown (`reconcileOutcomeOf`).
    */
   boundShapeTypes?: string[];
+  /**
+   * D-83: with `environment` and an ownerless seat, how many of `connectionKeys` the scope now holds.
+   * Absent from a full reconcile, which projects them, and from a deployment that predates the field.
+   */
+  sealingKeys?: number;
+  /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
+   *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
+  contractBindings?: { bound: number; unbound: number };
+  /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
+  seatedContracts?: string[];
 }
 
 export class VerticalClient {
@@ -906,6 +957,8 @@ export class VerticalClient {
       ...(result ? { result } : {}),
       ...switchedOffFrom(body['switchedOff']),
       ...(body['ownerAddressReserved'] === true ? { ownerAddressReserved: true as const } : {}),
+      ...contractBindingsFrom(body['contractBindings']),
+      ...deliveredContracts(input.contractBindings),
     };
   }
 
@@ -983,11 +1036,12 @@ export class VerticalClient {
    * idempotent provision. Entitlements are re-gathered and re-delivered exactly as at provision.
    */
   async reconcileInstance(input: ReconcileInstanceInput): Promise<ReconciledInstance> {
-    const { switchedOff, retirementsLeftOpen, boundShapeTypes, ...ack } = await this.postInternal<
-      Omit<ReconciledInstance, 'switchedOff' | 'retirementsLeftOpen' | 'boundShapeTypes'> & {
+    const { switchedOff, retirementsLeftOpen, boundShapeTypes, contractBindings, ...ack } = await this.postInternal<
+      Omit<ReconciledInstance, 'switchedOff' | 'retirementsLeftOpen' | 'boundShapeTypes' | 'contractBindings'> & {
         switchedOff?: unknown;
         retirementsLeftOpen?: unknown;
         boundShapeTypes?: unknown;
+        contractBindings?: unknown;
       }
     >('/internal/reconcile', input, 'reconcile');
     return {
@@ -995,6 +1049,8 @@ export class VerticalClient {
       ...switchedOffFrom(switchedOff),
       ...retirementsLeftOpenFrom(retirementsLeftOpen),
       ...boundShapeTypesFrom(boundShapeTypes),
+      ...contractBindingsFrom(contractBindings),
+      ...deliveredContracts(input.contractBindings),
     };
   }
 
@@ -1970,6 +2026,11 @@ export class VerticalClient {
     return this.previewClientCall('POST', MANAGED_CLIENT_PATH, input, ensuredManagedClient, 'managed-client ensure', input.scopeId, 'managed clients (#3261)');
   }
 
+  /** Pause the client while its app is archived, or resume it (D-94). */
+  async pauseManagedClient(input: ManagedClientPause): Promise<PausedManagedClient> {
+    return this.previewClientCall('PATCH', MANAGED_CLIENT_PATH, input, pausedManagedClient, 'managed-client pause', input.scopeId, 'paused clients (D-94)');
+  }
+
   async removeManagedClient(input: ManagedClientRemove): Promise<RemovedManagedClient> {
     return this.previewClientCall('DELETE', MANAGED_CLIENT_PATH, input, removedManagedClient, 'managed-client remove', input.scopeId, 'managed clients (#3261)');
   }
@@ -1989,7 +2050,7 @@ export class VerticalClient {
   }
 
   private async previewClientCall<T>(
-    method: 'POST' | 'DELETE',
+    method: 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
@@ -2795,11 +2856,14 @@ export class VerticalClient {
    * Asks for what the read stepped over too (#1636, `withSkipped=1`), and takes either
    * answer: a vertical deployed before that parameter ignores it and sends the bare array,
    * which reads as a read that said nothing about skips — never as one that skipped none.
+   * The same holds for `offset` (#4479): a vertical that predates it reads from the start and
+   * echoes nothing, and the drain stops stepping rather than count the first rows twice.
    */
-  async undrainedEvents(scopeId: ScopeId, limit: number): Promise<UndrainedEvents> {
+  async undrainedEvents(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents> {
     const answer = await this.getInternal<DrainedEvent[] | UndrainedRead>(
       `/internal/undrained-events?scopeId=${encodeURIComponent(scopeId)}` +
-        `&limit=${encodeURIComponent(String(limit))}&withSkipped=1`,
+        `&limit=${encodeURIComponent(String(limit))}&withSkipped=1` +
+        (offset ? `&offset=${encodeURIComponent(String(offset))}` : ''),
     );
     return Array.isArray(answer) ? answer : undrainedEventsOf(answer);
   }
@@ -2916,16 +2980,17 @@ export class VerticalClient {
   }
 
   /**
-   * The Durable Object id this deployment derives for a scope (#3316), for the directory's
-   * scope-object ledger. A deployment built before the route answers 501 or 404, which throws; a
+   * The Durable Object ids this deployment derives for a scope (#3316), for the directory's
+   * scope-object ledger: one, or two in an app that runs both scope classes (#3466). A deployment built before the route answers 501 or 404, which throws; a
    * 200 without a 64-hex id is a wire disagreement and throws too, so no wrong id is recorded.
    */
-  async scopeObjectId(scopeId: ScopeId): Promise<string> {
-    const answer = await this.getInternal<{ objectId?: unknown }>(`/internal/scope-object-id?scopeId=${encodeURIComponent(scopeId)}`);
-    if (typeof answer.objectId !== 'string' || !/^[0-9a-f]{64}$/.test(answer.objectId)) {
+  async scopeObjectIds(scopeId: ScopeId): Promise<string[]> {
+    const answer = await this.getInternal<{ objectId?: unknown; supervisedObjectId?: unknown }>(`/internal/scope-object-id?scopeId=${encodeURIComponent(scopeId)}`);
+    const ids = [answer.objectId, ...(answer.supervisedObjectId === undefined ? [] : [answer.supervisedObjectId])];
+    if (!ids.every((id): id is string => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id))) {
       throw new ControlPlaneError(502, `app answered scope-object-id without an object id for scope ${scopeId}`);
     }
-    return answer.objectId;
+    return ids;
   }
 
   /**

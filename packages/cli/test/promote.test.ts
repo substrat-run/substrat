@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MigrationDiff, PermissionRegistry } from '@substrat-run/contracts';
-import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, reviewToken, waitingLine } from '../src/promote.js';
+import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
 
 /**
  * `substrat promote` refusing with the two diffs (#1677), not only the digests. The plane is
@@ -238,6 +238,31 @@ describe('the diff formatters', () => {
     expect(formatRegistryDiff(delegating([todo(['desk:read'])]), reg(), true)).toEqual(['- delegation todo may no longer act for a person here']);
   });
 
+  it('formatRegistryDiff: an offered contract is itemised by operations and keys, since an app bound for it acts here (app contracts §6)', () => {
+    const offering = (operations: string[], permissions: string[]) =>
+      ({ ...reg(), offers: [{ contract: '@desk/tickets@1', operations, permissions, declaredBy: ['desk'] }] }) as unknown as PermissionRegistry;
+    expect(formatRegistryDiff(reg(), offering(['desk/list'], ['desk:read']), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call desk/list here, holding desk:read',
+    ]);
+    expect(formatRegistryDiff(offering(['desk/list'], ['desk:read']), offering(['desk/list', 'desk/new'], ['desk:new', 'desk:read']), true)).toEqual([
+      '~ offer an app bound for @desk/tickets@1: now also calls desk/new; now also holds desk:new',
+    ]);
+    expect(formatRegistryDiff(offering(['desk/list'], ['desk:read']), reg(), true)).toEqual([
+      '- offer @desk/tickets@1 is no longer offered: an app bound for it may no longer call here',
+    ]);
+  });
+
+  it('formatRegistryDiff: an offer that names no operation says the app may call nothing, and prints an operation name\'s controls as marks', () => {
+    const offering = (operations: string[]) =>
+      ({ ...reg(), offers: [{ contract: '@desk/tickets@1', operations, permissions: [], declaredBy: ['desk'] }] }) as unknown as PermissionRegistry;
+    expect(formatRegistryDiff(reg(), offering([]), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call nothing here, holding no key',
+    ]);
+    expect(formatRegistryDiff(reg(), offering(['desk/list\u001b[2J\nFAKE']), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call desk/list<U+001B>[2J<U+000A>FAKE here, holding no key',
+    ]);
+  });
+
   // Copilot on #1766: the digest hashes the whole registry, the diff itemises keys, roles and
   // grant shapes. A change in anything else must never print as "none".
   const withExports = (type: string) =>
@@ -461,5 +486,37 @@ describe('substrat promote — the acknowledgement answers the review it printed
     for (const bad of ['', D1, `v1:${D1.slice(1)}`, `v1:${D1.toUpperCase()}`, `:${D1}`, 'v1:']) {
       expect(parseReviewToken(bad)).toBeNull();
     }
+  });
+});
+
+describe('substrat promote — a safety copy that failed (K-79)', () => {
+  const REFUSED = 'nothing was changed: the safety copy of install s1 could not be taken (the copy holds no tables). Try again';
+
+  it('prints why, and the same promote without the copy; no diff is read, since none is in question', async () => {
+    const bodies: unknown[] = [];
+    const seen = plane({ refusal: REFUSED, migrations: diff(), reason: 'pre_promote_copy_failed', bodies });
+    const digest = 'a'.repeat(64);
+    const acknowledge = { migrationChange: true, exportBreak: true, review: { base: 'v1', digest } };
+    const refused = promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge });
+    await expect(refused).rejects.toThrow(REFUSED);
+    await expect(refused).rejects.toThrow(
+      `to release it without a copy:\n  substrat promote desk --version v2 --ack-migrations --ack-export-break --review v1:${digest} --without-copy`,
+    );
+    // It waits on nobody's reading of a diff, so it does not point at the pane that shows them.
+    await expect(refused).rejects.not.toThrow('waiting for a person');
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a release says which copies it took and when each ends', () => {
+    expect(safetyCopyLines({
+      safetyCopies: [
+        { kind: 'backup', scopeId: 's1', capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: '2027-01-10T10:00:00.000Z' },
+        { kind: 'snapshot', scopeId: 's2', snapshotScopeId: 'f2', expiresAt: '2027-01-10T10:00:00.000Z' },
+      ],
+    })).toEqual([
+      '  copied install s1 before the release: backup 2026-12-11T10:00:00.000Z, kept until 2027-01-10',
+      '  copied install s2 before the release: snapshot f2, kept until 2027-01-10',
+    ]);
+    expect(safetyCopyLines({})).toEqual([]);
   });
 });

@@ -34,6 +34,16 @@ import {
 } from '@substrat-run/kernel';
 import { expectAnswered, expectSettledUnknown, withRefusedOutcome, type AdminRowFault } from './switch-audit-fault.js';
 import { testOperations } from './test-operations.js';
+import {
+  ACCOUNTS_SQL,
+  ACCOUNT_COPIES_SQL,
+  ACCOUNT_EVENTS,
+  ACCOUNT_LIST,
+  accountCopyOperations,
+  accountImports,
+  accountOperations,
+  entityCopyCases,
+} from './entity-copy.js';
 import { heldMigrations } from './held-migrations.js';
 import { fixtureVersion } from './fixture-version.js';
 
@@ -70,6 +80,7 @@ export const crmExportModManifest = moduleManifest.parse({
       // #1705 PR 2: not exported. Its local consumer answers with an exported type, which is
       // how the kick's signal is shown to count a consumer's emit in the invoke's tail.
       { type: 'crm.customer-flagged', schemaVersion: 1 },
+      ...ACCOUNT_EVENTS.map((type) => ({ type, schemaVersion: 1 })),
     ],
     consumes: [
       { from: BOARD_VERTICAL, type: 'board.association-linked', schemaVersion: 1 },
@@ -78,6 +89,7 @@ export const crmExportModManifest = moduleManifest.parse({
     exports: [
       { type: 'crm.customer-created', schemaVersion: 1, readPermission: 'customer:read' },
       { type: 'crm.customer-touched', schemaVersion: 1, readPermission: 'customer:read' },
+      ...ACCOUNT_EVENTS.map((type) => ({ type, schemaVersion: 1, readPermission: 'customer:read' })),
     ],
   },
   // #1706's grant, used for both directions of the edge. board holds `customer:read` here,
@@ -86,6 +98,7 @@ export const crmExportModManifest = moduleManifest.parse({
   peers: [{ vertical: BOARD_VERTICAL, operations: [], permissions: ['customer:read', 'customer:write'] }],
   migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
   attachmentTargets: [],
+  lists: [ACCOUNT_LIST],
   entitlementKey: 'crm-export',
 });
 
@@ -170,13 +183,14 @@ const crmFlag: OperationHandler<{ id: string }, void> = async (ctx, input) => {
 
 export const crmExportMod: ModuleRegistration = {
   manifest: crmExportModManifest,
-  migrations: [{ version: '0001-init', sql: 'CREATE TABLE crm_customers (id TEXT PRIMARY KEY, name TEXT NOT NULL)' }],
+  migrations: [{ version: '0001-init', sql: `CREATE TABLE crm_customers (id TEXT PRIMARY KEY, name TEXT NOT NULL); ${ACCOUNTS_SQL}` }],
   ...testOperations({
     'crm/create': crmCreate as OperationHandler<never, unknown>,
     'crm/note': crmNote as OperationHandler<never, unknown>,
     'crm/touch': crmTouch as OperationHandler<never, unknown>,
     'crm/create-then-fail': crmCreateThenFail as OperationHandler<never, unknown>,
     'crm/flag': crmFlag as OperationHandler<never, unknown>,
+    ...accountOperations,
   }),
   consumers: {
     // In the invoke's post-commit tail: an exported type committed by a consumer, not the operation.
@@ -230,6 +244,7 @@ export const boardImportModManifest = moduleManifest.parse({
       // crm emits this and does not export it. Declaring it must not be enough to receive it.
       { from: CRM_VERTICAL, type: 'crm.customer-noted', schemaVersion: 1 },
       { from: CRM_VERTICAL, type: 'crm.customer-touched', schemaVersion: 1 },
+      ...ACCOUNT_EVENTS.map((type) => ({ from: CRM_VERTICAL, type, schemaVersion: 1 })),
     ],
     exports: [{ type: 'board.association-linked', schemaVersion: 1, readPermission: 'association:read' }],
   },
@@ -297,12 +312,14 @@ export const boardImportMod: ModuleRegistration = {
       sql: `
         CREATE TABLE board_associations (crm_id TEXT PRIMARY KEY, name TEXT NOT NULL, updated_at TEXT, updated_by TEXT);
         CREATE TABLE board_noted (event_id TEXT PRIMARY KEY);
+        ${ACCOUNT_COPIES_SQL}
       `,
     },
   ],
   ...testOperations({
     'board/read': boardRead as OperationHandler<never, unknown>,
     'board/note-member': boardNoteMember as OperationHandler<never, unknown>,
+    ...accountCopyOperations,
   }),
   consumers: {
     // #1757: fails quoting the subject, so its delivery row holds the subject's id as text.
@@ -312,6 +329,7 @@ export const boardImportMod: ModuleRegistration = {
   },
   imports: {
     [CRM_VERTICAL]: {
+      ...accountImports,
       'crm.customer-created': async (ctx, event) => {
         assertAllowed(await ctx.check(key('association:sync')));
         const c = customerCreated.parse(event.payload);
@@ -504,8 +522,7 @@ export function verticalEventsContractSuite(
     const board = async (t: TenantId, s: ScopeId): Promise<BoardView> =>
       (await (await fx.consumer.getScope(reader, t, s)).invoke('board/read', undefined)) as BoardView;
 
-    /** `homeScopeEnds`: the K-64 setting (#3625), off unless a case turns it on. */
-    const sweep = async (opts: { homeScopeEnds?: boolean } = {}): Promise<{ report: PlatformSweepReport; runs: SweepRunInput[] }> => {
+    const sweep = async (): Promise<{ report: PlatformSweepReport; runs: SweepRunInput[] }> => {
       const runs: SweepRunInput[] = [];
       const report = await runPlatformSweep(fx.consumer, {
         actor: staff,
@@ -518,7 +535,7 @@ export function verticalEventsContractSuite(
         reconcileMigrations: false,
         runSchedules: false,
         recordSweepRun: (e) => runs.push(e),
-        crossVertical: { reach, ...opts },
+        crossVertical: { reach },
       });
       return { report, runs };
     };
@@ -688,6 +705,51 @@ export function verticalEventsContractSuite(
         limit: 100,
       });
       expect(direct).toMatchObject({ events: [], withheld: [], unexported: [{ type: 'crm.customer-noted', schemaVersion: 1 }] });
+    });
+
+    it('each event names the number of the last one before it this receiver was due (K-75)', async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      await install(t, BOARD_VERTICAL);
+      const id = await create(t, p, 'Numbered');
+      await crm(t, p, 'crm/note', { id }); // not exported: never due
+      await crm(t, p, 'crm/touch', { id });
+      const kept = await create(t, p, 'A Person', { pii: 'direct' }); // due, and withheld
+      await crm(t, p, 'crm/touch', { id: kept });
+
+      const created = { type: 'crm.customer-created', schemaVersion: 1 };
+      const touched = { type: 'crm.customer-touched', schemaVersion: 1 };
+      const sequences = async (wants: (typeof created)[], due?: string[] | null) =>
+        (
+          await fx.producer.admin.readExportedEvents(staff, t, p, {
+            consumer: BOARD_VERTICAL,
+            after: null,
+            wants,
+            limit: 100,
+            ...(due === undefined ? {} : { due }),
+          })
+        ).events.map((e) => e.sequence);
+      expect(await sequences([created, touched])).toEqual([
+        { number: 1, previous: null },
+        { number: 3, previous: 1 },
+        { number: 2, previous: 1 },
+      ]);
+      // A receiver of the one type was due nothing before it. The relay reads one type and says the rest.
+      expect((await sequences([touched]))[0]).toEqual({ number: 3, previous: null });
+      expect((await sequences([touched], [created.type, touched.type]))[0]).toEqual({ number: 3, previous: 1 });
+      expect(await sequences([touched], null)).toEqual([undefined, undefined]);
+    });
+
+    entityCopyCases({
+      installed: async () => {
+        const t = await newTenant();
+        return { t, crm: await install(t, CRM_VERTICAL), board: await install(t, BOARD_VERTICAL) };
+      },
+      crm,
+      board: async (t, s, op, input) => (await fx.consumer.getScope(reader, t, s)).invoke(op, input),
+      deliver: async () => void (await sweep()),
+      replay: (t, s) => lever(t, s, replay(null)),
+      erase: (t, s, person) => fx.producer.admin.shredSubject(staff, t, s, dataSubjectId.parse(person)),
     });
 
     it('only piiClass none crosses: a classified instance is withheld, named at the consumer, never carried', async () => {
@@ -1151,23 +1213,15 @@ export function verticalEventsContractSuite(
       await expect(lever(t, c, skip('now'))).resolves.toMatchObject({ source: { vertical: CRM_VERTICAL } });
     });
 
-    it('the lever moves no edge with two installs at either end, the home scope included: the sweep runs none (#3625)', async () => {
-      // A peer call reaches the home scope among several installs; an edge does not, and the lever
-      // reads the sweep's rule, so a move is never recorded on an edge no pass runs.
+    it('among several installs the lever moves the edge between the home scopes, and no second install (K-64, #3625)', async () => {
       const t = await newTenant();
+      const homeCrm = await install(t, CRM_VERTICAL);
       await install(t, CRM_VERTICAL);
-      await install(t, CRM_VERTICAL);
-      const c = await install(t, BOARD_VERTICAL);
-      expect(String(await refusal(lever(t, c, skip('now'))))).toMatch(/more than one primary instance of/);
-      expect((await fx.consumer.admin.importState(staff, t, c)).cursors).toEqual([]);
-
-      const u = await newTenant();
-      await install(u, CRM_VERTICAL);
-      const consumers = [await install(u, BOARD_VERTICAL), await install(u, BOARD_VERTICAL)];
-      for (const cu of consumers) {
-        expect(String(await refusal(lever(u, cu, skip('now'))))).toMatch(/not its tenant's one primary instance/);
-        expect((await fx.consumer.admin.importState(staff, u, cu)).cursors).toEqual([]);
-      }
+      const homeBoard = await install(t, BOARD_VERTICAL);
+      const second = await install(t, BOARD_VERTICAL);
+      expect(String(await refusal(lever(t, second, skip('now'))))).toMatch(/not its tenant's home scope of/);
+      expect((await fx.consumer.admin.importState(staff, t, second)).cursors).toEqual([]);
+      await expect(lever(t, homeBoard, skip('now'))).resolves.toMatchObject({ source: { vertical: CRM_VERTICAL, scopeId: homeCrm } });
     });
 
     it('a replay without its acknowledgement never reaches the store', async () => {
@@ -1291,11 +1345,11 @@ export function verticalEventsContractSuite(
 
     // -- edge health (#1705 PR 3) --------------------------------------------------------------
 
-    const health = (t: TenantId, override: Partial<CrossVerticalReach> = {}, opts: { homeScopeEnds?: boolean } = {}) =>
+    const health = (t: TenantId, override: Partial<CrossVerticalReach> = {}) =>
       crossVerticalHealth(fx.consumer, {
         actor: staff,
         tenantId: t,
-        crossVertical: { reach: { ...reach, ...override }, ...opts },
+        crossVertical: { reach: { ...reach, ...override } },
         ...(fx.door ? { door: fx.door } : {}),
       });
     const healthOf = async (t: TenantId, c: ScopeId, override: Partial<CrossVerticalReach> = {}) =>
@@ -1904,7 +1958,7 @@ export function verticalEventsContractSuite(
       expect((await board(t, c)).associations.map((r) => r.crm_id)).toEqual([one, two]);
     });
 
-    it('a fork is neither read nor fed, and two primary installs are refused rather than guessed between', async () => {
+    it('a fork is neither read nor fed, and a second install takes nothing from the home scope', async () => {
       const t = await newTenant();
       const p = await install(t, CRM_VERTICAL);
       const c = await install(t, BOARD_VERTICAL);
@@ -1916,18 +1970,15 @@ export function verticalEventsContractSuite(
       expect(into(first.report, c)).toMatchObject({ state: 'delivered', producer: { scopeId: p } });
       expect((await board(t, c)).associations.map((r) => r.name)).toEqual(['Before the fork']);
 
-      // A SECOND primary crm install: which one is "the" CRM is now a choice nobody made.
+      // A second crm install changes no end: the first stays the home scope (K-64).
       await install(t, CRM_VERTICAL);
       await create(t, p, 'After the second install');
       const { report } = await sweep();
-      expect(into(report, c)).toMatchObject({
-        state: 'unresolved',
-        reason: expect.stringContaining(`more than one primary instance of '${CRM_VERTICAL}'`),
-      });
-      expect((await board(t, c)).associations).toHaveLength(1);
+      expect(into(report, c)).toMatchObject({ state: 'delivered', delivered: 1, producer: { scopeId: p } });
+      expect((await board(t, c)).associations).toHaveLength(2);
     });
 
-    it("with homeScopeEnds, an edge's ends are the home scope among several installs, as a peer call's are (K-64, #3625)", async () => {
+    it("an edge's ends are the home scope among several installs, as a peer call's are (K-64, #3625)", async () => {
       const t = await newTenant();
       // The earliest live install of each app is its home scope.
       const homeCrm = await install(t, CRM_VERTICAL);
@@ -1937,7 +1988,7 @@ export function verticalEventsContractSuite(
       await create(t, homeCrm, 'From the home crm');
       await create(t, secondCrm, 'From the second crm');
 
-      const { report } = await sweep({ homeScopeEnds: true });
+      const { report } = await sweep();
       expect(into(report, homeBoard)).toMatchObject({ state: 'delivered', delivered: 1, producer: { scopeId: homeCrm } });
       expect((await board(t, homeBoard)).associations.map((r) => r.name)).toEqual(['From the home crm']);
       // The second install is no end: the producer's grant names the app, whose home scope takes its events.
@@ -1945,10 +1996,21 @@ export function verticalEventsContractSuite(
       expect((await board(t, secondBoard)).associations).toEqual([]);
     });
 
+    it('with the home scope suspended, the one other active install is the end, as a peer call answers it (K-64)', async () => {
+      const t = await newTenant();
+      const home = await install(t, CRM_VERTICAL);
+      const other = await install(t, CRM_VERTICAL);
+      const b = await install(t, BOARD_VERTICAL);
+      await create(t, other, 'From the other crm');
+      await hostFor(CRM_VERTICAL).admin.suspendScope(staff, t, home);
+      const { report } = await sweep();
+      expect(into(report, b)).toMatchObject({ state: 'delivered', producer: { scopeId: other } });
+    });
+
     it.each([
       ['producer', CRM_VERTICAL],
       ['consumer', BOARD_VERTICAL],
-    ])('with homeScopeEnds, a suspended home scope of the %s is not stood in for by a later install (K-64, #3625)', async (_end, app) => {
+    ])('a suspended home scope of the %s is not stood in for where several others are active (K-64, #3625)', async (_end, app) => {
       const t = await newTenant();
       const home = await install(t, app);
       const later = [await install(t, app), await install(t, app)];
@@ -1958,9 +2020,9 @@ export function verticalEventsContractSuite(
       await hostFor(app).admin.suspendScope(staff, t, home);
 
       // Two installs are active and neither is the home scope: the edge waits, in the pass and in the view.
-      const waits = { state: 'unresolved', reason: expect.stringContaining(`more than one primary instance of '${app}'`) };
-      const { report } = await sweep({ homeScopeEnds: true });
-      const seen = await health(t, {}, { homeScopeEnds: true });
+      const waits = { state: 'unresolved', reason: expect.stringContaining(`'${app}' has several installs and no active home scope`) };
+      const { report } = await sweep();
+      const seen = await health(t);
       for (const b of boards) {
         expect(into(report, b)).toMatchObject(waits);
         expect(seen.edges.find((e) => e.consumer.scopeId === b)).toMatchObject(waits);

@@ -389,7 +389,7 @@ describe('dual, a call to the internal surface', () => {
     expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', reason: null, legacy: 'valid' });
   });
 
-  it('the same call with no valid legacy credential beside it goes on as it came, and the vertical’s own gate refuses it', async () => {
+  it('the same call with no valid legacy credential beside it reaches the vertical as the envelope proved it, still counted as the fault (K-58 step 7)', async () => {
     for (const [legacy, credential] of [
       [{}, 'absent'],
       [{ [PLATFORM_SECRET_HEADER]: 'wrong' }, 'invalid'],
@@ -398,10 +398,14 @@ describe('dual, a call to the internal surface', () => {
       const body = JSON.stringify({ scopeId: SCOPE });
       const headers = { ...legacy, ...(await callEnvelope(PROVISION, body, { tenantId: TENANT, scopeId: SCOPE })) };
       const res = await g.fetch(new Request(PROVISION, { method: 'POST', headers, body }), envOf('dual'));
-      expect(res.status).toBe(403);
-      expect(await res.text()).toBe('not a platform call');
-      expect(g.seen).toHaveLength(1);
-      expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', legacy: credential });
+      expect(res.status, credential).toBe(200);
+      expect(await bodyOf(res)).toBe(body);
+      // Handed the script's own value, never the one it came with.
+      expect(g.seen[0]!.headers.get(PLATFORM_SECRET_HEADER)).toBe(CALL_VALUE);
+      expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', legacy: credential, tenantId: TENANT, scopeId: SCOPE });
+      const signedOnly = gated();
+      expect((await signedOnly.fetch(new Request(PROVISION, { method: 'POST', headers, body }), envOf('signed-only'))).status).toBe(503);
+      expect(signedOnly.seen).toEqual([]);
     }
   });
 
@@ -633,15 +637,20 @@ describe('dual, a call to the internal surface', () => {
       expect(signedOnly.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store' });
     });
 
-    it('a seam with no store, beside no valid legacy credential, hands the call on as it came, to the vertical’s own gate', async () => {
+    it('a script holding values of its own whose record claims a store but whose bundle registers no host (an app with no kernel scope host) is still reached on a proven call', async () => {
+      // The seam answers no store, as it does for a bundle that carries the host's code and never registers it.
       const g = gated({ nonceCache: () => undefined });
       const body = '{"x":1}';
-      const headers = { [PLATFORM_SECRET_HEADER]: 'wrong', ...(await callEnvelope(PROVISION, body, { tenantId: TENANT, scopeId: SCOPE })) };
-      const request = new Request(PROVISION, { method: 'POST', headers, body });
-      const res = await g.fetch(request, envOf('dual'));
-      expect(res.status).toBe(403);
-      expect(await res.text()).toBe('not a platform call');
+      // The control plane presents the shared value; the script holds a value of its own.
+      const headers = { [PLATFORM_SECRET_HEADER]: 'shared-value', ...(await callEnvelope(PROVISION, body, { tenantId: TENANT, scopeId: SCOPE })) };
+      const res = await g.fetch(new Request(PROVISION, { method: 'POST', headers, body }), envOf('dual'));
+      expect(res.status).toBe(200);
+      expect(g.seen[0]!.headers.get(PLATFORM_SECRET_HEADER)).toBe(CALL_VALUE);
       expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', legacy: 'invalid' });
+      // Without an envelope it proved, the shared value alone reaches nothing.
+      const bare = gated({ nonceCache: () => undefined });
+      const refused = await bare.fetch(new Request(PROVISION, { method: 'POST', headers: { [PLATFORM_SECRET_HEADER]: 'shared-value' }, body }), envOf('dual'));
+      expect(refused.status).toBe(403);
     });
   });
 
@@ -928,7 +937,7 @@ describe('time, and the counter, as the gate holds them', () => {
     expect(noSeam.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', reason: null });
   });
 
-  it('gives a nonce claim one second by default, and no longer', async () => {
+  it('gives a nonce claim five seconds by default, and no longer', async () => {
     let reached!: () => void;
     const claimed = new Promise<void>((resolve) => (reached = resolve));
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -944,7 +953,7 @@ describe('time, and the counter, as the gate holds them', () => {
       expect(settled).toBe(true);
       expect((await pending).status).toBe(503);
       expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-      expect(WIRE_CLAIM_TIMEOUT_MS).toBe(1000);
+      expect(WIRE_CLAIM_TIMEOUT_MS).toBe(5000);
     } finally {
       vi.useRealTimers();
     }

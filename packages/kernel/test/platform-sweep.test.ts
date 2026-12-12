@@ -12,6 +12,7 @@ import {
   installsReconciledOf,
   type InstallsReconciled,
 } from '../src/install-receipts.js';
+import { UNDRAINED_SCAN_FACTOR } from '../src/outbox-event.js';
 import { outboxPruneDue } from '../src/outbox-prune.js';
 import { isPrimaryScope, runningVersionOf } from '../src/scope-identity.js';
 import { exportBreakRefusal, exportBreaksOf, isExportBreakRefusal, isExportBreakUnjudged } from '../src/export-break.js';
@@ -161,13 +162,13 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
   const sweep = (
     host: ScopeHost,
     fn: (t: unknown, s: unknown, expected?: unknown) => Promise<Answer>,
-    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'concurrency'> = {},
+    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'provisionReconcileOwner' | 'concurrency'> = {},
   ) => sweepAs(host, async (t, s, e) => (await fn(t, s, e)) ?? DONE, extra);
 
   const sweepAs = (
     host: ScopeHost,
     fn: (t: unknown, s: unknown, expected?: unknown) => Promise<Answer>,
-    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'concurrency'> = {},
+    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'provisionReconcileOwner' | 'concurrency'> = {},
   ) =>
     runPlatformSweep(host, {
       actor: ACTOR,
@@ -347,6 +348,30 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
     const restored = await sweep(host, async () => undefined);
     expect(marked.slice(3)).toEqual([{ id: left.id, versionId: 'v2' }]);
     expect(restored.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
+  });
+
+  it('hands its window to the owner when one is set, reconciling nothing, and reports a handoff that failed', async () => {
+    const behind: FakeScope[] = [1, 2, 3].map(() => ({ id: sid(), tenantId: T, vertical: 'acme', verticalVersionId: 'v2', provisionedVersionId: 'v1' }));
+    const { host, marked } = hostWithScopes(behind);
+    const never = async () => {
+      throw new Error('the pass must not reconcile what it handed over');
+    };
+    const handed: string[] = [];
+    const report = await sweep(host, never, {
+      provisionReconcileBatch: 2,
+      provisionReconcileOwner: { handOver: async (installs) => (handed.push(...installs.map((i) => i.scopeId)), 0) },
+    });
+    expect(handed).toHaveLength(2);
+    expect(report.provisionReconcile).toEqual({ ...tally({ behind: 3, reconciled: 0, failed: 0 }), deferred: 1, handedOver: 2 });
+
+    const failed = await sweep(host, never, { provisionReconcileOwner: { handOver: async () => { throw new Error('unreachable'); } } });
+    expect(failed.errors).toEqual([expect.objectContaining({ kind: 'provision-reconcile', error: 'unreachable' })]);
+    expect(failed.provisionReconcile).toMatchObject({ handedOver: 0, failed: 3 });
+    // One tenant's object out of reach: the rest still count as handed over.
+    const partly = await sweep(host, never, { provisionReconcileOwner: { handOver: async () => 1 } });
+    expect(partly.provisionReconcile).toEqual({ ...tally({ behind: 3, reconciled: 0, failed: 1 }), handedOver: 2 });
+    expect(partly.errors).toHaveLength(1);
+    expect(marked).toEqual([]);
   });
 
   /**
@@ -2390,6 +2415,21 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(report.errors).toEqual([]);
   });
 
+  it('stamps every event but the one the sink refused, and counts it as skipped', async () => {
+    const scope = sid();
+    const [first, unfit, behind] = [drained(scope), drained(scope), drained(scope)];
+    const h = eventHost(scope, () => [first, unfit, behind]);
+    const sinkRefusing = (refused: string[]) => ({ ...h, eventSink: { ship: async () => ({ ref: 'lake', refused }) } });
+    const skipped = (...eventIds: string[]) => [{ tenantId: T, scopeId: scope, count: eventIds.length, eventIds }];
+
+    expect((await sweep(sinkRefusing([unfit!.id]))).eventDrain).toMatchObject({ shipped: 2, skipped: skipped(unfit!.id) });
+    expect(h.marked).toEqual([[first!.id, behind!.id]]);
+
+    const all = [first!.id, unfit!.id, behind!.id];
+    expect((await sweep(sinkRefusing(all))).eventDrain).toMatchObject({ shipped: 0, skipped: skipped(...all) });
+    expect(h.marked).toHaveLength(1);
+  });
+
   it('K-69 check mode: leaves a young batch to its scope, ships one its wake missed', async () => {
     const scope = sid();
     const graceMs = 60 * 60_000;
@@ -2436,13 +2476,81 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(await run(3)).toEqual({ scopes: 1, shipped: 2, incomplete: 0 });
     expect(calls).toEqual(['resume true']);
 
+    // Still a full batch when the sink refuses one event of it: the rest behind it is handed over.
+    const ship = h.eventSink.ship;
+    h.eventSink.ship = (async (...args: Parameters<typeof ship>) => ({ ...(await ship(...args)), refused: [batch[0]!.id] })) as never;
+    expect(await run(2)).toMatchObject({ scopes: 1, shipped: 1, incomplete: 1, behindSince: at(2), skipped: [{ count: 1 }] });
+    expect(calls).toEqual(['resume true', 'handOver true stamped=3']);
+    h.eventSink.ship = ship;
+
     running = true;
     expect(await run(2)).toEqual({ scopes: 0, shipped: 0, incomplete: 0, backlogRunning: 1, behindSince: at(1) });
     expect(calls).toEqual(['resume true']);
-    expect([h.shipped.length, h.marked.length]).toEqual([2, 2]);
+    expect([h.shipped.length, h.marked.length]).toEqual([3, 3]);
     // A scope with no events is never asked about.
     expect(await run(2, [])).toEqual({ scopes: 0, shipped: 0, incomplete: 0 });
     expect(calls).toEqual([]);
+  });
+
+  describe('#4479: a full batch the lake refused is stepped past, not stood on', () => {
+    /** An outbox the read pages by offset, echoing it unless `echo` is off (a host that predates it). */
+    function outboxHost(scope: ReturnType<typeof sid>, outbox: Record<string, unknown>[], unfit: Set<unknown>, echo = true) {
+      const h = eventHost(scope, () => []);
+      const offsets: number[] = [];
+      const admin = (h.host as unknown as { admin: Record<string, unknown> }).admin;
+      admin.readUndrainedEvents = async (_a: unknown, _t: unknown, _s: unknown, limit: number, options?: { offset?: number }) => {
+        const from = echo ? (options?.offset ?? 0) : 0;
+        offsets.push(options?.offset ?? 0);
+        return Object.assign(outbox.slice(from, from + limit), echo && from > 0 ? { offset: from } : {});
+      };
+      h.eventSink.ship = (async (_scope: unknown, events: { id: string }[]) => {
+        h.shipped.push(events);
+        const refused = events.filter((e) => unfit.has(e.id)).map((e) => e.id);
+        return { ref: 'lake', ...(refused.length > 0 ? { refused } : {}) };
+      }) as never;
+      return { ...h, offsets };
+    }
+    const run = (h: ReturnType<typeof outboxHost>) =>
+      runPlatformSweep(h.host, { actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, eventDrainBatch: 2 }).then(
+        (r) => ({ drain: r.eventDrain, errors: r.errors }),
+      );
+
+    it('ships and stamps the event behind a batch the schema and the sink refused, and counts both', async () => {
+      const scope = sid();
+      const [schemaRefused, sinkRefused, behind] = [drained(scope, { version: '' }), drained(scope), drained(scope)];
+      const h = outboxHost(scope, [schemaRefused, sinkRefused, behind], new Set([sinkRefused.id]));
+
+      const { drain, errors } = await run(h);
+      expect(drain).toEqual({
+        scopes: 1, shipped: 1, incomplete: 0,
+        skipped: [{ tenantId: T, scopeId: scope, count: 2, eventIds: [schemaRefused.id, sinkRefused.id] }],
+      });
+      expect(h.offsets).toEqual([0, 2]);
+      expect(h.marked).toEqual([[behind.id]]);
+      expect(errors).toEqual([]);
+    });
+
+    it('stops at the read depth when every batch is refused, and reports the count', async () => {
+      const scope = sid();
+      const outbox = Array.from({ length: 2 * UNDRAINED_SCAN_FACTOR + 2 }, () => drained(scope));
+      const h = outboxHost(scope, outbox, new Set(outbox.map((e) => e.id)));
+
+      const { drain, errors } = await run(h);
+      expect(drain).toMatchObject({ scopes: 0, shipped: 0, skipped: [{ count: 2 * UNDRAINED_SCAN_FACTOR }] });
+      expect(h.offsets).toHaveLength(UNDRAINED_SCAN_FACTOR);
+      expect(h.marked).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it('a host that does not take the offset is read once more and never counted twice', async () => {
+      const scope = sid();
+      const outbox = [drained(scope), drained(scope), drained(scope)];
+      const h = outboxHost(scope, outbox, new Set(outbox.slice(0, 2).map((e) => e.id)), false);
+
+      expect((await run(h)).drain).toMatchObject({ shipped: 0, skipped: [{ count: 2 }] });
+      expect(h.offsets).toEqual([0, 2]);
+      expect(h.marked).toEqual([]);
+    });
   });
 
   it('A6: ships nothing for a scope its broker owns the lake of, and ships the rest as before', async () => {
@@ -2923,7 +3031,8 @@ describe('runCrossVerticalFrom (#1705 PR 2)', () => {
   it('runs only the named producer\'s edges, reading only its tenant', async () => {
     const { host, reach, listed, reads } = setup(all);
     const out = await runCrossVerticalFrom(host, { actor: ACTOR, crossVertical: { reach } }, { tenantId: T, scopeId: crm.id });
-    expect(listed).toEqual([{ status: 'active', tenantId: T }]);
+    // Every live status: a suspended home scope keeps its role, so the pass has to see it (K-64).
+    expect(listed).toEqual([{ status: ['provisioning', 'active', 'suspended', 'archiving'], tenantId: T }]);
     // Asked for consumers of acme/crm, and read crm, never acme/other.
     expect(reads).toEqual(['candidates:acme/crm', `read:${crm.id}`]);
     expect(out.crossVertical.edges).toEqual([
@@ -3228,6 +3337,9 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
     expect(boundShapesColumn('v2', [])).toBe('{"version":"v2","types":[]}');
     expect(boundShapesColumn(null, ['contact'])).toBeNull();
     expect(boundShapesColumn('v2', undefined)).toBeNull();
+    // App contracts step 5b: the delivered bindings ride the same value, and none is nothing.
+    expect(boundShapesColumn('v2', [], [])).toBe('{"version":"v2","types":[]}');
+    expect(boundShapesOfColumn(boundShapesColumn('v2', [], ['notes S a']))).toEqual({ versionId: 'v2', types: [], contracts: ['notes S a'] });
     expect(boundShapesOfColumn(boundShapesColumn('v2', ['contact']))).toEqual({ versionId: 'v2', types: ['contact'] });
     for (const bad of [null, undefined, '', 'not json', '{"types":[]}', '{"version":"v2","types":[7]}']) expect(boundShapesOfColumn(bad)).toBeNull();
   });

@@ -51,12 +51,13 @@ interface Declaration {
   document?: string;
   routes?: string;
   refreshTokens?: boolean;
+  signUp?: { role: string; admits?: string; record?: string; setting?: string };
 }
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as {
   substrat: { slug: string; name: string; permissions: string; entry: Declaration & Record<string, unknown> };
 };
 const { slug, name, permissions, entry: decl } = pkg.substrat;
-const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'refreshTokens']);
+const MAPPED = new Set(['out', 'model', 'operations', 'ownerRole', 'join', 'world', 'document', 'routes', 'refreshTokens', 'signUp']);
 const unmapped = Object.keys(decl).filter((k) => !MAPPED.has(k));
 if (unmapped.length) throw new Error(`vitest.supervised-broker.config.ts: map substrat.entry.${unmapped.join(', ')} before running`);
 
@@ -64,7 +65,17 @@ const specifier = (dir: string, file: string) => {
   const rel = relative(dir, join(here, file)).split('\\').join('/').replace(/\.ts$/, '.js');
   return rel.startsWith('.') ? rel : `./${rel}`;
 };
-const configAt = (dir: string, envSpec: boolean): EntryConfig => ({
+/**
+ * The two facts the tool reads from the provision module rather than the declaration: whether it
+ * exports `envSpec`, and whether its modules delegate to another app on the `peer` channel (D-96,
+ * `delegations`). The guard below tries each pair and keeps the one that renders the checked-in entry.
+ */
+interface ModuleFacts {
+  envSpec: boolean;
+  delegations: boolean;
+}
+const FACT_PAIRS: ModuleFacts[] = [false, true].flatMap((envSpec) => [false, true].map((delegations) => ({ envSpec, delegations })));
+const configAt = (dir: string, { envSpec, delegations }: ModuleFacts): EntryConfig => ({
   name,
   sources: ['package.json', decl.model, permissions],
   provision: specifier(dir, permissions),
@@ -75,17 +86,19 @@ const configAt = (dir: string, envSpec: boolean): EntryConfig => ({
   ...(decl.world !== undefined ? { world: specifier(dir, decl.world) } : {}),
   ...(decl.document !== undefined ? { document: specifier(dir, decl.document) } : {}),
   ...(decl.routes !== undefined ? { routes: specifier(dir, decl.routes) } : {}),
+  ...(delegations ? { delegations: true } : {}),
   ...(decl.refreshTokens ? { refreshTokens: true } : {}),
+  ...(decl.signUp !== undefined ? { signUp: decl.signUp } : {}),
 });
 
 // The guard: this mapping renders Todo's checked-in entry exactly.
 const checkedIn = readFileSync(join(here, decl.out), 'utf8');
-const envSpec = [false, true].find((e) => renderEntry(configAt(join(here, dirname(decl.out)), e)) === checkedIn);
-if (envSpec === undefined) {
+const facts = FACT_PAIRS.find((f) => renderEntry(configAt(join(here, dirname(decl.out)), f)) === checkedIn);
+if (facts === undefined) {
   throw new Error(`vitest.supervised-broker.config.ts: Todo's declaration no longer renders ${decl.out}; run \`pnpm lint:entry\`, or map what changed`);
 }
 
-writeFileSync(join(out, 'worker.generated.ts'), renderEntry({ ...configAt(out, envSpec), supervisor: { app: slug, broker: true } }));
+writeFileSync(join(out, 'worker.generated.ts'), renderEntry({ ...configAt(out, facts), supervisor: { app: slug, broker: true } }));
 writeFileSync(
   join(out, 'test-worker.ts'),
   `// The rendered entry, the broker's control plane, and a probe on the scope supervisor. Never part of an upload.

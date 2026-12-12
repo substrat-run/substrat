@@ -1,7 +1,6 @@
 {
   "name": "@substrat-run/app-client",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.2.0",
   "description": "Pages that stay current: an app names the declared reads it shows, and this library asks for them together, keeps them fresh and shows a pending write at once",
   "license": "Apache-2.0",
   "repository": {
@@ -9,6 +8,7 @@
     "url": "git+https://github.com/substrat-run/substrat.git",
     "directory": "packages/app-client"
   },
+  "homepage": "https://substrat.net/reference/app-client",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -38,7 +38,8 @@
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "peerDependencies": {
     "@tanstack/query-core": "^5.90.0",
@@ -66,5 +67,8 @@
     "react-dom": "^18.3.0",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

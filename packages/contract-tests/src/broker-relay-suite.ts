@@ -138,7 +138,7 @@ export function createRelayTestNetwork(): RelayTestNetwork {
       log: (line) => void net.logged.push({ app, ...line }),
       router: {
         // The caller is the broker this router was attached to: neither method takes it.
-        subscribers: async ({ type }) => (subscriptions[type] ?? []).filter((a) => a !== app),
+        subscribers: async ({ type }) => (subscriptions[type] ?? []).filter((a) => a !== app).map((a) => ({ app: a, types: [type] })),
         forward: async (tenant, handoff) => {
           if (tenant !== net.tenantId) throw new Error('another tenant');
           // Gate 3 of the peer resolver: the message's scope is an instance of the calling app.

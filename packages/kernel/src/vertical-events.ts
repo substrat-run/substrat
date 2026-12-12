@@ -40,13 +40,13 @@ import {
   type ReceiverDelivery,
   type ExportedBatch,
   type ExportedEvent,
+  type ExportReadInput,
   type WantedEvent,
   type WithheldEvent,
 } from '@substrat-run/contracts';
 import { resolvePolicy } from './delivery-policy.js';
 import { domainEventOf, type OutboxEnvelopeRow } from './outbox-event.js';
 import type { ImportHandler } from './scope-host.js';
-import { soleInstance } from './sole-instance.js';
 import { ulidCeiling } from './ulid.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -176,6 +176,18 @@ export const EXPORT_HOPS_SQL = `
    ORDER BY c.depth LIMIT 1
 `;
 
+/**
+ * The number of the newest event before this one about the same entity, among the types the consumer is
+ * due (`sequence.previous`, K-75). Binds the entity's type and id, the event's id, and the due types as
+ * one JSON array. Walks `_substrat_outbox_entity` back from the event to the first match; the `+` keeps
+ * the planner off the type index, which would walk every entity's events of a type.
+ */
+export const EXPORT_PREVIOUS_SQL = `
+  SELECT entity_seq AS number FROM _substrat_outbox
+   WHERE entity_type = ? AND entity_id = ? AND id < ? AND +type IN (SELECT value FROM json_each(?))
+   ORDER BY id DESC LIMIT 1
+`;
+
 /** A stored outbox row, as the export read sees it: the envelope, plus the cause column. */
 export type ExportRow = OutboxEnvelopeRow & { caused_by?: string | null };
 
@@ -196,6 +208,11 @@ export function planExportBatch(input: {
   wanted: ReadonlyMap<string, number>;
   /** How many boundaries a row's cause chain already crossed (0 = none). */
   hopsBefore: (row: ExportRow) => number;
+  /**
+   * The row `EXPORT_PREVIOUS_SQL` answers for this one, over `exportDue`'s types. `null`: what the
+   * consumer is due is not known, so no event carries its `sequence`.
+   */
+  previousDue: ((row: ExportRow) => { number: number | null } | undefined) | null;
   after: string | null;
   limit: number;
   hopCap?: number;
@@ -240,6 +257,9 @@ export function planExportBatch(input: {
       withhold(row, 'undecodable');
       continue;
     }
+    const previous = decoded.entitySeq === undefined ? undefined : input.previousDue?.(row);
+    // An earlier event with no number (from before the column) leaves nothing to compare with.
+    const numbered = input.previousDue !== null && decoded.entitySeq !== undefined && previous?.number !== null;
     events.push({
       id: decoded.id,
       type: decoded.type,
@@ -248,6 +268,7 @@ export function planExportBatch(input: {
       entity: decoded.entity,
       payload: decoded.payload,
       hops,
+      ...(numbered ? { sequence: { number: decoded.entitySeq!, previous: previous?.number ?? null } } : {}),
     });
   }
   const last = input.rows[input.rows.length - 1];
@@ -286,6 +307,15 @@ export function exportReadPlan(
     keys.add(e.readPermission);
   }
   return { types: types.sort(), keys: [...keys].sort(), wanted, unexported };
+}
+
+/**
+ * The exported types this consumer is due (`EXPORT_PREVIOUS_SQL`'s last parameter), or null when the
+ * request says they are not known. A type it lacks the key for counts: it was due and not sent.
+ */
+export function exportDue(exports: ReadonlyMap<string, EventExport>, input: Pick<ExportReadInput, 'wants' | 'due'>): string | null {
+  if (input.due === null) return null;
+  return JSON.stringify((input.due ?? input.wants.map((w) => w.type)).filter((type) => exports.has(type)));
 }
 
 /**
@@ -400,17 +430,15 @@ export const IMPORT_RECORD_SQL = `
 /**
  * The producer end of the edge a lever moves, resolved by the sweep's own rule (#1705 PR 3).
  *
- * Both ends must be their tenant's one primary instance, exactly as `sweepEdge` requires. A
- * watermark on any other pair is one no pass reads, so a move there would report success and
- * change nothing. `resolve` is the directory's `resolveVerticalInstance`, and it takes the
+ * Both ends must be the app's instance in the tenant, its home scope among several installs (K-64),
+ * exactly as `sweepEdge` requires. A watermark on any other pair is one no pass reads, so a move
+ * there would report success and change nothing. `resolve` is the directory's `resolveVerticalInstance`, and it takes the
  * CONSUMER's tenant, so a producer in another tenant is not found rather than moved.
  */
 export async function importCursorSourceOf(
   resolve: (tenantId: TenantId, vertical: string) => Promise<VerticalResolution>,
   consumer: { tenantId: TenantId; scopeId: ScopeId; vertical: string | null },
   from: string,
-  /** K-64 (#3625): the home scope stands for an app with several installs, as the sweep's `homeScopeEnds` reads it. */
-  opts?: { homeScope?: boolean },
 ): Promise<{ vertical: string; scopeId: ScopeId }> {
   if (consumer.vertical === null) {
     throw substratError('precondition_failed', `scope ${consumer.scopeId} runs no app, so it imports nothing`);
@@ -418,15 +446,12 @@ export async function importCursorSourceOf(
   if (from === consumer.vertical) {
     throw substratError('precondition_failed', `'${from}' is this scope's own app — an edge names ANOTHER app`);
   }
-  // `soleInstance`: the sweep's own reading, so a home scope chosen among several installs (#3625)
-  // is no end here either, and a move is never recorded on an edge no pass runs.
-  const [selfAnswer, producerAnswer] = await Promise.all([resolve(consumer.tenantId, consumer.vertical), resolve(consumer.tenantId, from)]);
-  const self = soleInstance(selfAnswer, opts);
-  const producer = soleInstance(producerAnswer, opts);
+  // The sweep's own reading, so a move is never recorded on an edge no pass runs.
+  const [self, producer] = await Promise.all([resolve(consumer.tenantId, consumer.vertical), resolve(consumer.tenantId, from)]);
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.scopeId) {
     throw substratError(
       'precondition_failed',
-      `scope ${consumer.scopeId} is not its tenant's one primary instance of '${consumer.vertical}' — ` +
+      `scope ${consumer.scopeId} is not its tenant's home scope of '${consumer.vertical}' — ` +
         `a fork, a preview or a second install is no end of an edge`,
     );
   }
@@ -435,7 +460,7 @@ export async function importCursorSourceOf(
       producer.outcome === 'not-installed' ? 'not_found' : 'precondition_failed',
       producer.outcome === 'not-installed'
         ? `'${from}' is not installed in this tenant`
-        : `this tenant has more than one primary instance of '${from}' — the edge waits until one is chosen`,
+        : `'${from}' has several installs and no active home scope in this tenant — the edge waits until it has one`,
     );
   }
   return { vertical: from, scopeId: producer.instance.scopeId };

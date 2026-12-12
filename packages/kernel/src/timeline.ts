@@ -99,7 +99,7 @@ export interface TimelineReader {
 /** The envelope columns, in the order `mapTimelineRow` expects. */
 const TIMELINE_COLUMNS = 'id, type, occurred_at, actor';
 /** …plus what a history VIEW needs. See `historyEntry` for why two are nullable. */
-const HISTORY_COLUMNS = `${TIMELINE_COLUMNS}, payload, authorization, impersonation, delegation, pii_class, subject_id, operation, version, caused_by, invocation_id`;
+const HISTORY_COLUMNS = `${TIMELINE_COLUMNS}, payload, authorization, impersonation, delegation, pii_class, subject_id, operation, version, caused_by, invocation_id, entity_seq`;
 
 interface TimelineRow {
   id: string;
@@ -119,6 +119,7 @@ interface HistoryRow extends TimelineRow {
   version: string | null;
   caused_by: string | null;
   invocation_id: string | null;
+  entity_seq: number | null;
 }
 
 /**
@@ -220,6 +221,8 @@ function decodeHistoryRow(row: HistoryRow): { entry: HistoryEntry; failed: Reado
     // #1237: which CALL this event belongs to — what groups an invocation's events,
     // and joins them to the log line that knows its duration.
     invocationId: d.nullable('invocation_id', shape.invocationId, row.invocation_id ?? null),
+    // K-75: the event's place in its entity's stream. Null is a row from before the column.
+    entitySeq: d.nullable('entity_seq', shape.entitySeq, row.entity_seq ?? null),
   });
   return { entry, failed: d.failed };
 }
@@ -417,6 +420,36 @@ function walkAgainstFloor(
   const floor = ctx.sql.query<{ through: string }>(OUTBOX_PRUNED_THROUGH_SQL)[0]?.through || undefined;
   if (page?.cursor === undefined) return { page, floor };
   return { page: { ...page, cursor: walkCursorPastFloor(page.cursor, floor) }, floor };
+}
+
+/** The position before every event: what a scope that has emitted nothing hands out. */
+const BEFORE_EVERY_EVENT = '0'.repeat(26);
+
+/**
+ * Where this scope's event stream stands (K-75): the `position` a list's first page carries, and
+ * `null` on every later page. Pass it to `readScopeHistory` / `readScopeTimeline` as `cursor` to
+ * read every event after it.
+ *
+ * `ctx.page(…, { position: true })` answers it already. A handler that composes its own page
+ * (`paged.sortKey`, or a `pageVisible` walk) calls this, and calls it BEFORE it reads the rows:
+ *
+ * ```ts
+ * const position = streamPosition(ctx, input);
+ * const page = await pageVisible(…);
+ * return { ...page, position };
+ * ```
+ *
+ * The newest event's id, or the prune's floor where that is higher: the floor can pass the newest
+ * row kept, and a position below it would be refused the moment it was used. A scope that has
+ * emitted nothing answers a position before every event rather than none, so that a reader who
+ * comes back after a prune is refused (`WatermarkPruned`) like any other, and not handed a
+ * stream with its beginning gone. Checks no permission, like every read here.
+ */
+export function streamPosition(ctx: TimelineReader, page?: Pick<ListPage, 'cursor'>): string | null {
+  if (page?.cursor !== undefined) return null;
+  const newest = ctx.sql.query<{ id: string | null }>('SELECT MAX(id) AS id FROM _substrat_outbox')[0]?.id ?? '';
+  const floor = ctx.sql.query<{ through: string }>(OUTBOX_PRUNED_THROUGH_SQL)[0]?.through ?? '';
+  return (newest > floor ? newest : floor) || BEFORE_EVERY_EVENT;
 }
 
 function entityOfRow(d: RowDecoder, row: ScopeRow): EntityRef {

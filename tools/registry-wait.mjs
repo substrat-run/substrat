@@ -57,6 +57,19 @@ export function workspaceDeps(manifest, members) {
 }
 
 /**
+ * The scaffold writes this release's versions into a new project as plain ranges
+ * (`create-substrat/project-files.js`), an edge no manifest declares. Published before the rest, it
+ * hands out a project whose install finds no matching version for as long as they are missing.
+ */
+const SCAFFOLD = 'create-substrat';
+
+/** What must be on npm before `name`: the workspace packages it installs, and for the scaffold every other one. */
+function publishDeps(name, members) {
+  if (name !== SCAFFOLD) return workspaceDeps(members.get(name)?.manifest, members);
+  return [...members].filter(([other, member]) => other !== SCAFFOLD && isPublic(member)).map(([other]) => other);
+}
+
+/**
  * The public members in topological waves: each wave depends only on the waves before it,
  * so publishing a wave once the ones before it are served never exposes a dependent first.
  * A cycle among runtime edges has no such order, and is thrown with its members named.
@@ -64,7 +77,7 @@ export function workspaceDeps(manifest, members) {
 export function publishWaves(members) {
   const pending = new Map();
   for (const [name, member] of members) {
-    if (isPublic(member)) pending.set(name, new Set(workspaceDeps(member.manifest, members)));
+    if (isPublic(member)) pending.set(name, new Set(publishDeps(name, members)));
   }
   const waves = [];
   const placed = new Set();
@@ -82,9 +95,9 @@ export function publishWaves(members) {
   return waves;
 }
 
-/** Every public workspace dependency of `wave`, at this checkout's version: what must be served before it publishes. */
+/** Everything `wave` needs on npm first, at this checkout's version: what must be served before it publishes. */
 export function needsBefore(wave, members) {
-  const names = new Set(wave.flatMap((name) => workspaceDeps(members.get(name)?.manifest, members)));
+  const names = new Set(wave.flatMap((name) => publishDeps(name, members)));
   return [...names].sort().map((name) => ({ name, version: members.get(name).version }));
 }
 

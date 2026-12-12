@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-notes",
-  "version": "0.4.9",
+  "version": "0.4.13",
   "private": true,
   "description": "A plugin of the Todo demo — a second vertical that takes its people from the first (identity.person@1)",
   "license": "Apache-2.0",
@@ -61,6 +61,7 @@
       "ownerRole": "writer",
       "document": "src/api.ts",
       "routes": "src/entry-routes.ts",
+      "refreshTokens": true,
       "people": {
         "resolve": "todo/resolve-person",
         "profile": "todo/person-profile"

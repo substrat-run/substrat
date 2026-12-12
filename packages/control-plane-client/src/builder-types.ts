@@ -108,6 +108,8 @@ export interface PromoteAcknowledge {
   exportBreak?: boolean;
   /** #3721: move installs whose tenant holds only an entitlement key this release renames. */
   entitlementChange?: boolean;
+  /** K-79: release a version that changes the database without the safety copy taken before it. */
+  withoutCopy?: boolean;
   /**
    * #2333: the review these acknowledgements answer, as the migrations read returned it beside the
    * diff that was shown (`getVersionMigrations` → `review`). The control plane refuses one that no
@@ -131,6 +133,14 @@ export interface PromoteResult {
   storeBackfill?: { minted: MintedStore[]; otherTenants?: number; error?: string };
   /** Present when an acknowledged export break reached installed apps (#1705 PR 3). */
   exportBreaks?: ExportBreaks;
+  /**
+   * K-79: the copies taken of the installs this version migrates, before it was served. A `backup` is
+   * restored by its `capturedAt`; a `snapshot` is a fork in the install's own deployment.
+   */
+  safetyCopies?: (
+    | { kind: 'backup'; scopeId: string; capturedAt: string; expiresAt: string }
+    | { kind: 'snapshot'; scopeId: string; snapshotScopeId: string; expiresAt: string }
+  )[];
   /**
    * K-65 (#3539): present when the promote released the version into an earlier major, on that
    * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.

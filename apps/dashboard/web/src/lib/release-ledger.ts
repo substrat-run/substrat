@@ -1,6 +1,6 @@
 import { reviewLine, type EmittedModel, type MigrationDiff } from '@substrat-run/contracts';
-import type { ChannelHistoryEntry, DeploymentVersion, ReleaseRow } from './api';
-import { delegationNote, grantShapeHolderNotes, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDiff, type RegistryLike } from './registry-diff';
+import type { AppDeployments, ChannelHistoryEntry, DeploymentVersion, ReleaseRow } from './api';
+import { delegationNote, grantShapeHolderNotes, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDiff, type RegistryLike } from './registry-diff';
 
 /**
  * The Deployments tab's derivations (#1767): the running → available comparison as
@@ -53,6 +53,9 @@ export function permissionDiffItems(diff: RegistryDiff, from: RegistryLike, to: 
   }
   for (const c of diff.delegationChanges) {
     items.push({ kind: c.isNew ? 'added' : c.isGone ? 'removed' : 'changed', name: `delegation ${c.actor}`, note: delegationNote(c) });
+  }
+  for (const c of diff.offerChanges) {
+    items.push({ kind: c.isNew ? 'added' : c.isGone ? 'removed' : 'changed', name: `offer ${c.contract}`, note: offerNote(c) });
   }
   return items;
 }
@@ -250,4 +253,19 @@ export function instant(iso: string, now = Date.now()): string {
 export function updatePlacement(updateAvailable: boolean, prodVersionLoaded: boolean): 'card' | 'bar' | null {
   if (!updateAvailable) return null;
   return prodVersionLoaded ? 'card' : 'bar';
+}
+
+/** Every version a person has loaded, older pages included, and where the next page starts. */
+export type Walked = Pick<AppDeployments, 'versions' | 'nextCursor'>;
+
+/**
+ * The newest page as it is now, over the older ones loaded before it. A push moves the last row of
+ * the newest page down into what was walked, so nothing falls between them. Where the two no longer
+ * meet, more was pushed than a page holds: the newest page stands alone, since a list with a hole in
+ * it would read as complete.
+ */
+export function withWalked(newest: AppDeployments, walked: Walked | null): AppDeployments {
+  const known = new Set(newest.versions.map((v) => v.id));
+  if (!walked?.versions.some((v) => known.has(v.id))) return newest;
+  return { ...newest, versions: [...newest.versions, ...walked.versions.filter((v) => !known.has(v.id))], nextCursor: walked.nextCursor };
 }

@@ -1,12 +1,21 @@
 import { z } from 'zod';
-import { contractSchemaOutsideSubset } from './contract-shape.js';
+import {
+  CONTRACT_ENTITY_HANDLES,
+  contractEntityFits,
+  contractEventFits,
+  contractOperationFits,
+  contractSchemaOutsideSubset,
+  type ContractMisfit,
+} from './contract-shape.js';
 
 /**
  * An app's CONTRACTS as its `model.json` carries them (app-contracts.md §3–§4, D-84, D-89): the
  * contracts it defines, the ones it offers, the ones it uses, and whether it is a plugin.
  *
  * - **A contract** is a named set of members, each with a shape: an operation the offering app
- *   serves (the JSON Schema of its input and its output) and an event it emits (its payload's).
+ *   serves (the JSON Schema of its input and its output), an event it emits (its payload's) and an
+ *   entity it lets other apps keep copies of (K-75): the list a copy starts from and the events
+ *   that carry it on.
  * - **A definition** (`contracts`) is the owner's statement of a contract, written beside its
  *   model and versioned with that code. A match never reads it (§3): it is what a use is copied
  *   from.
@@ -75,9 +84,29 @@ const contractSchema = z.record(z.string(), z.unknown()).superRefine((schema, ct
 const definedOperation = z.object({ input: contractSchema, output: contractSchema });
 const definedEvent = z.object({ payload: contractSchema });
 
+/** One schema per kind of lifecycle event (K-75). */
+const perEntityEvent = <T extends z.ZodType>(of: T) =>
+  z.object({ created: of.optional(), changed: of.optional(), deleted: of.optional(), merged: of.optional(), absorbed: of.optional() });
+
+/** An entity as a definition states it and a use relies on it. `handles` is a use's alone. */
+const definedEntity = z.object({
+  identity: z.string().min(1),
+  row: contractSchema,
+  events: perEntityEvent(definedEvent).optional(),
+  handles: z.array(z.enum(CONTRACT_ENTITY_HANDLES)).optional(),
+});
+
+/** An entity as an app offers it: its own name for it, the list, and the types of each kind of event. */
+const offeredEntity = z.object({
+  entity: z.string().min(1),
+  identity: z.string().min(1),
+  list: z.object({ operation: z.string().min(1), row: contractSchema }),
+  events: perEntityEvent(z.array(z.object({ type: z.string().min(1), payload: contractSchema })).min(1)),
+});
+
 /**
  * A contract's members with their shapes, as a definition and a use carry them. Not strict, as the
- * rest of `emittedModel` is not: a later emitter may add a member kind (§3 names entity contracts),
+ * rest of `emittedModel` is not: a later emitter may add a member kind (as entities were added),
  * and a reader pinned before it must not refuse the model for it. That a contract names at least one
  * member is refused where it is declared (`appContractsOf`), for the same reason.
  */
@@ -85,6 +114,7 @@ export const emittedContractMembers = z
   .object({
     operations: z.record(memberName, definedOperation).optional(),
     events: z.record(memberName, definedEvent).optional(),
+    entities: z.record(memberName, definedEntity).optional(),
   });
 export type EmittedContractMembers = z.infer<typeof emittedContractMembers>;
 
@@ -95,6 +125,7 @@ export const emittedContractOffer = z
       .record(memberName, z.object({ operation: z.string().min(1), input: contractSchema, output: contractSchema }))
       .optional(),
     events: z.record(memberName, z.object({ type: z.string().min(1), payload: contractSchema })).optional(),
+    entities: z.record(memberName, offeredEntity).optional(),
   });
 export type EmittedContractOffer = z.infer<typeof emittedContractOffer>;
 
@@ -158,5 +189,40 @@ export function appContractsOfManifestJson(manifestJson: string | null | undefin
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Where `offer` does not fit `use`, member by member: a member the use names and the offer lacks,
+ * then each misfit of the shapes, with the member's name in front of its path.
+ */
+export function contractUseMisfits(use: EmittedContractMembers, offer: EmittedContractOffer): ContractMisfit[] {
+  const out: ContractMisfit[] = [];
+  const under = (member: string, misfits: readonly ContractMisfit[]) =>
+    misfits.map((m) => ({ path: `${member}.${m.path}`, reason: m.reason }));
+  for (const [member, shape] of Object.entries(use.operations ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const offered = offer.operations?.[member];
+    if (!offered) out.push({ path: member, reason: `the offer serves no operation '${member}'` });
+    else out.push(...under(member, judged(() => contractOperationFits(shape, offered))));
+  }
+  for (const [member, shape] of Object.entries(use.events ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const offered = offer.events?.[member];
+    if (!offered) out.push({ path: member, reason: `the offer emits no event '${member}'` });
+    else out.push(...under(member, judged(() => contractEventFits(shape, offered))));
+  }
+  for (const [member, shape] of Object.entries(use.entities ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const offered = offer.entities?.[member];
+    if (!offered) out.push({ path: member, reason: `the offer has no entity '${member}'` });
+    else out.push(...under(member, judged(() => contractEntityFits(shape, offered))));
+  }
+  return out;
+}
+
+/** A schema outside the subset is a misfit, not a crash: a push refuses one, so only an old row has it. */
+function judged(compare: () => ContractMisfit[]): ContractMisfit[] {
+  try {
+    return compare();
+  } catch (e) {
+    return [{ path: '', reason: e instanceof Error ? e.message : String(e) }];
   }
 }

@@ -1,6 +1,7 @@
 import { isVerticalConnectorProvider, type PlatformActorId } from '@substrat-run/contracts';
 import {
   resolveVerticalConnectorTarget,
+  sealCredentialCandidate,
   verticalConnectorBinder,
   verticalConnectorReadsOf,
   type VerticalConnectorDeps,
@@ -8,6 +9,7 @@ import {
 import type { ConnectionBinder } from '@substrat-run/kernel';
 import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import type { ConnectorScriptCallsBinding } from './connector-scripts.js';
+import { secretBoxFor } from './secret-box.js';
 
 /**
  * The control plane's half of a vertical-defined connector (docs/architecture/vertical-connectors.md
@@ -30,17 +32,22 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  * by the HTTP status the vertical's failed answer carries, a non-retryable 4xx final as a first-party
  * dispatch's is, with who refused never taken from the vertical (`verticalFailureOf`). Unset, a
  * failure that is not a refusal is retried, as before.
+ *
+ * A typed credential is sealed for its trial (#3476) only where this control plane also answers the
+ * fence that opens it (`CREDENTIAL_RESOLVER=on`).
  */
 export function verticalConnectorDepsFor(
-  env: { CONNECTOR_CALLS?: ConnectorCallsBinding; VERTICAL_CONNECTOR_FAILURE_FACTS?: string },
+  env: { CONNECTOR_CALLS?: ConnectorCallsBinding; VERTICAL_CONNECTOR_FAILURE_FACTS?: string; CREDENTIAL_RESOLVER?: string; SECRET_BOX_KEY?: string; SECRET_BOX_KEY_ID?: string },
   host: CloudflareScopeHost,
   actor: PlatformActorId,
 ): VerticalConnectorDeps {
   const reads = verticalConnectorReadsOf(host, actor);
+  const box = env.CREDENTIAL_RESOLVER === 'on' ? secretBoxFor(env) : undefined;
   return {
     host,
     actor,
     ...(env.VERTICAL_CONNECTOR_FAILURE_FACTS === '1' ? { failureFacts: true } : {}),
+    ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
     now: () => new Date().toISOString(),
     resolve: (input) => resolveVerticalConnectorTarget(reads, input),
     call: async (target, request) => {

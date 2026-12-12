@@ -33,6 +33,7 @@ import {
   type SubjectErasureDeclaration,
 } from './subject-erasure.js';
 import { permissionKey } from './ids.js';
+import { oneSchemaShape } from './schema-shape.js';
 import { emittedAppContractFields, pluginWithoutUse, type EmittedAppContracts } from './app-contracts.js';
 
 /**
@@ -671,10 +672,9 @@ export function emitModel<T extends Record<string, EntityDef>>(
   for (const name of Object.keys(entities).sort()) {
     const e = entities[name];
     if (!e) continue;
-    const { $schema: _drop, ...fields } = z.toJSONSchema(e.fields, { io: 'output', target: 'draft-2020-12' }) as Record<
-      string,
-      unknown
-    >;
+    const { $schema: _drop, ...fields } = oneSchemaShape(
+      z.toJSONSchema(e.fields, { io: 'output', target: 'draft-2020-12' }),
+    ) as Record<string, unknown>;
     out[name] = {
       table: e.table,
       fields,
@@ -718,6 +718,15 @@ export function emitModel<T extends Record<string, EntityDef>>(
   for (const e of [...(options.exports ?? [])].sort((a, b) => a.type.localeCompare(b.type))) {
     if (e.type in exports) throw new Error(`model: '${e.type}' is exported twice`);
     exports[e.type] = { schemaVersion: e.schemaVersion, readPermission: e.readPermission, payload: e.payload };
+  }
+  // K-75: a copy in another app is kept by events, and only an exported type reaches one.
+  for (const [contract, offer] of Object.entries(options.appContracts?.offers ?? {})) {
+    for (const [member, entity] of Object.entries(offer.entities ?? {})) {
+      const kept = Object.values(entity.events).flat().map((e) => e.type).filter((type) => !(type in exports));
+      if (kept.length) {
+        throw new Error(`model: offers ${contract} ${member}, whose events ${kept.join(', ')} this app does not export, so no other app is sent them`);
+      }
+    }
   }
   const handlers: Record<string, EmittedHandler> = {};
   for (const name of Object.keys(options.operations ?? {}).sort()) {

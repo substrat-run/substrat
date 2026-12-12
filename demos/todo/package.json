@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-todo",
-  "version": "1.1.9",
+  "version": "1.2.2",
   "private": true,
   "description": "The smallest vertical that is still a real one — a shared todo app, built forward from its model",
   "license": "Apache-2.0",
@@ -66,6 +66,10 @@
       "operations": "todoOperations",
       "ownerRole": "admin",
       "join": "todo/join",
+      "signUp": {
+        "role": "member",
+        "admits": "todo/invited"
+      },
       "world": "src/world.ts",
       "document": "src/api.ts",
       "routes": "src/export-routes.ts",

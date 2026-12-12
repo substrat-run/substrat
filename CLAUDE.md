@@ -100,7 +100,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/ui` | Shared UI primitives. `@substrat-run/ui/wa` draws them with Web Awesome and `<sub-entity-table>`, for the dashboard and the console; the root export stays for the apps that register no Web Awesome. It reaches Web Awesome through `@substrat-run/elements` alone: a dependency of its own resolves a second copy, and two copies defining one custom element throw on load | AGPL, private |
 | `packages/portal-starter` | The app shell a generated vertical's `app/` starts from — Lit over `@substrat-run/elements`: themes, user menu, hash routing, one entity table. A builder reference (`copy_reference`), so it compiles on every PR | Apache-2.0, private |
 | `packages/elements` | Web components for a vertical's screens — Lit on Web Awesome's free core, themed by its `--wa-*` tokens: `<sub-entity-table>`, `<sub-user-menu>`, `<sub-avatar>`, `<sub-assistant>` (over `AssistantModel`, loading no Web Awesome component), and the session read they share. Framework-free, so a vertical's app need not be React | Apache-2.0 |
-| `packages/app-client` | Pages that stay current (#4361): an app names the reads it shows with `live` / `useLive`, and the library asks for them together over `POST /api/reads`, refreshes them, and shows a pending write at once (`act`). The core has no dependency; `/query` holds the store on TanStack Query, `/lit` and `/react` the two framework parts. `demos/todo`'s list screen is the reference | Apache-2.0, private |
+| `packages/app-client` | Pages that stay current (#4361): an app names the reads it shows with `live` / `useLive`, and the library asks for them together over `POST /api/reads`, refreshes them, and shows a pending write at once (`act`). The core has no dependency; `/query` holds the store on TanStack Query, `/lit` and `/react` the two framework parts. `demos/todo`'s list screen is the reference | Apache-2.0 |
 | `engines/*` | The nine domain engines — `workorder`, `invoicing`, `booking`, `protocol`, `invites`, `metering`, `absence`, `notifications`, `assistant`. `notifications` is published; `assistant` is configured for public publication, first npm release pending | AGPL + commercial |
 | `connectors/*` | Third-party capability connectors (D-18 bucket 3) — host code, never module code. `scrive`, `fortnox` and `planima` are published; `microsoft365`, `bolagsverket`, `woocommerce`, `shopify`, `stripe` and `ics` (a calendar from its secret iCal address) are private until their first release is set up | AGPL + commercial |
 | `demos/*` | Ten directories: the nine demo verticals — `todo`, `ticket0`, `meridian`, `manyfold`, `shop`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
@@ -127,6 +127,10 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   `.builder/projects/**`, the gitignored builder-studio scratch projects that are also
   workspace members. A half-built one otherwise reddens repo-wide gates and blocks every
   push (#769), which is why `.githooks/pre-push` calls the script rather than the sweep.
+  `build` and `typecheck` run through **Turborepo** (`turbo.json`, `tools/turbo-run.mjs`): a
+  package whose inputs are unchanged is replayed from the cache, locally and from the shared
+  remote cache (`pnpm turbo-cache setup`, `secrets/README.md`). A build step that reads a file outside its package, or an env var,
+  declares it in `turbo.json`, or a cache hit hands back output built from other inputs.
   **CI runs `pnpm -r` instead, and that is deliberate, not a violation of this bullet**:
   both reasons the root scripts exist are absent there. A CI checkout has no
   `.builder/projects/**` to exclude — the directory is gitignored, so it is never cloned —
@@ -803,6 +807,14 @@ every export of an entry as an entrypoint, so one exported constant stops `wrang
 accepts the bundle and no suite runs a module as an entry. It imports each bundled entry inside workerd and
 reads what every export is. Declare a value another module needs outside the entry
 (`apps/control-plane/src/constants.ts`), #3495),
+`lint:worker-startup` (`tools/worker-startup.mjs`: the dashboard's, the control plane's, the router's and meridian's bundles, as
+`wrangler deploy` and `substrat push` build them, imported in Node, and the heap each module scope
+leaves allocated held to a budget. Cloudflare refuses a Worker whose startup takes too much CPU
+(validation 10021), nothing else runs a bundle that way, and CPU time is not steady enough in CI to
+gate on, so the heap stands in for it: building schemas is most of a startup, and the collector's
+share grows with what they allocate. Release 0.262's uploads of the dashboard and meridian were refused
+at 84 and 77 MB, and the control plane's TEST deploy after it at 96 MB; zod 4.6 brought them to 36, 47
+and 44 MB. A worker grown near the limit joins its `WORKERS` table),
 `lint:publish-manifests` (`tools/publish-manifests.mjs`: the package.json each public package
 SHIPS — read out of the tarball `pnpm pack` writes, not the source file, because `pnpm publish`
 rewrites `workspace:` and `catalog:` at pack time — names no specifier npm cannot resolve, only

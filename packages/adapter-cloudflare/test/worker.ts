@@ -62,6 +62,7 @@ import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/d
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
 import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
+import { READ_SIGNAL_LIMITS } from '@substrat-run/kernel';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
@@ -313,6 +314,21 @@ export const BrokenScopeDO = defineScopeDO([brokenMod], {});
 export const LiveScopeDO = defineScopeDO([liveMod], {});
 
 /**
+ * #4361 row 6: the contract-test scope with signals for reads switched on, a pass that waits 20 ms
+ * rather than 250 and two sockets a person rather than eight, so a suite sees each without paying
+ * for the platform constant.
+ */
+function withSignals(Base: ScopeDOClass): ScopeDOClass {
+  return class extends Base {
+    constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+      super(ctx, { ...env, SUBSTRAT_READ_SIGNALS: 'on' });
+      (this as unknown as { readSignalLimits: typeof READ_SIGNAL_LIMITS }).readSignalLimits = { ...READ_SIGNAL_LIMITS, passEveryMs: 20, socketsPerPerson: 2 };
+    }
+  };
+}
+export const SignalsScopeDO = withSignals(ScopeDO);
+
+/**
  * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
  * listed-object suite holds requests, the alarm and the hibernatable sockets to the same answers.
  */
@@ -483,6 +499,67 @@ export const PurgeDueSweeperDO = defineScopeSweeperDO<PurgeDueEnv>({
   intervalMs: 3_600_000,
   host: (env) => purgeDueHost(env.PURGE_DUE_SCOPE),
 });
+
+/**
+ * K-69 (#3540): the same shape with `SUBSTRAT_CADENCE_DUE=alarm`, so the scope's alarm runs its ordinary
+ * schedules too. `scheduleMod`'s two are hourly, `dueMod`'s is due by event; cadence-due.test.ts.
+ */
+interface CadenceDueEnv {
+  CADENCE_DUE_SCOPE: DurableObjectNamespace;
+  CADENCE_DUE_SWEEPER: DurableObjectNamespace;
+}
+const CadenceDueBase = defineScopeDO([scheduleMod, dueMod], {});
+export class CadenceDueScopeDO extends CadenceDueBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & CadenceDueEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_PURGE_DUE: 'event',
+      SUBSTRAT_CADENCE_DUE: 'alarm',
+      SWEEPER: env.CADENCE_DUE_SWEEPER,
+      SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
+      SUBSTRAT_VERTICAL: 'acme',
+      SUBSTRAT_SCRIPT_KIND: 'live',
+    });
+  }
+}
+/**
+ * K-69: the executor `cadenceDueHost` registers on `sched.ticked`, which fails while `failures` is
+ * above zero and counts down, and records each event it delivered. Its state is the isolate's, so
+ * cadence-due.test.ts sets and reads it. A retry waits a minute, so nothing drains it until the test makes it due.
+ */
+export const CADENCE_EXECUTOR_TEST = Symbol.for('substrat.test.cadence-executor');
+export interface CadenceExecutorTestState {
+  failures: number;
+  delivered: string[];
+}
+const cadenceExecutorState = (): CadenceExecutorTestState => {
+  const slot = globalThis as unknown as Record<symbol, CadenceExecutorTestState | undefined>;
+  return (slot[CADENCE_EXECUTOR_TEST] ??= { failures: 0, delivered: [] });
+};
+export function cadenceDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+  host.registerModule(scheduleMod);
+  host.registerModule(dueMod);
+  host.registerExecutor('ticked-out', 'sched.ticked', (_admin, event) => {
+    const state = cadenceExecutorState();
+    if (state.failures > 0) {
+      state.failures -= 1;
+      throw new Error('the provider is down');
+    }
+    state.delivered.push(event.id);
+  }, { baseDelayMs: 60_000 });
+  return host;
+}
+const CadenceDueSweeperBase = defineScopeSweeperDO<CadenceDueEnv>({
+  intervalMs: 3_600_000,
+  host: (env) => cadenceDueHost(env.CADENCE_DUE_SCOPE),
+});
+/** The sweeper reads the switch from the script's env, as the platform binds it. */
+export class CadenceDueSweeperDO extends CadenceDueSweeperBase {
+  constructor(ctx: DurableObjectState, env: CadenceDueEnv) {
+    super(ctx, { ...env, SUBSTRAT_CADENCE_DUE: 'alarm' } as CadenceDueEnv);
+  }
+}
 
 /**
  * K-74: a delivery broker whose receiver records what it is given, and which refuses or fails on

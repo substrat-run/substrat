@@ -17,6 +17,7 @@ export function forgeBoundOperationsForTest(
     concurrency?: BoundOperations['concurrency'];
     idempotencyOptOuts?: BoundOperations['idempotencyOptOuts'];
     impersonationRefused?: BoundOperations['impersonationRefused'];
+    queries?: BoundOperations['queries'];
     checks?: BoundOperations['checks'];
   },
 ): BoundOperations {

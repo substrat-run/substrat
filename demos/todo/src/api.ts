@@ -25,6 +25,7 @@ export const API = apiCatalogFrom(served, {
   'todo/rename-list': { tag: 'Lists' },
   'todo/delete-list': { tag: 'Lists' },
   'todo/list-items': { tag: 'Items' },
+  'todo/get-item': { tag: 'Items' },
   'todo/search-list-items': {
     tag: 'Items',
     description: 'Ranked and capped, not paged — narrow the term rather than paging a relevance order.',

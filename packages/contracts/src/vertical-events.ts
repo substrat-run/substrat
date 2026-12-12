@@ -28,6 +28,14 @@ import { entityRef, eventType } from './events.js';
  * `hops` is how many vertical boundaries this event's cause chain has crossed, counting
  * this one. It is what breaks a P ↔ C loop. The in-scope cascade cap only defers a round
  * to the next call, so it would let two verticals feed each other forever at sweep pace.
+ *
+ * `sequence` is the event's place in its entity's own stream (K-75): `number` is the kernel's count of
+ * that entity's events, and `previous` the number of the last one before it that THIS receiver was due,
+ * `null` when it is the first. A receiver keeping a copy holds `previous` already, or it has missed
+ * something and reads the entity again. Two numbers, because a receiver sent only some of an entity's
+ * event types sees jumps in `number` that are no loss. Absent when the platform cannot say: an event
+ * from before the numbers, or one relayed without knowing what the receiver subscribes to. An event
+ * that was due and withheld counts, so the receiver reads it as the loss it is.
  */
 export const exportedEvent = z.object({
   id: eventId,
@@ -37,6 +45,7 @@ export const exportedEvent = z.object({
   entity: entityRef,
   payload: z.unknown(),
   hops: z.number().int().positive(),
+  sequence: z.object({ number: z.number().int().positive(), previous: z.number().int().positive().nullable() }).optional(),
 });
 export type ExportedEvent = z.infer<typeof exportedEvent>;
 
@@ -98,6 +107,12 @@ export const exportReadInput = z.object({
   after: eventId.nullable(),
   wants: z.array(wantedEvent).min(1),
   limit: z.number().int().min(1).max(1000),
+  /**
+   * Every type the consumer subscribes to, for a read whose `wants` names fewer: the relay's, which
+   * reads one event. It decides `sequence.previous` and releases nothing. `null`: not known, so no
+   * `sequence` is sent. Absent: `wants` is all of it.
+   */
+  due: z.array(eventType).nullable().optional(),
 });
 export type ExportReadInput = z.infer<typeof exportReadInput>;
 

@@ -39,8 +39,13 @@ import {
   type SwitchSql,
 } from '@substrat-run/kernel';
 import type { ControlPlaneDO, ScopeRow } from './control-plane-do.js';
+import { confirmCopyMoveIn } from './directory-tenant-copies.js';
 import type { CarriedWrite } from './directory-cutover.js';
 import { deleteScopeHostnamesIn } from './directory-tenant-hostnames.js';
+import { forgetSwitchesIn } from './directory-tenant-switches.js';
+import { forgetScopeStorageIn, retireScopeStorageIn } from './directory-tenant-storage.js';
+import { invalidatePeerBindingsIn } from './directory-tenant-row.js';
+import { bumpLifecycleRevisionIn, forgetLifecycleDeliveriesIn, forgetScopeLifecycleIn } from './directory-tenant-lifecycle.js';
 
 export const SCOPES = 'scopes';
 
@@ -57,6 +62,14 @@ export interface ScopeStore {
   /** A write only the directory makes, beside the scope's row (`CarriedWrite`). */
   carry(write: CarriedWrite): void;
   touched?(table: string, key: readonly string[]): void;
+  /** The tenant's lifecycle rows are this store's too (the eleventh family): counted and forgotten here, beside the row. */
+  lifecycle?: boolean;
+  /** Its switch records and owed marks are too (the thirteenth family): forgotten here with a reaped or removed scope. */
+  switches?: boolean;
+  /** Its storage windows and object ids are too (the seventeenth family): its measuring ended, or all of them forgotten, likewise. */
+  storage?: boolean;
+  /** The bindings between the tenant's apps are too (the eighteenth family): those to this scope invalidated here. */
+  peers?: boolean;
 }
 
 /** What `provisionScope` is handed, as the coordinator sends it. */
@@ -69,7 +82,47 @@ const switchSqlOf = (sql: SqlStorage): SwitchSql => ({
   },
 });
 
-const touchedScope = (store: ScopeStore, scopeId: string): void => store.touched?.(SCOPES, [scopeId]);
+/** The families beside a scope's row that its store moves itself (`ScopeStore`), as a carried write names them. */
+export interface OwnedBeside {
+  lifecycle?: true;
+  switches?: true;
+  storage?: true;
+  peers?: true;
+}
+
+/** Which rows beside a scope's this store moved itself, so the directory leaves them to ride the write. */
+const ownOf = (store: ScopeStore): OwnedBeside => ({
+  ...(store.lifecycle ? { lifecycle: true as const } : {}),
+  ...(store.switches ? { switches: true as const } : {}),
+  ...(store.storage ? { storage: true as const } : {}),
+  ...(store.peers ? { peers: true as const } : {}),
+});
+
+/**
+ * `own` as an op carries it, with the flat `lifecycle` and `switches` the previous revision sent and read
+ * beside it: during a rolling deploy either peer may be the older one, and each reads the shape it knows.
+ */
+export interface OwnedOnWire {
+  own?: OwnedBeside;
+  lifecycle?: boolean;
+  switches?: boolean;
+}
+
+/** `own`, sent in both shapes (`OwnedOnWire`). */
+export const ownedOnWire = (own: OwnedBeside): OwnedOnWire => ({
+  own,
+  ...(own.lifecycle ? { lifecycle: true } : {}),
+  ...(own.switches ? { switches: true } : {}),
+});
+
+/** What an op says its store moves itself, in whichever shape its sender wrote. */
+const ownedOf = (op: OwnedOnWire): OwnedBeside => ({
+  ...(op.lifecycle ? { lifecycle: true as const } : {}),
+  ...(op.switches ? { switches: true as const } : {}),
+  ...op.own,
+});
+
+const touchedScope = (store: Pick<ScopeStore, 'touched'>, scopeId: string): void => store.touched?.(SCOPES, [scopeId]);
 
 // -- reads ------------------------------------------------------------------
 
@@ -291,7 +344,14 @@ export function applyTransitionIn(store: ScopeStore, tenantId: string, scopeId: 
     store.sql.exec('UPDATE scopes SET status = ? WHERE scope_id = ?', to, scopeId);
   }
   touchedScope(store, scopeId);
-  store.carry({ kind: 'scopeTransitioned', tenantId, scopeId, to });
+  if (store.lifecycle) {
+    if (to === 'reaped') forgetLifecycleDeliveriesIn(store, scopeId);
+    bumpLifecycleRevisionIn(store, `scope:${scopeId}`);
+  }
+  if (store.switches && to === 'reaped') forgetSwitchesIn(store, scopeId);
+  if (store.storage && to === 'reaped') retireScopeStorageIn(store, scopeId);
+  if (store.peers && (to === 'archived' || to === 'reaped')) invalidatePeerBindingsIn(store, scopeId);
+  store.carry({ kind: 'scopeTransitioned', tenantId, scopeId, to, ...ownOf(store) });
 }
 
 /** Judge, then move: one unit. */
@@ -416,11 +476,18 @@ export interface ScopeMoveCondition {
   expectedErasureEpoch?: number;
 }
 
+/** The copy move a scope's move confirms. `copies`: the ledger is the object's too (the fourteenth family), so the unit settles it. */
+export interface CopyConfirm {
+  move: ScopeCopyMoveConfirmation;
+  at: string;
+  copies?: true;
+}
+
 /**
  * A move on the scope's own columns, conditional on what the caller read. The caller judged whatever the
  * directory holds (the copy move's lease, the serving script, a named environment's checkpoints) in the
- * same exclusive step; a move that confirms a copy names the confirmation (`confirm`), which the directory
- * writes beside the row. False when a condition failed and nothing was written.
+ * same exclusive step; a move that confirms a copy names the confirmation (`confirm`), written beside the
+ * row, here or by the directory. False when a condition failed and nothing was written.
  */
 export function moveScopeIn(
   store: ScopeStore,
@@ -428,7 +495,7 @@ export function moveScopeIn(
   scopeId: string,
   set: ScopeMoveSet,
   cond: ScopeMoveCondition,
-  confirm: { move: ScopeCopyMoveConfirmation; at: string } | null,
+  confirm: CopyConfirm | null,
   audit: ScopeAdminEntry | null,
   /**
    * #4134: clear the recorded sign-in with the move, only if it moves, audited from the record to none
@@ -449,7 +516,8 @@ export function moveScopeIn(
   );
   if (moved.rowsWritten === 0) return false;
   touchedScope(store, scopeId);
-  if (confirm) store.carry({ kind: 'copyMoveConfirmed', tenantId, scopeId, confirm: confirm.move, at: confirm.at });
+  if (confirm?.copies) confirmCopyMoveIn(store, tenantId, scopeId, confirm.move, confirm.at);
+  else if (confirm) store.carry({ kind: 'copyMoveConfirmed', tenantId, scopeId, confirm: confirm.move, at: confirm.at });
   if (audit) store.admin(audit);
   if (clearSignIn) {
     const row = store.sql.exec('SELECT sign_in_issuer, sign_in_client_id FROM scopes WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
@@ -547,7 +615,7 @@ export function claimSubjectErasureIn(store: ScopeStore, tenantId: string, scope
 
 /**
  * The version a scope's provision last ran against (#1172), with the version whose retirements finished
- * (#2185) and the shapes it bound (#2184). The caller has already withheld the receipt of a scope that
+ * (#2185), the shapes it bound (#2184) and the contract bindings it delivered (app contracts step 5b). The caller has already withheld the receipt of a scope that
  * owes a switch re-assert (#2045).
  */
 export function markScopeProvisionedIn(
@@ -557,10 +625,11 @@ export function markScopeProvisionedIn(
   retirementsFinished: boolean | undefined,
   boundShapes: string[] | undefined,
   audit: ScopeAdminEntry | null,
+  contracts?: readonly string[] | null,
 ): boolean {
   const written = store.sql.exec(
     'UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ? WHERE scope_id = ?',
-    versionId, versionId !== null && retirementsFinished === true ? versionId : null, boundShapesColumn(versionId, boundShapes), scopeId,
+    versionId, versionId !== null && retirementsFinished === true ? versionId : null, boundShapesColumn(versionId, boundShapes, contracts), scopeId,
   ).rowsWritten > 0;
   if (written) {
     touchedScope(store, scopeId);
@@ -570,7 +639,7 @@ export function markScopeProvisionedIn(
 }
 
 /** A switch call's intent (#2045) clears the scope's reconcile receipt, so the sweep reconciles it again. */
-export function clearScopeReceiptIn(store: ScopeStore, scopeId: string): void {
+export function clearScopeReceiptIn(store: Pick<ScopeStore, 'sql' | 'touched'>, scopeId: string): void {
   const written = store.sql.exec(
     'UPDATE scopes SET provisioned_version_id = NULL, retirements_finished_version_id = NULL, bound_shapes = NULL WHERE scope_id = ?',
     scopeId,
@@ -589,7 +658,12 @@ export function deleteScopeIn(store: ScopeStore, scopeId: string, onlyWhile: 'pr
   }
   // The tenth family: a tenant whose bindings are its object's releases them here, each with its claim.
   if (hostnames) deleteScopeHostnamesIn(store, scopeId);
-  store.carry({ kind: 'scopeDeleted', scopeId });
+  // The eleventh: its lifecycle rows, named before the scope's, through which each is routed to the tenant.
+  if (store.lifecycle) forgetScopeLifecycleIn(store, scopeId);
+  if (store.switches) forgetSwitchesIn(store, scopeId);
+  if (store.storage) forgetScopeStorageIn(store, scopeId);
+  if (store.peers) invalidatePeerBindingsIn(store, scopeId);
+  store.carry({ kind: 'scopeDeleted', scopeId, ...ownOf(store) });
   store.sql.exec('DELETE FROM scopes WHERE scope_id = ?', scopeId);
   // Named whether or not a row went: the directory's removal of what it holds of the scope rides it.
   touchedScope(store, scopeId);
@@ -605,8 +679,8 @@ export function deleteScopeIn(store: ScopeStore, scopeId: string, onlyWhile: 'pr
 export type ScopeOp =
   | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null }
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
-  | { kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string }
-  | { kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string }
+  | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
+  | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string } & OwnedOnWire)
   | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null }
   | { kind: 'signIn'; scopeId: string; signIn: ScopeSignIn | null; audit: ScopeAdminEntry | null }
   | { kind: 'keepAlive'; scopeId: string; status: string; expectedExpiresAt: string | null; expiresAt: string | null; audit: ScopeAdminEntry | null }
@@ -615,7 +689,7 @@ export type ScopeOp =
       scopeId: string;
       set: ScopeMoveSet;
       cond: ScopeMoveCondition;
-      confirm: { move: ScopeCopyMoveConfirmation; at: string } | null;
+      confirm: CopyConfirm | null;
       audit: ScopeAdminEntry | null;
       /** #4134: the recorded sign-in cleared with the move, only if it moves (`moveScopeIn`). */
       clearSignIn?: { audit: ScopeAdminEntry | null };
@@ -623,10 +697,11 @@ export type ScopeOp =
   | { kind: 'fenceStores'; scopeId: string; archivedBy: string | null; tenantRefusal: WireFailure | null; audit: ScopeAdminEntry | null }
   | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean }
   | { kind: 'claimErasure'; scopeId: string; fence: SubjectErasureFence; vertical: string | null }
-  | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; audit: ScopeAdminEntry | null }
+  | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; contracts?: string[] | null; audit: ScopeAdminEntry | null }
   | { kind: 'clearReceipt'; scopeId: string }
   // `hostnames`: the tenant's bindings are its object's too (the tenth family), so the unit removes them.
-  | { kind: 'delete'; scopeId: string; onlyWhile: 'provisioning' | null; hostnames?: boolean };
+  // `own`, here and on a transition: so are the other rows beside the scope's that it names (`ScopeStore`).
+  | ({ kind: 'delete'; scopeId: string; onlyWhile: 'provisioning' | null; hostnames?: boolean } & OwnedOnWire);
 
 /** What a scope unit answers across the hop: its value, or the refusal it threw before writing (#113's wire form). */
 export type ScopeOpResult = { scope: { value: unknown } | { refused: WireFailure } };
@@ -652,9 +727,9 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       setMigrationStateIn(store, op.scopeId, op.schemaVersion, op.failure, op.at);
       return null;
     case 'transition':
-      return transitionScopeIn(store, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
+      return transitionScopeIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
     case 'archiveFamily':
-      return archiveScopeFamilyIn(store, tenantId, op.scopeId, op.from, op.action, op.at);
+      return archiveScopeFamilyIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.action, op.at);
     case 'expiresAt':
       return setScopeExpiresAtIn(store, op.scopeId, op.expiresAt, op.audit);
     case 'signIn':
@@ -672,12 +747,12 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     case 'claimErasure':
       return claimSubjectErasureIn(store, tenantId, op.scopeId, op.fence, op.vertical);
     case 'provisioned':
-      return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit);
+      return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit, op.contracts);
     case 'clearReceipt':
       clearScopeReceiptIn(store, op.scopeId);
       return null;
     case 'delete':
-      return deleteScopeIn(store, op.scopeId, op.onlyWhile ?? undefined, op.hostnames ?? false);
+      return deleteScopeIn({ ...store, ...ownedOf(op) }, op.scopeId, op.onlyWhile ?? undefined, op.hostnames ?? false);
     default:
       throw new Error(`unknown scope op ${(op as { kind: string }).kind}`);
   }

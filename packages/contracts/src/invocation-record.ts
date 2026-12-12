@@ -52,6 +52,18 @@ export const REQUEST_ID_EXPOSED_HEADERS = [REQUEST_ID_HEADER] as const;
  */
 export const PARENT_REQUEST_ID_HEADER = 'x-substrat-parent-request-id';
 
+/**
+ * Set by the router, as `query`, on a synchronous call it carries to another app as the calling app
+ * (D-90): the target's door then answers only an operation it declares a query, and refuses any
+ * other. A write in another app is queued, so the caller's own change and its request commit together.
+ *
+ * It rides on no queued call and on none that carries a person's token (D-96: those may write). It
+ * grants nothing: without it a call is judged as one was before it existed. A header rather than a
+ * body field, because an app built before it ignores a header and refuses an unknown field.
+ */
+export const PEER_CALL_HOLD_HEADER = 'x-substrat-peer-hold';
+export const PEER_CALL_HOLD_QUERY = 'query';
+
 const REQUEST_ID_SHAPE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /**

@@ -57,7 +57,9 @@ describe("the door choosing an app's payment account (#3221)", () => {
   const first = ulid();
   const second = ulid();
   const ownOfApp = ulid();
+  let ownerPrincipal: string;
   let chosen: unknown[];
+  let removed: string[];
   let planeCalls: string[];
   let env: Record<string, unknown>;
 
@@ -73,10 +75,12 @@ describe("the door choosing an app's payment account (#3221)", () => {
     shared.host = host;
     for (const m of MODULES) host.registerModule(m);
     chosen = [];
+    removed = [];
     planeCalls = [];
 
     await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     const owner = principalId.parse(ulid());
+    ownerPrincipal = owner;
     const node = await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner, slug: 'shop', name: 'Shop' });
     const viewer = principalId.parse(ulid());
     await host.admin.assignRole(staff, { principalId: viewer, roleKey: 'viewer', node: { tenantId: tenant, scopeId: null } });
@@ -114,6 +118,10 @@ describe("the door choosing an app's payment account (#3221)", () => {
             chosen.push(body);
             return Response.json({ provider: 'stripe', scopeId: appScope, chosen: body.connectionId, bound: [body.connectionId] });
           }
+          if (method === 'DELETE' && path === `/tenants/${tenant}/connections/${second}/bindings/${appScope}`) {
+            removed.push(new URL(String(url)).searchParams.get('removedBy') ?? '');
+            return Response.json({ connectionId: second, scopeId: appScope, unbound: true });
+          }
           return Response.json({ error: `unexpected ${method} ${path}` }, { status: 500 });
         },
       },
@@ -149,5 +157,19 @@ describe("the door choosing an app's payment account (#3221)", () => {
     expect((await choose('owner', ownOfApp)).status).toBe(404);
     expect((await choose('owner', ulid())).status).toBe(404);
     expect(chosen).toEqual([]);
+  });
+
+  it("takes the app off one connection for a person who may disconnect it, named, and refuses a viewer before the plane is asked", async () => {
+    const takeOff = (sub: string, connection: string) =>
+      app.request(`/api/teams/${tenant}/apps/${appScope}/integrations/stripe/connections/${connection}/binding`, {
+        method: 'DELETE', headers: { cookie: `sb_session=${sub}` },
+      }, env);
+    expect((await takeOff('viewer', second)).status).toBe(403);
+    expect((await takeOff('owner', ulid())).status).toBe(404);
+    expect(removed).toEqual([]);
+    const res = await takeOff('owner', second);
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toEqual({ removed: second });
+    expect(removed).toEqual([ownerPrincipal]);
   });
 });

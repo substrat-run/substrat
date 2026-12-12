@@ -58,6 +58,7 @@ import {
   type DrainedEvent,
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
+  MAIL_IN_PROVIDER,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -2015,6 +2016,11 @@ export function scopeHostContractSuite(
           // A larger budget reaches past it.
           const wider = await host.admin.readUndrainedEvents(staff, t1, s, 2);
           expect(wider.map((e) => e.id)).toEqual([event.id]);
+          // So does a read started past them (#4479), which says where it started.
+          const stepped = await host.admin.readUndrainedEvents(staff, t1, s, 1, { offset: 10 });
+          expect(stepped.map((e) => e.id)).toEqual([event.id]);
+          expect(stepped.offset).toBe(10);
+          expect(stepped.skipped).toBeUndefined();
         });
       });
     });
@@ -6342,6 +6348,18 @@ export function scopeHostContractSuite(
         expect(await host.admin.openConnection(t2, 'callout', 'scrive')).toBeUndefined();
       });
 
+      it('names the tenant of a connection id or a minted mail tag, revoked or not, and nobody’s as null (K-68)', async () => {
+        const [address, tag, code] = [connectionId.parse(ulid()), `docs-${ulid().toLowerCase()}`, `5566-${ulid()}`];
+        await host.admin.createConnection(staff, { id: address, tenantId: t2, vertical: 'callout', provider: MAIL_IN_PROVIDER, label: tag, externalAccountRef: tag, secret: { address: tag } });
+        await host.admin.revokeConnection(staff, address);
+        expect(await host.admin.connectionTenant({ connectionId: address })).toBe(t2);
+        expect(await host.admin.connectionTenant({ mailAddress: tag })).toBe(t2);
+        // Another provider's account is not an address, whoever holds it.
+        await host.admin.createConnection(staff, { id: connectionId.parse(ulid()), tenantId: t2, vertical: 'callout', provider: 'fortnox', label: 'F', externalAccountRef: code, secret: { token: 'x' } });
+        expect(await host.admin.connectionTenant({ mailAddress: code })).toBeNull();
+        expect(await host.admin.connectionTenant({ connectionId: connectionId.parse(ulid()) })).toBeNull();
+      });
+
       // -- multi-account providers (the Vercel git-namespace shape) ------------
       //
       // Live-uniqueness is per (tenant, vertical, provider, ACCOUNT): a tenant
@@ -8593,6 +8611,22 @@ export function scopeHostContractSuite(
         expect(await prodOf(slug)).toBe(a);
         await host.admin.promoteVersion(staff, slug, 'prod', c, { migrationChange: true, review: shown });
         expect(await prodOf(slug)).toBe(c);
+      });
+
+      it('`judgeOnly` refuses what the promote would refuse, and otherwise moves and records nothing (K-79)', async () => {
+        const { slug, put, a } = await fresh();
+        const c = await put('pA', 'gC', [MIGRATION({ c: 'gone' })]);
+        const judged = (ack?: Parameters<typeof host.admin.promoteVersion>[4]) => host.admin.promoteVersion(staff, slug, 'prod', c, ack, { judgeOnly: true });
+        await expect(judged()).rejects.toThrow(/acknowledge it explicitly/);
+        const ack = { migrationChange: true, withoutCopy: true, review: await reviewOf(slug, c) };
+        await judged(ack);
+        expect(await prodOf(slug)).toBe(a);
+        const recorded = async () => (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(c));
+        expect(await recorded()).toEqual([]);
+        // The promote itself is judged again, and records what it was given.
+        await host.admin.promoteVersion(staff, slug, 'prod', c, ack);
+        expect(await prodOf(slug)).toBe(c);
+        expect((await recorded()).map((e) => (e.after as { acknowledged?: unknown }).acknowledged)).toEqual([ack]);
       });
 
       it('a permission change needs a bound review', async () => {

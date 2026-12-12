@@ -3,6 +3,7 @@ import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
 import { entityRef } from './events.js';
 import { dataSubjectId, platformRequestId } from './ids.js';
 import { connectCredentialOutcomeEvent, connectLinkSendOutcomeEvent } from './connect-intent.js';
+import { peerCallOutcomeEvent } from './peer-call-outcome.js';
 import { relayWriteOutcomeEvent } from './relay-intents.js';
 
 /**
@@ -158,5 +159,7 @@ export const platformOutcomeEvent = z.union([
   connectLinkSendOutcomeEvent,
   // K-58 step 6 (#3374 (b), #3476): what became of a credential typed into the platform's form.
   connectCredentialOutcomeEvent,
+  // D-90: what became of a queued call to another app.
+  peerCallOutcomeEvent,
 ]);
 export type PlatformOutcomeEvent = z.infer<typeof platformOutcomeEvent>;

@@ -29,7 +29,7 @@ any kind.
 - **Not a UI.** `/authorize` redirects to the upstream and the callback redirects back. The
   only page it renders is an error it cannot safely redirect.
 - **Not open for registration.** RFC 7591 in the open would let anyone mint a client on the
-  platform's quota. `/internal/clients` is gated by `PLATFORM_SECRET`, because the platform
+  platform's quota. `/internal/clients` answers the platform alone, because it
   is the party that knows which hostname belongs to which install.
 
 ## How an install gets its client

@@ -284,7 +284,8 @@ export function recordRequestDayRows(sql: RedactionSql, input: RequestDayReadInp
   return written;
 }
 
-interface RequestDayRow {
+/** A request-day row as the directory stores it, and as the lake's copy of it reads. */
+export interface RequestDayRow {
   day: string;
   tenant_id: string;
   vertical: string;
@@ -324,23 +325,24 @@ export function listRequestDayRows(sql: RedactionSql, filter: RequestDayFilter =
       ORDER BY day, tenant_id, vertical, scope_id LIMIT ?`,
     params,
   ) as RequestDayRow[];
-  return rows.map((r) =>
-    requestDay.parse({
-      day: r.day,
-      tenantId: r.tenant_id,
-      vertical: r.vertical === '' ? null : r.vertical,
-      scopeId: r.scope_id,
-      requests: r.requests,
-      class2xx: r.class2xx,
-      class3xx: r.class3xx,
-      class4xx: r.class4xx,
-      class5xx: r.class5xx,
-      rateLimited: r.rate_limited,
-      sampled: r.sampled === 1,
-      estimated: true,
-    }),
-  );
+  return rows.map(requestDayOfRow);
 }
+
+export const requestDayOfRow = (r: RequestDayRow): RequestDay =>
+  requestDay.parse({
+    day: r.day,
+    tenantId: r.tenant_id,
+    vertical: r.vertical === '' ? null : r.vertical,
+    scopeId: r.scope_id,
+    requests: r.requests,
+    class2xx: r.class2xx,
+    class3xx: r.class3xx,
+    class4xx: r.class4xx,
+    class5xx: r.class5xx,
+    rateLimited: r.rate_limited,
+    sampled: r.sampled === 1,
+    estimated: true,
+  });
 
 /** The rollup's record of each day it tried, in day order — see `RequestRollupDayFilter`. */
 export function listRequestRollupDayRows(sql: RedactionSql, filter: RequestRollupDayFilter = {}): RequestRollupDay[] {

@@ -3,6 +3,7 @@ import type { EventSink } from './platform-sweep.js';
 
 /** The web-standard encoder (Workers, Node, browsers), declared since the kernel compiles without DOM types. */
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
+declare const console: { error(message: string): void };
 
 /**
  * The minimal slice of a Workers `[[pipelines]]` binding this sink relies on.
@@ -42,22 +43,86 @@ const UTF8 = new TextEncoder();
 export const byteLength = (row: Record<string, unknown>): number => UTF8.encode(JSON.stringify(row)).length;
 
 /**
- * An event the platform cannot ship at all, because one event exceeds a whole request.
- * Left as a throw rather than a skip: skipping it would drain the scope past a row the
- * lake never received, and `drainedAt` would then claim exact history that has a hole in
- * it. Failing keeps the row undrained and visible in the sweep's errors.
+ * Why an event cannot be shipped at all, because one event exceeds a whole request, or `null`.
+ * It is refused like a row whose value does not fit its column (#4479): left out of the batch,
+ * never stamped, so `drainedAt` still claims nothing the lake did not receive, and counted in the
+ * pass's `skipped`. It used to throw, which kept the same guarantee but stopped its whole scope.
  */
+function tooLargeFor(row: Record<string, unknown>): string | null {
+  const bytes = byteLength(row) + 1;
+  return bytes > MAX_REQUEST_BYTES ? `it serializes to ${bytes} bytes, over the ${MAX_REQUEST_BYTES}-byte request budget` : null;
+}
+
+/** The refusal `sendPacked` throws if a row over the budget reaches it; the event sink refuses those first. */
 function tooLarge(event: DrainedEvent, bytes: number): Error {
-  return new Error(
-    `event sink: event ${event.id} (${event.type}) serializes to ${bytes} bytes, over the ` +
-      `${MAX_REQUEST_BYTES}-byte request budget — it cannot be shipped and the scope will not drain past it`,
-  );
+  return new Error(`event sink: event ${event.id} (${event.type}) serializes to ${bytes} bytes, over the ${MAX_REQUEST_BYTES}-byte request budget`);
+}
+
+/** A stream column's type as its schema declares it; `?` where the column may be null. */
+export type PipelineColumn = 'string' | 'string?' | 'int64' | 'int64?' | 'timestamp' | 'json' | 'json?';
+
+/**
+ * The outbox stream's columns. A copy of `scripts/lake/outbox-stream-schema.generated.json`, which
+ * module code cannot read; a test holds the two equal.
+ */
+export const OUTBOX_LAKE_COLUMNS = {
+  id: 'string',
+  type: 'string',
+  schema_version: 'int64',
+  occurred_at: 'timestamp',
+  tenant_id: 'string',
+  scope_id: 'string',
+  actor: 'string',
+  entity_type: 'string',
+  entity_id: 'string',
+  pii_class: 'string',
+  subject_id: 'string?',
+  payload: 'json?',
+  authorization: 'json?',
+  impersonation: 'json?',
+  delegation: 'json?',
+  operation: 'string?',
+  version: 'string?',
+  caused_by: 'string?',
+  invocation_id: 'string?',
+  trace_id: 'string?',
+  bytes: 'int64',
+} as const satisfies Record<string, PipelineColumn>;
+
+/** The stream's text columns, typed so that a value of another type does not compile. */
+type TextColumn = {
+  [K in keyof typeof OUTBOX_LAKE_COLUMNS]: (typeof OUTBOX_LAKE_COLUMNS)[K] extends 'string' | 'string?' ? K : never;
+}[Exclude<keyof typeof OUTBOX_LAKE_COLUMNS, 'trace_id'>];
+
+/**
+ * Why the stream would leave this row out, or null when it takes it. Nothing downstream says so:
+ * `send` resolves, the row is not in the table, and the caller marks as shipped what the lake never
+ * received. So a sink asks before it sends, leaves a row with an answer here out of the batch, and
+ * reports it. The answer names the column and the kind of value, never the value.
+ */
+export function pipelineMisfit(
+  row: Record<string, unknown>,
+  columns: Readonly<Record<string, PipelineColumn>>,
+): string | null {
+  for (const name of Object.keys(row)) if (!Object.hasOwn(columns, name)) return `the stream has no column ${name}`;
+  for (const [name, column] of Object.entries(columns)) {
+    const value = row[name];
+    if (value === undefined || value === null) {
+      if (!column.endsWith('?')) return `${name} has no value`;
+      continue;
+    }
+    const type = column.replace('?', '');
+    if (type === 'json') continue;
+    if (type === 'string' ? typeof value === 'string' : Number.isSafeInteger(value)) continue;
+    return `${name} is ${typeof value === 'number' ? 'not a whole number' : `of type ${typeof value}`}, and the column is ${type}`;
+  }
+  return null;
 }
 
 /**
  * One drained event as the stream's declared schema wants it.
  *
- * Three shape changes, each forced by the schema rather than chosen:
+ * Four shape changes, each forced by the schema rather than chosen:
  *
  * - **`entity` flattens** to `entity_type` / `entity_id`. The envelope holds one ref; the
  *   outbox has always held two columns, and the generated schema follows the outbox.
@@ -68,8 +133,11 @@ function tooLarge(event: DrainedEvent, bytes: number): Error {
  * - **`undefined` becomes `null`.** The envelope spells "absent" by omission for the
  *   optional fields; the stream's columns are nullable and JSON drops an undefined value
  *   entirely. Omitting a declared column and stating it is null are different rows.
+ * - **An `actor` that is not a principal becomes JSON text.** The column is text and holds a
+ *   principal's bare id; a system, connector, capability or vertical actor is an object. The
+ *   lake's readers decode both (`lake-gateway.ts`).
  */
-function toRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> {
+function toRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> & Record<TextColumn, string | null> {
   return {
     id: e.id,
     type: e.type,
@@ -77,7 +145,7 @@ function toRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> {
     occurred_at: Date.parse(e.occurredAt),
     tenant_id: e.tenantId,
     scope_id: e.scopeId,
-    actor: e.actor,
+    actor: typeof e.actor === 'string' ? e.actor : JSON.stringify(e.actor),
     entity_type: e.entity.entityType,
     entity_id: e.entity.entityId,
     pii_class: e.piiClass,
@@ -227,13 +295,29 @@ export function createPipelinesEventSink(stream: unknown, shape: EventRowShape =
         throw new Error('event sink: refusing to ship an empty batch');
       }
 
-      const requests = await sendPacked(stream, events.map((event) => ({ row: toSizedRow(event, shape), refuse: (bytes: number) => tooLarge(event, bytes) })));
+      const items: { row: Record<string, unknown>; refuse(bytes: number): Error }[] = [];
+      const refused: string[] = [];
+      for (const event of events) {
+        const row = toSizedRow(event, shape);
+        const why = pipelineMisfit(row, OUTBOX_LAKE_COLUMNS) ?? tooLargeFor(row);
+        if (why === null) {
+          items.push({ row, refuse: (bytes: number) => tooLarge(event, bytes) });
+          continue;
+        }
+        // Every path that ships says so, the app's own script included; one line a batch.
+        if (refused.length === 0) console.error(`event sink: event ${event.id} (${event.type}) does not fit the stream and stays in the outbox: ${why}`);
+        refused.push(event.id);
+      }
+      const requests = await sendPacked(stream, items);
 
       // Not addressable, and shaped so it cannot be mistaken for something that is: a
       // stream has no key to hand back the way an R2 object does. What the caller's
       // report can honestly carry is which scope's events went, over what id range, in
       // how many requests.
-      return { ref: `pipelines:${scope.scopeId}/${first.id}..${last.id}#${requests}` };
+      return {
+        ref: `pipelines:${scope.scopeId}/${first.id}..${last.id}#${requests}`,
+        ...(refused.length > 0 ? { refused } : {}),
+      };
     },
   };
 }

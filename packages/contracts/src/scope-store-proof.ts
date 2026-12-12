@@ -87,18 +87,6 @@ export type StoreProofConfirmBody = z.infer<typeof storeProofConfirmBody>;
 /** What the deployment answers a confirmed proof. A refusal is a 403 problem document. */
 export const storeProofConfirmAnswer = z.object({ confirmed: z.literal(true) });
 
-/**
- * The router's setting for the ask above. Exactly `on` (around whitespace) asks the scope before
- * every store call it signs; unset or anything else keeps today's check that a proof is present.
- * Off by default, and off on every environment until a person turns it on: every deployment that
- * makes store calls must serve {@link STORE_PROOF_CONFIRM_PATH} first, since a call whose scope
- * cannot be asked is refused rather than sent unconfirmed.
- */
-export const STORE_PROOF_CONFIRM_SETTING = 'STORE_PROOF_CONFIRM';
-
-/** Whether the router's {@link STORE_PROOF_CONFIRM_SETTING} value turns the ask on. */
-export const storeProofConfirmOn = (value: unknown): boolean => typeof value === 'string' && value.trim() === 'on';
-
 /** A scope-store binding, as `runtimeNeeds.scopeStores[].binding` spells it. */
 const STORE_BINDING = /^[A-Z][A-Z0-9_]*$/;
 

@@ -6,6 +6,7 @@ import {
   isPlatformHost,
   parseHostname,
   parsePlatformBaseDomains,
+  platformHostnameDomain,
   withLabel,
 } from '../src/hostnames.js';
 
@@ -127,5 +128,15 @@ describe('isPlatformHost', () => {
 
   it('names the default base rather than spelling the brand at each call site', () => {
     expect(isPlatformHost('x.substrat.run', [DEFAULT_PLATFORM_BASE_DOMAIN])).toBe(true);
+  });
+});
+
+describe('platformHostnameDomain', () => {
+  it('mints under the first base domain unless the deployment names another', () => {
+    // Production's vars: no PLATFORM_HOSTNAME_DOMAIN, so its hostnames stay <label>.global.substrat.run.
+    expect(`x.global.${platformHostnameDomain({ PLATFORM_BASE_DOMAINS: 'substrat.run' })}`).toBe('x.global.substrat.run');
+    // The test environment's: same zone, minted under the name its router answers.
+    expect(platformHostnameDomain({ PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_HOSTNAME_DOMAIN: ' Test.Substrat.Run ' })).toBe('test.substrat.run');
+    expect(platformHostnameDomain({})).toBeUndefined();
   });
 });

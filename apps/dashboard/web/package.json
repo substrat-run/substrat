@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/dashboard-web",
-  "version": "0.23.22",
+  "version": "0.23.26",
   "private": true,
   "license": "Apache-2.0",
   "description": "The Dashboard SPA — Substrat's tenant-facing self-service surface (docs/briefs/dashboard-ui.md). Served by the dashboard worker.",
@@ -12,11 +12,13 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@substrat-run/app-client": "workspace:^",
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/elements": "workspace:^",
     "@substrat-run/model-view": "workspace:^",
     "@substrat-run/oidc-rp": "workspace:^",
     "@substrat-run/ui": "workspace:^",
+    "@tanstack/query-core": "^5.90.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0"
   },

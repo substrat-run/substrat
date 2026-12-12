@@ -20,6 +20,12 @@ tracking: ["#3476", "#3786"]
 > built is in [target-architecture.md](../target-architecture.md) §8, and only there.
 >
 > **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
+>
+> **Amended 2026-12-11 by the owner: the value goes field by field, with no notice period (Q3).** A
+> field that declares how it is injected is never handed to app code. A field the platform cannot
+> inject, such as a key that signs, still is, and the install review says that the app sees it. The
+> owner controls every app on the platform today, so 90 days of notice would protect nobody. The rest
+> of this record stands.
 
 **Traffic to the internet leaves through one exit, in two parts.**
 
@@ -58,8 +64,9 @@ declaring that it sees the credential at capture, which the install review shows
 the anti-corruption layer between an outside API and the app's words (a typed surface, the probe,
 consent, OAuth, refresh, webhooks and sync, a fake for tests), and everything that holds a customer's
 credential goes through one. A call without a credential to a declared host may go straight through
-`fetch`. D-64's `ConnectionContext.secret` becomes optional for a connector that declares injection,
-and then goes away for app-defined connectors.
+`fetch`. D-64's `ConnectionContext.secret` carries only the fields a connector does not have injected:
+a field that declares `injectAs` is never handed to app code, and a field without it is, which the
+install review shows.
 
 **Until the script's own isolate runs no app code (Track B, broker RFC §6.4), the gate trusts only what
 an upload set.** The tenant a call claims is used for its log line and rate limit, never for billing or
@@ -111,8 +118,7 @@ moment.
 - The connection-level calls (`probe`, `sweep-connection`, `probeCandidate`) taken off the value, with a
   connection-level caller the fence and the resolver accept.
 - The write-only door as the default capture, and the declaration an app's own form needs.
-- `ConnectionContext.secret` made optional and then removed for app-defined connectors, at a major of
-  `@substrat-run/vertical-host`.
+- A field that declares `injectAs` taken out of `ConnectionContext.secret` for app-defined connectors.
 - Schemes beyond bearer and header, one at a time.
 
 ## Questions the owner answered
@@ -123,6 +129,6 @@ The owner took each recommendation as the answer, ratifying on 2026-12-10.
 |---|---|---|
 | Q1 | Which scheme beyond a bearer token or a header does the platform implement first? | OAuth refresh: most providers an app connects to use it, and it is the case where the app would otherwise hold a long-lived refresh token. Request signing (HMAC) next; SigV4 and mTLS only when an app needs them |
 | Q2 | May an app capture a credential in its own form? | Yes, declared as "sees the credential at capture" and shown at install and in the permission diff. The platform's form is the default and the generated screens use it |
-| Q3 | When does `ConnectionContext.secret` go away for app-defined connectors? | At the next major of `@substrat-run/vertical-host` after injection is on in production, announced 90 days ahead (K-65). Until then it is optional, and absent for a connector that declares injection |
+| Q3 | When does `ConnectionContext.secret` go away for app-defined connectors? | Field by field, with no notice period: a field that declares `injectAs` is not handed to app code, and a field the platform cannot inject still is, named in the install review (amended 2026-12-11; first answered as the next major after 90 days' notice, K-65) |
 | Q4 | Who writes a tenant's egress policy? | The tenant's admin, on the dashboard, as a narrowing list per app. Empty by default, which changes nothing |
 | Q5 | Do the platform's own connectors move onto injection too? | Not as a goal. They never hand the value to app code, and D-81's binding already holds them. They move when they become scripts of their own (D-73) and the fence is their exit |

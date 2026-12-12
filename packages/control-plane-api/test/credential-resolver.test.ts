@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { webCryptoSecretBox } from '@substrat-run/kernel';
 import {
+  CREDENTIAL_CANDIDATE_MAX_LENGTH,
   connectionId,
   credentialResolution,
   scopeId,
+  tenantId,
   verticalConnectorDeclaration,
   type ConnectionId,
   type ScopeId,
@@ -11,7 +14,7 @@ import {
   type OpenConnection,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
-import { resolveInjectedCredential, type CredentialResolverDeps, type VerticalConnectorReads } from '../src/index.js';
+import { CREDENTIAL_CANDIDATE_TTL_MS, openCredentialCandidate, resolveInjectedCredential, sealCredentialCandidate, type CredentialResolverDeps, type VerticalConnectorReads } from '../src/index.js';
 
 /**
  * The resolver credential injection asks (Track D, #3476): it opens the caller's own connection's
@@ -144,6 +147,60 @@ describe('resolveInjectedCredential', () => {
       const answer = await resolveInjectedCredential(deps({ open: replaced as OpenConnection }).d, connectionCaller(), ref());
       expect(answer).toMatchObject({ ok: false, status: 409 });
       expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
+    });
+  });
+
+  // #3476: what a person typed, tried before any connection holds it; the router carries it sealed.
+  describe('for the trial of a typed credential', () => {
+    const box = webCryptoSecretBox('k', new Uint8Array(32).fill(7));
+    const typed = { tenantId: tenantId.parse(TENANT), vertical: SLUG, provider: PROVIDER, secret: { apiKey: SECRET_VALUE, region: 'eu' } };
+    const trial = (candidate: string, over: Record<string, string> = {}) => ({ vertical: SLUG, tenantId: TENANT, candidate, ...over });
+    const withBox = (at = NOW) => {
+      const { d, opened } = deps();
+      return { d: { ...d, candidate: (token: string) => openCredentialCandidate(box, token, at) }, opened };
+    };
+
+    it('answers the typed value with the field binding and scheme, and opens no stored connection', async () => {
+      const { d, opened } = withBox();
+      const token = await sealCredentialCandidate(box, typed, NOW);
+      expect(token).not.toContain(SECRET_VALUE);
+      expect(await resolveInjectedCredential(d, trial(token), ref())).toEqual({ ok: true, value: SECRET_VALUE, binding: { hosts: ['api.box.example'], methods: ['GET', 'POST'] }, scheme: BEARER });
+      expect(opened).toEqual([]);
+    });
+
+    it.each([
+      ['another tenant', {}, { tenantId: OTHER_TENANT }, ref(), 403],
+      ['another app', {}, { vertical: 'other-app' }, ref(), 403],
+      ['another of the app connectors', { provider: 'acme.other' }, {}, ref(), 403],
+      ['an account, which the trial is made to find out', {}, {}, ref({ account: 'acct-1' }), 403],
+      ['a field nobody typed', { secret: {} }, {}, ref(), 404],
+      ['a field that is not secret', {}, {}, ref({ field: 'region' }), 409],
+      ['a caller naming a connection too', {}, { connectionId: CONNECTION }, ref(), 400],
+    ])('refuses %s, naming no value and opening nothing', async (_name, sealedAs, over, r, status) => {
+      const { d, opened } = withBox();
+      const answer = await resolveInjectedCredential(d, trial(await sealCredentialCandidate(box, { ...typed, ...sealedAs }, NOW), over as Record<string, string>), r);
+      expect(answer).toMatchObject({ ok: false, status });
+      expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
+      expect(opened).toEqual([]);
+    });
+
+    it('refuses a token past its end, sealed by another key, or that is another thing the same box sealed', async () => {
+      const token = await sealCredentialCandidate(box, typed, NOW);
+      const later = new Date(Date.parse(NOW) + CREDENTIAL_CANDIDATE_TTL_MS).toISOString();
+      const stored = JSON.stringify(await box.seal(JSON.stringify(typed.secret)));
+      const other = await sealCredentialCandidate(webCryptoSecretBox('k', new Uint8Array(32).fill(8)), typed, NOW);
+      expect(await resolveInjectedCredential(withBox(later).d, trial(token), ref())).toMatchObject({ ok: false, status: 403 });
+      for (const bad of [stored, other, 'not a token']) {
+        expect(await resolveInjectedCredential(withBox().d, trial(bad), ref())).toMatchObject({ ok: false, status: 403 });
+      }
+      // A control plane wired without it refuses every trial.
+      expect(await resolveInjectedCredential(deps().d, trial(token), ref())).toMatchObject({ ok: false, status: 403 });
+    });
+
+    it('seals nothing too long to ride on a dispatch, and does not say what it held', async () => {
+      const long = 'v'.repeat(CREDENTIAL_CANDIDATE_MAX_LENGTH);
+      const failed = sealCredentialCandidate(box, { ...typed, secret: { apiKey: long } }, NOW);
+      await expect(failed).rejects.toThrow(/^this credential is too long to be tried without handing it to the app$/);
     });
   });
 
