@@ -108,6 +108,13 @@ export type WantedEvent = z.infer<typeof wantedEvent>;
  * request, not an authority: the producer answers from its own running `exports`, so a type
  * it does not export is never released however it is asked for.
  */
+/**
+ * D-89 (row 14 step 2): one type a consumer takes as a member of a contract, with the contract and
+ * member the directory read off the producer's running offer.
+ */
+export const offeredMember = z.object({ type: eventType, contract: z.string().min(1), event: z.string().min(1) });
+export type OfferedMember = z.infer<typeof offeredMember>;
+
 export const exportReadInput = z.object({
   consumer: verticalSlug,
   /** The consumer's watermark: the last event id it has taken from this producer, or null. */
@@ -128,7 +135,7 @@ export const exportReadInput = z.object({
    * and then asks for the key, as it always did.
    */
   offered: z
-    .array(z.object({ type: eventType, contract: z.string().min(1), event: z.string().min(1) }))
+    .array(offeredMember)
     .refine((rows) => new Set(rows.map((r) => r.type)).size === rows.length, { message: 'a type is offered as one member' })
     .optional(),
 });

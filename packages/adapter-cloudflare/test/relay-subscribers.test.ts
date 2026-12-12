@@ -139,3 +139,45 @@ it("answers a named environment's caller only for a router that asks, with the a
   await host.admin.setEnvironmentPeerPair(staff, staging, 'acme/crm', null);
   expect((await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE, { environments: true })).subscribers).toEqual([{ app: 'acme/billing' }, { app: 'acme/crm' }]);
 });
+
+it('answers an install bound to the caller for a contract, which takes the type as a member it uses, with the member beside the list (D-89)', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const t = tenantId.parse(ulid());
+  await host.admin.createTenant(staff, { id: t, slug: `usesub-${t.toLowerCase()}`, name: 'Uses' });
+  const ORDERS = '@acme/shop.orders@1';
+  const event = { payload: { type: 'object' } };
+  const installed = async (vertical: string, model: unknown) => {
+    const s = scopeId.parse(ulid());
+    await dir().provisionScope(t, s, resolveScopeRecord({ tenantId: t, scopeId: s, vertical }), new Date().toISOString());
+    await host.admin.activateScope(staff, t, s);
+    const version = ulid();
+    await host.admin.publishVersion(staff, {
+      id: version, verticalSlug: vertical, version: `1.0.${version.toLowerCase()}`, manifestDigest: `m-${version}`, permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `d-${version.toLowerCase()}`, manifestJson: JSON.stringify({ ...JSON.parse(manifest({})), model }),
+    });
+    await host.admin.bindScopeVersion(staff, t, s, version);
+    return s;
+  };
+  await host.admin.registerVertical(staff, { slug: PRODUCER, name: PRODUCER, source: 'cli', ownerTenant: t });
+  // The offer: two members, each a type of the caller's.
+  const shop = await installed(PRODUCER, { offers: { [ORDERS]: { events: { 'order-paid': { type: TYPE, ...event }, 'item-viewed': { type: 'shop.item-viewed', ...event } } } } });
+  // billing uses order-paid, stock only item-viewed, crm is not bound, and ledger's model does not parse.
+  const uses = (members: string[]) => ({ uses: { [ORDERS]: { events: Object.fromEntries(members.map((m) => [m, event])) } } });
+  const billing = await installed('acme/billing', uses(['order-paid', 'item-viewed']));
+  const stock = await installed('acme/stock', uses(['item-viewed']));
+  await installed('acme/crm', uses(['order-paid']));
+  const ledger = await installed('acme/ledger', { uses: { [ORDERS]: 5 } });
+  for (const s of [billing, stock, ledger]) await host.admin.setPeerBinding(staff, t, s, PRODUCER, shop, [ORDERS]);
+
+  expect(await dir().relaySubscribers(t, shop, PRODUCER, TYPE)).toEqual({
+    caller: { state: 'ok', status: 'active' },
+    subscribers: [{ app: 'acme/billing' }, { app: 'acme/ledger', unreadable: true }],
+    types: { 'acme/billing': ['shop.item-viewed', TYPE] },
+    offered: {
+      'acme/billing': [
+        { type: 'shop.item-viewed', contract: ORDERS, event: 'item-viewed' },
+        { type: TYPE, contract: ORDERS, event: 'order-paid' },
+      ],
+    },
+  });
+});

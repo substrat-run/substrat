@@ -1,4 +1,5 @@
 import {
+  contractBindingsToIn,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentPeerPairIn,
   isPrimaryScopeRow,
@@ -8,7 +9,14 @@ import {
   type PeerTenant,
   type SwitchSql,
 } from '@substrat-run/kernel';
-import { importDeliveryOfManifestJson, importsOfManifestJson, type RelaySubscriber, type TenantId } from '@substrat-run/contracts';
+import {
+  appContractsOfManifestJson,
+  importDeliveryOfManifestJson,
+  importsOfManifestJson,
+  type OfferedMember,
+  type RelaySubscriber,
+  type TenantId,
+} from '@substrat-run/contracts';
 import type { PeerCallerState } from './peer-call-target.js';
 
 /**
@@ -39,7 +47,17 @@ import type { PeerCallerState } from './peer-call-target.js';
  * be read is answered `unreadable`, as a subscriber, never left out (#1705's rule: excluding a
  * subscriber wrongly loses its events with no trace, including one wrongly costs a refused hop).
  *
- * Two SQL reads, and only two JSON paths of each manifest leave SQLite.
+ * D-89 (row 14 step 2): an app also subscribes through a USE. A production install bound to the caller's
+ * install for a contract (`peer_bindings.contracts`) takes every event its running version's model uses
+ * as a member of that contract, and the caller's running offer names the type each member is. Such an
+ * app is listed whether or not it names the caller's app anywhere, under the platform's receiver policy
+ * (a use declares none yet), and `offered` beside the list says which of its types it takes that way:
+ * the producer releases those to a bound app without the export's key (`ExportReadInput.offered`).
+ * A member the offer maps to a type another member already took is left out: a type is offered as one
+ * member. A named environment's caller is answered by imports alone, since a binding is between installs.
+ *
+ * Three SQL reads, the bindings one only for a production caller; two JSON paths of each manifest leave
+ * SQLite, plus the model's uses of each bound install and the caller's own offers.
  */
 export interface RelaySubscribersRow {
   caller: { state: PeerCallerState; status: string | null };
@@ -50,6 +68,11 @@ export interface RelaySubscribersRow {
    * with a field it does not know, and ignores this.
    */
   types?: Record<string, string[]>;
+  /**
+   * D-89: the types each subscriber takes as a member of a contract it is bound to the caller for, by
+   * app. Beside the list for `types`' reason; absent when no listed app takes one that way.
+   */
+  offered?: Record<string, OfferedMember[]>;
 }
 
 /** The method the router reads it through: `ControlPlaneDO.relaySubscribers`. */
@@ -106,6 +129,9 @@ export function readRelaySubscribers(
   const status = caller?.tenant_status !== 'active' ? `tenant ${caller?.tenant_status ?? 'unknown'}` : caller.status;
   if (state !== 'ok' || !caller?.vertical) return { caller: { state, status }, subscribers: [], types: {} };
   const producer = caller.vertical;
+  // D-89: the installs bound to the caller's for a contract. A binding is between two installs, so a
+  // named environment's caller has none.
+  const bound = environment === null ? contractBindingsToIn(readSql(sql), tenantId, callerScopeId) : [];
 
   const installs = sql
     .exec(
@@ -115,7 +141,10 @@ export function readRelaySubscribers(
               -- \`->\` answers JSON text for any value, and is asked only of a manifest that parses, so
               -- one malformed stored manifest is that install's unreadable answer, not a failed read.
               CASE WHEN json_valid(r.manifest) THEN r.manifest -> '$.registry.imports' END AS imports_json,
-              CASE WHEN json_valid(r.manifest) THEN r.manifest -> '$.importDelivery' END AS delivery_json
+              CASE WHEN json_valid(r.manifest) THEN r.manifest -> '$.importDelivery' END AS delivery_json,
+              -- D-89: a bound install's uses, and the caller's own offers, only when anything is bound.
+              CASE WHEN json_valid(r.manifest) AND r.scope_id IN (SELECT value FROM json_each(?)) THEN r.manifest -> '$.model.uses' END AS uses_json,
+              CASE WHEN json_valid(r.manifest) AND r.scope_id = ? THEN r.manifest -> '$.model.offers' END AS offers_json
          FROM (SELECT s.scope_id, s.vertical, s.kind, s.forked_from,
                       -- The version the scope's script runs, as the peer read decides it.
                       CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
@@ -125,14 +154,18 @@ export function readRelaySubscribers(
                  LEFT JOIN verticals vr ON vr.slug = s.vertical
                  LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
                  ${ENVIRONMENT_SCRIPT_JOIN_SQL}
-                WHERE s.tenant_id = ? AND s.status = 'active' AND s.vertical IS NOT NULL AND s.vertical <> ?) r
+                WHERE s.tenant_id = ? AND s.status = 'active' AND s.vertical IS NOT NULL AND (s.vertical <> ? OR s.scope_id = ?)) r
         ORDER BY r.vertical, r.scope_id`,
+      JSON.stringify(bound.map((b) => b.callerScopeId)),
+      bound.length > 0 ? callerScopeId : null,
       tenantId,
       producer,
+      callerScopeId,
     )
     .toArray() as unknown as Array<{
       scope_id: string; vertical: string; kind: string | null; forked_from: string | null;
       imports_json: string | null; delivery_json: string | null; manifest_valid: number | null; has_manifest: number;
+      uses_json: string | null; offers_json: string | null;
     }>;
 
   const byApp = new Map<string, RelaySubscriber>();
@@ -146,7 +179,7 @@ export function readRelaySubscribers(
     return namedEnvironmentScopeIn(readSql(sql), tenantId, s.scope_id)?.name === pair;
   };
   for (const s of installs) {
-    if (byApp.has(s.vertical) || !answers(s)) continue;
+    if (s.scope_id === callerScopeId || byApp.has(s.vertical) || !answers(s)) continue;
     // Rebuilt from the two extracted paths, so the readers' three answers apply unchanged. A stored
     // manifest that is not JSON extracts nothing, so it is read as unreadable here, not as "none".
     const stored =
@@ -176,5 +209,58 @@ export function readRelaySubscribers(
     const declared = delivery.kind === 'declared' ? delivery.rows.find((r) => r.type === type && names(r.from)) : undefined;
     byApp.set(s.vertical, { app: s.vertical, ...(declared ? { delivery: declared.delivery } : {}) });
   }
-  return { caller: { state, status }, subscribers: [...byApp.values()], types };
+  const offered = bound.length > 0 ? usesTaking(installs, bound, callerScopeId, producer, type, byApp, types) : {};
+  return {
+    caller: { state, status },
+    subscribers: [...byApp.values()],
+    types,
+    ...(Object.keys(offered).length > 0 ? { offered } : {}),
+  };
+}
+
+/**
+ * D-89: the installs in `bound` that take `type` through a use, added to `byApp` and `types`, with
+ * every type each takes that way. A bound install whose model cannot be read is listed `unreadable`
+ * when the offer has a member of `type` in a contract it is bound for (#1705's rule, as above).
+ */
+function usesTaking(
+  installs: ReadonlyArray<{ scope_id: string; vertical: string; has_manifest: number; manifest_valid: number | null; uses_json: string | null; offers_json: string | null }>,
+  bound: ReadonlyArray<{ callerScopeId: string; vertical: string; contracts: readonly string[] }>,
+  callerScopeId: string,
+  producer: string,
+  type: string,
+  byApp: Map<string, RelaySubscriber>,
+  types: Record<string, string[]>,
+): Record<string, OfferedMember[]> {
+  const own = installs.find((s) => s.scope_id === callerScopeId);
+  const offers = own?.offers_json ? appContractsOfManifestJson(JSON.stringify({ model: { offers: JSON.parse(own.offers_json) as unknown } }))?.offers : undefined;
+  if (!offers) return {};
+  const out: Record<string, OfferedMember[]> = {};
+  for (const b of bound) {
+    const consumer = installs.find((s) => s.scope_id === b.callerScopeId);
+    // An install not live, the caller's own app, or an app already answered for (one subscriber per app).
+    if (!consumer || consumer.vertical === producer || out[consumer.vertical]) continue;
+    const app = consumer.vertical;
+    const read =
+      Number(consumer.has_manifest) === 1 && Number(consumer.manifest_valid) !== 1
+        ? null
+        : appContractsOfManifestJson(JSON.stringify({ model: consumer.uses_json === null ? {} : { uses: JSON.parse(consumer.uses_json) as unknown } }));
+    if (read === null) {
+      const offersType = b.contracts.some((c) => Object.values(offers[c]?.events ?? {}).some((e) => e.type === type));
+      if (offersType && !byApp.has(app)) byApp.set(app, { app, unreadable: true });
+      continue;
+    }
+    const taken: OfferedMember[] = [];
+    for (const contract of [...b.contracts].sort()) {
+      for (const event of Object.keys(read.uses?.[contract]?.events ?? {}).sort()) {
+        const t = offers[contract]?.events?.[event]?.type;
+        if (t && !taken.some((r) => r.type === t)) taken.push({ type: t, contract, event });
+      }
+    }
+    if (!taken.some((r) => r.type === type)) continue;
+    out[app] = taken;
+    types[app] = [...new Set([...(types[app] ?? []), ...taken.map((r) => r.type)])];
+    if (!byApp.has(app)) byApp.set(app, { app });
+  }
+  return out;
 }

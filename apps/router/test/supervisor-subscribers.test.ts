@@ -24,6 +24,7 @@ function directory(state: 'ok' | 'unknown' | 'inactive' = 'ok') {
       caller: { state, status: state === 'inactive' ? 'suspended' : 'active' },
       subscribers: state === 'ok' ? [{ app: 'billing', delivery: { attempts: 3 } }, { app: 'crm' }] : [],
       types: { billing: ['shop.order-paid', 'shop.order-sent'] },
+      offered: { billing: [{ type: 'shop.order-sent', contract: '@acme/shop.orders@1', event: 'sent' }] },
     } satisfies RelaySubscribersRow;
   };
   return { read, asked };
@@ -63,6 +64,8 @@ describe('the subscribers entrypoint (K-74, #3491)', () => {
       ok: true,
       subscribers: [{ app: 'billing', delivery: { attempts: 3 } }, { app: 'crm' }],
       types: { billing: ['shop.order-paid', 'shop.order-sent'] },
+      // D-89: what each takes as a contract's member, carried beside the list as the directory said it.
+      offered: { billing: [{ type: 'shop.order-sent', contract: '@acme/shop.orders@1', event: 'sent' }] },
     });
   });
 

@@ -49,6 +49,7 @@
 import {
   RELAY_KEY_MAX,
   type ExportedEvent,
+  type OfferedMember,
   type RelayAnswer,
   type BrokerRelayCaller,
   type RelayEnvelope,
@@ -78,6 +79,8 @@ import { DeliveryFailure, type DeliveryPolicyInput } from './delivery-policy.js'
 export interface RelaySubscription {
   app: string;
   types?: readonly string[];
+  /** D-89: the types it takes as a member of a contract it is bound to the calling app for. */
+  offered?: readonly OfferedMember[];
 }
 
 /**
@@ -114,6 +117,8 @@ export interface RelayExports {
     message: BrokerMessage;
     /** Every type the consumer imports from this app (`ExportReadInput.due`). Absent: not known. */
     due?: readonly string[];
+    /** D-89: the types it takes as a contract's member (`ExportReadInput.offered`). Absent: none. */
+    offered?: readonly OfferedMember[];
   }): Promise<ExportOutcome>;
 }
 
@@ -485,13 +490,16 @@ export class BrokerRelay {
       try {
         // A retry owes the hops it resolved, and asks again only for what each app imports now.
         asked ??= await subscriptions();
-        const due = asked.find((s) => s.app === hop.app)?.types;
+        const subscription = asked.find((s) => s.app === hop.app);
+        const due = subscription?.types;
+        const offered = subscription?.offered;
         const exported = await this.opts.exports.exportOne({
           tenantId: message.tenantId,
           scopeId: message.scopeId,
           consumer: hop.app,
           message,
           ...(due ? { due } : {}),
+          ...(offered && offered.length > 0 ? { offered } : {}),
         });
         if (exported.outcome === 'unexported') {
           this.settleHop(message.id, hop.app, 'unexported');
@@ -1030,6 +1038,7 @@ export function exportOneVia(
     after: string | null;
     wants: { type: string; schemaVersion: number }[];
     due: string[] | null;
+    offered?: OfferedMember[];
   }) => Promise<{
     events: readonly ExportedEvent[];
     withheld: readonly WithheldEvent[];
@@ -1037,14 +1046,14 @@ export function exportOneVia(
     paused: { missing: readonly string[] } | null;
   }>,
 ): RelayExports['exportOne'] {
-  return async ({ tenantId, scopeId, consumer, message, due }) => {
+  return async ({ tenantId, scopeId, consumer, message, due, offered }) => {
     const row = JSON.parse(message.body) as { schema_version?: unknown };
     const schemaVersion = Number(row.schema_version);
     if (!Number.isInteger(schemaVersion) || schemaVersion < 1) {
       // The decode the export read would fail on, named the way it names it.
       return { outcome: 'withheld', withheld: withheldOf(message, 'undecodable') };
     }
-    const batch = await read({ tenantId, scopeId, consumer, after: idJustBefore(message.id), wants: [{ type: message.type, schemaVersion }], due: due ? [...due] : null });
+    const batch = await read({ tenantId, scopeId, consumer, after: idJustBefore(message.id), wants: [{ type: message.type, schemaVersion }], due: due ? [...due] : null, ...(offered && offered.length > 0 ? { offered: [...offered] } : {}) });
     if (batch.paused) return { outcome: 'paused', missing: batch.paused.missing };
     if (batch.unexported.length > 0) return { outcome: 'unexported' };
     const event = batch.events.find((e) => e.id === message.id);
