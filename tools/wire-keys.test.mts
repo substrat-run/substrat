@@ -286,6 +286,13 @@ test('version2-preflight: a whole walk saved page by page activates (0); a missi
     confirmation: { status: 'confirmed', startedAt: '2026-12-01T09:00:00.000Z', passes: 1 },
     scripts: [{ deploymentRef: ref, vertical: 'crm', versionId: null, kind: 'version', status: 'verifies', state: 'dual', confirmed: true }],
     blockers: { signedOnly: [], credentialWithdrawal: [], version2: [] },
+    counts: {
+      since: '2026-12-01T09:00:00.000Z',
+      until: '2026-12-02T09:00:00.000Z',
+      tally: { signedAccepted: 5, legacyAccepted: 0, dualMismatch: 0, fault: 0, refused: 0, noise: 3, unknown: 0 },
+      sampled: false,
+      complete: true,
+    },
   });
   const save = (name: string, body: string) => (writeFileSync(join(dir, name), body), join(dir, name));
   const first = save('1.json', JSON.stringify(page(null, 'c1', 'crm-a')));
