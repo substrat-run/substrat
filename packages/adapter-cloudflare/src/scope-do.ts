@@ -13745,6 +13745,10 @@ function scopeClass(
             : delegation || ceiling
               ? { onBehalf: 'delegation' as const, ...(processDelegationOf(delegation) ? { startedUnder: processDelegationOf(delegation)! } : {}) }
               : {}),
+          // D-96: a process run outlives the call, so its start rests on what the person holds without it.
+          ...(checker !== this.checker
+            ? { standing: (permission: PermissionKey, entity?: EntityRef) => this.checker.check(subject, permission, { tenantId, scopeId }, entity) }
+            : {}),
           minted,
           ...(answers ? { answers } : {}),
           processResume: this.processResume(),

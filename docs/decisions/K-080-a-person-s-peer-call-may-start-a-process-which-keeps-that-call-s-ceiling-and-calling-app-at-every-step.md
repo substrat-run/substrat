@@ -37,8 +37,9 @@ step of the starter's runs through the person's door under that delegation, as t
   the run.
 
 **What the call carried for itself is not kept.** The roles another app answered about the person for
-one call (D-96) hold for that call alone, so a step holds what the person holds here. A run that
-needed them to proceed fails its step, as a refused check does.
+one call (D-96) hold for that call alone, so a step holds what the person holds here. A start whose
+key the person holds only through them is refused, as a capability's mint is (D-96), rather than
+started to fail. A later step that needed them fails, as a refused check does.
 
 **The terms are part of whose run it is.** A start under one set of terms does not join a live run
 started under another, even by the same person: the person starting directly would otherwise take

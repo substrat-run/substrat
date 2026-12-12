@@ -77,7 +77,7 @@ import {
 import type { OutcomeEventStamp } from './email-intent.js';
 import { assertQueueSafe, type JobRunRow } from './job-run.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
-import { assertAllowed } from './permission-checker.js';
+import { assertAllowed, PermissionDenied } from './permission-checker.js';
 import type { ScopedSql } from './scope-host.js';
 
 /** One job, as a module declares it in `ModuleRegistration.jobs`. */
@@ -390,6 +390,12 @@ export interface JobVerbDeps {
    */
   startedUnder?: ProcessDelegation;
   /**
+   * The caller's standing authority, without the roles a call carries for itself alone (D-96).
+   * Present when the call carries roles. A process started under a peer call re-checks the person
+   * at every step without them, so its start key must be held standing, as a capability's must.
+   */
+  standing?: (permission: PermissionKey, entity?: EntityRef) => Promise<Decision>;
+  /**
    * The secrets this operation has minted (#1672): a run's record is persisted and read back by a
    * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
    */
@@ -593,6 +599,12 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
           'forbidden',
           `${VERB}: '${job}' is a process, which runs as the person who starts it; a call made under ${deps.onBehalf === 'impersonation' ? 'an impersonation session' : 'a delegation that is not a peer call carrying them'} is not theirs to start one with`,
           { reason: 'process_start_not_own' },
+        );
+      }
+      if (under && deps.standing && !(await deps.standing(declared.declaration.start.permission)).allowed) {
+        throw new PermissionDenied(
+          `${VERB}: '${job}' is a process that runs as the person at every step, without the roles this call ` +
+            `carries; they hold '${declared.declaration.start.permission}' only through those roles (D-96)`,
         );
       }
       const startedBy = process ? String(deps.subject.id) : null;

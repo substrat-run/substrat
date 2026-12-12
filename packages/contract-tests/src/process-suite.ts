@@ -464,6 +464,22 @@ export function processContractSuite(
         expect(await renamedBy(s)).toEqual([starter]);
       });
 
+      it('starts none for a person who holds the start key only through roles carried with the call (D-96)', async () => {
+        // A step re-checks the person without those roles, so such a run could only fail once started.
+        const s = await newScope();
+        await host.admin.defineRole(staff, t, {
+          key: 'carried-starter',
+          permissions: [PROCESS_START_KEY as PermissionKey, PROCESS_WRITE_KEY as PermissionKey],
+          source: 'vertical',
+        });
+        const carrier = principalId.parse(ulid());
+        const stub = await host.getScope(carrier, t, s, {
+          delegation: { actor: 'client-peer', scope: [PROCESS_START_KEY, PROCESS_WRITE_KEY], via: { vertical: PROCESS_PEER, scope: scopeId.parse(ulid()) }, roles: ['carried-starter'] },
+        });
+        expect(await refusal(() => stub.invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }))).toMatchObject({ code: 'permission_denied' });
+        expect(await host.jobRuns(t, s)).toEqual([]);
+      });
+
       it('runs no step the ceiling leaves out, nor one while the peer is switched off', async () => {
         const narrow = await newScope();
         await (await through(narrow, [PROCESS_START_KEY])).invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', holdless: true });
