@@ -7481,7 +7481,8 @@ export class ControlPlaneDO extends DurableObject {
   ): void | Promise<void> {
     if (this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, async () => {
-        const refusal = this.storesFenceTenantRefusal(tenantId, scopeId, whileTenantDeleting, deadlines?.deletingBy);
+        // K-68 step 3f: the tenant's status as its object holds it, where its row is its object's.
+        const refusal = this.storesFenceTenantRefusal(tenantId, scopeId, whileTenantDeleting, deadlines?.deletingBy, await this.tenantJudged(tenantId));
         await this.scopeFirst<boolean>(tenantId, {
           kind: 'fenceStores', scopeId, archivedBy: deadlines?.archivedBy ?? null,
           tenantRefusal: refusal ? toWireFailure(refusal) : null, audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
@@ -7494,9 +7495,11 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** The tenant's half of a stores fence: still deleting, and past its grace when one is named. Raised after the scope's own. */
-  private storesFenceTenantRefusal(tenantId: string, scopeId: string, whileTenantDeleting: boolean, deletingBy: string | undefined): Error | null {
+  private storesFenceTenantRefusal(
+    tenantId: string, scopeId: string, whileTenantDeleting: boolean, deletingBy: string | undefined,
+    tenant: Tenant | undefined = this.readTenant(tenantId),
+  ): Error | null {
     if (!whileTenantDeleting && deletingBy === undefined) return null;
-    const tenant = this.readTenant(tenantId);
     if (tenant?.status !== 'deleting') {
       return substratError('conflict', `tenant ${tenantId} is no longer deleting, so the stores of scope ${scopeId} are not fenced`);
     }
@@ -7506,7 +7509,12 @@ export class ControlPlaneDO extends DurableObject {
     return null;
   }
 
-  scopeStoresFencedAt(tenantId: string, scopeId: string): string | null {
+  scopeStoresFencedAt(tenantId: string, scopeId: string): string | null | Promise<string | null> {
+    // K-68 step 3f: a cut-over tenant's scopes are read in its object.
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeRead<(ScopeRow & { stores_fenced_at?: string | null }) | null>(tenantId, { kind: 'scope', scopeId })
+        .then((r) => r?.stores_fenced_at ?? null);
+    }
     const scope = this.sql.exec('SELECT stores_fenced_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
       .toArray()[0] as { stores_fenced_at: string | null } | undefined;
     return scope?.stores_fenced_at ?? null;
@@ -7516,10 +7524,13 @@ export class ControlPlaneDO extends DurableObject {
   beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string): ReapClaim | Promise<ReapClaim> {
     if (this.scopesCutOver(tenantId)) {
       // K-68 step 3e: the copy ledger is read here, in the same exclusive step as the object's claim.
-      return this.scopeStep(tenantId, () => {
-        const copiesPending = this.sql.exec(
-          `SELECT 1 FROM scope_script_copies WHERE tenant_id = ? AND scope_id = ? AND state = 'pending' LIMIT 1`, tenantId, scopeId,
-        ).toArray().length > 0;
+      return this.scopeStep(tenantId, async () => {
+        // K-68 step 3f: in the tenant's object where its copy ledger is.
+        const copiesPending = this.copiesCutOver(tenantId)
+          ? (await this.copyRead<ScopeScriptCopyRow[]>(tenantId, { kind: 'copies', filter: { tenantId, scopeId, state: 'pending', limit: 1 } })).length > 0
+          : this.sql.exec(
+            `SELECT 1 FROM scope_script_copies WHERE tenant_id = ? AND scope_id = ? AND state = 'pending' LIMIT 1`, tenantId, scopeId,
+          ).toArray().length > 0;
         return this.scopeFirst<ReapClaim>(tenantId, { kind: 'claimReap', scopeId, expiredBy: expiredBy ?? null, copiesPending });
       });
     }
