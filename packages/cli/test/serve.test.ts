@@ -149,8 +149,9 @@ describe('localPlatform.bootstrap', () => {
     const personas = await localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entry.fetch }).bootstrap({ ...AUTH, fresh: true });
 
     expect(personas?.map((p) => p.sub)).toEqual(['dev|ada']);
-    expect(entry.calls.map((c) => c.path)).toEqual(['/internal/provision', '/internal/mark-copy', '/internal/seed-world', '/internal/configure']);
-    expect(entry.calls.every((c) => c.secret === SECRET)).toBe(true);
+    expect(entry.calls.map((c) => c.path)).toEqual(['/internal/provision', '/internal/mark-copy', '/internal/seed-world', '/internal/configure', '/api/auth/login?returnTo=%2F']);
+    // The platform verbs carry the secret; the node check asks as a browser does, un-routed.
+    expect(entry.calls.map((c) => c.secret)).toEqual([SECRET, SECRET, SECRET, SECRET, null]);
     // No binding is delivered as an empty list, which takes back what an earlier run bound.
     expect(entry.calls[0]!.body).toEqual({ ...NODE, owner: AUTH.owner, contractBindings: [] });
     expect(entry.calls[1]!.body).toEqual({ scopeId: DEV_NODE_SCOPE_ID, lineage: { kind: 'preview', forkedFrom: null } });
@@ -171,7 +172,7 @@ describe('localPlatform.bootstrap', () => {
       sharedIssuer: true,
       fresh: false,
     });
-    const configured = entry.calls.at(-1)!.body as { entries: { key: string; value: string }[] };
+    const configured = entry.calls.at(-2)!.body as { entries: { key: string; value: string }[] };
     expect(JSON.parse(configured.entries[0]!.value)).toMatchObject({ clientId: 'notes' });
     expect(configured.entries[1]).toEqual({ key: SHARED_ISSUER_CONFIG_KEY, value: 'true' });
   });
@@ -194,13 +195,71 @@ describe('localPlatform.bootstrap', () => {
     const worldless = fakeEntry({ '/internal/seed-world': { status: 501, body: { detail: 'no world' } } });
     const platform = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: worldless.fetch });
     await expect(platform.bootstrap({ ...AUTH, fresh: false })).resolves.toBeNull();
-    expect(worldless.calls.at(-1)!.path).toBe('/internal/configure');
+    expect(worldless.calls.at(-2)!.path).toBe('/internal/configure');
 
     const refused = fakeEntry({ '/internal/provision': { status: 403, body: { detail: 'not a platform call' } } });
     const failing = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: refused.fetch }).bootstrap({ ...AUTH, fresh: true });
     await expect(failing).rejects.toBeInstanceOf(LocalPlatformError);
     await expect(failing).rejects.toThrow('/internal/provision answered 403: not a platform call');
     expect(refused.calls).toHaveLength(1);
+  });
+});
+
+describe('localPlatform.bootstrap: the node an un-routed request reaches (#4592)', () => {
+  /**
+   * A stand-in entry that keeps what `/internal/configure` delivered per node, and answers an
+   * un-routed request from the node it carries: the contracts' dev node, or one of its own, as a
+   * worker written before `DEV_NODE_*` existed did. Its sign-in door redirects to the issuer the
+   * node was given, or answers the 503 of an instance with no sign-in.
+   */
+  function entryWithNode(ownNode: { tenantId: string; scopeId: string }) {
+    const auth = new Map<string, { issuer: string; clientId: string }>();
+    const fetch = (async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname === '/internal/configure') {
+        const body = JSON.parse(String(init?.body)) as { tenantId: string; scopeId: string; entries: { key: string; value: string }[] };
+        const value = body.entries.find((e) => e.key === 'substrat:auth')!.value;
+        auth.set(`${body.tenantId}/${body.scopeId}`, JSON.parse(value) as { issuer: string; clientId: string });
+      }
+      if (url.pathname === '/api/auth/login') {
+        const given = auth.get(`${ownNode.tenantId}/${ownNode.scopeId}`);
+        if (!given) return new Response(JSON.stringify({ detail: 'this instance has no sign-in configured' }), { status: 503 });
+        return new Response(null, { status: 302, headers: { location: `${given.issuer}/authorize?client_id=${given.clientId}&response_type=code` } });
+      }
+      if (url.pathname === '/internal/seed-world') return new Response('{}', { status: 501 });
+      return new Response('{}', { status: 200 });
+    }) as typeof globalThis.fetch;
+    return fetch;
+  }
+  const said = async (ownNode: { tenantId: string; scopeId: string }) => {
+    const lines: string[] = [];
+    const platform = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entryWithNode(ownNode), log: (l) => lines.push(l) });
+    await platform.bootstrap({ ...AUTH, fresh: false });
+    return lines;
+  };
+
+  it('says nothing when the entry answers from the contracts\' dev node, and says so plainly when it carries its own', async () => {
+    expect(await said(NODE)).toEqual([]);
+    const lines = await said({ tenantId: '01JZ0000000000000000000PC1', scopeId: '01JZ0000000000000000000PC2' });
+    expect(lines).toEqual([expect.stringContaining('the entry answers un-routed requests from a different node than DEV_NODE_*')]);
+    expect(lines[0]).toContain('answers 503');
+
+    // A refusal for another reason (an issuer not up yet) is not taken for another node.
+    const busy = fakeEntry({ '/api/auth/login': { status: 503, body: { detail: 'the issuer did not answer' } }, '/internal/seed-world': { status: 501, body: {} } });
+    const quiet: string[] = [];
+    await localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: busy.fetch, log: (l) => quiet.push(l) }).bootstrap({ ...AUTH, fresh: false });
+    expect(quiet).toEqual([]);
+  });
+
+  it('gives up quietly on a sign-in door that never answers, so the run still starts', async () => {
+    const entry = fakeEntry({ '/internal/seed-world': { status: 501, body: {} } });
+    const hanging = (async (input: string, init?: RequestInit) =>
+      new URL(input).pathname === '/api/auth/login'
+        ? new Promise<Response>((_, fail) => init?.signal?.addEventListener('abort', () => fail(init.signal!.reason)))
+        : entry.fetch(input, init)) as typeof globalThis.fetch;
+    const lines: string[] = [];
+    await localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: hanging, nodeCheckMs: 20, log: (l) => lines.push(l) }).bootstrap({ ...AUTH, fresh: false });
+    expect(lines).toEqual([]);
   });
 });
 
