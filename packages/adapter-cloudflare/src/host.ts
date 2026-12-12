@@ -247,6 +247,7 @@ import {
   type CapabilityRecord,
   type MintedCapability,
   type PrincipalId,
+  type ProcessRunStatus,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -553,6 +554,7 @@ import {
   runDueJobRuns,
   SYSTEM_DOOR_WAIT,
   startJobRun,
+  assertWaitsNameProcesses,
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
   type ProcessPass,
@@ -608,6 +610,7 @@ import {
   type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
   undrainedEventsOf,
+  undrainedOffsetOf,
   type UndrainedEvents,
   type UndrainedRead,
   type OutboxSubscriber,
@@ -1867,7 +1870,9 @@ interface ScopeStubRpc {
   pendingExecutorDeliveries(
     deliveryId: string,
     eventType: string,
-  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[] }>;
+    /** K-69: a pass leaving the scope's retries to its alarm; the scope then answers first attempts only, saying so (`retriesOnAlarm`). */
+    leaveRetries?: boolean,
+  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true }>;
   recordExecutorAttempt(
     eventId: string,
     deliveryId: string,
@@ -2081,6 +2086,8 @@ interface ScopeStubRpc {
      * Advisory, like `emitted`: an older DO omits it and the invocation line reads "not recorded".
      */
     logLines?: number;
+    /** D-90: the process runs the call started, when `onProcessStarted` asked. An older DO omits it. */
+    jobsStarted?: { job: string; runId: string }[];
   }>;
   /** Trade a capability secret for a session or a principal (#1672) — the kernel's
    *  `exchangeCapability`, run in this scope's own storage. */
@@ -2209,6 +2216,8 @@ interface ScopeStubRpc {
   peerGrantsStatus(): Promise<PeerGrantsRow[]>;
   /** #3360: the checker's `holdings` for a principal, inside the scope's queue; null when it cannot answer. */
   principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null>;
+  /** D-90: a process run's status, as the person (`processRunStatusFor`), or null. */
+  processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
   /** `grantToSystem`'s scope-level write (#1666): `false`, and nothing written, while the
    *  module's schedule kill switch is off on this scope. */
   writeSystemGrant(moduleId: string, relation: string, object: string, expiresAt: string | null): Promise<boolean>;
@@ -2769,7 +2778,7 @@ interface ScopeStubRpc {
     cursor?: string;
   }): Promise<Page<HistoryEntry>>;
   /** The Tier-2 read, and what it stepped over (#1636) — an object, because it crosses the RPC. */
-  undrainedEventsRead(limit: number): Promise<UndrainedRead>;
+  undrainedEventsRead(limit: number, offset?: number): Promise<UndrainedRead>;
   markEventsDrained(eventIds: readonly string[], at: string): Promise<number>;
   /** #1334: the retention prune; executors are the coordinator's to name. */
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
@@ -2830,7 +2839,7 @@ interface ScopeStubRpc {
   introspectTablesIfHeld(): Promise<ScopeTable[] | null>;
   introspectTableIfHeld(table: string, limit: number, offset: number): Promise<DoReply<ScopeTablePage> | null>;
   introspectQueryIfHeld(sql: string): Promise<DoReply<ScopeQueryResult> | null>;
-  undrainedEventsReadIfHeld(limit: number): Promise<UndrainedRead | null>;
+  undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null>;
   redrainCountIfHeld(drainedBefore: string): Promise<number | null>;
   /** #1705 PR 3: the replay lever, on the scope's queue, in one transaction. */
   importCursorMove(input: ImportCursorMoveAt & { now: number }): Promise<ImportCursorMoved>;
@@ -3294,6 +3303,8 @@ export interface EventDrainDelegation {
     scopeId: ScopeId;
     vertical: string;
     limit: number;
+    /** #4479: start this many undrained rows in; the answer's `offset` says the deployment took it. */
+    offset?: number;
   }): Promise<UndrainedEvents>;
   /** Stamp `drained_at` on shipped events in the serving deployment; returns how many changed. */
   markDrained(args: {
@@ -4446,6 +4457,8 @@ export class CloudflareScopeHost implements ScopeHost {
     invocationId: string | null,
     /** #1184: what each attempt did, for the emitting call's `onExecutorOutcomes`. */
     outcomes?: ExecutorOutcome[],
+    /** K-69: the pass leaves this scope's retries to its alarm where the scope agrees (`drainDue`). */
+    alarmRunsRetries = false,
   ): Promise<ExecutorDrainReport> {
     const report: ExecutorDrainReport = {
       attempted: 0,
@@ -4459,7 +4472,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // attempt runs — the DO only journals it.
     const lines = asyncLinePass();
     try {
-      await this.drainExecutorsPass(tenantId, scopeId, invocationId, report, lines, outcomes);
+      await this.drainExecutorsPass(tenantId, scopeId, invocationId, report, lines, outcomes, alarmRunsRetries);
     } finally {
       lines.end();
     }
@@ -4473,6 +4486,7 @@ export class CloudflareScopeHost implements ScopeHost {
     report: ExecutorDrainReport,
     lines: AsyncLinePass,
     outcomes: ExecutorOutcome[] | undefined,
+    alarmRunsRetries = false,
   ): Promise<void> {
     const stub = this.scopeStub(scopeId);
     const scope = this.executorScope(tenantId, scopeId);
@@ -4495,7 +4509,9 @@ export class CloudflareScopeHost implements ScopeHost {
     drain: for (const [id, executor] of this.executors) {
       if (roomFull && executor.kind === 'connector' && this.cpLess) continue;
       const deliveryId = `executor:${id}`;
-      const { events, undecodable } = await stub.pendingExecutorDeliveries(deliveryId, executor.eventType);
+      // K-69: with `alarmRunsRetries`, the scope reads first attempts only where its alarm drains its
+      // retries (`retriesOnAlarm` in the answer); the scope decides, so this drain asks no more of it.
+      const { events, undecodable } = await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries);
       // #1636: an event the DO could not decode is dead-lettered for this executor at once,
       // and its handler never sees it. Terminal on the FIRST failure, unlike a handler's:
       // the decode is pure, so a retry cannot succeed. The rows behind it are delivered
@@ -4634,7 +4650,16 @@ export class CloudflareScopeHost implements ScopeHost {
     }
   }
 
-  async drainDue(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDrainReport> {
+  async drainDue(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    /**
+     * K-69: a sweeper's pass that leaves the scope's executor retries to the scope's alarm, where
+     * the scope agrees (its `pendingExecutorDeliveries`); then this drain runs first attempts only. Absent, it
+     * drains every due delivery, as before: a scope's own alarm, and an older sweeper, ask that way.
+     */
+    options?: { readonly alarmRunsRetries?: true },
+  ): Promise<ExecutorDrainReport> {
     // Same lifecycle gate `getScope` applies (K-3): a suspended or archived scope
     // does not get its effects driven either.
     await this.assertLive(tenantId, scopeId, 'drainDue');
@@ -4642,7 +4667,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // #1525: null, and honestly so — a sweep is not a call. An attempt this pass makes
     // records no invocation, which is what distinguishes it from the first attempt the
     // emitting operation's own tail made.
-    return this.drainExecutors(tenantId, scopeId, null);
+    return this.drainExecutors(tenantId, scopeId, null, undefined, options?.alarmRunsRetries === true);
   }
 
   registerJob(
@@ -5912,9 +5937,9 @@ export class CloudflareScopeHost implements ScopeHost {
    * the control plane's `EventDrainDelegation`. Bounded the same way the audited verb is,
    * so a caller cannot ask this side for more than the other would.
    */
-  async undrainedEventsLocal(scopeId: ScopeId, limit: number): Promise<UndrainedEvents> {
+  async undrainedEventsLocal(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents> {
     const bounded = Math.min(Math.max(limit, 1), 1000);
-    return undrainedEventsOf(heldOrRefused(scopeId, await this.scopeStub(scopeId).undrainedEventsReadIfHeld(bounded)));
+    return undrainedEventsOf(heldOrRefused(scopeId, await this.scopeStub(scopeId).undrainedEventsReadIfHeld(bounded, undrainedOffsetOf(offset))));
   }
 
   /**
@@ -6147,6 +6172,8 @@ export class CloudflareScopeHost implements ScopeHost {
     moduleErasurePlan(registration);
     // D-85: the module's jobs, refused here as the scope object refuses them (a name taken, an undeclared key).
     const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
+    // D-90: an operation declared to wait names a process of its own module.
+    assertWaitsNameProcesses(manifest.id, registration.operations, registration.jobs);
     const migrations = registration.migrations ?? [];
     const seen = new Set<string>();
     for (const m of migrations) {
@@ -9006,6 +9033,11 @@ export class CloudflareScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // D-90: a person following a process they may read, acting as themselves: neither an
+      // impersonation session nor a delegated call starts one (`process_start_not_own`).
+      ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
+        ? { runStatus: (runId: string) => stub.processRunStatus(principal, tenantId, scopeId, runId) }
+        : {}),
       ...(principal !== undefined && processPass === undefined
         ? {
             readTogether: async (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions): Promise<TogetherAnswer[]> => {
@@ -9250,6 +9282,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (envelope.concurrency) invokeOptions?.onEntityVersion?.(envelope.concurrency.version);
         if (envelope.idempotency?.replayed) invokeOptions?.onIdempotentReplay?.();
         if (envelope.emitted) invokeOptions?.onEmitted?.(envelope.emitted);
+        for (const started of envelope.jobsStarted ?? []) invokeOptions?.onProcessStarted?.(started);
         if (executorOutcomes && session?.mode !== 'read-only' && !envelope.idempotency?.replayed) {
           invokeOptions?.onExecutorOutcomes?.(executorOutcomes);
         }
@@ -11946,9 +11979,11 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       moveImportCursor: async (actor, tenantId, scopeId, raw): Promise<ImportCursorMoved> =>
         this.moveImportCursorAt(actor, tenantId, scopeId, raw),
-      readUndrainedEvents: async (actor, tenantId, scopeId, limit): Promise<UndrainedEvents> => {
+      readUndrainedEvents: async (actor, tenantId, scopeId, limit, options): Promise<UndrainedEvents> => {
         const record = await this.scopeRecordForRead(tenantId, scopeId);
         const bounded = Math.min(assertRowLimit('limit', limit ?? 200), 1000);
+        const offset = undrainedOffsetOf(options?.offset);
+        const from = offset > 0 ? { offset } : {};
         // #1334: on the shared control plane the scope's outbox is in its vertical's
         // deployment, and this host's own namespace is the module-less placeholder —
         // reading it would construct an empty DO and answer "nothing to ship". The
@@ -11961,9 +11996,10 @@ export class CloudflareScopeHost implements ScopeHost {
                 scopeId,
                 vertical: record.vertical,
                 limit: bounded,
+                ...from,
               })
-            : undrainedEventsOf(await this.scopeStub(scopeId).undrainedEventsRead(bounded));
-        await this.recordAccess(actor, 'readUndrainedEvents', { tenantId, scopeId }, { limit }, events.length);
+            : undrainedEventsOf(await this.scopeStub(scopeId).undrainedEventsRead(bounded, offset));
+        await this.recordAccess(actor, 'readUndrainedEvents', { tenantId, scopeId }, { limit, ...from }, events.length);
         return events;
       },
       markEventsDrained: async (actor, tenantId, scopeId, eventIds): Promise<number> => {

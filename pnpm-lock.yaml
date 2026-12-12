@@ -2858,13 +2858,22 @@ importers:
 
   packages/portal-starter:
     dependencies:
+      '@substrat-run/app-client':
+        specifier: workspace:*
+        version: link:../app-client
       '@substrat-run/elements':
         specifier: workspace:*
         version: link:../elements
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       lit:
         specifier: ^3.3.0
         version: 3.3.3
     devDependencies:
+      '@substrat-run/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       typescript:
         specifier: 'catalog:'
         version: 7.0.2

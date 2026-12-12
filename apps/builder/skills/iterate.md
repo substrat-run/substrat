@@ -111,7 +111,7 @@ with `app.request(path, { headers })` — no port, no process spawn. That stand-
 stays in the test: `src/` has only the real login. Minimum coverage, one assertion
 each:
 
-- happy path: a seeded persona on `POST /api/invoke`, the route the app's `invoke`
+- happy path: a seeded persona on a declared route the app's generated client
   calls, → 200 with a body from the operation (proves boot wiring: host, seed, cast,
   stub, and that the app reaches the server);
 - no caller → 401; unknown caller → 401; wrong-role persona on a guarded

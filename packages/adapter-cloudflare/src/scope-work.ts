@@ -65,7 +65,7 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  * live — and `export` is a dump read OFF it, the source side of a fork or a backup.
  */
 export const SCOPE_WORK_ORIGINS = {
-  operation: ['invoke', 'readTogether'],
+  operation: ['invoke', 'readTogether', 'processRunStatus'],
   request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'resolveProjectedIdentity', 'freshnessProbe', 'servesTenant', 'seatsTenant'],
   purge: ['runPurgeSweep'],
   live: ['fetch', 'alarm', 'webSocketMessage', 'webSocketClose', 'webSocketError'],

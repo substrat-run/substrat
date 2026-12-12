@@ -76,7 +76,7 @@ import { backoffAt, fetchLikeOf, type FetchLike } from './connector-transport.js
 import { budgetedFetch, budgetSpentIn, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
 import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from './retention.js';
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
-import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
+import { UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
 import { contractsToInstalls, resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
@@ -3460,6 +3460,11 @@ export async function crossVerticalHealth(
  * this parse a corrupt one would still ship — the invariant would hold only for verticals
  * new enough to hold it themselves. An event that fails is treated exactly as the read's
  * own skips are: not shipped, not stamped, and folded into `skipped`.
+ *
+ * **A full batch with nothing in it the lake took is stepped past** (#4479). Those events stay
+ * undrained, so they would be every later batch too and the scope would stand still. The drain reads
+ * the batch behind them, by offset, up to `UNDRAINED_SCAN_FACTOR` reads, and `skipped` counts what all
+ * of them left out. A scope refused that deep ships nothing and says how much it is holding.
  */
 /**
  * The three directory calls one event drain makes. A `ScopeHost` is one; so is a script-side lake
@@ -3497,61 +3502,87 @@ export async function drainScopeEvents(
   /** #4364: the scope has more waiting, since about this instant; `elsewhere`, another runner ships it. */
   left?: { behindSince: string; elsewhere?: true };
 }> {
-  const read = await host.admin.readUndrainedEvents(
-    options.actor,
-    input.tenantId,
-    input.scopeId,
-    input.budget,
-  );
-  // A plain array to the sink, of the published schema's own output: nothing typed as a
-  // DrainedEvent reaches the lake unless the schema accepted it here.
-  const events: DrainedEvent[] = [];
-  const refused: string[] = [];
-  for (const event of read) {
-    const parsed = drainedEvent.safeParse(event);
-    if (parsed.success) events.push(parsed.data);
-    else refused.push(String((event as { id?: unknown } | null)?.id));
+  // #4479: a full batch the lake refused whole, schema or sink, would be the next pass's batch too, and
+  // the events behind it would never ship. So the drain reads the batch behind it, up to the read's own
+  // depth, and counts what it stepped over in all of them. Only past refusals: a held event stops it,
+  // since the events behind it are younger still, and so does a host that did not take the offset.
+  let offset = 0;
+  let before: UndrainedSkipped | undefined;
+  for (let step = 1; ; step += 1) {
+    const read = await host.admin.readUndrainedEvents(
+      options.actor,
+      input.tenantId,
+      input.scopeId,
+      input.budget,
+      ...(offset > 0 ? [{ offset }] : []),
+    );
+    if (offset > 0 && read.offset !== offset) return { shipped: 0, ...(before ? { skipped: before } : {}) };
+    const looked = read.length + (read.skipped?.count ?? 0);
+    const behind = step < UNDRAINED_SCAN_FACTOR && (read.length === input.budget || looked >= input.budget * UNDRAINED_SCAN_FACTOR);
+    // A plain array to the sink, of the published schema's own output: nothing typed as a
+    // DrainedEvent reaches the lake unless the schema accepted it here.
+    const events: DrainedEvent[] = [];
+    const refused: string[] = [];
+    for (const event of read) {
+      const parsed = drainedEvent.safeParse(event);
+      if (parsed.success) events.push(parsed.data);
+      else refused.push(String((event as { id?: unknown } | null)?.id));
+    }
+    let skipped = skippedSum(before, skippedOf(read.skipped, refused));
+    if (events.length === 0) {
+      if (behind) {
+        offset += looked;
+        before = skipped;
+        continue;
+      }
+      return { shipped: 0, skipped };
+    }
+    // IDs keep rising when the wall clock steps back, so even the first event may be held while an
+    // older one later in the batch can ship. Only the events we send may be stamped.
+    const { holdFrom, brokerHoldFrom } = input;
+    if (holdFrom !== undefined && events.every((event) => event.occurredAt >= holdFrom)) return { shipped: 0, skipped, held: events.length };
+    const due = brokerHoldFrom === undefined ? events : events.filter((event) => event.occurredAt < brokerHoldFrom);
+    const held = events.length - due.length;
+    const overdueBefore = input.brokerOverdueBefore;
+    const overdue = brokerHoldFrom === undefined || overdueBefore === undefined
+      ? 0
+      : events.filter((event) => event.occurredAt >= brokerHoldFrom && event.occurredAt < overdueBefore).length;
+    const late = overdue > 0 ? { overdue } : {};
+    if (due.length === 0) return { shipped: 0, skipped, held, ...late };
+    if (input.ownedElsewhere && (await input.ownedElsewhere())) {
+      return { shipped: 0, skipped, left: { behindSince: due[0]!.occurredAt, elsewhere: true } };
+    }
+    // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
+    // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
+    const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
+    const answer = await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
+    const unfit = new Set(answer.refused);
+    const landed = unfit.size === 0 ? due : due.filter((e) => !unfit.has(e.id));
+    if (unfit.size > 0) skipped = skippedSum(before, skippedOf(read.skipped, [...refused, ...unfit]));
+    // Nothing landed: the batch is all events the lake cannot hold, and there is nothing to stamp.
+    if (landed.length === 0) {
+      if (held === 0 && behind) {
+        offset += looked;
+        before = skipped;
+        continue;
+      }
+      return { shipped: 0, skipped, ...(held > 0 ? { held } : {}), ...late };
+    }
+    const stamped = await host.admin.markEventsDrained(
+      options.actor,
+      input.tenantId,
+      input.scopeId,
+      landed.map((e) => e.id),
+    );
+    return {
+      shipped: landed.length,
+      stamped,
+      skipped,
+      ...(held > 0 ? { held } : {}),
+      ...late,
+      ...(due.length === input.budget ? { left: { behindSince: due[due.length - 1]!.occurredAt } } : {}),
+    };
   }
-  let skipped = skippedOf(read.skipped, refused);
-  if (events.length === 0) return { shipped: 0, skipped };
-  // IDs keep rising when the wall clock steps back, so even the first event may be held while an
-  // older one later in the batch can ship. Only the events we send may be stamped.
-  const { holdFrom, brokerHoldFrom } = input;
-  if (holdFrom !== undefined && events.every((event) => event.occurredAt >= holdFrom)) return { shipped: 0, skipped, held: events.length };
-  const due = brokerHoldFrom === undefined ? events : events.filter((event) => event.occurredAt < brokerHoldFrom);
-  const held = events.length - due.length;
-  const overdueBefore = input.brokerOverdueBefore;
-  const overdue = brokerHoldFrom === undefined || overdueBefore === undefined
-    ? 0
-    : events.filter((event) => event.occurredAt >= brokerHoldFrom && event.occurredAt < overdueBefore).length;
-  const late = overdue > 0 ? { overdue } : {};
-  if (due.length === 0) return { shipped: 0, skipped, held, ...late };
-  if (input.ownedElsewhere && (await input.ownedElsewhere())) {
-    return { shipped: 0, skipped, left: { behindSince: due[0]!.occurredAt, elsewhere: true } };
-  }
-  // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
-  // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
-  const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
-  const answer = await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
-  const unfit = new Set(answer.refused);
-  const landed = unfit.size === 0 ? due : due.filter((e) => !unfit.has(e.id));
-  if (unfit.size > 0) skipped = skippedOf(read.skipped, [...refused, ...unfit]);
-  // Nothing landed: the batch is all events the lake cannot hold, and there is nothing to stamp.
-  if (landed.length === 0) return { shipped: 0, skipped, ...(held > 0 ? { held } : {}), ...late };
-  const stamped = await host.admin.markEventsDrained(
-    options.actor,
-    input.tenantId,
-    input.scopeId,
-    landed.map((e) => e.id),
-  );
-  return {
-    shipped: landed.length,
-    stamped,
-    skipped,
-    ...(held > 0 ? { held } : {}),
-    ...late,
-    ...(due.length === input.budget ? { left: { behindSince: due[due.length - 1]!.occurredAt } } : {}),
-  };
 }
 
 /**
@@ -3605,6 +3636,12 @@ function skippedOf(read: UndrainedSkipped | undefined, refused: string[]): Undra
   const count = (read?.count ?? 0) + refused.length;
   if (count === 0) return undefined;
   return { count, eventIds: [...(read?.eventIds ?? []), ...refused].slice(0, UNDRAINED_SKIPPED_IDS) };
+}
+
+/** #4479: two batches' skips as one, the count exact and the ids capped as one read caps them. */
+function skippedSum(a: UndrainedSkipped | undefined, b: UndrainedSkipped | undefined): UndrainedSkipped | undefined {
+  if (!a || !b) return a ?? b;
+  return { count: a.count + b.count, eventIds: [...a.eventIds, ...b.eventIds].slice(0, UNDRAINED_SKIPPED_IDS) };
 }
 
 /**

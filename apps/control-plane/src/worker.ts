@@ -399,7 +399,7 @@ import {
 } from '@substrat-run/control-plane-api';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
-import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf } from './mail-quota.js';
+import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
 import type { EmailTransport, SendEmailBinding } from '@substrat-run/adapter-email';
@@ -1309,6 +1309,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   PASS_PUBLIC_READS_SERVICE?: string;
   /**
+   * D-91 (#3476): the platform's egress gate service name. Set, every upload carries its version's
+   * declared outbound hosts (`SUBSTRAT_OUTBOUND_HOSTS`) and is given `SUBSTRAT_EGRESS_GATE`, a binding
+   * to the gate's `EgressGate` naming the app, the version and those hosts (`egressGate` on the
+   * uploader). Nothing calls it until a supervisor points a facet at it (`SUBSTRAT_FACET_EGRESS=gate`,
+   * set nowhere). Unset, the default, binds nothing and no wrangler config sets it. Deploy the gate
+   * worker first: the entrypoint must exist before a script binds to it.
+   */
+  EGRESS_GATE_SERVICE?: string;
+  /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
    * is off. Production installs only, and only where the scope's drain object can ship the lake.
@@ -2071,6 +2080,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   EMAIL_FROM?: string;
   /** #4374, step B: the mail service's quota a day for this account. Unset: no part is kept for sign-in mail. */
   PLATFORM_MAIL_DAILY_QUOTA?: string;
+  /** #4374, step C: each tenant's app's daily share of that quota (`appMailSharesOf`). Unset: no shares. */
+  PLATFORM_MAIL_APP_SHARE?: string;
   /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
   /**
@@ -2317,6 +2328,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...supervisorRelayUploadOptions(env),
     // D-86: off unless set; only TEST's wrangler config sets it.
     ...passPublicReadsUploadOptions(env),
+    // D-91: off unless set; no wrangler config sets it.
+    ...egressGateUploadOptions(env),
     // K-74: off unless DELIVERY_BROKER_LAKE_WRITER_APPS names an app.
     ...lakeWriterUploadOptions(env),
     // K-58 step 6 (#3374): off unless set; no wrangler config sets it.
@@ -2354,6 +2367,25 @@ export function passPublicReadsUploadOptions(env: Pick<Env, 'PASS_PUBLIC_READS_S
 }
 
 let passPublicReadsRefusalLogged = false;
+
+/**
+ * D-91: the egress gate binding, given only when the setting names a service the way a Worker is
+ * named. Blank is unset; a malformed name binds nothing and says so once.
+ */
+export function egressGateUploadOptions(env: Pick<Env, 'EGRESS_GATE_SERVICE'>): { egressGate?: { service: string } } {
+  const service = env.EGRESS_GATE_SERVICE?.trim();
+  if (!service) return {};
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) {
+    if (!egressGateRefusalLogged) {
+      egressGateRefusalLogged = true;
+      console.warn('No pushed script is given the egress gate binding: EGRESS_GATE_SERVICE is not a Worker service name.');
+    }
+    return {};
+  }
+  return { egressGate: { service } };
+}
+
+let egressGateRefusalLogged = false;
 
 /**
  * #3491: the broker relay's transport, given only when the setting names a service the way a Worker
@@ -3120,10 +3152,16 @@ function connectionUpsertOptionsFor(
   };
 }
 
-/** The platform's sender for one app's mail, counted towards the daily quota (#4374, `mail-quota.ts`). */
-function platformMailFor(env: Env, host: CloudflareScopeHost, vertical: string): EmailTransport {
-  return countedTransport(env, transportFor(env), async () =>
-    mailClassOf((await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === vertical)),
+/**
+ * The platform's sender for one app's mail, counted towards the daily quota (#4374, `mail-quota.ts`),
+ * and towards that tenant's app's share of it when the mail says whose it is (step C).
+ */
+function platformMailFor(env: Env, host: CloudflareScopeHost, vertical: string, tenantId?: TenantId): EmailTransport {
+  return countedTransport(
+    env,
+    transportFor(env),
+    async () => mailClassOf((await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === vertical)),
+    tenantId ? { tenantId, app: vertical } : undefined,
   );
 }
 
@@ -3141,7 +3179,7 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
   const mail = sendEmailDepsOf({
     host,
     actor: SWEEP_ACTOR,
-    transportOf: (vertical) => platformMailFor(env, host, vertical),
+    transportOf: (vertical, tenantId) => platformMailFor(env, host, vertical, tenantId),
     platformFrom: (name) => senderFor(env, name),
     senders: mailSendersFor(env),
   });
@@ -3754,7 +3792,7 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
       // #2544: a deployment that does not hold an active scope is a standing condition, judged here.
       return undrainedOrNotHeld({
         scopeId: a.scopeId,
-        read: () => client.undrainedEvents(a.scopeId, a.limit),
+        read: () => client.undrainedEvents(a.scopeId, a.limit, a.offset),
         record: () => directory.admin.getScopeRecord(SWEEP_ACTOR, a.tenantId, a.scopeId),
         routeAtRead: drainRouteKey(rec),
         routeOf: drainRouteKey,
@@ -5826,7 +5864,7 @@ async function drainOneScope(
           sendEmailDepsOf({
             host,
             actor: SWEEP_ACTOR,
-            transportOf: (vertical) => platformMailFor(env, host, vertical),
+            transportOf: (vertical, tenantId) => platformMailFor(env, host, vertical, tenantId),
             platformFrom: (name) => senderFor(env, name),
             senders: mailSendersFor(env),
           }),
@@ -6519,6 +6557,24 @@ export default {
         }
       }
 
+      // #4374, step D — the platform's mail against its daily quota, on every pass while a quota is set,
+      // and once a day at 80% an ops-failure row, so the digest below says it before apps start waiting
+      // rather than after a mail was given up on. Counts only. Contained: loud, never sunk.
+      try {
+        const mailQuota = await readMailQuota(env, true);
+        if (mailQuota) {
+          const { alert, ...counts } = mailQuota;
+          console.log('mail-quota', counts);
+          if (alert) {
+            await host.admin
+              .recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'mail.quota', code: null, message: mailQuotaAlertOf(counts) })
+              .catch((err: unknown) => console.error('mail-quota: recording the alert failed', err instanceof Error ? err.message : String(err)));
+          }
+        }
+      } catch (err) {
+        console.error('mail-quota: not read', err instanceof Error ? err.message : String(err));
+      }
+
       // #1416 — the one push in the observability stack. Everything above records; this
       // reads what was recorded since the previous pass (the ops-failure ledger plus the
       // pass's own errors) and mails ONE digest to the opted-in staff address. Unset
@@ -7189,7 +7245,7 @@ export default {
       }
       if (!from) {
         try {
-          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered)).send({
+          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered), { tenantId: t, app: rec.vertical }).send({
             to,
             from: senderFor(c.env, fromName),
             subject,
@@ -7712,6 +7768,19 @@ export default {
       return c.json(census);
     });
 
+    // #4374, step D: the platform's mail over the last 24 hours against its daily quota, the line where an
+    // app's mail waits and where staff are told. Counts only; `null` while no quota is set. Staff only,
+    // never the service token, like the reads beside it.
+    app.get('/api/mail-quota', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const reading = await readMailQuota(c.env);
+      if (!reading) return c.json(null);
+      const { alert: _read, ...counts } = reading;
+      return c.json(counts);
+    });
+
     // K-68 step 3c: where the directory split's dual-write and backfill stand, and a page of owners
     // (per tenant: filled or not, and why not). Staff only, never the shared service token: it lists
     // tenant ids. A read of the directory's own bookkeeping, so not an access-log entry.
@@ -7989,6 +8058,8 @@ export default {
         },
         // RFC wire-signing step 2 (follow-on 3): what both uploads give a deployment's verifier.
         storeActorKeys: storeActorKeysFor(env),
+        // D-91: the hosts carrier the egress gate's props are read from, on whenever the gate is named.
+        servedOutboundBinding: egressGateUploadOptions(env).egressGate !== undefined,
         wireUpload: {
           rollout: env.WIRE_KEYS_ROLLOUT,
           scopePrompts: scopePromptsUploadOptions(env).scopePrompts !== undefined,

@@ -2,7 +2,9 @@ import {
   clientRedirectUris,
   type EnsuredManagedClient,
   type ManagedClientEnsure,
+  type ManagedClientPause,
   type ManagedClientRemove,
+  type PausedManagedClient,
   type RemovedManagedClient,
   type RemovedStudioClient,
   type StudioClientEnsure,
@@ -19,13 +21,14 @@ import { registerPlace } from './places.js';
  * (`managed-client.ts`).
  *
  * A tenant a manager provisioned through `provision-tenant` may sign in here, at one of the
- * manager's own team auth-servers. The platform registers its client through these two verbs,
+ * manager's own team auth-servers. The platform registers its client through these three verbs,
  * each platform-gated and addressed by this issuer's own scope (the route and the DO refuse any
  * other tenant's call before reaching here):
  *
  *   - **ensure** — register the managed app's client, or give the one recorded for it a new
  *     secret. A retry of the provision finds the client its first pass registered, so a
  *     provision that was retried ends with ONE client here, not one per attempt.
+ *   - **pause** — turn the client off while its app is archived, or on again once it is restored.
  *   - **remove** — delete the client and what it holds, and the app's place and redirect
  *     record here, so a person's account page stops listing a business that has ended.
  *
@@ -40,7 +43,7 @@ import { registerPlace } from './places.js';
  *
  * Every verb reads its client from `managed_client`, by the managed app's scope, and nowhere
  * else. A client an operator registered, one somebody registered dynamically, an installed app's
- * client and a machine client have no row there, so no argument to either verb can select one.
+ * client and a machine client have no row there, so no argument to any verb can select one.
  * The place a remove clears is the `place_app` row for that scope under the managed tenant's
  * own key, which only the platform writes, by delivery or through the ensure, and the members it
  * clears are those reported under that row: another app's entries, and so another person's
@@ -229,6 +232,39 @@ export function removeManagedClient(sql: SqlExec, input: ManagedClientRemove, no
   syncClientRedirects(sql, { appScopeId: input.appScopeId, target: null }, nowMs);
   if (clientId) deleteClient(sql, clientId);
   return { removed: clientId, unlisted: place.length > 0 };
+}
+
+/**
+ * Pause a managed app's client while its app is archived, or resume it (D-94). Paused, the plugin
+ * refuses the client at every endpoint (`disabled`), and the tokens it holds go, so a session from
+ * before the archive cannot be refreshed. Its secret, its URIs and its place stay, because the app
+ * can be restored: `placesOf` leaves a paused app out of every list. Synchronous; the caller
+ * supplies the transaction. Repeating either changes nothing.
+ */
+export function pauseManagedClient(sql: SqlExec, input: ManagedClientPause): PausedManagedClient {
+  const clientId = recordedClient(sql, input.appScopeId, input.appTenantId);
+  if (!clientId) return { clientId: null };
+  if (input.paused) {
+    // A repeated pause keeps what the first one saved: by then \`disabled\` is the platform's.
+    sql.exec(
+      'UPDATE managed_client SET paused_disabled_before = (SELECT coalesce(o.disabled, 0) FROM oauth_client o WHERE o.client_id = managed_client.client_id) WHERE client_id = ? AND paused_disabled_before IS NULL',
+      clientId,
+    );
+    sql.exec(`UPDATE oauth_client SET disabled = 1, updated_at = ${NOW_MS} WHERE client_id = ?`, clientId);
+    for (const table of ['oauth_access_token', 'oauth_refresh_token']) sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
+  } else {
+    sql.exec(
+      `UPDATE oauth_client SET disabled = m.paused_disabled_before, updated_at = ${NOW_MS} FROM managed_client m WHERE m.client_id = oauth_client.client_id AND m.client_id = ? AND m.paused_disabled_before IS NOT NULL`,
+      clientId,
+    );
+    sql.exec('UPDATE managed_client SET paused_disabled_before = NULL WHERE client_id = ?', clientId);
+  }
+  return { clientId };
+}
+
+/** Whether the platform paused this client with its app: its `disabled` is then the platform's, not an operator's. */
+export function isPausedClient(sql: SqlExec, clientId: string): boolean {
+  return sql.exec('SELECT 1 FROM managed_client WHERE client_id = ? AND paused_disabled_before IS NOT NULL', clientId).toArray().length > 0;
 }
 
 /**

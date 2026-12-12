@@ -297,6 +297,50 @@ export function processContractSuite(
       expect(await title(s)).toBe('C');
     });
 
+    it('tells the call which process it started once it commits, and its retry the same one, and lets the starter or a start-key holder follow it (D-90)', async () => {
+      const s = await newScope();
+      const startCall = async () => {
+        const heard: { job: string; runId: string }[] = [];
+        const answer = (await (await host.getScope(starter, t, s)).invoke(
+          'proc/start',
+          { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' },
+          { idempotencyKey: 'wait-1', onProcessStarted: (started) => heard.push(started) },
+        )) as JobStarted;
+        return { answer, heard };
+      };
+      const { answer: run, heard } = await startCall();
+      expect(heard).toEqual([{ job: 'proc-rename', runId: run.runId }]);
+      // A retry under the key is answered from the recording, and follows the run the call started.
+      expect((await startCall()).heard).toEqual(heard);
+      expect(await host.jobRuns(t, s)).toHaveLength(1);
+      const status = async (as: PrincipalId, runId = run.runId) => (await host.getScope(as, t, s)).runStatus!(runId);
+      expect(await status(starter)).toEqual({ id: run.runId, job: 'proc-rename', status: 'running', startedAt: expect.any(String), endedAt: null });
+      // The start key on the held document reads it too; a writer without it, and a run that is not
+      // there, read the same nothing.
+      expect(await status(outsider)).toMatchObject({ status: 'running' });
+      expect(await status(other)).toBeNull();
+      expect(await status(starter, ulid())).toBeNull();
+
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect(await status(starter)).toMatchObject({ status: 'done', endedAt: expect.any(String) });
+    });
+
+    it('tells the call, and its retry, nothing of a start its sub-transaction rolled back (D-90)', async () => {
+      const s = await newScope();
+      const startCall = async () => {
+        const heard: { job: string; runId: string }[] = [];
+        const answer = (await (await host.getScope(starter, t, s)).invoke(
+          'proc/start',
+          { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', retried: true },
+          { idempotencyKey: 'wait-2', onProcessStarted: (started) => heard.push(started) },
+        )) as JobStarted;
+        return { answer, heard };
+      };
+      const { answer, heard } = await startCall();
+      expect(heard).toEqual([{ job: 'proc-rename', runId: answer.runId }]);
+      expect((await startCall()).heard).toEqual(heard);
+    });
+
     it('holds the entities its declaration names beside the addressed one, admits what the lifecycle admits while it waits, and does not go on over what that changed', async () => {
       const s = await newScope();
       await start(s, { job: 'proc-pair', noteId: 'n1' });

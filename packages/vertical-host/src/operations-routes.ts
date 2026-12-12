@@ -40,7 +40,12 @@ import {
   PAGE_TOTAL_HEADER,
   errorCodeOf,
   mcpEndpointPath,
+  preferredWaitSeconds,
+  runStatusPath,
+  substratError,
   SubstratError,
+  WAIT_MAX_SECONDS,
+  type ProcessRunStatus,
   apiCatalogFrom,
   buildOpenApiDocument,
   type ApiDocumentInfo,
@@ -82,6 +87,8 @@ interface HttpDecl {
   readonly paged?: { readonly sortKey?: string; readonly total?: boolean };
   /** Declared by an operation participating in optimistic concurrency (#129). */
   readonly concurrency?: { readonly over: string; readonly idFrom: string };
+  /** Declared by an operation whose route waits for the process it starts (D-90, `declared-wait.ts`). */
+  readonly waits?: { readonly job: string };
 }
 
 /**
@@ -220,6 +227,10 @@ export interface MountOperationsOptions {
    * that supplies `respond` receives the `Page` whole and answers however its own
    * envelope requires. Two mounts cannot both decide the body, and the vertical's
    * own statement is the one that should win.
+   *
+   * An operation declared to wait (D-90) hands it `{ outcome, … }` (`WaitedAnswer` or `AcceptedAnswer`)
+   * rather than its bare result. On a 202 the status and `Location` are the wait's whatever
+   * `respond` sets, since a client follows the run by them.
    */
   readonly respond?: (c: Context, result: unknown, operation: string) => Response | Promise<Response>;
   /**
@@ -271,7 +282,17 @@ export interface MountOperationsOptions {
    * a batch answers the platform's shape and no other.
    */
   readonly reads?: true | MountReadsOptions;
+  /**
+   * D-90: the most a route declared to wait (`waits`) waits for its process, in milliseconds, whatever
+   * the caller prefers. Default `WAIT_MAX_SECONDS`; a test passes a small one rather than sleeping.
+   */
+  readonly maxWaitMs?: number;
+  /** D-90: how often a waiting route reads its process's status, in milliseconds. Default 250. */
+  readonly waitPollMs?: number;
 }
+
+/** How often a route declared to wait reads its process's status by default (`waitPollMs`). */
+export const WAIT_POLL_MS = 250;
 
 /** What `docs` configures (§ `MountOperationsOptions.docs`). */
 export interface MountDocsOptions {
@@ -531,6 +552,14 @@ export function mountOperations(
     });
   }
 
+  const maxWaitMs = options.maxWaitMs ?? WAIT_MAX_SECONDS * 1000;
+  const pollMs = options.waitPollMs ?? WAIT_POLL_MS;
+  // The status address as the app serves it: a `basePath()` app prefixes every route it registers,
+  // and a `Location` the client follows must carry that prefix too.
+  const runStatusBase = servedPathOf(app, base);
+  // D-90: the status address of a process a route waits for, mounted only when one does.
+  if (declared.some(([, op]) => op.waits !== undefined)) mountRunStatus(app, base, declared, resolveStub, options);
+
   for (const [name, op] of declared) {
     const { method, path } = op.http;
     const params = pathParams(path);
@@ -659,9 +688,12 @@ export function mountOperations(
       // the first two left `invokeOptions` undefined and the id never reached the scope.
       // That is the common path — most events would have gone unstamped while the two
       // guarded kinds looked fine.
+      // D-90: the process runs the call started, for a route declared to wait for one.
+      const started: { job: string; runId: string }[] = [];
       const invokeOptions =
-        guarded || idempotencyKey !== undefined || invocationId !== undefined || record !== undefined
+        guarded || idempotencyKey !== undefined || invocationId !== undefined || record !== undefined || op.waits !== undefined
           ? {
+              ...(op.waits === undefined ? {} : { onProcessStarted: (run: { job: string; runId: string }) => started.push(run) }),
               ...(ifMatch === undefined ? {} : { ifMatch }),
               ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
               // #1237: the id `invocationLog` minted for this request, so every event
@@ -715,6 +747,30 @@ export function mountOperations(
       // vertical that owns its envelope should not have to write header code to
       // let a client tell a replay from a first request.
       if (replayed) c.header(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+      if (op.waits !== undefined) {
+        // D-90: wait for the process the call started, as long as the caller prefers and the mount
+        // allows; answer with the run's end, or with where to follow it.
+        const runId = started.find((run) => run.job === op.waits!.job)?.runId;
+        const waitMs = Math.min(preferredWaitSeconds(c.req.header('prefer')) * 1000, maxWaitMs);
+        const run = runId === undefined ? null : await waitForRun(stub, runId, waitMs, pollMs);
+        // A run that is still going, or one this call started and cannot read the end of, is
+        // followed: `done` is a promise that the process ended, so it is never said on a guess.
+        if (runId !== undefined && (run === UNREAD || run?.status === 'running')) {
+          const location = runStatusPath(runStatusBase, runId);
+          c.header('Location', location);
+          const accepted = { outcome: 'accepted' as const, handle: runId, result };
+          if (!options.respond) return externalJson(c, accepted, 202);
+          // A vertical that owns its envelope shapes this body too; the status and `Location` stay
+          // the wait's, since a client follows the run by them whatever the body says.
+          const shaped = await options.respond(c, accepted, name);
+          const headers = new Headers(shaped.headers);
+          headers.set('Location', location);
+          return new Response(shaped.body, { status: 202, headers });
+        }
+        const done = { outcome: 'done' as const, result, run: run === UNREAD ? null : run };
+        if (options.respond) return await options.respond(c, done, name);
+        return externalJson(c, done);
+      }
       if (options.respond) return await options.respond(c, result, name);
       // A paged read's BODY is the entries; the walk rides in headers (#829).
       //
@@ -985,4 +1041,102 @@ function mountDeclaredRoutes<Ctx>(
     mounted.push({ route: name, method, path: full });
   }
   return mounted;
+}
+
+/**
+ * D-90: read a process run's status until it ends or `waitMs` has passed, as the stub's person. `null`
+ * when the stub cannot follow a run (a door that is not a person's own) or the run is not there to
+ * read: a start a rolled-back `ctx.atomic` undid. Host code: the wait is wall-clock, not module time.
+ */
+/** A run the call started whose status this stub cannot read: answered as one still going. */
+const UNREAD = Symbol('unread');
+
+/**
+ * Poll the run until it ends or the wait runs out. {@link UNREAD} when the stub reads no status
+ * (a caller with no `runStatus`), answers none, or the read throws — a scope object still running an
+ * older class during a rollout refuses the RPC — so the call, which has committed, keeps its answer.
+ */
+async function waitForRun(
+  stub: ScopeStub,
+  runId: string,
+  waitMs: number,
+  pollMs: number,
+): Promise<ProcessRunStatus | typeof UNREAD> {
+  const read = stub.runStatus;
+  if (!read) return UNREAD;
+  const deadline = Date.now() + waitMs;
+  // Each read is raced against the time left, so a read queued behind other work in the scope
+  // cannot hold the answer past the wait: one that runs out answers UNREAD, and so 202.
+  const readWithin = (remaining: number): Promise<ProcessRunStatus | typeof UNREAD> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<typeof UNREAD>((resolve) => {
+      timer = setTimeout(() => resolve(UNREAD), Math.max(0, remaining));
+    });
+    const settled = Promise.resolve()
+      .then(() => read.call(stub, runId))
+      .then((run) => run ?? UNREAD);
+    return Promise.race([settled, expired]).finally(() => clearTimeout(timer));
+  };
+  try {
+    let run = await readWithin(deadline - Date.now());
+    while (run !== UNREAD && run.status === 'running' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.min(pollMs, deadline - Date.now()))));
+      run = await readWithin(deadline - Date.now());
+    }
+    return run;
+  } catch (error) {
+    console.warn(JSON.stringify({ host: 'run-status-unread', error: error instanceof Error ? error.name : typeof error }));
+    return UNREAD;
+  }
+}
+
+/** The path `mountRunStatus` answers at, in Hono's syntax. */
+const RUN_STATUS_ROUTE = '/runs/:runId';
+
+/**
+ * `GET {base}/runs/{runId}` (D-90): a process run's status, for the person following it. Answers
+ * 404 to everyone the run is not theirs to read, as for a run that is not there (`processRunStatusFor`).
+ * Refused at mount when a declared operation answers at the same path.
+ */
+function mountRunStatus(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  app: Hono<any, any, any>,
+  base: string,
+  declared: readonly (readonly [string, HttpDecl & { http: NonNullable<HttpDecl['http']> }])[],
+  resolveStub: ResolveStub,
+  options: MountOperationsOptions,
+): void {
+  const at = `${base}${RUN_STATUS_ROUTE}`;
+  // Both ways round: an operation's pattern that answers at a run's address (`/runs/{id}`), and a
+  // literal path the status route would answer for it (`/runs/special`).
+  const clash = declared.find(([, op]) => {
+    if (op.http.method !== 'GET') return false;
+    const path = `${base}${toHonoPath(op.http.path)}`;
+    return (
+      routeAnsweringAt([{ method: 'GET', path }], `${base}/runs/x`) !== undefined ||
+      routeAnsweringAt([{ method: 'GET', path: at }], path) !== undefined
+    );
+  });
+  if (clash) {
+    throw new Error(
+      `mountOperations: '${clash[0]}' is bound to GET ${clash[1].http.path}, which answers at ${at}, where an operation declared to wait is followed — move the operation`,
+    );
+  }
+  app.get(at, async (c) => {
+    try {
+      if (carriesAct(c.req.header('authorization'))) {
+        throw new HTTPException(401, { message: 'a delegated token is accepted only at the MCP endpoint' });
+      }
+      const stub = await resolveStub(c);
+      const run = stub.runStatus ? await stub.runStatus(c.req.param('runId') ?? '') : null;
+      if (run === null) throw substratError('not_found', 'no process run of yours by that id', { reason: 'run_not_found' });
+      return externalJson(c, run);
+    } catch (err) {
+      const mapped = await options.onError?.(c, err, 'run-status');
+      if (mapped) return mapped;
+      const seen = classifyError(err);
+      if (!seen || err instanceof HTTPException) throw err;
+      throw new HTTPException(seen.status, { message: seen.message, cause: err });
+    }
+  });
 }

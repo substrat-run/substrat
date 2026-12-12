@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   assetHash,
+  EGRESS_GATE_BINDING,
+  EGRESS_GATE_ENTRYPOINT,
+  SERVED_OUTBOUND_BINDING,
   ISSUER_MAIL_BROKER_BINDING,
   ISSUER_MAIL_BROKER_ENTRYPOINT,
   PASS_PUBLIC_READS_BINDING,
@@ -51,6 +54,7 @@ async function metadataOf(
     cadenceDue?: 'alarm';
     passRecords?: 'on';
     scopePrompts?: { service: string };
+    egressGate?: { service: string };
     processResume?: 'on';
     storeCallPersonApps?: ReadonlySet<string>;
     intentCapsBrokerApps?: ReadonlySet<string> | 'all';
@@ -81,6 +85,7 @@ async function metadataOf(
     ...(extra.cadenceDue !== undefined ? { cadenceDue: extra.cadenceDue } : {}),
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.scopePrompts ? { scopePrompts: extra.scopePrompts } : {}),
+    ...(extra.egressGate ? { egressGate: extra.egressGate } : {}),
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
     ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
@@ -265,6 +270,31 @@ describe('createWfpUploader — version identity (#1242)', () => {
       { type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'substrat-control-plane-test', entrypoint: SCOPE_PROMPTS_ENTRYPOINT, props: { app: 'acme/shop' } },
     ]);
     expect(await doorOf({})).toEqual([]);
+  });
+
+  it('D-91: binds the egress gate with the upload’s own app, version and hosts carrier, and only with all of them', async () => {
+    const gate = { service: 'substrat-egress-gate-test' };
+    const gateOf = async (options: { egressGate?: { service: string } }, outbound: string | undefined, versionId: string | null = '01V') => {
+      // A binding the bundle declares naming another app changes nothing.
+      const bindings = [
+        ...bundle.bindings,
+        ...scopeWorkBindings('acme/shop', 'live'),
+        { type: 'plain_text', name: 'APP', text: 'acme/billing' },
+        ...(outbound === undefined ? [] : [{ type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text: outbound }]),
+      ];
+      const meta = await metadataOf({}, { bundle: { ...bundle, bindings, ...(versionId ? { versionId } : {}) }, ...options });
+      return (meta['bindings'] as { name: string }[]).filter((b) => b.name === EGRESS_GATE_BINDING);
+    };
+    const bound = (hosts: string[] | null) => [
+      { type: 'service', name: EGRESS_GATE_BINDING, service: gate.service, entrypoint: EGRESS_GATE_ENTRYPOINT, props: { app: 'acme/shop', version: '01V', hosts } },
+    ];
+    expect(await gateOf({ egressGate: gate }, '["api.example.com"]')).toEqual(bound(['api.example.com']));
+    expect(await gateOf({ egressGate: gate }, 'null')).toEqual(bound(null));
+    // No carrier, a carrier the uploader never writes, or no version: no gate, so a facet has no network.
+    expect(await gateOf({ egressGate: gate }, undefined)).toEqual([]);
+    expect(await gateOf({ egressGate: gate }, '{"hosts":[]}')).toEqual([]);
+    expect(await gateOf({ egressGate: gate }, '[]', null)).toEqual([]);
+    expect(await gateOf({}, '["api.example.com"]')).toEqual([]);
   });
 
   it('injects the bundle’s version id as the SUBSTRAT_VERSION_ID plain_text binding', async () => {

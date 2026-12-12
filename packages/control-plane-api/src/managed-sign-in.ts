@@ -28,6 +28,10 @@ import type { VerticalClient } from './vertical-client.js';
  *     the tenant (`DELETE /internal/studio-client`, D-94), which the studio re-ensures while the
  *     tenant still has an app signing in there.
  *
+ *   - **`pauseManagedSignIn`** — a plugin built for a scope (D-94) was archived or restored. Its
+ *     client is turned off or on (`PATCH /internal/managed-client`). Archived, its hostname is released
+ *     to anyone, so a live client would be sending people's sign-ins to an address its app no longer has.
+ *
  * ## Where to look
  *
  * Every active scope of the MANAGER's tenant (the directory's `provisionedByTenant`, never anything
@@ -47,7 +51,8 @@ import type { VerticalClient } from './vertical-client.js';
  * (`ManagedSignInIncomplete`). The callers do not swallow it: a reap stops before it wipes
  * anything and is retried (the sweep's next pass, or the staff route again), and a status change
  * answers an error saying the place may still be listed. Both operations are idempotent, so a
- * retry repeats nothing that landed.
+ * retry repeats nothing that landed. An archive or a restore is answered the same way as a status change:
+ * it has happened, and the same request repeated finishes the client.
  */
 
 export interface ManagedSignInDeps {
@@ -202,6 +207,24 @@ export function removeManagedSignIn(
       return [];
     }
   }, { scopeId, commit });
+}
+
+/**
+ * A plugin built for a scope (D-94) was archived, or restored: turn its client off, or on, at every
+ * auth-server that may hold it. Called after the transition, so an archive never waits on an
+ * auth-server. Whether the app is such a plugin is the caller's to know. An auth-server that answers
+ * 501 predates this verb; no plugin was ever registered at one, since the setting that lets one be
+ * installed needs the release carrying both.
+ */
+export function pauseManagedSignIn(deps: ManagedSignInDeps, tenantId: TenantId, scopeId: ScopeId, paused: boolean): Promise<ManagedSignInOutcome> {
+  return eachIssuer(deps, tenantId, async ({ scope, client }) => {
+    try {
+      await client.pauseManagedClient({ tenantId: scope.tenantId, scopeId: scope.id, appTenantId: tenantId, appScopeId: scopeId, paused });
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
+    }
+    return [];
+  }, { scopeId });
 }
 
 /** Remove the studio's client for a tenant at one issuer (D-94); an issuer deployed before the verb holds none, and answers 501. */

@@ -310,7 +310,7 @@ import { mintTenantToken } from './tenant-token.js';
 import { issuerOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
-import { ManagedSignInIncomplete, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
+import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import {
   COPY_JOB_MAX_MS, copyJobAt, copyJobHeld, copyJobId, copyJobLive, copyTagId, versionIdOfOrder, versionOrderOf,
   type CopyJobRecord, type CopyJobs,
@@ -912,8 +912,8 @@ export interface ControlPlaneApiOptions {
    * promote, backout and rollback, an environment's) also carries `SUBSTRAT_OUTBOUND_HOSTS`, the
    * uploaded version's declared outbound hosts from its stored manifest, beside
    * `SUBSTRAT_VERSION_ID`. Off unless `true`, and the hosted worker sets nothing: with it off, no
-   * upload carries the binding. Nothing reads it yet; it is what a future egress gate takes its
-   * hosts from, exact to the running code.
+   * upload carries the binding. The uploader reads it for the egress gate's props (`egressGate`), so
+   * the gate judges a call against the hosts of the code that made it.
    */
   servedOutboundBinding?: boolean;
   /**
@@ -9710,7 +9710,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
         if (refusal) return refuse(c, 'conflict', refusal);
       }
-      await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+      // D-94: the sign-in client of a plugin built for a scope is off while the plugin is archived.
+      // After the transition, so an archive never waits on an auth-server; a failure is answered, and
+      // the same request repeated finishes the client instead of being refused as no transition.
+      const settled = action === 'archive' ? 'archived' : action === 'unarchive' ? 'active' : null;
+      const before = settled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
+      const plugin = before?.vertical && isPrimaryScope(before) ? (await builtForScopeOf(c.var.admin, c.get('actor'), before.vertical)) !== null : false;
+      if (!(plugin && before!.status === settled)) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+      if (plugin) {
+        try {
+          await pauseManagedSignIn(managedSignInDeps(c), tenantId, scopeId, settled === 'archived');
+        } catch (e) {
+          if (!(e instanceof ManagedSignInIncomplete)) throw e;
+          return refuseStatus(
+            c,
+            502,
+            settled === 'archived'
+              ? `scope ${scopeId} is archived, but people may still be able to sign in with its client at an auth-server — repeat this request to retry; reaping the scope removes the client too`
+              : `scope ${scopeId} is active again, but its sign-in may still be off at an auth-server — repeat this request to retry`,
+            { reason: e.message },
+          );
+        }
+      }
       return c.json(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId));
     });
   }

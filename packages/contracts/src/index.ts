@@ -128,6 +128,7 @@ export * from './relay-caller.js';
 export * from './errors.js';
 export * from './rate-limit.js';
 export * from './platform-request.js';
+export * from './declared-wait.js';
 export * from './denial.js';
 export * from './refusal.js';
 export * from './manifest.js';

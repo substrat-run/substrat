@@ -43,16 +43,19 @@ const UTF8 = new TextEncoder();
 export const byteLength = (row: Record<string, unknown>): number => UTF8.encode(JSON.stringify(row)).length;
 
 /**
- * An event the platform cannot ship at all, because one event exceeds a whole request.
- * Left as a throw rather than a skip: skipping it would drain the scope past a row the
- * lake never received, and `drainedAt` would then claim exact history that has a hole in
- * it. Failing keeps the row undrained and visible in the sweep's errors.
+ * Why an event cannot be shipped at all, because one event exceeds a whole request, or `null`.
+ * It is refused like a row whose value does not fit its column (#4479): left out of the batch,
+ * never stamped, so `drainedAt` still claims nothing the lake did not receive, and counted in the
+ * pass's `skipped`. It used to throw, which kept the same guarantee but stopped its whole scope.
  */
+function tooLargeFor(row: Record<string, unknown>): string | null {
+  const bytes = byteLength(row) + 1;
+  return bytes > MAX_REQUEST_BYTES ? `it serializes to ${bytes} bytes, over the ${MAX_REQUEST_BYTES}-byte request budget` : null;
+}
+
+/** The refusal `sendPacked` throws if a row over the budget reaches it; the event sink refuses those first. */
 function tooLarge(event: DrainedEvent, bytes: number): Error {
-  return new Error(
-    `event sink: event ${event.id} (${event.type}) serializes to ${bytes} bytes, over the ` +
-      `${MAX_REQUEST_BYTES}-byte request budget — it cannot be shipped and the scope will not drain past it`,
-  );
+  return new Error(`event sink: event ${event.id} (${event.type}) serializes to ${bytes} bytes, over the ${MAX_REQUEST_BYTES}-byte request budget`);
 }
 
 /** A stream column's type as its schema declares it; `?` where the column may be null. */
@@ -296,7 +299,7 @@ export function createPipelinesEventSink(stream: unknown, shape: EventRowShape =
       const refused: string[] = [];
       for (const event of events) {
         const row = toSizedRow(event, shape);
-        const why = pipelineMisfit(row, OUTBOX_LAKE_COLUMNS);
+        const why = pipelineMisfit(row, OUTBOX_LAKE_COLUMNS) ?? tooLargeFor(row);
         if (why === null) {
           items.push({ row, refuse: (bytes: number) => tooLarge(event, bytes) });
           continue;

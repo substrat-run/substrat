@@ -14,15 +14,17 @@ import { layProject } from '../src/setup.js';
 function memory(files: Record<string, string>) {
 	const store = new Map(Object.entries(files));
 	const ran: string[] = [];
+	// `./app/x` is `app/x`, as a real workspace resolves it.
+	const at = (path: string) => path.replace(/^\.\//, '');
 	const ws = {
-		exists: async (path: string) => store.has(path),
+		exists: async (path: string) => store.has(at(path)),
 		readFile: async (path: string) => {
-			const text = store.get(path);
+			const text = store.get(at(path));
 			if (text === undefined) throw new Error(`no ${path}`);
 			return text;
 		},
 		writeFile: async (path: string, text: string) => {
-			store.set(path, text);
+			store.set(at(path), text);
 		},
 		listFiles: async (dir: string) => {
 			const prefix = dir === '.' ? '' : `${dir}/`;
@@ -33,6 +35,7 @@ function memory(files: Record<string, string>) {
 			ran.push(command);
 			return { exitCode: 0, stdout: '', stderr: '' };
 		},
+		hasTool: async () => true,
 	};
 	return { ws: ws as unknown as Workspace, store, ran };
 }
@@ -81,11 +84,14 @@ describe('layProject', () => {
 		await layProject(project.ws, { template: tpl, portal: portal() });
 		expect(project.store.get('src/routes.ts')).toContain("app.post('/api/invoke'");
 		expect(project.store.get('src/routes.ts')).toContain('export function mountInvoke(');
+		// The app's generated client reads through POST /api/reads, on the dev server as on the deployed entry.
+		expect(project.store.get('src/routes.ts')).toContain('mountOperations(app, operations, resolveStub, { reads: true })');
 		// The routes module the generated entry mounts: the same /api/invoke, behind sign-in.
 		expect(project.store.get('src/entry-routes.ts')).toContain("import { mountInvoke } from './routes.js';");
 		expect(project.store.has('src/worker.ts')).toBe(false);
 		// The join is the entry's declaration, written by the host once src/provision.ts exists.
-		expect(JSON.parse(project.store.get('package.json')!).substrat).toEqual({ runtimeNeeds: { entry: 'src/worker.generated.ts' }, sendsEmail: true });
+		expect(JSON.parse(project.store.get('package.json')!).substrat).toMatchObject({ runtimeNeeds: { entry: 'src/worker.generated.ts' }, sendsEmail: true });
+		expect(JSON.parse(project.store.get('package.json')!).substrat).not.toHaveProperty('entry');
 
 		// With an app laid down, push needs it built and served.
 		const withApp = memory({ 'spec/model.ts': golden('spec/model.ts') });
@@ -102,6 +108,35 @@ describe('layProject', () => {
 		await layProject(named.ws, { template: template(), portal: portal() });
 		expect(named.store.get('src/routes.ts')).toContain("import { todoOperations as operations } from '../spec/model.js';");
 		expect(JSON.parse(named.store.get('package.json')!).substrat).toBeUndefined();
+	});
+
+	it("lays the starter without its sample model, and generates the app's client from the build's model", async () => {
+		const tpl = template();
+		await tpl.writeFile('package.json', '{ "name": "template", "substrat": {} }');
+		const starter = memory({
+			'package.json': JSON.stringify({
+				dependencies: { '@substrat-run/app-client': 'workspace:*' },
+				devDependencies: { '@substrat-run/contracts': 'workspace:*', vite: 'catalog:' },
+				substrat: { client: { model: 'sample/model.ts' } },
+			}),
+			'sample/model.ts': 'the starter model',
+			'src/api.generated.ts': 'the starter client',
+		}).ws;
+		const project = memory({ 'spec/model.ts': 'export const entities = defineEntities({});\nexport const operations = defineOperations(entities, P)({});' });
+		await layProject(project.ws, { template: tpl, portal: starter });
+		expect(project.store.has('app/sample/model.ts')).toBe(false);
+		expect(JSON.parse(project.store.get('app/package.json')!)).toEqual({
+			dependencies: { '@substrat-run/app-client': 'latest' },
+			devDependencies: { vite: 'latest' },
+		});
+		expect(JSON.parse(project.store.get('package.json')!).substrat.client).toEqual({
+			model: 'spec/model.ts',
+			entities: 'entities',
+			operations: ['operations'],
+			out: 'app/src/api.generated.ts',
+			name: 'App',
+		});
+		expect(project.ran).toEqual(['pnpm install --no-frozen-lockfile', 'node packages/cli/dist/cli.js client "."']);
 	});
 
 	it('is laid on the hosted path too, before a scaffold pass, for a fresh studio project', () => {

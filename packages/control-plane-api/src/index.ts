@@ -218,6 +218,7 @@ export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-s
 export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
+  pauseManagedSignIn,
   removeManagedSignIn,
   unlistManagedTenant,
   ManagedSignInIncomplete,
