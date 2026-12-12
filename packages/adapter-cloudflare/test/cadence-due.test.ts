@@ -12,7 +12,7 @@ import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
-import { cadenceDueHost, SCOPE_WORK_POINTS } from './worker.js';
+import { CADENCE_EXECUTOR_TEST, cadenceDueHost, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
 const SCHED = scheduleMod.manifest.id;
@@ -238,5 +238,44 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
       slot[KEY] = hostFor;
     }
     expect(await ticks(s)).toBe(1);
+  });
+
+  describe('executor retries (K-69)', () => {
+    /** The fixture executor's state (test/worker.ts): it fails `failures` times, then delivers. */
+    const executor = () => (slot[CADENCE_EXECUTOR_TEST] ??= { failures: 0, delivered: [] }) as CadenceExecutorTestState;
+    const delivery = async (s: ScopeId) =>
+      (await sql(s, `SELECT attempts, error, next_attempt_at FROM _substrat_deliveries WHERE consumer_module = 'executor:ticked-out'`))[0];
+    const alarmState = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+    /** A handed-over scope whose alarm ran its tick, the tick's event failing its first attempt, its retry made due. */
+    const retrying = async () => {
+      Object.assign(executor(), { failures: 1, delivered: [] });
+      const s = await freshScope();
+      await hold(s);
+      expect(await pass(s)).toMatchObject({ fired: 0, skipped: 2 });
+      expect(await fire(s)).toBe(true);
+      expect(await delivery(s)).toMatchObject({ attempts: 1, error: expect.stringMatching(/provider is down/) });
+      await sql(s, `UPDATE _substrat_deliveries SET next_attempt_at = ? WHERE consumer_module = 'executor:ticked-out'`, new Date(Date.now() - 1_000).toISOString());
+      return s;
+    };
+
+    it('a pass leaves a due retry to the scope’s alarm, which delivers it with no pass', async () => {
+      const s = await retrying();
+      // The alarm's run leaves a short wait on it; the pass drains everything until that ends.
+      await runInDurableObject(scopeDo(s), async (_i, state) => {
+        const { notBefore: _n, untilPass: _u, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+        await state.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
+      });
+      expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+      expect(await alarmState(s)).toMatchObject({ retries: true, passDefers: true });
+      await vi.waitFor(() => expect(executor().delivered).toHaveLength(1), { timeout: 5_000, interval: 50 });
+      expect(await delivery(s)).toMatchObject({ attempts: 2, error: null, next_attempt_at: null });
+    });
+
+    it('while a wait is open on the alarm, the pass drains the retry itself, as before', async () => {
+      const s = await retrying();
+      expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 1 });
+      expect(executor().delivered).toHaveLength(1);
+      expect((await alarmState(s))?.retries).toBeUndefined();
+    });
   });
 });
