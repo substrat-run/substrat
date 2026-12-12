@@ -3,7 +3,7 @@ id: D-97
 date: 2026-12-12
 layer: plan
 title: "Embeddings the platform provides run behind a model gate in the one exit, which calls the provider for its caller, and their usage is observed there, not reported"
-status: proposed
+status: accepted
 aliases: []
 amends: ["D-59"]
 tracking: ["#1073", "#2500"]
@@ -11,10 +11,10 @@ tracking: ["#1073", "#2500"]
 
 # D-97 — Embeddings the platform provides run behind a model gate in the one exit, which calls the provider for its caller, and their usage is observed there, not reported
 
-> **Proposed 2026-12-12**, recording the owner's decisions of that day for semantic search (K-57,
+> **Decided by the owner on 2026-12-12** for semantic search (K-57,
 > #2500), whose first consumer is a store driver that needs embeddings. Embeddings are the first
 > slice of what #1073 described; #1073 was closed as parked "until a real inference consumer", and
-> this is that consumer. The owner answered the open questions on 2026-12-12: how a call is priced
+> this is that consumer. The owner settled its open questions the same day: how a call is priced
 > when the provider reports no usage, and the daily budget with its temporary raise. Only that first
 > slice is decided here. Moving chat to the gate, and what
 > becomes of the `env.AI` binding and the usage apps report today, stay open and undated. Nothing of it

@@ -3,7 +3,7 @@ id: K-80
 date: 2026-12-12
 layer: kernel
 title: "A scope in eu gets no embedding until a model row serves the EU, and no embedding is ever cached across tenants"
-status: proposed
+status: accepted
 aliases: []
 amends: ["K-57"]
 tracking: ["#2500"]
@@ -11,14 +11,14 @@ tracking: ["#2500"]
 
 # K-80 — A scope in eu gets no embedding until a model row serves the EU, and no embedding is ever cached across tenants
 
-> **Proposed 2026-12-12**, recording the owner's decisions of that day. It says what
+> **Decided by the owner on 2026-12-12.** It says what
 > [K-57](./K-057-a-semantic-index-is-scope-local-a-semantic-read-is-declared-eventual-an-external-index-only-as-a-store-driver.md)
 > asks of the model gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md):
 > K-57 has model calls stay within the scope's jurisdiction, and says the index is never a shared
 > multi-tenant service, since a shared index across tenants makes every path that erases, exports or
-> wipes a scope a filter rather than a boundary. The owner answered the open question on 2026-12-12: no
+> wipes a scope a filter rather than a boundary. The owner settled its open questions the same day: no
 > embedding cache beyond a scope's own index. The paragraphs marked as this record's own rules are
-> technical defaults proposed with it, not the owner's words. Nothing of it is built. No scope can be
+> technical defaults proposed with this record and ratified with it. Nothing of it is built. No scope can be
 > provisioned in `eu` or `us` yet (K-32), so today the rule refuses nobody; it holds from the day one can.
 
 **K-57 holds: a model call stays within the scope's jurisdiction.** A *model row* is a row of D-59's

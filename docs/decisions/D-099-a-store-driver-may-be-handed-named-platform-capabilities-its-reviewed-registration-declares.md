@@ -3,7 +3,7 @@ id: D-99
 date: 2026-12-12
 layer: plan
 title: "A store driver may be handed named platform capabilities its reviewed registration declares, built by the store entry and bound to the verified object; the first is embeddings, as EMBED"
-status: proposed
+status: accepted
 aliases: []
 amends: ["D-63", "D-70"]
 tracking: ["#2500"]
@@ -11,10 +11,10 @@ tracking: ["#2500"]
 
 # D-99 — A store driver may be handed named platform capabilities its reviewed registration declares, built by the store entry and bound to the verified object; the first is embeddings, as EMBED
 
-> **Proposed 2026-12-12**, recording the owner's decision of that day. It is how a store driver reaches
+> **Decided by the owner on 2026-12-12.** It is how a store driver reaches
 > the model gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md),
 > for K-57's external semantic index. The paragraphs marked as this record's own rules are
-> implementation rules proposed with it, not the owner's words. Nothing of it is built.
+> implementation rules proposed with this record and ratified with it. Nothing of it is built.
 
 **A store driver may be handed a named platform capability, and only one its registration declares,
 because otherwise it cannot reach a model at all.** K-57 puts an external semantic index in a store

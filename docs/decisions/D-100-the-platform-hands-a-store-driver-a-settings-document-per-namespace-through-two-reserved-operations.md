@@ -3,7 +3,7 @@ id: D-100
 date: 2026-12-12
 layer: plan
 title: "The platform hands a store driver a settings document for one of its namespaces through two reserved operations, a team's owner or admin sets it for a store of their scope, and an app's catalog gets no administration"
-status: proposed
+status: accepted
 aliases: []
 amends: ["D-63", "D-65", "D-69", "D-71"]
 tracking: ["#2500"]
@@ -11,13 +11,13 @@ tracking: ["#2500"]
 
 # D-100 — The platform hands a store driver a settings document for one of its namespaces through two reserved operations, a team's owner or admin sets it for a store of their scope, and an app's catalog gets no administration
 
-> **Proposed 2026-12-12**, recording the owner's decision of that day: a store driver's administrative
+> **Decided by the owner on 2026-12-12**: a store driver's administrative
 > settings are set by the control plane through a platform path, and a driver's catalog of caller
 > operations gets no administration operation. The first need is a search index in a store driver
 > (K-57), which must be told from which revision of the store to index and how much it may hold.
-> The owner answered the open question on 2026-12-12: settings travel with the store's data. The shape
-> below (the operation names, what they take and answer, the limits, the roles) is this record's
-> proposal, not the owner's words. Nothing of it is built.
+> The owner settled its open questions the same day: settings travel with the store's data. The shape
+> below (the operation names, what they take and answer, the limits, the roles) was this record's
+> proposal, ratified with it. Nothing of it is built.
 
 **The platform, and only the platform, hands a store driver a settings document for one of its
 namespaces.** A *namespace* is a name a driver release gives one group of its settings, such as the

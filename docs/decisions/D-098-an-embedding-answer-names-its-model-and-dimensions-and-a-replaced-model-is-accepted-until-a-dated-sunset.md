@@ -3,7 +3,7 @@ id: D-98
 date: 2026-12-12
 layer: plan
 title: "An embedding answer names its model and dimensions; the platform picks the default, an install may pick another from the catalog, a replaced model is accepted until a dated sunset, and re-embedding is paid as embedding"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#2500"]
@@ -11,11 +11,11 @@ tracking: ["#2500"]
 
 # D-98 — An embedding answer names its model and dimensions; the platform picks the default, an install may pick another from the catalog, a replaced model is accepted until a dated sunset, and re-embedding is paid as embedding
 
-> **Proposed 2026-12-12**, recording the owner's decisions of that day. The calls run behind the model
+> **Decided by the owner on 2026-12-12.** The calls run behind the model
 > gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md).
-> The owner answered the open question on 2026-12-12: the sunset length, and that an app may name its
+> The owner settled its open questions the same day: the sunset length, and that an app may name its
 > own default embedding model. The paragraphs marked as this record's own rules are technical defaults
-> proposed with it, not the owner's words. Nothing of it is built.
+> proposed with this record and ratified with it. Nothing of it is built.
 
 **Embeddings run on Workers AI.** The platform hosts no model of its own.
 
