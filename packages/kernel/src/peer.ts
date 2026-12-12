@@ -221,6 +221,27 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
 }
 
 /**
+ * D-89 (row 14 step 2): the contracts any install of `app` is bound to on this scope, for an export
+ * read, which names the consumer by app (an app installed twice is one subscriber, #1705). None while
+ * the app is switched off here: a binding releases nothing a kill switch has stopped.
+ */
+export function boundContractsOfApp(db: SwitchSql, app: string): string[] {
+  if (subjectSwitchedOff(db, peerSubjectRef(app))) return [];
+  return [
+    ...new Set(
+      db
+        .all(
+          `SELECT substr(relation, ${BOUND_RELATION_PREFIX.length + 1}) AS contract FROM _substrat_tuples
+            WHERE subject = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
+          peerSubjectRef(app),
+          BOUND_RELATION_PREFIX,
+        )
+        .map((r) => String(r.contract)),
+    ),
+  ].sort();
+}
+
+/**
  * The keys an install holds here by its bindings: those of every contract this scope still offers
  * that a live marker binds `caller` for. The checker's bound for a bound install (step 5): a key a
  * binding seated stays as evidence when the binding ends or the offer narrows, and is inert, as a

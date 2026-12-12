@@ -658,6 +658,10 @@ import {
   type RoleState,
   type DeclaredPermissions,
   admitImport,
+  bindingReleases,
+  boundContractsOfApp,
+  keysStillNeeded,
+  stampReleased,
   type ImportHandler,
   admitPeer,
   applyContractBindings,
@@ -6412,11 +6416,16 @@ export class SqliteScopeHost implements ScopeHost {
       more: false,
     };
     if (plan.types.length === 0) return quiet;
-    const missing = await this.peerMissing(tenantId, scopeId, input.consumer, plan.keys);
-    if (missing.length > 0) return { ...quiet, paused: { missing } };
     // The committed outbox (#1624): an in-flight operation's event must not reach another
     // vertical before its transaction decides whether it exists.
     const db = this.scopeReadDbFor(tenantId, scopeId);
+    // D-89 (row 14 step 2): a type the consumer takes as a contract's member is released by its
+    // binding here, and needs no key; every other type still needs the export's key.
+    const released = input.offered?.length
+      ? bindingReleases(this.crossVertical.exports(), input.offered, boundContractsOfApp(switchSqlOf(db), input.consumer))
+      : new Map<string, { contract: string; event: string }>();
+    const missing = await this.peerMissing(tenantId, scopeId, input.consumer, keysStillNeeded(this.crossVertical.exports(), plan.types, released));
+    if (missing.length > 0) return { ...quiet, paused: { missing } };
     const q = exportReadQuery(plan.types, input.after, input.limit);
     const rows = db.prepare(q.sql).all(...q.params) as ExportRow[];
     const hops = db.prepare(EXPORT_HOPS_SQL);
@@ -6434,7 +6443,7 @@ export class SqliteScopeHost implements ScopeHost {
           ? null
           : (row) => previous.get(row.entity_type, row.entity_id, row.id, due) as { number: number | null } | undefined,
     });
-    return { ...batch, unexported: plan.unexported, paused: null };
+    return { ...batch, events: stampReleased(batch.events, released), unexported: plan.unexported, paused: null };
   }
 
   /**

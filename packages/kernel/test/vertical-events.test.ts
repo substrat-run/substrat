@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { moduleManifest, type EventExport, type ImportCursorMove } from '@substrat-run/contracts';
+import { eventExport, moduleManifest, type EventExport, type ImportCursorMove } from '@substrat-run/contracts';
 import {
   CrossVerticalRegistry,
+  bindingReleases,
   createUlid,
+  keysStillNeeded,
+  stampReleased,
   exportReadPlan,
   moveImportCursor,
   ulid,
@@ -247,5 +250,30 @@ describe('moveImportCursor: where "skip to now" lands (#1705 PR 3)', () => {
     // The twin: the previous millisecond's ceiling, which is exactly where 'now' lands.
     expect(moveImportCursor(sql, { move: skip(ulidCeiling(T - 1)), source, replayId: ulid(), now: T, imports }).cursor).toBe(ulidCeiling(T - 1));
     expect(moveImportCursor(sql, { move: skip('now'), source, replayId: ulid(), now: T, imports }).cursor).toBe(ulidCeiling(T - 1));
+  });
+});
+
+describe('release by a binding (D-89, row 14 step 2)', () => {
+  const exportOf = (type: string, readPermission: string): [string, EventExport] => [type, eventExport.parse({ type, schemaVersion: 1, readPermission })];
+  const exports = new Map<string, EventExport>([exportOf('crm.created', 'customer:read'), exportOf('crm.billed', 'invoice:read')]);
+  const offered = [
+    { type: 'crm.created', contract: '@acme/crm.customers@1', event: 'created' },
+    { type: 'crm.gone', contract: '@acme/crm.customers@1', event: 'gone' },
+  ];
+
+  it('releases an exported type named as a member of a bound contract, keeps every other key, and stamps what it released', () => {
+    const released = bindingReleases(exports, offered, ['@acme/crm.customers@1']);
+    expect([...released]).toEqual([['crm.created', { contract: '@acme/crm.customers@1', event: 'created' }]]);
+    expect(keysStillNeeded(exports, ['crm.billed', 'crm.created'], released)).toEqual(['invoice:read']);
+    expect(stampReleased([{ type: 'crm.created' }, { type: 'crm.billed' }], released)).toEqual([
+      { type: 'crm.created', offered: { contract: '@acme/crm.customers@1', event: 'created' } },
+      { type: 'crm.billed' },
+    ]);
+  });
+
+  it('releases nothing for a contract the consumer is not bound for', () => {
+    const released = bindingReleases(exports, offered, ['@acme/other@1']);
+    expect(released.size).toBe(0);
+    expect(keysStillNeeded(exports, ['crm.billed', 'crm.created'], released)).toEqual(['customer:read', 'invoice:read']);
   });
 });

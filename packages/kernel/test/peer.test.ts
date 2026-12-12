@@ -16,6 +16,7 @@ import {
   applyContractBindings,
   boundOfferedKeys,
   boundMarker,
+  boundContractsOfApp,
   collectOffers,
   collectPeers,
   contractBindingsToIn,
@@ -236,6 +237,17 @@ describe('a bound install is admitted to the contract it is bound for (app contr
     const st = seatScopeTuple(m.subject, m.relation, m.object, null);
     db.prepare(st.sql).run(...st.params);
   };
+
+  // D-89 (row 14 step 2): an export read names the consumer by app, so any install's marker counts.
+  it('boundContractsOfApp: the contracts any install of the app is bound for here, and none while it is switched off', () => {
+    const { db, sql } = fresh();
+    expect(boundContractsOfApp(sql, NOTES)).toEqual([]);
+    bind(db);
+    expect(boundContractsOfApp(sql, NOTES)).toEqual([CONTRACT]);
+    expect(boundContractsOfApp(sql, CALLER)).toEqual([]);
+    switchPeer(sql, { vertical: NOTES, scopeId: S, to: 'off', at: '2026-12-12T00:00:00.000Z', tenantHeld: true });
+    expect(boundContractsOfApp(sql, NOTES)).toEqual([]);
+  });
 
   it('admits the bound install to the offer’s operations only; unbound, another install, or an unoffered contract, nothing', () => {
     const { db, sql } = fresh();

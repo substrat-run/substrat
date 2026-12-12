@@ -65,6 +65,9 @@ export const BOARD_VERTICAL = 'acme/board';
 /** D-89 (row 14 step 2): an app board names nowhere, whose contract board uses. */
 export const ITEMS_VERTICAL = 'acme/items';
 export const ITEMS_CONTRACT = '@acme/items@1';
+/** D-89: an app crm names nowhere, bound to crm for a contract crm's customer events serve. */
+export const READER_VERTICAL = 'acme/reader';
+export const CUSTOMERS_CONTRACT = '@acme/crm.customers@1';
 
 const key = (k: string): PermissionKey => permissionKey.parse(k);
 
@@ -439,6 +442,12 @@ export interface VerticalEventsFixture {
    * cases are skipped.
    */
   refuseAdminRows?: AdminRowFault['refuseAdminRows'];
+  /**
+   * D-89 (row 14 step 2): carry the directory's contract bindings to one scope onto it, as the
+   * platform's reconcile does. Absent, `setPeerBinding` seated them already (a host that serves the
+   * target scope's storage itself).
+   */
+  seatContractBindings?: (tenantId: TenantId, scopeId: ScopeId) => Promise<void>;
 }
 
 const noFetch: FetchLike = async () => new Response('unused', { status: 200 });
@@ -1024,6 +1033,31 @@ export function verticalEventsContractSuite(
         paused: { reason: expect.stringContaining('not a declared peer') },
       });
       expect((await board(t, c)).associations).toHaveLength(1);
+    });
+
+    it("a type taken as a contract's member is released to an app bound for the contract, without the key, and stamped (D-89)", async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      const r = await install(t, READER_VERTICAL);
+      const a = await create(t, p, 'Alpha');
+      const offered = [{ type: 'crm.customer-created', contract: CUSTOMERS_CONTRACT, event: 'customer-created' }];
+      const read = (extra: object) =>
+        fx.producer.admin.readExportedEvents(staff, t, p, {
+          consumer: READER_VERTICAL,
+          after: null,
+          wants: [{ type: 'crm.customer-created', schemaVersion: 1 }],
+          limit: 10,
+          ...extra,
+        });
+      // Not bound, and no peer of crm: the type still needs its key.
+      expect(await read({ offered })).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
+      await fx.producer.admin.setPeerBinding(staff, t, r, CRM_VERTICAL, p, [CUSTOMERS_CONTRACT]);
+      await fx.seatContractBindings?.(t, p);
+      const bound = await read({ offered });
+      expect(bound.paused).toBeNull();
+      expect(bound.events.map((e) => [e.entity.entityId, e.offered])).toEqual([[a, { contract: CUSTOMERS_CONTRACT, event: 'customer-created' }]]);
+      // Asked for without naming the member, the binding releases nothing.
+      expect(await read({})).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
     });
 
     // -- the replay lever (#1705 PR 3) ---------------------------------------------------------
