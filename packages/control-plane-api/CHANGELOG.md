@@ -1,5 +1,40 @@
 # @substrat-run/control-plane-api
 
+## 0.263.0
+
+### Minor Changes
+
+- e9227d4: The staff client reads the platform's mail over the last 24 hours against its daily quota (`readMailQuota`), and the console's Observability page shows it as a "Platform mail" card.
+- 60d1432: An upload can bind the platform's egress gate, with the app, the version and that version's declared outbound hosts as the binding's props.
+- 1b7ac14: Each tenant's app can have a daily share of the platform's mail quota (`PLATFORM_MAIL_APP_SHARE`), so one app's batch waits for tomorrow instead of using the day up for every other app (#4374). Over its share, an app's mail waits as for a spent quota. The senders behind `send-email` and `connect-link-send` are told whose tenant the mail is for. Off until the setting names a share.
+- 6114b0b: The control plane's `VERTICAL_READ_SIGNALS` (`all`, or exact app IDs) makes the uploader bind `SUBSTRAT_READ_SIGNALS=on` on the named apps' scripts, so their scopes open the signal socket. Unset binds nothing (#4361 row 6). The kernel exports the binding's name and value.
+- 817a1f5: The staff re-wrap also reaches every version's own script a live scope runs on: it uploads the version again onto that script, in place and with no migration, with values of its own in place of the shared ones.
+- 49ab03a: D-94: archiving a plugin built for a scope turns its sign-in client off at the tenant's auth-servers, and restoring it turns it on again. `PATCH /internal/managed-client` pauses and resumes a client the platform registered: paused, it signs nobody in, its tokens are gone and no account page lists the app. The archive happens first; when an auth-server cannot be told the route answers 502, and the same request repeated finishes it.
+- e4bda66: `WIRE_CREDENTIAL_WITHDRAW` reaches every upload of an app it names, not only its serving script: a version's own script at its push and an environment's script at its serve hold values of their own too.
+
+### Patch Changes
+
+- 87aaf44: A keyed connector's write-back dispatch reads its binding naming the asking scope's tenant, and answers another tenant's connection with the same final refusal as an unbound one.
+- 3e69f72: A scope whose whole batch of events the lake refused now ships the events behind them, and an event too large for one request is refused and counted instead of stopping its scope. The refused events stay in the outbox, unstamped. `readUndrainedEvents` takes an optional `offset` and says where it started.
+- 31df219: `appDependenciesOf` is the one reader of what an app depends on (D-89): the apps it calls, where it takes its people from, the events it consumes, who may act for a person in it and the capabilities it needs, read the same whether the app wrote `dependencies` or the declarations it replaces. `callsOfManifestJson` and `peopleOfManifestJson` read through it.
+- fe62bde: Where `SUBSTRAT_CADENCE_DUE=alarm` puts a scope's due work on its own alarm, the sweeper's pass now leaves the scope's executor retries to that alarm too, and drains first attempts only. The alarm is armed for each retry as it is written, and runs it through the vertical's own host. `drainDue` takes `{ alarmRunsRetries }` for that; a host or sweeper older than it drains every retry, as before.
+- f370abb: Where `SUBSTRAT_CADENCE_DUE=alarm` puts a scope's due work on its own alarm, the sweeper's pass now leaves the scope's freshness checks to that alarm too. The alarm records a verdict when a window lapses or the heartbeat is due, and a commit wakes it when a type it last judged stale may be fresh again. `checkFreshness` takes `{ alarmRunsFreshness }` for that; a host or sweeper older than it judges every pass, as before.
+- 5e57633: A scope arms its own due alarm when it is provisioned or reconciled, rather than at its sweeper's first pass, where the bundle registers the vertical's own host and the sweeper says it leaves that work to scopes (`leavesDueWorkToScopes`). The platform's supplied sweeper carries the new answer.
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [882e9e1]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [49ab03a]
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/kernel@0.263.0
+
 ## 0.262.0
 
 ### Minor Changes

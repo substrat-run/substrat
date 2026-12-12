@@ -97,7 +97,8 @@ export type ScopeSweepOutcome = ScopeSweepReport | { error: string };
  * directory read on a CP-less host (#461); none of it needs a platform actor.
  */
 export interface ScopeSweepHost {
-  drainDue(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDrainReport>;
+  /** K-69: `alarmRunsRetries`, the pass leaves the scope's executor retries to its alarm where it agrees. A host older than it ignores it. */
+  drainDue(tenantId: TenantId, scopeId: ScopeId, options?: { readonly alarmRunsRetries?: true }): Promise<ExecutorDrainReport>;
   /**
    * #1713: whether the scope's lifecycle holds its work — the ONE gate a pass asks before any
    * phase, so a held scope is skipped whole rather than refused phase by phase. Optional so a
@@ -129,10 +130,12 @@ export interface ScopeSweepHost {
   enqueueSweepRuns?(scopeId: ScopeId, payload: SweepRunsPayload): Promise<unknown>;
   /** #1232: declared freshness expectations + their evaluator — optional, like the two above. */
   registeredFreshness?(): FreshnessRegistration[];
+  /** K-69: `alarmRunsFreshness`, the pass leaves the scope's checks to its alarm where it agrees. A host older than it ignores it. */
   checkFreshness?(
     moduleId: FreshnessRegistration['moduleId'],
     tenantId: TenantId,
     scopeId: ScopeId,
+    options?: { readonly alarmRunsFreshness?: true },
   ): Promise<FreshnessReport>;
 }
 
@@ -444,7 +447,9 @@ export function defineScopeSweeperDO<Env>(
           let needsPlatformDrain = false;
           if (config.drainRetries !== false) {
             try {
-              const r = await host.drainDue(tenantId, scopeId);
+              // K-69: the scope's alarm takes the retries where the scope agrees, and this pass the
+              // first attempts; a host older than the option drains every one, as before.
+              const r = await host.drainDue(tenantId, scopeId, { alarmRunsRetries: true });
               // #3365: a delivery this pass routed is the platform's to run, and one it left for
               // want of room waits for a drain to make it. Either asks for the drain now: before
               // this, only a schedule's intent did, and routed deliveries waited for the 15-minute sweep.
@@ -553,7 +558,8 @@ export function defineScopeSweeperDO<Env>(
             const freshRegs = host.registeredFreshness().filter((r) => r.freshness.length > 0);
             if (freshRegs.length > 0) {
               try {
-                const r = await host.checkFreshness(freshRegs[0]!.moduleId, tenantId, scopeId);
+                // K-69: the scope's alarm takes the checks where the scope agrees; then this records nothing.
+                const r = await host.checkFreshness(freshRegs[0]!.moduleId, tenantId, scopeId, { alarmRunsFreshness: true });
                 for (const check of r.checks) {
                   passRuns.push({
                     kind: 'freshness',
@@ -625,13 +631,29 @@ export async function runScopeDueWork(
   s: ScopeId,
   schedules: boolean,
   /** `cadence`: the deployment puts ordinary schedules on the alarm as well (`CADENCE_DUE_BINDING`). */
-  options: { versionId: string | null; kickPlatformDrain: () => void; cadence?: boolean },
+  /**
+   * `retries`: a pass left the scope's executor retries to its alarm (`PurgeAlarmState.retries`).
+   * `freshness`: and its freshness checks (`PurgeAlarmState.freshness`).
+   */
+  options: { versionId: string | null; kickPlatformDrain: () => void; cadence?: boolean; retries?: boolean; freshness?: boolean },
 ): Promise<ScopePurgeAnswer> {
   if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
   const answer = { ran: 0, failed: 0, skipped: 0 };
   let heldBy: string | null = null;
   let purgeRequests = 0;
   let needsPlatformDrain = false;
+  // K-69: the executor retries now due, drained as a pass drains them, with every due first attempt
+  // beside them. A delivery routed to the platform, or one waiting for room, asks for its drain.
+  if (options.retries) {
+    try {
+      const r = await host.drainDue(t, s);
+      answer.ran += r.delivered;
+      answer.failed += r.retrying + r.deadLettered;
+      if ((r.routedToPlatform ?? 0) > 0 || (r.awaitingRoom ?? 0) > 0) needsPlatformDrain = true;
+    } catch {
+      answer.failed += 1;
+    }
+  }
   const passAt = new Date().toISOString();
   const passRuns: SweepRunsPayload['entries'] = [];
   const alarmed = (x: { purge?: unknown; due?: string }) => Boolean(x.purge) || (schedules && (options.cadence === true || x.due === 'event'));
@@ -675,6 +697,27 @@ export async function runScopeDueWork(
       progressed = r.advanced > 0;
     } catch {
       answer.failed += 1;
+    }
+  }
+  // K-69: the freshness verdicts, judged as a pass judges them, once for the scope; a recorded one is work done.
+  if (options.freshness && host.registeredFreshness && host.checkFreshness) {
+    const freshRegs = host.registeredFreshness().filter((r) => r.freshness.length > 0);
+    if (freshRegs.length > 0) {
+      try {
+        const r = await host.checkFreshness(freshRegs[0]!.moduleId, t, s);
+        answer.ran += r.checks.length;
+        for (const check of r.checks) {
+          passRuns.push({
+            kind: 'freshness',
+            eventType: check.eventType,
+            outcome: check.outcome,
+            at: passAt as SweepRunsPayload['entries'][number]['at'],
+            observedAt: check.observedAt as SweepRunsPayload['entries'][number]['observedAt'],
+          });
+        }
+      } catch {
+        answer.failed += 1;
+      }
     }
   }
   if (passRuns.length > 0 && host.enqueueSweepRuns) {

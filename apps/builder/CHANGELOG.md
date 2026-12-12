@@ -1,5 +1,48 @@
 # @substrat-run/builder
 
+## 0.19.1
+
+### Patch Changes
+
+- befc484: An app the studio builds calls its API through a client generated from its model, and its pages stay current with @substrat-run/app-client, in the preview as when deployed.
+- 7b1da1e: The platform's build re-emits a declared browser client from the release's source and refuses the release when it differs or is missing (D-95).
+- Updated dependencies [befc484]
+- Updated dependencies [7b1da1e]
+- Updated dependencies [f700a10]
+- Updated dependencies [e9227d4]
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [b7f9408]
+- Updated dependencies [87aaf44]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [b6ef1ab]
+- Updated dependencies [882e9e1]
+- Updated dependencies [1b7ac14]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [5fd620e]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [817a1f5]
+- Updated dependencies [fe62bde]
+- Updated dependencies [f370abb]
+- Updated dependencies [5e57633]
+- Updated dependencies [49ab03a]
+- Updated dependencies [e4bda66]
+  - @substrat-run/builder-workspace@0.14.38
+  - @substrat-run/cli@0.91.0
+  - @substrat-run/control-plane-api@0.263.0
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/kernel@0.263.0
+  - @substrat-run/adapter-cloudflare@0.263.0
+  - @substrat-run/builder-generator@0.12.74
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/model-providers@0.6.42
+
 ## 0.19.0
 
 ### Minor Changes

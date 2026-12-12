@@ -80,9 +80,9 @@
  * of a vertical, and any intent but mail.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer, request as httpRequest, type Server } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { createRequire } from 'node:module';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -602,15 +602,25 @@ export async function chooseInnerPorts(publicPorts: readonly (number | undefined
   return chosen;
 }
 
+const isInternal = (path: string) => path === '/internal' || path.startsWith('/internal/');
+
+/** An HTTP answer's head, written on a raw socket: what `upgrade` hands on. */
+const headOf = (answer: IncomingMessage): string => {
+  const lines = [`HTTP/1.1 ${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}`];
+  for (let i = 0; i < answer.rawHeaders.length; i += 2) lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
+  return `${lines.join('\r\n')}\r\n\r\n`;
+};
+
 /**
  * The local router: every request passed to the entry with its Host kept (the entry builds its
  * sign-in callback from it, as hosted), `/internal/*` refused as the router refuses it, and a
- * response carrying the kick header answered by a drain.
+ * response carrying the kick header answered by a drain. A WebSocket handshake is passed on too, and
+ * then the two sockets are joined: the signal socket at `GET /api/reads` (#4361 row 6) and live reads.
  */
-function localRouter(upstreamPort: number, onKick: () => void): Server {
-  return createServer((req, res) => {
+export function localRouter(upstreamPort: number, onKick: () => void): Server {
+  const server = createServer((req, res) => {
     const path = req.url ?? '/';
-    if (path === '/internal' || path.startsWith('/internal/')) {
+    if (isInternal(path)) {
       res.writeHead(404, { 'content-type': 'application/problem+json' });
       res.end(JSON.stringify({ type: 'about:blank', title: 'Not found', status: 404, detail: 'the platform verbs are not served to the outside' }));
       return;
@@ -629,6 +639,41 @@ function localRouter(upstreamPort: number, onKick: () => void): Server {
     });
     req.pipe(upstream);
   });
+  server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    socket.on('error', () => socket.destroy());
+    if (isInternal(req.url ?? '/')) {
+      socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n');
+      return;
+    }
+    const upstream = httpRequest({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers: req.headers });
+    upstream.on('upgrade', (answer, inner: Socket, innerHead: Buffer) => {
+      inner.on('error', () => socket.destroy());
+      socket.on('close', () => inner.destroy());
+      inner.on('close', () => socket.destroy());
+      socket.write(headOf(answer));
+      if (innerHead.length > 0) socket.write(innerHead);
+      if (head.length > 0) inner.write(head);
+      inner.pipe(socket);
+      socket.pipe(inner);
+    });
+    // A handshake the entry refused (`426`, `501`, `403`): its answer, as it is.
+    upstream.on('response', (answer) => {
+      const body: Buffer[] = [];
+      answer.on('data', (chunk: Buffer) => body.push(chunk));
+      answer.on('end', () => {
+        const whole = Buffer.concat(body);
+        const lines = [`HTTP/1.1 ${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}`];
+        for (let i = 0; i < answer.rawHeaders.length; i += 2) {
+          if (!/^(transfer-encoding|content-length|connection)$/i.test(answer.rawHeaders[i]!)) lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
+        }
+        lines.push(`content-length: ${whole.length}`, 'connection: close');
+        socket.end(Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`), whole]));
+      });
+    });
+    upstream.on('error', () => socket.destroy());
+    upstream.end();
+  });
+  return server;
 }
 
 /** Another project served beside the main one (`--peer <dir>[=<port>]`), reached by peer calls. */
@@ -792,7 +837,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (brokerFacet !== undefined) {
         process.stdout.write(`${s.slug}: the broker served through the supervisor too, its facet packaged once\n`);
       }
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, models?.vars, facet, brokerFacet), null, 2)}\n`);
+      // #4361 row 6: the signal socket is off here as everywhere, unless this run is started with it on.
+      const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'on' ? { SUBSTRAT_READ_SIGNALS: 'on' } : {};
+      if ('SUBSTRAT_READ_SIGNALS' in signals) process.stdout.write(`${s.slug}: signals for reads are on\n`);
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {

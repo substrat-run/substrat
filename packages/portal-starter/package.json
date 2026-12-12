@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/portal-starter",
-  "version": "0.1.68",
+  "version": "0.1.69",
   "private": true,
   "description": "The app shell a generated vertical starts from: Web Awesome themes, the user menu, hash routing, an entity table, and pages kept current by the generated client and @substrat-run/app-client. The builder lays it down as app/",
   "license": "Apache-2.0",

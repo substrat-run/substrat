@@ -120,7 +120,10 @@ import {
   isPrimaryScope,
   StorageReadUnsupported,
   takeScopeStorageReading,
+  emptyOrphanAttachmentReport,
+  visitOrphanAttachmentScope,
   type StorageGaugeOwner,
+  type OrphanAttachmentOwner,
   ConnectorRevokeUnsupported,
   globalFetch,
   type CrossVerticalOptions,
@@ -231,6 +234,7 @@ import {
   brokerDeliveryLakeApps,
   storeCallPersonApps,
   intentCapsBrokerApps,
+  readSignalsApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -1454,16 +1458,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONFIGURE_REQUIRE_ISSUER_CLAIM?: string;
   /**
-   * K-67: `on` records in the directory the sign-in each delivery of `substrat:auth` names (issuer
-   * and client, never the secret), which the router verifies a person's token on a store call
-   * against. Unset (off): nothing is recorded, and a delivery of `substrat:auth` clears a record
-   * instead. Turning it off is not a revocation switch: the router does not read it, so a record made
-   * while it was on stays trusted until the instance's next delivery clears it (and the route cache's
-   * lag after that). With no record, a store call naming a person is refused. Nothing is backfilled:
-   * an instance is recorded at its next delivery.
-   */
-  SCOPE_SIGN_IN_RECORD?: string;
-  /**
    * Keys the pseudonymizer behind a MASKED scope export (#1034). Not a decryption key —
    * it never reaches the dump and no mapping is stored — so what it buys is stability:
    * with it set, two pulls of the same scope read the same, which is what makes a masked
@@ -1713,6 +1707,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Needs the deployment's reach (DISPATCH, PLATFORM_SECRET), as the reading does.
    */
   STORAGE_GAUGE_OWNER?: string;
+  /**
+   * K-69 (#3540): 'tenant' moves the orphan-attachment sweep's visits (#2314) from the scheduled pass
+   * to the tenant's alarm. The pass still draws its window of scopes and hands each over due now; the
+   * alarm makes the visit, under the same rules (`ORPHAN_ATTACHMENT_SWEEP`'s mode, read when it runs,
+   * a dry run before any delete, the admin-log row). Off by default. Needs the deployment's reach
+   * (DISPATCH, PLATFORM_SECRET), as the visit does.
+   */
+  ORPHAN_ATTACHMENT_OWNER?: string;
   /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
@@ -1980,7 +1982,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERSION_REWRAP?: string;
   /**
-   * K-58 step 7 (W6): `canary:<app>` or `fleet` gives those apps' serving uploads values of their own
+   * K-58 step 7 (W6): `canary:<app>` or `fleet` gives those apps' uploads (serving, version and
+   * environment scripts alike) values of their own
    * in place of the shared legacy credentials (`wireCredentialWithdraw` in control-plane-api). Unset or
    * `off`, every upload carries the shared ones.
    */
@@ -2030,9 +2033,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
    * its routes reach takes a person (a store built since W9 does) and every scope it serves has a
-   * recorded sign-in (`SCOPE_SIGN_IN_RECORD`): either missing
-   * refuses the person's call rather than making it as the app. Takes effect at the app's next upload,
-   * and only for an entry rendered by a model-emit that writes the door's `storeCalls`: an older one's
+   * recorded sign-in: either missing refuses the person's call rather than making it as the app.
+   * Takes effect at the app's next upload, and only for an entry rendered by a model-emit that writes the door's `storeCalls`: an older one's
    * calls stay the app's.
    */
   VERTICAL_STORE_CALL_PERSON?: string;
@@ -2045,6 +2047,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Takes effect at the app's next upload or serve. No wrangler config sets it.
    */
   VERTICAL_INTENT_CAPS_BROKER?: string;
+  /**
+   * #4361 row 6 (RFC live-client §14): `all`, or exact registry app IDs, comma-separated, whose pushed
+   * scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes open the signal socket of `GET /api/reads`.
+   * Unset ⇒ none: the socket answers `501` and pages poll. Takes effect at the app's next upload or
+   * serve. Only TEST's wrangler config sets it.
+   */
+  VERTICAL_READ_SIGNALS?: string;
   /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
@@ -2080,6 +2089,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   EMAIL_FROM?: string;
   /** #4374, step B: the mail service's quota a day for this account. Unset: no part is kept for sign-in mail. */
   PLATFORM_MAIL_DAILY_QUOTA?: string;
+  /** #4374, step C: each tenant's app's daily share of that quota (`appMailSharesOf`). Unset: no shares. */
+  PLATFORM_MAIL_APP_SHARE?: string;
   /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
   /**
@@ -2321,6 +2332,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...storeCallPersonUploadOptions(env),
     // B18: no app unless named; no wrangler config sets it.
     ...intentCapsUploadOptions(env),
+    // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
+    ...readSignalsUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -2449,6 +2462,18 @@ function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet
     console.warn(`No pushed app's intent caps are lifted. VERTICAL_INTENT_CAPS_BROKER: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { intentCapsBrokerApps: selection.apps } : {};
+}
+
+let readSignalsRefusalLogged = false;
+
+/** #4361 row 6: the apps whose scripts get `SUBSTRAT_READ_SIGNALS`; a refused setting names none, once logged. */
+function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<string> | 'all' } {
+  const selection = readSignalsApps(env.VERTICAL_READ_SIGNALS);
+  if (selection.state === 'refused' && !readSignalsRefusalLogged) {
+    readSignalsRefusalLogged = true;
+    console.warn(`No pushed app runs read signals. VERTICAL_READ_SIGNALS: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;
@@ -3150,10 +3175,16 @@ function connectionUpsertOptionsFor(
   };
 }
 
-/** The platform's sender for one app's mail, counted towards the daily quota (#4374, `mail-quota.ts`). */
-function platformMailFor(env: Env, host: CloudflareScopeHost, vertical: string): EmailTransport {
-  return countedTransport(env, transportFor(env), async () =>
-    mailClassOf((await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === vertical)),
+/**
+ * The platform's sender for one app's mail, counted towards the daily quota (#4374, `mail-quota.ts`),
+ * and towards that tenant's app's share of it when the mail says whose it is (step C).
+ */
+function platformMailFor(env: Env, host: CloudflareScopeHost, vertical: string, tenantId?: TenantId): EmailTransport {
+  return countedTransport(
+    env,
+    transportFor(env),
+    async () => mailClassOf((await host.admin.listVerticals(SWEEP_ACTOR)).find((v) => v.slug === vertical)),
+    tenantId ? { tenantId, app: vertical } : undefined,
   );
 }
 
@@ -3171,7 +3202,7 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
   const mail = sendEmailDepsOf({
     host,
     actor: SWEEP_ACTOR,
-    transportOf: (vertical) => platformMailFor(env, host, vertical),
+    transportOf: (vertical, tenantId) => platformMailFor(env, host, vertical, tenantId),
     platformFrom: (name) => senderFor(env, name),
     senders: mailSendersFor(env),
   });
@@ -3888,6 +3919,14 @@ function relayScopeLookup(env: Env): RelayScopeLookup {
  * version when no `servingRef` names its script. An unknown, inactive or vertical-less scope has none.
  */
 const DEPLOYMENT_VALUE_PAGES_MAX = 20;
+/**
+ * Row 11 step 1: how often one isolate reports a held set cut at its page cap. Each version script
+ * of a named app holds values since the withdrawal reaches them, and no record is pruned, so the set
+ * grows with pushes; past the cap admission reads the named scope's script alone (`platformCallAdmissionFor`),
+ * which costs a read per unknown value, and that is worth a person's look, once.
+ */
+const HELD_TRUNCATED_REPORT_MS = 10 * 60_000;
+let heldTruncatedReportedAt = -Infinity;
 function deploymentValuesFor(env: Env): DeploymentValues {
   return {
     held: async () => {
@@ -3895,16 +3934,34 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       const digests = new Map<string, { vertical: string; deploymentRef: string }>();
       if (!admin.listWireAuth) return digests;
       let cursor: string | undefined;
+      let complete = false;
       for (let page = 0; page < DEPLOYMENT_VALUE_PAGES_MAX; page++) {
         const rows = await admin.listWireAuth(SWEEP_ACTOR, { reach: { fleet: true }, perDeployment: true, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
         for (const row of rows) {
           const digest = row.record.perDeployment?.platformDigest;
           if (digest) digests.set(digest, { vertical: row.verticalSlug, deploymentRef: row.deploymentRef });
         }
-        if (rows.length < LIST_PAGE_MAX) break;
+        if (rows.length < LIST_PAGE_MAX) {
+          complete = true;
+          break;
+        }
         cursor = rows.at(-1)!.deploymentRef;
       }
-      return digests;
+      if (complete) return digests;
+      const now = Date.now();
+      if (now - heldTruncatedReportedAt >= HELD_TRUNCATED_REPORT_MS) {
+        heldTruncatedReportedAt = now;
+        const message = `the held per-deployment digests outgrew ${DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX} records; an unknown value now costs a read of the named scope's script`;
+        console.error(JSON.stringify({ substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
+        void admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'relay.deployment-values', stage: 'held-truncated', message }).catch(() => undefined);
+      }
+      return Object.assign(digests, { truncated: true as const });
+    },
+    platformDigestOf: async (script) => {
+      const admin = hostFor(env).admin;
+      if (!admin.listWireAuth) return undefined;
+      const [row] = await admin.listWireAuth(SWEEP_ACTOR, { reach: { fleet: true }, verticalSlug: script.vertical, deploymentRef: script.deploymentRef, limit: 1 });
+      return row?.deploymentRef === script.deploymentRef ? row.record.perDeployment?.platformDigest : undefined;
     },
     servingScript: async (named) => {
       const t = tenantId.safeParse(named.tenantId);
@@ -4265,6 +4322,7 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (kind === 'lifecycle') return env.LIFECYCLE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   if (kind === 'reconcile') return reconcileOwnedByTenant(env);
   if (kind === 'gauge') return env.STORAGE_GAUGE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   return env.REAP_OWNER === 'tenant';
 }
 
@@ -4327,6 +4385,31 @@ function storageGaugeOwnerFor(env: Env): StorageGaugeOwner {
       await handOverTenantDueWork(env, 'gauge', byTenant, (tenant, err) => {
         failedTenants.push(tenant);
         console.error('storage gauge alarm check failed', { tenantId: tenant, err });
+      });
+      return { failedTenants };
+    },
+  };
+}
+
+/**
+ * K-69 (#3540): the scopes the orphan-attachment phase draws, made due now on their tenant's alarm.
+ * Grouped by tenant; a tenant whose object cannot be reached is logged and answered as failed after
+ * the rest are handed over, and its scopes are the pass's errors until a later window draws them.
+ */
+function orphanAttachmentOwnerFor(env: Env): OrphanAttachmentOwner {
+  return {
+    async handOver(scopes) {
+      const byTenant = new Map<string, TenantDueItem[]>();
+      const dueAt = Date.now();
+      for (const scope of scopes) {
+        const due = byTenant.get(scope.tenantId) ?? [];
+        due.push({ kind: 'orphans', unit: scope.id, dueAt });
+        byTenant.set(scope.tenantId, due);
+      }
+      const failedTenants: string[] = [];
+      await handOverTenantDueWork(env, 'orphans', byTenant, (tenant, err) => {
+        failedTenants.push(tenant);
+        console.error('orphan-attachment alarm check failed', { tenantId: tenant, err });
       });
       return { failedTenants };
     },
@@ -4698,6 +4781,27 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       const taken = await takeScopeStorageReading(admin, SWEEP_ACTOR, storageGaugeReadersFor(env, admin), record);
       // Recorded as its attempt either way, as in the pass; the error is the line the pass's digest entry was.
       if (taken?.error !== undefined) console.error('storage gauge reading failed', { tenantId: t, scopeId: record.id, error: taken.error });
+      return 'done';
+    }
+    if (row.kind === 'orphans') {
+      // One scope's orphan-attachment visit, handed over by the pass's window: the pass's own visit,
+      // under the mode set now, so a sweep turned off since the hand-over visits nothing.
+      const phase = orphanAttachmentSweepFor(env, admin, resolveVerticalRefFor(env));
+      if (!phase) return 'done';
+      const record = await admin.getScopeRecord(SWEEP_ACTOR, t, scopeId.parse(row.unit));
+      if (!record || record.status !== 'active' || !isPrimaryScope(record)) return 'done';
+      const out = emptyOrphanAttachmentReport(phase.mode);
+      try {
+        await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, record, out);
+      } catch (err) {
+        // The pass's `attachment-sweep` error line; a later window draws the scope again.
+        console.error('orphan-attachment visit failed', { tenantId: t, scopeId: record.id, error: err instanceof Error ? err.message : String(err) });
+        return 'done';
+      }
+      // What the pass's digest said of a scope that found, deleted or could not judge anything.
+      if (out.orphans > 0 || out.deleted > 0 || out.refused.count > 0 || out.unsupported.count > 0) {
+        console.log('orphan-attachment visit', { tenantId: t, scopeId: record.id, ...out });
+      }
       return 'done';
     }
     if (row.kind === 'hostname-heal') {
@@ -5786,7 +5890,6 @@ async function drainOneScope(
     resolveVerticalForScope,
     patchScriptBindings: patchScriptBindingsFor(env),
     hostnameDomain: platformHostnameDomain(env),
-    recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
   };
   const attempted: string[] = [];
   const environmentPeerCalls = environmentPeerCallsFor(env);
@@ -5856,7 +5959,7 @@ async function drainOneScope(
           sendEmailDepsOf({
             host,
             actor: SWEEP_ACTOR,
-            transportOf: (vertical) => platformMailFor(env, host, vertical),
+            transportOf: (vertical, tenantId) => platformMailFor(env, host, vertical, tenantId),
             platformFrom: (name) => senderFor(env, name),
             senders: mailSendersFor(env),
           }),
@@ -6217,7 +6320,11 @@ export default {
         ? await failureDigestWatermark({ admin: host.admin, actor: SWEEP_ACTOR, passStartedAt: new Date() })
         : undefined;
       const crossVertical = crossVerticalFor(env, host);
-      const orphanAttachments = orphanAttachmentSweepFor(env, host.admin, resolveRef);
+      const orphanSweep = orphanAttachmentSweepFor(env, host.admin, resolveRef);
+      // K-69 (#3540): with ORPHAN_ATTACHMENT_OWNER, the window's visits are made on the tenants' alarms.
+      const orphanAttachments = orphanSweep && tenantOwnsDueWork(env, 'orphans')
+        ? { ...orphanSweep, owner: orphanAttachmentOwnerFor(env) }
+        : orphanSweep;
       const requestRollup = requestRollupFor(env);
       // #3316: each scope's object id, through the script that holds its data, and the day's costs.
       const scopeObjects = scopeObjectsFor(resolveRef);
@@ -7108,8 +7215,7 @@ export default {
             actor: SERVICE_ACTOR,
             ask: askStudioBuilder(c.env),
             resolveVerticalForScope: resolveVerticalForScopeFor(c.env),
-            hostnameDomain: platformBaseDomains(c.env)[0],
-            recordSignIns: c.env.SCOPE_SIGN_IN_RECORD === 'on',
+            hostnameDomain: platformHostnameDomain(c.env),
             asTenant: async (tenant, path, init) =>
               app.fetch(
                 new Request(new URL(`/api${path}`, c.req.url), {
@@ -7237,7 +7343,7 @@ export default {
       }
       if (!from) {
         try {
-          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered)).send({
+          const result = await countedTransport(c.env, transportFor(c.env), async () => mailClassOf(registered), { tenantId: t, app: rec.vertical }).send({
             to,
             from: senderFor(c.env, fromName),
             subject,
@@ -8002,7 +8108,6 @@ export default {
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
-        recordSignIns: env.SCOPE_SIGN_IN_RECORD === 'on',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
         verticals: verticalsFor(env),
@@ -8166,6 +8271,8 @@ export default {
         // platform mint under one of these base domains rides the wildcard.
         provisionHostname: provisionHostnameFor(env),
         platformBaseDomains: platformBaseDomains(env),
+        // A clean-room preview's hostname: only where PLATFORM_HOSTNAME_DOMAIN is set (TEST); unset, as before.
+        ...(env.PLATFORM_HOSTNAME_DOMAIN?.trim() ? { platformHostnameDomain: env.PLATFORM_HOSTNAME_DOMAIN.trim().toLowerCase() } : {}),
         // K-69 (#3540): a bind or a verify that leaves a custom domain owed a step makes it due on
         // the tenant's alarm, a minute on. Off, the scheduled pass takes the step.
         ...(tenantOwnsDueWork(env, 'hostname')

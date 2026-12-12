@@ -4,6 +4,15 @@ import { exactTime, type ObsQuery } from '../lib/observability-query';
 import { card } from '../components/ui';
 import { isPlainClick, obsPath, teamPath } from '../lib/router';
 
+/**
+ * #4374: mail held back by the platform's spent daily quota. It is not a failure yet: it goes out
+ * when the quota comes back, and fails only if it is still waiting 48 hours after the app asked.
+ */
+export function quotaWaitingLine(n: number): string {
+  return `Waiting for tomorrow's quota: ${n} ${n === 1 ? 'mail' : 'mails'}. The platform's daily mail quota is spent; ` +
+    'they go out when it comes back, and fail only if they are still waiting 48 hours after this app asked.';
+}
+
 /** Show retained failure records and link to their log intervals without stale log filters. */
 export function AppFailures({ teamId, scopeId, window, nonce, onNav }: {
   teamId: string;
@@ -33,6 +42,7 @@ export function AppFailures({ teamId, scopeId, window, nonce, onNav }: {
     {!read && !error && <p>Reading failures…</p>}
     {missing.length > 0 && <p role="alert">Could not read {missing.join(', ')}. The failure list is incomplete.</p>}
     {incomplete.length > 0 && <p role="status">Only the newest records are shown for {incomplete.join(', ')}.</p>}
+    {(read?.quotaWaiting ?? 0) > 0 && <p role="status">{quotaWaitingLine(read!.quotaWaiting!)}</p>}
     {read?.entries.length === 0 && missing.length === 0 && incomplete.length === 0 && <p>No failures recorded in this interval.</p>}
     {read?.entries.map((f) => {
       const at = Date.parse(f.at);

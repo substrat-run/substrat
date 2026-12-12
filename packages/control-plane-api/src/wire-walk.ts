@@ -301,6 +301,22 @@ async function otherLiveScripts(admin: HostAdmin, actor: PlatformActorId, vertic
   return [...found.values()].sort((a, b) => (a.deploymentRef < b.deploymentRef ? -1 : 1));
 }
 
+/**
+ * Row 11 step 1b: one vertical's live version scripts, as the walk finds them: each a scope runs on that
+ * no serving script holds (a preview, or an install never moved onto the serving script). The re-wrap's
+ * targets beside the serving scripts, so it reaches what the walk reaches.
+ */
+export async function liveVersionScripts(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  vertical: string,
+  serving: VerticalServingState | null,
+): Promise<(InventoryScript & { readonly versionId: string })[]> {
+  return (await otherLiveScripts(admin, actor, vertical, serving)).filter(
+    (s): s is InventoryScript & { readonly versionId: string } => s.kind === 'version' && s.versionId !== null,
+  );
+}
+
 /** The live scripts in walk order, from `from` on: each vertical's serving script, then its others by name. */
 export async function* wireInventory(admin: HostAdmin, actor: PlatformActorId, from: WireWalkCursor | null): AsyncGenerator<InventoryScript> {
   async function* scriptsOf(vertical: string, after: string | null): AsyncGenerator<InventoryScript> {

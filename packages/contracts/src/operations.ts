@@ -812,6 +812,18 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    */
   readonly query?: true;
   /**
+   * This operation starts a process and its route waits for it (D-90, K-77 "It answers 200 or 202"):
+   * `job` names the process job, which a module of the same host declares, that the handler starts
+   * with `ctx.jobs.start`. The route answers 200 with the operation's result and the run's final
+   * status when the run ends within the wait, and otherwise 202 with the run's status address
+   * (`declared-wait.ts` holds the shapes and the wait bounds). An operation that does not declare
+   * it answers when its handler returns, whatever the handler started.
+   *
+   * Refused beside `query: true`, on a `GET` and on a paged read: each says the operation only
+   * reads, and a process is a change.
+   */
+  readonly waits?: { readonly job: string };
+  /**
    * This operation reaches an entity IN THE TRASH (#119). Absent — the default, and the right
    * answer for nearly every operation — the HOST refuses it on a trashed entity before the
    * guards and the handler run: `not_found` to a caller who holds the operation's key on the
@@ -949,6 +961,7 @@ export function defineOperations<
       assertOneIdPerCheckedEntity,
       assertMcpHintsFitTheMethod,
       assertQueriesOnlyRead,
+      assertWaitsOnAChange,
     ]);
     return operations;
   };
@@ -1645,6 +1658,26 @@ function assertQueriesOnlyRead(operations: Record<string, unknown>): void {
           : method !== undefined && method !== 'GET' && method !== 'POST'
             ? `declares \`query: true\` and is served as ${method}, which makes a change; drop one of the two`
             : undefined;
+    if (why !== undefined) throw new Error(`model: '${name}' ${why}`);
+  }
+}
+
+/** `waits` (D-90) names a job, on an operation that may change data: a process is a change. */
+function assertWaitsOnAChange(operations: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(operations)) {
+    const op = value as { waits?: { job?: unknown }; query?: unknown; paged?: unknown; http?: { method?: string } };
+    if (op.waits === undefined) continue;
+    const job = op.waits?.job;
+    const why =
+      typeof job !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(job)
+        ? 'declares `waits` without a `job` naming a declared job (a lower-case slug)'
+        : op.query !== undefined
+          ? 'declares `waits` and `query: true`, which says it only reads; drop one of the two'
+          : op.http?.method === 'GET'
+            ? 'declares `waits` and is served as GET, which only reads; serve it with the method of the change it starts'
+            : op.paged !== undefined
+              ? 'declares `waits` and `paged`, which makes it a list read; drop one of the two'
+              : undefined;
     if (why !== undefined) throw new Error(`model: '${name}' ${why}`);
   }
 }
@@ -4053,8 +4086,10 @@ export function defineEngineRoutes<const Ops extends Record<string, object>>(ope
       out[name] = { ...(op as object), http };
     }
     assertPatchInputs(out);
-    // The method is only known here for an engine's operation, so its MCP hints are judged here too.
+    // The method is only known here for an engine's operation, so its MCP hints, and a `waits`
+    // served as GET, are judged here too.
     assertMcpHintsFitTheMethod(out);
+    assertWaitsOnAChange(out);
     return out as { [K in keyof R]: (K extends keyof Ops ? Ops[K] : never) & { http: R[K] } };
   };
 }
