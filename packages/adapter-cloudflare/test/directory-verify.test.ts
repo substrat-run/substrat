@@ -58,6 +58,25 @@ describe('directory verify (K-68 step 3d)', () => {
     expect(owner.result!.rows).toBeGreaterThan(10);
   });
 
+  it('a tenant created after the backfill finished counts as filled only when it is younger than the mirror', async () => {
+    const { directory } = await filled();
+    // Both arrive after the run is done, through the dual-write alone. One was created after every mirrored
+    // table was switched on; the other carries a creation time from before, so it may hold rows no object got.
+    const [fresh, old] = [ulid(), ulid()];
+    await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      const since = (sql.exec(`SELECT MAX(since) AS since FROM directory_mirror_tables`).one() as { since: string }).since;
+      const after = new Date(Date.parse(since) + 1000).toISOString();
+      insertOf(sql, 'tenants', { tenant_id: fresh, slug: `f-${fresh.toLowerCase()}`, name: 'F', status: 'active', created_at: after });
+      insertOf(sql, 'tenants', { tenant_id: old, slug: `o-${old.toLowerCase()}`, name: 'O', status: 'active', created_at: '2020-01-01T00:00:00.000Z' });
+      sql.exec(`INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, 'F', ?)`, ulid(), fresh, `o-${ulid().toLowerCase()}`, after);
+    });
+    await directory.settleDirectoryMirror();
+    await directory.settleDirectoryVerify();
+    expect((await reportOf(directory, `tenant:${fresh}`)).owner.result).toMatchObject({ verified: true, filled: true });
+    expect((await reportOf(directory, `tenant:${old}`)).owner.result).toMatchObject({ verified: true, filled: false });
+  });
+
   it('reports each difference by shape, and a key still in the outbox as in flight', async () => {
     const { directory, world } = await filled();
     const [lost, changed, queued] = world.orgs as [string, string, string];
