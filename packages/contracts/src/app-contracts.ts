@@ -129,6 +129,16 @@ export const emittedContractOffer = z
   });
 export type EmittedContractOffer = z.infer<typeof emittedContractOffer>;
 
+/**
+ * A use as `model.json` carries it: the members it relies on, and (D-89 Q3) whom it acts as and
+ * whether personal data reaches it, each written only when it is not the default.
+ */
+export const emittedContractUse = emittedContractMembers.extend({
+  as: z.literal('person').optional(),
+  personalData: z.literal(true).optional(),
+});
+export type EmittedContractUse = z.infer<typeof emittedContractUse>;
+
 /** A contract name as `model.json` carries it: parsed, and in its canonical spelling. */
 const canonicalContractName = z.string().superRefine((text, ctx) => {
   const parsed = parseContractName(text);
@@ -143,7 +153,7 @@ const canonicalContractName = z.string().superRefine((text, ctx) => {
 export const emittedAppContractFields = {
   contracts: z.record(canonicalContractName, emittedContractMembers).optional(),
   offers: z.record(canonicalContractName, emittedContractOffer).optional(),
-  uses: z.record(canonicalContractName, emittedContractMembers).optional(),
+  uses: z.record(canonicalContractName, emittedContractUse).optional(),
   plugin: z.literal(true).optional(),
 };
 
@@ -151,7 +161,7 @@ export const emittedAppContractFields = {
 export interface EmittedAppContracts {
   readonly contracts?: Readonly<Record<string, EmittedContractMembers>>;
   readonly offers?: Readonly<Record<string, EmittedContractOffer>>;
-  readonly uses?: Readonly<Record<string, EmittedContractMembers>>;
+  readonly uses?: Readonly<Record<string, EmittedContractUse>>;
   readonly plugin?: true;
 }
 

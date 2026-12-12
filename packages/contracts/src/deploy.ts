@@ -2244,6 +2244,15 @@ export const permissionRegistryScopeType = z.object({
 });
 export type PermissionRegistryScopeType = z.infer<typeof permissionRegistryScopeType>;
 
+/**
+ * D-89 Q3: one contract the app uses wider than the default, as `buildPermissionRegistry` merges the
+ * modules' `uses`: as the person when any module says so, with personal data when any does.
+ */
+export const permissionRegistryUse = z
+  .object({ contract: z.string().min(1), as: z.enum(['app', 'person']), personalData: z.boolean() })
+  .strict();
+export type PermissionRegistryUse = z.infer<typeof permissionRegistryUse>;
+
 export const permissionRegistry = z.object({
   permissions: z.array(permissionRegistryEntry),
   roles: z.array(roleDefinition),
@@ -2264,6 +2273,10 @@ export const permissionRegistry = z.object({
   // vertical that delegates nothing keeps its digest. Absent therefore does NOT say "delegates to
   // nobody": whether a version's CLI knew the field is read off its `modules` (`delegationsOf`).
   delegations: z.array(permissionRegistryDelegation).optional(),
+  // D-89 Q3: the contracts this app uses as the PERSON, or receiving personal data through, each once.
+  // Only those: a use as the app without personal data is the default and has no row, so a vertical
+  // that widens no use keeps its digest, and one that does cannot be promoted unacknowledged.
+  uses: z.array(permissionRegistryUse).optional(),
   // #2996 (K-64): the key each scope-store operation is called under. Optional and omitted when
   // none, likewise, so a vertical with no scope store keeps its digest; present, widening what a
   // store operation needs, or moving it to another key, cannot be promoted unacknowledged.
@@ -2766,6 +2779,7 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
   );
   if (delegationProblems.length > 0) throw new Error(`buildPermissionRegistry: ${delegationProblems.join('; ')}`);
   const delegations = delegationRowsOf(input.modules);
+  const uses = widenedUsesOf(input.modules);
   // #2996: every store key is one a module declares, as `definePermissions` holds at load.
   const storeProblems = storeOperationKeyOffences(input);
   if (storeProblems.length > 0) throw new Error(`buildPermissionRegistry: ${storeOperationKeyMessage(storeProblems)}`);
@@ -2787,6 +2801,8 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
     ...(connections.length ? { connections } : {}),
     // Omitted when none, so a vertical that delegates nothing keeps the digest it had.
     ...(delegations.length ? { delegations } : {}),
+    // D-89 Q3: omitted when no use is wider than the default, so such a vertical keeps its digest.
+    ...(uses.length ? { uses } : {}),
     // #2996: omitted when none, so a vertical with no scope store keeps the digest it had.
     ...(stores.length ? { stores } : {}),
     // #2993 part 4: omitted when the vertical declares no types, likewise.
@@ -2916,6 +2932,22 @@ export function scopeTypesOfManifestJson(
     accepts: t.accepts,
     ...(t.ownerRole !== undefined ? { ownerRole: t.ownerRole } : {}),
   }));
+}
+
+/** D-89 Q3: the modules' uses wider than the default, one row per contract, sorted. */
+function widenedUsesOf(modules: readonly { manifest: Pick<ModuleManifest, 'uses'> }[]): PermissionRegistryUse[] {
+  const rows = new Map<string, PermissionRegistryUse>();
+  for (const m of modules) {
+    for (const u of m.manifest.uses ?? []) {
+      const prior = rows.get(u.contract);
+      rows.set(u.contract, {
+        contract: u.contract,
+        as: prior?.as === 'person' || u.as === 'person' ? 'person' : 'app',
+        personalData: prior?.personalData === true || u.personalData,
+      });
+    }
+  }
+  return [...rows.values()].filter((r) => r.as === 'person' || r.personalData).sort((a, b) => (a.contract < b.contract ? -1 : a.contract > b.contract ? 1 : 0));
 }
 
 /** What a delegation that names no channel admits (`channelsOf` in `delegations.ts`). */

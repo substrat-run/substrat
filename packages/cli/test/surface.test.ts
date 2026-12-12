@@ -69,6 +69,15 @@ describe('the reviewed surface (D-76)', () => {
     );
   });
 
+  it('refuses a pinned renderer that drops a use widened to act as the person, which the diff has to show (D-89 Q3)', async () => {
+    const using = (as: string) =>
+      `export const permissions = { modules: [{ manifest: { id: 'desk', uses: [{ contract: '@acme/people.person@1', as: '${as}', personalData: false }] } }], roles: [] };\n`;
+    write(root, 'src/provision.ts', using('app'));
+    await expect(writeSurface(root)).resolves.toMatchObject({ written: ['model.json', 'PERMISSIONS.md'] });
+    write(root, 'src/provision.ts', using('person'));
+    await expect(writeSurface(root)).rejects.toThrow(/model-emit 9.9.9 this app pins does not render the contracts its modules use/);
+  });
+
   it('passes a model.json in either spelling zod has for a union of plain types, and still names a real change', async () => {
     const older = { anyOf: [{ type: 'string' }, { type: 'null' }] };
     const newer = { type: ['string', 'null'] };
