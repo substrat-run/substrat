@@ -62,15 +62,19 @@ export default async function setup(project) {
         clearTimeout(timer);
         reject(error);
       };
-      const ready = (data) => {
-        process.stderr.write(data);
-        if (data.toString().includes(url)) {
-          clearTimeout(timer);
-          resolve();
-        }
-      };
-      child.stdout.on('data', ready);
-      child.stderr.on('data', ready);
+      for (const stream of [child.stdout, child.stderr]) {
+        let tail = '';
+        stream.on('data', (data) => {
+          process.stderr.write(data);
+          const output = tail + data;
+          // A URL can straddle chunks, but never spans stdout and stderr.
+          tail = output.slice(1 - url.length);
+          if (output.includes(url)) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      }
       child.once('error', fail);
       child.once('exit', (code) => fail(new Error(`celld exited with code ${code}`)));
     });

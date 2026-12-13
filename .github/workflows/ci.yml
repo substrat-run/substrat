@@ -105,7 +105,7 @@ jobs:
           corner() {
             if [ "$changed" = '*' ] || grep -qE "$2" <<< "$changed"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
-          corner celld '^(apps/router/|packages/(adapter-cloudflare|contract-tests|contracts|kernel)/|demos/(auth-server|meridian)/region\.ts$|\.github/workflows/ci\.yml$)'
+          corner celld '^(apps/router/|packages/(adapter-cloudflare|contract-tests|contracts|kernel)/|demos/(auth-server|meridian)/region\.ts$|tools/vitest/|package\.json$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
           corner mtls_wasm '^(apps/social-relay/mtls-wasm/|apps/social-relay/src/mtls-wasm/|tools/mtls-wasm-emit\.mjs$)'
           corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
