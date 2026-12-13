@@ -307,7 +307,8 @@ Because the operational record shouldn't leave, for three reasons:
 
 - **Residency.** Replicating operational data adds another place whose location must meet
   the product's residency requirements. A declared scope `jurisdiction` is not yet a hosted
-  placement guarantee: per-jurisdiction DO IDs remain [unimplemented](/reference/adapter-cloudflare#status).
+  placement guarantee: per-jurisdiction DO IDs for scopes remain [unimplemented](/reference/adapter-cloudflare#status).
+  A tenant's own directory object is placed by its jurisdiction; a scope's is not yet.
 - **Consistency.** Read-your-writes does not cross the outbox, per above. Bookmarks cannot
   repair a boundary they cannot see.
 - **The workload doesn't want it.** A scope maps to *one business*, whose users cluster
