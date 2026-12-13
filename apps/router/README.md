@@ -75,6 +75,18 @@ Hostname *provisioning* — the custom-hostnames API, DNS validation, cert issua
 is not built yet, so `active` is set by hand. A wildcard under a domain we control is
 enough until it is.
 
+## Running on celld
+
+After `pnpm install` and `pnpm build` at the repository root, run
+`pnpm exec celld dev wrangler.celld.jsonc` from `apps/router` with celld on PATH.
+This puts esbuild on PATH too. The default listener is `http://127.0.0.1:9876`.
+
+Supply a local `ROUTER_SECRET` in `.dev.vars`. Without it the router answers 500.
+The config provides an empty `ROUTES` KV namespace and a Durable Object per rate-limit
+key. A successful dispatch needs a published KV route and a destination. This config
+has no directory fallback or vertical bindings. KV persists in `.celld/`. Rate-limit
+counters live in memory, so eviction resets the affected key’s budget early.
+
 ## Adding a vertical
 
 One service binding in `wrangler.jsonc`, named `VERTICAL_<SLUG>` with dashes as

@@ -1,0 +1,12 @@
+{
+  "name": "substrat-router",
+  "main": "src/celld.ts",
+  "compatibility_date": "2026-01-01",
+  "durable_objects": {
+    "bindings": [{ "name": "RATE_LIMIT_DO", "class_name": "RateLimitDO" }]
+  },
+  "kv_namespaces": [{ "binding": "ROUTES", "id": "routes" }],
+  "vars": {
+    "RATE_LIMITS": "{\"credential\":{\"limit\":1200,\"period\":60},\"ip\":{\"limit\":6000,\"period\":60}}"
+  }
+}

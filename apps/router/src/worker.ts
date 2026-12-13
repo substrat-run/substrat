@@ -95,7 +95,7 @@ import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
-import { selectRateLimits } from './rate-limit-policy.js';
+import { selectRateLimits, type RateLimitEnv } from './rate-limit-policy.js';
 import { routerCall, routerWireVersionOf, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
@@ -183,6 +183,8 @@ export interface Env {
    */
   RATE_LIMIT_CREDENTIAL?: RateLimiter;
   RATE_LIMIT_IP?: RateLimiter;
+  /** celld has no native counters. */
+  RATE_LIMIT_DO?: RateLimitEnv['RATE_LIMIT_DO'];
   /**
    * #130: the budgets those bindings enforce, `{ credential: { limit, period }, ip: … }`, for
    * the headers. A binding's own limit cannot be read at runtime, so it is said twice in
