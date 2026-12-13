@@ -13487,7 +13487,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuse(c, 'not_found', 'not found');
     }
     const page = pageParams(c);
-    const entries = await c.var.admin.listVersions(c.get('actor'), slug, page);
+    const actor = c.get('actor');
+    const id = c.req.query('id');
+    // A sparse list needs the real predecessor at each gap for its schema-change badge.
+    const previousDigest = async (cursor: string) =>
+      (await c.var.admin.listVersions(actor, slug, { cursor, limit: 1, order: 'desc' }))[0]?.migrationDigest ?? null;
+    if (id !== undefined) {
+      const version = await c.var.admin.getVersion(actor, id, slug);
+      return c.json({ entries: version ? [{ ...version, previousDigest: await previousDigest(id) }] : [], nextCursor: null });
+    }
+    const entries = await c.var.admin.listVersions(actor, slug, page);
+    if (c.req.query('summary') === '1' && page.order === 'desc') {
+      const last = entries.at(-1);
+      const [summary, digest] = await Promise.all([
+        page.cursor ? null : c.var.admin.versionSummary(actor, slug),
+        last ? previousDigest(last.id) : null,
+      ]);
+      return c.json({ ...pageOf(entries, page.limit, (v) => v.id), ...summary, previousDigest: digest });
+    }
     return c.json(pageOf(entries, page.limit, (v) => v.id));
   });
 
