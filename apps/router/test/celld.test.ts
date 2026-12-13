@@ -1,9 +1,10 @@
 import { expect, it, vi } from 'vitest';
-import { RateLimitDO } from '../src/celld.js';
+import { routeKvKey } from '@substrat-run/adapter-cloudflare/routing';
+import region, { AppSupervisor, RateLimitDO } from '../src/region.js';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
-    constructor(readonly ctx: DurableObjectState) {}
+    constructor(readonly ctx: DurableObjectState, readonly env: unknown) {}
   },
 }));
 
@@ -17,4 +18,115 @@ it('counts and refuses requests synchronously without touching durable storage',
   const policy = { limit: 1, period: 60 };
   expect(counter.take(policy)).toEqual({ success: true });
   expect(counter.take(policy)).toEqual({ success: false });
+});
+
+it('pins the supervisor and code to the installation and keeps the scope database on upgrade', async () => {
+  const tenant = '01JZ0000000000000000000001';
+  const scope = '01JZ0000000000000000000002';
+  const host = 'region.example.com';
+  const install = { team: 'demo', release: 'r1', deploymentRef: 'serving' };
+  const rows = new Map<string, unknown>([
+    [routeKvKey(host), {
+      v: 1, tenant_id: tenant, scope_id: scope, vertical_slug: 'todo', surface: 'app',
+      region: null, primary: true, scope_hostnames: [host],
+      dispatch: { kind: 'version', ref: 'serving', outbound_json: null, calls_json: null, scope_stores_json: null },
+    }],
+    [`install/${JSON.stringify([tenant, 'todo', scope])}`, install],
+  ]);
+  const abort = vi.fn();
+  const facets = {
+    abort,
+    get(name: string, start: () => void) {
+      expect(name).toBe(JSON.stringify([tenant, scope]));
+      start();
+      return { fetch: (req: Request) => Response.json(Object.fromEntries(req.headers)) };
+    },
+  };
+  const load = vi.fn((_id: string, _code: () => Promise<WorkerLoaderWorkerCode>) => ({
+    getDurableObjectClass: () => ({}),
+  }));
+  let delayed: Request | undefined;
+  const getByName = vi.fn(() => ({
+    fetch(request: Request) {
+      delayed ??= request.clone();
+      return supervisor.fetch(request);
+    },
+  }));
+  const env = {
+    ROUTES: { get: (key: string) => rows.get(key) },
+    APPS: { getByName },
+    LOADER: { get: load },
+    RELEASES: { get: (key: string) => key },
+    ROUTER_SECRET: 'not-for-a-facet',
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const supervisor = new AppSupervisor({ facets } as unknown as DurableObjectState, env);
+  const call = () => region.fetch(new Request(`https://${host}/`, {
+    headers: { 'x-substrat-placement': 'spoof', 'x-substrat-tenant': 'spoof' },
+  }), env, {} as ExecutionContext);
+  const headers = await (await call()).json();
+  expect(headers).toHaveProperty('x-substrat-tenant', tenant);
+  expect(headers).not.toHaveProperty('x-substrat-placement');
+  expect(headers).not.toHaveProperty('x-substrat-router');
+  expect(getByName).toHaveBeenCalledWith(JSON.stringify(['demo', 'todo']));
+  install.release = 'r2';
+  const upgraded = await call();
+  expect(upgraded.status).toBe(200);
+  await upgraded.text();
+  // A second r1 request was routed before the upgrade but reaches the supervisor after r2 finished.
+  expect((await supervisor.fetch(delayed!)).status).toBe(503);
+  expect(abort).toHaveBeenCalledTimes(1);
+  expect(abort).toHaveBeenCalledWith(JSON.stringify([tenant, scope]), expect.any(Error));
+  expect(load.mock.calls.map(([id]) => id)).toEqual(['r1', 'r2'].map((r) => JSON.stringify(['demo', 'todo', tenant, r])));
+  const code = await load.mock.calls[1]![1]();
+  expect(code.modules[code.mainModule]).toBe(JSON.stringify(['todo', 'r2']));
+  expect(code.env).toEqual({});
+  expect(code.globalOutbound).toBeNull();
+});
+
+it('keeps the release active until the last response chunk is delivered', async () => {
+  const install = { team: 'demo', release: 'r1', deploymentRef: 'serving' };
+  const env = { ROUTES: { get: () => install } } as unknown as Parameters<typeof region.fetch>[1];
+  const abort = vi.fn();
+  const stream = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = stream.writable.getWriter();
+  const facet = { fetch: () => new Response(install.release === 'r1' ? stream.readable : null) };
+  const ctx = { facets: { abort, get: () => facet } } as unknown as DurableObjectState;
+  const supervisor = new AppSupervisor(ctx, env);
+  const call = () => supervisor.fetch(new Request('https://region.example.com/', {
+    headers: { 'x-substrat-placement': JSON.stringify({ ...install, app: 'todo', tenant: 'a', scope: 's' }) },
+  }));
+
+  const body = (await call()).text();
+  await writer.write(new TextEncoder().encode('first'));
+  install.release = 'r2';
+  expect((await call()).status).toBe(503);
+  expect(abort).not.toHaveBeenCalled();
+  await writer.write(new TextEncoder().encode('last'));
+  await writer.close();
+  expect(await body).toBe('firstlast');
+  expect((await call()).status).toBe(200);
+  expect(abort).toHaveBeenCalledTimes(1);
+});
+
+it('refuses a delayed ref still installed for another scope, including on cold start', async () => {
+  const a = { team: 'demo', deploymentRef: 'A', release: 'r1' };
+  const b = { team: 'demo', deploymentRef: 'B', release: 'r2' };
+  const rows = new Map([
+    ['install/["tenant","todo","other"]', a],
+    ['install/["tenant","todo","moved"]', b],
+  ]);
+  const env = { ROUTES: { get: (key: string) => rows.get(key) } } as unknown as Parameters<typeof region.fetch>[1];
+  const abort = vi.fn();
+  const get = vi.fn(() => ({ fetch: () => new Response(null) }));
+  const ctx = { facets: { get, abort } } as unknown as DurableObjectState;
+  const supervisor = new AppSupervisor(ctx, env);
+  const call = (install: typeof a) => supervisor.fetch(new Request('https://region.example.com/', {
+    headers: { 'x-substrat-placement': JSON.stringify({ ...install, tenant: 'tenant', app: 'todo', scope: 'moved' }) },
+  }));
+
+  expect((await call({ ...a, release: b.release })).status).toBe(503);
+  expect((await call(b)).status).toBe(200);
+  expect((await call(a)).status).toBe(503);
+  expect(abort).not.toHaveBeenCalled();
+  expect(get).toHaveBeenCalledTimes(1);
 });

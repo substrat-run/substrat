@@ -81,11 +81,28 @@ After `pnpm install` and `pnpm build` at the repository root, run
 `pnpm exec celld dev wrangler.celld.jsonc` from `apps/router` with celld on PATH.
 This puts esbuild on PATH too. The default listener is `http://127.0.0.1:9876`.
 
-Supply a local `ROUTER_SECRET` in `.dev.vars`. Without it the router answers 500.
-The config provides an empty `ROUTES` KV namespace and a Durable Object per rate-limit
-key. A successful dispatch needs a published KV route and a destination. This config
-has no directory fallback or vertical bindings. KV persists in `.celld/`. Rate-limit
-counters live in memory, so eviction resets the affected key’s budget early.
+The `substrat-region` fleet serves the router and an `AppSupervisor` Durable Object
+per team and app. It starts with empty KV and no directory fallback. An unpublished
+hostname returns 404. Local KV and facet SQLite data persist under `.celld/`.
+Rate counters live in memory and reset on eviction.
+
+Publish these entries in order, using compact JSON arrays for the composite keys.
+
+1. In `RELEASES`, store one bundled ES module as text at `["todo","r1"]` (app slug,
+   immutable release ID). It must export a Durable Object class named `AppFacet`
+   with a `fetch(request)` method. Never replace code under the same release ID.
+2. In `ROUTES`, set `install/["<tenant>","todo","<scope>"]` to
+   `{"team":"demo","deploymentRef":"<deployment-ref>","release":"r1"}`. Update
+   this same key when the scope changes refs. Keep the team stable across upgrades.
+3. In `ROUTES`, publish the usual `RouteEntry` at `routeKvKey(hostname)` with that
+   tenant, slug and dispatch ref. A serving route also needs its serving policy.
+
+The router strips client assertions and sends the resolved identity directly to
+the private supervisor. No shared router secret reaches the facet. The loader
+caches code per team, app, tenant and release with an empty environment and
+`globalOutbound: null`. Each tenant and scope has its own SQLite facet. Changing
+the installation's release restarts its facet on the next request while retaining
+the database. A switch during a call returns 503 so the caller can retry.
 
 ## Adding a vertical
 
