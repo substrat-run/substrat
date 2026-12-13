@@ -1,4 +1,5 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, offeredHostsOf, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, offeredHostsOf, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { installChoiceIn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -30,7 +31,7 @@ import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, 
 import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
-import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
+import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
@@ -4637,39 +4638,6 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),
   });
-}
-
-/**
- * App-contracts §6: what an install of `verticalSlug` binds to, from the person's two choices, and why its
- * `contracts` step would refuse it. Judged on the install preflight's plan, from the version the install
- * would bind and the team's live installs, by the function the control plane's binding route applies, so the
- * refusal is the one the step would meet: a use no install fits, a plugin with no one host, a choice that is
- * needed or does not fit, an app's uses split across two installs of one app. The people master and the
- * contract choice are one choice where they come from one app (`oneInstallChoice`), and what comes back is
- * what both steps are handed. A control plane without the preflight (404, 501), or one that cannot be read
- * at all, refuses and changes nothing here: a plan nobody read is no reason to refuse, the install's own
- * effects then answer for the control plane as before, and its steps judge each binding when it is made.
- */
-async function installChoiceIn(
-  cp: TenantNarrowedControlPlane,
-  tenantId: TenantId,
-  verticalSlug: string,
-  asked: { peopleMaster?: string | undefined; contracts?: ContractBindingChoice | undefined },
-): Promise<{ peopleMaster?: string | undefined; contracts?: ContractBindingChoice | undefined; refused?: { code: string; message: string } | undefined }> {
-  const preflight = await cp.installPreflight(verticalSlug).catch(() => null);
-  if (!preflight?.contracts) return asked;
-  const master = preflight.named.find((n) => n.via.includes('people'))?.app;
-  const live = master === undefined ? null : await Promise.all([cp.getTenant(), cp.listActiveScopes()]).catch(() => null);
-  // The master's installs could not be read, so the two choices cannot be compared: as an unread plan.
-  if (master !== undefined && !live) return asked;
-  const people = live && {
-    master: master!,
-    installs: live[1]
-      .filter((s) => isPeerInstanceOf(s, { id: tenantId, slug: live[0]?.slug ?? null }, master!))
-      .map((s) => ({ scopeId: s.id, app: s.vertical! })),
-    ...(asked.peopleMaster ? { chosen: asked.peopleMaster } : {}),
-  };
-  return { ...asked, ...oneInstallChoice(preflight.contracts, asked.contracts, people) };
 }
 
 /**

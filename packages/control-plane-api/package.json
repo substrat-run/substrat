@@ -20,6 +20,10 @@
     "./browser": {
       "types": "./dist/browser.d.ts",
       "default": "./dist/browser.js"
+    },
+    "./app-install": {
+      "types": "./dist/app-install.d.ts",
+      "default": "./dist/app-install.js"
     }
   },
   "files": [
