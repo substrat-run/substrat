@@ -1125,6 +1125,9 @@ name. The owner seat is reserved for the verified address of the person signed i
 in to the new install straight away; a service token installs nothing. An app that needs a sign-in
 issuer it does not configure itself is refused with the `--config` pair to pass.
 
+A workspace has one install of an app. `install` refuses a second one and names the `update` that
+moves the first; run after an install that stopped part way, it finishes that one under its own name.
+
 `update` moves an install to the version its app's `prod` points at, and says so when it is
 already there. A move that would drop something another app reads is refused with that list, as
 `promote` refuses; `--ack-export-break` moves it anyway. A slug names the workspace's one install

@@ -11,6 +11,7 @@ import {
   type ScopeId,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { homeScopeAmong } from '@substrat-run/kernel';
 import {
   appConfigOf,
   bindContractsStep,
@@ -45,6 +46,16 @@ import {
  *
  * The owner seat is reserved for the person's address their issuer verified (#3723), never one in the
  * request, so the person who ran the command signs in to the new install as its owner straight away.
+ * The answer says whether the app's deployment reserved it: one that cannot opens the seat to the
+ * first sign-in instead, and the answer says `none`.
+ *
+ * An app has one install per workspace (K-64). Where it has one already, an active one is refused,
+ * pointing at `substrat update`; one an earlier attempt left provisioning is finished in place, under
+ * its own id and name, since every step converges (K-31). Retrying a failed install is running it again.
+ *
+ * The settings ride the provision call and are then delivered to the running install, as the
+ * dashboard's Environment tab delivers them, because a deployment may take its settings only that way.
+ * A delivery that fails leaves the install standing and is named among its problems.
  */
 
 /** A refusal of the request itself, before or while the sequence ran. `carried` rides the problem document. */
@@ -68,6 +79,25 @@ export interface PersonInstallDeps {
   baseDomain?: string | undefined;
   /** Whether a model id is one the platform lists. Absent, a model setting is refused rather than unjudged. */
   selectableModel?: ((id: string) => boolean) | undefined;
+  /** The waits before a settings delivery is tried again, riding out the new install's cold start. */
+  configureRetryDelaysMs?: readonly number[] | undefined;
+}
+
+const CONFIGURE_RETRY_DELAYS_MS: readonly number[] = [750, 2500];
+
+/** Deliver the settings to the just-provisioned install, retrying only what a cold start answers (0, 5xx but 501). */
+async function deliverSettings(plane: TenantPlane, scopeId: ScopeId, entries: Array<{ key: string; value: string }>, delays: readonly number[]): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await plane.configureInstance(scopeId, entries);
+      return;
+    } catch (e) {
+      const transient = e instanceof ControlPlaneError && (e.status === 0 || (e.status >= 500 && e.status !== 501));
+      const delay = delays[attempt];
+      if (!transient || delay === undefined) throw e;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
 }
 
 interface DeclaredSetting {
@@ -89,6 +119,19 @@ export async function personInstallFor(
   if (!app) throw new PersonInstallRefused('not_found', `no app '${request.vertical}' that this workspace owns`);
   const prod = (await plane.listChannels(app.slug)).find((ch) => ch.channel === 'prod');
   if (!prod) throw new PersonInstallRefused('conflict', `'${app.slug}' has no version on its prod channel: promote one first`);
+
+  // K-64: the app's home scope in this workspace, if it has one, decides between a new install,
+  // finishing one an earlier attempt left provisioning, and a refusal.
+  const home = homeScopeAmong((await plane.listLiveScopes()).filter((s) => s.vertical === app.slug));
+  if (home && home.status !== 'provisioning') {
+    throw new PersonInstallRefused(
+      'conflict',
+      home.status === 'active'
+        ? `this workspace has '${app.slug}' installed already, as ${home.id} (${home.name}): \`substrat update ${home.id}\` moves it to the prod version`
+        : `this workspace's install of '${app.slug}', ${home.id} (${home.name}), is ${home.status}`,
+    );
+  }
+  const appScopeId = (home?.id as ScopeId | undefined) ?? input.appScopeId;
 
   const spec = (app.envSpec ?? []) as DeclaredSetting[];
   const config = Object.fromEntries(Object.entries(request.config ?? {}).filter(([, v]) => v.trim() !== ''));
@@ -122,6 +165,14 @@ export async function personInstallFor(
   const choices = await installChoicesOn(plane, app.slug);
   if (choices.contracts.refusal) throw new PersonInstallRefused('conflict', choices.contracts.refusal);
   const { master, candidates } = choices.people;
+  if (request.peopleMaster && !candidates.some((c) => c.scopeId === request.peopleMaster)) {
+    throw new PersonInstallRefused(
+      'validation_failed',
+      master
+        ? `--people-master ${request.peopleMaster} is no install of '${master}' in this workspace${candidates.length ? `: name one of ${candidates.map((c) => `${c.scopeId} (${c.name})`).join(', ')}` : ''}`
+        : `'${app.slug}' takes its people from no other app, so it takes no --people-master`,
+    );
+  }
   if (master && candidates.length === 0) {
     throw new PersonInstallRefused('conflict', `'${app.slug}' takes its people from '${master}', which this workspace has not installed: install it first`);
   }
@@ -141,7 +192,8 @@ export async function personInstallFor(
   if (choice.refused) throw new PersonInstallRefused('conflict', `${choice.refused.code}: ${choice.refused.message}`);
 
   const tenant = await plane.getTenant();
-  const name = request.name ?? app.name;
+  // A resumed install keeps the name it was given: its scope slug, and so its hostname, derive from it.
+  const name = home?.name ?? request.name ?? app.name;
   let at: InstallStepName = 'directory';
   const problems: string[] = [];
   const step: RunInstallStep = async (s, fn) => {
@@ -154,12 +206,13 @@ export async function personInstallFor(
     }
   };
   let hostname: string | null;
+  let ownerAddressReserved = false;
+  const appConfig = appConfigOf(spec, config);
   try {
-    const appConfig = appConfigOf(spec, config);
-    ({ hostname } = await provisionOnPlane(
+    ({ hostname, ownerAddressReserved = false } = await provisionOnPlane(
       plane,
       {
-        appScopeId: input.appScopeId,
+        appScopeId,
         verticalSlug: app.slug,
         name,
         appEntitlements: installEntitlements(app.slug, app.entitlements),
@@ -173,24 +226,34 @@ export async function personInstallFor(
     ));
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    const message = `the install ${input.appScopeId} of '${app.slug}' stopped at its ${at} step: ${why}`;
+    const message = `the install ${appScopeId} of '${app.slug}' stopped at its ${at} step: ${why}; run the same command again to finish it`;
     throw e instanceof ControlPlaneError ? new ControlPlaneError(e.status, message, e.probe, { body: e.body, cause: e }) : new Error(message, { cause: e });
   }
-  await bindPeopleMasterStep(plane, input.appScopeId, step, choice.peopleMaster as ScopeId | undefined);
-  await bindContractsStep(plane, input.appScopeId, step, choice.contracts);
+  if (appConfig.length > 0) {
+    await deliverSettings(plane, appScopeId, appConfig.map(({ key, value }) => ({ key, value })), deps.configureRetryDelaysMs ?? CONFIGURE_RETRY_DELAYS_MS).catch((e: unknown) => {
+      const cause = e instanceof Error ? e.message : String(e);
+      problems.push(
+        e instanceof ControlPlaneError && e.status === 501
+          ? `the settings rode the install, but the app's deployment takes no settings while it runs (${cause})`
+          : `the settings rode the install but were not delivered to it while it runs: ${cause}`,
+      );
+    });
+  }
+  await bindPeopleMasterStep(plane, appScopeId, step, choice.peopleMaster as ScopeId | undefined);
+  await bindContractsStep(plane, appScopeId, step, choice.contracts);
   return {
-    app_scope_id: input.appScopeId,
+    app_scope_id: appScopeId,
     name,
     vertical: app.slug,
     hostname: hostname ?? null,
     status: 'active',
-    ownerSeat: 'reserved',
+    ownerSeat: ownerAddressReserved ? 'reserved' : 'none',
     problems,
   };
 }
 
 export async function personUpdateFor(
-  deps: Pick<PersonInstallDeps, 'plane'>,
+  deps: Pick<PersonInstallDeps, 'plane' | 'baseDomain'>,
   input: { appScopeId: ScopeId; request: AppUpdateRequest },
 ): Promise<AppUpdateAnswer> {
   const { plane } = deps;
@@ -208,7 +271,7 @@ export async function personUpdateFor(
   });
   const hostname = await defaultHostnameOn(plane, input.appScopeId);
   // A newer version may declare a surface the install has no URL for yet. Best-effort: the version moved.
-  if (result.updated) await reconcileSurfacesOnPlane(plane, { appScopeId: input.appScopeId, verticalSlug: scope.vertical, appHostname: hostname }).catch(() => {});
+  if (result.updated) await reconcileSurfacesOnPlane(plane, { appScopeId: input.appScopeId, verticalSlug: scope.vertical, baseDomain: deps.baseDomain }).catch(() => {});
   return { app_scope_id: input.appScopeId, ...result, hostname };
 }
 

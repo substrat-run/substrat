@@ -137,6 +137,14 @@ function optionValue(name: string): string | undefined {
   return value && !value.startsWith('--') ? value : undefined;
 }
 
+/** A flag's value, refused when the flag is given with none (`--name` last, or `--name --json`): never read as absent. */
+function requiredOptionValue(name: string): string | undefined {
+  if (!argv.includes(`--${name}`)) return undefined;
+  const value = optionValue(name);
+  if (value === undefined || value.trim() === '') throw new Error(`--${name} needs a value`);
+  return value;
+}
+
 /** Every value of a repeatable flag, for a release's operation catalog. */
 function repeatedFlag(name: string): string[] {
   const values: string[] = [];
@@ -1073,10 +1081,10 @@ async function cmdInstall(): Promise<void> {
   const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
   await installApp({
     controlPlaneUrl, header, tenantId, slug,
-    name: optionValue('name'),
+    name: requiredOptionValue('name'),
     config: repeatedFlag('config'),
-    peopleMaster: optionValue('people-master'),
-    host: optionValue('host'),
+    peopleMaster: requiredOptionValue('people-master'),
+    host: requiredOptionValue('host'),
     use: repeatedFlag('use'),
     json: argv.includes('--json'),
   });

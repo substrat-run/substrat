@@ -6396,12 +6396,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/installs/:scopeId/update', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const appScopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-    const request = appUpdateRequest.safeParse((await c.req.json().catch(() => null)) ?? {});
+    // An empty body is no option; one that is not JSON is refused, never read as none.
+    const request = appUpdateRequest.safeParse(await readJsonBody(c, z.unknown()));
     if (!request.success) return refuse(c, 'validation_failed', 'snapshot and acknowledge are optional, acknowledge only as { exportBreak }');
     const as = await asPersonIn(c, tenantId);
     if (as instanceof Response) return as;
     try {
-      return c.json(await personUpdateFor({ plane: as.plane }, { appScopeId, request: request.data }));
+      return c.json(await personUpdateFor({ plane: as.plane, baseDomain: options.platformHostnameDomain }, { appScopeId, request: request.data }));
     } catch (e) {
       const refused = personRefusal(c, e);
       if (refused) return refused;

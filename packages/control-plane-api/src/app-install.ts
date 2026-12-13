@@ -22,7 +22,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { isBoundPeerTarget, isPeerInstanceOf } from '@substrat-run/kernel';
 import { offeredHostsOf, oneInstallChoice, refusalText, type ContractBindingChoice } from './contract-binding.js';
-import type { TenantPlane } from './tenant-plane.js';
+import type { HostnameBindingRow, TenantPlane } from './tenant-plane.js';
 
 export * from './tenant-plane.js';
 
@@ -138,6 +138,8 @@ export interface ProvisionOutcome {
   hostname: string | null;
   /** Non-secret first-run facts from the vertical's provision response (#426); connected mode only. */
   provisionResult?: Record<string, string>;
+  /** #3723: the vertical answered that the owner seat is reserved for the address the install named. */
+  ownerAddressReserved?: true;
 }
 
 /**
@@ -390,7 +392,7 @@ export async function provisionOnPlane(
     }
     throw new Error(`no hostname could be bound under global.${domain} (every name candidate was taken)`);
   }).catch(() => null);
-  return { hostname: bound, ...(provisionResult ? { provisionResult } : {}) };
+  return { hostname: bound, ...(provisionResult ? { provisionResult } : {}), ...(instance?.ownerAddressReserved === true ? { ownerAddressReserved: true as const } : {}) };
 }
 
 /**
@@ -445,17 +447,22 @@ export interface InstallChoices {
   contracts: { plugin: boolean; hosts: InstallCandidate[]; uses: Array<{ contract: string; candidates: InstallCandidate[] }>; refusal: string | null };
 }
 
-export async function installChoicesOn(cp: TenantPlane, verticalSlug: string): Promise<InstallChoices> {
+/**
+ * `only` reads the one half a caller shows (the dashboard's two choice routes): the other comes back
+ * empty, and the reads only it needs are not made. The workspace row is read for the people master
+ * alone, so a contract choice never waits on it.
+ */
+export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, only?: 'people' | 'contracts'): Promise<InstallChoices> {
   const none: InstallChoices = { people: { master: null, candidates: [] }, contracts: { plugin: false, hosts: [], uses: [], refusal: null } };
   const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
     if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
     throw e;
   });
   if (!preflight) return none;
-  const master = preflight.named.find((n) => n.via.includes('people'))?.app ?? null;
-  const plan = preflight.contracts;
+  const master = only === 'contracts' ? null : (preflight.named.find((n) => n.via.includes('people'))?.app ?? null);
+  const plan = only === 'people' ? undefined : preflight.contracts;
   if (!master && !plan) return none;
-  const [tenantRow, scopes] = await Promise.all([cp.getTenant(), cp.listActiveScopes()]);
+  const [tenantRow, scopes] = await Promise.all([master ? cp.getTenant() : null, cp.listActiveScopes()]);
   const named = (scopeId: string): InstallCandidate => ({ scopeId, name: scopes.find((s) => s.id === scopeId)?.name ?? scopeId });
   const tenant = { id: cp.tenantId, slug: tenantRow?.slug ?? null };
   return {
@@ -517,14 +524,15 @@ export async function updateOnPlane(
     beforeBind?: (move: PlaneUpdateMove) => Promise<void>;
   },
 ): Promise<UpdateAppResult> {
-  const [channels, boundVersionId, versions] = await Promise.all([
-    cp.listChannels(input.verticalSlug),
-    cp.boundVersionId(input.appScopeId),
+  // The channel first, then the binding: a promote landing between the two reads then shows as a move to
+  // make rather than as "already current". The binding is read strictly, since an unread one is not "none".
+  const prodVersionId = (await cp.listChannels(input.verticalSlug)).find((ch) => ch.channel === 'prod')?.versionId;
+  if (!prodVersionId) throw new Error(`app '${input.verticalSlug}' has no prod version to update to`);
+  const [boundVersionId, versions] = await Promise.all([
+    cp.boundVersionId(input.appScopeId, { strict: true }),
     cp.listVersions(input.verticalSlug),
   ]);
-  const prodVersionId = channels.find((ch) => ch.channel === 'prod')?.versionId;
   const label = (id: string | null | undefined): string | null => (id ? versions.find((v) => v.id === id)?.version ?? null : null);
-  if (!prodVersionId) throw new Error(`app '${input.verticalSlug}' has no prod version to update to`);
   const to = label(prodVersionId);
   const from = label(boundVersionId);
   // Already current — nothing to rebind, and nothing worth an Activity entry.
@@ -535,37 +543,46 @@ export async function updateOnPlane(
 }
 
 /**
- * The install's default hostname, read from the live bindings: the canonical active one, provisioning
- * binds the primary surface first, else any active one, else the first. Null when none is bound.
+ * The install's default hostname among its bindings: the earliest canonical active one, since
+ * provisioning binds the primary surface first, else any active one, else the first. Null for none.
  */
-export async function defaultHostnameOn(cp: TenantPlane, scopeId: ScopeId): Promise<string | null> {
-  const bindings = (await cp.listHostnames(scopeId).catch(() => [])).sort((a, b) => ((a.createdAt ?? '') < (b.createdAt ?? '') ? -1 : 1));
-  const best = bindings.find((b) => b.canonical && b.status === 'active') ?? bindings.find((b) => b.status === 'active') ?? bindings[0];
+export function defaultHostnameAmong(bindings: ReadonlyArray<Pick<HostnameBindingRow, 'hostname' | 'canonical' | 'status' | 'createdAt'>>): string | null {
+  const sorted = [...bindings].sort((a, b) => ((a.createdAt ?? '') < (b.createdAt ?? '') ? -1 : 1));
+  const best = sorted.find((b) => b.canonical && b.status === 'active') ?? sorted.find((b) => b.status === 'active') ?? sorted[0];
   return best?.hostname ?? null;
+}
+
+/** `defaultHostnameAmong` over the install's live bindings; null when they cannot be read. */
+export async function defaultHostnameOn(cp: Pick<TenantPlane, 'listHostnames'>, scopeId: ScopeId): Promise<string | null> {
+  return defaultHostnameAmong(await cp.listHostnames(scopeId).catch(() => []));
 }
 
 /**
  * Bind a URL for every DECLARED surface of an install that lacks one — the update-time half of the
  * install-time binding (`provisionOnPlane`). Surfaces evolve additively, so a newer version may declare
- * one the install did not have: its `<base>-<surface>` hostname is minted off the install's own default
- * hostname, never a custom domain. Idempotent and best-effort per surface.
+ * one the install did not have: its `<base>-<surface>` hostname is minted off the install's own platform
+ * hostname (`<label>.global.<domain>`, the primary surface's where it has one), never a custom domain,
+ * and an install with no platform hostname gets none. Idempotent and best-effort per surface.
  */
 export async function reconcileSurfacesOnPlane(
   cp: TenantPlane,
-  input: { appScopeId: ScopeId; verticalSlug: string; appHostname: string | null },
+  input: { appScopeId: ScopeId; verticalSlug: string; baseDomain?: string | undefined },
 ): Promise<void> {
-  const parsed = input.appHostname ? parseHostname(input.appHostname) : undefined;
-  if (!parsed) return;
   const surfaces = await declaredSurfacesOn(cp, input.verticalSlug);
   if (surfaces.length < 2) return; // nothing beyond the primary to bind
-  const existing = await cp.listHostnames(input.appScopeId);
-  const alreadyBound = new Set(existing.filter((h) => h.status === 'active').map((h) => h.surface));
+  const primary = primarySurface(surfaces);
+  const suffix = `global.${input.baseDomain ?? 'substrat.run'}`;
+  const existing = (await cp.listHostnames(input.appScopeId)).filter((h) => h.status === 'active');
+  const platform = existing.filter((h) => !h.customHostnameId && parseHostname(h.hostname)?.rest === suffix);
+  const base = platform.find((h) => h.surface === primary && h.canonical) ?? platform.find((h) => h.surface === primary);
+  const parsed = base ? parseHostname(base.hostname) : undefined;
+  if (!parsed) return;
   await bindDeclaredSurfaces({
-    base: parsed.label!,
-    suffix: parsed.rest,
+    base: parsed.label,
+    suffix,
     surfaces,
-    primary: primarySurface(surfaces),
-    alreadyBound,
+    primary,
+    alreadyBound: new Set(existing.map((h) => h.surface)),
     bind: async (hostname, surface) => {
       await cp.bindHostname({ hostname, scopeId: input.appScopeId, surface, canonical: true });
       await cp.setHostnameStatus(hostname, 'active');

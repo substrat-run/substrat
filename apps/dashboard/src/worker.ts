@@ -4649,7 +4649,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
  * not read, offers no choice: the install then binds as it would without one.
  */
 async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof peopleMasterChoices>> {
-  return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug)).people;
+  return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug, 'people')).people;
 }
 
 /**
@@ -4660,7 +4660,7 @@ async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: str
  * offers no choice, and the install then binds as it can.
  */
 async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof contractChoices>> {
-  return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug)).contracts;
+  return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug, 'contracts')).contracts;
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */

@@ -141,15 +141,31 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
   });
 
   it('an install of the team’s own app made outside the dashboard joins its list, once, and stays deleted (D-94, #4599, D-80)', async () => {
-    const install = async (slug: string, builtForScope?: string) => {
+    // A finished install: active, and bound to the version its install pinned.
+    const scopeOf = async (slug: string, bound = true) => {
       const at = scopeId.parse(ulid());
-      await host.admin.registerVertical(staff, { slug, name: 'Stickers', source: 'cli', ownerTenant: tenant, ...(builtForScope ? { builtForScope: scopeId.parse(builtForScope) } : {}) });
       await host.provisionScope(staff, { tenantId: tenant, scopeId: at, vertical: slug });
       await host.admin.activateScope(staff, tenant, at);
+      if (bound) {
+        const id = ulid();
+        await host.admin.publishVersion(staff, {
+          id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`,
+          permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null, manifestJson: '{}',
+        });
+        await host.admin.admitVersion(staff, id);
+        await host.admin.bindScopeVersion(staff, tenant, at, id);
+      }
       return at;
+    };
+    const install = async (slug: string, builtForScope?: string, bound = true) => {
+      await host.admin.registerVertical(staff, { slug, name: 'Stickers', source: 'cli', ownerTenant: tenant, ...(builtForScope ? { builtForScope: scopeId.parse(builtForScope) } : {}) });
+      return scopeOf(slug, bound);
     };
     const plugin = await install('first/stickers', apps[0]);
     const other = await install('first/desk');
+    // A second scope of that app is a site of the install, not one of its own; one that never got its version stopped part way.
+    const site = await scopeOf('first/desk');
+    const unfinished = await install('first/notes', undefined, false);
     // An install of an app another team owns, which the dashboard did not make, is not this list's.
     const foreign = scopeId.parse(ulid());
     await host.admin.registerVertical(staff, { slug: 'elsewhere/board', name: 'Board', source: 'cli', ownerTenant: second });
@@ -163,7 +179,7 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
       expect(entries.filter((a) => a.app_scope_id === plugin)).toEqual([expect.objectContaining(row)]);
       // An install of another of the team's apps, made from the CLI (#4599), joins it too, under its scope's name.
       expect(entries.filter((a) => a.app_scope_id === other)).toEqual([expect.objectContaining({ vertical_slug: 'first/desk', created_by: 'cli' })]);
-      expect(entries.some((a) => a.app_scope_id === foreign)).toBe(false);
+      expect(entries.some((a) => [foreign, site, unfinished].some((s) => s === a.app_scope_id))).toBe(false);
     }
     expect((await json(await get(`/api/teams/${second}/apps`))).entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
 

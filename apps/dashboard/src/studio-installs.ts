@@ -1,5 +1,6 @@
 import { ownNameEntitlement, scopeId as scopeIdSchema } from '@substrat-run/contracts';
-import type { ScopeStub } from '@substrat-run/kernel';
+import { defaultHostnameAmong } from '@substrat-run/control-plane-api/app-install';
+import { homeScopeAmong, type ScopeStub } from '@substrat-run/kernel';
 import type { TenantNarrowedControlPlane } from './authority.js';
 import { installEntitlements } from './provision.js';
 import { allApps } from './walk-all.js';
@@ -19,6 +20,13 @@ import { allApps } from './walk-all.js';
  * managed tenant's of another team's app, say) stays out of the list, as before. Archived and reaped
  * installs stay out too, and an app the team deleted is not recorded again.
  *
+ * Only an install that FINISHED is joined, and only the install itself: the app's home scope in the
+ * team (K-64, `homeScopeAmong`), active and bound to a version. A sibling, a child, a copy and a preview
+ * are scopes of an install, never installs of their own; one that stopped part way stays out until it
+ * is finished (`substrat install` again finishes it in place). A row is recorded under the install's
+ * default hostname, its primary surface's (`defaultHostnameAmong`). One install whose hostnames cannot
+ * be read is left for the next list, and the others are still joined.
+ *
  * A team that owns no app costs one read of its own apps in the registry, and never more; one that does
  * reads its rows once, however many installs it has. A viewer may not record an app, so theirs is joined
  * the next time somebody who may opens the list.
@@ -31,15 +39,22 @@ export async function adoptStudioInstalls(
   const owned = new Map(verticals.map((v) => [v.slug, v.name]));
   const studio = new Set(verticals.filter((v) => v.builtForScope).map((v) => v.slug));
   if (owned.size === 0) return 0;
-  const installs = (await cp.listLiveScopes()).filter(
-    (s) => s.vertical && owned.has(s.vertical) && s.status !== 'provisioning' && !s.forkedFrom && s.kind !== 'preview',
-  );
+  const live = await cp.listLiveScopes();
+  const installs = [...owned.keys()].flatMap((slug) => {
+    const home = homeScopeAmong(live.filter((s) => s.vertical === slug));
+    return home && home.status === 'active' && home.verticalVersionId !== null ? [home] : [];
+  });
   if (installs.length === 0) return 0;
   const recorded = new Set((await allApps(dash)).map((a) => a.app_scope_id));
   let adopted = 0;
   for (const install of installs) {
     if (recorded.has(install.id)) continue;
-    const hostname = (await cp.listHostnames(scopeIdSchema.parse(install.id))).find((h) => h.status === 'active')?.hostname ?? null;
+    let hostname: string | null;
+    try {
+      hostname = defaultHostnameAmong((await cp.listHostnames(scopeIdSchema.parse(install.id))).filter((h) => h.status === 'active'));
+    } catch {
+      continue;
+    }
     const row = await dash.invoke<{ deleted_at: string | null }>('dashboard/adopt-app', {
       appScopeId: install.id,
       verticalSlug: install.vertical,

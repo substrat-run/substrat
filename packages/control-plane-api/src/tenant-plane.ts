@@ -442,6 +442,16 @@ export class TenantPlane {
   }
 
   /**
+   * Deliver per-instance config to the app's running scope (vertical-auth-detach.md
+   * §2.2) — the delivery half of the Env tab, and of an install's settings made from the CLI (#4599). The control plane routes it to the
+   * deployment holding the scope's DO. 501 means "this app has no live-config support";
+   * the caller treats that as authored-but-not-delivered, not as a failure.
+   */
+  configureInstance(scopeId: ScopeId, entries: Array<{ key: string; value: string }>): Promise<void> {
+    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/configure`, { entries });
+  }
+
+  /**
    * Every ACTIVE scope of this tenant, whatever its vertical — what the peer panel reads (#2252):
    * a peer name also reaches the tenant's pinned `<tenantSlug>/<slug>` registration, which
    * `listScopes`' exact `vertical` filter does not, and only an active scope is ever a target.

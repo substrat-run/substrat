@@ -40,6 +40,8 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
   let app: ReturnType<typeof createControlPlaneApi>;
   let tenant: TenantId;
   let provisioned: { scopeId: string; owner: string; ownerEmail?: string; config?: unknown }[];
+  /** What reached a running install through its live-config door, as the Environment tab delivers. */
+  let configured: { scopeId: string; entries: unknown }[];
   /** Who the next request is: a person (verified or not), or a push token, which is no person. */
   let as: { person?: { id: string; verifiedEmail?: string } };
 
@@ -78,6 +80,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     host = new SqliteScopeHost({ dir });
     tenant = tenantId.parse(ulid());
     provisioned = [];
+    configured = [];
     as = { person: { id: PERSON, verifiedEmail: 'owner@acme.test' } };
     const builder = async (): Promise<BuilderIdentity> => ({ actor: staff, tenantId: tenant, tenantSlug: 'acme', ...(as.person ? { person: as.person } : {}) });
     const deployment = {
@@ -85,6 +88,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
         provisioned.push(input);
         return { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner, ownerAddressReserved: true };
       },
+      configureInstance: async (input: { scopeId: string; entries: unknown }) => void configured.push({ scopeId: input.scopeId, entries: input.entries }),
     };
     app = createControlPlaneApi({
       host,
@@ -119,6 +123,8 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     });
     expect(scope).toMatchObject({ verticalVersionId: v });
     expect(provisioned).toEqual([expect.objectContaining({ scopeId: scope!.id, owner, ownerEmail: 'owner@acme.test' })]);
+    // The settings reach the running install too: a deployment may take them only that way.
+    expect(configured).toEqual([{ scopeId: scope!.id, entries: [{ key: 'GREETING', value: 'hello' }] }]);
     expect(await host.admin.resolveHostname('todo-acme.global.substrat.test')).toMatchObject({ tenantId: tenant, scopeId: scope!.id });
   });
 
@@ -129,6 +135,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     ['a required setting left empty', () => {}, { config: {} }, 400, /--config GREETING=/],
     ['a setting the app does not declare', () => {}, { config: { GREETING: 'hi', NOPE: 'x' } }, 400, /NOPE/],
     ['an issuer nobody could sign in at', () => {}, { config: { GREETING: 'hi', AUTH_PROVIDER: 'none' } }, 409, /--config AUTH_PROVIDER=oidc/],
+    ['a people master for an app that takes none', () => {}, { peopleMaster: '01JZ0000000000000000000PM1' }, 400, /--people-master/],
   ])('refuses %s, and makes nothing', async (_what, arrange, body, status, detail) => {
     await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
     await arrange();
@@ -136,6 +143,21 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     expect(res.status).toBe(status);
     expect(((await res.json()) as { detail: string }).detail).toMatch(detail);
     expect(provisioned).toEqual([]);
+  });
+
+  it('finishes in place an install an earlier attempt left provisioning, and refuses a second once it is active', async () => {
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+    const stuck = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: stuck, vertical: TODO, name: 'Desk', install: true } as never);
+
+    const res = await install({ vertical: TODO, config: { GREETING: 'hello' } });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ app_scope_id: stuck, name: 'Desk', status: 'active' });
+    expect(await host.admin.getScopeRecord(staff, tenant, stuck)).toMatchObject({ status: 'active' });
+
+    const again = await install({ vertical: TODO, config: { GREETING: 'hello' } });
+    expect(again.status).toBe(409);
+    expect(((await again.json()) as { detail: string }).detail).toContain(`substrat update ${stuck}`);
   });
 
   it('refuses an app with no prod version', async () => {

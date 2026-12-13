@@ -404,16 +404,6 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /**
-   * Deliver per-instance config to the app's running scope (vertical-auth-detach.md
-   * §2.2) — the delivery half of the Env tab. The control plane routes it to the
-   * deployment holding the scope's DO. 501 means "this app has no live-config support";
-   * the caller treats that as authored-but-not-delivered, not as a failure.
-   */
-  configureInstance(scopeId: ScopeId, entries: Array<{ key: string; value: string }>): Promise<void> {
-    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/configure`, { entries });
-  }
-
-  /**
    * The app's OWNER SEAT (#925) — claimed, or still empty (and whether a plain first sign-in
    * can still take it). Read from the vertical through the platform; 501 means the app's
    * deployment keeps no seat the platform can ask about.

@@ -71,7 +71,11 @@ export async function installApp(opts: {
   }
   console.log(`✓ installed '${answer.name}' (${answer.vertical}) as ${answer.app_scope_id}`);
   console.log(answer.hostname ? `  https://${answer.hostname}` : '  no hostname could be bound: add one under the app’s Domains in the dashboard');
-  if (answer.ownerSeat === 'reserved') console.log('  the owner seat waits for your sign-in: open it and sign in as yourself');
+  console.log(
+    answer.ownerSeat === 'reserved'
+      ? '  the owner seat waits for your sign-in: open it and sign in as yourself'
+      : '  this app could not hold its owner seat for you: the first person to sign in takes it, so sign in first',
+  );
   for (const problem of answer.problems) console.log(`⚠ ${problem}`);
   return answer;
 }
@@ -89,7 +93,7 @@ export async function installTarget(controlPlaneUrl: string, header: Record<stri
   const client = planeFor(controlPlaneUrl, header);
   const scopes = await walkAll((page) => client.listScopes(tenantId, page));
   const installs = scopes.filter(
-    (s) => !s.forkedFrom && s.status === 'active' && (s.vertical === target || (s.vertical ?? '').endsWith(`/${target}`)),
+    (s) => !s.forkedFrom && s.kind !== 'preview' && s.status === 'active' && (s.vertical === target || (s.vertical ?? '').endsWith(`/${target}`)),
   );
   if (installs.length === 1) return installs[0]!.id;
   if (installs.length === 0) throw new Error(`no live install of '${target}' in this workspace: \`substrat installs ${target}\` lists them`);
