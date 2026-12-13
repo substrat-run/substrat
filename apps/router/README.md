@@ -84,7 +84,8 @@ This puts esbuild on PATH too. The default listener is `http://127.0.0.1:9876`.
 Supply a local `ROUTER_SECRET` in `.dev.vars`. Without it the router answers 500.
 The config provides an empty `ROUTES` KV namespace and a Durable Object per rate-limit
 key. A successful dispatch needs a published KV route and a destination. This config
-has no directory fallback or vertical bindings. Local state persists in `.celld/`.
+has no directory fallback or vertical bindings. KV persists in `.celld/`. Rate-limit
+counters live in memory, so eviction resets the affected key’s budget early.
 
 ## Adding a vertical
 

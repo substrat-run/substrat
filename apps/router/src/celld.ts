@@ -3,16 +3,16 @@ import type { RateLimitPolicy } from '@substrat-run/contracts';
 
 export { default } from './worker.js';
 
-/** One fixed window per bucket and key. Only storage I/O between read and write,
- * so the object's input gate serializes concurrent attempts. */
+/** One in-memory window per bucket and key. Eviction resets the budget early
+ * so even a stream of unique credentials leaves no durable counters. */
 export class RateLimitDO extends DurableObject {
-  async take({ limit, period }: RateLimitPolicy): Promise<{ success: boolean }> {
-    let window = await this.ctx.storage.get<{ until: number; count: number }>('window');
+  private window?: { until: number; count: number };
+
+  take({ limit, period }: RateLimitPolicy): { success: boolean } {
     const now = Date.now();
-    if (!window || now >= window.until) window = { until: now + period * 1000, count: 0 };
-    if (window.count >= limit) return { success: false };
-    window.count++;
-    await this.ctx.storage.put('window', window);
+    if (!this.window || now >= this.window.until) this.window = { until: now + period * 1000, count: 0 };
+    if (this.window.count >= limit) return { success: false };
+    this.window.count++;
     return { success: true };
   }
 }
