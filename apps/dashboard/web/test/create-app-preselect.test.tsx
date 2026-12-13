@@ -6,8 +6,8 @@ import type { CatalogEntry } from '../src/lib/api';
 import { CreateApp, preselectedIn } from '../src/views/CreateApp';
 import { button } from './wa';
 
-const entry = (slug: string, installable = true): CatalogEntry =>
-  ({ slug, name: slug, listed: false, owned: true, installable, envSpec: [], provides: [], requires: [] }) as unknown as CatalogEntry;
+const entry = (slug: string, installable = true, owned = true): CatalogEntry =>
+  ({ slug, name: slug, listed: !owned, owned, installable, envSpec: [], provides: [], requires: [] }) as unknown as CatalogEntry;
 
 let container: HTMLDivElement;
 let root: Root;
@@ -34,10 +34,13 @@ it('opens on the Configure step of the app ?app= names once the catalog answers,
   expect(container.textContent).toContain('acme/board');
 });
 
-it('names an entry by its exact slug, else by one team-prefixed match, and only when it is installable', () => {
-  const catalog = [entry('board'), entry('acme/board'), entry('acme/notes'), entry('other/notes'), entry('acme/draft', false)];
+it('names an entry by its exact slug, else by the team’s own prefixed one, and only when it is installable', () => {
+  const listed = (slug: string) => entry(slug, true, false);
+  const catalog = [entry('board'), entry('acme/board'), entry('acme/notes'), listed('other/notes'), listed('other/x'), entry('acme/draft', false)];
   expect(preselectedIn(catalog, 'board')?.slug).toBe('board');
-  expect(preselectedIn(catalog, 'notes')).toBeUndefined();
+  expect(preselectedIn(catalog, 'notes')?.slug).toBe('acme/notes');
+  // Another publisher's listed app never answers to a bare name, even as the only match.
+  expect(preselectedIn(catalog, 'x')).toBeUndefined();
   expect(preselectedIn(catalog, 'draft')).toBeUndefined();
   expect(preselectedIn(catalog, 'missing')).toBeUndefined();
 });

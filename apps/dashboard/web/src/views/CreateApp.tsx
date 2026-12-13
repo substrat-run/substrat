@@ -166,11 +166,15 @@ function sourceOf(entry: CatalogEntry): Source {
   };
 }
 
-/** The installable entry `?app=<slug>` names: the exact slug, else one owned `<team>/<slug>`. */
+/**
+ * The installable entry `?app=<slug>` names: the exact slug, else one owned `<team>/<slug>`. Only the
+ * team's own apps answer to a bare name, so a link to the team's app never opens another publisher's
+ * listed `<publisher>/<slug>` when the team has none by that name.
+ */
 export function preselectedIn(entries: readonly CatalogEntry[], slug: string): CatalogEntry | undefined {
   const exact = entries.find((e) => e.slug === slug);
   const match = exact ?? (() => {
-    const tail = entries.filter((e) => e.slug.endsWith(`/${slug}`));
+    const tail = entries.filter((e) => e.owned && e.slug.endsWith(`/${slug}`));
     return tail.length === 1 ? tail[0] : undefined;
   })();
   return match?.installable ? match : undefined;
