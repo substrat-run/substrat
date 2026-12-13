@@ -267,9 +267,9 @@ export interface DrainRetiredReport {
  * - `scopes`: retired scopes the pass drained; `heldIntents`: their intents left to the broker.
  * - `overdueScopes`/`overdueIntents`: of those, the ones older than the hold, which the drain would have run.
  * - `crowdedScopes`/`crowdedIntents`: retired scopes near the pending cap, whose intents the pass still ran.
- * - `heldUnproven`: production scopes the switch names that keep the time-based hold, because the version
+ * - `heldUnproven`: production scopes the switch names whose retirement is withheld, because the version
  *   they run is not recorded as handing a sweeper's report to its broker (`brokerRetirementVerdict`), or
- *   could not be read. An issuer is not counted. H's precondition reads it at 0 under `all`.
+ *   could not be read. Such a scope is not live: its mode is `off` and the drain runs its intents unheld. An issuer is not counted. H's precondition reads it at 0 under `all`.
  */
 export function drainRetiredTally(): {
   add(r: DrainRetiredReport): void;
