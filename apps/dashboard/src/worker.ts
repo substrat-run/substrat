@@ -1,5 +1,5 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, offeredHostsOf, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
-import { installChoiceIn } from '@substrat-run/control-plane-api/app-install';
+import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -4649,16 +4649,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
  * not read, offers no choice: the install then binds as it would without one.
  */
 async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof peopleMasterChoices>> {
-  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
-  const none = { master: null, candidates: [] };
-  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
-    throw e;
-  });
-  const master = preflight?.named.find((n) => n.via.includes('people'))?.app;
-  if (!master) return none;
-  const [tenantRow, scopes] = await Promise.all([cp.getTenant(), cp.listActiveScopes()]);
-  return { master, candidates: peerChoicesOf(scopes, { id: node.tenantId, slug: tenantRow?.slug ?? null }, master) };
+  return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug)).people;
 }
 
 /**
@@ -4669,24 +4660,7 @@ async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: str
  * offers no choice, and the install then binds as it can.
  */
 async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof contractChoices>> {
-  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
-  const none = { plugin: false, hosts: [], uses: [], refusal: null };
-  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
-    throw e;
-  });
-  const plan = preflight?.contracts;
-  if (!plan) return none;
-  const names = new Map<string, string>((await cp.listActiveScopes()).map((s) => [s.id, s.name]));
-  const named = (scopeId: string) => ({ scopeId, name: names.get(scopeId) ?? scopeId });
-  return {
-    plugin: plan.plugin,
-    hosts: offeredHostsOf(plan).map(named),
-    uses: plan.plugin
-      ? []
-      : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
-    refusal: plan.refusals.length > 0 ? plan.refusals.map(refusalText).join('; ') : null,
-  };
+  return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug)).contracts;
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */

@@ -20,8 +20,8 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { isPeerInstanceOf } from '@substrat-run/kernel';
-import { oneInstallChoice, type ContractBindingChoice } from './contract-binding.js';
+import { isBoundPeerTarget, isPeerInstanceOf } from '@substrat-run/kernel';
+import { offeredHostsOf, oneInstallChoice, refusalText, type ContractBindingChoice } from './contract-binding.js';
 import type { TenantPlane } from './tenant-plane.js';
 
 export * from './tenant-plane.js';
@@ -424,6 +424,58 @@ export async function installChoiceIn(
     ...(asked.peopleMaster ? { chosen: asked.peopleMaster } : {}),
   };
   return { ...asked, ...oneInstallChoice(preflight.contracts, asked.contracts, people) };
+}
+
+/** One install a choice can name: its scope and the name the team's Apps list shows. */
+export interface InstallCandidate {
+  scopeId: string;
+  name: string;
+}
+
+/**
+ * What an install of `verticalSlug` leaves to the person to choose, before anything is made: the
+ * install it takes its people from (K-63), and a plugin's host or the install each of an app's uses
+ * binds to (app-contracts §5 guard 2), with `refusal` why the install is refused whatever is chosen.
+ * Read from the install preflight (#3611), from the version an install would bind, against the team's
+ * live installs, the set the binding steps choose from. A control plane without the preflight (404,
+ * 501), or an app this team may not read, leaves nothing to choose.
+ */
+export interface InstallChoices {
+  people: { master: string | null; candidates: InstallCandidate[] };
+  contracts: { plugin: boolean; hosts: InstallCandidate[]; uses: Array<{ contract: string; candidates: InstallCandidate[] }>; refusal: string | null };
+}
+
+export async function installChoicesOn(cp: TenantPlane, verticalSlug: string): Promise<InstallChoices> {
+  const none: InstallChoices = { people: { master: null, candidates: [] }, contracts: { plugin: false, hosts: [], uses: [], refusal: null } };
+  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    throw e;
+  });
+  if (!preflight) return none;
+  const master = preflight.named.find((n) => n.via.includes('people'))?.app ?? null;
+  const plan = preflight.contracts;
+  if (!master && !plan) return none;
+  const [tenantRow, scopes] = await Promise.all([cp.getTenant(), cp.listActiveScopes()]);
+  const named = (scopeId: string): InstallCandidate => ({ scopeId, name: scopes.find((s) => s.id === scopeId)?.name ?? scopeId });
+  const tenant = { id: cp.tenantId, slug: tenantRow?.slug ?? null };
+  return {
+    people: {
+      master,
+      candidates: master
+        ? scopes.filter((s) => isBoundPeerTarget(s, scopes, tenant, master, false)).map((s) => ({ scopeId: s.id, name: s.name }))
+        : [],
+    },
+    contracts: plan
+      ? {
+          plugin: plan.plugin,
+          hosts: offeredHostsOf(plan).map(named),
+          uses: plan.plugin
+            ? []
+            : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
+          refusal: plan.refusals.length > 0 ? plan.refusals.map(refusalText).join('; ') : null,
+        }
+      : none.contracts,
+  };
 }
 
 /** The outcome of an update: whether it moved, and the version labels either side. */

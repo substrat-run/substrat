@@ -1,4 +1,5 @@
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { selectableModel } from '@substrat-run/model-providers';
 import { servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
@@ -7969,6 +7970,8 @@ export default {
           ? { authenticateTenantService: tenantTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR) }
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
+        // #4599: a model setting on an install from the CLI is judged against the platform's list.
+        selectableModel,
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,

@@ -196,5 +196,6 @@ export * from './changes.js';
 export * from './builder-turns.js';
 export * from './people.js';
 export * from './studio-builder.js';
+export * from './app-install.js';
 export * from './dependencies.js';
 export * from './provision-reconcile.js';
