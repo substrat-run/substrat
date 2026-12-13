@@ -813,6 +813,48 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       expect(await restoredByJob(['DOCS', 'GRAPH'])).toBeUndefined();
     });
 
+    it("refuses a restore whose settings rows a write would be refused for, naming the store and the namespace, on the route and in a job alike", async () => {
+      await approve('graph', sha('k'), ['index']);
+      await (await begin('graph', sha('k')))('good');
+      const w = world(undefined, { jobs: true });
+      const s = await install();
+      w.driver.load(store(s, 'GRAPH'), [nodes]);
+      // 33 levels: one past what a write may send.
+      const bad: ScopeDumpTable = { ...documents, rows: [['index', '{"a":'.repeat(32) + '{}' + '}'.repeat(32)]] };
+      const loaded = w.loads.length;
+      const refusedWith = async (res: Response) => {
+        expect(res.status, await res.clone().text()).toBe(422);
+        expect(JSON.stringify(await res.json())).toContain(
+          `scope store 'GRAPH' holds a ${STORE_SETTINGS_TABLE} row for the namespace 'index' whose document is refused: a settings document nests no deeper than 32 levels`,
+        );
+        expect(ops(w)).not.toContain('substrat.commit-stage');
+        expect(w.driver.stageOf(store(s, 'GRAPH'))).toBeUndefined();
+        expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(25);
+        expect(settingsOf(w, s)).toBeUndefined();
+        expect(w.loads.length).toBe(loaded);
+      };
+      // An uploaded dump: refused before its one page is staged.
+      const dump = {
+        tenantId: t, scopeId: s, capturedAt: '2026-01-02T03:04:05.000Z', tables: [customers],
+        stores: [{ binding: 'GRAPH', driver: 'graph', tables: [nodes, bad] }],
+      };
+      await refusedWith(await w.app.request(`/tenants/${t}/scopes/${s}/restore`, { method: 'POST', headers: auth, body: JSON.stringify(dump) }));
+      expect(ops(w)).not.toContain('substrat.stage-page');
+      // A backup whose documents are on its last page, staged by a job: the job fails at that page,
+      // and the call that would commit answers the same refusal.
+      w.driver.load(store(s, 'GRAPH'), [nodes, bad]);
+      const taken = await w.app.request(`/tenants/${t}/scopes/${s}/backups`, { method: 'POST', headers: auth });
+      expect(taken.status).toBe(201);
+      const { capturedAt } = (await taken.json()) as ScopeBackup;
+      w.driver.load(store(s, 'GRAPH'), [nodes]);
+      const ask = tightRestore(w, s);
+      expect((await ask(capturedAt)).status).toBe(202);
+      await w.settle();
+      expect(ops(w)).toContain('substrat.stage-page');
+      await refusedWith(await ask(capturedAt));
+      expect(w.jobs.jobs.size).toBe(0);
+    });
+
     it('answers the namespaces every release a driver may run takes, or none when one records no fact', async () => {
       const driver = 'settings-graph';
       expect(await runningStoreSettingsOf(host.admin, staff, driver)).toBeNull();

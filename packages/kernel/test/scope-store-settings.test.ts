@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorCodeOf, settingsRevision, StoreError, type StoreRequest } from '@substrat-run/contracts';
+import { errorCodeOf, settingsRevision, STORE_SETTINGS_COLUMNS, STORE_SETTINGS_TABLE, StoreError, type StoreRequest } from '@substrat-run/contracts';
 import { callReservedStoreOperation } from '../src/scope-store.js';
 
 /**
@@ -64,6 +64,16 @@ describe('callReservedStoreOperation and the settings operations (D-100)', () =>
     const target = store({ result: {} });
     expect(errorCodeOf(await caught(callReservedStoreOperation(target.send, operation, input)))).toBe('validation_failed');
     expect(target.sent).toEqual([]);
+  });
+
+  it('refuses a stage page whose settings rows a write would be refused for, before send is called', async () => {
+    const settings = (document: string) => ({ name: STORE_SETTINGS_TABLE, ddl: 'settings', columns: [...STORE_SETTINGS_COLUMNS], rows: [['index', document]] });
+    const target = store({ result: { staged: true } });
+    const refusal = await caught(callReservedStoreOperation(target.send, 'substrat.stage-page', { stageId: 's1', seq: 0, tables: [settings('[]')] }));
+    expect(errorCodeOf(refusal)).toBe('validation_failed');
+    expect((refusal as Error).message).toMatch(/substrat\.stage-page refused a page that holds a _substrat_settings row for the namespace 'index' whose document is refused/);
+    expect(target.sent).toEqual([]);
+    expect(await callReservedStoreOperation(target.send, 'substrat.stage-page', { stageId: 's1', seq: 0, tables: [settings(DOCUMENT)] })).toEqual({ staged: true });
   });
 
   it('a write answered with the revision of another document is a 502: the driver broke the contract', async () => {

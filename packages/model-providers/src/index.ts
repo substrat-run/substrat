@@ -51,15 +51,18 @@ export { MODEL_PAIRS, pairFor, resolveAutoSpec, samplingFor, type ModelPair, typ
 export {
 	listCostOf,
 	listCostOfSteps,
-	listCostAtUnitRate,
+	listCostCarried,
 	listCostOfUnits,
 	rateFor,
+	uncarriedListCost,
 	unitRateFor,
+	type CarriedLineCost,
 	type ModelRate,
 	type RateTier,
 	type AudioUnitRate,
 	type StepTokens,
 	type TextUnitRate,
+	type UnitCostCarry,
 	type UnitRate,
 } from './pricing.js';
 export { RATE_CARD, RATE_CARD_GENERATED_AT } from './rate-card.generated.js';

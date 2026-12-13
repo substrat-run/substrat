@@ -13,7 +13,12 @@
  *    limit).
  *
  * An admitted call reserves its bytes, which are exactly what it is counted and priced in, and gets a
- * hold; its settle turns the reserve into what it spent and gives back the rest, once. A hold not
+ * hold and its line's price. The price is the bytes' exact cost added to what the pair's earlier lines of
+ * the model left uncharged (`listCostCarried`), in whole millionths of a dollar rounded down, and the
+ * rest is carried in this object to the next line, so the lines D-88's ceiling and the bill sum cost
+ * what their bytes cost together, however small each is. Its settle turns the reserve into what it
+ * spent and gives back the rest, once; a call that spent nothing gives back its price too
+ * (`uncarriedListCost`), since its line is never recorded. A hold not
  * settled within `HOLD_TTL_MS` (a gate isolate that died) returns its reserve at the next admit, not
  * by an alarm (D-79). A new UTC day starts from zero and drops the last day's holds. All
  * time is the object's own clock, never the caller's, and the day never moves backwards.
@@ -48,7 +53,15 @@ import {
   type ModelGateScope,
   type ModelUsageLine,
 } from '@substrat-run/contracts';
-import { servesJurisdiction, type EmbeddingCatalogEntry } from '@substrat-run/model-providers';
+import {
+  listCostCarried,
+  servesJurisdiction,
+  uncarriedListCost,
+  type CarriedLineCost,
+  type EmbeddingCatalogEntry,
+  type UnitCostCarry,
+  type UnitRate,
+} from '@substrat-run/model-providers';
 import { secondsToUtcMidnight, utcDay } from './public-read-budget.js';
 
 /** How long the directory's word on a scope is kept: D-77's five minutes, the bound on a hold or a suspension reaching the gate. */
@@ -77,6 +90,8 @@ export interface AdmitAsk {
   readonly app: string;
   readonly scopeId: string;
   readonly model: EmbeddingCatalogEntry;
+  /** The rate the call is priced at, the one `embeddingModel` resolved for `model`. */
+  readonly rate: UnitRate;
   readonly reserve: number;
 }
 
@@ -87,8 +102,10 @@ export interface UnrecordedLine {
 }
 
 type BudgetRefusalCode = 'not-on-record' | 'jurisdiction' | 'held' | 'budget' | 'unavailable';
-/** Admitted with a hold, or refused. */
-export type AdmitVerdict = { readonly ok: true; readonly hold: string; readonly day: string } | Extract<EmbedRefusal, { code: BudgetRefusalCode }>;
+/** Admitted with a hold and the price of the call's line, or refused. */
+export type AdmitVerdict =
+  | { readonly ok: true; readonly hold: string; readonly day: string; readonly listUsd: string }
+  | Extract<EmbedRefusal, { code: BudgetRefusalCode }>;
 
 export interface ModelBudgetEnv {
   MODEL_GATE_CALLS?: ModelGateCallsBinding;
@@ -105,6 +122,9 @@ interface Hold {
   readonly day: string;
   readonly reserve: number;
   readonly at: number;
+  /** The model the call was priced for, and its line's price, which a settle of nothing takes back. */
+  readonly model: string;
+  readonly priced: CarriedLineCost;
 }
 interface Kept<T> {
   readonly value: T;
@@ -115,6 +135,8 @@ const DAY = 'day';
 const HOLD = 'hold:';
 const SCOPE = 'scope:';
 const FIGURE = 'figure';
+/** What the pair's lines of one model have not charged yet (`UnitCostCarry`), under `CARRY` and the model's id. */
+const CARRY = 'carry:';
 const LINE = 'line:';
 /** How many lines are kept under `LINE`, so a settle checks the bound without listing them. */
 const OUTBOX = 'outbox';
@@ -216,7 +238,7 @@ export class ModelBudget {
     }
     const limit = limitOf(await this.figureOf(calls, ask, now, at), at, modelGateDailyBytes(this.env));
     const reserve = wholeBytes(ask.reserve);
-    return this.serial(() => this.reserve(ask.app, reserve, limit));
+    return this.serial(() => this.reserve(ask, reserve, limit));
   }
 
   /**
@@ -253,8 +275,12 @@ export class ModelBudget {
     }
   }
 
-  /** Reserve `reserve` bytes of today's `limit`, or refuse. One serialized step: no outbound call in it. */
-  private async reserve(app: string, reserve: number, limit: number): Promise<AdmitVerdict> {
+  /**
+   * Reserve `reserve` bytes of today's `limit` and price them, carrying what is under a millionth of a
+   * dollar, or refuse. One serialized step: no outbound call in it.
+   */
+  private async reserve(ask: AdmitAsk, reserve: number, limit: number): Promise<AdmitVerdict> {
+    const { app } = ask;
     const now = Date.now();
     const stored = await this.state.storage.get<Day>(DAY);
     const holds = await this.state.storage.list<Hold>({ prefix: HOLD });
@@ -288,14 +314,17 @@ export class ModelBudget {
       };
     }
     const hold = crypto.randomUUID();
+    const carryKey = `${CARRY}${ask.model.id}`;
+    const priced = listCostCarried(ask.rate, reserve, await this.state.storage.get<UnitCostCarry>(carryKey));
     await Promise.all([
       drop(),
       this.state.storage.put({
         [DAY]: { day: today, spent, reserved: reserved + reserve } satisfies Day,
-        [`${HOLD}${hold}`]: { day: today, reserve, at: now } satisfies Hold,
+        [`${HOLD}${hold}`]: { day: today, reserve, at: now, model: ask.model.id, priced: priced.line } satisfies Hold,
+        [carryKey]: priced.carried,
       }),
     ]);
-    return { ok: true, hold, day: today };
+    return { ok: true, hold, day: today, listUsd: priced.line.listUsd };
   }
 
   /**
@@ -306,6 +335,9 @@ export class ModelBudget {
     const holdKey = typeof hold === 'string' ? `${HOLD}${hold}` : undefined;
     const held = holdKey === undefined ? undefined : await this.state.storage.get<Hold>(holdKey);
     const day = held === undefined ? undefined : await this.state.storage.get<Day>(DAY);
+    // A call that spent nothing records no line, so the price it took from the carry goes back.
+    const carryKey = held !== undefined && spent === 0 ? `${CARRY}${held.model}` : undefined;
+    const carried = carryKey === undefined ? undefined : await this.state.storage.get<UnitCostCarry>(carryKey);
     const lineKey = unrecorded === undefined ? undefined : `${LINE}${unrecorded.requestId}`;
     const known = lineKey === undefined ? false : (await this.state.storage.get(lineKey)) !== undefined;
     const kept = lineKey === undefined || known ? 0 : ((await this.state.storage.get<number>(OUTBOX)) ?? 0);
@@ -315,6 +347,7 @@ export class ModelBudget {
     if (held !== undefined && day?.day === held.day) {
       puts[DAY] = { day: day.day, spent: day.spent + Math.min(spent, held.reserve), reserved: Math.max(0, day.reserved - held.reserve) } satisfies Day;
     }
+    if (carryKey !== undefined && held !== undefined) puts[carryKey] = uncarriedListCost(held.priced, carried);
     let due = false;
     if (lineKey !== undefined && unrecorded !== undefined && !known) {
       if (kept >= OUTBOX_MAX) log('model-budget.outbox-full', { requestId: unrecorded.requestId, line: unrecorded.line });
@@ -406,7 +439,9 @@ export async function admitEmbed(ns: DurableObjectNamespace, ask: AdmitAsk): Pro
     const res = await budgetOf(ns, ask.tenantId, ask.app).fetch('https://model-budget/admit', { method: 'POST', body: JSON.stringify(ask) });
     if (!res.ok) throw new Error(`the budget answered ${res.status}`);
     const verdict = (await res.json()) as AdmitVerdict;
-    if (verdict.ok ? typeof verdict.hold !== 'string' : typeof verdict.code !== 'string') throw new Error('the budget answered no verdict');
+    if (verdict.ok ? typeof verdict.hold !== 'string' || typeof verdict.listUsd !== 'string' : typeof verdict.code !== 'string') {
+      throw new Error('the budget answered no verdict');
+    }
     return verdict;
   } catch {
     return unavailable('the budget the call is counted against could not be reached, so no call is made; try again (D-97)');

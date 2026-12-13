@@ -195,6 +195,35 @@ export function checkSettingsDocument(text: string): SettingsDocumentCheck {
   return scanParsedJson(text);
 }
 
+/**
+ * Why the `_substrat_settings` rows among `tables` may not be staged into a store, or `null` when they
+ * may (D-100). The table has exactly the columns `namespace` and `document`, in that order, and every
+ * row names a namespace {@link storeSettingsNamespace} admits and holds a document
+ * {@link checkSettingsDocument} accepts: the rules a write of one document is held to. A restore, a
+ * move and a copy carry the documents with the data, so they are held to the same rules, and a store
+ * never takes by its data a document a write would have been refused. The answer reads after the
+ * store's name: "holds a … row …".
+ */
+export function storeSettingsRowsRefusal(
+  tables: readonly { readonly name: string; readonly columns: readonly string[]; readonly rows: readonly (readonly unknown[])[] }[],
+): string | null {
+  for (const table of tables) {
+    if (table.name !== STORE_SETTINGS_TABLE) continue;
+    if (table.columns.length !== STORE_SETTINGS_COLUMNS.length || table.columns.some((column, at) => column !== STORE_SETTINGS_COLUMNS[at])) {
+      return `holds ${STORE_SETTINGS_TABLE} with the columns [${table.columns.join(', ')}], not [${STORE_SETTINGS_COLUMNS.join(', ')}]`;
+    }
+    for (const [namespace, document] of table.rows) {
+      if (!storeSettingsNamespace.safeParse(namespace).success) {
+        const named = typeof namespace === 'string' ? `the namespace ${quotedKey(namespace)}` : 'a namespace that is not text';
+        return `holds a ${STORE_SETTINGS_TABLE} row for ${named}, and a namespace is a label [a-z][a-z0-9-]{0,31}`;
+      }
+      const checked = checkSettingsDocument(document as string);
+      if (!checked.ok) return `holds a ${STORE_SETTINGS_TABLE} row for the namespace '${namespace as string}' whose document is refused: ${checked.reason}`;
+    }
+  }
+  return null;
+}
+
 /** One open object or array, as the scan walks into it. */
 type Frame = { readonly keys: Set<string>; expectKey: boolean } | null;
 

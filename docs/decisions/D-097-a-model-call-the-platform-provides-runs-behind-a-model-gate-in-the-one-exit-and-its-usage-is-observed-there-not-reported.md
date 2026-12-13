@@ -55,7 +55,10 @@ does not.** `@cf/baai/bge-m3` declares no token count in its output. For such a 
 UTF-8 bytes of the texts it sends, an exact count of its own request, and prices them at a
 bytes-per-token basis that the rate card states beside the per-token rate. The price is an estimate, as
 the speech-to-text price is (#3321). Each day the gate's totals are reconciled against the provider's own
-usage statistics, and the basis is adjusted when they diverge.
+usage statistics, and the basis is adjusted when they diverge. A line is charged in whole millionths of
+a dollar, rounded down, and what is left under that is carried to the next line of the same
+`(tenant, app)` and model, so the lines D-88's ceiling and the bill sum cost what their bytes cost
+together, however short each text is.
 
 **The daily budget per `(tenant, app)` for model calls through the gate is counted in UTF-8 bytes of
 the texts sent.** It is the unit the call is priced in, and the form of D-86's public-read budget (bytes

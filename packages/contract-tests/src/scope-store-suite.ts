@@ -349,6 +349,27 @@ export function scopeStoreContractSuite(
       expect(await tableNames(scopeB)).not.toContain(PROBE_TABLE.name);
     });
 
+    // D-100: a dump's settings rows are held to the rules a write of one document is held to.
+    it('a restore whose store holds a settings row a write would be refused for writes nothing, and names the store and the namespace', async () => {
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const before = Number(await store.invoke('read'));
+      const dump = await host.admin.exportScope(staff, tenant, scopeB);
+      await store.invoke('increment', { by: 2 });
+      const settings = { name: STORE_SETTINGS_TABLE, ddl: 'settings', columns: [...STORE_SETTINGS_COLUMNS], rows: [['index', '"not an object"']] };
+      const refusal = await host.restoreScope(staff, tenant, scopeB, {
+        ...dump,
+        tables: [...dump.tables, PROBE_TABLE],
+        stores: dump.stores.map((one) => ({ ...one, tables: [...one.tables, settings] })),
+      }).then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(errorCodeOf(refusal)).toBe('validation_failed');
+      expect((refusal as Error).message).toMatch(/scope store 'GRAPH' holds a _substrat_settings row for the namespace 'index' whose document is refused/);
+      expect(await store.invoke('read')).toBe(before + 2);
+      expect(await tableNames(scopeB)).not.toContain(PROBE_TABLE.name);
+    });
+
     it('a dump carrying stores is refused, not dropped, by a scope with no vertical', async () => {
       const bare = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: tenant, scopeId: bare });

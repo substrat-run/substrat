@@ -1,4 +1,4 @@
-import { STORE_SETTINGS_TABLE, storeDriverDumpPageBytes, type ScopeDumpPageTable, type ScopeDumpTable } from '@substrat-run/contracts';
+import { STORE_SETTINGS_TABLE, storeDriverDumpPageBytes, storeSettingsRowsRefusal, type ScopeDumpPageTable, type ScopeDumpTable } from '@substrat-run/contracts';
 import { storeDumpPages, storesFencedRefusal, type ReservedStoreCall } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { ScopeBackupWriter } from './backups.js';
@@ -74,7 +74,9 @@ export const inlineStoreSource = (store: { driver: string; tables: readonly Scop
 
 /**
  * A restore's ends: each store's source into a stage at the destination. A page that cannot be read
- * or parsed refuses before any commit, so the store stays as it was.
+ * or parsed refuses before any commit, so the store stays as it was. So does a page whose settings
+ * rows a write of one document would be refused for (D-100, `storeSettingsRowsRefusal`): a backup's or
+ * an uploaded dump's, judged on the route and in a job alike, before the page is staged.
  */
 export const restoreEnds = (caller: PlatformScopeStores, to: StorePlace, sourceOf: (binding: string) => StoreSource): StorePlanEnds =>
   (store) => {
@@ -82,7 +84,12 @@ export const restoreEnds = (caller: PlatformScopeStores, to: StorePlace, sourceO
     return {
       read: async (cursor) => {
         const seq = cursor === null ? 0 : Number(cursor);
-        return { tables: await source.page(seq), next: seq + 1 < source.pages ? String(seq + 1) : null, revision: source.revision };
+        const tables = await source.page(seq);
+        const refusal = storeSettingsRowsRefusal(tables);
+        if (refusal) {
+          throw new ControlPlaneError(422, `restore refused: the backup's scope store '${store.binding}' ${refusal}; nothing was changed`);
+        }
+        return { tables, next: seq + 1 < source.pages ? String(seq + 1) : null, revision: source.revision };
       },
       ...stageEnds(callAt(caller, to, store), store.binding),
     };

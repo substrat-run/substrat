@@ -1,13 +1,13 @@
 /**
  * D-97, D-88, K-80: the model gate's budget object, one per `(tenant, app)`. Before a call reaches
  * the provider it checks, in order, the scope on record, its jurisdiction, its payer's hold and the
- * day's bytes, and reserves the call's bytes; a settle turns the reserve into what was spent, and
+ * day's bytes, and reserves and prices the call's bytes; a settle turns the reserve into what was spent, and
  * keeps a line the gate could not record until an admit or its alarm records it. Time is the object's
  * own clock, never the caller's.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ModelUsageLine } from '@substrat-run/contracts';
-import { MODEL_CATALOG, type EmbeddingCatalogEntry } from '@substrat-run/model-providers';
+import { addDecimal, type ModelUsageLine } from '@substrat-run/contracts';
+import { listCostOfUnits, MODEL_CATALOG, UNIT_RATE_CARD, type EmbeddingCatalogEntry, type TextUnitRate } from '@substrat-run/model-providers';
 import {
   admitEmbed,
   ALARM_FIRST_MS,
@@ -27,8 +27,9 @@ import {
 import { APP, SCOPE, TENANT, world } from './model-gate-world.js';
 
 const bge = MODEL_CATALOG.find((entry) => entry.id === 'cloudflare:@cf/baai/bge-m3') as EmbeddingCatalogEntry;
+const bgeRate = UNIT_RATE_CARD.find((rate) => `${rate.provider}:${rate.modelId}` === bge.id) as TextUnitRate;
 const NOW = Date.UTC(2026, 11, 12, 12);
-const ask = (over: Partial<AdmitAsk> = {}): AdmitAsk => ({ tenantId: TENANT, app: APP, scopeId: SCOPE, model: bge, reserve: 3, ...over });
+const ask = (over: Partial<AdmitAsk> = {}): AdmitAsk => ({ tenantId: TENANT, app: APP, scopeId: SCOPE, model: bge, rate: bgeRate, reserve: 3, ...over });
 const day = (w: ReturnType<typeof world>) => w.cell('day') as { day: string; spent: number; reserved: number } | undefined;
 const at = (ms: number) => vi.setSystemTime(ms);
 
@@ -137,6 +138,35 @@ describe('the day’s bytes', () => {
     expect(settle.map((x) => x.op).sort()).toEqual(['delete', 'put', 'setAlarm']);
     expect(new Set(settle.map((x) => x.turn)).size).toBe(1);
     expect(settle.find((x) => x.op === 'put')?.keys).toEqual(expect.arrayContaining(['day', 'line:req-1', 'outbox']));
+  });
+});
+
+describe('the price of a line (D-97, D-88)', () => {
+  /** Admit `calls` calls of `bytes` each and settle each as `spent` says; answers the prices the admits gave the calls that spent. */
+  const priced = async (w: ReturnType<typeof world>, calls: number, bytes: number, spent: (i: number) => boolean = () => true) => {
+    const prices: string[] = [];
+    for (let i = 0; i < calls; i += 1) {
+      const admitted = await admitEmbed(w.ns, ask({ reserve: bytes }));
+      if (!admitted.ok) throw new Error('admitted');
+      await settleEmbed(w.ns, TENANT, APP, admitted.hold, spent(i) ? bytes : 0);
+      if (spent(i)) prices.push(admitted.listUsd);
+    }
+    return prices.reduce((sum, price) => addDecimal(sum, price), '0');
+  };
+
+  it("prices a call's bytes with what the pair's earlier calls left under $0.000001, so many 50-byte calls cost what their bytes cost", async () => {
+    const w = world({ dailyBytes: '1000000' });
+    // 400 calls of 50 bytes are 20 000 bytes, 5 000 tokens at $0.0118 per 1M: $0.000059. Each alone is 0.
+    expect(listCostOfUnits(bge.id, 'text-byte', 50)).toBe('0');
+    expect(await priced(w, 400, 50)).toBe(listCostOfUnits(bge.id, 'text-byte', 20_000));
+    expect(await priced(w, 400, 50)).toBe('0.000059');
+  });
+
+  it('gives back the price of a call that spent nothing, so the calls that did are charged their own bytes only', async () => {
+    const w = world({ dailyBytes: '1000000' });
+    // Every other call fails: 200 calls of 50 bytes are spent, $0.0000295, and the carry holds the half.
+    expect(await priced(w, 400, 50, (i) => i % 2 === 0)).toBe('0.000029');
+    expect(await priced(w, 4, 50)).toBe('0.000001');
   });
 });
 

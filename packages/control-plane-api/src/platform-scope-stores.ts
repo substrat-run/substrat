@@ -19,6 +19,7 @@ import {
   storeSizeResult,
   storeWipeResult,
   StoreError,
+  errorCodeOf,
   type PlatformActorId,
   type ReservedStoreOperation,
   type Scope,
@@ -299,11 +300,17 @@ export async function scopeStoresOf(
 /**
  * A store's refusal as the plane answers it: the store's status and the message. The store's error
  * rides as the cause, so a caller that judges a refusal by the store's code (the canary's
- * `settings_unknown`, D-100) reads it there.
+ * `settings_unknown`, D-100) reads it there. An input the platform's caller refused before it signed
+ * (`validation_failed`: a settings document, or a stage page whose settings rows break D-100's rules)
+ * is a 422 that names `store`, refused before anything was sent (`storeCallNotSent`): the same input
+ * is refused every time, so no caller takes it for a fault to retry.
  */
-function asControlPlane(error: unknown): never {
+function asControlPlane(error: unknown, store: string): never {
   if (error instanceof StoreError) {
     throw new ControlPlaneError(error.storeStatus, error.message, undefined, { cause: error });
+  }
+  if (errorCodeOf(error) === 'validation_failed') {
+    throw notSent(422, `${store}: ${(error as Error).message}. Nothing was sent.`);
   }
   throw error;
 }
@@ -320,6 +327,7 @@ export async function callPlatformScopeStore(
     {
       scriptName: scopeStoreScriptName(target.vertical, target.driver),
       objectName: scopeStoreObjectName(target.tenantId, target.vertical, target.scopeId, target.binding),
+      binding: target.binding,
     },
     operation,
     input,
@@ -328,18 +336,19 @@ export async function callPlatformScopeStore(
 
 /**
  * The same call at a named script and object: the platform's canary (#2300), which no
- * (vertical, scope) names. Its answer is parsed as every reserved answer is.
+ * (vertical, scope) names. Its answer is parsed as every reserved answer is. `binding`, when the
+ * object is a scope's store, names it in a refusal; the object's name does otherwise.
  */
 export async function callPlatformScopeStoreAt(
   dispatch: PlatformScopeStoreDispatch,
-  target: { readonly scriptName: string; readonly objectName: string },
+  target: { readonly scriptName: string; readonly objectName: string; readonly binding?: string },
   operation: ReservedStoreOperation,
   input?: unknown,
 ): Promise<unknown> {
   try {
     return await callReservedStoreOperation(signedStoreSend(dispatch, target), operation, input);
   } catch (error) {
-    asControlPlane(error);
+    asControlPlane(error, target.binding === undefined ? `store object '${target.objectName}'` : `scope store '${target.binding}'`);
   }
 }
 
@@ -439,7 +448,7 @@ async function callPlatformStoreFence(dispatch: PlatformScopeStoreDispatch, targ
     const wiped = storeWipeResult.safeParse(parsed.data.result);
     if (!wiped.success) throw new StoreError({ code: 'bad_envelope', status: 502, body: wiped.error.issues });
   } catch (error) {
-    asControlPlane(error);
+    asControlPlane(error, `scope store '${target.binding}'`);
   }
 }
 

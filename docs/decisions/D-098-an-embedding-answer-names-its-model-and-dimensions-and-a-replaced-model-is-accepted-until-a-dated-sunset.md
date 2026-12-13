@@ -17,8 +17,8 @@ tracking: ["#2500"]
 > own default embedding model. The paragraphs marked as this record's own rules are technical defaults
 > proposed with this record and ratified with it. The catalog's embedding models, the platform's
 > default and the answer are on `main`, behind the model gate's switch, which is off. So are a model
-> setting's `purpose`, the dashboard's purpose-aware picker, and the declared-default check at push
-> and at admit, which is how an app's own default and a choice per install are declared and kept
+> setting's `purpose`, the dashboard's purpose-aware picker, and the declared-default check at push,
+> at registration and at admit, which is how an app's own default and a choice per install are declared and kept
 > to the catalog. A store driver gets the model in its app's call: the app names the model in the
 > input of the store operations that embed, and the platform adds nothing to the store path for
 > this. Not built: an app that declares an embedding setting and names its resolved model in its
@@ -40,10 +40,12 @@ way: a model setting that names the catalog's purpose, `embeddings`, so the pick
 embedding models only and a chat setting still lists chat models only. The setting's declared `default`
 is the app's default, and the value a team stores for an install is the install's choice. Both must be
 embedding models the catalog lists. **A declared default is checked when the control plane records a
-pushed version, and again when a version is admitted.** Only listed apps pass admission, so the push is
-where every app is reached. The check holds a chat setting to the catalog's chat models and an
-embedding setting to its embedding models, both from the start: a push whose default the catalog does
-not list for the setting's purpose is refused. A version already recorded is never judged again. The
+pushed version, when it registers an app with its settings, and again when a version is admitted.**
+Only listed apps pass admission, so the push is where every app is reached; the registration is
+checked too, because its settings are what an install form and an app's environment offer a team.
+The check holds a chat setting to the catalog's chat models and an embedding setting to its embedding
+models, both from the start: a push or a registration whose default the catalog does not list for the
+setting's purpose is refused. A version already recorded is never judged again. The
 CLI cannot run the check (it may not depend on the catalog's licence), so the control plane is the
 only place it runs.
 

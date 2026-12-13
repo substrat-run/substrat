@@ -14,8 +14,9 @@ const PURPOSES: readonly ModelPurpose[] = ['chat', 'embeddings'];
 /**
  * D-98: a model setting's declared `default` must be a model the catalog lists for the setting's
  * purpose at `now` (`listedModel`: a deprecated chat model, or a replaced embedding model until its
- * sunset, still counts). The one check, run when the control plane records a pushed version and again
- * when it admits one; listing, reading, promoting and serving a version run no check.
+ * sunset, still counts). The one check, run when the control plane records a pushed version or
+ * registers an app's settings, and again when it admits a version; listing, reading, promoting and
+ * serving a version run no check.
  *
  * Answers the refusal's text, or null when every declared default is listed. The text names each
  * refused setting, its default and its purpose, then the ids the catalog offers once per purpose, and
@@ -49,7 +50,7 @@ export function modelDefaultRefusal(envSpec: readonly DeclaredSetting[] | undefi
 		...(undeclared
 			? ['A model setting that names no purpose is a chat setting.']
 			: []),
-		'The control plane checks declared model defaults when it records a pushed version and when it admits one, because the CLI cannot: it may not depend on the model catalog.',
+		'The control plane checks declared model defaults when it records a pushed version, registers an app and admits a version, because the CLI cannot: it may not depend on the model catalog.',
 	].join(' ');
 }
 

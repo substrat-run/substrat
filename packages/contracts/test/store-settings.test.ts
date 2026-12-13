@@ -14,6 +14,9 @@ import {
   storeSettingsList,
   storeSettingsNamespace,
   STORE_SETTINGS_MAX_NAMESPACES,
+  STORE_SETTINGS_COLUMNS,
+  STORE_SETTINGS_TABLE,
+  storeSettingsRowsRefusal,
   storeSettingsWriteBody,
   storeSettingsWriteRecord,
   storeWriteSettingsInput,
@@ -92,6 +95,30 @@ describe('checkSettingsDocument holds a document to D-100 before it is signed', 
     // Fewer code units than bytes: a length check in code units would let it through.
     const wide = ofBytes(STORE_SETTINGS_DOCUMENT_MAX_BYTES + 1);
     expect(wide.length).toBeLessThan(STORE_SETTINGS_DOCUMENT_MAX_BYTES + 1);
+  });
+});
+
+describe('storeSettingsRowsRefusal holds the settings rows a stage carries to a write\'s rules (D-100)', () => {
+  const table = (rows: unknown[][], columns: string[] = [...STORE_SETTINGS_COLUMNS]) => ({ name: STORE_SETTINGS_TABLE, ddl: 'settings', columns, rows });
+  const nodes = { name: 'nodes', ddl: 'nodes', columns: ['namespace', 'document'], rows: [['Not A Label', '[]']] };
+
+  it('admits documents a write would send, an empty table, and any table of another name', () => {
+    expect(storeSettingsRowsRefusal([nodes, table([]), table([['index', '{"start":"r1"}'], ['cap', nested(STORE_SETTINGS_MAX_DEPTH)]])])).toBeNull();
+  });
+
+  it.each([
+    ['a document that is not an object', [['index', '[1]']], /namespace 'index' whose document is refused: .*JSON object/],
+    ['a document past 32 levels', [['index', nested(STORE_SETTINGS_MAX_DEPTH + 1)]], /namespace 'index' .*no deeper than 32/],
+    ['a document past 16 KiB', [['index', ofBytes(STORE_SETTINGS_DOCUMENT_MAX_BYTES + 1)]], /namespace 'index' .*at most 16384 bytes/],
+    ['a document that is not text', [['index', { start: 'r1' }]], /namespace 'index' .*text of a JSON object/],
+    ['a namespace that is not a label', [['Index', '{}']], /the namespace "Index", and a namespace is a label/],
+    ['a namespace that is not text', [[7, '{}']], /a namespace that is not text/],
+  ])('refuses %s, naming the namespace', (_label, rows, reason) => {
+    expect(storeSettingsRowsRefusal([table([['ok', '{}'], ...rows])])).toMatch(reason);
+  });
+
+  it('refuses the table with columns other than namespace and document, in that order', () => {
+    expect(storeSettingsRowsRefusal([table([], ['document', 'namespace'])])).toMatch(/with the columns \[document, namespace\], not \[namespace, document\]/);
   });
 });
 

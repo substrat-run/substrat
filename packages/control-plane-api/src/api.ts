@@ -11100,7 +11100,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ended = { outcome: written.changed ? 'written' : 'unchanged', revisionAfter: written.revision };
       return c.json(written);
     } catch (e) {
-      // Refused before it was signed (no route, no usable key, a body over the limit): nothing to record.
+      // Refused before it was signed (no route, no usable key, a body over the limit, an input the caller refuses): nothing to record.
       if (storeCallNotSent(e)) signed = false;
       else ended = failedWriteOutcome(e);
       return storeSettingsRefused(c, storeSettingsCallFailure(e, place, namespace));
@@ -13754,6 +13754,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
       if (foreignKey) return refuseStatus(c, 422, foreignKey);
     }
+    // D-98: the registered settings are what an install form and an app's Environment tab offer, so a
+    // declared default is held to the catalog here as on every route that records a version.
+    const modelDefault = modelDefaultRefusal(input.envSpec, Date.now());
+    if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
     await c.var.admin.registerVertical(c.get('actor'), input);
     // Idempotent on the slug (a conflicting re-register throws below the seam), so
     // read back rather than echo the request.

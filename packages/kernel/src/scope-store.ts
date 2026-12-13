@@ -25,6 +25,7 @@ import {
   storeResponse,
   storeSelfcheckResult,
   storeSettingsConflictBody,
+  storeSettingsRowsRefusal,
   storeSizeResult,
   storeStagePageInput,
   storeStagePageResult,
@@ -385,12 +386,19 @@ const reservedNames: readonly string[] = RESERVED_STORE_OPERATIONS;
 
 const PAGED_INPUT = {
   'substrat.export-page': { schema: storeExportPageInput, takes: '{ cursor, maxBytes }' },
-  'substrat.stage-page': { schema: storeStagePageInput, takes: '{ stageId, seq, tables }' },
   'substrat.commit-stage': { schema: storeCommitStageInput, takes: '{ stageId }' },
   'substrat.discard-stage': { schema: storeDiscardStageInput, takes: '{ stageId }' },
 } as const;
 
 function reservedInput(operation: ReservedStoreOperation, input: unknown): unknown {
+  if (operation === 'substrat.stage-page') {
+    const parsed = storeStagePageInput.safeParse(input);
+    if (!parsed.success) throw substratError('validation_failed', 'substrat.stage-page takes { stageId, seq, tables }');
+    // D-100: a stage carries the store's settings documents with its data, held to a write's rules.
+    const refusal = storeSettingsRowsRefusal(parsed.data.tables);
+    if (refusal) throw substratError('validation_failed', `substrat.stage-page refused a page that ${refusal}`);
+    return parsed.data;
+  }
   const paged = PAGED_INPUT[operation as keyof typeof PAGED_INPUT];
   if (paged) {
     const parsed = paged.schema.safeParse(input);
@@ -471,8 +479,9 @@ async function assertSettingsRevision(operation: ReservedStoreOperation, sent: u
  * `send`, the mirror of {@link callScopeStore}. The result is parsed against the
  * operation's schema, so a store that answers the wrong shape fails here, and the
  * caller gets that parsed type back rather than parsing again. A settings document is
- * checked before it is sent, and a settings answer against the digest of its document
- * (D-100), so every host that reaches a store through this caller holds both.
+ * checked before it is sent, a written one and every one a stage page carries, and a
+ * settings answer against the digest of its document (D-100), so every host that reaches a
+ * store through this caller holds both.
  */
 export async function callReservedStoreOperation<O extends ReservedStoreOperation>(
   send: (request: StoreRequest) => Promise<unknown>,

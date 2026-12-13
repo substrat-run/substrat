@@ -96,7 +96,15 @@ store's error at the store's status, and only a malformed answer or a `substrat.
   the storage gauge reads; at most 256 KiB an object, and no quota refuses on it. A write that changes a
   document changes the dump's revision, as a commit, a wipe and an erase do (D-69). So a backup, a
   restore, a move and a copy of a scope take the settings with the data they describe, and need no path
-  of their own. A restore's judgement of the roles a load applies reads only the scope's own
+  of their own. **The rows they stage are held to the same rules as a written document:** the table has
+  exactly the two columns, each namespace is a label as above, and each document passes this record's
+  own rules. The platform's caller refuses a stage page that breaks them, and so does a host loading a
+  dump's stores itself. A restore, an uploaded dump's as much as a backup's and on the route as in a
+  job, is refused at the page that breaks them, before it is staged and with nothing committed, and the
+  refusal names the store and the namespace. A move or a copy that meets such a page, a snapshot's
+  store job among them, fails there at once with the same refusal: the same page is refused every
+  time, so it is not retried. So a store never takes by its data a document a write
+  would have been refused. A restore's judgement of the roles a load applies reads only the scope's own
   `_substrat_roles` and `_substrat_tuples`, never a store's tables, so it neither takes nor refuses
   this one.
 - **What a commit does without settings, said plainly.** A stage with no `_substrat_settings` rows,

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { addDecimal } from '@substrat-run/contracts';
-import { listCostAtUnitRate, listCostOf, listCostOfSteps, listCostOfUnits, normalizeModelSpec, rateFor, UNIT_RATE_CARD } from '../src/index.js';
+import { listCostCarried, listCostOf, listCostOfSteps, listCostOfUnits, normalizeModelSpec, rateFor, uncarriedListCost, UNIT_RATE_CARD, type UnitCostCarry } from '../src/index.js';
 
 describe('rateFor', () => {
 	it('longest-prefix matches dated snapshots to their base model', () => {
@@ -139,13 +139,57 @@ describe('listCostOfUnits (#3321)', () => {
 	});
 });
 
-describe('listCostAtUnitRate (D-97)', () => {
-  it('prices a quantity at a resolved rate exactly as listCostOfUnits prices it by id', () => {
-    for (const rate of UNIT_RATE_CARD) {
-      for (const quantity of [0, 169, 170, 2_000, 4_000_000_000]) {
-        expect(listCostAtUnitRate(rate, quantity), `${rate.modelId} ${quantity}`).toBe(listCostOfUnits(`${rate.provider}:${rate.modelId}`, rate.unit, quantity));
-      }
+describe('listCostCarried (D-97, D-88)', () => {
+  const bge = UNIT_RATE_CARD.find((rate) => rate.modelId === '@cf/baai/bge-m3')!;
+  /** Price `calls` lines of `bytes` each, carrying from one to the next; answers their prices summed and the carry left. */
+  const run = (calls: number, bytes: number, carried?: UnitCostCarry) => {
+    let sum = '0';
+    for (let i = 0; i < calls; i += 1) {
+      const priced = listCostCarried(bge, bytes, carried);
+      sum = addDecimal(sum, priced.line.listUsd);
+      carried = priced.carried;
     }
-    expect(() => listCostAtUnitRate(UNIT_RATE_CARD[0]!, -1)).toThrow(RangeError);
+    return { sum, carried: carried! };
+  };
+
+  it('sums many small lines to what their bytes cost together, where each priced alone is 0', () => {
+    // 50 bytes is 12.5 tokens, $0.0000001475: half-up on its own makes it 0.
+    expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 50)).toBe('0');
+    // 10 000 calls of 50 bytes are 500 000 bytes, $0.001475 exactly.
+    const { sum, carried } = run(10_000, 50);
+    expect(sum).toBe(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 500_000));
+    expect(sum).toBe('0.001475');
+    expect(carried.remainder).toBe('0');
+    // 1 000 calls are $0.0001475: the lines charge 0.000147, and the half they carry is the next line's.
+    const part = run(1_000, 50);
+    expect(part.sum).toBe('0.000147');
+    expect(listCostCarried(bge, 0, part.carried).line.listUsd).toBe('0');
+    expect(run(4, 50, part.carried).sum).toBe('0.000001');
+  });
+
+  it('charges whole millionths rounded down and carries the rest, a large line included', () => {
+    // 3 276 800 bytes is 819 200 tokens at $0.0118 per 1M: $0.00966656.
+    const first = listCostCarried(bge, 3_276_800, undefined);
+    expect(first.line.listUsd).toBe('0.009666');
+    expect(listCostCarried(bge, 3_276_800, first.carried).line.listUsd).toBe('0.009667');
+    expect(() => listCostCarried(bge, -1, undefined)).toThrow(RangeError);
+  });
+
+  it('takes a line back, so a call priced and never made charges nothing to the lines after it', () => {
+    const before = run(3, 50).carried;
+    const taken = listCostCarried(bge, 300, before);
+    expect(taken.line.listUsd).toBe('0.000001');
+    const back = uncarriedListCost(taken.line, taken.carried);
+    expect(back).toEqual(before);
+    // A line priced after the one taken back still counts toward the carry, whichever order they settle in.
+    const a = listCostCarried(bge, 50, before);
+    const b = listCostCarried(bge, 50, a.carried);
+    const afterA = uncarriedListCost(a.line, b.carried);
+    expect(run(1, 50, afterA).carried).toEqual(run(2, 50, before).carried);
+  });
+
+  it('rescales a carry kept under another basis, rounding toward zero', () => {
+    const carried = { remainder: '3000000', per: '8000000' };
+    expect(listCostCarried(bge, 0, carried).carried).toEqual({ remainder: '1500000', per: '4000000' });
   });
 });

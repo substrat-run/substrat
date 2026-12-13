@@ -355,6 +355,7 @@ import {
   type ScopeLifecycle,
   type StoredScopeLifecycle,
   storeDriverDumpPageBytes,
+  storeSettingsRowsRefusal,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   studioBuilderAdmission,
   studioInstallConfirmation,
@@ -7732,7 +7733,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * unparsed dump would otherwise skip the driver comparison.
    */
   private refuseUnusableScopeStores(
-    stores: readonly { binding: string; driver?: string }[] | undefined,
+    stores: readonly { binding: string; driver?: string; tables: readonly ScopeDumpTable[] }[] | undefined,
     vertical?: string | null,
   ): void {
     const listed = stores ?? [];
@@ -7761,6 +7762,9 @@ export class CloudflareScopeHost implements ScopeHost {
           `dump's scope store '${store.binding}' is driver '${store.driver}', and this host binds driver '${driver ?? 'undeclared'}'`,
         );
       }
+      // D-100: the store's settings documents arrive with its data, held to a write's rules.
+      const settings = storeSettingsRowsRefusal(store.tables);
+      if (settings) throw substratError('validation_failed', `dump's scope store '${store.binding}' ${settings}`);
     }
   }
 

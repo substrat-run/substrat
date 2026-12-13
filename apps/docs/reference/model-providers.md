@@ -114,10 +114,13 @@ A model that reports no token count is priced from `unit-rate-card.generated.ts`
 `listCostOfUnits(model, unit, quantity)` prices the bytes a host sent at a basis the card
 states beside the rate — seconds of audio for speech-to-text (`audio-byte`), tokens of
 text for an embedding model (`text-byte`). Each basis is an estimate, reviewed with the rate.
-`listCostAtUnitRate(rate, quantity)` prices the same way from a rate the caller already holds,
-as the model gate does with the one `embeddingModel` resolved.
-A line too small to reach $0.000001 rounds to 0; pricing a window from its summed quantity is
-the remedy if that ever matters.
+It prices one line on its own, half-up at 6 dp, so a line under half a millionth of a dollar
+is 0. A run of lines summed into one bill is priced with `listCostCarried(rate, quantity, carried)`
+instead, from a rate the caller already holds: each line is charged its exact cost plus what the
+run's earlier lines left, in whole millionths of a dollar rounded down, and the rest is carried
+to the next line, so the run's lines sum to what its bytes cost together. The model gate prices
+every call so, with the carry held in the budget object of its `(tenant, app)` and model, and
+`uncarriedListCost` gives back the price of a call that was priced and never made.
 
 **Margin is the caller's vocabulary.** The builder studio charges list × 1.2 for its own
 spend; the platform will charge list × (1 + its margin) for inference it provides

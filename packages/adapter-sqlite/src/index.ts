@@ -296,6 +296,7 @@ import {
   type HistoryEntry,
   type Page,
   storeDriverDumpPageBytes,
+  storeSettingsRowsRefusal,
   type AccessLogMethod,
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
@@ -6122,7 +6123,7 @@ export class SqliteScopeHost implements ScopeHost {
    * host is pinned to.
    */
   private refuseUnusableScopeStores(
-    stores: readonly { binding: string; driver?: string }[] | undefined,
+    stores: readonly { binding: string; driver?: string; tables: readonly ScopeDumpTable[] }[] | undefined,
     vertical: string | null,
   ): void {
     const listed = stores ?? [];
@@ -6150,6 +6151,9 @@ export class SqliteScopeHost implements ScopeHost {
           `dump's scope store '${store.binding}' is driver '${store.driver}', and this host binds driver '${runner.driver}'`,
         );
       }
+      // D-100: the store's settings documents arrive with its data, held to a write's rules.
+      const settings = storeSettingsRowsRefusal(store.tables);
+      if (settings) throw substratError('validation_failed', `dump's scope store '${store.binding}' ${settings}`);
     }
   }
 

@@ -16,11 +16,14 @@
  *   warning;
  * - `namespace-missing`: the backup holds a settings table but none for a namespace that is set live;
  * - `document-differs`: the backup holds another document than the live one for a namespace;
- * - `release-takes-none`: the store takes no settings (its release records none, or an empty list),
- *   so the backup's settings are not applied (the drop rule).
+ * - `release-takes-none`: the store's running release takes no namespace, so none of the backup's
+ *   settings is acted on. Two cases read the same to the team. A release that records no settings
+ *   fact gets the stage without the settings table (the drop rule), and the store holds no documents
+ *   after the restore. A release that records an empty list gets the table with its rows, which the
+ *   store keeps and exports, and acts on none of.
  *
- * The plane answers the last one after the restore too, as `settingsDropped`
- * ({@link settingsDroppedSentence}).
+ * The plane answers the drop rule's case after the restore too, as `settingsDropped`
+ * ({@link settingsDroppedSentence}); the empty list's case is not dropped, so it is not named there.
  */
 import { STORE_SETTINGS_COLUMNS, STORE_SETTINGS_TABLE } from '@substrat-run/contracts';
 

@@ -13,8 +13,9 @@ import { modelDefaultRefusal, storedModelSettings } from '../src/model-default.j
  * D-98: a model setting's declared default must be a model the catalog lists for the setting's
  * purpose. The control plane checks it on every path that records a version (the push a CLI, the
  * dashboard and the studio make through `/deploy`, an accepted build's hand-over, and the version
- * route), before anything is uploaded or recorded, and again at admit. Listing and reading a recorded
- * version run no check.
+ * route), before anything is uploaded or recorded, on the route that registers an app with its settings,
+ * whose settings an install form and an app's environment offer, and again at admit. Listing and reading
+ * a recorded version run no check.
  */
 const BGE_M3 = 'cloudflare:@cf/baai/bge-m3';
 const CHAT = MODEL_CATALOG.find((entry) => entry.purpose === 'chat' && entry.status === 'active')!.id;
@@ -168,6 +169,27 @@ describe('a model setting’s declared default (D-98)', () => {
     expect(res.status).toBe(400);
     expect(await detailOf(res)).toContain("the embeddings model setting 'MODEL' declares the default 'cloudflare:@cf/unlisted/embedder'");
     expect(await host.admin.getVersion(staff, id)).toBeFalsy();
+  });
+
+  it('refuses on the register route too, and keeps the settings a registration already holds', async () => {
+    const register = (declared: unknown[]) =>
+      app.request('/verticals', {
+        method: 'POST',
+        headers: { ...asStaff, 'content-type': 'application/json' },
+        body: JSON.stringify({ slug: 'assist', name: 'Assist', source: 'cli', envSpec: declared }),
+      });
+    const registered = async () => (await host.admin.listVerticals(staff)).find((v) => v.slug === 'assist')?.envSpec;
+    const refused = await register([setting({ purpose: 'embeddings', default: CHAT })]);
+    expect(refused.status).toBe(400);
+    expect(await detailOf(refused)).toContain(`the embeddings model setting 'MODEL' declares the default '${CHAT}'`);
+    expect(await registered()).toBeUndefined();
+    const listed = [setting({ purpose: 'embeddings', default: BGE_M3 })];
+    expect((await register(listed)).status).toBe(201);
+    // A registration that refreshes the settings is held to the same rule, and leaves them as they were.
+    const again = await register([setting({ default: 'cloudflare:@cf/unlisted/chat' })]);
+    expect(again.status).toBe(400);
+    expect(await detailOf(again)).toContain("the chat model setting 'MODEL' declares the default 'cloudflare:@cf/unlisted/chat'");
+    expect(await registered()).toEqual([expect.objectContaining({ key: 'MODEL', purpose: 'embeddings', default: BGE_M3 })]);
   });
 
   describe('at admit', () => {

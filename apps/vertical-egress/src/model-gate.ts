@@ -11,10 +11,11 @@
  * 2. the caller: props, claim and request parse, and the claim's app is the props' app;
  * 3. the model: `embeddingModel` (unknown, replaced past its sunset); the gate calls only Workers AI
  *    models priced by the bytes sent, so a model priced by reported tokens is `503 not-offered`
- *    rather than a line recorded unpriced (D-88 counts an unpriced line as free); choosing, pricing
+ *    rather than a line recorded unpriced (D-88 counts an unpriced line as free); choosing the model
  *    or attributing the call failing is `503 unavailable`, before anything is reserved;
  * 4. the budget object for `(tenant, app)`, one call: scope on record, jurisdiction, hold, the day's
- *    bytes (`model-budget.ts`); it reserves the call's bytes;
+ *    bytes (`model-budget.ts`); it reserves the call's bytes and prices them, carrying what is under
+ *    $0.000001 to the pair's next line, so many small calls cost what their bytes cost together;
  * 5. the provider: `{ text, truncate_inputs: false }` through the gateway with the five attribution
  *    keys; only a plain embedding answer of `texts × dimensions` numbers finite as float32 is taken.
  *    What a failing provider said is logged under the request id, never answered: the answer is the
@@ -48,7 +49,7 @@ import {
   type ModelGateCallsBinding,
   type ModelUsageLine,
 } from '@substrat-run/contracts';
-import { bindingGatewayFor, embeddingModel, listCostAtUnitRate, type EmbeddingModelChoice } from '@substrat-run/model-providers';
+import { bindingGatewayFor, embeddingModel, type EmbeddingModelChoice } from '@substrat-run/model-providers';
 import { admitEmbed, recordWithin, settleEmbed, type ModelBudgetEnv } from './model-budget.js';
 
 /** The provider whose models the gate calls, over the exit's `ai` binding. */
@@ -164,14 +165,14 @@ export async function embedThroughGate(
       attribution,
       env: env.CLOUDFLARE_AI_GATEWAY_ID ? { CLOUDFLARE_AI_GATEWAY_ID: env.CLOUDFLARE_AI_GATEWAY_ID } : {},
     });
-    prepared = { model, provider, modelId: model.id.slice(colon + 1), bytes, listUsd: listCostAtUnitRate(price.rate, bytes), attribution, gateway };
+    prepared = { model, rate: price.rate, provider, modelId: model.id.slice(colon + 1), bytes, attribution, gateway };
   } catch (e) {
     log('model-gate.prepare-failed', { requestId, error: e instanceof Error ? e.message : String(e) });
     return refuse('unavailable', 'the gate could not prepare the call, so no call is made; try again (D-97)');
   }
-  const { model, provider, modelId, bytes, listUsd, attribution, gateway } = prepared;
+  const { model, rate, provider, modelId, bytes, attribution, gateway } = prepared;
 
-  const admitted = await admitEmbed(budgets, { tenantId, app, scopeId, model, reserve: bytes });
+  const admitted = await admitEmbed(budgets, { tenantId, app, scopeId, model, rate, reserve: bytes });
   if (!admitted.ok) return admitted;
   const settle = (spent: number) => runtime.defer(() => settleEmbed(budgets, tenantId, app, admitted.hold, spent));
 
@@ -204,7 +205,7 @@ export async function embedThroughGate(
     cacheWriteTokens: 0,
     unit: 'text-byte',
     quantity: bytes,
-    listUsd,
+    listUsd: admitted.listUsd,
     at: new Date(finished).toISOString() as ModelUsageLine['at'],
     elapsedMs: Math.max(0, finished - started),
   };

@@ -6,7 +6,7 @@
  * budget object until the next admit records it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { modelAttribution, modelUsageLine } from '@substrat-run/contracts';
+import { addDecimal, modelAttribution, modelUsageLine } from '@substrat-run/contracts';
 import { embeddingModel, MODEL_CATALOG, UNIT_RATE_CARD, type EmbeddingCatalogEntry, type EmbeddingModelChoice, type TextUnitRate } from '@substrat-run/model-providers';
 import { RECORD_TIMEOUT_MS } from '../src/model-budget.js';
 import { embedThroughGate, type GateRuntime, type ModelGateEnv } from '../src/model-gate.js';
@@ -102,7 +102,7 @@ describe('answered', () => {
       inputTokens: 0,
       unit: 'text-byte',
       quantity: 14,
-      // 14 bytes is 3.5 tokens at 4 bytes a token: under $0.000001, so 0 (D-97's half-up rounding).
+      // 14 bytes is 3.5 tokens at 4 bytes a token, $0.0000000413: under $0.000001, so 0 and carried to the pair's next line.
       listUsd: '0',
     });
     // The gateway carries the same five keys the line does.
@@ -116,8 +116,18 @@ describe('answered', () => {
     await g.embed({ texts: Array.from({ length: 100 }, () => text), model: BGE });
     await g.settled();
     const line = modelUsageLine.parse(g.plane.record.mock.calls[0]![0]);
-    // 3 276 800 bytes is 819 200 tokens at $0.0118 per 1M: $0.0096666 → 0.009667.
-    expect(line).toMatchObject({ quantity: 3_276_800, listUsd: '0.009667' });
+    // 3 276 800 bytes is 819 200 tokens at $0.0118 per 1M: $0.00966656, charged 0.009666 and the rest carried.
+    expect(line).toMatchObject({ quantity: 3_276_800, listUsd: '0.009666' });
+  });
+
+  it("sums many short calls' lines to what their bytes cost together, though each alone is under $0.000001", async () => {
+    const g = gate();
+    // 400 calls of one 50-byte text are 20 000 bytes, 5 000 tokens at $0.0118 per 1M: $0.000059.
+    for (let i = 0; i < 400; i += 1) await g.embed({ texts: ['x'.repeat(50)] });
+    await g.settled();
+    const lines = g.plane.record.mock.calls.map(([line]) => modelUsageLine.parse(line));
+    expect(lines).toHaveLength(400);
+    expect(lines.reduce((sum, line) => addDecimal(sum, line.listUsd ?? '0'), '0')).toBe('0.000059');
   });
 
   it('makes one budget-object call while the caller waits; the settle comes after the answer', async () => {
@@ -238,8 +248,10 @@ describe('refused before the provider is called', () => {
     const priced = gate({ models: () => ({ ok: true, model: bge, price: { pricedBy: 'text-byte', rate: { ...bgeRate, bytesPerToken: 1.5 } } }) });
     expect(await priced.embed({ texts: ['a'] })).toMatchObject({ ok: false, status: 503, code: 'unavailable' });
     expect(g.calls).toEqual([]);
-    expect(priced.calls).toEqual([]);
+    // The budget object prices the call in the step that reserves it, so a rate it cannot price reserves nothing.
+    expect(priced.day()).toBeUndefined();
     expect(g.ai.run).not.toHaveBeenCalled();
+    expect(priced.ai.run).not.toHaveBeenCalled();
   });
 
   it('answers 503 not-offered when switched on without the bindings it needs', async () => {
