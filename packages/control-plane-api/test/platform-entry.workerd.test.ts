@@ -348,7 +348,7 @@ describe('the wire-signing verifier in the platform entry, on workerd (RFC wire-
     const call = await signWireRequest(
       platform,
       new Request('https://vertical/internal/query', { method: 'POST', headers: { [PLATFORM_SECRET_HEADER]: CALL_VALUE }, body }),
-      { iss: 'platform', kind: 'call', aud: AUD },
+      { iss: 'platform', kind: 'call', aud: AUD, actor: 'platform' },
     );
     const callRes = await d.mf.dispatchFetch(call.url, { method: 'POST', headers: Object.fromEntries(call.headers), body: await call.text() });
     expect(callRes.status).toBe(200);
@@ -382,7 +382,7 @@ describe('the wire-signing verifier in the platform entry, on workerd (RFC wire-
     const d = checked({ ...lists, [WIRE_STATE_VAR]: 'dual' });
     const url = 'https://vertical/internal/query';
     const body = JSON.stringify({ note: 'é'.repeat(70_000) });
-    const issued = await signWireEnvelope(platform, { iss: 'platform', kind: 'call', aud: AUD, ...wireRequestBinding({ method: 'POST', url }), body });
+    const issued = await signWireEnvelope(platform, { actor: 'platform', iss: 'platform', kind: 'call', aud: AUD, ...wireRequestBinding({ method: 'POST', url }), body });
     const res = await d.mf.dispatchFetch(url, {
       method: 'POST',
       headers: { 'x-substrat-platform': CALL_VALUE, [WIRE_ENVELOPE_HEADER]: issued.header, [WIRE_SIGNATURE_HEADER]: issued.signature },
@@ -393,24 +393,20 @@ describe('the wire-signing verifier in the platform entry, on workerd (RFC wire-
     await expect.poll(() => d.wire()).toEqual([expect.objectContaining({ kind: 'call', outcome: 'signed-accepted', legacy: 'valid' })]);
   });
 
-  it('K-66: a version 2 call the entry verified hands its caller to the vertical’s own copy of contracts; version 1 hands none', async () => {
+  it('K-66: a call the entry verified hands its caller to the vertical’s own copy of contracts', async () => {
     const d = checked({ ...lists, [WIRE_STATE_VAR]: 'dual' });
     // A peer invocation that reads (GET keeps no nonce), so it verifies in full with no store.
     const url = 'https://vertical/internal/vertical-invoke';
     const callerScope = '01JZ0000000000000000SCP003';
-    const call = async (v: 1 | 2) => {
-      const issued = await signWireEnvelope(router, {
-        v, iss: 'router', kind: 'call', aud: AUD, ...wireRequestBinding({ method: 'GET', url }), body: '',
-        tenantId: routed['x-substrat-tenant'], scopeId: routed['x-substrat-scope'], vertical: 'acme/widgets',
-        ...(v === 2 ? { callerApp: 'acme/notes', callerScope, actor: 'app' as const } : {}),
-      });
-      const res = await d.mf.dispatchFetch(url, { headers: { 'x-substrat-platform': CALL_VALUE, [WIRE_ENVELOPE_HEADER]: issued.header, [WIRE_SIGNATURE_HEADER]: issued.signature } });
-      expect(res.status).toBe(200);
-      return ((await res.json()) as { caller: unknown }).caller;
-    };
-    expect(await call(2)).toEqual({ iss: 'router', callerApp: 'acme/notes', callerScope, actor: 'app' });
-    expect(await call(1)).toBeNull();
-    await expect.poll(() => d.wire().map((l) => [l['outcome'], l['envelope']])).toEqual([['signed-accepted', 2], ['signed-accepted', 1]]);
+    const issued = await signWireEnvelope(router, {
+      iss: 'router', kind: 'call', aud: AUD, ...wireRequestBinding({ method: 'GET', url }), body: '',
+      tenantId: routed['x-substrat-tenant'], scopeId: routed['x-substrat-scope'], vertical: 'acme/widgets',
+      callerApp: 'acme/notes', callerScope, actor: 'app',
+    });
+    const res = await d.mf.dispatchFetch(url, { headers: { 'x-substrat-platform': CALL_VALUE, [WIRE_ENVELOPE_HEADER]: issued.header, [WIRE_SIGNATURE_HEADER]: issued.signature } });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { caller: unknown }).caller).toEqual({ iss: 'router', callerApp: 'acme/notes', callerScope, actor: 'app' });
+    await expect.poll(() => d.wire().map((l) => [l['outcome'], l['reason'], l['envelope']])).toEqual([['signed-accepted', null, 2]]);
   });
 
   it('signed-only: a refusal is the fixed answer, the vertical never runs, and no credential is in any output', async () => {
@@ -492,6 +488,7 @@ describe('the nonce store the entry claims in, on workerd (RFC wire-signing §4)
   const body = JSON.stringify({ tenantId: TENANT, scopeId: SCOPE });
   const envelope = async () => {
     const issued = await signWireEnvelope(platform, {
+      actor: 'platform',
       iss: 'platform',
       kind: 'call',
       aud: AUD,

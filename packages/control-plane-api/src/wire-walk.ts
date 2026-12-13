@@ -348,15 +348,14 @@ export async function* wireInventory(admin: HostAdmin, actor: PlatformActorId, f
   }
 }
 
-/** Whether a record already holds what a given record says, in what a script carries: the state, the audience, the key ids and the oldest envelope version it admits (K-66). */
+/** Whether a record already holds what a given record says, in what a script carries: the state, the audience and the key ids. */
 export function carriesAlready(stored: WireAuthRecord, given: WireAuthRecord): boolean {
   const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
   return (
     stored.state === given.state &&
     stored.audience === given.audience &&
     same(stored.routerKids, given.routerKids) &&
-    same(stored.platformKids, given.platformKids) &&
-    (stored.envelopeMin ?? 1) === (given.envelopeMin ?? 1)
+    same(stored.platformKids, given.platformKids)
   );
 }
 

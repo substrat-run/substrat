@@ -323,8 +323,11 @@ describe('the readiness report', () => {
     expectNothingSecret(r.pages);
   });
 
+  /** A window with nothing refused in it: the preflight reads the lines as well as the records. */
+  const cleanLines = { wireCounts: async ({ since, until }: { since: string; until: string }) => ({ since, until, rows: [], sampled: false, complete: true }) };
+
   it('the version 2 preflight over the real pages: activate only for a whole, confirmed walk; hold for a v1 entry, a missing page or a page that failed', async () => {
-    const app = appWith(fleet());
+    const app = appWith(fleet(), cleanLines);
     const v = await vertical(app, 'ready-v2');
     await confirmWalk(app);
     const r = await report(app);
@@ -342,7 +345,7 @@ describe('the readiness report', () => {
   });
 
   it('the MCP line caller row (#4159): an upload records that its entry admits it; one recorded before the row holds that switch and not version 2', async () => {
-    const app = appWith(fleet());
+    const app = appWith(fleet(), cleanLines);
     const v = await vertical(app, 'ready-mcp-line');
     await confirmWalk(app);
     const r = await report(app);

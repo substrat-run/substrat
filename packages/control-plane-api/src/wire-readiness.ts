@@ -238,13 +238,13 @@ export interface WireReadinessReport {
      * entry verifies version 1 only, every script whose record is unknown or not confirmed, and an
      * unknown confirming walk. A script uploaded without the entry verifies nothing and is not listed.
      * Advisory like the rest, and per page: `wireVersion2Preflight` folds a whole walk of pages into
-     * one fail-closed answer. Both signers' switch is their own `WIRE_SIGN_VERSION` (the router's and
-     * the control plane's), which nothing here sets.
+     * one fail-closed answer. Since W9 both signers send only version 2, so a listed script refuses every
+     * signed call a W9 build sends it; nothing here holds that deploy back.
      */
     readonly version2: readonly WireBlocker[];
     /**
      * What blocks the router naming the caller on a route the internal MCP line delivers (K-66 amended,
-     * #4149; the router's `MCP_LINE_CALLER`, #4159): everything that blocks version 2, since the row is a
+     * #4149, #4159; every delivery since W9): everything that blocks version 2, since the row is a
      * version 2 row, and every script whose record does not say its entry admits the row. An entry built
      * before the amendment verifies version 2 and refuses that row as `caller`, which fails the delivery.
      * Every script is listed, not only those an MCP line reaches, since no record says which are.

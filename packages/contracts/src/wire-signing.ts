@@ -12,11 +12,11 @@
  * would hold only public keys, a list per issuer, so a key can rotate without a moment where no
  * key verifies.
  *
- * The encoding is fifteen lines joined by `\n`, with no trailing newline, so a verifier in
+ * The encoding is eighteen lines joined by `\n`, with no trailing newline, so a verifier in
  * another language can rebuild it (`test/vectors/wire-envelope.json` is the shared vector):
  *
  * ```
- * substrat-wire/1
+ * substrat-wire/2
  * router|platform                  iss: which signer, so which key list
  * route|call                       kind: a routed request, or a call to an internal endpoint
  * <kid>                            as the store's: base64url of SHA-256's first 8 bytes
@@ -25,6 +25,9 @@
  * <scope id>                       a ULID, empty exactly when the tenant is
  * <surface>                        a route's surface; empty on a call
  * <vertical>                       the vertical slug, or empty
+ * <caller app>                     the calling app's slug, or empty
+ * <caller scope>                   the calling scope's id (a ULID), or empty
+ * <actor>                          app | platform | person:<sha256 hex of the onBehalf token>, or empty
  * <METHOD>                         upper-case
  * <sha256 hex of the target>       the request's pathname + search, as UTF-8
  * <sha256 hex of the body>         a call's exact body bytes; empty on a route
@@ -35,34 +38,24 @@
  *
  * Which fields a (iss, kind) pair carries is a closed table, {@link wireEnvelopeShape}. The
  * first line names the protocol, so no message signed under another protocol (a store
- * envelope's first line is `1`) parses as one of these, whatever key signed it.
+ * envelope's first line is a bare number) parses as one of these, whatever key signed it.
  *
- * **Version 2 (K-66)** is `substrat-wire/2` and three more lines after `<vertical>`, eighteen in
- * all. The other fifteen keep their meaning, order and rules, and neither version parses as the
- * other:
- *
- * ```
- * <caller app>                     the calling app's slug, or empty
- * <caller scope>                   the calling scope's id (a ULID), or empty
- * <actor>                          app | platform | person:<sha256 hex of the onBehalf token>, or empty
- * ```
- *
- * Which of them an envelope carries is version 2's closed table ({@link wireCallerShape}), with
+ * **The caller lines (K-66).** Which of the three an envelope carries is a closed table ({@link wireCallerShape}), with
  * rows the parser cannot judge alone: the router's call carries a caller (and acts as `app`
  * or a person) on a peer invocation, and none (acting as `platform`) on a call it makes for the
  * platform; the router's route carries none, except at the fleet MCP endpoint, where a delivery on
  * the internal MCP line names its calling app, scope and person (K-66 as amended by #4149). They
  * are told apart by the target endpoint, so the verifier checks the row against the target it was
- * given ({@link wireCallerShapesOf}), as `caller`. A verifier accepts both versions; a signer sends version 1
- * unless told otherwise, until the signers switch (#3373). A receiver reads the caller and the actor
- * only from a version 2 envelope it verified ({@link wireVerifiedCallerOf}), never from a header or
+ * given ({@link wireCallerShapesOf}), as `caller`. Version 1 (`substrat-wire/1`) had none of the three.
+ * Nothing signs it and nothing parses it. A receiver reads the caller and the actor only from an
+ * envelope it verified ({@link wireVerifiedCallerOf}), never from a header or
  * a body.
  *
  * **A streamed call (RFC §3.6, Q5).** A call whose body is sent as it is read cannot bind it without
  * holding it whole, so on the routes {@link WIRE_STREAM_CALLS} names, and only there, the platform's
  * call puts a stream marker in the `<sha256 hex of the body>` line instead:
  * `substrat-wire-stream/1:<declared length>:<sha256 hex of the route's metadata header>`. Same line,
- * so both versions keep their line counts, and the marker leads with its own tag, so an entry that can
+ * so the line count stays, and the marker leads with its own tag, so an entry that can
  * parse it carries that text, which is how the uploader tells it does ({@link WIRE_STREAM_MARKER_TAG}).
  * The verifier never reads such a body: it holds the request's `content-length` to the declared
  * length and the metadata header to its digest, the nonce stops the envelope being used twice, and
@@ -91,29 +84,17 @@ import {
   type ScopeStoreKeyProblem,
 } from './scope-store-envelope.js';
 
-/** Every envelope version a verifier of this module accepts. */
-export const WIRE_ENVELOPE_VERSIONS = Object.freeze([1, 2] as const);
-export type WireEnvelopeVersion = (typeof WIRE_ENVELOPE_VERSIONS)[number];
 /**
- * The newest envelope version this module verifies: what an entry built from it records that it
- * verifies (the capability record's `envelope`). Such an entry accepts every version in
- * {@link WIRE_ENVELOPE_VERSIONS}.
+ * The one envelope version this module signs and verifies (K-66), and what an entry built from it
+ * records that it verifies (the capability record's `envelope`). An entry uploaded before version 2
+ * existed records `1`.
  */
 export const WIRE_ENVELOPE_VERSION = 2;
 /**
- * The version a signer sends when it is not told: version 1, until every verifier the fleet runs
- * knows version 2 and the signers switch (K-66, #3373).
+ * The first line of an envelope: the protocol and its version. An entry that can parse it carries it
+ * as text, which is how the fleet walk tells, from a script's own modules, what its entry verifies.
  */
-export const WIRE_SIGNED_VERSION_DEFAULT = 1 satisfies WireEnvelopeVersion;
-/**
- * Each version's first line, spelled out: an entry that can parse version 2 carries its tag as text,
- * which is how the fleet walk tells, from a script's own modules, which versions its entry verifies.
- */
-const TAGS = Object.freeze({ 1: 'substrat-wire/1', 2: 'substrat-wire/2' } as const);
-/** The first line of an envelope of version `v`: the protocol and its version. */
-export const wireEnvelopeTag = <V extends WireEnvelopeVersion>(v: V): (typeof TAGS)[V] => TAGS[v];
-/** The first line of a version 1 envelope. */
-export const WIRE_ENVELOPE_TAG = wireEnvelopeTag(1);
+export const WIRE_ENVELOPE_TAG = 'substrat-wire/2';
 /** The request header carrying base64url of the canonical bytes. */
 export const WIRE_ENVELOPE_HEADER = 'x-substrat-wire-envelope';
 /** The request header carrying the base64url signature. */
@@ -140,7 +121,7 @@ export interface WireEnvelopeShape {
 }
 
 /**
- * The (iss, kind) pairs version 1 admits and what each carries. Closed: a pair not here is
+ * The (iss, kind) pairs an envelope admits and what each carries. Closed: a pair not here is
  * refused, so the control plane can never assert a routed request, and a route never claims
  * to bind a body it does not.
  */
@@ -157,14 +138,14 @@ const SHAPES: Readonly<Record<string, Readonly<Record<string, WireEnvelopeShape>
   },
 };
 
-/** What an (iss, kind) pair carries, or undefined when the envelope does not admit the pair. Both versions admit the same pairs. */
+/** What an (iss, kind) pair carries, or undefined when the envelope does not admit the pair. */
 export function wireEnvelopeShape(iss: string, kind: string): WireEnvelopeShape | undefined {
   const byKind = Object.hasOwn(SHAPES, iss) ? SHAPES[iss] : undefined;
   return byKind && Object.hasOwn(byKind, kind) ? byKind[kind] : undefined;
 }
 
 /**
- * Who a version 2 call acts for (K-66): the calling app as itself, the platform, or a person whose
+ * Who a call acts for (K-66): the calling app as itself, the platform, or a person whose
  * token the issuer minted for this target (`onBehalf`), bound by the token's SHA-256.
  */
 export type WireActor = 'app' | 'platform' | `person:${string}`;
@@ -178,7 +159,7 @@ export async function wirePersonActor(token: string): Promise<WireActor> {
 const isWireActor = (value: string): value is WireActor => value === 'app' || value === 'platform' || /^person:[0-9a-f]{64}$/.test(value);
 
 /**
- * Version 2's caller lines for one envelope (K-66's closed table), as one of the rows an (iss, kind)
+ * The caller lines of one envelope (K-66's closed table), as one of the rows an (iss, kind)
  * pair may carry:
  *
  * - `none`: no caller and no actor (a route).
@@ -189,7 +170,7 @@ const isWireActor = (value: string): value is WireActor => value === 'app' || va
 export type WireCallerShape = 'none' | 'platform' | 'peer';
 
 /**
- * The rows version 2 admits for an (iss, kind) pair. The router's call admits two, told apart by
+ * The rows admitted for an (iss, kind) pair. The router's call admits two, told apart by
  * the target endpoint ({@link wireCallerShapeOf}), which the verifier checks against the target.
  */
 export function wireCallerShape(iss: string, kind: string): readonly WireCallerShape[] {
@@ -200,7 +181,7 @@ export function wireCallerShape(iss: string, kind: string): readonly WireCallerS
   return [];
 }
 
-/** Which row a version 2 envelope's caller lines are, or undefined when they are no row. */
+/** Which row an envelope's caller lines are, or undefined when they are no row. */
 function callerRowOf(callerApp: string, callerScope: string, actor: string): WireCallerShape | undefined {
   if (callerApp === '' && callerScope === '' && actor === '') return 'none';
   if (callerApp === '' && callerScope === '' && actor === 'platform') return 'platform';
@@ -208,7 +189,7 @@ function callerRowOf(callerApp: string, callerScope: string, actor: string): Wir
   return undefined;
 }
 
-/** The row a version 2 envelope's claims carry. */
+/** The row an envelope's claims carry. */
 const callerRowOfClaims = (claims: WireClaims) => callerRowOf(claims.callerApp ?? '', claims.callerScope ?? '', claims.actor ?? '');
 
 /** The peer invocation's path: a target at which the router's call names its caller. */
@@ -284,7 +265,7 @@ export function wireStreamCallOf(method: string, pathname: string): WireStreamCa
 /**
  * The stream marker's tag, the first part of the marker itself. An entry that can verify a streamed
  * call parses markers, so its text carries this, and the uploader and the fleet walk read it there
- * (the capability record's `streamMarker`), as they read version 2's tag.
+ * (the capability record's `streamMarker`), as they read the envelope's tag.
  */
 export const WIRE_STREAM_MARKER_TAG = 'substrat-wire-stream/1';
 
@@ -308,7 +289,6 @@ export function wireStreamMarkerOf(bodyLine: string | null): WireStreamMarker | 
 
 /** One envelope's fields. An absent field is `null`, never an empty string. */
 export interface WireClaims {
-  readonly v: WireEnvelopeVersion;
   readonly iss: WireIssuer;
   readonly kind: WireKind;
   readonly kid: string;
@@ -317,11 +297,11 @@ export interface WireClaims {
   readonly scopeId: string | null;
   readonly surface: string | null;
   readonly vertical: string | null;
-  /** Version 2: the calling app's slug, on a peer invocation. Always null on version 1. */
+  /** The calling app's slug, on a peer invocation. */
   readonly callerApp: string | null;
-  /** Version 2: the calling scope's id, on a peer invocation. Always null on version 1. */
+  /** The calling scope's id, on a peer invocation. */
   readonly callerScope: string | null;
-  /** Version 2: who the call acts for, on every call. Always null on a route and on version 1. */
+  /** Who the call acts for, on every call. Null on a route, but for an MCP line delivery. */
   readonly actor: WireActor | null;
   readonly method: string;
   readonly targetDigest: string;
@@ -335,10 +315,8 @@ export interface WireClaims {
   readonly nonce: string;
 }
 
-/** How many lines each version's encoding has. */
-const LINES: Readonly<Record<WireEnvelopeVersion, number>> = Object.freeze({ 1: 15, 2: 18 });
-/** Version 2's three caller lines sit after the ninth line, `<vertical>`. */
-const CALLER_AT = 9;
+/** How many lines the encoding has. */
+const LINES = 18;
 /** The ULID grammar the router asserts and vertical-host's `ROUTED_ID` reads. */
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 /**
@@ -380,21 +358,16 @@ function admits(presence: WireFieldPresence, value: string, valid: (value: strin
 /** The claims those bytes name, or undefined when they are not exactly what the encoder emits. */
 export function parseWireEnvelope(canonical: string): WireClaims | undefined {
   const all = canonical.split('\n');
-  const v = WIRE_ENVELOPE_VERSIONS.find((version) => all[0] === wireEnvelopeTag(version));
-  if (v === undefined || all.length !== LINES[v]) return undefined;
-  // Version 2's caller lines, taken out so the fifteen shared lines read as version 1's.
-  const [callerApp, callerScope, actor] = v === 2 ? all.splice(CALLER_AT, 3) : ['', '', ''];
-  const [, iss, kind, kid, aud, tenantId, scopeId, surface, vertical, method, targetDigest, bodyDigest, iat, exp, nonce] =
-    all as [string, string, string, string, string, string, string, string, string, string, string, string, string, string, string];
+  if (all[0] !== WIRE_ENVELOPE_TAG || all.length !== LINES) return undefined;
+  const [, iss, kind, kid, aud, tenantId, scopeId, surface, vertical, callerApp, callerScope, actor, method, targetDigest, bodyDigest, iat, exp, nonce] =
+    all as [string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string];
   const shape = wireEnvelopeShape(iss, kind);
   if (!shape) return undefined;
-  if (v === 2) {
-    const row = callerRowOf(callerApp!, callerScope!, actor!);
-    if (row === undefined || !wireCallerShape(iss, kind).includes(row)) return undefined;
-    // A route names its caller only for a line delivery, which carries the person whose bearer it
-    // is (K-66 amended, #4149): `app` is a peer invocation's actor, never a route's.
-    if (kind === 'route' && row === 'peer' && !actor!.startsWith('person:')) return undefined;
-  }
+  const row = callerRowOf(callerApp, callerScope, actor);
+  if (row === undefined || !wireCallerShape(iss, kind).includes(row)) return undefined;
+  // A route names its caller only for a line delivery, which carries the person whose bearer it
+  // is (K-66 amended, #4149): `app` is a peer invocation's actor, never a route's.
+  if (kind === 'route' && row === 'peer' && !actor.startsWith('person:')) return undefined;
   if (!isCanonicalBase64Url(kid, 8) || !isCanonicalBase64Url(nonce, 16)) return undefined;
   if (!isWireAudience(aud)) return undefined;
   if ((tenantId === '') !== (scopeId === '')) return undefined;
@@ -407,7 +380,6 @@ export function parseWireEnvelope(canonical: string): WireClaims | undefined {
   if (!SECONDS.test(iat) || !SECONDS.test(exp)) return undefined;
   const orNull = (value: string) => (value === '' ? null : value);
   return {
-    v,
     iss: iss as WireIssuer,
     kind: kind as WireKind,
     kid,
@@ -416,9 +388,9 @@ export function parseWireEnvelope(canonical: string): WireClaims | undefined {
     scopeId: orNull(scopeId),
     surface: orNull(surface),
     vertical: orNull(vertical),
-    callerApp: orNull(callerApp!),
-    callerScope: orNull(callerScope!),
-    actor: orNull(actor!) as WireActor | null,
+    callerApp: orNull(callerApp),
+    callerScope: orNull(callerScope),
+    actor: orNull(actor) as WireActor | null,
     method,
     targetDigest,
     bodyDigest: orNull(bodyDigest),
@@ -457,15 +429,10 @@ export class WireClaimsError extends Error {
 }
 
 /**
- * Fifteen lines (version 1) or eighteen (version 2), no trailing newline. Throws
- * {@link WireClaimsError} on a field the parser would refuse, and on caller lines on version 1.
+ * The envelope's eighteen lines, no trailing newline. Throws {@link WireClaimsError} on a field the
+ * parser would refuse.
  */
 export function canonicalWireEnvelope(claims: WireClaims): string {
-  if (!WIRE_ENVELOPE_VERSIONS.includes(claims.v)) throw new WireClaimsError(`unknown wire envelope version ${String(claims.v)}`);
-  // `!= null`: version 1 has no line to carry them, so naming one there is never silently dropped.
-  if (claims.v === 1 && (claims.callerApp != null || claims.callerScope != null || claims.actor != null)) {
-    throw new WireClaimsError('a version 1 envelope carries no caller and no actor');
-  }
   for (const time of [claims.iat, claims.exp]) {
     if (!Number.isSafeInteger(time) || time < 0) throw new WireClaimsError('a wire envelope time is not a non-negative integer');
   }
@@ -474,7 +441,7 @@ export function canonicalWireEnvelope(claims: WireClaims): string {
     return value ?? '';
   };
   const lines = [
-    wireEnvelopeTag(claims.v),
+    WIRE_ENVELOPE_TAG,
     claims.iss,
     claims.kind,
     claims.kid,
@@ -483,7 +450,9 @@ export function canonicalWireEnvelope(claims: WireClaims): string {
     optional(claims.scopeId),
     optional(claims.surface),
     optional(claims.vertical),
-    ...(claims.v === 2 ? [optional(claims.callerApp ?? null), optional(claims.callerScope ?? null), optional(claims.actor ?? null)] : []),
+    optional(claims.callerApp),
+    optional(claims.callerScope),
+    optional(claims.actor),
     claims.method,
     claims.targetDigest,
     optional(claims.bodyDigest),
@@ -568,8 +537,6 @@ export async function importWireSigningKey(pkcs8: string): Promise<WireSigningKe
 
 /** What a signer is told. Absent optional fields are omitted or `null`. */
 export interface WireEnvelopeInput {
-  /** Defaults to {@link WIRE_SIGNED_VERSION_DEFAULT}, version 1. */
-  readonly v?: WireEnvelopeVersion;
   readonly iss: WireIssuer;
   readonly kind: WireKind;
   readonly aud: string;
@@ -578,8 +545,8 @@ export interface WireEnvelopeInput {
   readonly surface?: string | null;
   readonly vertical?: string | null;
   /**
-   * Version 2 only (K-66): the caller as the dispatch knows it, never as the caller's request says,
-   * and who the call acts for. A row version 2's table does not admit is refused by the encoder.
+   * K-66: the caller as the dispatch knows it, never as the caller's request says, and who the call
+   * acts for. A row the table does not admit is refused by the encoder.
    */
   readonly callerApp?: string | null;
   readonly callerScope?: string | null;
@@ -645,9 +612,7 @@ export async function signWireEnvelope(key: WireSigningKey, input: WireEnvelopeI
   const iat = input.iat ?? Math.floor(Date.now() / 1000);
   const exp = input.exp ?? iat + WIRE_ENVELOPE_LIFETIME_SECONDS;
   if (!lifetimeAdmitted(iat, exp)) throw new WireClaimsError('a wire envelope lives for at most the maximum lifetime, and ends after it starts');
-  const v = input.v ?? WIRE_SIGNED_VERSION_DEFAULT;
   const claims: WireClaims = {
-    v,
     iss: input.iss,
     kind: input.kind,
     kid: key.kid,
@@ -671,8 +636,8 @@ export async function signWireEnvelope(key: WireSigningKey, input: WireEnvelopeI
   // take one. A signer that would send another row is refused here, as the verifier would refuse it.
   const row = callerRowOfClaims(claims);
   const rows = wireCallerShapesOf(claims.iss, claims.kind, input.target);
-  if (v === 2 && (row === undefined || !rows.includes(row))) {
-    throw new WireClaimsError(`a version 2 ${claims.kind} to this target carries the ${rows.join(' or ')} caller row`);
+  if (row === undefined || !rows.includes(row)) {
+    throw new WireClaimsError(`a ${claims.kind} to this target carries the ${rows.join(' or ')} caller row`);
   }
   const bytes = new TextEncoder().encode(canonical);
   const signature = await crypto.subtle.sign('Ed25519', key.key, bytes);
@@ -758,11 +723,6 @@ interface WireExpectationOf<K extends WireKind> {
   readonly tenantId?: string;
   /** When given, the envelope must name exactly this scope. */
   readonly scopeId?: string;
-  /**
-   * The oldest envelope version admitted (K-66): `2` refuses a validly signed version 1 envelope as
-   * `version`. Absent is `1`, so both versions are admitted, as before version 1 could be refused.
-   */
-  readonly minVersion?: WireEnvelopeVersion;
 }
 
 /**
@@ -813,16 +773,13 @@ export const WIRE_REFUSAL_REASONS = [
   'kind',
   'kid',
   'signature',
-  // A validly signed envelope of a version this deployment no longer admits: version 1, once its
-  // setting refuses it (K-66, {@link WIRE_ENVELOPE_MIN_VAR}).
-  'version',
   'audience',
   'lifetime',
   'not-yet-valid',
   'expired',
   'method',
   'target',
-  // Version 2 only: the caller row the envelope carries is not the one its target takes (K-66).
+  // The caller row the envelope carries is not the one its target takes (K-66).
   'caller',
   'body',
   'scope',
@@ -845,10 +802,10 @@ export const WIRE_REFUSED: WireRefused = Object.freeze({ ok: false });
 export type WireVerdict = WireAccepted | WireRefused;
 
 /**
- * Every check a deployment makes on an envelope of either version, in one fixed order: present,
+ * Every check a deployment makes on an envelope, in one fixed order: present,
  * well-formed, the expected issuer and kind, a listed key id, the signature, then (all over signed
- * bytes) the version when version 1 is refused, the audience, the lifetime, the clock, the method, the target, version 2's caller row for
- * that target, a call's body (on a streamed route, its stream marker against the `content-length` and
+ * bytes) the audience, the lifetime, the clock, the method, the target, the caller row for that
+ * target, a call's body (on a streamed route, its stream marker against the `content-length` and
  * the bound header, the body unread), any pinned tenant
  * and scope, and last a call's nonce when its policy keeps them, so an envelope that fails anything
  * else never spends a cache entry. A route keeps no nonces. `nowSeconds` is the time the request
@@ -925,9 +882,6 @@ export async function verifyWireEnvelope(input: {
   const publicKey = own[claims.iss].get(claims.kid);
   if (!publicKey) return refuse('kid');
   if (!(await verifyScopeStoreEnvelope(publicKey, canonical, signature))) return refuse('signature');
-  // After the signature, so `version` counts only envelopes the issuer really sent: during the cutover,
-  // a signer still on version 1 shows as exactly that, never mixed with forgeries.
-  if (claims.v < (expected.minVersion ?? 1)) return refuse('version');
   if (claims.aud !== expected.aud) return refuse('audience');
   if (!lifetimeAdmitted(claims.iat, claims.exp)) return refuse('lifetime');
   // Negated, so a clock that is not a number fails both instead of passing both.
@@ -936,11 +890,9 @@ export async function verifyWireEnvelope(input: {
   if (claims.method !== expected.method) return refuse('method');
   if (claims.targetDigest !== (await wireDigest(expected.target))) return refuse('target');
   // Over signed bytes, and the target is the one just matched: the router names its caller at the
-  // targets that take one and nowhere else. Version 1 carries no caller lines to judge.
-  if (claims.v === 2) {
-    const row = callerRowOfClaims(claims);
-    if (row === undefined || !wireCallerShapesOf(claims.iss, claims.kind, expected.target).includes(row)) return refuse('caller');
-  }
+  // targets that take one and nowhere else.
+  const row = callerRowOfClaims(claims);
+  if (row === undefined || !wireCallerShapesOf(claims.iss, claims.kind, expected.target).includes(row)) return refuse('caller');
   if (stream != null) {
     // A streamed call: its body is never read. The marker's length is the request's `content-length`,
     // which the runtime holds the bytes to, and the header that describes them is the one signed.
@@ -980,8 +932,8 @@ export async function verifyWireEnvelope(input: {
 }
 
 /**
- * What a verified version 2 call says about who made it and for whom (K-66): the calling app and
- * scope on a peer invocation (null otherwise), and the actor, which every version 2 call carries.
+ * What a verified call says about who made it and for whom (K-66): the calling app and
+ * scope on a peer invocation (null otherwise), and the actor, which every call carries.
  * Also what a route delivered on the internal MCP line says (K-66 amended, #4149): the calling app
  * and scope, and the person whose bearer the request carries. A route off the internet names none.
  */
@@ -1013,14 +965,14 @@ function verifiedCallers(): WeakMap<object, WireVerifiedCaller> {
 }
 
 /**
- * The entry's half: record what a version 2 envelope's verified caller lines say, on the request it
+ * The entry's half: record what an envelope's verified caller lines say, on the request it
  * hands the vertical. Only the platform entry calls it, with claims {@link verifyWireEnvelope}
- * accepted. A version 1 envelope and a route off the internet carry no caller, so nothing is recorded
+ * accepted. A route off the internet carries no caller, so nothing is recorded
  * for them; a route the internal MCP line delivered does (#4149).
  */
 export function recordWireVerifiedCaller(request: Request, claims: WireClaims): void {
   // A route verified only as the `none` or the `peer` row, so a null actor is the whole test.
-  if (claims.v !== 2 || claims.actor === null) return;
+  if (claims.actor === null) return;
   verifiedCallers().set(
     request,
     Object.freeze({ iss: claims.iss, callerApp: claims.callerApp, callerScope: claims.callerScope, actor: claims.actor }),
@@ -1029,8 +981,8 @@ export function recordWireVerifiedCaller(request: Request, claims: WireClaims): 
 
 /**
  * The receiver's half: what the platform entry verified about the caller of `request`, or null when
- * it verified no version 2 envelope on it (a version 1 envelope, the shared credential alone, a
- * deployment with no entry, a route off the internet). A check that needs the caller or the actor refuses on null; it
+ * it verified no envelope that names one on it (the shared credential alone, a deployment with no
+ * entry, a route off the internet). A check that needs the caller or the actor refuses on null; it
  * never falls back to a header or a body field (K-66).
  */
 export function wireVerifiedCallerOf(request: Request): WireVerifiedCaller | null {
@@ -1051,22 +1003,6 @@ export const WIRE_PLATFORM_KEYS_VAR = 'SUBSTRAT_WIRE_PLATFORM_KEYS';
 export const WIRE_AUDIENCE_VAR = 'SUBSTRAT_WIRE_AUDIENCE';
 /** The environment's down-channel state, one of {@link WIRE_STATES}. */
 export const WIRE_STATE_VAR = 'SUBSTRAT_WIRE_STATE';
-
-/**
- * The oldest envelope version the deployment admits (K-66): `2` once version 1 is refused. Given at
- * upload and by the fleet walk only while the control plane's own setting asks for it, and only beside
- * the key lists. Read by {@link wireEnvelopeMinOf}.
- */
-export const WIRE_ENVELOPE_MIN_VAR = 'SUBSTRAT_WIRE_ENVELOPE_MIN';
-
-/**
- * The oldest envelope version a setting admits: 2 for exactly `2` (around whitespace), 1 for anything
- * else, absent included. A wrong value fails toward admitting both versions, as {@link wireStateOf}
- * fails toward `dual`.
- */
-export function wireEnvelopeMinOf(value: unknown): WireEnvelopeVersion {
-  return typeof value === 'string' && value.trim() === '2' ? 2 : 1;
-}
 
 /** What a deployment accepts on a call down (RFC §5). */
 export const WIRE_STATES = ['legacy-only', 'dual', 'signed-only'] as const;
@@ -1100,8 +1036,7 @@ export type WireGivenState = Exclude<WireState, 'legacy-only'>;
 /**
  * What one upload gives the deployment it uploads as `audience` (RFC §5, §6, step 2), as the settings
  * the entry reads: both key lists, its own name for the audience check, and the state
- * {@link WIRE_UPLOAD_STATE}, and {@link WIRE_ENVELOPE_MIN_VAR} only when version 1 is refused. The uploader
- * writes them as plain configuration. The lists are judged first
+ * {@link WIRE_UPLOAD_STATE}. The uploader writes them as plain configuration. The lists are judged first
  * by {@link wireVerificationKeys}, the very function the entry loads them with, so an upload never gives
  * a deployment lists its verifier would refuse: it throws instead, and the caller gives nothing. Each
  * list must hold at least one key, and the audience must be one the encoder admits. Answers the kids
@@ -1111,11 +1046,6 @@ export async function wireUploadSettings(input: {
   readonly routerKeys: string;
   readonly platformKeys: string;
   readonly audience: string;
-  /**
-   * The oldest envelope version to admit (K-66). `2` adds {@link WIRE_ENVELOPE_MIN_VAR}; absent or `1`
-   * adds nothing, so the settings are the four they were before version 1 could be refused.
-   */
-  readonly envelopeMin?: WireEnvelopeVersion;
   /**
    * The state to give (RFC §5): {@link WIRE_UPLOAD_STATE} when absent. `signed-only` only when the
    * caller has judged the flip's gate and the deployment's own bundle; nothing here judges either.
@@ -1137,7 +1067,6 @@ export async function wireUploadSettings(input: {
       { name: WIRE_PLATFORM_KEYS_VAR, text: input.platformKeys.trim() },
       { name: WIRE_AUDIENCE_VAR, text: input.audience },
       { name: WIRE_STATE_VAR, text: input.state ?? WIRE_UPLOAD_STATE },
-      ...(input.envelopeMin === 2 ? [{ name: WIRE_ENVELOPE_MIN_VAR, text: '2' }] : []),
     ],
     routerKids,
     platformKids,
@@ -1295,10 +1224,10 @@ export interface WireVerificationLine {
   /** The platform's `SUBSTRAT_VERSION_ID`, as on the invocation line. */
   readonly versionId: string | null;
   /**
-   * The envelope version verified (K-66), so the switch to version 2 and the end of version 1 can be
-   * watched; null when no envelope was verified. Absent from a line an entry wrote before version 2.
+   * The envelope version verified (K-66): an entry uploaded before version 1 was removed may still
+   * write `1`. Null when no envelope was verified; absent from a line an entry wrote before version 2.
    */
-  readonly envelope?: WireEnvelopeVersion | null;
+  readonly envelope?: number | null;
 }
 
 /*
@@ -1470,8 +1399,8 @@ export function wireStreamSignerOf(settings: { readonly sign?: unknown; readonly
  * network address, which the client moves with a VPN, so it is never more than a client could have
  * chosen. So when the envelope alone admits a request, the entry hands each on, on its own kind of
  * request, when its value passes that check, and drops it otherwise, as it drops every other
- * `x-substrat-*` header the envelope did not sign. Signing them instead would take a third envelope
- * version, since every deployed verifier already reads version 2's lines.
+ * `x-substrat-*` header the envelope did not sign. Signing them instead would take a new envelope
+ * version, since every deployed verifier already reads this one's lines.
  */
 const UNSIGNED: readonly (readonly [name: string, kind: WireKind, valid: (value: string) => boolean])[] = Object.freeze([
   [FIELD_COVERAGE_HEADER, 'route', (value: string) => ULID.test(value)],

@@ -265,9 +265,8 @@ most a setting or a vertical, never a key, a key id or a tenant.
   script whose record says its entry verifies version 1 only (`envelope: 1`), which refuses a version 2
   envelope as malformed, plus every unknown or unconfirmed record and an unknown confirming walk, as
   for every gate. A script uploaded without the entry verifies nothing and is not listed. It has no
-  standing blocker and reads no setting. The router's switch is its own setting, off by default:
-  [The router signing version 2](#the-router-signing-version-2). No signer sends version 2 until a
-  person sets it.
+  standing blocker and reads no setting. Since W9 both signers send only version 2, so this list
+  must be empty before a W9 build is deployed: [Version 2 only (W9)](#version-2-only-w9).
 - **What blocks `signed-only` fleet-wide.** No route is left unsigned by design any more (the streamed
   attachment upload, `POST /internal/connector-attachment-stream`, is signed with a stream marker,
   RFC §3.6, Q5). The cutover counts (§8) are blockers of kind `counters` until an applied walk has
@@ -399,97 +398,65 @@ sends no credential. No committed config and no env file carries the setting.
   script asks on the credential. A script that still holds the door keeps working meanwhile, since the
   control plane answers it whatever the setting says.
 
-## The router signing version 2
+## Version 2 only (W9)
 
-K-66's second envelope version names a peer call's calling app, calling scope and actor. The router
-signs it only when its `WIRE_SIGN_VERSION` setting is exactly `2` (`apps/router/src/wire-version.ts`).
-Unset, empty, `1` and anything else are version 1, and version 1 is what the router sent before the
-setting existed, line for line. No committed config and no env file carries the setting, and
-`secrets.mjs` does not push it.
+K-66's second envelope version is the only one either signer sends and the only one an entry admits.
+Version 1, and the three settings that switched between them, are gone: the router's
+`WIRE_SIGN_VERSION` and `MCP_LINE_CALLER`, and the control plane's `WIRE_SIGN_VERSION` and
+`WIRE_ENVELOPE_MIN`. Nothing reads them any more.
 
-- **What it names.** A peer invocation and a broker relay name the calling app and scope from the
-  router's own dispatch, never from the caller's request, and the actor `app`, or `person:` and the
-  SHA-256 of the exact `onBehalf` token the call carries. A connector call or probe names no caller and
-  the actor `platform`. A route changes only its first line.
-- **It never falls back.** On version 2, a call the router cannot sign as version 2 is refused with
-  `unavailable` and is not sent, and the router writes a `wire-sign-refused` alarm with the reason:
-  `unsigned` (its `WIRE_SIGN` is not `on`), `unset`, a key form's refusal, or `claims`. It is never
-  sent as version 1 or with the shared credential alone. A route the signer cannot sign still goes
-  with its legacy headers, as on version 1, since a route names no caller in either version.
-- **When.** Only once the preflight recommends it, right after a confirming pass. Save every page of
-  the readiness report, in order, one file each (the `curl` above, `> page-1.json`, then the same with
-  each page's `next` as the `cursor`), then fold them:
+- **What each call names.** A peer invocation and a broker relay name the calling app and scope from
+  the router's own dispatch, never from the caller's request, and the actor `app`, or `person:` and
+  the SHA-256 of the exact `onBehalf` token the call carries. A connector call or probe names no caller
+  and the actor `platform`. A route names no caller, except a delivery on the internal MCP line, which
+  names the master app, its scope and the person whose bearer it carries (K-66 amended, #4149). Every
+  call the control plane makes names no caller and the actor `platform`, K-66's `(platform, call)`
+  row. A receiver reads the caller and the actor through `wireVerifiedCallerOf`.
+- **`WIRE_SIGN` off still sends nothing signed**, on either signer, exactly as before signing existed:
+  every call goes on the shared credential alone. That switch goes with the shared credential, not
+  with version 1.
+- **On, it never falls back.** A call a signer cannot sign is refused, not sent, with a
+  `wire-sign-refused` line naming the reason: `unset`, a key form's refusal, `claims`, and for the
+  control plane `stream-unlisted` (a streamed call to a route `WIRE_UNSIGNED_ROUTES` does not list) or
+  `stream-meta` (a streamed upload whose metadata header does not name its size, tenant and scope). A
+  route the router cannot sign still goes with its legacy headers, as it always has.
+- **A W9 entry refuses version 1**, as `malformed` (the wire line's `reason`). In `dual` a valid shared
+  credential beside it still serves the request, as every refusal there does; in `signed-only` it is
+  the one refusal. An entry uploaded before W9 still reads both versions until its app is pushed
+  again. That admits nothing new, since no signer sends version 1, so no setting is given to such a
+  script and no walk is needed for it.
+- **The flip needs an entry that reads version 2.** A script whose record says `envelope: 1` is held
+  at `dual`, with why, until it is pushed again.
 
-  ```sh
-  pnpm wire-keys version2-preflight page-1.json page-2.json …
-  ```
+**Before a W9 router or control plane is deployed**, all of these, read right after a confirming pass:
 
-  It reads only those files: no network, no setting, no key. It exits 0 and says `activate` only for
-  a whole walk, every page read, from the start of the fleet to its end with no page missing or
-  repeated, judged against one confirming walk, with no `version2` blocker and every script known
-  and confirmed. Anything else exits 1 and prints each reason to hold: a file that is not a page, an
-  unknown or moved confirming walk, a v1-only, unknown or unconfirmed record, or no script at all.
-  Its answer is as of the records, like the report's, and it switches nothing on: setting the router
-  remains a person's step, and the router never reads the preflight. A script whose entry verifies version 1 only
-  refuses every version 2 envelope as malformed. In `dual` the call is then served on the shared
-  credential alone, counted `legacy-accepted` with the refusal's reason, so the receiver gets no
-  caller. In `signed-only` it is refused. Set `WIRE_SIGN` to `on` first, because version 2 with the
-  flag off refuses every peer call, relay and connector call.
-- **Revert.** Set the value to `1`, or delete it, and deploy the router. Nothing is stored about the
-  version, so this is always safe until version 1 is refused (K-66: a week with only version 2).
-- **The MCP line's caller row (#4159).** The router's `MCP_LINE_CALLER` makes a delivery on the
-  internal MCP line name its caller (K-66 amended, #4149). An entry built before the amendment
-  verifies version 2 and refuses that row as `caller`, which fails the delivery, so it waits until
-  every entry takes the row. The readiness report lists what blocks it under `mcpLineCaller`: every
-  `version2` blocker, and each script whose record does not say its entry admits the row. A fleet
-  walk changes no code, so only a new push clears one. Fold the same saved pages with the flag:
+1. Both signers have sent only version 2 for a week (K-66), or for the shorter time the owner agrees
+   to: no `envelope: 1` across the fleet's wire lines in that time, and **no envelope refused** in the
+   cutover window outside the noise of a client that sent nothing (an entry that cannot read a version
+   refuses it as `version` or `malformed`). Set `WIRE_CUTOVER_WINDOW_HOURS` to that time first, so the
+   report reads the counts over it.
+2. Every script verifies version 2. Save every page of the readiness report, in order, one file each
+   (the `curl` above, `> page-1.json`, then the same with each page's `next` as the `cursor`), then:
 
-  ```sh
-  pnpm wire-keys version2-preflight --mcp-line page-1.json page-2.json …
-  ```
+   ```sh
+   pnpm wire-keys version2-preflight page-1.json page-2.json …
+   pnpm wire-keys version2-preflight --mcp-line page-1.json page-2.json …
+   ```
 
-  It holds on a page saved before the report listed the row. Set it only after `activate`, with
-  version 2 already on; unset it to revert.
+   Each reads only those files: no network, no setting, no key. It exits 0 and recommends the deploy
+   only for a whole walk, every page read, from the start of the fleet to its end with no page missing
+   or repeated, judged against one confirming walk, with no blocker and every script known and
+   confirmed, and with each page's cutover counts read whole and unsampled and showing no refused
+   envelope (step 1's lines, as the records cannot show them). Anything else exits 1 and prints each reason to hold. The second answers for the MCP
+   line's caller row: an entry built before the amendment refuses that row as `caller`, and only a new
+   push clears one, since a walk changes no code. It holds on a page saved before the report listed
+   the row.
 
-## The control plane signing version 2
+**After both are deployed**, delete the four settings nothing reads (`wrangler secret delete`, on each
+worker and environment), so a later reader does not take them for switches.
 
-The control plane has its own `WIRE_SIGN_VERSION`, read the same way: exactly `2` signs version 2,
-anything else version 1, line for line as before (`packages/control-plane-api/src/platform-wire.ts`).
-No committed config and no env file carries it, and `secrets.mjs` does not push it.
-
-- **What it names.** Every call the control plane makes to a deployment names no caller and the actor
-  `platform`, K-66's `(platform, call)` row. A receiver reads that actor through `wireVerifiedCallerOf`.
-- **It never falls back**, as the router's does. A call it cannot sign as version 2 is refused, not
-  sent, with a `wire-sign-refused` line naming the reason: `unsigned` (its `WIRE_SIGN` is not `on`),
-  `unset`, a key form's refusal, `claims`, or `stream-unlisted` (a streamed call to a route
-  `WIRE_UNSIGNED_ROUTES` does not list), or `stream-meta` (a streamed upload whose metadata header
-  does not name its size, tenant and scope). A streamed upload is signed with a stream marker, as on
-  version 1 (RFC §3.6). Set `WIRE_SIGN` to `on` first, because version 2 with the flag off refuses every call the
-  control plane makes to a deployment.
-- **When.** On the same preflight as the router's, read right after a confirming pass.
-- **Revert.** Set the value to `1`, or delete it, and deploy the control plane.
-
-## Refusing version 1
-
-K-66 refuses version 1 once every signer has sent only version 2 for a week. A deployment refuses it
-when its upload gave it `SUBSTRAT_WIRE_ENVELOPE_MIN=2`: its entry then refuses a validly signed version
-1 envelope as `version` (the wire line's `reason`). In `dual` a valid shared credential beside it still
-serves the request, as every refusal there does; in `signed-only` it is the one refusal.
-
-- **The switch** is the control plane's `WIRE_ENVELOPE_MIN`. Exactly `2` has every upload, and the
-  fleet walk, give that setting to the deployments `WIRE_KEYS_ROLLOUT` gives lists to. Anything else,
-  unset included, gives nothing more, and the walk takes the setting back from a script that has it.
-  Each script's capability record says what it was given (`envelopeMin`), so after the setting moves
-  every record reads stale: an ordinary applied pass reaches every script, and the readiness report
-  names a script not yet given the new value as `stale`.
-  No committed config and no env file carries it, and `secrets.mjs` does not push it.
-- **When.** Both signers on version 2 for a week, which the wire lines show: no `envelope: 1` and no
-  `reason: version` (with the setting on) across the fleet. Then set it, deploy the control plane and
-  run a walk with its confirming pass, which brings every script there without uploading it again.
-- **An entry built before this ignores the setting** and keeps admitting version 1. The walk still
-  gives it the setting, so the script admits version 1 until its next upload carries the current entry.
-- **Revert.** Unset it, deploy the control plane and walk again: the walk withdraws the setting and
-  every script admits both versions.
+**Revert** is a rollback of the router or the control plane to the build before W9, with its settings
+still in place: delete them only once the W9 builds have run a day.
 
 ## The flip to signed-only
 

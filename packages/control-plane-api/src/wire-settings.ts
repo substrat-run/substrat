@@ -19,14 +19,11 @@
  * The walk is not run while a push or promote of the same vertical is in flight, and every walk ends
  * with a confirming pass, which is mandatory.
  */
-import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
+import { WIRE_AUDIENCE_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import { SCOPE_WORK_VERTICAL_BINDING } from '@substrat-run/kernel';
 
-/**
- * The settings the walk owns, and no other: the four K-58 gives, and the oldest envelope version
- * (K-66), which is wanted only while version 1 is refused, so a script without it already matches.
- */
-const WIRE_SETTING_NAMES: readonly string[] = Object.freeze([WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR, WIRE_ENVELOPE_MIN_VAR]);
+/** The settings the walk owns, and no other: the four K-58 gives. */
+const WIRE_SETTING_NAMES: readonly string[] = Object.freeze([WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR]);
 const OWNED = new Set(WIRE_SETTING_NAMES);
 
 /** Binding types whose values the endpoint never returns: carried by `keep_bindings`, never sent. */

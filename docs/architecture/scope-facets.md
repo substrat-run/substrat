@@ -468,7 +468,7 @@ call, which a cache would have to bound without letting a route outlive a move.
   (`SignedRelayProof`) to the supervisor of the scope the body names (`relaySigned`, through the
   host's `relaySignedLocal`). The supervisor verifies the router's signature itself
   (`admitSignedRelay`), with the router's keys and the deployment's audience from its own env, and
-  admits only a version 2 envelope (K-66) naming exactly its pinned tenant, its app and its own
+  admits only an envelope (K-66) naming exactly its pinned tenant, its app and its own
   scope, with the body's tenant, target and caller the signed lines. The envelope names no
   environment and the router relays between production installs only, so a supervisor serving a
   named environment refuses; today's scope supervisor has no record of its environment and serves
@@ -477,11 +477,11 @@ call, which a cache would have to bound without letting a route outlive a move.
   facet's), so a replay is refused. Admitted, the message goes to the broker bound as
   `SUBSTRAT_DELIVERY_BROKER` for the (tenant, app) the supervisor serves: the platform-supplied one,
   never a deployment's own `deliveryBroker`. The facet is not called. A signed envelope naming
-  another instance is refused, finally (`forbidden`). A relay with no signature, or only a version
-  1 one, says the router does not sign version 2 for this deployment yet, so it is refused for now
+  another instance is refused, finally (`forbidden`). A relay with no signature says
+  the router does not sign for this deployment (its `WIRE_SIGN` off), so it is refused for now
   (a 503 from the door: the supervisor throws, and the door answers any throw from it with a 503, since only an error's message crosses the hop) and the sending broker keeps it and retries, as it
   does for a scope no platform call has pinned yet. So turning the switch on before the router
-  signs version 2 (`WIRE_SIGN_VERSION`) holds messages back rather than dropping them.
+  signs holds messages back rather than dropping them.
 
   The other is a peer call: one app's call to an operation of another's in the same tenant, which
   the router signs for the target scope with the caller it took from its dispatch
@@ -489,13 +489,13 @@ call, which a cache would have to bound without letting a route outlive a move.
   hands the same proof on beside the call (`verticalInvokeLocal`'s `signedPeer`, a trailing argument
   of the scope's `invoke` that the scope itself never reads). Before the call reaches the facet, the
   supervisor verifies it with the same keys, audience and nonce store (`admitSignedPeer`). It admits
-  only a version 2 envelope the router signed, naming exactly its pinned tenant, its app and its own
+  only an envelope the router signed, naming exactly its pinned tenant, its app and its own
   scope, with the body's caller the signed one, and the call the script made (tenant,
   scope, caller, operation, idempotency key) the signed call. The caller may arrive in the spelling
   this app's `peers` declare (`peerCallerAt`). The facet then runs the signed body's operation and
   input, whatever input the script passed, and is never handed the proof. A refusal is the invoke's
   failure envelope, so its code crosses the hop. A call signed for another instance, or made other
-  than signed, is `forbidden`. One with no signature or only a version 1 one, one the platform
+  than signed, is `forbidden`. One with no signature, one the platform
   signed (the control plane's own peer call), and a call to a scope no platform call has pinned are
   `unavailable` for now. A call made for a person (`onBehalf`) is not checked here, and neither is a
   scope served as an object, which ignores the proof. Every other path, the control plane's calls
