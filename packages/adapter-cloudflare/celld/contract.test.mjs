@@ -18,7 +18,9 @@ function namespace(binding) {
           body: JSON.stringify({ binding, name, method, args: superjson.stringify(args) }),
         });
         if (!response.ok) throw new Error(`${binding}.${method}: ${await response.text()}`);
-        return superjson.parse(await response.text());
+        const reply = superjson.parse(await response.text());
+        if (reply.error !== undefined) throw new Error(reply.error);
+        return reply.result;
       },
     }),
   };

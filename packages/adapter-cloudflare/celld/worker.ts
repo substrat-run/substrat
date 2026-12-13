@@ -4,7 +4,8 @@ import { ScopeDO as Scope, ControlPlaneDO as ControlPlane } from '../test/worker
 // Keep optional arguments and payloads intact across both JSON hops (HTTP and celld RPC).
 async function invoke(target: object, method: string, args: string) {
   const methods = target as Record<string, (...args: unknown[]) => unknown>;
-  return superjson.stringify(await methods[method]!(...superjson.parse<unknown[]>(args)));
+  const result = await methods[method]!(...superjson.parse<unknown[]>(args));
+  return superjson.stringify({ result });
 }
 
 export class ScopeDO extends Scope {
@@ -23,14 +24,16 @@ interface Env {
 
 export default {
   async fetch(request: Request, env: Env) {
-    if (request.method !== 'POST' || request.headers.get('authorization') !== env.TOKEN) return new Response(null, { status: 403 });
+    if (request.method !== 'POST' || request.headers.get('authorization') !== env.TOKEN) {
+      return new Response(superjson.stringify({ error: 'Forbidden' }));
+    }
     const { binding, name, method, args } = await request.json<{
       binding: 'SCOPE' | 'CONTROL_PLANE'; name: string; method: string; args: string;
     }>();
     try {
       return new Response(await env[binding].getByName(name).contractCall(method, args));
     } catch (error) {
-      return new Response(error instanceof Error ? error.message : String(error), { status: 500 });
+      return new Response(superjson.stringify({ error: error instanceof Error ? error.message : String(error) }));
     }
   },
 };

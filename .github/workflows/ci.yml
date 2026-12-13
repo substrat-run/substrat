@@ -947,7 +947,22 @@ jobs:
         # The suite creates hundreds of independent SQLite stores, all disposable.
         env:
           TMPDIR: /dev/shm
-        run: NODE_OPTIONS="$(node tools/vitest/node-options.mjs)" pnpm --filter @substrat-run/adapter-cloudflare exec vitest run --config celld/vitest.config.mjs
+        run: |
+          export NODE_OPTIONS="$(node tools/vitest/node-options.mjs)"
+          suite() {
+            pnpm --filter @substrat-run/adapter-cloudflare exec vitest run --config celld/vitest.config.mjs --testNamePattern "$1"
+          }
+          # These store-heavy groups account for half the runtime. The complement
+          # always picks up new or renamed tests. Each process owns its celld node.
+          heavy='a version that strands people|one undecodable (intent|spine) row|the stored storage gauge|a copy never runs|the daily (meter snapshot|stale-scopes report)|snapshot retention'
+          suite "$heavy" &
+          first=$!
+          suite "^(?!.*($heavy))" &
+          second=$!
+          result=0
+          wait "$first" || result=1
+          wait "$second" || result=1
+          exit "$result"
 
   # The WooCommerce connector against a real store (#3136): WordPress and WooCommerce at pinned
   # versions in Docker (connectors/woocommerce/docker/), seeded with a small catalogue, two orders,
