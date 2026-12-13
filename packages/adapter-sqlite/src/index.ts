@@ -708,6 +708,7 @@ import {
   resolvePeerInstanceFrom,
   peerVerticalSpellings,
   peerBindingFor,
+  peerBindingGoneMessage,
   peerBindingHeldMessage,
   peerBindingWrite,
   contractListOf,
@@ -12846,7 +12847,7 @@ export class SqliteScopeHost implements ScopeHost {
           { vertical: input.vertical, keys: Object.keys(out) }, Object.keys(out).length);
         return out;
       },
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean; readonly people?: boolean }) => {
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean; readonly expectHeld?: boolean; readonly people?: boolean }) => {
         // Step 5b: the installs whose bound markers this write moves, converged once it commits.
         let touched: ScopeId[] = [];
         const out = this.directory.transaction(() => {
@@ -12873,6 +12874,9 @@ export class SqliteScopeHost implements ScopeHost {
           }
           const previous = write.held?.targetScopeId ?? null;
           if (how?.keepHeld && previous !== null && previous !== targetScopeId) throw substratError('conflict', peerBindingHeldMessage(previous));
+          if (how?.expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
+            throw substratError('conflict', peerBindingGoneMessage);
+          }
           // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
           const peopleBefore = write.held?.people === true ? 1 : null;
           const people = peopleColumnAfter(how?.people, peopleBefore);

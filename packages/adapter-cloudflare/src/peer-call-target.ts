@@ -8,6 +8,7 @@ import {
   isPrimaryScopeRow,
   peerBindingFor,
   peerVerticalSpellings,
+  peopleMasterAppIn,
   peopleMasterUnbound,
   type HeldPeerBinding,
   resolveNamedPeerScopeFrom,
@@ -147,6 +148,41 @@ function callerPeopleMaster(sql: SqlStorage, callerScopeId: string): string | nu
     }
   };
   return appDependenciesOf({ people: parsed(row?.people_json), dependencies: parsed(row?.dependencies_json) }).people?.master ?? null;
+}
+
+/**
+ * K-63: the app the caller takes its people from, as its master's name reaches it in `tenant`
+ * (`peopleMasterAppIn`), or null for none. Read only by a directory enforcing the people binding.
+ */
+function callerMasterApp(sql: SqlStorage, tenant: PeerTenant, callerScopeId: string): string | null {
+  const master = callerPeopleMaster(sql, callerScopeId);
+  if (!master) return null;
+  const rows = sql
+    .exec(
+      `SELECT scope_id, tenant_id, vertical, status, kind, forked_from, parent_scope_id, scope_type, created_at
+         FROM scopes WHERE tenant_id = ? AND vertical IN (SELECT value FROM json_each(?))`,
+      tenant.id,
+      JSON.stringify(peerVerticalSpellings(master, tenant.slug)),
+    )
+    .toArray() as unknown as Array<{
+      scope_id: string; tenant_id: string; vertical: string | null; status: string; kind: string | null;
+      forked_from: string | null; parent_scope_id: string | null; scope_type: string | null; created_at: string;
+    }>;
+  return peopleMasterAppIn(
+    rows.map((r) => ({
+      id: r.scope_id as ScopeId,
+      tenantId: r.tenant_id as TenantId,
+      vertical: r.vertical,
+      status: r.status as ScopeStatus,
+      kind: r.kind ?? '',
+      forkedFrom: (r.forked_from as ScopeId | null) ?? null,
+      parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
+      ...(r.scope_type ? { scopeType: r.scope_type } : {}),
+      createdAt: r.created_at,
+    })),
+    tenant,
+    master,
+  );
 }
 
 /** D-96: two apps of one owner, as the registry says it. No owner is the platform's, or a row from before the column: one owner with nothing. */
@@ -312,7 +348,13 @@ export function readPeerCallTarget(
   // the install a caller serves (D-96) is asked about a person by the serving rule, so neither is judged here.
   const masterUnbound = opts?.peopleMaster === true && answered.outcome === 'resolved' && answered.via !== 'serving' &&
     perEnvironment === null && caller !== undefined && caller.tenant_id === tenantId &&
-    peopleMasterUnbound(callerPeopleMaster(sql, callerScopeId), vertical, tenant.slug, binding);
+    // The app the call reached against the app the master's name reaches: two apps a tenant runs as `crm`
+    // and `<tenantSlug>/crm` are two apps, and only the master's is judged.
+    peopleMasterUnbound(
+      callerMasterApp(sql, tenant, callerScopeId),
+      candidates.find((r) => r.scope_id === answered.instance.scopeId)?.vertical ?? null,
+      binding,
+    );
   const resolution = masterUnbound ? { outcome: 'master-unbound' as const } : answered;
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
   // Never for a call that names a scope: a recording is the answer of no scope at all.

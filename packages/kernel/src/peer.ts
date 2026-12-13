@@ -379,21 +379,33 @@ export function peerBindingOf(
 }
 
 /**
- * K-63: whether a call to `vertical` is the caller's people master asked through a binding the tenant
- * did not make as one. `master` is the name the caller's running version takes its people from (null:
- * none); `binding` is the caller's row the name reaches (`peerBindingFor`), with its `people` record.
- * True only for a call to that master's app whose row is absent or does not record the tenant's choice:
- * a master the platform resolved by name, or a row an older write left, which the backfill records.
- * The refusal itself is the caller's to switch on (`PEOPLE_MASTER_BINDING=enforce`).
+ * K-63: the app a people master's name reaches in `tenant`, as a call by that name reaches it: the app
+ * registered as exactly that name where one is live, else the tenant's pinned `<tenantSlug>/<name>`
+ * where that is live, else the name itself. `scopes` are the tenant's scopes registered under a spelling
+ * of `master`. Two apps a tenant runs as `crm` and `<tenantSlug>/crm` are two apps, and only one of them
+ * is the master.
+ */
+export function peopleMasterAppIn(scopes: Iterable<VerticalInstanceCandidate>, tenant: PeerTenant, master: string): string {
+  const live = [...scopes].filter((s) => isPeerInstanceOf(s, tenant, master));
+  if (live.some((s) => s.vertical === master)) return master;
+  return live.find((s) => s.vertical !== null)?.vertical ?? master;
+}
+
+/**
+ * K-63: whether a call that reached the app `targetApp` (its registered name) is the caller's people
+ * master asked through a binding the tenant did not make as one. `masterApp` is the app the caller's
+ * running version takes its people from, as its name reaches it (`peopleMasterAppIn`; null: none);
+ * `binding` is the caller's row the call's name reaches (`peerBindingFor`), with its `people` record.
+ * True only for a call to that very app whose row is absent or does not record the tenant's choice: a
+ * master the platform resolved by name, or a row an older write left, which the backfill records. The
+ * refusal itself is the caller's to switch on (`PEOPLE_MASTER_BINDING=enforce`).
  */
 export function peopleMasterUnbound(
-  master: string | null | undefined,
-  vertical: string,
-  tenantSlug: string | null,
+  masterApp: string | null | undefined,
+  targetApp: string | null | undefined,
   binding: { readonly people?: boolean | number | null } | undefined,
 ): boolean {
-  // Either name may be the pinned `<tenantSlug>/<slug>` spelling of the other.
-  if (!master || !(samePeerVertical(master, vertical, tenantSlug) || samePeerVertical(vertical, master, tenantSlug))) return false;
+  if (!masterApp || masterApp !== targetApp) return false;
   return binding?.people !== true && binding?.people !== 1;
 }
 
@@ -974,6 +986,9 @@ export function peerBindingName(input: {
   if (asked !== undefined && (names.length === 0 || names.includes(asked))) return asked;
   return names.includes(app) ? app : (names[0] ?? app);
 }
+
+/** What a write that only changes a row it read (`setPeerBinding`'s `expectHeld`) is refused with when the row went. */
+export const peerBindingGoneMessage = 'this app holds no live binding to that install any more';
 
 /** What a write that may not move a binding (`setPeerBinding`'s `keepHeld`) is refused with. */
 export const peerBindingHeldMessage = (heldScopeId: string): string => `this app is already bound to ${heldScopeId}`;

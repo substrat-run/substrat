@@ -230,6 +230,7 @@ import {
   ulid,
   isPrimaryScopeRow,
   peerBindingFor,
+  peerBindingGoneMessage,
   peerBindingHeldMessage,
   peerBindingWrite,
   contractListOf,
@@ -5942,8 +5943,10 @@ export class ControlPlaneDO extends DurableObject {
     tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false,
     /** K-63: record the target as the caller's people master, take that off, or keep the row's (null). */
     people: boolean | null = null,
+    /** Change only the live row already naming `targetScopeId`; refuse (`conflict`) when it went. */
+    expectHeld = false,
   ): PeerBindingSet | Promise<PeerBindingSet> {
-    const judge = () => this.judgePeerBinding(tenantId, callerScopeId, vertical, targetScopeId, contracts, keepHeld, people ?? undefined);
+    const judge = () => this.judgePeerBinding(tenantId, callerScopeId, vertical, targetScopeId, contracts, keepHeld, people ?? undefined, expectHeld);
     if (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS)) {
       return this.scopeStep(tenantId, async () => {
         const { answer, write, rearm } = judge();
@@ -5960,6 +5963,7 @@ export class ControlPlaneDO extends DurableObject {
   private judgePeerBinding(
     tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null, keepHeld: boolean,
     people: boolean | undefined,
+    expectHeld = false,
   ): { answer: PeerBindingSet; write?: PeerBindingWrite; rearm?: (string | null)[] } {
     const refused = (code: 'not_found' | 'conflict', message: string) => ({ answer: { ok: false as const, code, message } });
     const caller = this.sql.exec(
@@ -5984,6 +5988,9 @@ export class ControlPlaneDO extends DurableObject {
     const previous = write.held?.target_scope_id ?? null;
     if (keepHeld && previous !== null && previous !== targetScopeId) {
       return refused('conflict', peerBindingHeldMessage(previous));
+    }
+    if (expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
+      return refused('conflict', peerBindingGoneMessage);
     }
     // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
     const peopleHeld = peopleColumnAfter(people, write.held?.people);

@@ -1173,6 +1173,8 @@ export const INDEX_VALUE_EXPORTS = [
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerBindingFor',
+  // K-63: what a binding write that only changes the live row it read (`expectHeld`) is refused with.
+  'peerBindingGoneMessage',
   'peerBindingHeldMessage',
   'peerBindingName',
   'peerBindingOf',
@@ -1186,6 +1188,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-63: the people-master record on a peer binding, written by both adapters' `setPeerBinding`, and the
   // rule an enforcing directory refuses an unbound master's call by (adapter-cloudflare's `readPeerCallTarget`).
   'peopleColumnAfter',
+  'peopleMasterAppIn',
   'peopleMasterUnbound',
   // #3108: the principal a persona is seated as in a deployed preview, stable across pushes.
   'personaPrincipal',

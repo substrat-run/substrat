@@ -733,8 +733,15 @@ export function verticalResolutionContractSuite(
       expect(await people()).toBeUndefined();
       await host.admin.setPeerBinding(staff, t, caller, slug, secondary, undefined, { people: true });
       await host.admin.setPeerBinding(staff, t, caller, slug, null);
+      // `expectHeld` changes only the live row it read: a row cleared meanwhile is not written back.
+      const mark = (target: ScopeId) => host.admin.setPeerBinding(staff, t, caller, slug, target, undefined, { keepHeld: true, expectHeld: true, people: true });
+      await expect(mark(primary)).rejects.toMatchObject({ code: 'conflict' });
+      expect(await host.admin.peerBinding(staff, t, caller, slug)).toBeUndefined();
       await host.admin.setPeerBinding(staff, t, caller, slug, primary);
       expect(await people()).toBeUndefined();
+      await expect(mark(secondary)).rejects.toMatchObject({ code: 'conflict' });
+      await expect(mark(primary)).resolves.toMatchObject({ changed: true });
+      expect(await people()).toBe(true);
       await host.admin.archiveScope(staff, t, caller);
     });
 

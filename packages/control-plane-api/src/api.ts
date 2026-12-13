@@ -19609,7 +19609,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      * `keepHeld`: the write may make a binding, never move one a write beside this one made. `people` (K-63):
      * the write records the target as the scope's people master.
      */
-    how?: { readonly keepHeld?: boolean; readonly people?: true },
+    how?: { readonly keepHeld?: boolean; readonly expectHeld?: true; readonly people?: true },
   ) => {
     const actor = c.get('actor');
     const operationId = ulid();
@@ -19974,8 +19974,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const failedText = (e: unknown) => (e instanceof ControlPlaneError ? e.message : 'the binding could not be written; see the admin log');
     const installs: PeopleBackfillEntry[] = [];
     for (const scope of page) {
-      // A child scope takes its people as its parent does; only an install holds the binding.
-      if (scope.parentScopeId != null) continue;
+      // A child scope takes its people as its parent does, and a preview or a fork is no install: only an
+      // install holds the binding (the directory refuses any other caller).
+      if (scope.parentScopeId != null || !isPrimaryScope(scope)) continue;
       const node = { tenantId: scope.tenantId, scopeId: scope.id };
       const plan = await planPeopleBinding(c.var.admin, actor, scope);
       if ('refused' in plan) continue; // only a choice is refused, and the backfill makes none
@@ -19994,8 +19995,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           installs.push({ ...node, outcome: 'would-mark', master: done.master, targetScopeId: done.targetScopeId });
           continue;
         }
-        // The row's own name and target: only the record changes, and `keepHeld` refuses a row moved meanwhile.
-        const marked = await auditedPeerBinding(c, scope.tenantId, scope.id, plan.unmarked, done.targetScopeId, undefined, { keepHeld: true, people: true });
+        // The row's own name and target: only the record changes. `expectHeld` refuses, in the write's own unit,
+        // a row moved, cleared or invalidated meanwhile, rather than writing one the tenant took away.
+        const marked = await auditedPeerBinding(c, scope.tenantId, scope.id, plan.unmarked, done.targetScopeId, undefined, { keepHeld: true, expectHeld: true, people: true });
         installs.push('error' in marked
           ? { ...node, outcome: 'failed', master: done.master, reason: failedText(marked.error) }
           : { ...node, outcome: 'marked', master: done.master, targetScopeId: done.targetScopeId });

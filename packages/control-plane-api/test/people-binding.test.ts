@@ -176,6 +176,15 @@ describe('the install binding a dependent to its master (K-63)', () => {
     await todo(several.t);
     await todo(several.t);
     const severalJot = await jot(several.t);
+    // A preview of Jot is no install: it holds no binding, and the backfill leaves it out.
+    const preview = scopeId.parse(ulid());
+    await host.provisionScope(staff, {
+      tenantId: single.t, scopeId: preview, kind: 'preview', slug: `jot--${preview.toLowerCase()}`, vertical: 'jot',
+      expiresAt: new Date(Date.now() + 72 * 3600_000).toISOString(),
+    });
+    await host.admin.activateScope(staff, single.t, preview);
+    // It runs the same Jot version as the install beside it, so only its being a preview keeps it out.
+    await host.admin.bindScopeVersion(staff, single.t, preview, (await host.admin.getScopeRecord(staff, single.t, singleJot))!.verticalVersionId!);
     const marked = await newTenant();
     const markedMaster = await todo(marked.t);
     const markedJot = await jot(marked.t);
@@ -206,9 +215,15 @@ describe('the install binding a dependent to its master (K-63)', () => {
       tenantTokenSecret: TENANT_SECRET,
       peopleBindingBackfill: 'on',
     });
-    const real = await backfill(switched, { dryRun: false, limit: 2 });
-    const next = await backfill(switched, { dryRun: false, limit: 2, cursor: (real.body as { nextCursor: string }).nextCursor });
-    expect({ ...outcomes(real.body), ...outcomes(next.body) }).toEqual({ [heldJot]: 'marked', [singleJot]: 'bound', [severalJot]: 'undecided', [markedJot]: 'current' });
+    // Every page of a real run, two installs at a time.
+    const seen: Record<string, string> = {};
+    let cursor: string | null = null;
+    do {
+      const page = await backfill(switched, { dryRun: false, limit: 2, ...(cursor ? { cursor } : {}) });
+      Object.assign(seen, outcomes(page.body));
+      cursor = (page.body as { nextCursor: string | null }).nextCursor;
+    } while (cursor);
+    expect(seen).toEqual({ [heldJot]: 'marked', [singleJot]: 'bound', [severalJot]: 'undecided', [markedJot]: 'current' });
     expect(await host.admin.peerBinding(staff, held.t, heldJot, 'todo')).toMatchObject({ targetScopeId: heldMaster, people: true });
     expect(await host.admin.peerBinding(staff, single.t, singleJot, 'todo')).toMatchObject({ targetScopeId: singleMaster, people: true });
     expect(await host.admin.peerBindings(staff, several.t, severalJot)).toEqual([]);

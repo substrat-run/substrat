@@ -512,6 +512,21 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
       bind(1);
       expect(read(true)).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
       expect(entry(true)).toMatchObject({ target: { scope_id: w.target } });
+      // A tenant running the master's app and its own pinned app of the same name runs two apps: a call to
+      // the pinned one is not a call to the master, though one name spells the other.
+      const slug = (sql.exec(`SELECT slug FROM tenants WHERE tenant_id = ?`, w.tenant).one() as { slug: string }).slug;
+      const pinnedApp = `${slug}/${w.to}`;
+      const pinned = ulid();
+      sql.exec(
+        `INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, vertical, vertical_version_id, serving_ref, created_at)
+         VALUES (?, ?, ?, 'install', 'S', ?, ?, ?, ?)`,
+        pinned, w.tenant, `s-${pinned.toLowerCase()}`, pinnedApp, `${w.to}-v1`, `${w.to}-serving`, LATER,
+      );
+      sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
+      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, pinnedApp, { peopleMaster: true }).row)
+        .toMatchObject({ outcome: 'resolved', target: { scope_id: pinned } });
+      expect(read(true)).toMatchObject({ outcome: 'master-unbound' });
+      sql.exec(`DELETE FROM scopes WHERE scope_id = ?`, pinned);
       // A caller that takes its people from nobody, or from another app, is not judged.
       sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
       for (const master of [null, 'elsewhere']) {
