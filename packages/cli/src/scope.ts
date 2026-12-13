@@ -431,7 +431,7 @@ export async function scopeStatus(opts: {
 /** #1756: the ack a move sends when asked, and a refusal's own words plus the apps it breaks. */
 const ackBody = (ackExportBreak?: boolean): ExportBreakAck =>
   ackExportBreak ? { acknowledge: { exportBreak: true } } : {};
-function refusalText(body: unknown, fallback: string): string {
+export function refusalText(body: unknown, fallback: string): string {
   const breaks = (body as { exportBreaks?: ExportBreaks } | null)?.exportBreaks;
   return (problemDetail(body) ?? fallback) + (breaks ? exportBreakListing(breaks) : '');
 }

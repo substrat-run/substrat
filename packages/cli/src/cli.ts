@@ -91,6 +91,7 @@ import { dataLossCheckRequired, formatDataLossCheck } from './data-loss-check.js
 import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
+import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
 import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
@@ -360,6 +361,16 @@ Usage:
   substrat versions <slug>                    list an app's versions + channels
   substrat installs <slug>                    list this workspace's installs of an app
                                               (directory status + served hostname; #424)
+  substrat install <slug> [--name <n>] [--config KEY=VALUE ...] [--people-master <scopeId>]
+                    [--host <scopeId>] [--use <contract>=<scopeId> ...] [--json]
+                                              install an app this workspace owns at its prod
+                                              version, as you: the owner seat waits for your
+                                              verified address. A choice the workspace leaves
+                                              open is refused, naming the flag that makes it
+  substrat update <slug|scopeId> [--snapshot] [--ack-export-break] [--json]
+                                              move an install to its app's prod version;
+                                              refused with the apps it would break unless
+                                              --ack-export-break
   substrat scope status <scopeId>             one scope's directory truth: status, bound
                                               version, serving script, role health
   substrat scope pull <scopeId> [--full] [--out <dir>]
@@ -1049,6 +1060,43 @@ async function cmdInstalls(): Promise<void> {
     defaultWorkspace(controlPlaneUrl),
   );
   await printInstalls(controlPlaneUrl, header, tenantId, slug);
+}
+
+/** `substrat install <slug>` (#4599): install an app the workspace owns, as the person signed in. */
+async function cmdInstall(): Promise<void> {
+  const slug = argv[1];
+  if (!slug || slug.startsWith('--')) {
+    console.error('usage: substrat install <slug> [--name <n>] [--config KEY=VALUE ...] [--people-master <scopeId>] [--host <scopeId>] [--use <contract>=<scopeId> ...] [--json] [--tenant <id-or-slug>]');
+    process.exit(1);
+  }
+  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  await installApp({
+    controlPlaneUrl, header, tenantId, slug,
+    name: optionValue('name'),
+    config: repeatedFlag('config'),
+    peopleMaster: optionValue('people-master'),
+    host: optionValue('host'),
+    use: repeatedFlag('use'),
+    json: argv.includes('--json'),
+  });
+}
+
+/** `substrat update <slug|scopeId>` (#4599): move an install to its app's current prod version. */
+async function cmdUpdate(): Promise<void> {
+  const target = argv[1];
+  if (!target || target.startsWith('--')) {
+    console.error('usage: substrat update <slug|scopeId> [--snapshot] [--ack-export-break] [--json] [--tenant <id-or-slug>]');
+    process.exit(1);
+  }
+  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  await updateInstall({
+    controlPlaneUrl, header, tenantId, target,
+    snapshot: argv.includes('--snapshot'),
+    ackExportBreak: argv.includes('--ack-export-break'),
+    json: argv.includes('--json'),
+  });
 }
 
 /** The slug a read-only command names: its first argument, else this project's (as `push` derives it). */
@@ -2433,6 +2481,10 @@ async function main(): Promise<void> {
       return cmdReview();
     case 'installs':
       return cmdInstalls();
+    case 'install':
+      return cmdInstall();
+    case 'update':
+      return cmdUpdate();
     case 'push':
       return cmdPush();
     case 'promote':
