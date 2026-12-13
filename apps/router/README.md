@@ -104,6 +104,28 @@ caches code per team, app, tenant and release with an empty environment and
 the installation's release restarts its facet on the next request while retaining
 the database. A switch during a call returns 503 so the caller can retry.
 
+### Auth-server and Meridian releases
+
+From `apps/router`, run `node scripts/build-region-apps.mjs` after the workspace
+build. Publish the contents of `.celld/releases/auth-server.txt` and
+`.celld/releases/meridian.txt` as release KV values using the corresponding app
+slugs and a fresh release ID. Only the region issuer build selects Better Auth's
+portable scrypt implementation (#4648).
+
+Each installed issuer runs the existing auth-server routes with its own
+`AuthServerDO` and signing secret. Meridian runs its generated HTTP entry with
+its scope and identity directory in the same installation's SQLite facet.
+It needs provisioned scope data and sign-in configuration. Publishing a bundle
+does not provision an installation. The region supplies neither a sweeper nor
+outbound access to an OIDC issuer.
+
+For a local check, run `node scripts/build-region-apps.mjs --smoke`, then
+`pnpm exec celld dev .celld/smoke`. In another terminal run
+`curl -fsS -X POST http://127.0.0.1:9876/smoke`. This separate test entry loads
+both bundles into disposable local KV, sets up and signs in to one issuer,
+checks that a second team still needs setup, and checks Meridian's refusal
+when sign-in is unconfigured. Never deploy the smoke entry.
+
 ## Adding a vertical
 
 One service binding in `wrangler.jsonc`, named `VERTICAL_<SLUG>` with dashes as
