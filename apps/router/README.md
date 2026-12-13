@@ -91,8 +91,9 @@ Publish these entries in order, using compact JSON arrays for the composite keys
 1. In `RELEASES`, store one bundled ES module as text at `["todo","r1"]` (app slug,
    immutable release ID). It must export a Durable Object class named `AppFacet`
    with a `fetch(request)` method. Never replace code under the same release ID.
-2. In `ROUTES`, set `install/["<tenant>","todo","<deployment-ref>"]` to
-   `{"team":"demo","release":"r1"}`. Keep the team stable across upgrades.
+2. In `ROUTES`, set `install/["<tenant>","todo","<scope>"]` to
+   `{"team":"demo","deploymentRef":"<deployment-ref>","release":"r1"}`. Update
+   this same key when the scope changes refs. Keep the team stable across upgrades.
 3. In `ROUTES`, publish the usual `RouteEntry` at `routeKvKey(hostname)` with that
    tenant, slug and dispatch ref. A serving route also needs its serving policy.
 

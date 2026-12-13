@@ -24,14 +24,14 @@ it('pins the supervisor and code to the installation and keeps the scope databas
   const tenant = '01JZ0000000000000000000001';
   const scope = '01JZ0000000000000000000002';
   const host = 'region.example.com';
-  const install = { team: 'demo', release: 'r1' };
+  const install = { team: 'demo', release: 'r1', deploymentRef: 'serving' };
   const rows = new Map<string, unknown>([
     [routeKvKey(host), {
       v: 1, tenant_id: tenant, scope_id: scope, vertical_slug: 'todo', surface: 'app',
       region: null, primary: true, scope_hostnames: [host],
       dispatch: { kind: 'version', ref: 'serving', outbound_json: null, calls_json: null, scope_stores_json: null },
     }],
-    [`install/${JSON.stringify([tenant, 'todo', 'serving'])}`, install],
+    [`install/${JSON.stringify([tenant, 'todo', scope])}`, install],
   ]);
   const abort = vi.fn();
   const facets = {
@@ -84,7 +84,7 @@ it('pins the supervisor and code to the installation and keeps the scope databas
 });
 
 it('keeps the release active until the last response chunk is delivered', async () => {
-  const install = { team: 'demo', release: 'r1' };
+  const install = { team: 'demo', release: 'r1', deploymentRef: 'serving' };
   const env = { ROUTES: { get: () => install } } as unknown as Parameters<typeof region.fetch>[1];
   const abort = vi.fn();
   const stream = new TransformStream<Uint8Array, Uint8Array>();
@@ -93,7 +93,7 @@ it('keeps the release active until the last response chunk is delivered', async 
   const ctx = { facets: { abort, get: () => facet } } as unknown as DurableObjectState;
   const supervisor = new AppSupervisor(ctx, env);
   const call = () => supervisor.fetch(new Request('https://region.example.com/', {
-    headers: { 'x-substrat-placement': JSON.stringify({ ...install, app: 'todo', tenant: 'a', scope: 's', deploymentRef: 'serving' }) },
+    headers: { 'x-substrat-placement': JSON.stringify({ ...install, app: 'todo', tenant: 'a', scope: 's' }) },
   }));
 
   const body = (await call()).text();
@@ -106,4 +106,27 @@ it('keeps the release active until the last response chunk is delivered', async 
   expect(await body).toBe('firstlast');
   expect((await call()).status).toBe(200);
   expect(abort).toHaveBeenCalledTimes(1);
+});
+
+it('refuses a delayed ref still installed for another scope, including on cold start', async () => {
+  const a = { team: 'demo', deploymentRef: 'A', release: 'r1' };
+  const b = { team: 'demo', deploymentRef: 'B', release: 'r2' };
+  const rows = new Map([
+    ['install/["tenant","todo","other"]', a],
+    ['install/["tenant","todo","moved"]', b],
+  ]);
+  const env = { ROUTES: { get: (key: string) => rows.get(key) } } as unknown as Parameters<typeof region.fetch>[1];
+  const abort = vi.fn();
+  const get = vi.fn(() => ({ fetch: () => new Response(null) }));
+  const ctx = { facets: { get, abort } } as unknown as DurableObjectState;
+  const supervisor = new AppSupervisor(ctx, env);
+  const call = (install: typeof a) => supervisor.fetch(new Request('https://region.example.com/', {
+    headers: { 'x-substrat-placement': JSON.stringify({ ...install, tenant: 'tenant', app: 'todo', scope: 'moved' }) },
+  }));
+
+  expect((await call({ ...a, release: b.release })).status).toBe(503);
+  expect((await call(b)).status).toBe(200);
+  expect((await call(a)).status).toBe(503);
+  expect(abort).not.toHaveBeenCalled();
+  expect(get).toHaveBeenCalledTimes(1);
 });

@@ -16,26 +16,28 @@ interface RegionEnv {
 interface Installation {
   team: string;
   release: string;
+  deploymentRef: string;
 }
 
 interface Placement extends Installation {
   tenant: string;
   app: string;
   scope: string;
-  deploymentRef: string;
 }
 
-function installation(routes: KVNamespace, tenant: string, app: string, deploymentRef: string) {
-  return routes.get<Installation>(`install/${JSON.stringify([tenant, app, deploymentRef])}`, 'json');
+// The scope owns one current installation. A ref may still serve other scopes after this one moves.
+function installation(routes: KVNamespace, tenant: string, app: string, scope: string) {
+  return routes.get<Installation>(`install/${JSON.stringify([tenant, app, scope])}`, 'json');
 }
 
 async function dispatch(env: RegionEnv, target: RouteTarget, request: Request): Promise<Response> {
   const { tenantId: tenant, verticalSlug: app, scopeId: scope, deploymentRef } = target;
   if (!app || !deploymentRef) return answerProblem(502, 'This application is not available.');
-  const install = await installation(env.ROUTES, tenant, app, deploymentRef);
+  const install = await installation(env.ROUTES, tenant, app, scope);
   if (typeof install?.team !== 'string' || !install.team || typeof install.release !== 'string' || !install.release) {
     return answerProblem(502, 'This application is not installed.');
   }
+  if (install.deploymentRef !== deploymentRef) return answerProblem(503, 'Application route changing. Retry shortly.');
   const { team, release } = install;
   const supervisor = env.APPS.getByName(JSON.stringify([team, app]));
   // celld 0.6.3 cannot carry a streaming request over a custom RPC. The router
@@ -60,9 +62,12 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     if (before?.id !== id) {
       // A delayed placement must not reopen an upgraded database under old code.
       // Check on cold start too. Another call may have switched or entered while KV answered.
-      const latest = await installation(this.env.ROUTES, tenant, app, deploymentRef);
+      const latest = await installation(this.env.ROUTES, tenant, app, scope);
       current = this.active.get(name);
-      if (latest?.team !== team || latest.release !== release || (current !== before && current?.id !== id)) {
+      if (
+        latest?.team !== team || latest.deploymentRef !== deploymentRef ||
+        latest.release !== release || (current !== before && current?.id !== id)
+      ) {
         return answerProblem(503, 'Application release changing. Retry shortly.');
       }
     }
