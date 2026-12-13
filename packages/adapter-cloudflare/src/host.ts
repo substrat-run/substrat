@@ -1299,6 +1299,7 @@ export interface ControlPlaneStub {
   readVersionMigrations(
     id: string,
   ): Promise<{ verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined>;
+  versionSummary(verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]>;
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
   admitVersion(id: string, audit: AdminEntry, review?: { digest: string }): Promise<void>;
@@ -10923,6 +10924,11 @@ export class CloudflareScopeHost implements ScopeHost {
         const stores = await this.directory('verticalScopeStores', verticalSlug);
         await this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
+      },
+      versionSummary: async (actor, verticalSlug) => {
+        const summary = await this.cp.versionSummary(verticalSlug);
+        await this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);
+        return summary;
       },
       listVersions: async (actor, verticalSlug: string, page) => {
         const rows = await this.cp.listVersions(verticalSlug, page);

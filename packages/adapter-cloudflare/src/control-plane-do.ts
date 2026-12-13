@@ -210,6 +210,7 @@ import {
   versionsAwaitDigest,
   deriveMigrationDigestsBatch,
   deriveVersionMigrationDigest,
+  versionSummary,
   writeVersionMigrations,
   type SystemSwitchRecordFilter,
   type SwitchKind,
@@ -6957,6 +6958,10 @@ export class ControlPlaneDO extends DurableObject {
     return armed(this.writeAndAudit(() => this.sql.exec(PENDING_COPY_KEEP_ALIVE_SQL,
       ...pendingCopyKeepAliveParams(expiresAt, tenantId, scopeId, status, expectedExpiresAt, moveId,
         now)).rowsWritten > 0, audit));
+  }
+
+  versionSummary(verticalSlug: string): { versionsTotal: number; gitRepo: string | null } {
+    return versionSummary(this.kernelSql, verticalSlug);
   }
 
   async listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]> {
