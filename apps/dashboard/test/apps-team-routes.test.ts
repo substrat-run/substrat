@@ -140,7 +140,7 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect(theirs.entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
   });
 
-  it('a plugin installed from the studio joins the list of the team that holds its store, once, and stays deleted (D-94, D-80)', async () => {
+  it('an install of the team’s own app made outside the dashboard joins its list, once, and stays deleted (D-94, #4599, D-80)', async () => {
     const install = async (slug: string, builtForScope?: string) => {
       const at = scopeId.parse(ulid());
       await host.admin.registerVertical(staff, { slug, name: 'Stickers', source: 'cli', ownerTenant: tenant, ...(builtForScope ? { builtForScope: scopeId.parse(builtForScope) } : {}) });
@@ -150,14 +150,20 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     };
     const plugin = await install('first/stickers', apps[0]);
     const other = await install('first/desk');
+    // An install of an app another team owns, which the dashboard did not make, is not this list's.
+    const foreign = scopeId.parse(ulid());
+    await host.admin.registerVertical(staff, { slug: 'elsewhere/board', name: 'Board', source: 'cli', ownerTenant: second });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: foreign, vertical: 'elsewhere/board' });
+    await host.admin.activateScope(staff, tenant, foreign);
     await host.admin.bindHostname(staff, { hostname: 'first-stickers.global.test', tenantId: tenant, scopeId: plugin, surface: 'app', region: null, canonical: true });
     await host.admin.setHostnameStatus(staff, 'first-stickers.global.test', 'active');
     const row = { app_scope_id: plugin, vertical_slug: 'first/stickers', name: 'Stickers', status: 'active', hostname: 'first-stickers.global.test', created_by: 'studio' };
     for (let load = 0; load < 2; load++) {
       const { entries } = await json(await get(`/api/teams/${tenant}/apps`));
       expect(entries.filter((a) => a.app_scope_id === plugin)).toEqual([expect.objectContaining(row)]);
-      // An install nobody made here, of an app built for no scope, is not the dashboard's to list.
-      expect(entries.some((a) => a.app_scope_id === other)).toBe(false);
+      // An install of another of the team's apps, made from the CLI (#4599), joins it too, under its scope's name.
+      expect(entries.filter((a) => a.app_scope_id === other)).toEqual([expect.objectContaining({ vertical_slug: 'first/desk', created_by: 'cli' })]);
+      expect(entries.some((a) => a.app_scope_id === foreign)).toBe(false);
     }
     expect((await json(await get(`/api/teams/${second}/apps`))).entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
 
