@@ -34,21 +34,62 @@ const auditOf = (tenantId: string, action: string) => ({
   id: ulid(), actor: 'staff:test', action, tenantId, scopeId: null, vertical: null, before: null, after: null, at: NOW,
 });
 
+/**
+ * The seeded tenant, backfilled, compared and cut over with every family, and the drop of its copy: every row
+ * of the tenant in every cut-over table, as the owner's step deletes them.
+ */
+async function cutOver() {
+  const directory = directoryOf();
+  const w = await runInDurableObject(directory, (_i, state) => {
+    const sql = state.storage.sql;
+    const w = seed(sql);
+    insertOf(sql, '_substrat_roles', { tenant_id: w.t, role_key: 'viewer', permissions: '["x:read"]', source: 'vertical', holder: 'person' });
+    insertOf(sql, '_substrat_entitlements', { tenant_id: w.t, entitlement_key: 'basic' });
+    sql.exec(`DELETE FROM directory_mirror_outbox`);
+    return w;
+  });
+  await verified(directory);
+  const flipped = await directory.cutOverTenantDirectory(w.t, 'on', 'staff:test');
+  if ('refused' in flipped) throw new Error(flipped.refused);
+  expect(flipped.row.tables).toEqual([...CUTOVER_TABLES]);
+
+  // The drop: every row of the tenant in every cut-over table, as the owner's step deletes them. A row
+  // owned through its connection or its scope is found through that parent's row, so the parents go last,
+  // and each table is held to losing exactly the rows it owned before anything was deleted. Until 3f's
+  // window ends, a write's fallback lands its row back here, so every check drops the copy again
+  // first: each runs with nothing of the tenant in the directory. Answers what is left of its tenant and scope rows.
+  const PARENTS = ['_substrat_connections', 'scopes'];
+  const tables = [...CUTOVER_TABLES.filter((t) => !PARENTS.includes(t)), ...PARENTS.filter((t) => CUTOVER_TABLES.includes(t))];
+  const dropCopy = async (first = false) => {
+    await directory.settleDirectoryCutover();
+    return runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      const count = (table: string, where = '1', binds: string[] = []) =>
+        Number(sql.exec(`SELECT COUNT(*) AS n FROM "${table}" AS t WHERE ${where}`, ...binds).one()['n']);
+      const plan = tables.flatMap((table) => {
+        const owned = mirrorOwnerRowsSql(table, 't', 'tenant');
+        if (!owned) return [];
+        const binds = Array<string>(owned.binds).fill(w.t);
+        return [{ table, where: owned.sql, binds, total: count(table), owned: count(table, owned.sql, binds) }];
+      });
+      if (first) {
+        // The seeded rows owned through a parent: a connection's state, a scope's receipt and its revision.
+        const ownedOf = (table: string) => plan.find((p) => p.table === table)?.owned;
+        expect([ownedOf('_substrat_connector_state'), ownedOf('scope_lifecycle_receipts'), ownedOf('lifecycle_revisions')]).toEqual([1, 1, 2]);
+      }
+      sql.exec(`INSERT INTO directory_mirror_cutover_applying (id) VALUES (1)`);
+      for (const p of plan) sql.exec(`DELETE FROM "${p.table}" AS t WHERE ${p.where}`, ...p.binds);
+      sql.exec(`DELETE FROM directory_mirror_cutover_applying`);
+      expect(Object.fromEntries(plan.map((p) => [p.table, count(p.table)]))).toEqual(Object.fromEntries(plan.map((p) => [p.table, p.total - p.owned])));
+      return { tenant: count('tenants', 'tenant_id = ?', [w.t]), scope: count('scopes', 'scope_id = ?', [w.scope]) };
+    });
+  };
+  return { directory, w, dropCopy };
+}
+
 describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
   it('a tenant cut over with every family reads and writes the same once the directory’s copy of it is gone', async () => {
-    const directory = directoryOf();
-    const w = await runInDurableObject(directory, (_i, state) => {
-      const sql = state.storage.sql;
-      const w = seed(sql);
-      insertOf(sql, '_substrat_roles', { tenant_id: w.t, role_key: 'viewer', permissions: '["x:read"]', source: 'vertical', holder: 'person' });
-      insertOf(sql, '_substrat_entitlements', { tenant_id: w.t, entitlement_key: 'basic' });
-      sql.exec(`DELETE FROM directory_mirror_outbox`);
-      return w;
-    });
-    await verified(directory);
-    const flipped = await directory.cutOverTenantDirectory(w.t, 'on', 'staff:test');
-    if ('refused' in flipped) throw new Error(flipped.refused);
-    expect(flipped.row.tables).toEqual([...CUTOVER_TABLES]);
+    const { directory, w, dropCopy } = await cutOver();
 
     const reads = () => Promise.all([
       directory.getTenant(w.t),
@@ -80,37 +121,6 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     expect(before[0]).toMatchObject({ id: w.t, status: 'active' });
     expect((before[15] as { tenants: unknown[]; scopes: unknown[] })).toMatchObject({ tenants: [{ tenant_id: w.t }], scopes: [{ tenant_id: w.t }] });
 
-    // The drop: every row of the tenant in every cut-over table, as the owner's step deletes them. A row
-    // owned through its connection or its scope is found through that parent's row, so the parents go last,
-    // and each table is held to losing exactly the rows it owned before anything was deleted. Until 3f's
-    // window ends, a write's fallback lands its row back here, so every check below drops the copy again
-    // first: each runs with nothing of the tenant in the directory. Answers what is left of its tenant and scope rows.
-    const PARENTS = ['_substrat_connections', 'scopes'];
-    const tables = [...CUTOVER_TABLES.filter((t) => !PARENTS.includes(t)), ...PARENTS.filter((t) => CUTOVER_TABLES.includes(t))];
-    const dropCopy = async (first = false) => {
-      await directory.settleDirectoryCutover();
-      return runInDurableObject(directory, (_i, state) => {
-        const sql = state.storage.sql;
-        const count = (table: string, where = '1', binds: string[] = []) =>
-          Number(sql.exec(`SELECT COUNT(*) AS n FROM "${table}" AS t WHERE ${where}`, ...binds).one()['n']);
-        const plan = tables.flatMap((table) => {
-          const owned = mirrorOwnerRowsSql(table, 't', 'tenant');
-          if (!owned) return [];
-          const binds = Array<string>(owned.binds).fill(w.t);
-          return [{ table, where: owned.sql, binds, total: count(table), owned: count(table, owned.sql, binds) }];
-        });
-        if (first) {
-          // The seeded rows owned through a parent: a connection's state, a scope's receipt and its revision.
-          const ownedOf = (table: string) => plan.find((p) => p.table === table)?.owned;
-          expect([ownedOf('_substrat_connector_state'), ownedOf('scope_lifecycle_receipts'), ownedOf('lifecycle_revisions')]).toEqual([1, 1, 2]);
-        }
-        sql.exec(`INSERT INTO directory_mirror_cutover_applying (id) VALUES (1)`);
-        for (const p of plan) sql.exec(`DELETE FROM "${p.table}" AS t WHERE ${p.where}`, ...p.binds);
-        sql.exec(`DELETE FROM directory_mirror_cutover_applying`);
-        expect(Object.fromEntries(plan.map((p) => [p.table, count(p.table)]))).toEqual(Object.fromEntries(plan.map((p) => [p.table, p.total - p.owned])));
-        return { tenant: count('tenants', 'tenant_id = ?', [w.t]), scope: count('scopes', 'scope_id = ?', [w.scope]) };
-      });
-    };
     expect(await dropCopy(true)).toEqual({ tenant: 0, scope: 0 });
     expect(await reads()).toEqual(before);
 
@@ -173,5 +183,62 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     });
     expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
     expect(await directory.beginScopeScriptReap(w.t, w.scope)).toBe('pending');
+  });
+  it('a cut-over tenant’s peers, environments, names and copy moves are judged on its object once the copy is gone', async () => {
+    const { directory, w, dropCopy } = await cutOver();
+    const [v1, v2] = [ulid(), ulid()];
+    // The versions an environment's serve is judged on are the directory's own, never a tenant's.
+    await runInDurableObject(directory, (_i, state) => {
+      for (const [id, migrations] of [[v1, 'm1'], [v2, 'm2']] as const) {
+        insertOf(state.storage.sql, 'vertical_versions', { id, vertical_slug: 'meridian', version: id, permission_digest: 'p1', migration_digest: migrations });
+      }
+    });
+    const record = (slug: string, kind: string, vertical: string) =>
+      ({ slug, kind, name: slug, vertical, storageShape: 'sqlite', jurisdiction: null, forkedFrom: null, forkedAt: null, expiresAt: null }) as never;
+    const [caller, target, preview, other] = [ulid(), ulid(), ulid(), ulid()];
+    for (const [id, slug, kind, vertical] of [
+      [caller, 'caller', 'app', 'meridian'], [target, 'target', 'app', 'todo'], [preview, 'meridian--staging', 'preview', 'meridian'], [other, 'other', 'app', 'meridian'],
+    ] as const) {
+      expect(await directory.provisionScope(w.t, id, record(slug, kind, vertical), NOW)).toBe(true);
+      expect(await directory.transitionScopeOrRefusal(w.t, id, ['provisioning'], 'active' as never, 'activate')).toMatchObject({ ok: true });
+    }
+
+    // A binding is judged on the object's scopes, and read and resolved there.
+    await dropCopy();
+    expect(await directory.setPeerBinding(w.t, ulid(), 'todo', target)).toMatchObject({ ok: false, code: 'not_found' });
+    await dropCopy();
+    expect(await directory.setPeerBinding(w.t, caller, 'todo', target)).toEqual({ ok: true, changed: true, previous: null });
+    await dropCopy();
+    expect(await directory.peerBinding(w.t, caller, 'todo')).toMatchObject({ target_scope_id: target });
+    expect(await directory.peerBindings(w.t, caller)).toMatchObject([{ vertical: 'todo', target_scope_id: target }]);
+    expect(await directory.resolvePeerInstance(w.t, caller, 'todo')).toMatchObject({ outcome: 'resolved', instance: { scopeId: target } });
+
+    // A name the tenant holds is not bound to another of its scopes: its holder is found in its object.
+    await dropCopy();
+    const bind = { hostname: w.hostname, tenantId: w.t, scopeId: other, surface: 'app', region: null, canonical: false, createdAt: NOW };
+    expect(await directory.reply('bindHostnameInDirectory', [bind as never, auditOf(w.t, 'bindHostname') as never])).toMatchObject({ failure: { code: 'conflict' } });
+
+    // An environment's serve, and the bind of its preview, are judged against what it serves, read in the object.
+    const input = { tenantId: w.t, vertical: 'meridian', name: 'staging' } as never;
+    const serving = (versionId: string) => ({ ref: 'script-staging', versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' }) as never;
+    await dropCopy();
+    expect(await directory.defineEnvironmentAndAudit(input, 'staff:test', auditOf(w.t, 'defineEnvironment') as never)).toMatchObject({ created: true });
+    await dropCopy();
+    expect(await directory.claimEnvironmentServe(input, 'claim-1', 60_000)).toBe(true);
+    await dropCopy();
+    expect(await directory.setEnvironmentServingAndAudit(input, serving(v1), null, auditOf(w.t, 'serveEnvironment') as never, 'claim-1')).toBe(true);
+    await dropCopy();
+    expect(await directory.reply('setEnvironmentServingAndAudit', [input, serving(v2), serving(v1), auditOf(w.t, 'serveEnvironment') as never, 'claim-1']))
+      .toMatchObject({ failure: { code: 'conflict' } });
+    await dropCopy();
+    expect(await directory.reply('bindScopeVersionJudged', [preview, v2, 'meridian', undefined, undefined, undefined, undefined, undefined, auditOf(w.t, 'bindScopeVersion') as never]))
+      .toMatchObject({ failure: { code: 'conflict' } });
+
+    // A bind that confirms a copy move is judged on the lease the object's ledger holds.
+    await dropCopy();
+    expect(await directory.recordScopeScriptCopy(w.t, other, 'script-1', 'move-1', 'source')).toBe('recorded');
+    await dropCopy();
+    expect(await directory.bindScopeVersion(other, 'v-2', 'meridian', undefined, undefined, { moveId: 'move-1', source: 'eligible' } as never, undefined, undefined, auditOf(w.t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
   });
 });

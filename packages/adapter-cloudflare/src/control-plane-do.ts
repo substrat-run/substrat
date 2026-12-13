@@ -119,7 +119,6 @@ import {
   PEER_BINDINGS_DDL,
   contractBindingTargetsIn,
   contractBindingsToIn,
-  contractsColumnAfter,
   type ContractBindingTo,
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
@@ -129,12 +128,12 @@ import {
   type EnvironmentSettingWrite,
   type SealedSecret,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
-  environmentPeerResolutionIn,
   environmentsOf,
   HOME_SCOPE_TYPE,
   homeScopeIn,
   secondHomeRefusal,
   environmentBindRefusalIn,
+  environmentCheckpointRefusal,
   environmentServedVersionIn,
   checkpointSideIn,
   scrubbedPeerRecordingOf,
@@ -228,16 +227,8 @@ import {
   DO_SQL_LIMITS,
   ulid,
   isPrimaryScopeRow,
-  peerBindingFor,
-  peerBindingHeldMessage,
-  peerBindingWrite,
-  contractListOf,
-  isBoundPeerTarget,
-  peerVerticalSpellings,
   type PeerTenant,
-  type VerticalInstanceCandidate,
   resolveVerticalInstanceFrom,
-  resolvePeerInstanceFrom,
   LEGACY_SCOPE_ROWS_BACKFILL,
   loadDirectoryDump,
   storesFencedRefusal,
@@ -399,6 +390,7 @@ import {
   backfillScopeCopyIn,
   claimExpiredScopeCopiesIn,
   confirmCopyMoveIn,
+  copyMoveLiveIn,
   listScopeCopiesIn,
   nextScopeCopyDueIn,
   recordScopeCopyIn,
@@ -421,6 +413,7 @@ import {
   type EnvironmentOp,
   type EnvironmentOpResult,
   type EnvironmentRead,
+  type PreviewServed,
 } from './directory-tenant-environments.js';
 import {
   auditedFindings,
@@ -465,14 +458,23 @@ import {
 import {
   claimServingCheckIn,
   invalidatePeerBindingsIn,
+  judgePeerBindingIn,
   PEER_BINDINGS,
+  peerBindingOfIn,
+  peerBindingsIn,
+  peerCandidatesIn,
+  peerTenantIn,
+  resolvePeerInstanceIn,
   TENANTS,
   writePeerBindingIn,
   writeServingHoldIn,
   writeServingNoticeIn,
   writeTenantNameIn,
   writeTenantStatusIn,
+  type PeerBindingJudgment,
+  type PeerBindingSet,
   type PeerBindingWrite,
+  type PeerRead,
   type ServingCheck,
   type TenantRowOp,
   type TenantRowOpResult,
@@ -686,10 +688,7 @@ export interface ServingHoldSet {
 
 export type ServingCheckClaim = { payer: string } & ServingCheck;
 
-/** What `setPeerBinding` answers; a refusal is data, with its code. */
-export type PeerBindingSet =
-  | { ok: true; changed: boolean; previous: string | null }
-  | { ok: false; code: 'not_found' | 'conflict'; message: string };
+export type { PeerBindingSet } from './directory-tenant-row.js';
 
 interface TenantRow {
   tenant_id: string;
@@ -5626,87 +5625,46 @@ export class ControlPlaneDO extends DurableObject {
    * cursor's producer), which keeps exact matching. A peer call's tenant-pinned spelling is
    * `resolvePeerInstance`'s and `peerCallTarget`'s (#2252).
    */
-  resolveVerticalInstance(tenantId: string, vertical: string): VerticalResolution {
+  resolveVerticalInstance(tenantId: string, vertical: string): VerticalResolution | Promise<VerticalResolution> {
+    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'vertical', vertical });
     const tenant: PeerTenant = { id: tenantId as TenantId, slug: null };
-    return resolveVerticalInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical);
+    return resolveVerticalInstanceFrom(peerCandidatesIn(this.sql, tenant, vertical), tenant, vertical);
   }
 
   /**
-   * Every scope of the tenant registered under a spelling of the peer name `vertical` in
-   * `tenant` (`peerVerticalSpellings`, #2252), for the kernel's resolvers to choose among.
+   * K-68 step 3f: whether a tenant's peer reads are its object's: its bindings (with its own row, the same
+   * family), the scopes they join and the environments a caller that is no install is answered per. Then
+   * none of them reads this directory's copy, which 3f drops.
    */
-  private peerCandidates(tenant: PeerTenant, vertical: string): VerticalInstanceCandidate[] {
-    const rows = this.sql.exec(
-      `SELECT scope_id, tenant_id, vertical, status, kind, forked_from, parent_scope_id, scope_type, created_at FROM scopes
-       WHERE tenant_id = ? AND vertical IN (SELECT value FROM json_each(?))`,
-      tenant.id, JSON.stringify(peerVerticalSpellings(vertical, tenant.slug)),
-    ).toArray() as unknown as {
-      scope_id: string; tenant_id: string; vertical: string | null; status: string;
-      kind: string | null; forked_from: string | null;
-      parent_scope_id: string | null; scope_type: string | null; created_at: string;
-    }[];
-    return rows.map((r) => ({
-      id: r.scope_id as ScopeId,
-      tenantId: r.tenant_id as TenantId,
-      vertical: r.vertical,
-      status: r.status as ScopeStatus,
-      kind: r.kind ?? '',
-      forkedFrom: (r.forked_from as ScopeId | null) ?? null,
-      parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
-      ...(r.scope_type ? { scopeType: r.scope_type } : {}),
-      createdAt: r.created_at,
-    }));
+  private peersCutOver(tenantId: string): boolean {
+    return (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS) ?? false) && this.scopesCutOver(tenantId) && this.environmentsCutOver(tenantId);
   }
 
-  /** The tenant a peer call is read in: the directory's own slug for it (#2252). */
-  private peerTenant(tenantId: string): PeerTenant {
-    return { id: tenantId as TenantId, slug: this.readTenant(tenantId)?.slug ?? null };
+  /** A peer read, in a cut-over tenant's object (`runPeerRead`). */
+  private peerRead<T>(tenantId: string, q: PeerRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'peerRead', q });
   }
 
   /** Binding is read at call execution, so a queued invoke follows the current explicit choice. */
   resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): PeerInstanceResolution | Promise<PeerInstanceResolution> {
-    return this.whenLevel(tenantId, () => this.resolvePeerInstanceHere(tenantId, callerScopeId, vertical));
-  }
-
-  private resolvePeerInstanceHere(tenantId: string, callerScopeId: string, vertical: string): PeerInstanceResolution {
-    const tenant = this.peerTenant(tenantId);
-    // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
-    const perEnvironment = environmentPeerResolutionIn(this.kernelSql, tenant, callerScopeId, vertical);
-    if (perEnvironment) return perEnvironment;
-    const candidates = this.peerCandidates(tenant, vertical);
-    const binding = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), candidates, tenant, vertical);
-    return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated, contractListOf(binding?.contracts).length > 0);
-  }
-
-  /** The caller's rows, as the kernel's name rule reads them. */
-  private heldPeerBindings(tenantId: string, callerScopeId: string) {
-    return this.peerBindingsHere(tenantId, callerScopeId).map((b) => ({ ...b, targetScopeId: b.target_scope_id, invalidated: b.invalidated === 1 }));
+    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'resolve', callerScopeId, vertical });
+    return this.whenLevel(tenantId, () => resolvePeerInstanceIn(this.sql, this.kernelSql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical));
   }
 
   /** The caller's row for the app `vertical` names, under whichever of the app's names it stands. */
   peerBinding(tenantId: string, callerScopeId: string, vertical: string) {
-    return this.whenLevel(tenantId, () => this.peerBindingHere(tenantId, callerScopeId, vertical));
-  }
-
-  private peerBindingHere(tenantId: string, callerScopeId: string, vertical: string) {
-    const tenant = this.peerTenant(tenantId);
-    const row = peerBindingFor(this.heldPeerBindings(tenantId, callerScopeId), this.peerCandidates(tenant, vertical), tenant, vertical);
-    return row && { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0, contracts: row.contracts };
+    if (this.peersCutOver(tenantId)) return this.peerRead<ReturnType<typeof peerBindingOfIn>>(tenantId, { kind: 'binding', callerScopeId, vertical });
+    return this.whenLevel(tenantId, () => peerBindingOfIn(this.sql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical));
   }
 
   peerBindings(tenantId: string, callerScopeId: string) {
-    return this.whenLevel(tenantId, () => this.peerBindingsHere(tenantId, callerScopeId));
-  }
-
-  private peerBindingsHere(tenantId: string, callerScopeId: string) {
-    return this.sql.exec(
-      'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
-      tenantId, callerScopeId,
-    ).toArray() as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
+    if (this.peersCutOver(tenantId)) return this.peerRead<ReturnType<typeof peerBindingsIn>>(tenantId, { kind: 'bindings', callerScopeId });
+    return this.whenLevel(tenantId, () => peerBindingsIn(this.sql, tenantId, callerScopeId));
   }
 
   /** App contracts step 5: the live contract bindings pointing at a scope, which its provision seats. */
   contractBindingsTo(tenantId: string, targetScopeId: string): ContractBindingTo[] | Promise<ContractBindingTo[]> {
+    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'contractsTo', targetScopeId });
     return this.whenLevel(tenantId, () => contractBindingsToIn(this.kernelSql, tenantId, targetScopeId));
   }
 
@@ -5745,10 +5703,12 @@ export class ControlPlaneDO extends DurableObject {
    */
   private environmentWrite<K extends EnvironmentOp['kind']>(
     tenantId: string, op: () => Extract<EnvironmentOp, { kind: K }>,
+    /** K-68 step 3f: the op as a cut-over tenant's is built, reading what it needs in its object; else `op`. */
+    inObject?: () => Promise<Extract<EnvironmentOp, { kind: K }>>,
   ): EnvironmentAnswers[K] | Promise<EnvironmentAnswers[K]> {
     if (this.environmentsCutOver(tenantId)) {
       return this.scopeStep(tenantId, async () => {
-        const { environment } = await this.directoryCutover!.scopeWrite<EnvironmentOpResult>(tenantId, { kind: 'environment', op: op() });
+        const { environment } = await this.directoryCutover!.scopeWrite<EnvironmentOpResult>(tenantId, { kind: 'environment', op: inObject ? await inObject() : op() });
         if ('refused' in environment) throw environmentRefusalError(environment.refused);
         return environment.answer as EnvironmentAnswers[K];
       });
@@ -5791,12 +5751,16 @@ export class ControlPlaneDO extends DurableObject {
     /** D-83 with K-65: a newer major's fresh script, and earlier majors whose scripts are gone. */
     change?: EnvironmentServeChange,
   ): boolean | Promise<boolean> {
-    return this.environmentWrite<'serving'>(input.tenantId, () => ({
-      kind: 'serving', input, next, expected, claim: claim ?? null, acknowledge: acknowledge ?? null, change: change ?? null,
-      digests: [next.versionId, environmentServedVersionIn(this.kernelSql, input)]
-        .flatMap((id) => (id === null ? [] : checkpointSideIn(this.kernelSql, id) ?? [])),
+    const op = (served: string | null) => ({
+      kind: 'serving' as const, input, next, expected, claim: claim ?? null, acknowledge: acknowledge ?? null, change: change ?? null,
+      digests: [next.versionId, served].flatMap((id) => (id === null ? [] : checkpointSideIn(this.kernelSql, id) ?? [])),
       audit: entryOf(audit),
-    }));
+    });
+    return this.environmentWrite<'serving'>(
+      input.tenantId, () => op(environmentServedVersionIn(this.kernelSql, input)),
+      // K-68 step 3f: what the environment serves is its object's; a version's checkpoints are this directory's.
+      async () => op(await this.environmentRead<string | null>(input.tenantId, { kind: 'servedVersion', vertical: input.vertical, name: input.name })),
+    );
   }
 
   /**
@@ -5912,16 +5876,20 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** D-93 Q4: what answers the scope's own connections' calls to `provider` (kernel `environmentRecordedConnectorIn`). */
-  recordedConnector(tenantId: TenantId, scopeId: string, provider: string): RecordedConnector | null {
+  recordedConnector(tenantId: TenantId, scopeId: string, provider: string): RecordedConnector | null | Promise<RecordedConnector | null> {
+    if (this.environmentsCutOver(tenantId)) return this.environmentRead(tenantId, { kind: 'recorded', scopeId, provider });
     return environmentRecordedConnectorIn(this.kernelSql, tenantId, scopeId, provider);
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
   setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false): PeerBindingSet | Promise<PeerBindingSet> {
-    const judge = () => this.judgePeerBinding(tenantId, callerScopeId, vertical, targetScopeId, contracts, keepHeld);
+    const judge = () => judgePeerBindingIn(this.sql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical, targetScopeId, contracts, keepHeld);
     if (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS)) {
       return this.scopeStep(tenantId, async () => {
-        const { answer, write, rearm } = judge();
+        // K-68 step 3f: judged on what the tenant's object holds, where its peer reads are its object's.
+        const { answer, write, rearm } = this.peersCutOver(tenantId)
+          ? await this.peerRead<PeerBindingJudgment>(tenantId, { kind: 'judge', callerScopeId, vertical, targetScopeId, contracts, keepHeld })
+          : judge();
         if (write) await this.tenantRowFirst(tenantId, { kind: 'peer', write });
         return rearm ? this.armingReconciles(answer, rearm) : answer;
       });
@@ -5929,45 +5897,6 @@ export class ControlPlaneDO extends DurableObject {
     const { answer, write, rearm } = judge();
     if (write) writePeerBindingIn({ sql: this.sql }, tenantId, write);
     return rearm ? this.armingReconciles(answer, rearm) : answer;
-  }
-
-  /** The endpoint checks, and the rows the write drops and puts; no `write` for a refusal or where nothing changes. */
-  private judgePeerBinding(
-    tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null, keepHeld: boolean,
-  ): { answer: PeerBindingSet; write?: PeerBindingWrite; rearm?: (string | null)[] } {
-    const refused = (code: 'not_found' | 'conflict', message: string) => ({ answer: { ok: false as const, code, message } });
-    const caller = this.sql.exec(
-      'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?', callerScopeId,
-    ).toArray()[0] as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
-    if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
-      return refused('not_found', 'calling app is not a live primary scope in this tenant');
-    }
-    const tenant = this.peerTenant(tenantId);
-    const scopes = this.peerCandidates(tenant, vertical);
-    const write = peerBindingWrite(this.heldPeerBindings(tenantId, callerScopeId), scopes, tenant, vertical, targetScopeId as ScopeId | null);
-    // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
-    const held = contractsColumnAfter(contracts, write.held?.contracts);
-    if (targetScopeId !== null) {
-      // The rule a call resolves the binding by, with the contracts the row will hold, so none is
-      // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
-      const target = scopes.find((s) => s.id === targetScopeId);
-      if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
-        return refused('not_found', 'target is not a live primary instance of this app in this tenant');
-      }
-    }
-    const previous = write.held?.target_scope_id ?? null;
-    if (keepHeld && previous !== null && previous !== targetScopeId) {
-      return refused('conflict', peerBindingHeldMessage(previous));
-    }
-    const changed = write.changed || (targetScopeId !== null && held !== (write.held?.contracts ?? null));
-    const put = changed && targetScopeId !== null ? { vertical, targetScopeId, contracts: held } : null;
-    // A contract binding moved: what the old target and the new one last delivered names another list.
-    const rearm = changed && (held !== null || !!write.held?.contracts) ? [previous, targetScopeId] : undefined;
-    return {
-      answer: { ok: true, changed, previous },
-      ...(put || write.drop.length > 0 ? { write: { callerScopeId, drop: [...write.drop], put } } : {}),
-      ...(rearm ? { rearm } : {}),
-    };
   }
 
   /**
@@ -6152,14 +6081,36 @@ export class ControlPlaneDO extends DurableObject {
    * wiped): it has released the name, so the rebind reclaims it. Answers the holder's row when it is another
    * tenant's, which a cut-over bind removes there first; a holder in the same tenant is replaced by the bind.
    */
-  private hostnameHolderToRelease(h: HostnameBind): HostnameRow | null {
-    const existing = this.readHostname(h.hostname);
+  private hostnameHolderToRelease(h: HostnameBind, judged?: { row: HostnameRow | null; holder: ScopeRow | undefined }): HostnameRow | null {
+    const existing = judged ? judged.row : this.readHostname(h.hostname);
     if (!existing || existing.scope_id === h.scopeId) return null;
-    const holder = readScopeRecordIn(this.sql, existing.tenant_id, existing.scope_id);
+    const holder = judged ? judged.holder : readScopeRecordIn(this.sql, existing.tenant_id, existing.scope_id);
     if (holder?.status !== 'archived' && holder?.status !== 'reaped') {
       throw substratError('conflict', `hostname '${h.hostname}' is already bound to another scope`);
     }
     return existing.tenant_id === h.tenantId ? null : existing;
+  }
+
+  /**
+   * K-68 step 3f: the name's row and its holder's scope, where they are held: this copy's row, else the binding
+   * tenant's own object where its bindings are cut over, else the object of the tenant the registry's claim
+   * names (a hostname is the registry's claim, the owner's 2026-12-10 answer), brought level first. The
+   * holder's scope is read where that tenant's scopes are. So a tenant whose copy is gone still holds its names.
+   */
+  private async hostnameRowJudged(h: HostnameBind): Promise<{ row: HostnameRow | null; holder: ScopeRow | undefined }> {
+    const inObject = (tenantId: string) => this.hostnamesCutOver(tenantId)
+      ? this.directoryCutover!.tupleRead<HostnameRow | null>(tenantId, { kind: 'hostnameRead', q: { kind: 'hostname', hostname: h.hostname } })
+      : Promise.resolve(null);
+    let row = this.readHostname(h.hostname) ?? await inObject(h.tenantId);
+    if (!row) {
+      const claim = await durableRegistryReads(this.env)?.hostnameClaim(h.hostname);
+      if (claim && claim.tenantId !== h.tenantId) {
+        await this.directoryCutover!.catchUpScopes(claim.tenantId);
+        row = await inObject(claim.tenantId);
+      }
+    }
+    if (!row || row.scope_id === h.scopeId) return { row: row ?? null, holder: undefined };
+    return { row, holder: await this.getScopeRecord(row.tenant_id, row.scope_id) };
   }
 
   /**
@@ -6192,7 +6143,8 @@ export class ControlPlaneDO extends DurableObject {
       // The binding tenant's scope, as its object holds it where its scopes are cut over (3f), else this copy,
       // level here (`scopeStep`): an unknown scope releases nothing.
       if (!(await this.getScopeRecord(h.tenantId, h.scopeId))) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
-      const release = this.hostnameHolderToRelease(h);
+      // K-68 step 3f: the holder found where its row is, so a copy that is gone hides no holder.
+      const release = this.hostnameHolderToRelease(h, await this.hostnameRowJudged(h));
       if (release) {
         const owner = { tenantId: release.tenant_id, scopeId: release.scope_id };
         if (this.hostnamesCutOver(release.tenant_id)) {
@@ -7123,7 +7075,14 @@ export class ControlPlaneDO extends DurableObject {
     // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
     // serves, in this write, so a push carried onto it before its first own-script serve is held to the
     // checkpoints too. Every bind is judged, whatever the caller sent: an older coordinator's sends none.
-    const judge = (tenantId: string | undefined) => {
+    const judge = (tenantId: string | undefined): void | Promise<void> => {
+      if (tenantId && this.scopesCutOver(tenantId) && this.environmentsCutOver(tenantId)) {
+        // K-68 step 3f: the environment the scope previews, and what it serves, are read in the tenant's object.
+        return this.environmentRead<PreviewServed | null>(tenantId, { kind: 'previewServed', scopeId }).then((preview) => {
+          const refusal = preview && this.environmentBindRefusalOf(preview, versionId, environmentAcknowledge);
+          if (refusal) throw refusal;
+        });
+      }
       const refusal = tenantId ? environmentBindRefusalIn(this.kernelSql, tenantId, scopeId, versionId, environmentAcknowledge) : null;
       if (refusal) throw refusal;
     };
@@ -7131,6 +7090,16 @@ export class ControlPlaneDO extends DurableObject {
       servingRef === undefined ? { versionId, vertical: verticalSlug } : { versionId, vertical: verticalSlug, servingRef },
       scopeId, { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit, judge,
     );
+  }
+
+  /**
+   * `environmentBindRefusalIn`'s second half, on the preview its first half read in a cut-over tenant's
+   * object: a version's checkpoints are this directory's.
+   */
+  private environmentBindRefusalOf(preview: PreviewServed, versionId: string, acknowledge: EnvironmentServeAcknowledgement | undefined): Error | null {
+    const incoming = checkpointSideIn(this.kernelSql, versionId);
+    if (preview.served === null || incoming === null) return null;
+    return environmentCheckpointRefusal(preview.env.name, checkpointSideIn(this.kernelSql, preview.served), incoming, acknowledge);
   }
 
   /** #2347: whether a lineage's serving script still runs the version a rebind was judged against. */
@@ -7150,8 +7119,11 @@ export class ControlPlaneDO extends DurableObject {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
       expectedServing?: ExpectedServing;
     }, audit?: AdminEntryInput,
-    /** Judged first, in the write's own transaction, with the scope's tenant: a throw refuses the move with nothing written. */
-    judge?: (tenantId: string | undefined) => void,
+    /**
+     * Judged first, in the write's own transaction, with the scope's tenant: a throw refuses the move with nothing
+     * written. A promise only for a tenant whose scopes are cut over, which is judged in a scope step.
+     */
+    judge?: (tenantId: string | undefined) => void | Promise<void>,
   ): Promise<boolean> {
     const cut = this.scopeCutOverTenant(scopeId, 'moveScopeRow', audit?.tenantId);
     if (cut !== null) return this.armingReconcile(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), scopeId, { wrote: (moved) => moved });
@@ -7205,21 +7177,20 @@ export class ControlPlaneDO extends DurableObject {
   private async moveScopeRowFirst(
     tenantId: string, set: ScopeMoveSet, scopeId: string,
     cond: { expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation; expectedServing?: ExpectedServing },
-    audit: AdminEntryInput | undefined, judge: ((tenantId: string | undefined) => void) | undefined,
+    audit: AdminEntryInput | undefined, judge: ((tenantId: string | undefined) => void | Promise<void>) | undefined,
   ): Promise<boolean> {
     const now = new Date().toISOString();
     const moved = await this.scopeStep(tenantId, async () => {
-      judge?.(tenantId);
-      if (cond.confirmMove !== undefined || cond.expectedServing !== undefined) {
-        const held = this.sql.exec(
-          `SELECT 1 FROM scopes WHERE scope_id = ?
-           ${cond.confirmMove === undefined ? '' : COPY_MOVE_LIVE_PREDICATE}
-           ${cond.expectedServing === undefined ? '' : SERVES_NOW_PREDICATE}`,
-          scopeId,
-          ...(cond.confirmMove === undefined ? [] : copyMoveLiveParams(cond.confirmMove, now)),
-          ...(cond.expectedServing === undefined ? [] : servesNowParams(cond.expectedServing)),
-        ).toArray().length > 0;
-        if (!held) return false;
+      await judge?.(tenantId);
+      // K-68 step 3f: each half where its rows are, never this directory's copy of the scope: the lineage's
+      // serving script on this directory's own `verticals`, the copy move's lease on the ledger that holds it.
+      // The scope itself is the object's compare-and-set's to find.
+      if (cond.expectedServing !== undefined && !this.servesNow(cond.expectedServing)) return false;
+      if (cond.confirmMove !== undefined) {
+        const live = this.copiesCutOver(tenantId)
+          ? await this.copyRead<boolean>(tenantId, { kind: 'moveLive', scopeId, moveId: cond.confirmMove.moveId, now })
+          : copyMoveLiveIn(this.sql, tenantId, scopeId, cond.confirmMove.moveId, now);
+        if (!live) return false;
       }
       // #4134: the version now served may still take a detached delivery's late write: the tenant's object
       // clears the recorded sign-in with the move, in its compare-and-set's transaction, so a refused move clears nothing.
