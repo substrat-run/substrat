@@ -505,6 +505,10 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
         expect(entry(true)).toBeNull();
       }
       expect(await decide(w.peer, w.to, read(true))).toMatchObject({ outcome: 'refused', code: 'conflict', message: expect.stringMatching(/people master/) });
+      // A call naming the master's scope (D-96) is told the same, not that no such scope exists.
+      const unbound = read(true);
+      const naming = createPeerCallResolver({ idFromName: () => 'id', get: () => ({ peerCallTarget: async () => unbound }) } as unknown as DurableObjectNamespace);
+      expect(await naming(w.peer, w.to, w.target)).toMatchObject({ outcome: 'refused', code: 'conflict', message: expect.stringMatching(/people master/) });
       bind(1);
       expect(read(true)).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
       expect(entry(true)).toMatchObject({ target: { scope_id: w.target } });
