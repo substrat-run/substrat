@@ -5361,8 +5361,9 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
  * Use the same capability decision before telling a scope live, holding intents or handing off its lake.
  * G (#3473): a retired drain holds every intent for the broker, whatever its age, so it is kept only for
  * a scope proven to hand its intents to one: a live production install whose running version carries the
- * platform's broker. Any other scope (a named environment, an issuer, a version without the broker, an
- * adapter never told `live`, a failed read) keeps the time-based hold, which is its only way to delivery.
+ * platform's broker. A named environment and an issuer stay live and keep the time-based hold, which is
+ * their only way to delivery. A production install whose version is not proven, or whose read failed, is
+ * not live at all: its mode is `off`, so the drain runs its intents with no hold.
  */
 export async function effectiveDeliveryOfScope(
   env: Env,
@@ -5385,7 +5386,7 @@ export async function effectiveDeliveryOfScope(
   const verdict: BrokerRetirementVerdict | null = eligible
     ? await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable')
     : null;
-  // H (#3473): a production scope the switch retires that keeps the hold is counted on the pass's
+  // H (#3473): a production scope the switch names whose retirement is withheld is counted on the pass's
   // line (`heldUnproven`), so the versions still owed a push are visible from the tail. An issuer is not.
   const held = selected.drainRetired && isPrimaryScope(rec) && verdict !== null && verdict !== 'exempt' ? { retirementHeld: true as const } : {};
   // The drain leaves a scope only where its version was recorded at push as one whose scopes hand a
