@@ -1,5 +1,29 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.265.0
+
+### Minor Changes
+
+- cd1a6f4: `HostAdmin.endImpersonation` takes the session's tenant (K-68): named, the hosted directory reads the session where that tenant's records are kept, and a session of another tenant is unknown. The dev connector paths name their connection's tenant on a bind, a sweep and a dispatch's recorded calls.
+- a60d8bf: A copy of another app's entity hears of every loss (K-75, #4511): a module's `withheld` handler is told of each withheld event of a type it imports, and every page of a list that declares `position: true` carries each row's newest number (`rowSequences`, `rowSequencesOf`).
+- fec2fdf: Reaps and every tenant's copy cleanup are the tenant's due-work alarm's wherever `TENANT_DUE_WORK` is bound (and, for copies, a script can be reached): `REAP_OWNER` and `SCOPE_COPY_OWNER` are gone, and `SCOPE_COPY_OWNER_TENANTS` / `SCOPE_COPY_OWNER_PROBE` now choose only which copies leave receipts (K-69).
+- d6160e2: The copy probe is retired (K-69, #3540): `scopeCopyOwnerTenants`, `scopeCopyProbeOf` and `scopeCopySelectorSeen` are no longer exported, and `ScopeCopyOwnerEnv` loses `SCOPE_COPY_OWNER_TENANTS` and `SCOPE_COPY_OWNER_PROBE`. Every tenant's copy cleanup runs from its own alarm, so they no longer choose anything.
+- e43f657: A call made for a person between two apps one owner holds may write in the app that owns its people (D-96): the directory reads both apps' owners from the registry, the peer read model carries the answer, the router marks such a call (`PEER_CALL_OWNER_HEADER`), and `workerDoor({ delegations })` holds the call to reads only without that mark.
+
+### Patch Changes
+
+- 69b75a8: A tenant cut over with every family now has its peer bindings and resolution, an environment's serve and its preview's bind, a hostname's holder, and a bind's copy move judged on its own directory object, so dropping the directory's copy of its rows leaves none of them judged on rows that are gone (K-68 step 3f).
+- 959171b: A tenant cut over with every family is judged, read and routed on its own directory object, so the directory's copy of its rows can be dropped (K-68 step 3f).
+- eba64a9: The router's read model keeps a cut-over tenant's routes once the directory's copy of its rows is gone, reading them from the tenant's own directory object instead of unpublishing them (K-68 step 3f).
+- b013781: A tenant created after the directory backfill finished can be cut over: its comparison counts it filled when it was created after every mirrored table was switched on (K-68).
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/contracts@0.259.0
+
 ## 0.264.0
 
 ### Patch Changes
