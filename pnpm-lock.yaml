@@ -2347,6 +2347,9 @@ importers:
       hono:
         specifier: ^4.13.13
         version: 4.13.24
+      superjson:
+        specifier: 2.2.6
+        version: 2.2.6
       typescript:
         specifier: 'catalog:'
         version: 7.0.2

@@ -74,6 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      celld: ${{ steps.corners.outputs.celld }}
       mtls_wasm: ${{ steps.corners.outputs.mtls_wasm }}
       woocommerce_live: ${{ steps.corners.outputs.woocommerce_live }}
       plugin_hooks: ${{ steps.corners.outputs.plugin_hooks }}
@@ -87,8 +88,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Which of the four jobs that test one corner of the repo this run needs: mtls-wasm,
-      # woocommerce-live, plugin-hooks and cold-app-build, each run only when its own files changed, and all four
+      # Which of the five jobs that test one corner of the repo this run needs: celld, mtls-wasm,
+      # woocommerce-live, plugin-hooks and cold-app-build, each run only when its own files changed, and all five
       # on a push to main. Decided here, not in each job, because a job skipped by its `if:` takes
       # no runner: each used to start on every PR to find out it had nothing to do, and so queued
       # for a runner three times a run (in a queue of ~20 runners, often for half an hour). First in
@@ -104,6 +105,7 @@ jobs:
           corner() {
             if [ "$changed" = '*' ] || grep -qE "$2" <<< "$changed"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
+          corner celld '^(apps/router/|packages/(adapter-cloudflare|contract-tests|contracts|kernel)/|demos/(auth-server|meridian)/region\.ts$|\.github/workflows/ci\.yml$)'
           corner mtls_wasm '^(apps/social-relay/mtls-wasm/|apps/social-relay/src/mtls-wasm/|tools/mtls-wasm-emit\.mjs$)'
           corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
@@ -919,6 +921,34 @@ jobs:
       - if: steps.toolchain.outputs.cache-hit != 'true'
         run: docker save -o "$RUNNER_TEMP/mtls-toolchain.tar" $(docker image ls --format '{{.Repository}}:{{.Tag}}' substrat-mtls-wasm)
 
+  celld:
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.celld == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install celld 0.6.3
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/denoland/celld/releases/download/v0.6.3/celld-x86_64-unknown-linux-gnu.gz -o celld.gz
+          echo '5084a083472cf036551a7eac63fa24d22bb9a56323c517f63205724c12783047  celld.gz' | sha256sum --check
+          gzip -d celld.gz
+          install -D -m 755 celld "$RUNNER_TEMP/celld-bin/celld"
+          echo "$RUNNER_TEMP/celld-bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter '@substrat-run/adapter-cloudflare^...' build
+      - name: Run the scope-host contract against celld dev
+        # The suite creates hundreds of independent SQLite stores, all disposable.
+        env:
+          TMPDIR: /dev/shm
+        run: NODE_OPTIONS="$(node tools/vitest/node-options.mjs)" pnpm --filter @substrat-run/adapter-cloudflare exec vitest run --config celld/vitest.config.mjs
+
   # The WooCommerce connector against a real store (#3136): WordPress and WooCommerce at pinned
   # versions in Docker (connectors/woocommerce/docker/), seeded with a small catalogue, two orders,
   # a Read API key and a Read/Write one with records of its own for the write-back case (#3136),
@@ -1021,12 +1051,12 @@ jobs:
 
   # The one verdict: green only when the checks, every shard and the Windows CLI suite
   # succeeded. A skipped or cancelled job is not a pass — with one exception, stated: a corner
-  # job (mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build) that checks' `corners` step said this run does
+  # job (celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build) that checks' `corners` step said this run does
   # not need is skipped by design, and counts as done. Only `false` excuses it; an answer that never
   # arrived does not. Named `test` because that is the job name deploy-test waits on and the one a
   # merge has always been judged by.
   test:
-    needs: [checks, test-shard, test-windows, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build]
+    needs: [checks, test-shard, test-windows, celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1083,6 +1113,8 @@ jobs:
           CHECKS: ${{ needs.checks.result }}
           SHARDS: ${{ needs.test-shard.result }}
           WINDOWS: ${{ needs.test-windows.result }}
+          CELLD: ${{ needs.celld.result }}
+          CELLD_NEEDED: ${{ needs.checks.outputs.celld }}
           MTLS_WASM: ${{ needs.mtls-wasm.result }}
           MTLS_WASM_NEEDED: ${{ needs.checks.outputs.mtls_wasm }}
           WOOCOMMERCE: ${{ needs.woocommerce-live.result }}
@@ -1092,9 +1124,10 @@ jobs:
           COLD_APP_BUILD: ${{ needs.cold-app-build.result }}
           COLD_APP_BUILD_NEEDED: ${{ needs.checks.outputs.cold_app_build }}
         run: |
-          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED)"
+          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, celld: $CELLD (needed: $CELLD_NEEDED), mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED)"
           corner() { [ "$1" = "success" ] || { [ "$1" = "skipped" ] && [ "$2" = "false" ]; }; }
           [ "$CHECKS" = "success" ] && [ "$SHARDS" = "success" ] && [ "$WINDOWS" = "success" ] \
+            && corner "$CELLD" "$CELLD_NEEDED" \
             && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED" \
             && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED"
 
