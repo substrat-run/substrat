@@ -1,9 +1,10 @@
 import { expect, it, vi } from 'vitest';
-import { RateLimitDO } from '../src/celld.js';
+import { routeKvKey } from '@substrat-run/adapter-cloudflare/routing';
+import region, { AppSupervisor, RateLimitDO } from '../src/region.js';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
-    constructor(readonly ctx: DurableObjectState) {}
+    constructor(readonly ctx: DurableObjectState, readonly env: unknown) {}
   },
 }));
 
@@ -17,4 +18,56 @@ it('counts and refuses requests synchronously without touching durable storage',
   const policy = { limit: 1, period: 60 };
   expect(counter.take(policy)).toEqual({ success: true });
   expect(counter.take(policy)).toEqual({ success: false });
+});
+
+it('pins the supervisor and code to the installation and keeps the scope database on upgrade', async () => {
+  const tenant = '01JZ0000000000000000000001';
+  const scope = '01JZ0000000000000000000002';
+  const host = 'region.example.com';
+  const install = { team: 'demo', release: 'r1' };
+  const rows = new Map<string, unknown>([
+    [routeKvKey(host), {
+      v: 1, tenant_id: tenant, scope_id: scope, vertical_slug: 'todo', surface: 'app',
+      region: null, primary: true, scope_hostnames: [host],
+      dispatch: { kind: 'version', ref: 'serving', outbound_json: null, calls_json: null, scope_stores_json: null },
+    }],
+    [`install/${JSON.stringify([tenant, 'todo', 'serving'])}`, install],
+  ]);
+  const abort = vi.fn();
+  const facets = {
+    abort,
+    get(name: string, start: () => void) {
+      expect(name).toBe(JSON.stringify([tenant, scope]));
+      start();
+      return { fetch: (req: Request) => Response.json(Object.fromEntries(req.headers)) };
+    },
+  };
+  const load = vi.fn((_id: string, _code: () => Promise<WorkerLoaderWorkerCode>) => ({
+    getDurableObjectClass: () => ({}),
+  }));
+  const getByName = vi.fn(() => supervisor);
+  const env = {
+    ROUTES: { get: (key: string) => rows.get(key) },
+    APPS: { getByName },
+    LOADER: { get: load },
+    RELEASES: { get: (key: string) => key },
+    ROUTER_SECRET: 'not-for-a-facet',
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const supervisor = new AppSupervisor({ facets } as unknown as DurableObjectState, env);
+  const call = () => region.fetch(new Request(`https://${host}/`, {
+    headers: { 'x-substrat-placement': 'spoof', 'x-substrat-tenant': 'spoof' },
+  }), env, {} as ExecutionContext);
+  const headers = await (await call()).json();
+  expect(headers).toHaveProperty('x-substrat-tenant', tenant);
+  expect(headers).not.toHaveProperty('x-substrat-placement');
+  expect(headers).not.toHaveProperty('x-substrat-router');
+  expect(getByName).toHaveBeenCalledWith(JSON.stringify(['demo', 'todo']));
+  install.release = 'r2';
+  await call();
+  expect(abort).toHaveBeenCalledWith(JSON.stringify([tenant, scope]), expect.any(Error));
+  expect(load.mock.calls.map(([id]) => id)).toEqual(['r1', 'r2'].map((r) => JSON.stringify(['demo', 'todo', tenant, r])));
+  const code = await load.mock.calls[1]![1]();
+  expect(code.modules[code.mainModule]).toBe(JSON.stringify(['todo', 'r2']));
+  expect(code.env).toEqual({});
+  expect(code.globalOutbound).toBeNull();
 });
