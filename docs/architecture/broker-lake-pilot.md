@@ -199,9 +199,13 @@ last:
    broker's next ask is answered `declined`, and the drain ships the scope again from its next
    run (the `*/15` pass, or the scope's own wake). Nothing is lost: an event either carries the
    stamp or is shipped by the drain, and the stamp is the ownership test.
-2. **Stop the broker being live** for the pair, if wanted: serve a version not recorded as handing
-   everything to the broker. The drain is the path for intents again at its next wake, and the
-   broker hands back what it owed.
+2. **Stop the broker being live**, if wanted: serve a version not recorded as handing everything
+   to the broker. This is not scoped to the pair. Serving moves the app's serving pointer, and every
+   scope on that serving script runs what the pointer names, in every tenant, so each of those
+   installs changes its running version and its broker mode with it. Before this step the owner
+   lists the other installs on the app's serving script and accepts the change for each. Step 1 is
+   the rollback scoped to the pair. Once a scope is no longer live, the drain is the path for its
+   intents again at its next wake, and the broker hands back what it owed.
 3. **Unbind the delivery-events stream**: a PR narrowing `BROKER_DELIVERY_LAKE_APPS` (or removing
    `BROKER_DELIVERY_LAKE_STREAM`), its release, then a serve of the app. Version scripts keep the
    binding until replaced or reaped. Clearing the list while the stream is set makes every app
