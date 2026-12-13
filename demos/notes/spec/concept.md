@@ -24,8 +24,9 @@ Todo table, and Todo cannot read a note.
 
 ## How a person gets in
 
-Notes declares that it calls Todo (`substrat.calls`), and Todo allowlists it as a peer for one
-operation: `todo/resolve-person`, the person contract (`identity.person@1`).
+Notes declares that it depends on Todo and takes its people from it (`substrat.dependencies`),
+and Todo allowlists it as a peer for one operation: `todo/resolve-person`, the person contract
+(`identity.person@1`).
 
 1. Somebody signs in to Notes at the shared issuer.
 2. Notes has not seen the login, so it asks Todo who it is.

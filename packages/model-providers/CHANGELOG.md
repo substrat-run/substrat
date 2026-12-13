@@ -1,5 +1,12 @@
 # @substrat-run/model-providers
 
+## 0.6.43
+
+### Patch Changes
+
+- Updated dependencies [1d8617a]
+  - @substrat-run/contracts@0.258.0
+
 ## 0.6.42
 
 ### Patch Changes

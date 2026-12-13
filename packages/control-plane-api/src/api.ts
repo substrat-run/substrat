@@ -1371,8 +1371,8 @@ export interface ControlPlaneApiOptions {
    * Target architecture §11: `'lake'` has a trace read take the trace's events from the lake by the
    * `trace_id` each carries (`sources.lake`), beside the invocations its log lines name, and without
    * them where they are gone or were not read. Only against an events table provisioned with that
-   * column, so the control plane sets it with `LAKE_EVENTS_TRACE_ID=on`, the setting that has the
-   * drain write the column. Off, the lake is read through the lines' invocations alone, as before.
+   * column, which every stream the control plane binds now is, so it always sets it. Off, the lake is
+   * read through the lines' invocations alone.
    */
   traceEvents?: 'lake';
   /**

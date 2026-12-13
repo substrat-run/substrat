@@ -7,6 +7,7 @@ export type {
   AuditLogFilter,
   ConsumerHandler,
   ImportHandler,
+  WithheldHandler,
   ExecutorDrainReport,
   ExecutorHandler,
   ExecutorOutcome,
@@ -842,7 +843,7 @@ export {
   type RoleState,
   type StoredRoles,
 } from './reserved-roles.js';
-export { ENTITY_SEQ_SQL, entitySeqParams } from './entity-seq.js';
+export { ENTITY_SEQ_SQL, entitySeqParams, rowSequencesOf } from './entity-seq.js';
 export { repointScopeGrants, type RepointSource } from './scope-repoint.js';
 export {
   OUTBOX_PRUNED_DDL,

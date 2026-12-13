@@ -122,10 +122,11 @@ pnpm add @substrat-run/adapter-cloudflare
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
   cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the
   heal used to make, and a scope's storage-gauge reading. A directory write arms it after commit,
-  and the pass still hands it what a missed handoff left. Each kind moves to it behind its own switch
-  (`REAP_OWNER`, `SCOPE_COPY_OWNER`, `HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, `LIFECYCLE_OWNER`,
-  `STORAGE_GAUGE_OWNER`, each `tenant` to move it), all unset by default, so the pass still does
-  that work.
+  and the pass still hands it what a missed handoff left. Reaps, copy cleanup, lifecycle deliveries
+  and gauge readings are the alarm's wherever the object is bound and the deployment can reach a
+  script: the pass no longer does them itself. A custom hostname's issuance and heal still move behind
+  their own switches (`HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, each `tenant` to move it), unset by
+  default.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket
