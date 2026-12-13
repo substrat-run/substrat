@@ -22,13 +22,17 @@ interface Placement extends Installation {
   tenant: string;
   app: string;
   scope: string;
+  deploymentRef: string;
+}
+
+function installation(routes: KVNamespace, tenant: string, app: string, deploymentRef: string) {
+  return routes.get<Installation>(`install/${JSON.stringify([tenant, app, deploymentRef])}`, 'json');
 }
 
 async function dispatch(env: RegionEnv, target: RouteTarget, request: Request): Promise<Response> {
   const { tenantId: tenant, verticalSlug: app, scopeId: scope, deploymentRef } = target;
   if (!app || !deploymentRef) return answerProblem(502, 'This application is not available.');
-  const key = JSON.stringify([tenant, app, deploymentRef]);
-  const install = await env.ROUTES.get<Installation>(`install/${key}`, 'json');
+  const install = await installation(env.ROUTES, tenant, app, deploymentRef);
   if (typeof install?.team !== 'string' || !install.team || typeof install.release !== 'string' || !install.release) {
     return answerProblem(502, 'This application is not installed.');
   }
@@ -36,7 +40,7 @@ async function dispatch(env: RegionEnv, target: RouteTarget, request: Request): 
   const supervisor = env.APPS.getByName(JSON.stringify([team, app]));
   // celld 0.6.3 cannot carry a streaming request over a custom RPC. The router
   // stripped the caller's x-substrat-* headers. Only this hop sees placement.
-  const placement: Placement = { team, app, tenant, scope, release };
+  const placement: Placement = { team, app, tenant, scope, release, deploymentRef };
   request.headers.set('x-substrat-placement', JSON.stringify(placement));
   return supervisor.fetch(request);
 }
@@ -46,18 +50,25 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
   private readonly active = new Map<string, { id: string; calls: number }>();
 
   override async fetch(request: Request): Promise<Response> {
-    const { team, app, tenant, scope, release } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
+    const { team, app, tenant, scope, release, deploymentRef } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
     const forwarded = new Request(request);
     forwarded.headers.delete('x-substrat-placement');
     const name = JSON.stringify([tenant, scope]);
     const id = JSON.stringify([team, app, tenant, release]);
-    let current = this.active.get(name);
-    if (current && current.id !== id) {
-      if (current.calls) return answerProblem(503, 'Application release changing. Retry shortly.');
-      this.ctx.facets.abort(name, new Error('Application release changed'));
-      current = undefined;
+    const before = this.active.get(name);
+    let current = before;
+    if (before?.id !== id) {
+      // A delayed placement must not reopen an upgraded database under old code.
+      // Check on cold start too. Another call may have switched or entered while KV answered.
+      const latest = await installation(this.env.ROUTES, tenant, app, deploymentRef);
+      current = this.active.get(name);
+      if (latest?.team !== team || latest.release !== release || (current !== before && current?.id !== id)) {
+        return answerProblem(503, 'Application release changing. Retry shortly.');
+      }
     }
-    if (!current) {
+    if (current?.id !== id) {
+      if (current?.calls) return answerProblem(503, 'Application release changing. Retry shortly.');
+      if (current) this.ctx.facets.abort(name, new Error('Application release changed'));
       current = { id, calls: 0 };
       this.active.set(name, current);
     }

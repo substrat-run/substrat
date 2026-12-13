@@ -45,7 +45,13 @@ it('pins the supervisor and code to the installation and keeps the scope databas
   const load = vi.fn((_id: string, _code: () => Promise<WorkerLoaderWorkerCode>) => ({
     getDurableObjectClass: () => ({}),
   }));
-  const getByName = vi.fn(() => supervisor);
+  let delayed: Request | undefined;
+  const getByName = vi.fn(() => ({
+    fetch(request: Request) {
+      delayed ??= request.clone();
+      return supervisor.fetch(request);
+    },
+  }));
   const env = {
     ROUTES: { get: (key: string) => rows.get(key) },
     APPS: { getByName },
@@ -63,7 +69,10 @@ it('pins the supervisor and code to the installation and keeps the scope databas
   expect(headers).not.toHaveProperty('x-substrat-router');
   expect(getByName).toHaveBeenCalledWith(JSON.stringify(['demo', 'todo']));
   install.release = 'r2';
-  await call();
+  expect((await call()).status).toBe(200);
+  // A second r1 request was routed before the upgrade but reaches the supervisor after r2 finished.
+  expect((await supervisor.fetch(delayed!)).status).toBe(503);
+  expect(abort).toHaveBeenCalledTimes(1);
   expect(abort).toHaveBeenCalledWith(JSON.stringify([tenant, scope]), expect.any(Error));
   expect(load.mock.calls.map(([id]) => id)).toEqual(['r1', 'r2'].map((r) => JSON.stringify(['demo', 'todo', tenant, r])));
   const code = await load.mock.calls[1]![1]();
