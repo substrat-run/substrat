@@ -6367,7 +6367,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/installs', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const request = appInstallRequest.safeParse(await c.req.json().catch(() => null));
-    if (!request.success) return refuse(c, 'validation_failed', 'vertical is required; name, config, peopleMaster, host and uses are optional');
+    if (!request.success) return refuse(c, 'validation_failed', 'the request names the app to install in `vertical`; name, config, peopleMaster, host and uses are optional');
     const as = await asPersonIn(c, tenantId);
     if (as instanceof Response) return as;
     // #3723: the owner seat is reserved for the address the person's issuer verified, and for no other.

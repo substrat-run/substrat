@@ -524,7 +524,7 @@ export async function updateOnPlane(
   ]);
   const prodVersionId = channels.find((ch) => ch.channel === 'prod')?.versionId;
   const label = (id: string | null | undefined): string | null => (id ? versions.find((v) => v.id === id)?.version ?? null : null);
-  if (!prodVersionId) throw new Error(`vertical '${input.verticalSlug}' has no prod version to update to`);
+  if (!prodVersionId) throw new Error(`app '${input.verticalSlug}' has no prod version to update to`);
   const to = label(prodVersionId);
   const from = label(boundVersionId);
   // Already current — nothing to rebind, and nothing worth an Activity entry.
