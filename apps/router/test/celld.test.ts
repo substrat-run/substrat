@@ -69,7 +69,9 @@ it('pins the supervisor and code to the installation and keeps the scope databas
   expect(headers).not.toHaveProperty('x-substrat-router');
   expect(getByName).toHaveBeenCalledWith(JSON.stringify(['demo', 'todo']));
   install.release = 'r2';
-  expect((await call()).status).toBe(200);
+  const upgraded = await call();
+  expect(upgraded.status).toBe(200);
+  await upgraded.text();
   // A second r1 request was routed before the upgrade but reaches the supervisor after r2 finished.
   expect((await supervisor.fetch(delayed!)).status).toBe(503);
   expect(abort).toHaveBeenCalledTimes(1);
@@ -79,4 +81,29 @@ it('pins the supervisor and code to the installation and keeps the scope databas
   expect(code.modules[code.mainModule]).toBe(JSON.stringify(['todo', 'r2']));
   expect(code.env).toEqual({});
   expect(code.globalOutbound).toBeNull();
+});
+
+it('keeps the release active until the last response chunk is delivered', async () => {
+  const install = { team: 'demo', release: 'r1' };
+  const env = { ROUTES: { get: () => install } } as unknown as Parameters<typeof region.fetch>[1];
+  const abort = vi.fn();
+  const stream = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = stream.writable.getWriter();
+  const facet = { fetch: () => new Response(install.release === 'r1' ? stream.readable : null) };
+  const ctx = { facets: { abort, get: () => facet } } as unknown as DurableObjectState;
+  const supervisor = new AppSupervisor(ctx, env);
+  const call = () => supervisor.fetch(new Request('https://region.example.com/', {
+    headers: { 'x-substrat-placement': JSON.stringify({ ...install, app: 'todo', tenant: 'a', scope: 's', deploymentRef: 'serving' }) },
+  }));
+
+  const body = (await call()).text();
+  await writer.write(new TextEncoder().encode('first'));
+  install.release = 'r2';
+  expect((await call()).status).toBe(503);
+  expect(abort).not.toHaveBeenCalled();
+  await writer.write(new TextEncoder().encode('last'));
+  await writer.close();
+  expect(await body).toBe('firstlast');
+  expect((await call()).status).toBe(200);
+  expect(abort).toHaveBeenCalledTimes(1);
 });

@@ -73,6 +73,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
       this.active.set(name, current);
     }
     current.calls++;
+    let streaming = false;
     try {
       const facet = this.ctx.facets.get(name, () => {
         const worker = this.env.LOADER.get(id, async () => {
@@ -88,9 +89,19 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
         });
         return { class: worker.getDurableObjectClass('AppFacet') };
       });
-      return await facet.fetch(forwarded);
+      const response = await facet.fetch(forwarded);
+      if (!response.body) return response;
+
+      // fetch resolves at headers. Keep the facet alive until the pipe finishes,
+      // including when the client cancels or the producer fails.
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const outgoing = new Response(readable, response);
+      const releaseCall = () => { current.calls--; };
+      void response.body.pipeTo(writable).then(releaseCall, releaseCall);
+      streaming = true;
+      return outgoing;
     } finally {
-      current.calls--;
+      if (!streaming) current.calls--;
     }
   }
 }
