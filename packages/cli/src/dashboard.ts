@@ -91,3 +91,28 @@ export async function readDashboard(opts: {
     );
   }
 }
+
+/**
+ * Each workspace's dashboard address (#4599): the dashboard's origin and the team segment its
+ * pages are addressed by (`https://app.substrat.net/<team>`), read from the team's own `about`
+ * route. The segment is the dashboard's, not the workspace slug the control plane answers, so
+ * it is read rather than derived. A team the dashboard does not answer for (none there yet, or
+ * a read that failed) maps to null; the reads run side by side.
+ */
+export async function dashboardTeams(opts: {
+  dashboardUrl: string;
+  bearerToken: string;
+  teamIds: readonly string[];
+  fetch?: Fetch;
+}): Promise<Map<string, string | null>> {
+  const origin = opts.dashboardUrl.replace(/\/+$/, '');
+  const read = async (teamId: string): Promise<[string, string | null]> => {
+    try {
+      const team = (await readDashboard({ ...opts, teamId, path: 'about' })) as { slug?: unknown };
+      return [teamId, typeof team?.slug === 'string' && team.slug ? `${origin}/${encodeURIComponent(team.slug)}` : null];
+    } catch {
+      return [teamId, null];
+    }
+  };
+  return new Map(await Promise.all(opts.teamIds.map(read)));
+}

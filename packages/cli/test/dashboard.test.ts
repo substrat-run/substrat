@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dashboardUrlFor, readDashboard, teamRoute } from '../src/dashboard.js';
+import { dashboardTeams, dashboardUrlFor, readDashboard, teamRoute } from '../src/dashboard.js';
 
 const TEAM = '01HZZZZZZZZZZZZZZZZZZZZZZZ';
 
@@ -50,5 +50,14 @@ describe('substrat dashboard', () => {
     await expect(
       readDashboard({ dashboardUrl: 'https://app.substrat.net', bearerToken: 'tok', teamId: TEAM, path: 'apps', fetch: answer(200, '<!doctype html>', 'text/html') }),
     ).rejects.toThrow(/got HTML, not JSON/);
+  });
+  it("prints each workspace's dashboard address from the team's own slug, and nothing for a team it cannot read (#4599)", async () => {
+    const OTHER = '01HYYYYYYYYYYYYYYYYYYYYYYY';
+    const fetch = (async (url: string | URL | Request) =>
+      String(url).includes(TEAM)
+        ? new Response(JSON.stringify({ id: TEAM, name: 'Acme', slug: 'acme-zzzzzz' }), { status: 200 })
+        : new Response('{"detail":"no such team"}', { status: 404 })) as typeof globalThis.fetch;
+    const teams = await dashboardTeams({ dashboardUrl: 'https://app.substrat.net/', bearerToken: 'tok', teamIds: [TEAM, OTHER], fetch });
+    expect([...teams]).toEqual([[TEAM, 'https://app.substrat.net/acme-zzzzzz'], [OTHER, null]]);
   });
 });

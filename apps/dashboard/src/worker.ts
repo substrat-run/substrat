@@ -5101,6 +5101,13 @@ async function businessVolumesIn({ c, host, node }: TeamContext, input: RouteInp
  * No markers. A push is a fact about a vertical's code and this chart draws installations
  * of several verticals at once; per-app deploy markers are their own read.
  */
+/** The team as its members see it: what `/api/me` lists for it, for one team (#4599). */
+async function teamIn({ host, node }: TeamContext) {
+  const team = await host.admin.getTenant(STAFF, node.tenantId);
+  if (!team) throw new HTTPException(404, { message: 'no such team' });
+  return { id: team.id, name: team.name, slug: team.slug };
+}
+
 async function teamTrafficIn({ c, host, node }: TeamContext, input: RouteInput<'dashboard/team-traffic'>) {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const apps = await allApps(dash);
@@ -6861,6 +6868,7 @@ const routeHandlers = {
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
   'dashboard/remove-app-hostname': async (ctx, { scopeId: app, hostname }) => removeAppHostnameIn(ctx, app, hostname),
+  'dashboard/get-team': async (ctx) => teamIn(ctx),
   'dashboard/list-members': async (ctx, page) => listMembersIn(ctx, listPageQuery.parse(page)),
   'dashboard/invite-member': async (ctx, body) => inviteMemberIn(ctx, body),
   'dashboard/resend-invite': async (ctx, { invitationId }) => resendInviteIn(ctx, invitationId),

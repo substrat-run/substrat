@@ -70,6 +70,7 @@ export function CreateApp({
   loadModelCatalog,
   loadPeopleChoices,
   loadContractChoices,
+  preselect,
 }: {
   /** A request, not an array (#3244): "Nothing is published" waits for an answer. */
   catalog: RequestState<CatalogEntry[]>;
@@ -86,13 +87,22 @@ export function CreateApp({
   loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>;
   /** App-contracts guard 2: what an install of the picked vertical would bind its contract uses to. */
   loadContractChoices?: (verticalSlug: string) => Promise<ContractChoices>;
+  /**
+   * The app `?app=<slug>` names (#4599): once the catalog answers with it installable, the page opens
+   * on its Configure step, and Back returns to the picker. A slug matches a catalog entry exactly, or
+   * the name after a team's `<team>/` prefix when only one entry has it; anything else shows the picker.
+   */
+  preselect?: string | null;
 }) {
-  const [source, setSource] = useState<Source | null>(null);
+  const [picked, setPicked] = useState<Source | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const wanted = picked || dismissed || !preselect ? undefined : preselectedIn(valueOr(catalog, []), preselect);
+  const source = picked ?? (wanted ? sourceOf(wanted) : null);
 
   if (!source) {
-    return <ChooseVertical catalog={catalog} onRetry={onRetryCatalog} onCancel={onCancel} onPick={setSource} />;
+    return <ChooseVertical catalog={catalog} onRetry={onRetryCatalog} onCancel={onCancel} onPick={setPicked} />;
   }
-  return <Configure source={source} teamName={teamName} authServers={authServers} onBack={() => setSource(null)} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} disabled={valueOr(catalog, []).length === 0} />;
+  return <Configure key={source.verticalSlug} source={source} teamName={teamName} authServers={authServers} onBack={() => { setPicked(null); setDismissed(true); }} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} disabled={valueOr(catalog, []).length === 0} />;
 }
 
 function Stepper({ step }: { step: 1 | 2 }) {
@@ -141,6 +151,31 @@ function CatalogSkeleton() {
   );
 }
 
+/** What the Configure step is opened with for one catalog entry. */
+function sourceOf(entry: CatalogEntry): Source {
+  const meta = verticalMeta(entry.slug);
+  return {
+    title: entry.name,
+    engineLine: `${meta.label} · installed as your instance`,
+    accent: meta.accent,
+    defaultName: entry.name,
+    verticalSlug: entry.slug,
+    envSpec: entry.envSpec ?? [],
+    provides: entry.provides ?? [],
+    requires: entry.requires ?? [],
+  };
+}
+
+/** The installable entry `?app=<slug>` names: the exact slug, else one owned `<team>/<slug>`. */
+export function preselectedIn(entries: readonly CatalogEntry[], slug: string): CatalogEntry | undefined {
+  const exact = entries.find((e) => e.slug === slug);
+  const match = exact ?? (() => {
+    const tail = entries.filter((e) => e.slug.endsWith(`/${slug}`));
+    return tail.length === 1 ? tail[0] : undefined;
+  })();
+  return match?.installable ? match : undefined;
+}
+
 function VerticalRow({ entry, onPick }: { entry: CatalogEntry; onPick: (s: Source) => void }) {
   const meta = verticalMeta(entry.slug);
   // An owned vertical shows its visibility; a not-yet-promoted one can't be installed
@@ -164,18 +199,7 @@ function VerticalRow({ entry, onPick }: { entry: CatalogEntry; onPick: (s: Sourc
         variant="secondary"
         size="sm"
         disabled={!entry.installable}
-        onClick={() =>
-          onPick({
-            title: entry.name,
-            engineLine: `${meta.label} · installed as your instance`,
-            accent: meta.accent,
-            defaultName: entry.name,
-            verticalSlug: entry.slug,
-            envSpec: entry.envSpec ?? [],
-            provides: entry.provides ?? [],
-            requires: entry.requires ?? [],
-          })
-        }
+        onClick={() => onPick(sourceOf(entry))}
       >
         Install
       </Button>
