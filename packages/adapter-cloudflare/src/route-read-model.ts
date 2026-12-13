@@ -170,6 +170,8 @@ export interface PeerCallEntry {
   caller_tenant_slug: string | null;
   /** D-88: when the tenant's serving hold lapses. Present only while one is written, as a route's `held_until`. */
   caller_held_until?: string;
+  /** D-96: the registry says one owner holds the caller's app and the target's. Present only when it does. */
+  one_owner?: true;
   target: {
     scope_id: string;
     tenant_id: string;
@@ -254,6 +256,8 @@ export function assemblePeerCallRow(
     },
     outcome: 'resolved',
     count: 0,
+    // Only `true` widens a person's call: any other value in an entry is no answer.
+    ...(entry.one_owner === true ? { oneOwner: true as const } : {}),
     target: {
       scope_id: entry.target.scope_id,
       tenant_id: entry.target.tenant_id,

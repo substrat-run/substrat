@@ -148,72 +148,19 @@ export function reconcileOwnedByTenant(env: ReconcileOwnerEnv): boolean {
 /** The bindings that decide who runs a tenant's copy cleanup ({@link scopeCopyOwnedByTenant}). */
 export interface ScopeCopyOwnerEnv {
   TENANT_DUE_WORK?: unknown;
-  /** `'tenant'`: every tenant's copy cleanup runs from its own alarm, and the pass only hands it over. */
-  SCOPE_COPY_OWNER?: string;
-  /**
-   * #3540's probe: the tenant ids, separated by commas or whitespace, whose copy cleanup runs from
-   * their own alarm while `SCOPE_COPY_OWNER` is unset. Exact ids, no pattern. Unset or empty, nothing
-   * changes. The pass's own copy sweep keeps running over every tenant, these included: it is their
-   * fallback, and the receipts say which of the two settled each copy.
-   */
-  SCOPE_COPY_OWNER_TENANTS?: string;
-  /** One `tenantId:scopeId` pair for a scoped copy alarm probe, unset by default. */
-  SCOPE_COPY_OWNER_PROBE?: string;
   DISPATCH?: unknown;
   PLATFORM_SECRET?: string;
 }
 
-/** The tenant ids `SCOPE_COPY_OWNER_TENANTS` names (empty when unset). */
-export function scopeCopyOwnerTenants(raw: string | undefined): ReadonlySet<string> {
-  return new Set((raw ?? '').split(/[\s,]+/).filter((id) => id.length > 0));
-}
-
 /**
- * Whether `tenantId`'s copy cleanup runs from its tenant's alarm (K-69, #3540): for every tenant
- * under `SCOPE_COPY_OWNER=tenant`, or for a tenant `SCOPE_COPY_OWNER_TENANTS` names. Either way it
- * needs the due-work objects and a way to reach a script (`DISPATCH`, `PLATFORM_SECRET`). The one
- * rule the directory's handoff, the pass and the tenant's object all read, so they cannot disagree.
+ * Whether `tenantId`'s copy cleanup runs from its tenant's alarm (K-69, #3540): for every tenant,
+ * wherever the due-work objects are bound and a script can be reached (`DISPATCH`, `PLATFORM_SECRET`).
+ * The one rule the directory's handoff, the pass and the tenant's object all read, so they cannot
+ * disagree. It had a switch (`SCOPE_COPY_OWNER`) and a probe of one tenant or scope until it was on for
+ * every tenant; `tenantId` is kept so a caller still asks about the tenant it holds.
  */
-export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, tenantId: string): boolean {
-  if (!env.TENANT_DUE_WORK || !env.DISPATCH || !env.PLATFORM_SECRET) return false;
-  return env.SCOPE_COPY_OWNER === 'tenant' || scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
-}
-
-/** The exact isolated copy probe. Missing wiring or a malformed pair leaves it off. */
-export function scopeCopyProbeOf(env: ScopeCopyOwnerEnv): { tenantId: TenantId; scopeId: ScopeId; unit: string } | undefined {
-  if (!env.TENANT_DUE_WORK || !env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
-  const pair = env.SCOPE_COPY_OWNER_PROBE?.trim().split(':');
-  if (pair?.length !== 2) return undefined;
-  const tenant = tenantId.safeParse(pair[0]);
-  const scope = scopeId.safeParse(pair[1]);
-  return tenant.success && scope.success ? { tenantId: tenant.data, scopeId: scope.data, unit: `scope:${scope.data}` } : undefined;
-}
-
-/**
- * What one object makes of the copy selectors for a tenant's copy (#3540), for the line a copy handoff
- * writes:
- * - `names`: whether a selector names this tenant (`SCOPE_COPY_OWNER_TENANTS`, or a probe pair
- *   that parses). The lines are written only then, so a fleet with no selector writes nothing.
- * - `via`: whose the copy is.
- * - `probe`: the probe as this object sees it (`unset`; `unusable`, a pair that does not parse or
- *   wiring that is missing; `elsewhere`; `here`).
- * - `named`: how many tenants are named.
- * It describes the setting's shape and never its value. `scope` absent judges the tenant alone, as a
- * tenant-wide unit does.
- */
-export function scopeCopySelectorSeen(env: ScopeCopyOwnerEnv, tenant: string, scope?: string): {
-  names: boolean;
-  via: 'owned' | 'probe' | 'none';
-  probe: 'unset' | 'unusable' | 'elsewhere' | 'here';
-  named: number;
-} {
-  const pair = scopeCopyProbeOf(env);
-  const tenants = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS);
-  const probe = !env.SCOPE_COPY_OWNER_PROBE?.trim() ? 'unset'
-    : !pair ? 'unusable'
-      : pair.tenantId === tenant && (scope === undefined || pair.scopeId === scope) ? 'here' : 'elsewhere';
-  const via = scopeCopyOwnedByTenant(env, tenant) ? 'owned' : probe === 'here' ? 'probe' : 'none';
-  return { names: tenants.has(tenant) || pair?.tenantId === tenant, via, probe, named: tenants.size };
+export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, _tenantId: string): boolean {
+  return !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.PLATFORM_SECRET;
 }
 
 /** How far past its time a row may be before the check calls it overdue: K-69's hour. */

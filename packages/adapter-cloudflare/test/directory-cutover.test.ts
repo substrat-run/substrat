@@ -1231,10 +1231,12 @@ describe('directory cut-over, connection grants (K-68 step 3e)', () => {
 
     // Refused as the directory refuses, writing nothing: a scope running another vertical, another tenant's connection, an unknown scope.
     const before = await grantsIn(tenantObject(t), t);
-    // The scope's vertical is read here, from the directory's copy (the scopes are the ninth family's: planted past its trigger).
-    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = 'other' WHERE scope_id = ?`, world.scope));
+    // The scope's vertical is read from the tenant's object, whose scopes are the ninth family's (K-68 step 3f).
+    const planted = (vertical: string) =>
+      runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`UPDATE scopes SET vertical = ? WHERE scope_id = ?`, vertical, world.scope));
+    await planted('other');
     await expect(() => directory.grantConnectionInDirectory({ ...scopeGrant(world, world.connection), permission: 'tickets:write' }, entry(t, 'grantToConnection') as never)).rejects.toThrow(/runs 'other'/);
-    await asFallback(directory, (sql) => sql.exec(`UPDATE scopes SET vertical = 'meridian' WHERE scope_id = ?`, world.scope));
+    await planted('meridian');
     await expect(() => directory.grantConnectionInDirectory(tenantGrant(world, THEIRS, 'tickets:read'), entry(t, 'grantToConnection') as never)).rejects.toThrow(/belongs to tenant/);
     await expect(() => directory.grantConnectionInDirectory({ ...scopeGrant(world, world.connection), scopeId: ulid() }, entry(t, 'grantToConnection') as never)).rejects.toThrow(/unknown scope/);
     expect(await grantsIn(tenantObject(t), t)).toEqual(before);
@@ -1999,7 +2001,7 @@ describe('directory cut-over, lifecycle rows (K-68 step 3e)', () => {
     await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
     await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
       version: on.sinceVersion + 1, tenantId: t,
-      op: { kind: 'lifecycle', op: { kind: 'tenantStatus', status: 'suspended', deletingAt: null, audit: null } },
+      op: { kind: 'lifecycle', op: { kind: 'tenantStatus', status: 'suspended', deletingAt: null, row: true, audit: null } },
     });
     expect((await tenantRowIn(directory, t))?.['status']).toBe('active');
     await directory.lifecycleTargets({ tenantId: t });
