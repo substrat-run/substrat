@@ -812,12 +812,21 @@ export interface RouteReadModelStatus {
 const FLUSH_BATCH = 100;
 const FLUSH_CONCURRENCY = 8;
 
+/**
+ * K-68 step 3f: a hostname's route read where its tenant's rows are, for a route the directory's copy does
+ * not hold: its tenant's directory object, once that tenant is cut over (`routeSources`). `undefined` when
+ * no cut-over tenant holds the name, so the copy's answer (no entry) stands. A throw means it cannot be
+ * told now: the key is neither published nor queued as absent, and is tried again.
+ */
+export type RouteSourceElsewhere = (hostname: string) => Promise<RouteSourceRead | undefined>;
+
 export class RouteReadModelPublisher {
   private readonly ledger: PublishedLedger;
 
   constructor(
     private readonly sql: Sql,
     private readonly kv: RouteKvWriter,
+    private readonly elsewhere?: RouteSourceElsewhere,
     private readonly rules: RouteReadModelRules = {},
   ) {
     this.ledger = sqlPublishedLedger(sql);
@@ -848,6 +857,22 @@ export class RouteReadModelPublisher {
       PEOPLE_MASTER_SOURCE, want,
     );
     return remark;
+  }
+
+  /**
+   * A route the copy holds no active name for, read where its cut-over tenant's rows are, with its bound
+   * version's fields from this directory's own versions (the registry's rows, never dropped). `undefined`
+   * when the key is not a route, or no cut-over tenant holds it.
+   */
+  private async entryElsewhere(key: string): Promise<Entry | null | undefined> {
+    if (!this.elsewhere || !key.startsWith('h:')) return undefined;
+    const read = await this.elsewhere(key.slice(2));
+    if (!read) return undefined;
+    const id = read.row?.['vertical_version_id'];
+    const version = typeof id === 'string'
+      ? routeVersionOfRow(this.sql.exec(VERSION_POLICY_SQL, id).toArray()[0] as Record<string, unknown> | undefined)
+      : null;
+    return routeEntryOfRead(read, version);
   }
 
   /**
@@ -976,7 +1001,7 @@ export class RouteReadModelPublisher {
    */
   async flush(maxKeys = 1_000, quiet: () => boolean = () => true): Promise<RouteReadModelFlush> {
     const out: RouteReadModelFlush = { written: 0, deleted: 0, unchanged: 0, unreadable: 0, remaining: 0, deferred: false };
-    // A key KV refused goes to the back of the outbox and is not tried again in this flush, so one
+    // A key KV refused (or whose cut-over tenant's object could not be asked) goes to the back of the outbox and is not tried again in this flush, so one
     // failing key never holds back the changes queued behind it; the caller's retry (the alarm) tries
     // it again. The flush still throws at its end, once every write it started has settled.
     const failed = new Map<string, unknown>();
@@ -1047,6 +1072,7 @@ export class RouteReadModelPublisher {
 
   private async publishOne({ key, id }: { key: string; id: number }, out: RouteReadModelFlush): Promise<void> {
     let value: Entry | null;
+    let read = true;
     try {
       value = computeRouteReadModelEntry(this.sql, key, this.rules);
     } catch (err) {
@@ -1054,8 +1080,12 @@ export class RouteReadModelPublisher {
       // the safe entry — the router then asks the directory, as it does today.
       console.error(`route read model: ${key} could not be read; publishing it as absent`, err);
       value = null;
+      read = false;
       out.unreadable += 1;
     }
+    // A route the copy does not hold may be a cut-over tenant's whose copy is gone. An object that cannot
+    // be asked throws here, and the flush keeps the key for its retry rather than publish it as absent.
+    if (value === null && read) value = (await this.entryElsewhere(key)) ?? null;
     const outcome = await writeRouteReadModelEntry({ kv: this.kv, ledger: this.ledger }, key as RouteReadModelKey, value);
     out[outcome] += 1;
     // Only up to the row this publish read: a change landed meanwhile keeps its own row.
@@ -1082,10 +1112,21 @@ export class RouteReadModelPublisher {
         const key = source === 'p' ? k : `${source}:${k}`;
         checked += 1;
         let value: Entry | null;
+        let read = true;
         try {
           value = computeRouteReadModelEntry(this.sql, key, this.rules);
         } catch {
           value = null; // the flush publishes an unreadable key as absent, so compare it as that
+          read = false;
+        }
+        if (value === null && read) {
+          // As the flush reads it: a route the copy does not hold, from its cut-over tenant's object. One
+          // that could not be asked tells nothing, and queuing the key would unpublish a live route.
+          try {
+            value = (await this.entryElsewhere(key)) ?? null;
+          } catch {
+            continue;
+          }
         }
         if (await routeReadModelEntryDiffers(this.ledger, key as RouteReadModelKey, value)) {
           this.sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', key);

@@ -519,7 +519,7 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
       const kv: RouteKvWriter = { get: async () => null, put: async () => undefined, delete: async () => undefined };
       const queued = () => (sql.exec(`SELECT COUNT(*) AS n FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`).one() as { n: number }).n;
       sql.exec(`INSERT INTO route_read_model_published (key, digest, at) VALUES (?, 'd', ?)`, peerCallEntryKey(w.key), AT);
-      const at = (peopleMaster: boolean) => new RouteReadModelPublisher(sql, kv, { peopleMaster }).applyPeopleMasterPosition();
+      const at = (peopleMaster: boolean) => new RouteReadModelPublisher(sql, kv, undefined, { peopleMaster }).applyPeopleMasterPosition();
       const before = queued();
       expect(at(true)).toBe(true);
       expect(queued()).toBeGreaterThan(before);
