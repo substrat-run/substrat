@@ -27,8 +27,8 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
-import { writeUpCallLine } from './up-call-line.js';
+import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import {
@@ -3948,6 +3948,23 @@ async function upCallRefusal(
   return undefined;
 }
 
+/**
+ * The caller check every relay makes (`checkRelayCaller`), and the refusal line for a call it refuses,
+ * written after the answer (`up-call-line.ts`): which app the refusal reached, so a refusal the switch
+ * should not have made is named rather than only counted.
+ */
+async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }): Promise<RelayCallerVerdict> {
+  const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env));
+  if (verdict.ok) return verdict;
+  const line = writeRelayRefusedLine(c.req.raw, named, deploymentValuesFor(c.env));
+  try {
+    c.executionCtx.waitUntil(line);
+  } catch {
+    // Served with no execution context (a test calling the handler directly): the line settles alone.
+  }
+  return verdict;
+}
+
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
 function hostFor(env: Env): CloudflareScopeHost {
   const stores = platformStoreClients(env);
@@ -7085,7 +7102,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = socialRelaySelfRequest.safeParse(body);
       if (!parsed.success) return refuse('validation_failed', 'tenantId, scopeId (ULIDs) and hasClient are required');
@@ -7122,7 +7139,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = emailRelayRequest.safeParse(body);
       if (!parsed.success) {
@@ -7231,7 +7248,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectionUpsert(
@@ -7265,7 +7282,7 @@ export default {
         const body: unknown = await c.req.json().catch(() => ({}));
         const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
-        const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(c.env, hostFor(c.env), body, caller.proven));
@@ -7370,7 +7387,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectUrl(
@@ -7505,7 +7522,7 @@ export default {
         const body: unknown = await c.req.json().catch(() => ({}));
         const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
-        const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(hostFor(c.env), body, c.env));
@@ -7550,7 +7567,7 @@ export default {
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
       const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       if (!caller.proven) {
         return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
