@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 
@@ -19,6 +19,11 @@ const options = {
   external: ['cloudflare:*', 'node:*'],
   logLevel: 'info',
 };
+
+// The workspace build emits the SPA. The generator alone accepts a missing
+// dist for type checks, but a release must include the actual issuer UI.
+accessSync(resolve(demos, 'auth-server/app/dist/index.html'));
+await import('../../../demos/auth-server/scripts/gen-assets.mjs');
 
 for (const app of ['auth-server', 'meridian']) {
   await build({

@@ -26,7 +26,7 @@ export default {
         });
         const response = await region.fetch(request, env, ctx);
         if (response.status !== status) throw new Error(`${app} ${path} returned ${response.status}, expected ${status}`);
-        return response.json();
+        return response.headers.get('content-type')?.startsWith('text/html') ? response.text() : response.json();
       };
     };
 
@@ -36,6 +36,7 @@ export default {
     const auth = await install('auth-server', 'demo', tenant, '01JZ0000000000000000000002');
     const other = await install('auth-server', 'other', '01JZ0000000000000000000003', '01JZ0000000000000000000004');
     const hr = await install('meridian', 'demo', tenant, '01JZ0000000000000000000005');
+    if (!(await auth('/index.html', 200)).includes('<script')) throw new Error('Missing issuer SPA');
     const credentials = { email: 'demo@example.com', password: crypto.randomUUID() };
     await auth('/api/setup', 201, { ...credentials, name: 'Demo' });
     await auth('/api/auth/sign-in/email', 200, credentials);
