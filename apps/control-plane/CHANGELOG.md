@@ -1,5 +1,11 @@
 # @substrat-run/control-plane
 
+## 0.22.4
+
+### Patch Changes
+
+- 34d2740: Deploy signed regional builds under a dedicated prefix in an existing celld bucket.
+
 ## 0.22.3
 
 ### Patch Changes

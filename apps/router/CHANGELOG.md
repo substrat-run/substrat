@@ -1,5 +1,11 @@
 # @substrat-run/router
 
+## 0.10.6
+
+### Patch Changes
+
+- 34d2740: Provision a fresh Meridian owner seat on an existing celld fleet and bind shared-issuer sign-in to the registered client.
+
 ## 0.10.5
 
 ### Patch Changes
