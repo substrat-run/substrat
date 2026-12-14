@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { jwtDecrypt } from 'jose';
+import { EncryptJWT, jwtDecrypt } from 'jose';
 import {
-  FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_TTL_MS, fleetDirectory, fleetDirectoryKey, type FleetDirectory,
+  FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_TTL_MS, fleetHealthKey, fleetDirectory, fleetDirectoryKey, type FleetDirectory,
 } from '@substrat-run/contracts';
 import { answerProblem } from './worker.js';
 
@@ -54,13 +54,43 @@ export async function receiveDirectory(request: Request, env: DirectoryEnv): Pro
   return accepted ? new Response(null, { status: 204 }) : answerProblem(409, 'Superseded directory.');
 }
 
-export async function regionalEntries(env: DirectoryEnv) {
+async function readDirectory(env: DirectoryEnv) {
   const id = env.REGION_ID;
-  // The supervisor rereads this after the router has checked the fleet secret.
-  if (!id) return undefined;
+  if (!id) return 'missing';
   const snapshot = await env.ROUTES.get<FleetDirectory>(key(id), 'json');
-  if (snapshot?.regionId !== id || Date.now() - snapshot.startedAt >= FLEET_DIRECTORY_TTL_MS) return undefined;
-  return snapshot.entries;
+  if (snapshot?.regionId !== id || !Array.isArray(snapshot.entries) || !Number.isSafeInteger(snapshot.startedAt)) return 'missing';
+  if (Date.now() - snapshot.startedAt >= FLEET_DIRECTORY_TTL_MS) return 'expired';
+  return snapshot;
+}
+
+export async function regionalEntries(env: DirectoryEnv) {
+  const snapshot = await readDirectory(env);
+  return typeof snapshot === 'string' ? undefined : snapshot.entries;
+}
+
+// Answer only a fresh control-plane probe. An empty published directory is valid.
+export async function regionHealth(request: Request, env: DirectoryEnv): Promise<Response> {
+  const { REGION_ID: id, REGION_PLATFORM_SECRET: secret } = env;
+  if (!id || !secret || request.method !== 'POST') return answerProblem(404, 'Not found.');
+  const size = Number(request.headers.get('content-length'));
+  if (!Number.isSafeInteger(size) || size <= 0 || size > 2048) return answerProblem(413, 'Invalid probe size.');
+  const key = await fleetHealthKey(id, secret);
+  let nonce;
+  try {
+    const { payload } = await jwtDecrypt(await request.text(), key, {
+      audience: id, subject: 'probe', requiredClaims: ['iat', 'exp', 'jti'], maxTokenAge: '30s',
+      keyManagementAlgorithms: ['dir'], contentEncryptionAlgorithms: ['A256GCM'],
+    });
+    nonce = payload.jti;
+  } catch {
+    return answerProblem(403, 'Invalid regional probe.');
+  }
+  if (typeof nonce !== 'string' || !nonce || nonce.length > 64) return answerProblem(403, 'Invalid regional probe.');
+  const snapshot = await readDirectory(env);
+  const state = typeof snapshot === 'string' ? snapshot : 'ready';
+  const reply = await new EncryptJWT({ state }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+    .setAudience(id).setSubject('health').setJti(nonce).setIssuedAt().setExpirationTime('30s').encrypt(key);
+  return new Response(reply, { headers: { 'cache-control': 'no-store' } });
 }
 
 export async function directoryEntry(env: DirectoryEnv, hostname: string) {

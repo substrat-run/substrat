@@ -1,3 +1,4 @@
+import { pollRegion } from './region-health.js';
 import { deployRegion } from './region-deploy.js';
 import { Hono } from 'hono';
 import {
@@ -71,6 +72,14 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
       throw error;
     }
     return c.json(await registry(db), 201);
+  });
+
+  routes.get('/:id/health', async c => {
+    const region = await c.var.db.prepare(`SELECT id, base_domain AS baseDomain, platform_secret_ref AS platformSecretRef
+      FROM fleet_regions WHERE id = ?`).bind(c.req.param('id')).first<Pick<Region, 'id' | 'baseDomain' | 'platformSecretRef'>>();
+    if (!region) return refuse('not_found', 'Unknown fleet region.');
+    c.header('Cache-Control', 'no-store');
+    return c.json({ state: await pollRegion(region, bindings) });
   });
 
   routes.post('/:id/deploy', async c => {

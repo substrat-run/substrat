@@ -23,6 +23,12 @@ export type FleetDirectory = z.infer<typeof fleetDirectory>;
 export const fleetDirectoryKey = (regionId: string, secret: string) =>
   controlKey('substrat/region-directory/v1', regionId, secret);
 
+export const FLEET_HEALTH_PATH = '/internal/region-health';
+export const fleetHealthKey = (regionId: string, secret: string) =>
+  controlKey('substrat/region-health/v1', regionId, secret);
+export const fleetDirectoryHealth = z.enum(['ready', 'missing', 'expired']);
+export type FleetRegionHealth = z.infer<typeof fleetDirectoryHealth> | 'unconfigured' | 'unreachable';
+
 export const FLEET_CONFIGURE_PATH = '/internal/configure';
 export const FLEET_CONFIGURE_MAX_BYTES = 1024 * 1024;
 export const fleetConfigureKey = (regionId: string, secret: string) =>

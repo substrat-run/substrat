@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
-import { jwtDecrypt } from 'jose';
-import { fleetConfigureKey, type Scope, fleetDirectory, fleetDirectoryKey, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { EncryptJWT, jwtDecrypt } from 'jose';
+import { fleetHealthKey, fleetConfigureKey, type Scope, fleetDirectory, fleetDirectoryKey, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import worker from '../src/worker.js';
 import { ulid } from '@substrat-run/kernel';
+import { pollRegion } from '../src/region-health.js';
 import { regionalConfig } from '../src/region-configure.js';
 import { publishRegionDirectories } from '../src/region-directory.js';
 
@@ -116,4 +117,23 @@ it('encrypts configuration for the placed app only and never falls back when its
   }
   send.mockRejectedValueOnce(new Error('offline'));
   await expect(placed!.configureInstance(input)).rejects.toMatchObject({ status: 503 });
+});
+
+it('accepts only a verified health reply to this poll and isolates failures', async () => {
+  const region = { id: 'west', baseDomain: 'west.example.test', platformSecretRef: 'REGION_WEST_PLATFORM_SECRET' };
+  const key = await fleetHealthKey('west', fixture.secrets[region.platformSecretRef]!);
+  let reply = '';
+  const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const { payload } = await jwtDecrypt(String(init?.body), key, { subject: 'probe', audience: 'west' });
+    reply = await new EncryptJWT({ state: 'ready' }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience('west').setSubject('health').setJti(payload.jti!).setIssuedAt().setExpirationTime('30s').encrypt(key);
+    return new Response(reply);
+  });
+  const poll = () => pollRegion(region, fixture.secrets, send);
+  expect(await poll()).toBe('ready');
+  expect(send).toHaveBeenCalledWith('https://control.west.example.test/internal/region-health',
+    expect.objectContaining({ method: 'POST', redirect: 'error' }));
+  send.mockResolvedValueOnce(new Response(reply)).mockRejectedValueOnce(new Error('offline'));
+  expect(await poll()).toBe('unreachable');
+  expect(await poll()).toBe('unreachable');
 });
