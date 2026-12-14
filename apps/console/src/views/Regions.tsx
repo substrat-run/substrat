@@ -23,6 +23,8 @@ export function Regions({ api, scopes, tenants, onToast }: {
 }) {
   const [registry, setRegistry] = useState<FleetRegistry>();
   const [error, setError] = useState('');
+  const [registrationError, setRegistrationError] = useState('');
+  const [placementError, setPlacementError] = useState('');
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
   const [scopeId, setScopeId] = useState('');
@@ -39,14 +41,18 @@ export function Regions({ api, scopes, tenants, onToast }: {
 
   if (!registry) return <Card title="Regions">{error || 'Loading regions…'}</Card>;
 
-  const save = async (write: () => Promise<FleetRegistry>, message: string, reset: () => void) => {
+  const save = async (
+    write: () => Promise<FleetRegistry>, message: string, reset: () => void, setFailure: (message: string) => void,
+  ) => {
+    if (busy) return;
+    setFailure('');
     setBusy(true);
     try {
       setRegistry(await write());
       reset();
       onToast(message);
     } catch (reason) {
-      onToast('Could not save', String(reason), 'danger');
+      setFailure(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
     }
@@ -73,29 +79,38 @@ export function Regions({ api, scopes, tenants, onToast }: {
         ]} />
       </Card>
       <Card title="Register a region" description="Enter infrastructure identifiers only. Never enter credentials.">
-        <div style={grid}>
-          {fields.map(([key, label, placeholder]) => (
-            <Input key={key} label={label} placeholder={placeholder} value={form[key] ?? ''}
-              error={form[key] && input.error?.issues.some(i => i.path[0] === key) ? 'Check this value' : undefined}
-              onChange={e => setForm({ ...form, [key]: e.target.value.trim() })} />
-          ))}
-        </div>
-        <Button disabled={busy || !input.success} onClick={() => {
-          if (input.success) void save(() => api.registerRegion(input.data), 'Region registered', () => setForm({}));
-        }}>Register region</Button>
+        <form onSubmit={event => {
+          event.preventDefault();
+          if (!input.success || busy) return;
+          void save(() => api.registerRegion(input.data), 'Region registered', () => setForm({}), setRegistrationError);
+        }}>
+          <div style={grid}>
+            {fields.map(([key, label, placeholder]) => (
+              <Input key={key} label={label} placeholder={placeholder} value={form[key] ?? ''} disabled={busy}
+                error={form[key] && input.error?.issues.some(i => i.path[0] === key) ? 'Check this value' : undefined}
+                onChange={e => {
+                  setRegistrationError('');
+                  setForm({ ...form, [key]: e.target.value.trim() });
+                }} />
+            ))}
+          </div>
+          {registrationError && <p role="alert" style={{ color: 'var(--status-danger-fg)' }}>{registrationError}</p>}
+          <Button type="submit" disabled={busy || !input.success}>Register region</Button>
+        </form>
       </Card>
       <Card title="App placements" description="The first placement fixes the tenant’s region. Each placement covers every scope of that app for the tenant. Unplaced apps stay on Cloudflare. Recording placement leaves traffic and data in place.">
         <div style={grid}>
-          <Select label="Installation" value={scopeId} options={['', ...available.map(s => ({
+          <Select label="Installation" disabled={busy} value={scopeId} options={['', ...available.map(s => ({
             value: s.id, label: [tenants.get(s.tenantId)?.slug ?? s.tenantId, s.vertical, s.slug].join(' / '),
-          }))]} onChange={e => { setScopeId(e.target.value); setRegionId(''); }} />
-          <Select label="Region" value={target} disabled={!!pinned} options={['', ...registry.regions.map(r => r.id)]}
-            onChange={e => setRegionId(e.target.value)} />
+          }))]} onChange={e => { setPlacementError(''); setScopeId(e.target.value); setRegionId(''); }} />
+          <Select label="Region" value={target} disabled={busy || !!pinned} options={['', ...registry.regions.map(r => r.id)]}
+            onChange={e => { setPlacementError(''); setRegionId(e.target.value); }} />
         </div>
+        {placementError && <p role="alert" style={{ color: 'var(--status-danger-fg)' }}>{placementError}</p>}
         <Button disabled={busy || !scope || !target} onClick={() => {
           if (!scope?.vertical || !target) return;
           const placement = { regionId: target, tenantId: scope.tenantId, scopeId: scope.id, vertical: scope.vertical };
-          void save(() => api.placeApp(placement), 'Placement recorded', () => { setScopeId(''); setRegionId(''); });
+          void save(() => api.placeApp(placement), 'Placement recorded', () => { setScopeId(''); setRegionId(''); }, setPlacementError);
         }}>Record placement</Button>
         <Table rows={registry.placements} columns={[
           { header: 'Tenant', render: p => tenants.get(p.tenantId)?.slug ?? p.tenantId },
