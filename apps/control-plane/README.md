@@ -115,6 +115,24 @@ If publication stops, the last accepted snapshot expires after 45 minutes.
 The control plane sends an encrypted request to `https://control.<base-domain>`
 without following redirects. See the [router setup](../router/README.md#managed-regional-directory).
 
+### Check regional health
+
+Open **Console → Fleet → Regions** to check each registered router. While the
+view is open, it checks again 30 seconds after each result. The staff endpoint
+`GET /api/regions/:id/health` sends a fresh encrypted challenge to
+`POST https://control.<base-domain>/internal/region-health` with a five-second
+timeout. The reply must match this region and challenge. Neither side stores
+poll history or changes the registration status.
+
+**Ready** means the router answered and its directory is within the routing
+TTL. An empty published directory qualifies. **No directory** or **Directory
+expired** means the router answered but cannot route managed traffic.
+**Secret missing** means the control plane lacks a usable region platform
+secret. **No verified response** covers timeouts, authentication failures and
+older routers without the probe. **Check failed** means the console could
+not obtain a reading from the control plane. This check covers the regional
+control host, without testing individual nodes, apps or storage failover.
+
 ### Deploy a signed regional build
 
 Use **Console → Fleet → Regions → Deploy a regional build** for an initialized

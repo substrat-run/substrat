@@ -44,6 +44,7 @@ it('requires a rostered person even for a service or dev actor', async () => {
   expect((await request('', undefined, {})).status).toBe(401);
   expect((await request('', region('east'), { [SERVICE_TOKEN_HEADER]: 'test-service-token' })).status).toBe(401);
   expect((await request('/placements', placement, { [DEV_ACTOR_HEADER]: actor })).status).toBe(401);
+  expect((await request('/west/health', undefined, {})).status).toBe(401);
   expect((await request('/west/deploy', {}, { [SERVICE_TOKEN_HEADER]: 'test-service-token' })).status).toBe(401);
 });
 
@@ -58,6 +59,9 @@ it('records nodes and derived secret references, preserving the original registr
   const input = region('north');
   expect((await request('', input)).status).toBe(201);
   expect((await request('', { ...input, nodes: ['replacement'] })).status).toBe(409);
+  const health = await request('/north/health');
+  expect(health.headers.get('cache-control')).toBe('no-store');
+  expect(await health.json()).toEqual({ state: 'unconfigured' });
   const { regions } = await (await request()).json<FleetRegistry>();
   expect(regions.find(r => r.id === input.id)).toEqual({
     ...input, status: 'registered', bucketKeyRef: 'REGION_NORTH_BUCKET_KEY', platformSecretRef: 'REGION_NORTH_PLATFORM_SECRET',

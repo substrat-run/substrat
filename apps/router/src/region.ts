@@ -1,9 +1,9 @@
 import { jwtDecrypt } from 'jose';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey, fleetConfigureRefusal } from '@substrat-run/contracts';
-import { FLEET_DIRECTORY_PATH, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
+import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
-import { directoryEntry, receiveDirectory, regionalEntries, type DirectoryEnv } from './region-directory.js';
+import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, type DirectoryEnv } from './region-directory.js';
 
 export { DirectoryPublisher } from './region-directory.js';
 export { RateLimitDO } from './celld.js';
@@ -254,6 +254,7 @@ export default {
     if (managed && (!env.REGION_ID || !env.REGION_PLATFORM_SECRET || env.REGION_PLATFORM_SECRET.length < 32)) {
       return answerProblem(503, 'Regional directory unavailable.');
     }
+    if (url.pathname === FLEET_HEALTH_PATH) return regionHealth(request, env);
     if (url.pathname === FLEET_CONFIGURE_PATH) return configure(request, env);
     const entry = managed ? await directoryEntry(env, url.hostname) : undefined;
     return router.fetch(request, {

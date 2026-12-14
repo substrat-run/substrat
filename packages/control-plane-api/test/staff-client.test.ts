@@ -165,6 +165,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   versionMigrations: [(c) => c.versionMigrations('v', 'ver1', 'base 0'), 'GET', '/verticals/v/versions/ver1/migrations?base=base%200'],
   bindScopeVersion: [(c) => c.bindScopeVersion(T as never, S as never, 'ver1'), 'POST', `/tenants/${T}/scopes/${S}/version`, { versionId: 'ver1' }],
   listRegions: [(c) => c.listRegions(), 'GET', '/regions'],
+  regionHealth: [(c) => c.regionHealth('eu'), 'GET', '/regions/eu/health'],
   registerRegion: [(c) => c.registerRegion(region), 'POST', '/regions', region],
   deployRegion: [(c) => c.deployRegion('eu', { proof: 'signed', source: 'module' }), 'POST', '/regions/eu/deploy', { proof: 'signed', source: 'module' }],
   placeApp: [(c) => c.placeApp(placement), 'POST', '/regions/placements', placement],

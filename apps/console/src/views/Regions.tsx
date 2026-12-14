@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { fleetRegionRegistration, type FleetRegistry, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { fleetRegionRegistration, type FleetRegionHealth, type FleetRegistry, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Input, Select, Table } from '../components';
 import type { Api } from '../lib/api';
 
@@ -14,6 +14,34 @@ const fields = [
   ['nodes', 'Node IDs (optional, comma-separated)', 'node-a, node-b'],
 ] as const;
 const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, marginBottom: 16 };
+
+const healthLabels = {
+  ready: ['success', 'Ready'],
+  missing: ['warning', 'No directory'],
+  expired: ['danger', 'Directory expired'],
+  unconfigured: ['warning', 'Secret missing'],
+  unreachable: ['danger', 'No verified response'],
+  failed: ['danger', 'Check failed'],
+} as const;
+
+function RegionHealth({ api, id }: { api: Api; id: string }) {
+  const [reading, setReading] = useState<{ state: FleetRegionHealth | 'failed'; at: Date }>();
+  useEffect(() => {
+    let current = true;
+    let timer: number;
+    const poll = async () => {
+      const state = await api.regionHealth(id).then(result => result.state).catch(() => 'failed' as const);
+      if (!current) return;
+      setReading({ state, at: new Date() });
+      timer = window.setTimeout(poll, 30_000);
+    };
+    void poll();
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [api, id]);
+  if (!reading) return <>Checking…</>;
+  const [status, label] = healthLabels[reading.state] ?? healthLabels.failed;
+  return <><Badge status={status}>{label}</Badge><br /><small>Checked {reading.at.toLocaleTimeString()}</small></>;
+}
 
 export function Regions({ api, scopes, tenants, onToast }: {
   api: Api;
@@ -79,7 +107,8 @@ export function Regions({ api, scopes, tenants, onToast }: {
           { header: 'Provider / zone', render: r => <>{r.provider} / {r.zone}<br />{r.nodes.join(', ')}</> },
           { header: 'Bucket', render: r => <>{r.bucket} ({r.bucketRegion})<br />{r.endpoint}</> },
           { header: 'Secret references', render: r => <code>{r.bucketKeyRef}<br />{r.platformSecretRef}</code> },
-          { header: 'Status', render: r => <Badge status="neutral">{r.status}</Badge> },
+          { header: 'Router health', render: r => <RegionHealth key={r.id} api={api} id={r.id} /> },
+          { header: 'Registration', render: r => <Badge status="neutral">{r.status}</Badge> },
         ]} />
       </Card>
       <Card title="Deploy a regional build" description="Replace the router and app releases for the whole region. A successful upload updates the fleet pointer. Nodes adopt it on their next poll.">

@@ -3,6 +3,7 @@ import type {
   FleetAppPlacement,
   FleetRegionRegistration,
   FleetRegistry,
+  FleetRegionHealth,
   BrokerDeadLetterActionAnswer,
   BrokerDeadLetterTarget,
   BrokerDeadLettersPage,
@@ -870,6 +871,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     this.post(`/tenants/${tenantId}/scopes/${scopeId}/version`, { versionId });
 
   listRegions = (): Promise<FleetRegistry> => this.call('/regions');
+  regionHealth = (id: string): Promise<{ state: FleetRegionHealth }> =>
+    this.call(`/regions/${seg(id)}/health`, { signal: AbortSignal.timeout(10_000) });
   registerRegion = (input: FleetRegionRegistration): Promise<FleetRegistry> => this.post('/regions', input);
   deployRegion = (id: string, build: { proof: string; source: string }): Promise<{ version: string }> =>
     this.post(`/regions/${seg(id)}/deploy`, build);

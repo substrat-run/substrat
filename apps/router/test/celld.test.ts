@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { routeKvKey } from '@substrat-run/adapter-cloudflare/routing';
-import { EncryptJWT } from 'jose';
-import { FLEET_DIRECTORY_TTL_MS, fleetDirectoryKey, fleetConfigureKey } from '@substrat-run/contracts';
+import { EncryptJWT, jwtDecrypt } from 'jose';
+import { FLEET_DIRECTORY_TTL_MS, fleetDirectoryKey, fleetConfigureKey, fleetHealthKey } from '@substrat-run/contracts';
 import region, { AppSupervisor, DirectoryPublisher, RateLimitDO, RegionalIssuer } from '../src/region.js';
 
 vi.mock('cloudflare:workers', () => ({
@@ -252,4 +252,29 @@ it('confines configuration and private OIDC calls to the published installation 
   expect((await read('/api/auth/jwks')).status).toBe(200);
   target.tenantId = 'other';
   expect((await read('/api/auth/jwks')).status).toBe(403);
+});
+
+it('authenticates health probes and reports the same directory expiry used by routing', async () => {
+  const secret = crypto.randomUUID();
+  const key = await fleetHealthKey('west', secret);
+  const get = vi.fn();
+  const env = { REGION_ID: 'west', REGION_PLATFORM_SECRET: secret, ROUTES: { get } } as unknown as Parameters<typeof region.fetch>[1];
+  const probe = async (id: string) => {
+    const body = await new EncryptJWT().setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience(id).setSubject('probe').setJti('challenge').setIssuedAt().setExpirationTime('30s').encrypt(key);
+    return region.fetch(new Request('https://control.example.test/internal/region-health', {
+      method: 'POST', body, headers: { 'content-length': String(body.length) },
+    }), env, {} as ExecutionContext);
+  };
+  expect((await probe('east')).status).toBe(403);
+  expect(get).not.toHaveBeenCalled();
+  const snapshot = { regionId: 'west', startedAt: Date.now(), entries: [] };
+  get.mockResolvedValueOnce(null).mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce({ ...snapshot, startedAt: Date.now() - FLEET_DIRECTORY_TTL_MS });
+  for (const state of ['missing', 'ready', 'expired']) {
+    const response = await probe('west');
+    const { payload } = await jwtDecrypt(await response.text(), key, { subject: 'health', audience: 'west' });
+    expect(payload).toMatchObject({ jti: 'challenge', state });
+    expect(payload).not.toHaveProperty('entries');
+  }
 });
