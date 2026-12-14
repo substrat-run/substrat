@@ -97,6 +97,10 @@ domain, provider, zone and optional node IDs. Registration is create-only.
 
 The environment owner sets one master key as a control-plane Worker secret
 before registering credentials. Use separate keys in test and production.
+Use the private operator runbook for the binding and setup commands. The
+value is a JSON object with a positive integer `version` and a `key` containing
+32 random bytes encoded as base64url. During rotation, `previous` holds
+the preceding version and key in the same format.
 Enter the deployment-only storage key pair, signing public key, optional
 fleet prefix and shared regional platform secret when registering. Save
 the shared secret securely for router setup. The console cannot read it back.

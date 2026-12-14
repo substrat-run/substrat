@@ -1,6 +1,6 @@
 ---
-"@substrat-run/contracts": patch
-"@substrat-run/control-plane-api": patch
+"@substrat-run/contracts": minor
+"@substrat-run/control-plane-api": minor
 "@substrat-run/control-plane": patch
 "@substrat-run/console": patch
 ---

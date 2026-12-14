@@ -18,17 +18,18 @@ export async function regionalConfig(
   // A placement is authoritative even while its key or route is unavailable.
   return {
     async configureInstance(input, { deadlineMs } = {}) {
+      const signal = AbortSignal.timeout(deadlineMs ?? 10_000);
       const secret = await regionCredential(db, bindings, region.id, 'platform', region.platform_secret_ref).catch(() => undefined);
       if (typeof secret !== 'string' || secret.length < 32 || scope.status !== 'active' || scope.jurisdiction !== 'global' ||
           input.tenantId !== tenantId || input.scopeId !== scope.id) {
         throw new ControlPlaneError(503, 'Regional configuration unavailable');
       }
-      const signal = AbortSignal.timeout(deadlineMs ?? 10_000);
       const config = { ...input, vertical, deliveryId: crypto.randomUUID(), sentAt: Date.now() };
       const body = await new EncryptJWT({ config }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
         .setAudience(region.id).setIssuedAt(Math.floor(config.sentAt / 1000)).setExpirationTime('30s')
         .encrypt(await fleetConfigureKey(region.id, secret));
       if (body.length > FLEET_CONFIGURE_MAX_BYTES) throw new ControlPlaneError(413, 'Regional configuration too large');
+      if (signal.aborted) throw new ControlPlaneError(503, 'Regional configuration unavailable');
       const result = await send(`https://control.${region.base_domain}${FLEET_CONFIGURE_PATH}`, {
         method: 'POST', redirect: 'error', body, signal,
       }).catch(() => undefined);
