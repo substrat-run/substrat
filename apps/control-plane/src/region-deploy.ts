@@ -71,31 +71,43 @@ export async function deployRegion(region: Region, credential: unknown, request:
     return res;
   }
 
-  // A retry can find the named pointer already updated. The fleet pointer is
-  // authoritative and always moves last, after both immutable objects exist.
-  async function move(key: string) {
-    if (previous === null) {
-      try {
-        await object(key, pointer, { 'if-none-match': '*' });
-        return;
-      } catch (e) {
-        if (!(e instanceof Conflict)) throw e;
-      }
-    }
+  // A retry may find this pointer already at the target version.
+  async function predecessorEtag(key: string) {
     const current = await object(key);
     const etag = current.headers.get('etag');
     const old = await current.json<{ script_name: string; version: string; prefix: string }>();
     if (old.script_name !== script || old.prefix !== `deploy/${script}/${old.version}`) throw new Conflict();
-    if (old.version === version) return;
-    if (!etag || old.version !== previous) throw new Conflict();
-    await object(key, pointer, { 'if-match': etag });
+    if (old.version === version) return null;
+    if (previous === null || !etag || old.version !== previous) throw new Conflict();
+    return etag;
   }
 
+  async function createPointer(key: string) {
+    try {
+      await object(key, pointer, { 'if-none-match': '*' });
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      await predecessorEtag(key); // Only an identical initial deployment can be retried.
+    }
+  }
+
+  const named = `deploy/${script}/current.json`;
+  const fleet = 'deploy/current.json';
   try {
+    // The named pointer can be ahead after a failed fleet PUT. Only the fleet
+    // authorizes a successor. Keep its original ETag through the final write.
+    const fleetEtag = previous === null ? undefined : await predecessorEtag(fleet);
+    if (fleetEtag === null) return Response.json({ version });
     await object(prefix + '/index.js', build.source);
     await object(prefix + '/manifest.json', build.manifest);
-    await move(`deploy/${script}/current.json`);
-    await move('deploy/current.json');
+    if (fleetEtag === undefined) {
+      await createPointer(named);
+      await createPointer(fleet);
+    } else {
+      const namedEtag = await predecessorEtag(named);
+      if (namedEtag !== null) await object(named, pointer, { 'if-match': namedEtag });
+      await object(fleet, pointer, { 'if-match': fleetEtag });
+    }
     return Response.json({ version });
   } catch (e) {
     return e instanceof Conflict

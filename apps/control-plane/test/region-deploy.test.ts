@@ -22,11 +22,11 @@ beforeAll(async () => {
   });
 });
 
-async function request(from: string | null, code = source) {
+async function request(from: string | null, code = source, next = version) {
   const bytes = new TextEncoder();
   const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.encode(source))),
     n => n.toString(16).padStart(2, '0')).join('');
-  const manifest = { version, script_name: 'substrat-region', main_module: 'index.js', modules: [{ name: 'index.js', sha256 }],
+  const manifest = { version: next, script_name: 'substrat-region', main_module: 'index.js', modules: [{ name: 'index.js', sha256 }],
     raw_metadata: { bindings: [{ name: 'REGION_ID', text: 'west' }] },
   };
   const proof = await new CompactSign(bytes.encode(JSON.stringify({ regionId: 'west', previous: from, manifest })))
@@ -84,4 +84,35 @@ it('compares the signed predecessor and refuses a concurrent fleet pointer updat
   expect(matched).toEqual([]);
   expect((await deployRegion(region, credential, await request(previous), send)).status).toBe(409);
   expect(matched).toEqual(['"original"', '"original"']);
+});
+
+it('keeps A → B retryable when B → C follows an interrupted fleet write', async () => {
+  const named = '/fleet-west/deploy/substrat-region/current.json';
+  const fleet = '/fleet-west/deploy/current.json';
+  const pointers = new Map([[named, previous], [fleet, previous]]);
+  let interrupt = true;
+  const send: typeof fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const current = pointers.get(path);
+    if (!current) return new Response(null);
+    const etag = JSON.stringify(current);
+    if (init?.method === 'GET') return Response.json({
+      script_name: 'substrat-region', version: current, prefix: 'deploy/substrat-region/' + current,
+    }, { headers: { etag } });
+    if (new Headers(init?.headers).get('if-match') !== etag) return new Response(null, { status: 412 });
+    if (path === fleet && interrupt) {
+      interrupt = false;
+      return new Response(null, { status: 500 });
+    }
+    pointers.set(path, JSON.parse(String(init?.body)).version);
+    return new Response(null);
+  };
+  const publish = async (from: string, to: string) =>
+    (await deployRegion(region, credential, await request(from, source, to), send)).status;
+  expect(await publish(previous, version)).toBe(502);
+  expect([pointers.get(named), pointers.get(fleet)]).toEqual([version, previous]);
+  expect(await publish(version, 'cccccccccccccccc')).toBe(409);
+  expect([pointers.get(named), pointers.get(fleet)]).toEqual([version, previous]);
+  expect(await publish(previous, version)).toBe(200);
+  expect([pointers.get(named), pointers.get(fleet)]).toEqual([version, version]);
 });
