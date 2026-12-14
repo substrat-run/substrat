@@ -427,6 +427,7 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
+import { regionalConfig } from './region-configure.js';
 import { publishRegionDirectories } from './region-directory.js';
 import { fleetRegionRoutes } from './fleet-regions.js';
 import { d1StaffRoster, grantStaff, listStaff, revokeStaff } from './staff-roster.js';
@@ -7995,6 +7996,7 @@ export default {
           ? { authenticateTenantService: tenantTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR) }
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
+        resolveRegionalConfig: (scope) => regionalConfig(env.AUTH_DB, scope, env),
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,

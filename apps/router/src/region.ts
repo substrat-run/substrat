@@ -1,7 +1,9 @@
-import { DurableObject } from 'cloudflare:workers';
+import { jwtDecrypt } from 'jose';
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey, fleetConfigureRefusal } from '@substrat-run/contracts';
 import { FLEET_DIRECTORY_PATH, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
-import { directoryEntry, receiveDirectory, type DirectoryEnv } from './region-directory.js';
+import { directoryEntry, receiveDirectory, regionalEntries, type DirectoryEnv } from './region-directory.js';
 
 export { DirectoryPublisher } from './region-directory.js';
 export { RateLimitDO } from './celld.js';
@@ -58,14 +60,115 @@ async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, e
   return supervisor.fetch(request);
 }
 
+type Entry = FleetDirectory['entries'][number];
+
+function routedHeaders({ target }: Entry) {
+  return new Headers({
+    'x-substrat-tenant': target.tenantId, 'x-substrat-scope': target.scopeId,
+    'x-substrat-vertical': target.verticalSlug!, 'x-substrat-surface': target.surface,
+  });
+}
+
+async function configure(request: Request, env: RegionEnv) {
+  const { REGION_ID: id, REGION_PLATFORM_SECRET: secret } = env;
+  if (!id || !secret || request.method !== 'POST') return answerProblem(404, 'Not found.');
+  const size = Number(request.headers.get('content-length'));
+  if (!Number.isSafeInteger(size) || size <= 0 || size > FLEET_CONFIGURE_MAX_BYTES) {
+    return answerProblem(413, 'Invalid configuration size.');
+  }
+  let config;
+  try {
+    const { payload } = await jwtDecrypt(await request.text(), await fleetConfigureKey(id, secret), {
+      audience: id, keyManagementAlgorithms: ['dir'], contentEncryptionAlgorithms: ['A256GCM'],
+      requiredClaims: ['iat', 'exp'], maxTokenAge: '30s',
+    });
+    config = fleetConfigure.parse(payload.config);
+    if (Math.floor(config.sentAt / 1000) !== payload.iat) throw new Error('Invalid timestamp');
+  } catch {
+    return answerProblem(403, 'Invalid configuration.');
+  }
+  const { tenantId, scopeId, vertical, sentAt, deliveryId, entries } = config;
+  const entry = (await regionalEntries(env))?.find(({ target }) => target.primary && target.region === null &&
+    target.tenantId === tenantId && target.scopeId === scopeId && target.verticalSlug === vertical);
+  if (!entry) return answerProblem(404, 'Installation unavailable.');
+  // The facet's hosted platform gate sees a one-call credential, never the fleet secret.
+  const headers = routedHeaders(entry);
+  headers.set('x-substrat-platform', crypto.randomUUID());
+  headers.set('x-substrat-config-time', String(sentAt));
+  headers.set('x-substrat-config-id', deliveryId);
+  headers.set('content-type', 'application/json');
+  const response = await dispatch(env, entry.target, new Request(`https://${entry.hostname}${FLEET_CONFIGURE_PATH}`, {
+    method: 'POST', headers, body: JSON.stringify({ tenantId, scopeId, entries }),
+  }), entry).catch(() => undefined);
+  if (!response?.ok) {
+    await response?.body?.cancel().catch(() => undefined);
+    const { status, message } = fleetConfigureRefusal(response?.status);
+    return answerProblem(status, message);
+  }
+  // Match VerticalClient.postInternal before the control plane records a delivered sign-in.
+  try {
+    await response.json();
+  } catch {
+    return answerProblem(503, 'Invalid configuration acknowledgement.');
+  }
+  return new Response(null, { status: 204 });
+}
+
+const endpoints = new Set([
+  'GET /.well-known/openid-configuration', 'GET /api/auth/jwks',
+  'POST /api/auth/oauth2/token', 'GET /api/auth/oauth2/userinfo',
+]);
+
+/** Private loopback capability. No dashboard, arbitrary Internet, or caller-supplied routing headers. */
+export class RegionalIssuer extends WorkerEntrypoint<RegionEnv, { tenant: string }> {
+  override async fetch(request: Request) {
+    const url = new URL(request.url);
+    if (url.protocol !== 'https:' || url.port || !endpoints.has(request.method + ' ' + url.pathname)) {
+      return answerProblem(403, 'Issuer endpoint unavailable.');
+    }
+    const entry = await directoryEntry(this.env, url.hostname);
+    if (!entry?.target.primary || entry.target.tenantId !== this.ctx.props.tenant || entry.target.verticalSlug !== 'auth-server') {
+      return answerProblem(403, 'Issuer unavailable.');
+    }
+    const headers = routedHeaders(entry);
+    for (const key of ['accept', 'authorization', 'content-type']) {
+      const value = request.headers.get(key);
+      if (value) headers.set(key, value);
+    }
+    return dispatch(this.env, entry.target, new Request(request, { headers, redirect: 'manual' }), entry);
+  }
+}
+
 /** One supervisor per team and app. Keep the database identity independent of the release. */
 export class AppSupervisor extends DurableObject<RegionEnv> {
   private readonly active = new Map<string, { id: string; calls: number }>();
 
   override async fetch(request: Request): Promise<Response> {
+    const timestamp = request.headers.get('x-substrat-config-time');
+    if (!timestamp) return this.forward(request);
+    // Only the authenticated router can add this header. Serialize the replay
+    // check with application, retaining one high-water mark per installed scope.
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const key = 'configured/' + request.headers.get('x-substrat-scope');
+      const sentAt = Number(timestamp);
+      const id = request.headers.get('x-substrat-config-id')!;
+      const last = await this.ctx.storage.get<{ sentAt: number; ids: string[] }>(key);
+      // Distinct writes can share a millisecond. Retain IDs only for that latest millisecond.
+      const ids = last?.sentAt === sentAt ? last.ids : [];
+      if (sentAt < (last?.sentAt ?? 0) || ids.includes(id) || Date.now() - sentAt >= 30_000) {
+        return answerProblem(409, 'Superseded configuration.');
+      }
+      await this.ctx.storage.put(key, { sentAt, ids: [...ids, id] });
+      return this.forward(request);
+    });
+  }
+
+  private async forward(request: Request): Promise<Response> {
     const { team, app, tenant, scope, release, deploymentRef } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
     const forwarded = new Request(request);
     forwarded.headers.delete('x-substrat-placement');
+    forwarded.headers.delete('x-substrat-config-time');
+    forwarded.headers.delete('x-substrat-config-id');
     const name = JSON.stringify([tenant, scope]);
     const id = JSON.stringify([team, app, tenant, release]);
     const before = this.active.get(name);
@@ -104,7 +207,11 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
             compatibilityDate: '2026-01-01',
             mainModule: 'app.js',
             modules: { 'app.js': source },
-            env: {},
+            env: this.env.REGION_ID && app === 'meridian' ? {
+              ISSUER: (this.ctx.exports as unknown as {
+                RegionalIssuer(options: { props: { tenant: string } }): Fetcher;
+              }).RegionalIssuer({ props: { tenant } }),
+            } : {},
             globalOutbound: null,
           };
         });
@@ -147,6 +254,7 @@ export default {
     if (managed && (!env.REGION_ID || !env.REGION_PLATFORM_SECRET || env.REGION_PLATFORM_SECRET.length < 32)) {
       return answerProblem(503, 'Regional directory unavailable.');
     }
+    if (url.pathname === FLEET_CONFIGURE_PATH) return configure(request, env);
     const entry = managed ? await directoryEntry(env, url.hostname) : undefined;
     return router.fetch(request, {
       ...(managed ? { regionResolve: async hostname => hostname === entry?.hostname ? entry.target : undefined } : { ROUTES: env.ROUTES }),

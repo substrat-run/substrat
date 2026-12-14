@@ -20,7 +20,10 @@ export class AppFacet extends DurableObject {
   override async fetch(request: Request) {
     const node = readRoutedNode(request.headers, { allowUnsigned: true });
     if (!node) throw new Error('Missing routed scope');
+    // Only the region's authenticated control hop can supply this header.
+    const platform = request.headers.get('x-substrat-platform');
     return app.fetch(request, {
+      ...(platform && new URL(request.url).pathname === '/internal/configure' ? { PLATFORM_SECRET: platform } : {}),
       SCOPE: localNamespace(node.scopeId, this.scope),
       AUTH: localNamespace(node.tenantId, this.directory),
       ALLOW_DEV_NODE: 'true',

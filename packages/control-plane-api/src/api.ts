@@ -1306,6 +1306,8 @@ export interface ControlPlaneApiOptions {
    * `issuerConfig: true` has been deployed.
    */
   requireIssuerConfigClaim?: boolean;
+  /** A placed installation receives live config through its region, under the same claim and sign-in hold. */
+  resolveRegionalConfig?: (scope: Scope) => Promise<Pick<VerticalClient, 'configureInstance'> | undefined>;
   /**
    * Keys the pseudonymizer behind a masked export (#1034, `pseudonymize.ts`). The salt
    * never reaches the dump and no mapping is stored, so it is not a decryption key —
@@ -9618,7 +9620,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const vertical = await verticalForScope(c, scope);
+    const vertical = await options.resolveRegionalConfig?.(scope) ?? await verticalForScope(c, scope);
     if (!vertical) {
       return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     }

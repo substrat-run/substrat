@@ -1,10 +1,13 @@
 import { expect, it, vi } from 'vitest';
 import { routeKvKey } from '@substrat-run/adapter-cloudflare/routing';
 import { EncryptJWT } from 'jose';
-import { FLEET_DIRECTORY_TTL_MS, fleetDirectoryKey } from '@substrat-run/contracts';
-import region, { AppSupervisor, DirectoryPublisher, RateLimitDO } from '../src/region.js';
+import { FLEET_DIRECTORY_TTL_MS, fleetDirectoryKey, fleetConfigureKey } from '@substrat-run/contracts';
+import region, { AppSupervisor, DirectoryPublisher, RateLimitDO, RegionalIssuer } from '../src/region.js';
 
 vi.mock('cloudflare:workers', () => ({
+  WorkerEntrypoint: class {
+    constructor(readonly ctx: ExecutionContext, readonly env: unknown) {}
+  },
   DurableObject: class {
     constructor(readonly ctx: DurableObjectState, readonly env: unknown) {}
   },
@@ -182,4 +185,71 @@ it('accepts only fresh publications for this region and never falls back to cach
   expect((await publish('west', startedAt + 1, true)).status).toBe(204);
   expect((await publish('west', startedAt)).status).toBe(409);
   expect((await read()).status).toBe(404);
+});
+
+it('confines configuration and private OIDC calls to the published installation and rejects replays', async () => {
+  const secret = crypto.randomUUID();
+  const target = { tenantId: 'team', scopeId: 'issuer', primary: true, verticalSlug: 'auth-server', region: null, surface: 'app', deploymentRef: 'ref' };
+  const entry = { hostname: 'auth.example.test', target, release: 'r1' };
+  const fetch = vi.fn((_request: Request) => Response.json({ applied: 1 }));
+  const storage = new Map<string, unknown>();
+  const env = {
+    REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
+    ROUTES: { get: () => ({ regionId: 'west', startedAt: Date.now(), entries: [entry] }) },
+    APPS: { getByName: () => supervisor },
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const supervisor = new AppSupervisor({
+    storage: { get: storage.get.bind(storage), put: storage.set.bind(storage) },
+    facets: { get: () => ({ fetch }) }, blockConcurrencyWhile: (run: () => void) => run(),
+  } as unknown as DurableObjectState, env);
+  const config = { tenantId: 'team', scopeId: 'issuer', vertical: 'auth-server', deliveryId: crypto.randomUUID(), sentAt: Date.now() - 100,
+    entries: [{ key: 'substrat:resources:app', value: '[]' }] };
+  const key = await fleetConfigureKey('west', secret);
+  const sign = () => new EncryptJWT({ config }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+    .setAudience('west').setIssuedAt(Math.floor(config.sentAt / 1000)).setExpirationTime('30s')
+    .encrypt(key);
+  const body = await sign();
+  const deliver = (token: string) => region.fetch(new Request('https://control.example.test/internal/configure', {
+    method: 'POST', body: token, headers: { 'content-length': String(token.length), 'x-substrat-platform': 'spoof' },
+  }), env, {} as ExecutionContext);
+  expect((await deliver('spoof')).status).toBe(403);
+  target.tenantId = 'other';
+  expect((await deliver(body)).status).toBe(404);
+  target.tenantId = 'team';
+  expect((await deliver(body)).status).toBe(204);
+  expect((await deliver(body)).status).toBe(409);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const forwarded = fetch.mock.calls[0]![0];
+  expect([null, 'spoof', secret]).not.toContain(forwarded.headers.get('x-substrat-platform'));
+  expect(await forwarded.json()).toEqual({ tenantId: 'team', scopeId: 'issuer', entries: config.entries });
+
+  config.deliveryId = crypto.randomUUID();
+  config.entries[0]!.key = 'substrat:resources:another';
+  const other = await sign();
+  expect((await deliver(other)).status).toBe(204);
+  expect((await deliver(body)).status).toBe(409);
+  expect((await deliver(other)).status).toBe(409);
+
+  for (const status of [400, 501]) {
+    fetch.mockReturnValueOnce(new Response(secret, { status }));
+    config.sentAt++;
+    const refusal = await deliver(await sign());
+    expect(refusal.status).toBe(status);
+    expect(await refusal.text()).not.toContain(secret);
+  }
+  expect((await deliver(other)).status).toBe(409);
+
+  // A 200 app shell or broken acknowledgement must not record a delivered sign-in.
+  for (const invalid of ['<html>app</html>', '{"applied":', null]) {
+    fetch.mockReturnValueOnce(new Response(invalid));
+    config.sentAt++;
+    expect((await deliver(await sign())).status).toBe(503);
+  }
+
+  const issuer = new RegionalIssuer({ props: { tenant: 'team' } } as ExecutionContext<{ tenant: string }>, env);
+  const read = (path: string) => issuer.fetch(new Request('https://auth.example.test' + path));
+  expect((await read('/api/setup-state')).status).toBe(403);
+  expect((await read('/api/auth/jwks')).status).toBe(200);
+  target.tenantId = 'other';
+  expect((await read('/api/auth/jwks')).status).toBe(403);
 });

@@ -174,8 +174,22 @@ Each installed issuer runs the existing auth-server routes with its own
 `AuthServerDO` and signing secret. Meridian runs its generated HTTP entry with
 its scope and identity directory in the same installation's SQLite facet.
 It needs provisioned scope data and sign-in configuration. Publishing a bundle
-does not provision an installation. The region supplies neither a sweeper nor
-outbound access to an OIDC issuer.
+does not provision an installation or supply a sweeper.
+
+For managed fleets, publish the active primary hostnames of both installations
+in the same tenant before configuring sign-in. Use the existing dashboard
+configuration flow to deliver `substrat:auth` to Meridian and
+`substrat:resources:<scope-id>` to auth-server. The control plane sends
+`POST /internal/configure` to the regional control host with a separate
+encryption key derived from the region platform secret. The router accepts
+messages for 30 seconds, matches the tenant, app and scope against its local
+directory and rejects replayed or older deliveries per scope. Retry a conflict
+through the dashboard with a fresh delivery of the current settings.
+
+Meridian's regional build can reach only its tenant's published auth-server
+through a private binding for discovery, token exchange, user info and JWKS.
+Browser navigation uses the public HTTPS hostnames. General outbound access
+remains disabled and neither facet receives the region platform secret.
 
 For a local check, run `node scripts/build-region-apps.mjs --smoke`, then
 `pnpm exec celld dev .celld/smoke`. In another terminal run
