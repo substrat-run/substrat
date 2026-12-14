@@ -427,6 +427,7 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
+import { publishRegionDirectories } from './region-directory.js';
 import { fleetRegionRoutes } from './fleet-regions.js';
 import { d1StaffRoster, grantStaff, listStaff, revokeStaff } from './staff-roster.js';
 import { mountCliAuthRoutes } from './cli-auth.js';
@@ -6100,10 +6101,14 @@ export default {
    * is wiped — correct for a single-deployment environment, and the directory row
    * never outlives the bytes either way.
    */
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(_controller: ScheduledController, env: Env, ctx?: ExecutionContext): Promise<void> {
     // #4189: a slot can be delivered again beside a later one, and two passes do the same work twice.
     const pass = await claimScheduledPass(scheduledPassClaimsFor(env), _controller.scheduledTime);
     if (!pass) return;
+    if (env.AUTH_DB && ctx) {
+      ctx.waitUntil(publishRegionDirectories(env.AUTH_DB, hostFor(env).admin, SWEEP_ACTOR, env)
+        .catch(() => console.error('Region directory registry unavailable')));
+    }
     // #3395: the routing read model's drift repair, FIRST: it is a few hundred directory reads, and
     // a pass that exhausts the isolate later on must not take it down with it. A failure is logged
     // and left to the next pass; the directory's own publishing does not depend on this.

@@ -1,0 +1,88 @@
+import { EncryptJWT } from 'jose';
+import {
+  FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_PATH, fleetDirectoryKey,
+  type FleetDirectory, type PlatformActorId, type TenantId,
+} from '@substrat-run/contracts';
+import { isPrimaryScope, runningVersionOf, type HostAdmin } from '@substrat-run/kernel';
+
+interface Destination {
+  id: string;
+  baseDomain: string;
+  platformSecretRef: string;
+}
+
+type Directory = Pick<HostAdmin, 'listHostnames' | 'resolveHostname' | 'getScopeRecord' | 'verticalServing' | 'getVersion'>;
+
+async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId, regionId: string): Promise<FleetDirectory> {
+  const startedAt = Date.now();
+  const entries: FleetDirectory['entries'] = [];
+  const byHost = new Map<string, FleetDirectory['entries'][number]>();
+  const releases = new Map<string, string>();
+  // A tenant pin alone never enrolls its other apps.
+  const placements = await db.prepare(`SELECT tenant_id, vertical_slug FROM fleet_app_placements
+    JOIN fleet_tenant_regions USING (tenant_id) WHERE region_id = ?`).bind(regionId)
+    .all<{ tenant_id: TenantId; vertical_slug: string }>();
+  for (const { tenant_id: tenantId, vertical_slug: verticalSlug } of placements.results) {
+    const hosts = await admin.listHostnames(actor, { tenantId, verticalSlug, status: 'active' });
+    for (const { hostname, scopeId } of hosts) {
+      // Recheck identity after listing: the hostname could have been rebound to another tenant.
+      const target = await admin.resolveHostname(hostname);
+      if (!target?.deploymentRef || !target.primary || target.tenantId !== tenantId ||
+          target.scopeId !== scopeId || target.verticalSlug !== verticalSlug) continue;
+      const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+      if (!scope || scope.status !== 'active' || scope.vertical !== verticalSlug || !isPrimaryScope(scope)) continue;
+      const serving = scope.servingRef ? await admin.verticalServing(actor, verticalSlug) : null;
+      const release = runningVersionOf(scope, serving);
+      if (!release) continue;
+      const ref = scope.servingRef ?? (await admin.getVersion(actor, release, verticalSlug))?.deploymentRef;
+      if (ref !== target.deploymentRef) throw new Error('Route changed during region publication');
+      // A promote or rebind between two aliases must not install two releases
+      // against the same SQLite database. Leave the last complete snapshot in place.
+      const prior = releases.get(scopeId);
+      if (byHost.has(hostname) || (prior && prior !== release)) throw new Error('Inconsistent region directory');
+      releases.set(scopeId, release);
+      const entry = { hostname, target, release };
+      byHost.set(hostname, entry);
+      entries.push(entry);
+    }
+  }
+  // The directory read includes sibling names. A sibling may have changed hands
+  // since that read or may no longer be published, so intersect with this snapshot.
+  for (const entry of entries) {
+    const { target } = entry;
+    entry.target = { ...target, hostnames: target.hostnames.filter(name => {
+      const sibling = byHost.get(name)?.target;
+      return sibling?.tenantId === target.tenantId && sibling.scopeId === target.scopeId &&
+        sibling.verticalSlug === target.verticalSlug;
+    }) };
+  }
+  return { regionId, startedAt, entries };
+}
+
+// A complete snapshot includes withdrawals, even when the last hostname disappeared.
+// The region has no credential for, or request-time dependency on, the control plane.
+export async function publishRegionDirectories(
+  db: D1Database, admin: Directory, actor: PlatformActorId, bindings: object, send: typeof fetch = fetch,
+): Promise<void> {
+  const regions = await db.prepare(`SELECT id, base_domain AS baseDomain, platform_secret_ref AS platformSecretRef
+    FROM fleet_regions`).all<Destination>();
+  for (const { id, baseDomain, platformSecretRef } of regions.results) {
+    const secret = Reflect.get(bindings, platformSecretRef);
+    if (!secret) continue; // Registration can precede provisioning.
+    try {
+      const directory = await snapshot(db, admin, actor, id);
+      const body = await new EncryptJWT({ directory })
+        .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+        .setAudience(id).setIssuedAt().setExpirationTime('90s')
+        .encrypt(await fleetDirectoryKey(id, secret));
+      if (body.length > FLEET_DIRECTORY_MAX_BYTES) throw new Error('Region directory too large');
+      const response = await send(`https://control.${baseDomain}${FLEET_DIRECTORY_PATH}`, {
+        method: 'PUT', redirect: 'error', body, signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status !== 204) throw new Error('Region refused the directory');
+    } catch {
+      // One unavailable region must not suppress the next. Never log the payload or key.
+      console.error('Region directory publication failed', id);
+    }
+  }
+}

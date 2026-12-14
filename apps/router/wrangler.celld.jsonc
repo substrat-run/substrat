@@ -6,6 +6,7 @@
   "durable_objects": {
     "bindings": [
       { "name": "RATE_LIMIT_DO", "class_name": "RateLimitDO" },
+      { "name": "DIRECTORY", "class_name": "DirectoryPublisher" },
       { "name": "APPS", "class_name": "AppSupervisor" }
     ]
   },

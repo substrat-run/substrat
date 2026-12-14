@@ -86,7 +86,31 @@ per team and app. It starts with empty KV and no directory fallback. An unpublis
 hostname returns 404. Local KV and facet SQLite data persist under `.celld/`.
 Rate counters live in memory and reset on eviction.
 
-Publish these entries in order, using compact JSON arrays for the composite keys.
+### Managed regional directory
+
+Set `REGION_ID` to the registered fleet ID and provide `REGION_PLATFORM_SECRET`
+through the environment (a local `.dev.vars` for development). Use a distinct
+random secret of at least 32 characters per region. Its counterpart in the
+control plane is the platform secret reference shown in Fleet → Regions.
+Route `control.<base-domain>` to this router. A partial configuration fails closed.
+
+The control plane pushes a complete encrypted snapshot every 15 minutes to
+`PUT /internal/region-directory`. The celld-only `DirectoryPublisher` serializes
+replacement of a single regional KV value. An older or duplicate snapshot
+cannot replace a newer one. The router reads this local snapshot on each
+request, bypasses the Cloudflare route cache and ignores manual entries.
+A missing or 45-minute-old snapshot serves no apps. The encrypted publication
+limit is 1 MiB per region. Larger fleets need a different publication strategy.
+
+An entry combines the resolved hostname policy and the scope's running version
+ID. That ID is the immutable release key alongside the app slug in `RELEASES`.
+The tenant ID is the stable team key. Publication does not install code or
+transfer existing SQLite data. Configure a fresh fleet with the release modules
+in place before enabling traffic.
+
+### Manual local directory
+
+Leave both settings unset. Publish these entries in order, using compact JSON arrays for the composite keys.
 
 1. In `RELEASES`, store one bundled ES module as text at `["todo","r1"]` (app slug,
    immutable release ID). It must export a Durable Object class named `AppFacet`

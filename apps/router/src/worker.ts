@@ -206,6 +206,7 @@ export interface Env {
    */
   DISPATCH?: DispatchNamespace;
   /** Only the celld entry supplies this in-process handoff. */
+  regionResolve?: RouteResolver;
   regionDispatch?: (target: RouteTarget, request: Request) => Promise<Response>;
   /**
    * PKCS8 Ed25519 private key, base64url, for audience `caller` (#2287). The store
@@ -561,6 +562,7 @@ const resolverFor = (
   /** #3707: told how the route was read, for this request's line and datapoint. */
   observe: (resolution: RouteResolution) => void,
 ): RouteResolver => {
+  if (env.regionResolve) return env.regionResolve;
   // Unbound, there is no read model to read: the directory answers, recorded as `off`, since it is.
   if (!env.ROUTES) {
     const resolve = createRouteResolver(env.CONTROL_PLANE);

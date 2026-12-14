@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { routeKvKey } from '@substrat-run/adapter-cloudflare/routing';
-import region, { AppSupervisor, RateLimitDO } from '../src/region.js';
+import { EncryptJWT } from 'jose';
+import { FLEET_DIRECTORY_TTL_MS, fleetDirectoryKey } from '@substrat-run/contracts';
+import region, { AppSupervisor, DirectoryPublisher, RateLimitDO } from '../src/region.js';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
@@ -129,4 +131,51 @@ it('refuses a delayed ref still installed for another scope, including on cold s
   expect((await call(a)).status).toBe(503);
   expect(abort).not.toHaveBeenCalled();
   expect(get).toHaveBeenCalledTimes(1);
+});
+
+it('accepts only fresh publications for this region and never falls back to cached or manual routes', async () => {
+  const secret = crypto.randomUUID();
+  const host = 'managed.example.test';
+  const tenantId = '01JZ0000000000000000000001';
+  const scopeId = '01JZ0000000000000000000002';
+  const rows = new Map<string, string>();
+  const env = {
+    REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
+    ROUTES: {
+      get: (key: string) => JSON.parse(rows.get(key) ?? 'null'),
+      put: (key: string, value: string) => rows.set(key, value),
+    },
+    APPS: { getByName: () => ({ fetch: (req: Request) => new Response(req.headers.get('x-substrat-placement')) }) },
+    DIRECTORY: { getByName: () => writer },
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const writer = new DirectoryPublisher({ blockConcurrencyWhile: (run: () => void) => run() } as unknown as DurableObjectState, env);
+  const startedAt = Date.now() - 1000;
+  const target = { tenantId, scopeId, verticalSlug: 'todo', deploymentRef: 'stable', region: null, surface: 'app' };
+  const publish = async (id: string, at: number, withdraw = false) => {
+    const directory = { regionId: id, startedAt: at, entries: withdraw ? [] : [{ hostname: host, target, release: 'r2' }] };
+    const body = await new EncryptJWT({ directory }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience(id).setIssuedAt().setExpirationTime('90s').encrypt(await fleetDirectoryKey(id, secret));
+    return region.fetch(new Request('https://control.example.test/internal/region-directory', {
+      method: 'PUT', body, headers: { 'content-length': String(body.length) },
+    }), env, {} as ExecutionContext);
+  };
+  const read = () => region.fetch(new Request('https://' + host), env, {} as ExecutionContext);
+  rows.set(routeKvKey(host), JSON.stringify({
+    v: 1, tenant_id: tenantId, scope_id: scopeId, vertical_slug: 'todo', surface: 'app',
+    region: null, primary: true, scope_hostnames: [host],
+    dispatch: { kind: 'version', ref: 'old', outbound_json: null, calls_json: null, scope_stores_json: null },
+  }));
+  expect((await read()).status).toBe(404);
+  expect((await publish('east', startedAt)).status).toBe(403);
+  expect((await publish('west', startedAt)).status).toBe(204);
+  expect(await (await read()).json()).toMatchObject({ team: tenantId, release: 'r2', deploymentRef: 'stable' });
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt + FLEET_DIRECTORY_TTL_MS);
+  try {
+    expect((await read()).status).toBe(404);
+  } finally {
+    clock.mockRestore();
+  }
+  expect((await publish('west', startedAt + 1, true)).status).toBe(204);
+  expect((await publish('west', startedAt)).status).toBe(409);
+  expect((await read()).status).toBe(404);
 });
