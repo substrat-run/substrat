@@ -46,7 +46,8 @@ it('requires a rostered person even for a service or dev actor', async () => {
 });
 
 it('rejects credentials in either the registration or the storage URL', async () => {
-  for (const extra of [{ platformSecret: 'value' }, { endpoint: 'https://user:pass@storage.example.test' }, { endpoint: endpoint + '?signature=x' }]) {
+  const withUser = endpoint.replace('://', `://${actor}@`);
+  for (const extra of [{ platformSecret: 'value' }, { endpoint: withUser }, { endpoint: endpoint + '?signature=x' }]) {
     expect((await request('', { ...region('private'), ...extra })).status).toBe(400);
   }
 });
