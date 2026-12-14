@@ -1,6 +1,7 @@
 import { compactVerify, importJWK } from 'jose';
 import { signV4 } from '@substrat-run/adapter-cloudflare';
 import type { FleetRegistry } from '@substrat-run/contracts';
+import { SCHEDULED_PASS_CLAIM_MS, type ScheduledPassClaims } from './scheduled-pass.js';
 import { refuse, refuseStatus } from './problem.js';
 
 type Region = FleetRegistry['regions'][number];
@@ -30,7 +31,10 @@ class Conflict extends Error {}
 
 // A registered region supplies the destination. The bucket credential also pins it:
 // even a newly registered endpoint cannot redirect a signed request or receive code.
-export async function deployRegion(region: Region, credential: unknown, request: Request, send: typeof fetch = fetch) {
+export async function deployRegion(
+  region: Region, bindings: { PLATFORM_DRAIN_KICK?: DurableObjectNamespace }, request: Request, send: typeof fetch = fetch,
+) {
+  const credential = Reflect.get(bindings, region.bucketKeyRef);
   const { endpoint, bucket, bucketRegion, id } = region;
   let auth: Record<string, unknown> | null;
   try {
@@ -62,6 +66,8 @@ export async function deployRegion(region: Region, credential: unknown, request:
       method, path, headers: { ...headers, host: new URL(endpoint).host }, payloadHash,
       region: bucketRegion, service: 's3', keyId, secret,
     });
+    // Never start a request that could outlive our claim, even after a stalled read.
+    if (Date.now() + 15_000 >= expires) throw new Conflict();
     const res = await send(endpoint + path, {
       method, headers: { ...headers, authorization }, redirect: 'error', signal: AbortSignal.timeout(15_000),
       ...(body === undefined ? {} : { body }),
@@ -91,6 +97,22 @@ export async function deployRegion(region: Region, credential: unknown, request:
     }
   }
 
+  // Serialize across isolates using a separate drain object per region. Unlike a
+  // scheduled sweep, publication must fail closed if the claim is unavailable.
+  const ns = bindings.PLATFORM_DRAIN_KICK;
+  if (!ns) return refuseStatus(503, 'Regional deployment coordination unavailable.');
+  const holder = crypto.randomUUID();
+  const expires = Date.now() + SCHEDULED_PASS_CLAIM_MS;
+  let claims: ScheduledPassClaims;
+  try {
+    claims = ns.get(ns.idFromName('region-deploy:' + id)) as unknown as ScheduledPassClaims;
+    if (await claims.claimScheduledPass(holder, null) !== 'claimed') {
+      return refuse('conflict', 'Another deployment is in progress for this region. Retry after it finishes.');
+    }
+  } catch {
+    return refuseStatus(503, 'Regional deployment coordination unavailable.');
+  }
+
   const named = `deploy/${script}/current.json`;
   const fleet = 'deploy/current.json';
   try {
@@ -111,7 +133,9 @@ export async function deployRegion(region: Region, credential: unknown, request:
     return Response.json({ version });
   } catch (e) {
     return e instanceof Conflict
-      ? refuse('conflict', 'The fleet version changed. Check the current deployment before retrying.')
-      : refuseStatus(502, 'Bucket deployment failed. Check the fleet pointer before retrying.');
+      ? refuse('conflict', 'Check both pointers. Finish any pending named deployment, then rebuild against the current fleet version.')
+      : refuseStatus(502, 'Bucket deployment failed. Check both pointers before retrying.');
+  } finally {
+    await claims.releaseScheduledPass(holder).catch(() => console.error('Region deployment claim will expire', id));
   }
 }

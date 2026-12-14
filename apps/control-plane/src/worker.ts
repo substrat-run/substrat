@@ -690,8 +690,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   /**
-   * #4189: the scheduled pass's claim, kept by the one instance named `SCHEDULED_PASS_OBJECT`, which
-   * drains nothing. No other call is delivered between the read and the write.
+   * #4189: the scheduled pass and each regional deploy use separately named instances
+   * that drain nothing. No other call is delivered between the read and the write.
    */
   async claimScheduledPass(holder: string, slot: number | null): Promise<ScheduledPassClaim> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);

@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
 import { CompactSign, exportJWK, generateKeyPair } from 'jose';
 import { deployRegion } from '../src/region-deploy.js';
@@ -10,13 +11,16 @@ const region = {
 const version = '0123456789abcdef';
 const source = 'export default {}';
 const previous = 'fedcba9876543210';
-let credential: string;
+const bindings = {
+  PLATFORM_DRAIN_KICK: Reflect.get(env, 'PLATFORM_DRAIN_KICK') as DurableObjectNamespace,
+  [region.bucketKeyRef]: '',
+};
 let key: CryptoKey;
 
 beforeAll(async () => {
   const keys = await generateKeyPair('EdDSA');
   key = keys.privateKey;
-  credential = JSON.stringify({
+  bindings[region.bucketKeyRef] = JSON.stringify({
     endpoint: region.endpoint, bucket: region.bucket, bucketRegion: region.bucketRegion,
     publicKey: (await exportJWK(keys.publicKey)).x, keyId: 'fixture', secret: crypto.randomUUID(),
   });
@@ -40,9 +44,9 @@ async function request(from: string | null, code = source, next = version) {
 it('rejects altered code, wrong fleet and mismatched bucket credentials before sending anything', async () => {
   let sent = false;
   const send = async () => { sent = true; return new Response(); };
-  expect((await deployRegion(region, credential, await request(null, 'changed'), send)).status).toBe(400);
-  expect((await deployRegion({ ...region, id: 'east' }, credential, await request(null), send)).status).toBe(400);
-  expect((await deployRegion({ ...region, bucket: 'elsewhere' }, credential, await request(null), send)).status).toBe(503);
+  expect((await deployRegion(region, bindings, await request(null, 'changed'), send)).status).toBe(400);
+  expect((await deployRegion({ ...region, id: 'east' }, bindings, await request(null), send)).status).toBe(400);
+  expect((await deployRegion({ ...region, bucket: 'elsewhere' }, bindings, await request(null), send)).status).toBe(503);
   expect(sent).toBe(false);
 });
 
@@ -57,11 +61,11 @@ it('signs the module and manifest before creating either pointer and stops on a 
     puts.push({ path: new URL(String(url)).pathname, match: headers.get('if-none-match'), body: String(init?.body) });
     return new Response(null, { status: fail && puts.length === 2 ? 500 : 200 });
   };
-  expect((await deployRegion(region, credential, await request(null), send)).status).toBe(502);
+  expect((await deployRegion(region, bindings, await request(null), send)).status).toBe(502);
   expect(puts).toHaveLength(2);
   fail = false;
   puts.length = 0;
-  expect((await deployRegion(region, credential, await request(null), send)).status).toBe(200);
+  expect((await deployRegion(region, bindings, await request(null), send)).status).toBe(200);
   const prefix = 'deploy/substrat-region/' + version;
   expect(puts.map(p => p.path)).toEqual([
     '/fleet-west/' + prefix + '/index.js', '/fleet-west/' + prefix + '/manifest.json',
@@ -80,9 +84,9 @@ it('compares the signed predecessor and refuses a concurrent fleet pointer updat
     if (String(url).endsWith('/current.json')) matched.push(new Headers(init?.headers).get('if-match')!);
     return new Response(null, { status: String(url).endsWith('/deploy/current.json') ? 412 : 200 });
   };
-  expect((await deployRegion(region, credential, await request(version), send)).status).toBe(409);
+  expect((await deployRegion(region, bindings, await request(version), send)).status).toBe(409);
   expect(matched).toEqual([]);
-  expect((await deployRegion(region, credential, await request(previous), send)).status).toBe(409);
+  expect((await deployRegion(region, bindings, await request(previous), send)).status).toBe(409);
   expect(matched).toEqual(['"original"', '"original"']);
 });
 
@@ -108,11 +112,46 @@ it('keeps A → B retryable when B → C follows an interrupted fleet write', as
     return new Response(null);
   };
   const publish = async (from: string, to: string) =>
-    (await deployRegion(region, credential, await request(from, source, to), send)).status;
+    (await deployRegion(region, bindings, await request(from, source, to), send)).status;
   expect(await publish(previous, version)).toBe(502);
   expect([pointers.get(named), pointers.get(fleet)]).toEqual([version, previous]);
   expect(await publish(version, 'cccccccccccccccc')).toBe(409);
   expect([pointers.get(named), pointers.get(fleet)]).toEqual([version, previous]);
   expect(await publish(previous, version)).toBe(200);
   expect([pointers.get(named), pointers.get(fleet)]).toEqual([version, version]);
+});
+
+it('excludes concurrent publishers before the first read and releases the claim after an interrupted rollback', async () => {
+  const rollback = await request(version, source, previous);
+  let named = version;
+  let fleet = version;
+  let interrupted = false;
+  let competingReads = 0;
+  let competingStatus = 0;
+  const send: typeof fetch = async (url, init) => {
+    const authoritative = String(url).endsWith('/deploy/current.json');
+    if (init?.method === 'GET') {
+      const current = authoritative ? fleet : named;
+      if (!competingStatus) {
+        competingStatus = (await deployRegion(region, bindings, await request(version, source, 'cccccccccccccccc'), async () => {
+          competingReads++;
+          return new Response(null, { status: 500 });
+        })).status;
+      }
+      return Response.json({ script_name: 'substrat-region', version: current, prefix: 'deploy/substrat-region/' + current },
+        { headers: { etag: JSON.stringify(current) } });
+    }
+    if (authoritative && !interrupted) {
+      interrupted = true;
+      return new Response(null, { status: 500 });
+    }
+    if (authoritative) fleet = JSON.parse(String(init?.body)).version;
+    else if (String(url).endsWith('/current.json')) named = JSON.parse(String(init?.body)).version;
+    return new Response(null);
+  };
+  expect((await deployRegion(region, bindings, rollback.clone(), send)).status).toBe(502);
+  expect([competingStatus, competingReads]).toEqual([409, 0]);
+  expect([named, fleet]).toEqual([previous, version]);
+  expect((await deployRegion(region, bindings, rollback, send)).status).toBe(200);
+  expect([named, fleet]).toEqual([previous, previous]);
 });

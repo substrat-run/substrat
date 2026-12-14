@@ -139,10 +139,17 @@ off the control plane and out of the fleet.
 
 The control plane uploads the versioned module and manifest before advancing
 the named pointer and finally `deploy/current.json`. Success reports the
-published version. Node adoption happens later. After an interrupted upload,
-retry the same file to finish the pointer update. On conflict, check the
-current fleet version and rebuild against it. Never reuse an app release ID
-for different code.
+published version. Node adoption happens later. Only one deploy can run
+per region. If another is running, wait for it to finish.
+
+After an interruption or version conflict, inspect both
+`deploy/substrat-region/current.json` (named) and `deploy/current.json` (fleet).
+
+- If the named pointer is ahead, retry the original signed file for that pending
+  deployment first. For example, if named is B and fleet is A, finish A → B
+  before building a successor to B.
+- If the pointers agree and the fleet predecessor has changed, rebuild against
+  the current fleet version. Never reuse an app release ID for different code.
 
 ## Inbound mail: switching on Email Routing (#2611)
 

@@ -27,7 +27,7 @@ async function registry(db: D1Database): Promise<FleetRegistry> {
 }
 
 interface StaffRegistry {
-  bindings: object;
+  bindings: { PLATFORM_DRAIN_KICK?: DurableObjectNamespace };
   db: D1Database | undefined;
   staff: ((request: Request) => Promise<PlatformActorId | null>) | undefined;
   scope: (actor: PlatformActorId, tenant: TenantId, id: ScopeId) => Promise<Scope | undefined>;
@@ -76,7 +76,7 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
   routes.post('/:id/deploy', async c => {
     const region = (await registry(c.var.db)).regions.find(r => r.id === c.req.param('id'));
     if (!region) return refuse('not_found', 'Unknown fleet region.');
-    const response = await deployRegion(region, Reflect.get(bindings, region.bucketKeyRef), c.req.raw);
+    const response = await deployRegion(region, bindings, c.req.raw);
     console.log(JSON.stringify({ operation: 'deployRegion', region: region.id, actor: c.var.actor, status: response.status }));
     return response;
   });
