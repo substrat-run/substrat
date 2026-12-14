@@ -149,12 +149,13 @@ it('accepts only fresh publications for this region and never falls back to cach
     DIRECTORY: { getByName: () => writer },
   } as unknown as Parameters<typeof region.fetch>[1];
   const writer = new DirectoryPublisher({ blockConcurrencyWhile: (run: () => void) => run() } as unknown as DurableObjectState, env);
-  const startedAt = Date.now() - 1000;
+  // A two-minute build must still have its full 90-second delivery window.
+  const startedAt = Date.now() - 120_000;
   const target = { tenantId, scopeId, verticalSlug: 'todo', deploymentRef: 'stable', region: null, surface: 'app' };
-  const publish = async (id: string, at: number, withdraw = false) => {
+  const publish = async (id: string, at: number, withdraw = false, issuedAt = Math.floor(Date.now() / 1000)) => {
     const directory = { regionId: id, startedAt: at, entries: withdraw ? [] : [{ hostname: host, target, release: 'r2' }] };
     const body = await new EncryptJWT({ directory }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
-      .setAudience(id).setIssuedAt().setExpirationTime('90s').encrypt(await fleetDirectoryKey(id, secret));
+      .setAudience(id).setIssuedAt(issuedAt).setExpirationTime('90s').encrypt(await fleetDirectoryKey(id, secret));
     return region.fetch(new Request('https://control.example.test/internal/region-directory', {
       method: 'PUT', body, headers: { 'content-length': String(body.length) },
     }), env, {} as ExecutionContext);
@@ -167,7 +168,10 @@ it('accepts only fresh publications for this region and never falls back to cach
   }));
   expect((await read()).status).toBe(404);
   expect((await publish('east', startedAt)).status).toBe(403);
+  expect((await publish('west', startedAt, false, Math.floor(Date.now() / 1000) - 91)).status).toBe(403);
+  expect((await publish('west', Date.now() - FLEET_DIRECTORY_TTL_MS)).status).toBe(409);
   expect((await publish('west', startedAt)).status).toBe(204);
+  expect((await publish('west', startedAt)).status).toBe(409);
   expect(await (await read()).json()).toMatchObject({ team: tenantId, release: 'r2', deploymentRef: 'stable' });
   const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt + FLEET_DIRECTORY_TTL_MS);
   try {

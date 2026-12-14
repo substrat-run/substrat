@@ -41,10 +41,13 @@ export async function receiveDirectory(request: Request, env: DirectoryEnv): Pro
       requiredClaims: ['exp', 'iat'], maxTokenAge: '90s',
     });
     directory = fleetDirectory.parse(payload.directory);
+    // The authenticated iat above limits delivery to 90s. The snapshot can take
+    // longer to build, but must predate issuance (iat has whole-second precision).
+    if (directory.startedAt >= (payload.iat! + 1) * 1000) return answerProblem(409, 'Invalid directory start.');
   } catch {
     return answerProblem(403, 'Invalid directory publication.');
   }
-  if (directory.regionId !== id || Math.abs(Date.now() - directory.startedAt) > 90_000) {
+  if (directory.regionId !== id || Date.now() - directory.startedAt >= FLEET_DIRECTORY_TTL_MS) {
     return answerProblem(409, 'Wrong region or stale directory.');
   }
   const accepted = await env.DIRECTORY.getByName(id).publish(directory);

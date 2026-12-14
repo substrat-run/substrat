@@ -14,6 +14,8 @@ interface Destination {
 type Directory = Pick<HostAdmin, 'listHostnames' | 'resolveHostname' | 'getScopeRecord' | 'verticalServing' | 'getVersion'>;
 
 async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId, regionId: string): Promise<FleetDirectory> {
+  // Order overlapping builds by their first read. The JWT's iat starts the delivery
+  // window separately, after the last read, so slow builds cannot jump the queue.
   const startedAt = Date.now();
   const entries: FleetDirectory['entries'] = [];
   const byHost = new Map<string, FleetDirectory['entries'][number]>();
