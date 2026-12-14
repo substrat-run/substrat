@@ -14,7 +14,7 @@ import { warmDurableObject } from './do-warmup.js';
  */
 
 interface Directory {
-  readRegionRoute(hostname: string): { target: RouteTarget; release: string } | undefined;
+  readRegionRoute(hostname: string, tenantId: string): Promise<{ target: RouteTarget; release: string } | undefined>;
   readRoute(hostname: string, opts?: { publish?: boolean }): RouteRowLike | undefined;
   settleRouteReadModel(): Promise<void>;
   reconcileRouteReadModel(opts?: { limit?: number }): Promise<{ checked: number; queued: number } | null>;
@@ -692,16 +692,17 @@ describe('#3395: the routing read model', () => {
       const dir = instance as unknown as Directory;
       const sql = state.storage.sql;
       const w = seed(sql);
-      expect(dir.readRegionRoute(w.host)).toMatchObject({
+      expect(await dir.readRegionRoute(w.host, w.tenant)).toMatchObject({
         release: w.vertical + '-v1', target: { outboundHosts: ['one.example'] },
       });
       sql.exec('UPDATE verticals SET serving_version_id = ? WHERE slug = ?', w.vertical + '-v2', w.vertical);
-      expect(dir.readRegionRoute(w.host)).toMatchObject({
+      expect(await dir.readRegionRoute(w.host, w.tenant)).toMatchObject({
         release: w.vertical + '-v2', target: { outboundHosts: ['two.example'] },
       });
       sql.exec("UPDATE hostnames SET region = 'eu' WHERE hostname = ?", w.host);
-      expect(dir.readRegionRoute(w.host)).toBeUndefined();
-      expect(dir.readRegionRoute(seed(sql, { jurisdiction: 'us' }).host)).toBeUndefined();
+      expect(await dir.readRegionRoute(w.host, w.tenant)).toBeUndefined();
+      const pinned = seed(sql, { jurisdiction: 'us' });
+      expect(await dir.readRegionRoute(pinned.host, pinned.tenant)).toBeUndefined();
     });
   });
 

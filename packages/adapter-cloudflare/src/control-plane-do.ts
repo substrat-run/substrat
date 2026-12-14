@@ -6009,11 +6009,15 @@ export class ControlPlaneDO extends DurableObject {
   /** The release and policy must come from the same statement even during an in-place serve.
    * Until fleet residency is verified, exclude pinned routes. The publisher intersects
    * sibling names with the set of eligible routes before anything leaves the control plane. */
-  readRegionRoute(hostname: string): { target: RouteTarget; release: string } | undefined {
-    const row = this.routeRow(hostname, true);
-    const target = toRouteTarget(row);
-    if (target?.primary && target.deploymentRef && row?.release_id) return { target, release: row.release_id };
-    return undefined;
+  async readRegionRoute(hostname: string, tenantId: string): Promise<{ target: RouteTarget; release: string } | undefined> {
+    // A tenant object can have committed a suspension before the fallback copy
+    // caught up. Drain under the same exclusive step as the read when behind.
+    return this.whenLevel(tenantId, () => {
+      const row = this.routeRow(hostname, true);
+      if (row?.tenant_id !== tenantId || !row.release_id) return undefined;
+      const target = toRouteTarget(row);
+      return target?.primary && target.deploymentRef ? { target, release: row.release_id } : undefined;
+    });
   }
 
   private routeRow(hostname: string, regional: boolean) {

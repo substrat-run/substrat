@@ -6112,7 +6112,7 @@ export default {
       try {
         await publishRegionDirectories(env.AUTH_DB, {
           listHostnames: (actor, filter) => admin.listHostnames(actor, filter),
-          readRegionRoute: hostname => directory.readRegionRoute(hostname),
+          readRegionRoute: (hostname, tenantId) => directory.readRegionRoute(hostname, tenantId),
         }, SWEEP_ACTOR, env);
       } finally {
         await admin.flushAccessSummary?.(SWEEP_ACTOR);

@@ -109,6 +109,8 @@ platform secret configured. It resolves active hostnames for explicitly placed
 apps and excludes previews, forks, jurisdiction-pinned scopes and region-pinned
 hostnames. A separate three-minute cron replaces the snapshot even when the last
 route disappears. The platform sweep continues every 15 minutes.
+If the directory cannot list a tenant's hostnames or catch up on its scope
+changes, the next publication omits that tenant's routes until reads recover.
 If publication stops, the last accepted snapshot expires after 45 minutes.
 The control plane sends an encrypted request to `https://control.<base-domain>`
 without following redirects. See the [router setup](../router/README.md#managed-regional-directory).

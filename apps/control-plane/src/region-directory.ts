@@ -12,14 +12,20 @@ interface Destination {
 }
 
 type Directory = Pick<HostAdmin, 'listHostnames'> & {
-  readRegionRoute(hostname: string): Promise<Omit<FleetDirectory['entries'][number], 'hostname'> | undefined>;
+  readRegionRoute(hostname: string, tenantId: TenantId): Promise<Omit<FleetDirectory['entries'][number], 'hostname'> | undefined>;
 };
 
 async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId, regionId: string): Promise<FleetDirectory> {
   // Order overlapping builds by their first read. The JWT's iat starts the delivery
   // window separately, after the last read, so slow builds cannot jump the queue.
   const startedAt = Date.now();
-  const entries: FleetDirectory['entries'] = [];
+  // A tenant whose copy cannot catch up may already be suspended. Withdraw
+  // all its names, including any collected before the failure, on this pass.
+  const unavailable = new Set<TenantId>();
+  const withdraw = (tenantId: TenantId) => {
+    unavailable.add(tenantId);
+    console.error('Region directory tenant unavailable', regionId, tenantId);
+  };
   const byHost = new Map<string, FleetDirectory['entries'][number]>();
   const releases = new Map<string, string>();
   // A tenant pin alone never enrolls its other apps.
@@ -27,10 +33,14 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
     JOIN fleet_tenant_regions USING (tenant_id) WHERE region_id = ?`).bind(regionId)
     .all<{ tenant_id: TenantId; vertical_slug: string }>();
   for (const { tenant_id: tenantId, vertical_slug: verticalSlug } of placements.results) {
-    const hosts = await admin.listHostnames(actor, { tenantId, verticalSlug, status: 'active' });
+    if (unavailable.has(tenantId)) continue;
+    const hosts = await admin.listHostnames(actor, { tenantId, verticalSlug, status: 'active' })
+      .catch(() => { withdraw(tenantId); return []; });
     for (const { hostname, scopeId } of hosts) {
       // Recheck identity after listing: the hostname could have been rebound to another tenant.
-      const route = await admin.readRegionRoute(hostname);
+      const route = await admin.readRegionRoute(hostname, tenantId)
+        .catch(() => { withdraw(tenantId); return null; });
+      if (route === null) break;
       if (!route) continue;
       const { target, release } = route;
       if (target.region !== null || !target.deploymentRef || !target.primary || target.tenantId !== tenantId ||
@@ -42,11 +52,11 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
       releases.set(scopeId, release);
       const entry = { hostname, target, release };
       byHost.set(hostname, entry);
-      entries.push(entry);
     }
   }
   // The directory read includes sibling names. A sibling may have changed hands
   // since that read or may no longer be published, so intersect with this snapshot.
+  const entries = [...byHost.values()].filter(entry => !unavailable.has(entry.target.tenantId));
   for (const entry of entries) {
     const { target } = entry;
     entry.target = { ...target, hostnames: target.hostnames.filter(name => {

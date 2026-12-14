@@ -51,14 +51,18 @@ it('refreshes both regions on the three-minute cron with one access summary and 
 it('publishes only placed apps to their own region, rechecking rebound names and withdrawing inactive routes', async () => {
   const { db, actor, west, east, scope, secrets } = fixture;
   let active = true;
+  let behind = false;
   const admin = {
-    listHostnames: (_actor: string, filter: { tenantId: string; verticalSlug: string }) =>
+    listHostnames: async (_actor: string, filter: { tenantId: string; verticalSlug: string }) =>
       (filter.tenantId === west ? ['west', 'rebound', 'unplaced', 'pinned'] : ['east']).map(hostname => ({ hostname, scopeId: scope })),
-    readRegionRoute: (hostname: string) => active ? { release: 'current', target: {
-      tenantId: ['east', 'rebound'].includes(hostname) ? east : west, scopeId: scope,
-      verticalSlug: hostname === 'unplaced' ? 'shop' : 'todo', surface: 'app', region: hostname === 'pinned' ? 'eu' : null,
-      primary: true, hostnames: [hostname, 'rebound', 'unplaced', 'pinned'], deploymentRef: 'serving', servingHeldUntil: '2030-01-01T00:00:00.000Z',
-    } } : undefined,
+    readRegionRoute: async (hostname: string) => {
+      if (behind && hostname === 'rebound') throw new Error('catch-up failed');
+      return active ? { release: 'current', target: {
+        tenantId: ['east', 'rebound'].includes(hostname) ? east : west, scopeId: scope,
+        verticalSlug: hostname === 'unplaced' ? 'shop' : 'todo', surface: 'app', region: hostname === 'pinned' ? 'eu' : null,
+        primary: true, hostnames: [hostname, 'rebound', 'unplaced', 'pinned'], deploymentRef: 'serving', servingHeldUntil: '2030-01-01T00:00:00.000Z',
+      } } : undefined;
+    },
   } as unknown as Parameters<typeof publishRegionDirectories>[1];
   const sent = new Map<string, string>();
   const publish = () => publishRegionDirectories(db, admin, actor, secrets, async (url, init) => {
@@ -76,7 +80,14 @@ it('publishes only placed apps to their own region, rechecking rebound names and
       tenantId: tenant, hostnames: [id], verticalSlug: 'todo', deploymentRef: 'serving', servingHeldUntil: '2030-01-01T00:00:00.000Z',
     } }]);
   }
-  active = false;
+  // The second read fails after collecting west. Replace the old snapshot
+  // even though we cannot confirm whether that installation is still active.
+  behind = true;
   await publish();
   expect(await read('west')).toEqual([]);
+  expect(await read('east')).toMatchObject([{ hostname: 'east' }]);
+  behind = false;
+  active = false;
+  await publish();
+  expect(await read('east')).toEqual([]);
 });
