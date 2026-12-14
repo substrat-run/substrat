@@ -99,8 +99,17 @@ async function configure(request: Request, env: RegionEnv) {
   const response = await dispatch(env, entry.target, new Request(`https://${entry.hostname}${FLEET_CONFIGURE_PATH}`, {
     method: 'POST', headers, body: JSON.stringify({ tenantId, scopeId, entries }),
   }), entry);
-  await response.body?.cancel();
-  return response.ok ? new Response(null, { status: 204 }) : answerProblem(response.status === 409 ? 409 : 503, 'Configuration refused.');
+  if (!response.ok) {
+    await response.body?.cancel();
+    return answerProblem(response.status === 409 ? 409 : 503, 'Configuration refused.');
+  }
+  // Match VerticalClient.postInternal before the control plane records a delivered sign-in.
+  try {
+    await response.json();
+  } catch {
+    return answerProblem(503, 'Invalid configuration acknowledgement.');
+  }
+  return new Response(null, { status: 204 });
 }
 
 const endpoints = new Set([

@@ -191,7 +191,7 @@ it('confines configuration and private OIDC calls to the published installation 
   const secret = crypto.randomUUID();
   const target = { tenantId: 'team', scopeId: 'issuer', primary: true, verticalSlug: 'auth-server', region: null, surface: 'app', deploymentRef: 'ref' };
   const entry = { hostname: 'auth.example.test', target, release: 'r1' };
-  const fetch = vi.fn((_request: Request) => new Response(null));
+  const fetch = vi.fn((_request: Request) => Response.json({ applied: 1 }));
   const storage = new Map<string, number>();
   const env = {
     REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
@@ -202,11 +202,13 @@ it('confines configuration and private OIDC calls to the published installation 
     storage: { get: storage.get.bind(storage), put: storage.set.bind(storage) },
     facets: { get: () => ({ fetch }) }, blockConcurrencyWhile: (run: () => void) => run(),
   } as unknown as DurableObjectState, env);
-  const config = { tenantId: 'team', scopeId: 'issuer', vertical: 'auth-server', sentAt: Date.now(),
+  const config = { tenantId: 'team', scopeId: 'issuer', vertical: 'auth-server', sentAt: Date.now() - 100,
     entries: [{ key: 'substrat:resources:app', value: '[]' }] };
-  const body = await new EncryptJWT({ config }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+  const key = await fleetConfigureKey('west', secret);
+  const sign = () => new EncryptJWT({ config }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .setAudience('west').setIssuedAt(Math.floor(config.sentAt / 1000)).setExpirationTime('30s')
-    .encrypt(await fleetConfigureKey('west', secret));
+    .encrypt(key);
+  const body = await sign();
   const deliver = (token: string) => region.fetch(new Request('https://control.example.test/internal/configure', {
     method: 'POST', body: token, headers: { 'content-length': String(token.length), 'x-substrat-platform': 'spoof' },
   }), env, {} as ExecutionContext);
@@ -220,6 +222,13 @@ it('confines configuration and private OIDC calls to the published installation 
   const forwarded = fetch.mock.calls[0]![0];
   expect([null, 'spoof', secret]).not.toContain(forwarded.headers.get('x-substrat-platform'));
   expect(await forwarded.json()).toEqual({ tenantId: 'team', scopeId: 'issuer', entries: config.entries });
+
+  // A 200 app shell or broken acknowledgement must not record a delivered sign-in.
+  for (const invalid of ['<html>app</html>', '{"applied":', null]) {
+    fetch.mockReturnValueOnce(new Response(invalid));
+    config.sentAt++;
+    expect((await deliver(await sign())).status).toBe(503);
+  }
 
   const issuer = new RegionalIssuer({ props: { tenant: 'team' } } as ExecutionContext<{ tenant: string }>, env);
   const read = (path: string) => issuer.fetch(new Request('https://auth.example.test' + path));
