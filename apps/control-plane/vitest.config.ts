@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +67,7 @@ const provider = async (request: Request): Promise<Response> => {
 
 export default defineConfig(async () => ({
   define: {
+    __REGION_DDL__: JSON.stringify(readFileSync(fileURLToPath(new URL('./migrations/0004_regions.sql', import.meta.url).href), 'utf8')),
     __PROBE_REDACTION_COST__: JSON.stringify(process.env.SUBSTRAT_PROBE_REDACTION_COST === '1'),
     // The connector hop, measured: in-process against the script, one call after another. Opt-in.
     __PROBE_CONNECTOR_HOP__: JSON.stringify(process.env.SUBSTRAT_PROBE_CONNECTOR_HOP === '1'),

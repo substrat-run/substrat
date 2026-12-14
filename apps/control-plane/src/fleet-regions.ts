@@ -1,0 +1,96 @@
+import { Hono } from 'hono';
+import {
+  fleetAppPlacement, fleetRegionRegistration,
+  type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
+} from '@substrat-run/contracts';
+import { refuse, refuseStatus } from './problem.js';
+
+type Region = FleetRegistry['regions'][number];
+type Placement = FleetRegistry['placements'][number];
+
+async function registry(db: D1Database): Promise<FleetRegistry> {
+  const [regions, nodes, placements] = await db.batch([
+    db.prepare(`SELECT id, provider, zone, bucket, bucket_region AS bucketRegion, endpoint,
+      base_domain AS baseDomain, status, bucket_key_ref AS bucketKeyRef, platform_secret_ref AS platformSecretRef
+      FROM fleet_regions ORDER BY id`),
+    db.prepare('SELECT region_id AS regionId, node_id AS nodeId FROM fleet_region_nodes ORDER BY node_id'),
+    db.prepare(`SELECT tenant_id AS tenantId, vertical_slug AS vertical, region_id AS regionId
+      FROM fleet_app_placements JOIN fleet_tenant_regions USING (tenant_id) ORDER BY tenant_id, vertical_slug`),
+  ]) as [D1Result<Omit<Region, 'nodes'>>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement>];
+  return {
+    regions: regions.results.map(r => ({
+      ...r, nodes: nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId),
+    })),
+    placements: placements.results,
+  };
+}
+
+interface StaffRegistry {
+  db: D1Database | undefined;
+  staff: ((request: Request) => Promise<PlatformActorId | null>) | undefined;
+  scope: (actor: PlatformActorId, tenant: TenantId, id: ScopeId) => Promise<Scope | undefined>;
+}
+
+// Only a rostered person may see infrastructure metadata or record placement.
+export function fleetRegionRoutes({ db, staff, scope }: StaffRegistry) {
+  const routes = new Hono<{ Variables: { actor: PlatformActorId; db: D1Database } }>();
+  routes.use('*', async (c, next) => {
+    if (!db) return refuseStatus(501, 'No fleet registry bound.');
+    const actor = await staff?.(c.req.raw);
+    if (!actor) return refuse('unauthenticated', 'Staff sign-in required.');
+    if (c.req.method === 'POST' && c.req.header('content-type')?.split(';')[0]?.trim() !== 'application/json') {
+      return refuse('validation_failed', 'Expected a JSON request.');
+    }
+    c.set('actor', actor);
+    c.set('db', db);
+    return next();
+  });
+
+  routes.get('/', async c => c.json(await registry(c.var.db)));
+
+  routes.post('/', async c => {
+    const input = fleetRegionRegistration.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return refuse('validation_failed', 'Invalid region fields. Check ' +
+      input.error.issues.map(i => i.path.join('.') || 'registration').join(', ') + '.');
+    const { id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, nodes } = input.data;
+    const prefix = 'REGION_' + id.toUpperCase().replaceAll('-', '_');
+    const { db, actor } = c.var;
+    try {
+      await db.batch([
+        db.prepare(`INSERT INTO fleet_regions
+          (id, provider, zone, bucket, bucket_region, endpoint, base_domain, bucket_key_ref, platform_secret_ref, added_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+          id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, prefix + '_BUCKET_KEY', prefix + '_PLATFORM_SECRET', actor,
+        ),
+        ...nodes.map(node => db.prepare('INSERT INTO fleet_region_nodes (region_id, node_id) VALUES (?, ?)').bind(id, node)),
+      ]);
+    } catch (error) {
+      if (String(error).includes('UNIQUE constraint failed')) return refuse('conflict', 'Region, domain or bucket already registered.');
+      throw error;
+    }
+    return c.json(await registry(db), 201);
+  });
+
+  routes.post('/placements', async c => {
+    const input = fleetAppPlacement.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return refuse('validation_failed', 'Expected a region, tenant, scope and app.');
+    const { tenantId, scopeId, vertical, regionId } = input.data;
+    const { db, actor } = c.var;
+    const record = await scope(actor, tenantId, scopeId);
+    if (!record || record.vertical !== vertical || record.status !== 'active' || record.kind === 'preview' || record.forkedFrom) {
+      return refuse('not_found', 'No active installation for this tenant and app.');
+    }
+    // A tenant's first placement pins the region. Test the pin in the same transaction
+    // as the app insert, even when two operators race to place different apps.
+    const [, placed] = await db.batch([
+      db.prepare(`INSERT INTO fleet_tenant_regions (tenant_id, region_id, added_by)
+        SELECT ?, id, ? FROM fleet_regions WHERE id = ? ON CONFLICT (tenant_id) DO NOTHING`).bind(tenantId, actor, regionId),
+      db.prepare(`INSERT INTO fleet_app_placements (tenant_id, vertical_slug, added_by)
+        SELECT tenant_id, ?, ? FROM fleet_tenant_regions WHERE tenant_id = ? AND region_id = ?
+        ON CONFLICT (tenant_id, vertical_slug) DO NOTHING`).bind(vertical, actor, tenantId, regionId),
+    ]);
+    if (!placed!.meta.changes) return refuse('conflict', 'Check the registered region and existing tenant and app placements.');
+    return c.json(await registry(db), 201);
+  });
+  return routes;
+}

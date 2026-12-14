@@ -1,5 +1,8 @@
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
 import type {
+  FleetAppPlacement,
+  FleetRegionRegistration,
+  FleetRegistry,
   BrokerDeadLetterActionAnswer,
   BrokerDeadLetterTarget,
   BrokerDeadLettersPage,
@@ -865,6 +868,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // Refuses a non-admitted version below the seam.
   bindScopeVersion = (tenantId: TenantId, scopeId: ScopeId, versionId: string): Promise<Scope> =>
     this.post(`/tenants/${tenantId}/scopes/${scopeId}/version`, { versionId });
+
+  listRegions = (): Promise<FleetRegistry> => this.call('/regions');
+  registerRegion = (input: FleetRegionRegistration): Promise<FleetRegistry> => this.post('/regions', input);
+  placeApp = (input: FleetAppPlacement): Promise<FleetRegistry> => this.post('/regions/placements', input);
 
   // -- members (console → Members) ----------------------------------------
   // Who may act on the control plane (staff_actor) — the CP worker's own D1,

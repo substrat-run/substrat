@@ -427,6 +427,7 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
+import { fleetRegionRoutes } from './fleet-regions.js';
 import { d1StaffRoster, grantStaff, listStaff, revokeStaff } from './staff-roster.js';
 import { mountCliAuthRoutes } from './cli-auth.js';
 import { mountModelAccessRoutes } from './model-access.js';
@@ -6884,6 +6885,12 @@ export default {
       },
       ...(env.REVIEW_JOBS ? { startReview: (id: string) => env.REVIEW_JOBS!.get(env.REVIEW_JOBS!.idFromName(id)).start(id) } : {}),
       spend: (tenantId, at) => reviewSpend(spendDeps(spendReadsFor(env), reviewConfig(env)), tenantId, at),
+    }));
+
+    app.route('/api/regions', fleetRegionRoutes({
+      db: env.AUTH_DB,
+      staff: humanStaffActorFor(env),
+      scope: (actor, tenant, id) => hostFor(env).admin.getScopeRecord(actor, tenant, id),
     }));
 
     // The members surface (console → Members): the staff roster (staff_actor) —

@@ -372,7 +372,7 @@
 
 	// The staff roster's store (staff_actor, #42) — who has platform access and under
 	// which actor id, separate from the directory DO. No longer a credential store:
-	// identity is handled by the OIDC issuer, this D1 holds only the roster. Apply migrations before
+	// identity is handled by the OIDC issuer, this D1 holds the roster and fleet metadata. Apply migrations before
 	// deploy (the deploy script gates on it). Production account's D1 (region WEUR).
 	"d1_databases": [
 		{

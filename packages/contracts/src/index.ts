@@ -79,6 +79,7 @@ export {
 } from './store-actor.js';
 export * from './scope-store-proof.js';
 export * from './routing.js';
+export * from './fleet-region.js';
 export * from './invocation-record.js';
 export * from './wire-headers.js';
 export * from './hostnames.js';

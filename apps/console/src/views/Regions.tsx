@@ -1,0 +1,123 @@
+import { useEffect, useState } from 'react';
+import { fleetRegionRegistration, type FleetRegistry, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { Badge, Button, Card, Input, Select, Table } from '../components';
+import type { Api } from '../lib/api';
+
+const fields = [
+  ['id', 'Region ID', 'eu-west'],
+  ['provider', 'Provider', 'example'],
+  ['zone', 'Zone', 'eu-1'],
+  ['baseDomain', 'Base domain', 'eu.example.test'],
+  ['bucket', 'Fleet bucket', 'fleet-eu'],
+  ['bucketRegion', 'Bucket region', 'europe-1'],
+  ['endpoint', 'Storage endpoint', 'https://storage.example.test'],
+  ['nodes', 'Node IDs (optional, comma-separated)', 'node-a, node-b'],
+] as const;
+const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, marginBottom: 16 };
+
+export function Regions({ api, scopes, tenants, onToast }: {
+  api: Api;
+  onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
+  scopes: Scope[];
+  tenants: Map<TenantId, Tenant>;
+}) {
+  const [registry, setRegistry] = useState<FleetRegistry>();
+  const [error, setError] = useState('');
+  const [registrationError, setRegistrationError] = useState('');
+  const [placementError, setPlacementError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [scopeId, setScopeId] = useState('');
+  const [regionId, setRegionId] = useState('');
+  useEffect(() => {
+    let current = true;
+    api.listRegions().then(value => {
+      if (current) setRegistry(value);
+    }, reason => {
+      if (current) setError(String(reason));
+    });
+    return () => { current = false; };
+  }, [api]);
+
+  if (!registry) return <Card title="Regions">{error || 'Loading regions…'}</Card>;
+
+  const save = async (
+    write: () => Promise<FleetRegistry>, message: string, reset: () => void, setFailure: (message: string) => void,
+  ) => {
+    if (busy) return;
+    setFailure('');
+    setBusy(true);
+    try {
+      setRegistry(await write());
+      reset();
+      onToast(message);
+    } catch (reason) {
+      setFailure(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const input = fleetRegionRegistration.safeParse({
+    ...form, nodes: (form.nodes ?? '').split(',').map(s => s.trim()).filter(Boolean),
+  });
+  const available = scopes.filter(s => s.vertical && s.status === 'active' && !s.forkedFrom && s.kind !== 'preview' &&
+    !registry.placements.some(p => p.tenantId === s.tenantId && p.vertical === s.vertical));
+  const scope = available.find(s => s.id === scopeId);
+  const pinned = registry.placements.find(p => p.tenantId === scope?.tenantId)?.regionId;
+  const target = pinned ?? regionId;
+
+  return (
+    <div style={{ display: 'grid', gap: 16, minWidth: 0 }}>
+      <Card title="Registered regions" description="Store the bucket key and platform secret under the binding names shown here. Only references are recorded.">
+        <Table rows={registry.regions} columns={[
+          { header: 'Region', render: r => <><strong>{r.id}</strong><br />{r.baseDomain}</> },
+          { header: 'Provider / zone', render: r => <>{r.provider} / {r.zone}<br />{r.nodes.join(', ')}</> },
+          { header: 'Bucket', render: r => <>{r.bucket} ({r.bucketRegion})<br />{r.endpoint}</> },
+          { header: 'Secret references', render: r => <code>{r.bucketKeyRef}<br />{r.platformSecretRef}</code> },
+          { header: 'Status', render: r => <Badge status="neutral">{r.status}</Badge> },
+        ]} />
+      </Card>
+      <Card title="Register a region" description="Enter infrastructure identifiers only. Never enter credentials.">
+        <form onSubmit={event => {
+          event.preventDefault();
+          if (!input.success || busy) return;
+          void save(() => api.registerRegion(input.data), 'Region registered', () => setForm({}), setRegistrationError);
+        }}>
+          <div style={grid}>
+            {fields.map(([key, label, placeholder]) => (
+              <Input key={key} label={label} placeholder={placeholder} value={form[key] ?? ''} disabled={busy}
+                error={form[key] && input.error?.issues.some(i => i.path[0] === key) ? 'Check this value' : undefined}
+                onChange={e => {
+                  setRegistrationError('');
+                  setForm({ ...form, [key]: e.target.value.trim() });
+                }} />
+            ))}
+          </div>
+          {registrationError && <p role="alert" style={{ color: 'var(--status-danger-fg)' }}>{registrationError}</p>}
+          <Button type="submit" disabled={busy || !input.success}>Register region</Button>
+        </form>
+      </Card>
+      <Card title="App placements" description="The first placement fixes the tenant’s region. Each placement covers every scope of that app for the tenant. Unplaced apps stay on Cloudflare. Recording placement leaves traffic and data in place.">
+        <div style={grid}>
+          <Select label="Installation" disabled={busy} value={scopeId} options={['', ...available.map(s => ({
+            value: s.id, label: [tenants.get(s.tenantId)?.slug ?? s.tenantId, s.vertical, s.slug].join(' / '),
+          }))]} onChange={e => { setPlacementError(''); setScopeId(e.target.value); setRegionId(''); }} />
+          <Select label="Region" value={target} disabled={busy || !!pinned} options={['', ...registry.regions.map(r => r.id)]}
+            onChange={e => { setPlacementError(''); setRegionId(e.target.value); }} />
+        </div>
+        {placementError && <p role="alert" style={{ color: 'var(--status-danger-fg)' }}>{placementError}</p>}
+        <Button disabled={busy || !scope || !target} onClick={() => {
+          if (!scope?.vertical || !target) return;
+          const placement = { regionId: target, tenantId: scope.tenantId, scopeId: scope.id, vertical: scope.vertical };
+          void save(() => api.placeApp(placement), 'Placement recorded', () => { setScopeId(''); setRegionId(''); }, setPlacementError);
+        }}>Record placement</Button>
+        <Table rows={registry.placements} columns={[
+          { header: 'Tenant', render: p => tenants.get(p.tenantId)?.slug ?? p.tenantId },
+          { header: 'App', render: p => p.vertical },
+          { header: 'Region', render: p => p.regionId },
+        ]} />
+      </Card>
+    </div>
+  );
+}
