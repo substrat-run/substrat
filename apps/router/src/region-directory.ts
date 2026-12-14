@@ -54,11 +54,15 @@ export async function receiveDirectory(request: Request, env: DirectoryEnv): Pro
   return accepted ? new Response(null, { status: 204 }) : answerProblem(409, 'Superseded directory.');
 }
 
-export async function directoryEntry(env: DirectoryEnv, hostname: string) {
+export async function regionalEntries(env: DirectoryEnv) {
   const id = env.REGION_ID;
   // The supervisor rereads this after the router has checked the fleet secret.
   if (!id) return undefined;
   const snapshot = await env.ROUTES.get<FleetDirectory>(key(id), 'json');
   if (snapshot?.regionId !== id || Date.now() - snapshot.startedAt >= FLEET_DIRECTORY_TTL_MS) return undefined;
-  return snapshot.entries.find(entry => entry.hostname === hostname);
+  return snapshot.entries;
+}
+
+export async function directoryEntry(env: DirectoryEnv, hostname: string) {
+  return (await regionalEntries(env))?.find(entry => entry.hostname === hostname);
 }

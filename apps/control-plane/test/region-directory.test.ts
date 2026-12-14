@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { jwtDecrypt } from 'jose';
-import { fleetDirectory, fleetDirectoryKey, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { fleetConfigureKey, type Scope, fleetDirectory, fleetDirectoryKey, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import worker from '../src/worker.js';
 import { ulid } from '@substrat-run/kernel';
+import { regionalConfig } from '../src/region-configure.js';
 import { publishRegionDirectories } from '../src/region-directory.js';
 
 declare const __REGION_DDL__: string;
@@ -90,4 +91,21 @@ it('publishes only placed apps to their own region, rechecking rebound names and
   active = false;
   await publish();
   expect(await read('east')).toEqual([]);
+});
+
+it('encrypts configuration for the placed app only and never falls back when its key is missing', async () => {
+  const { db, west, scope, secrets } = fixture;
+  const app = { id: scope, tenantId: west, vertical: 'todo', status: 'active', jurisdiction: 'global' } as Scope;
+  const input = { tenantId: west, scopeId: scope, entries: [{ key: 'substrat:auth', value: crypto.randomUUID() }] };
+  expect(await regionalConfig(db, { ...app, vertical: 'shop' }, secrets)).toBeUndefined();
+  const unavailable = await regionalConfig(db, app, {});
+  await expect(unavailable!.configureInstance(input)).rejects.toMatchObject({ status: 503 });
+  const send = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 204 }));
+  const placed = await regionalConfig(db, app, secrets, send);
+  await placed!.configureInstance(input);
+  const [url, init] = send.mock.calls[0]!;
+  expect(url).toBe('https://control.west.example.test/internal/configure');
+  expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
+  const key = await fleetConfigureKey('west', secrets.REGION_WEST_PLATFORM_SECRET!);
+  expect((await jwtDecrypt(String(init!.body), key, { audience: 'west' })).payload.config).toMatchObject({ ...input, vertical: 'todo' });
 });
