@@ -1,11 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
-import type { RouteTarget } from '@substrat-run/contracts';
+import { FLEET_DIRECTORY_PATH, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
+import { directoryEntry, receiveDirectory, type DirectoryEnv } from './region-directory.js';
 
+export { DirectoryPublisher } from './region-directory.js';
 export { RateLimitDO } from './celld.js';
 
-interface RegionEnv {
-  ROUTES: KVNamespace;
+interface RegionEnv extends DirectoryEnv {
   RELEASES: KVNamespace;
   LOADER: WorkerLoader;
   APPS: DurableObjectNamespace<AppSupervisor>;
@@ -30,10 +31,17 @@ function installation(routes: KVNamespace, tenant: string, app: string, scope: s
   return routes.get<Installation>(`install/${JSON.stringify([tenant, app, scope])}`, 'json');
 }
 
-async function dispatch(env: RegionEnv, target: RouteTarget, request: Request): Promise<Response> {
+function publishedInstall(entry: FleetDirectory['entries'][number] | undefined, tenant: string, app: string, scope: string) {
+  if (!entry) return null;
+  const { target } = entry;
+  if (!target.deploymentRef || target.tenantId !== tenant || target.verticalSlug !== app || target.scopeId !== scope) return null;
+  return { team: tenant, release: entry.release, deploymentRef: target.deploymentRef };
+}
+
+async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, entry?: FleetDirectory['entries'][number]): Promise<Response> {
   const { tenantId: tenant, verticalSlug: app, scopeId: scope, deploymentRef } = target;
   if (!app || !deploymentRef) return answerProblem(502, 'This application is not available.');
-  const install = await installation(env.ROUTES, tenant, app, scope);
+  const install = env.REGION_ID ? publishedInstall(entry, tenant, app, scope) : await installation(env.ROUTES, tenant, app, scope);
   if (typeof install?.team !== 'string' || !install.team || typeof install.release !== 'string' || !install.release) {
     return answerProblem(502, 'This application is not installed.');
   }
@@ -62,7 +70,9 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     if (before?.id !== id) {
       // A delayed placement must not reopen an upgraded database under old code.
       // Check on cold start too. Another call may have switched or entered while KV answered.
-      const latest = await installation(this.env.ROUTES, tenant, app, scope);
+      const latest = this.env.REGION_ID
+        ? publishedInstall(await directoryEntry(this.env, new URL(request.url).hostname), tenant, app, scope)
+        : await installation(this.env.ROUTES, tenant, app, scope);
       current = this.active.get(name);
       if (
         latest?.team !== team || latest.deploymentRef !== deploymentRef ||
@@ -118,13 +128,20 @@ const noDirectory = {
 } as unknown as DurableObjectNamespace;
 
 export default {
-  fetch(request: Request, env: RegionEnv, ctx: ExecutionContext) {
+  async fetch(request: Request, env: RegionEnv, ctx: ExecutionContext) {
+    const url = new URL(request.url);
+    if (url.pathname === FLEET_DIRECTORY_PATH) return receiveDirectory(request, env);
+    const managed = env.REGION_ID !== undefined || env.REGION_PLATFORM_SECRET !== undefined;
+    if (managed && (!env.REGION_ID || !env.REGION_PLATFORM_SECRET || env.REGION_PLATFORM_SECRET.length < 32)) {
+      return answerProblem(503, 'Regional directory unavailable.');
+    }
+    const entry = managed ? await directoryEntry(env, url.hostname) : undefined;
     return router.fetch(request, {
-      ROUTES: env.ROUTES,
+      ...(managed ? { regionResolve: async hostname => hostname === entry?.hostname ? entry.target : undefined } : { ROUTES: env.ROUTES }),
       RATE_LIMIT_DO: env.RATE_LIMIT_DO,
       RATE_LIMITS: env.RATE_LIMITS,
       CONTROL_PLANE: noDirectory,
-      regionDispatch: (target, forwarded) => dispatch(env, target, forwarded),
+      regionDispatch: (target, forwarded) => dispatch(env, target, forwarded, entry),
     }, ctx);
   },
 };

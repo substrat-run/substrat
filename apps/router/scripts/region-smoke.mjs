@@ -4,7 +4,7 @@ import region from '../src/region.ts';
 import issuer from '../.celld/releases/auth-server.txt';
 import meridian from '../.celld/releases/meridian.txt';
 
-export { AppSupervisor, RateLimitDO } from '../src/region.ts';
+export { AppSupervisor, DirectoryPublisher, RateLimitDO } from '../src/region.ts';
 
 export default {
   async fetch(request, env, ctx) {

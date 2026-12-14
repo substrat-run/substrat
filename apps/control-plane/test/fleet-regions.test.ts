@@ -17,6 +17,7 @@ const region = (key: string) => ({
   endpoint, baseDomain: key + '.example.test', nodes: ['node-a', 'node-b'],
 });
 const placement = { regionId: 'west', tenantId: tenant, scopeId: id, vertical: 'acme/crm' };
+const pinned = { ...placement, scopeId: scopeId.parse(ulid()), vertical: 'acme/pinned' };
 const second = { ...placement, regionId: 'south', scopeId: scopeId.parse(ulid()), vertical: 'acme/shop' };
 let headers: Record<string, string>;
 const request = (path = '', body?: unknown, auth = headers) => SELF.fetch('https://cp.test/api/regions' + path, {
@@ -33,8 +34,8 @@ beforeAll(async () => {
   headers = { authorization: 'Bearer ' + token };
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   await host.admin.createTenant(actor, { id: tenant, slug: 'region-team', name: 'Team' });
-  for (const { scopeId, vertical } of [placement, second]) {
-    await host.provisionScope(actor, { tenantId: tenant, scopeId, vertical });
+  for (const { scopeId, vertical } of [placement, second, pinned]) {
+    await host.provisionScope(actor, { tenantId: tenant, scopeId, vertical, jurisdiction: scopeId === pinned.scopeId ? 'us' : 'global' });
     await host.admin.activateScope(actor, tenant, scopeId);
   }
 });
@@ -64,6 +65,7 @@ it('records nodes and derived secret references, preserving the original registr
 
 it('only places an installed app and keeps the first region pin under competing writes', async () => {
   for (const key of ['west', 'south']) expect((await request('', region(key))).status).toBe(201);
+  expect((await request('/placements', pinned)).status).toBe(409);
   expect((await request('/placements', { ...placement, vertical: 'other' })).status).toBe(404);
   expect((await request('/placements', { ...placement, regionId: 'unknown' })).status).toBe(409);
   const replies = await Promise.all([placement, second].map(input => request('/placements', input)));
