@@ -12,6 +12,9 @@ import { LOGS_INCOMPLETE_HEADER } from '../src/observability.js';
 
 const T = '01HT00000000000000000000T0';
 const S = '01HS00000000000000000000S0';
+const region = { id: 'eu', provider: 'example', zone: 'eu-1', endpoint: 'https://storage.example.test',
+  bucket: 'fleet-eu', bucketRegion: 'eu', baseDomain: 'eu.example.test', nodes: [] };
+const placement = { regionId: region.id, tenantId: T as never, scopeId: S as never, vertical: 'acme/crm' };
 const BASE = 'http://cp.local';
 
 interface Seen {
@@ -161,6 +164,9 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   versionInstallReview: [(c) => c.versionInstallReview('v', 'ver1'), 'GET', '/verticals/v/versions/ver1/install-review'],
   versionMigrations: [(c) => c.versionMigrations('v', 'ver1', 'base 0'), 'GET', '/verticals/v/versions/ver1/migrations?base=base%200'],
   bindScopeVersion: [(c) => c.bindScopeVersion(T as never, S as never, 'ver1'), 'POST', `/tenants/${T}/scopes/${S}/version`, { versionId: 'ver1' }],
+  listRegions: [(c) => c.listRegions(), 'GET', '/regions'],
+  registerRegion: [(c) => c.registerRegion(region), 'POST', '/regions', region],
+  placeApp: [(c) => c.placeApp(placement), 'POST', '/regions/placements', placement],
   listMembers: [(c) => c.listMembers(), 'GET', '/members'],
   grantStaffAccess: [(c) => c.grantStaffAccess('a@b.c', 'A'), 'POST', '/members/staff', { email: 'a@b.c', name: 'A' }],
   revokeStaffAccess: [(c) => c.revokeStaffAccess('a@b.c'), 'POST', '/members/staff/revoke', { email: 'a@b.c' }],

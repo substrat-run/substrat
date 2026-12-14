@@ -86,6 +86,24 @@ should settle it, and the action list is now real.
 The dev-actor stub — which names a subject with cross-tenant reach — is mounted
 only under `dev`/test, never in `wrangler.jsonc` (control-plane.md §6).
 
+## Fleet regions
+
+After approval, apply `migrations/0004_regions.sql` to the environment’s
+`AUTH_DB` through the usual D1 migration process before deploying. In
+**Console → Fleet → Regions**, a rostered staff member can register a region
+with its storage service’s HTTPS origin, bucket and signing region, base
+domain, provider, zone and optional node IDs. Registration is create-only.
+
+For region `eu-west`, the registry records the binding names
+`REGION_EU_WEST_BUCKET_KEY` and `REGION_EU_WEST_PLATFORM_SECRET`. Keep values
+in the deployment’s secret store. The bucket credential must be scoped to
+that region’s bucket. Never enter credentials in the registration form.
+
+Select an active installation to record placement for its tenant and app.
+The first placement fixes the tenant’s region. Other apps need their own
+explicit placement and default to Cloudflare. Recording placement alone
+does not publish routes, deploy code or move tenant data.
+
 ## Inbound mail: switching on Email Routing (#2611)
 
 The control plane receives mail for scopes' mail-in addresses through its `email()` handler. The
