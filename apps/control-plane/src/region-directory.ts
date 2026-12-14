@@ -3,7 +3,7 @@ import {
   FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_PATH, fleetDirectoryKey,
   type FleetDirectory, type PlatformActorId, type TenantId,
 } from '@substrat-run/contracts';
-import { isPrimaryScope, runningVersionOf, type HostAdmin } from '@substrat-run/kernel';
+import type { HostAdmin } from '@substrat-run/kernel';
 
 interface Destination {
   id: string;
@@ -11,7 +11,9 @@ interface Destination {
   platformSecretRef: string;
 }
 
-type Directory = Pick<HostAdmin, 'listHostnames' | 'resolveHostname' | 'getScopeRecord' | 'verticalServing' | 'getVersion'>;
+type Directory = Pick<HostAdmin, 'listHostnames'> & {
+  readRegionRoute(hostname: string): Promise<Omit<FleetDirectory['entries'][number], 'hostname'> | undefined>;
+};
 
 async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId, regionId: string): Promise<FleetDirectory> {
   // Order overlapping builds by their first read. The JWT's iat starts the delivery
@@ -28,16 +30,11 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
     const hosts = await admin.listHostnames(actor, { tenantId, verticalSlug, status: 'active' });
     for (const { hostname, scopeId } of hosts) {
       // Recheck identity after listing: the hostname could have been rebound to another tenant.
-      const target = await admin.resolveHostname(hostname);
-      if (!target?.deploymentRef || !target.primary || target.tenantId !== tenantId ||
+      const route = await admin.readRegionRoute(hostname);
+      if (!route) continue;
+      const { target, release } = route;
+      if (target.region !== null || !target.deploymentRef || !target.primary || target.tenantId !== tenantId ||
           target.scopeId !== scopeId || target.verticalSlug !== verticalSlug) continue;
-      const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
-      if (!scope || scope.status !== 'active' || scope.vertical !== verticalSlug || !isPrimaryScope(scope)) continue;
-      const serving = scope.servingRef ? await admin.verticalServing(actor, verticalSlug) : null;
-      const release = runningVersionOf(scope, serving);
-      if (!release) continue;
-      const ref = scope.servingRef ?? (await admin.getVersion(actor, release, verticalSlug))?.deploymentRef;
-      if (ref !== target.deploymentRef) throw new Error('Route changed during region publication');
       // A promote or rebind between two aliases must not install two releases
       // against the same SQLite database. Leave the last complete snapshot in place.
       const prior = releases.get(scopeId);

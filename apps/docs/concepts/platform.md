@@ -59,7 +59,7 @@ a graph store passes the push check and is refused before anything is uploaded.
 
 ### Routing in a managed celld region
 
-Every 15 minutes the control plane sends each configured region an encrypted
+Every three minutes the control plane sends each configured region an encrypted
 directory of hostnames and running releases for the tenant apps placed there.
 The regional router looks up each request locally. It never asks the dashboard
 to resolve a hostname. A missing entry returns 404.

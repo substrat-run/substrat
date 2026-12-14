@@ -80,6 +80,9 @@ export function fleetRegionRoutes({ db, staff, scope }: StaffRegistry) {
     if (!record || record.vertical !== vertical || record.status !== 'active' || record.kind === 'preview' || record.forkedFrom) {
       return refuse('not_found', 'No active installation for this tenant and app.');
     }
+    if (record.jurisdiction != null && record.jurisdiction !== 'global') {
+      return refuse('conflict', 'Region placement cannot guarantee this installation’s jurisdiction.');
+    }
     // A tenant's first placement pins the region. Test the pin in the same transaction
     // as the app insert, even when two operators race to place different apps.
     const [, placed] = await db.batch([

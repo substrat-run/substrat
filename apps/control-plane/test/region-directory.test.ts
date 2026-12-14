@@ -1,13 +1,18 @@
 import { env } from 'cloudflare:test';
-import { expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { jwtDecrypt } from 'jose';
 import { fleetDirectory, fleetDirectoryKey, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid, type HostAdmin } from '@substrat-run/kernel';
+import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import worker from '../src/worker.js';
+import { ulid } from '@substrat-run/kernel';
 import { publishRegionDirectories } from '../src/region-directory.js';
 
 declare const __REGION_DDL__: string;
 
-it('publishes only placed apps to their own region, rechecking rebound names and withdrawing inactive routes', async () => {
+let fixture: Awaited<ReturnType<typeof registry>>;
+beforeAll(async () => { fixture = await registry(); });
+
+async function registry() {
   const db = env.AUTH_DB;
   const actor = platformActorId.parse(ulid());
   const west = tenantId.parse(ulid());
@@ -26,18 +31,35 @@ it('publishes only placed apps to their own region, rechecking rebound names and
       db.prepare("INSERT INTO fleet_app_placements (tenant_id, vertical_slug, added_by) VALUES (?, 'todo', ?)").bind(tenant, actor),
     ]);
   }
+  return { db, actor, west, east, scope, secrets };
+}
+
+it('refreshes both regions on the three-minute cron with one access summary and no individual reads', async () => {
+  const { actor, secrets } = fixture;
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 204 }));
+  try {
+    await worker.scheduled({ cron: '*/3 * * * *' } as ScheduledController, { ...env, ...secrets } as never);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await host.admin.accessLog(actor, { method: 'listHostnames' })).toHaveLength(0);
+    expect(await host.admin.accessLog(actor, { method: 'summarizedReads' })).toHaveLength(1);
+  } finally {
+    send.mockRestore();
+  }
+});
+
+it('publishes only placed apps to their own region, rechecking rebound names and withdrawing inactive routes', async () => {
+  const { db, actor, west, east, scope, secrets } = fixture;
   let active = true;
   const admin = {
     listHostnames: (_actor: string, filter: { tenantId: string; verticalSlug: string }) =>
-      (filter.tenantId === west ? ['west', 'rebound', 'unplaced'] : ['east']).map(hostname => ({ hostname, scopeId: scope })),
-    resolveHostname: (hostname: string) => active ? {
-      tenantId: hostname === 'west' || hostname === 'unplaced' ? west : east, scopeId: scope,
-      verticalSlug: hostname === 'unplaced' ? 'shop' : 'todo', surface: 'app', region: null,
-      primary: true, hostnames: [hostname, 'rebound', 'unplaced'], deploymentRef: 'serving', servingHeldUntil: '2030-01-01T00:00:00.000Z',
-    } : undefined,
-    getScopeRecord: () => ({ status: 'active', vertical: 'todo', servingRef: 'serving', verticalVersionId: 'old' }),
-    verticalServing: () => ({ ref: 'serving', versionId: 'current' }),
-  } as unknown as HostAdmin;
+      (filter.tenantId === west ? ['west', 'rebound', 'unplaced', 'pinned'] : ['east']).map(hostname => ({ hostname, scopeId: scope })),
+    readRegionRoute: (hostname: string) => active ? { release: 'current', target: {
+      tenantId: ['east', 'rebound'].includes(hostname) ? east : west, scopeId: scope,
+      verticalSlug: hostname === 'unplaced' ? 'shop' : 'todo', surface: 'app', region: hostname === 'pinned' ? 'eu' : null,
+      primary: true, hostnames: [hostname, 'rebound', 'unplaced', 'pinned'], deploymentRef: 'serving', servingHeldUntil: '2030-01-01T00:00:00.000Z',
+    } } : undefined,
+  } as unknown as Parameters<typeof publishRegionDirectories>[1];
   const sent = new Map<string, string>();
   const publish = () => publishRegionDirectories(db, admin, actor, secrets, async (url, init) => {
     sent.set(String(url), String(init?.body));

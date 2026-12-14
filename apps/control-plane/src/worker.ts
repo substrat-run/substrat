@@ -6102,13 +6102,26 @@ export default {
    * never outlives the bytes either way.
    */
   async scheduled(_controller: ScheduledController, env: Env, ctx?: ExecutionContext): Promise<void> {
+    // Independent of the quarter-hour sweep and its slot claim. Leave delivery
+    // headroom inside D-77's five-minute target, even on a sweep boundary.
+    if (_controller.cron === '*/3 * * * *') {
+      if (!env.AUTH_DB) return;
+      const { admin } = hostFor(env);
+      const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as DurableObjectStub<ControlPlaneDO>;
+      await admin.summarizeAccess?.(SWEEP_ACTOR);
+      try {
+        await publishRegionDirectories(env.AUTH_DB, {
+          listHostnames: (actor, filter) => admin.listHostnames(actor, filter),
+          readRegionRoute: hostname => directory.readRegionRoute(hostname),
+        }, SWEEP_ACTOR, env);
+      } finally {
+        await admin.flushAccessSummary?.(SWEEP_ACTOR);
+      }
+      return;
+    }
     // #4189: a slot can be delivered again beside a later one, and two passes do the same work twice.
     const pass = await claimScheduledPass(scheduledPassClaimsFor(env), _controller.scheduledTime);
     if (!pass) return;
-    if (env.AUTH_DB && ctx) {
-      ctx.waitUntil(publishRegionDirectories(env.AUTH_DB, hostFor(env).admin, SWEEP_ACTOR, env)
-        .catch(() => console.error('Region directory registry unavailable')));
-    }
     // #3395: the routing read model's drift repair, FIRST: it is a few hundred directory reads, and
     // a pass that exhausts the isolate later on must not take it down with it. A failure is logged
     // and left to the next pass; the directory's own publishing does not depend on this.

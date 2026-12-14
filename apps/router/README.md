@@ -94,7 +94,7 @@ random secret of at least 32 characters per region. Its counterpart in the
 control plane is the platform secret reference shown in Fleet → Regions.
 Route `control.<base-domain>` to this router. A partial configuration fails closed.
 
-The control plane pushes a complete encrypted snapshot every 15 minutes to
+The control plane pushes a complete encrypted snapshot every three minutes to
 `PUT /internal/region-directory`. The celld-only `DirectoryPublisher` serializes
 replacement of a single regional KV value. An older or duplicate snapshot
 cannot replace a newer one. The router reads this local snapshot on each

@@ -106,8 +106,9 @@ does not publish routes, deploy code or move tenant data.
 
 The scheduled pass publishes a separate directory for each region with its
 platform secret configured. It resolves active hostnames for explicitly placed
-apps, excludes previews and forks, and replaces the previous snapshot, including
-when the last route disappears. Allow up to one 15-minute pass for a change.
+apps and excludes previews, forks, jurisdiction-pinned scopes and region-pinned
+hostnames. A separate three-minute cron replaces the snapshot even when the last
+route disappears. The platform sweep continues every 15 minutes.
 If publication stops, the last accepted snapshot expires after 45 minutes.
 The control plane sends an encrypted request to `https://control.<base-domain>`
 without following redirects. See the [router setup](../router/README.md#managed-regional-directory).

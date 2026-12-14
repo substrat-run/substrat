@@ -3,7 +3,7 @@ import { hostname, routeTarget } from './routing.js';
 
 export const FLEET_DIRECTORY_PATH = '/internal/region-directory';
 export const FLEET_DIRECTORY_MAX_BYTES = 1024 * 1024;
-// Two missed 15-minute refreshes are tolerable. Never serve a withdrawn installation forever.
+// Allow temporary publication outages. Never serve a withdrawn installation forever.
 export const FLEET_DIRECTORY_TTL_MS = 45 * 60_000;
 
 // Carry the resolved dispatch policy with the immutable release it describes. A complete
