@@ -32,9 +32,27 @@ export const fleetConfigure = z.object({
   tenantId: z.string().min(1),
   scopeId: z.string().min(1),
   vertical: z.string().min(1),
+  deliveryId: z.string().uuid(),
   sentAt: z.number().int().positive(),
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
 });
+
+/** Both hops use fixed messages. A facet's error body can contain submitted secrets. */
+export function fleetConfigureRefusal(status?: number) {
+  switch (status) {
+    case 400:
+    case 422:
+      return { status, message: 'The application rejected invalid configuration.' };
+    case 409:
+      return { status, message: 'Configuration conflicts with the current settings.' };
+    case 413:
+      return { status, message: 'Regional configuration too large.' };
+    case 501:
+      return { status, message: 'This application does not support live configuration.' };
+    default:
+      return { status: 503, message: 'Regional configuration unavailable.' };
+  }
+}
 
 async function controlKey(purpose: string, regionId: string, secret: string): Promise<Uint8Array> {
   if (secret.length < 32) throw new Error('Region platform secret is too short');

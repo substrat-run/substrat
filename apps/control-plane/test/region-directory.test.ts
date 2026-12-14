@@ -107,5 +107,13 @@ it('encrypts configuration for the placed app only and never falls back when its
   expect(url).toBe('https://control.west.example.test/internal/configure');
   expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
   const key = await fleetConfigureKey('west', secrets.REGION_WEST_PLATFORM_SECRET!);
-  expect((await jwtDecrypt(String(init!.body), key, { audience: 'west' })).payload.config).toMatchObject({ ...input, vertical: 'todo' });
+  expect((await jwtDecrypt(String(init!.body), key, { audience: 'west' })).payload.config).toMatchObject({
+    ...input, vertical: 'todo', deliveryId: expect.any(String),
+  });
+  for (const [status, message] of [[400, 'invalid configuration'], [501, 'does not support live configuration']] as const) {
+    send.mockResolvedValueOnce(new Response(input.entries[0]!.value, { status }));
+    await expect(placed!.configureInstance(input)).rejects.toMatchObject({ status, message: expect.stringContaining(message) });
+  }
+  send.mockRejectedValueOnce(new Error('offline'));
+  await expect(placed!.configureInstance(input)).rejects.toMatchObject({ status: 503 });
 });

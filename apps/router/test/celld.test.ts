@@ -192,7 +192,7 @@ it('confines configuration and private OIDC calls to the published installation 
   const target = { tenantId: 'team', scopeId: 'issuer', primary: true, verticalSlug: 'auth-server', region: null, surface: 'app', deploymentRef: 'ref' };
   const entry = { hostname: 'auth.example.test', target, release: 'r1' };
   const fetch = vi.fn((_request: Request) => Response.json({ applied: 1 }));
-  const storage = new Map<string, number>();
+  const storage = new Map<string, unknown>();
   const env = {
     REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
     ROUTES: { get: () => ({ regionId: 'west', startedAt: Date.now(), entries: [entry] }) },
@@ -202,7 +202,7 @@ it('confines configuration and private OIDC calls to the published installation 
     storage: { get: storage.get.bind(storage), put: storage.set.bind(storage) },
     facets: { get: () => ({ fetch }) }, blockConcurrencyWhile: (run: () => void) => run(),
   } as unknown as DurableObjectState, env);
-  const config = { tenantId: 'team', scopeId: 'issuer', vertical: 'auth-server', sentAt: Date.now() - 100,
+  const config = { tenantId: 'team', scopeId: 'issuer', vertical: 'auth-server', deliveryId: crypto.randomUUID(), sentAt: Date.now() - 100,
     entries: [{ key: 'substrat:resources:app', value: '[]' }] };
   const key = await fleetConfigureKey('west', secret);
   const sign = () => new EncryptJWT({ config }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
@@ -222,6 +222,22 @@ it('confines configuration and private OIDC calls to the published installation 
   const forwarded = fetch.mock.calls[0]![0];
   expect([null, 'spoof', secret]).not.toContain(forwarded.headers.get('x-substrat-platform'));
   expect(await forwarded.json()).toEqual({ tenantId: 'team', scopeId: 'issuer', entries: config.entries });
+
+  config.deliveryId = crypto.randomUUID();
+  config.entries[0]!.key = 'substrat:resources:another';
+  const other = await sign();
+  expect((await deliver(other)).status).toBe(204);
+  expect((await deliver(body)).status).toBe(409);
+  expect((await deliver(other)).status).toBe(409);
+
+  for (const status of [400, 501]) {
+    fetch.mockReturnValueOnce(new Response(secret, { status }));
+    config.sentAt++;
+    const refusal = await deliver(await sign());
+    expect(refusal.status).toBe(status);
+    expect(await refusal.text()).not.toContain(secret);
+  }
+  expect((await deliver(other)).status).toBe(409);
 
   // A 200 app shell or broken acknowledgement must not record a delivered sign-in.
   for (const invalid of ['<html>app</html>', '{"applied":', null]) {

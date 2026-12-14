@@ -1,6 +1,6 @@
 import { jwtDecrypt } from 'jose';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey } from '@substrat-run/contracts';
+import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey, fleetConfigureRefusal } from '@substrat-run/contracts';
 import { FLEET_DIRECTORY_PATH, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
 import { directoryEntry, receiveDirectory, regionalEntries, type DirectoryEnv } from './region-directory.js';
@@ -87,7 +87,7 @@ async function configure(request: Request, env: RegionEnv) {
   } catch {
     return answerProblem(403, 'Invalid configuration.');
   }
-  const { tenantId, scopeId, vertical, sentAt, entries } = config;
+  const { tenantId, scopeId, vertical, sentAt, deliveryId, entries } = config;
   const entry = (await regionalEntries(env))?.find(({ target }) => target.primary && target.region === null &&
     target.tenantId === tenantId && target.scopeId === scopeId && target.verticalSlug === vertical);
   if (!entry) return answerProblem(404, 'Installation unavailable.');
@@ -95,13 +95,15 @@ async function configure(request: Request, env: RegionEnv) {
   const headers = routedHeaders(entry);
   headers.set('x-substrat-platform', crypto.randomUUID());
   headers.set('x-substrat-config-time', String(sentAt));
+  headers.set('x-substrat-config-id', deliveryId);
   headers.set('content-type', 'application/json');
   const response = await dispatch(env, entry.target, new Request(`https://${entry.hostname}${FLEET_CONFIGURE_PATH}`, {
     method: 'POST', headers, body: JSON.stringify({ tenantId, scopeId, entries }),
-  }), entry);
-  if (!response.ok) {
-    await response.body?.cancel();
-    return answerProblem(response.status === 409 ? 409 : 503, 'Configuration refused.');
+  }), entry).catch(() => undefined);
+  if (!response?.ok) {
+    await response?.body?.cancel().catch(() => undefined);
+    const { status, message } = fleetConfigureRefusal(response?.status);
+    return answerProblem(status, message);
   }
   // Match VerticalClient.postInternal before the control plane records a delivered sign-in.
   try {
@@ -149,10 +151,14 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const key = 'configured/' + request.headers.get('x-substrat-scope');
       const sentAt = Number(timestamp);
-      if (sentAt <= (await this.ctx.storage.get<number>(key) ?? 0) || Date.now() - sentAt >= 30_000) {
+      const id = request.headers.get('x-substrat-config-id')!;
+      const last = await this.ctx.storage.get<{ sentAt: number; ids: string[] }>(key);
+      // Distinct writes can share a millisecond. Retain IDs only for that latest millisecond.
+      const ids = last?.sentAt === sentAt ? last.ids : [];
+      if (sentAt < (last?.sentAt ?? 0) || ids.includes(id) || Date.now() - sentAt >= 30_000) {
         return answerProblem(409, 'Superseded configuration.');
       }
-      await this.ctx.storage.put(key, sentAt);
+      await this.ctx.storage.put(key, { sentAt, ids: [...ids, id] });
       return this.forward(request);
     });
   }
@@ -162,6 +168,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     const forwarded = new Request(request);
     forwarded.headers.delete('x-substrat-placement');
     forwarded.headers.delete('x-substrat-config-time');
+    forwarded.headers.delete('x-substrat-config-id');
     const name = JSON.stringify([tenant, scope]);
     const id = JSON.stringify([team, app, tenant, release]);
     const before = this.active.get(name);

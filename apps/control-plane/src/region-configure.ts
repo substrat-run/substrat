@@ -1,5 +1,5 @@
 import { EncryptJWT } from 'jose';
-import { FLEET_CONFIGURE_MAX_BYTES, FLEET_CONFIGURE_PATH, fleetConfigureKey, type Scope } from '@substrat-run/contracts';
+import { FLEET_CONFIGURE_MAX_BYTES, FLEET_CONFIGURE_PATH, fleetConfigureKey, fleetConfigureRefusal, type Scope } from '@substrat-run/contracts';
 import { ControlPlaneError, type VerticalClient } from '@substrat-run/control-plane-api';
 import { isPrimaryScope } from '@substrat-run/kernel';
 
@@ -23,7 +23,7 @@ export async function regionalConfig(
         throw new ControlPlaneError(503, 'Regional configuration unavailable');
       }
       const signal = AbortSignal.timeout(deadlineMs ?? 10_000);
-      const config = { ...input, vertical, sentAt: Date.now() };
+      const config = { ...input, vertical, deliveryId: crypto.randomUUID(), sentAt: Date.now() };
       const body = await new EncryptJWT({ config }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
         .setAudience(region.id).setIssuedAt(Math.floor(config.sentAt / 1000)).setExpirationTime('30s')
         .encrypt(await fleetConfigureKey(region.id, secret));
@@ -31,7 +31,10 @@ export async function regionalConfig(
       const result = await send(`https://control.${region.base_domain}${FLEET_CONFIGURE_PATH}`, {
         method: 'POST', redirect: 'error', body, signal,
       }).catch(() => undefined);
-      if (result?.status !== 204) throw new ControlPlaneError(result?.status === 409 ? 409 : 503, 'Regional configuration failed');
+      if (result?.status !== 204) {
+        const { status, message } = fleetConfigureRefusal(result?.status);
+        throw new ControlPlaneError(status, message);
+      }
     },
   };
 }
