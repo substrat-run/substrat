@@ -155,3 +155,25 @@ it('excludes concurrent publishers before the first read and releases the claim 
   expect((await deployRegion(region, bindings, rollback, send)).status).toBe(200);
   expect([named, fleet]).toEqual([previous, previous]);
 });
+
+it('confines reads and writes to the credential’s fleet prefix and keeps pointers relative', async () => {
+  const withPrefix = (fleetPrefix: string) => ({
+    ...bindings, [region.bucketKeyRef]: JSON.stringify({ ...JSON.parse(String(bindings[region.bucketKeyRef])), fleetPrefix }),
+  });
+  const pointers = new Map<string, string>();
+  const send: typeof fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    expect(path).toMatch(/^\/fleet-west\/regions\/west\/deploy\//);
+    if (init?.method === 'GET') return new Response(pointers.get(path), { headers: { etag: '"etag"' } });
+    if (path.endsWith('/current.json')) {
+      expect(JSON.parse(String(init?.body)).prefix).toMatch(/^deploy\/substrat-region\//);
+      pointers.set(path, String(init?.body));
+    }
+    return new Response(null);
+  };
+  expect((await deployRegion(region, withPrefix('west/../other'), await request(null), send)).status).toBe(503);
+  const local = withPrefix('regions/west');
+  expect((await deployRegion(region, local, await request(null), send)).status).toBe(200);
+  expect((await deployRegion(region, local, await request(version, source, previous), send)).status).toBe(200);
+  expect(pointers.size).toBe(2);
+});
