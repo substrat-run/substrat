@@ -1,5 +1,8 @@
+import { base64url } from 'jose';
+import { fleetRegionRoutes } from '../src/fleet-regions.js';
+import { masterBinding, regionCredential } from '../src/region-credentials.js';
 import { SELF, env } from 'cloudflare:test';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type FleetRegistry } from '@substrat-run/contracts';
 import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER } from '@substrat-run/control-plane-api';
@@ -80,4 +83,70 @@ it('only places an installed app and keeps the first region pin under competing 
   expect(placements).toEqual([{ tenantId: tenant, vertical: winner.vertical, regionId: winner.regionId }]);
   expect((await request('/placements', { ...other, regionId: winner.regionId })).status).toBe(201);
   expect(await env.AUTH_DB.prepare('SELECT added_by FROM fleet_app_placements WHERE tenant_id = ?').bind(tenant).first('added_by')).toBe(actor);
+});
+
+it('stores credentials atomically for staff only and never echoes or logs their values', async () => {
+  const db = env.AUTH_DB;
+  const random = () => base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
+  const credentials = { keyId: random(), secret: random(), platformSecret: random(), publicKey: random(), fleetPrefix: 'regions/test' };
+  const input = { ...region('sealed'), credentials };
+  const master = { version: 1, key: random() };
+  const bindings = { [masterBinding]: JSON.stringify(master), PLATFORM_DRAIN_KICK: undefined };
+  const app = fleetRegionRoutes({ db, bindings, staff: async () => actor, scope: async () => undefined });
+  const register = () => app.request('/', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  });
+  const read = () => db.prepare('SELECT * FROM fleet_region_credentials WHERE region_id = ?')
+    .bind(input.id).first<{ wrapped_key: string; ciphertext: string; key_version: number }>();
+  const logs = ['log', 'error', 'warn', 'info', 'debug'].map(name =>
+    vi.spyOn(console, name as 'log').mockImplementation(() => {}));
+  try {
+    expect((await request('', input, {})).status).toBe(401);
+    expect((await request('', input)).status).toBe(503); // No master in the default Worker.
+    expect(await read()).toBeNull();
+    const created = await register();
+    expect(created.status).toBe(201);
+    const conflict = await register();
+    expect(conflict.status).toBe(409);
+    const listed = await app.request('/');
+    const row = (await read())!;
+    const deploy = await app.request('/sealed/deploy', {
+      method: 'POST', body: '{}', headers: { 'content-type': 'application/json', 'content-length': '2' },
+    });
+    expect(deploy.status).toBe(400); // Reached signature validation with the decrypted credential.
+    const responses = await Promise.all([created, conflict, listed, deploy].map(r => r.text()));
+    const observed = JSON.stringify([responses, logs.map(log => log.mock.calls)]);
+    for (const value of [...Object.values(credentials), master.key, row.wrapped_key, row.ciphertext]) {
+      expect(observed.includes(value)).toBe(false);
+    }
+    expect(JSON.stringify(row).includes(credentials.secret)).toBe(false);
+    const stored = (JSON.parse(responses[2]!) as FleetRegistry).regions.find(r => r.id === input.id)!;
+    expect(stored.encrypted).toBe(true);
+    const platform = () => regionCredential(db, bindings, input.id, 'platform', stored.platformSecretRef);
+    expect(await platform()).toBe(credentials.platformSecret);
+    const auth = await regionCredential(db, bindings, input.id, 'bucket', stored.bucketKeyRef);
+    expect(JSON.parse(auth!)).toEqual({ endpoint, bucket: input.bucket, bucketRegion: input.bucketRegion,
+      keyId: credentials.keyId, secret: credentials.secret, publicKey: credentials.publicKey, fleetPrefix: credentials.fleetPrefix });
+
+    // A bad master must not select a working legacy key or send a probe.
+    Reflect.set(bindings, stored.platformSecretRef, random());
+    bindings[masterBinding] = JSON.stringify({ version: 1, key: random() });
+    await expect(platform()).rejects.toThrow('Regional credentials unavailable');
+    expect(await (await app.request('/sealed/health')).json()).toEqual({ state: 'unconfigured' });
+    expect(await read()).toEqual(row);
+
+    const next = { version: 2, key: random() };
+    bindings[masterBinding] = JSON.stringify({ ...next, previous: master });
+    expect(await platform()).toBe(credentials.platformSecret);
+    const rotated = (await read())!;
+    expect(rotated.key_version).toBe(2);
+    expect(rotated.wrapped_key).not.toBe(row.wrapped_key);
+    expect(rotated.ciphertext).toBe(row.ciphertext);
+    bindings[masterBinding] = JSON.stringify(next);
+    expect(await platform()).toBe(credentials.platformSecret);
+    await db.prepare("UPDATE fleet_regions SET base_domain = 'other.example.test' WHERE id = ?").bind(input.id).run();
+    await expect(platform()).rejects.toThrow('Regional credentials unavailable');
+  } finally {
+    logs.forEach(log => log.mockRestore());
+  }
 });

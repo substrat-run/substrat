@@ -67,7 +67,8 @@ const provider = async (request: Request): Promise<Response> => {
 
 export default defineConfig(async () => ({
   define: {
-    __REGION_DDL__: JSON.stringify(readFileSync(fileURLToPath(new URL('./migrations/0004_regions.sql', import.meta.url).href), 'utf8')),
+    __REGION_DDL__: JSON.stringify(['0004_regions.sql', '0005_region_credentials.sql']
+      .map(file => readFileSync(fileURLToPath(new URL('./migrations/' + file, import.meta.url).href), 'utf8')).join('\n')),
     __PROBE_REDACTION_COST__: JSON.stringify(process.env.SUBSTRAT_PROBE_REDACTION_COST === '1'),
     // The connector hop, measured: in-process against the script, one call after another. Opt-in.
     __PROBE_CONNECTOR_HOP__: JSON.stringify(process.env.SUBSTRAT_PROBE_CONNECTOR_HOP === '1'),

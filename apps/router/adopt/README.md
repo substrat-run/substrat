@@ -30,10 +30,10 @@ first placement pins the tenant. There is no console undo for that pin.
 
 1. In **Fleet → Regions**, register the region ID, provider, zone, base domain,
    bare bucket name, bucket region, HTTPS storage origin and optional node IDs.
-   Under the two displayed references install the
+   In the same form enter the
    [deployment credential and shared platform secret](../../control-plane/README.md#deploy-a-signed-regional-build)
-   in the matching control-plane environment. Include `fleetPrefix` in the
-   deployment JSON, with no leading or trailing slash. Keep the signer offline.
+   and signing public key. Include the fleet prefix with no leading or
+   trailing slash. Confirm **Encrypted** after saving. Keep the signer offline.
    Place both installations. Check the tenant and region before confirming.
 2. Build the workspace, then [sign the complete fleet](../README.md#build-a-regional-deployment)
    for the two running version IDs. Use the corresponding release sources.

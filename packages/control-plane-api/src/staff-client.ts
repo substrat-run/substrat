@@ -1,7 +1,7 @@
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
 import type {
   FleetAppPlacement,
-  FleetRegionRegistration,
+  FleetRegionSubmission,
   FleetRegistry,
   FleetRegionHealth,
   BrokerDeadLetterActionAnswer,
@@ -873,7 +873,7 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   listRegions = (): Promise<FleetRegistry> => this.call('/regions');
   regionHealth = (id: string): Promise<{ state: FleetRegionHealth }> =>
     this.call(`/regions/${seg(id)}/health`, { signal: AbortSignal.timeout(10_000) });
-  registerRegion = (input: FleetRegionRegistration): Promise<FleetRegistry> => this.post('/regions', input);
+  registerRegion = (input: FleetRegionSubmission): Promise<FleetRegistry> => this.post('/regions', input);
   deployRegion = (id: string, build: { proof: string; source: string }): Promise<{ version: string }> =>
     this.post(`/regions/${seg(id)}/deploy`, build);
   placeApp = (input: FleetAppPlacement): Promise<FleetRegistry> => this.post('/regions/placements', input);

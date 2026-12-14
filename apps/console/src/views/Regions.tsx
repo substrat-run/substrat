@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { fleetRegionRegistration, type FleetRegionHealth, type FleetRegistry, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { fleetRegionSubmission, type FleetRegionHealth, type FleetRegistry, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Input, Select, Table } from '../components';
 import type { Api } from '../lib/api';
 
@@ -12,6 +12,13 @@ const fields = [
   ['bucketRegion', 'Bucket region', 'europe-1'],
   ['endpoint', 'Storage endpoint', 'https://storage.example.test'],
   ['nodes', 'Node IDs (optional, comma-separated)', 'node-a, node-b'],
+] as const;
+const credentialFields = [
+  ['keyId', 'Storage access key ID', 'password'],
+  ['secret', 'Storage secret access key', 'password'],
+  ['platformSecret', 'Regional platform secret (at least 32 characters)', 'password'],
+  ['publicKey', 'Ed25519 public key (JWK x)', 'text'],
+  ['fleetPrefix', 'Fleet prefix (optional)', 'text'],
 ] as const;
 const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, marginBottom: 16 };
 
@@ -58,6 +65,7 @@ export function Regions({ api, scopes, tenants, onToast }: {
   const [deployError, setDeployError] = useState('');
   const [deployed, setDeployed] = useState('');
   const [busy, setBusy] = useState(false);
+  const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [form, setForm] = useState<Record<string, string>>({});
   const [scopeId, setScopeId] = useState('');
   const [regionId, setRegionId] = useState('');
@@ -90,8 +98,9 @@ export function Regions({ api, scopes, tenants, onToast }: {
     }
   };
 
-  const input = fleetRegionRegistration.safeParse({
-    ...form, nodes: (form.nodes ?? '').split(',').map(s => s.trim()).filter(Boolean),
+  const input = fleetRegionSubmission.safeParse({
+    ...form, credentials: { ...credentials, fleetPrefix: credentials.fleetPrefix || undefined },
+    nodes: (form.nodes ?? '').split(',').map(s => s.trim()).filter(Boolean),
   });
   const available = scopes.filter(s => s.vertical && s.status === 'active' && !s.forkedFrom && s.kind !== 'preview' &&
     !registry.placements.some(p => p.tenantId === s.tenantId && p.vertical === s.vertical));
@@ -101,12 +110,12 @@ export function Regions({ api, scopes, tenants, onToast }: {
 
   return (
     <div style={{ display: 'grid', gap: 16, minWidth: 0 }}>
-      <Card title="Registered regions" description="Store the bucket key and platform secret under the binding names shown here. Only references are recorded.">
+      <Card title="Registered regions" description="Encrypted credentials are write-only. Older registrations can still use Worker bindings.">
         <Table rows={registry.regions} columns={[
           { header: 'Region', render: r => <><strong>{r.id}</strong><br />{r.baseDomain}</> },
           { header: 'Provider / zone', render: r => <>{r.provider} / {r.zone}<br />{r.nodes.join(', ')}</> },
           { header: 'Bucket', render: r => <>{r.bucket} ({r.bucketRegion})<br />{r.endpoint}</> },
-          { header: 'Secret references', render: r => <code>{r.bucketKeyRef}<br />{r.platformSecretRef}</code> },
+          { header: 'Credentials', render: r => r.encrypted ? 'Encrypted' : <code>{r.bucketKeyRef}<br />{r.platformSecretRef}</code> },
           { header: 'Router health', render: r => <RegionHealth key={r.id} api={api} id={r.id} /> },
           { header: 'Registration', render: r => <Badge status="neutral">{r.status}</Badge> },
         ]} />
@@ -148,11 +157,12 @@ export function Regions({ api, scopes, tenants, onToast }: {
           <Button type="submit" disabled={busy || !destination || !build}>Deploy region</Button>
         </form>
       </Card>
-      <Card title="Register a region" description="Enter infrastructure identifiers only. Never enter credentials.">
+      <Card title="Register a region" description="Use a deployment-only storage key. Keep the signing private key offline. Masked fields clear on submission.">
         <form onSubmit={event => {
           event.preventDefault();
           if (!input.success || busy) return;
-          void save(() => api.registerRegion(input.data), 'Region registered', () => setForm({}), setRegistrationError);
+          setCredentials({ publicKey: credentials.publicKey ?? '', fleetPrefix: credentials.fleetPrefix ?? '' });
+          void save(() => api.registerRegion(input.data), 'Region registered', () => { setForm({}); setCredentials({}); }, setRegistrationError);
         }}>
           <div style={grid}>
             {fields.map(([key, label, placeholder]) => (
@@ -161,6 +171,17 @@ export function Regions({ api, scopes, tenants, onToast }: {
                 onChange={e => {
                   setRegistrationError('');
                   setForm({ ...form, [key]: e.target.value.trim() });
+                }} />
+            ))}
+          </div>
+          <div style={grid}>
+            {credentialFields.map(([key, label, type]) => (
+              <Input key={key} type={type} label={label} disabled={busy} spellCheck={false}
+                value={credentials[key] ?? ''}
+                error={credentials[key] && input.error?.issues.some(i => i.path[1] === key) ? 'Check this value' : undefined}
+                onChange={e => {
+                  setRegistrationError('');
+                  setCredentials({ ...credentials, [key]: e.target.value });
                 }} />
             ))}
           </div>

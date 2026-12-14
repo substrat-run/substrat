@@ -1,3 +1,4 @@
+import { regionCredential } from './region-credentials.js';
 import { EncryptJWT } from 'jose';
 import { FLEET_CONFIGURE_MAX_BYTES, FLEET_CONFIGURE_PATH, fleetConfigureKey, fleetConfigureRefusal, type Scope } from '@substrat-run/contracts';
 import { ControlPlaneError, type VerticalClient } from '@substrat-run/control-plane-api';
@@ -17,7 +18,7 @@ export async function regionalConfig(
   // A placement is authoritative even while its key or route is unavailable.
   return {
     async configureInstance(input, { deadlineMs } = {}) {
-      const secret = Reflect.get(bindings, region.platform_secret_ref);
+      const secret = await regionCredential(db, bindings, region.id, 'platform', region.platform_secret_ref).catch(() => undefined);
       if (typeof secret !== 'string' || secret.length < 32 || scope.status !== 'active' || scope.jurisdiction !== 'global' ||
           input.tenantId !== tenantId || input.scopeId !== scope.id) {
         throw new ControlPlaneError(503, 'Regional configuration unavailable');

@@ -88,16 +88,26 @@ only under `dev`/test, never in `wrangler.jsonc` (control-plane.md §6).
 
 ## Fleet regions
 
-After approval, apply `migrations/0004_regions.sql` to the environment’s
+After approval, apply `migrations/0004_regions.sql` and then
+`migrations/0005_region_credentials.sql` to the environment’s
 `AUTH_DB` through the usual D1 migration process before deploying. In
 **Console → Fleet → Regions**, a rostered staff member can register a region
 with its storage service’s HTTPS origin, bucket and signing region, base
 domain, provider, zone and optional node IDs. Registration is create-only.
 
-For region `eu-west`, the registry records the binding names
-`REGION_EU_WEST_BUCKET_KEY` and `REGION_EU_WEST_PLATFORM_SECRET`. Keep values
-in the deployment’s secret store. The bucket credential must be scoped to
-that region’s bucket. Never enter credentials in the registration form.
+The environment owner sets one master key as a control-plane Worker secret
+before registering credentials. Use separate keys in test and production.
+Enter the deployment-only storage key pair, signing public key, optional
+fleet prefix and shared regional platform secret when registering. Save
+the shared secret securely for router setup. The console cannot read it back.
+
+The control plane encrypts each record with a fresh AES-256-GCM data key,
+then wraps that key with the versioned master key. During rotation the same
+Worker secret temporarily includes the preceding version. Successful reads,
+including scheduled publication, rewrap that version's data keys. Verify all
+records use the new version before retiring the previous key. Missing or
+incorrect keys block encrypted deliveries. Existing registrations without
+an encrypted record continue using their original Worker bindings.
 
 Select an active installation to record placement for its tenant and app.
 The first placement fixes the tenant’s region. Other apps need their own
@@ -141,7 +151,7 @@ This replaces the entire fleet worker, including every embedded app release.
 The staff route accepts only builds signed for that region. It leaves the
 Cloudflare uploader alone.
 
-Configure the registered bucket key binding as a JSON secret. Its fields are
+For legacy registrations only, the bucket credential remains a JSON Worker secret with
 `endpoint`, `bucket` and `bucketRegion` (exactly as registered), `keyId`,
 `secret` (the S3 access key pair) and `publicKey` (the Ed25519 public JWK's
 base64url `x` value). Use a dedicated path-style S3 bucket with conditional
