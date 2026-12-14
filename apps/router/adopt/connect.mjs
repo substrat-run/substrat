@@ -1,7 +1,7 @@
 // Operator-only setup for a fresh test installation. Never print tokens,
 // client credentials, or error bodies from either service.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { SHARED_ISSUER_CONFIG_KEY } from '@substrat-run/contracts';
+import { signInEntries } from './sign-in.mjs';
 import { registerOidcClient } from '../../../packages/oidc-rp/dist/register.js';
 
 const [, , action, origin, file] = process.argv;
@@ -60,10 +60,7 @@ async function run() {
     { key: 'substrat:resources:' + appScope, value: JSON.stringify([app + '/api/mcp']) },
   ]);
   check(resources.applied === 1, 'Resource delivery failed');
-  const auth = await api(scope(appScope) + '/configure', [
-    { key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer, ...client }) },
-    { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
-  ]);
+  const auth = await api(scope(appScope) + '/configure', signInEntries(issuer, client));
   check(auth.applied === 2, 'Sign-in delivery failed');
   console.log('Configuration delivered. Verify the reservation and browser sign-in before removing the staged record.');
 }
