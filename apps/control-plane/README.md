@@ -150,6 +150,11 @@ writes. Grant only object writes under `deploy/substrat-region/` and to
 `deploy/substrat-region/current.json`. No provider API token, bucket listing
 or access to tenant state is needed.
 
+For an [isolated test fleet on existing nodes](../router/adopt/README.md),
+the credential may also pin a `fleetPrefix` such as `regions/west`. Apply
+the access restrictions above under that prefix. Omit it for a dedicated
+bucket. The console accepts only the bare bucket name in either case.
+
 Provision the region's platform secret separately in the fleet's `routes`
 KV at `platform-secret/<region-id>` before enabling traffic. It must match
 the control plane's regional platform secret. Keep the signing private key

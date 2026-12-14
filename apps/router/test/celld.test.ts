@@ -187,6 +187,10 @@ it('accepts only fresh publications for this region and never falls back to cach
   expect((await read()).status).toBe(404);
 });
 
+function managedRegion(secret: string) {
+  return { REGION_ID: 'west', REGION_PLATFORM_SECRET: secret };
+}
+
 it('confines configuration and private OIDC calls to the published installation and rejects replays', async () => {
   const secret = crypto.randomUUID();
   const target = { tenantId: 'team', scopeId: 'issuer', primary: true, verticalSlug: 'auth-server', region: null, surface: 'app', deploymentRef: 'ref' };
@@ -194,7 +198,7 @@ it('confines configuration and private OIDC calls to the published installation 
   const fetch = vi.fn((_request: Request) => Response.json({ applied: 1 }));
   const storage = new Map<string, unknown>();
   const env = {
-    REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
+    ...managedRegion(secret),
     ROUTES: { get: () => ({ regionId: 'west', startedAt: Date.now(), entries: [entry] }) },
     APPS: { getByName: () => supervisor },
   } as unknown as Parameters<typeof region.fetch>[1];
@@ -277,4 +281,40 @@ it('authenticates health probes and reports the same directory expiry used by ro
     expect(payload).toMatchObject({ jti: 'challenge', state });
     expect(payload).not.toHaveProperty('entries');
   }
+});
+
+it('only stages the regional seat for its own installation and local issuer', async () => {
+  const secret = crypto.randomUUID();
+  const issuer = 'https://issuer.example.test';
+  const tenantId = 'team', scopeId = 'app';
+  const staged = { tenantId, scopeId: 'other', issuer, owner: 'seat', ownerEmail: 'owner@example.test', entitlements: [] };
+  const shared = { tenantId, primary: true, region: null, surface: 'app', deploymentRef: 'ref' };
+  const entries = [
+    { hostname: 'meridian.example.test', release: 'r1', target: { ...shared, scopeId, verticalSlug: 'meridian' } },
+    { hostname: 'issuer.example.test', release: 'r1', target: { ...shared, scopeId: 'issuer', verticalSlug: 'auth-server' } },
+  ];
+  const fetch = vi.fn((_request: Request) => Response.json({ applied: 1 }));
+  const env = {
+    ...managedRegion(secret),
+    ROUTES: { get: (key: string) => key === 'adopt/team/app' ? staged : { regionId: 'west', startedAt: Date.now(), entries } },
+    APPS: { getByName: () => ({ fetch }) },
+  } as unknown as Parameters<typeof region.fetch>[1];
+  async function deliver() {
+    const config = { tenantId, scopeId, vertical: 'meridian', deliveryId: crypto.randomUUID(), sentAt: Date.now(),
+      entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer }) }] };
+    const body = await new EncryptJWT({ config }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience('west').setIssuedAt(Math.floor(config.sentAt / 1000)).setExpirationTime('30s')
+      .encrypt(await fleetConfigureKey('west', secret));
+    return region.fetch(new Request('https://control.example.test/internal/configure', {
+      method: 'POST', body, headers: { 'content-length': String(body.length) },
+    }), env, {} as ExecutionContext);
+  }
+  expect((await deliver()).status).toBe(409);
+  staged.scopeId = scopeId;
+  entries[1]!.target.tenantId = 'other';
+  expect((await deliver()).status).toBe(409);
+  expect(fetch).not.toHaveBeenCalled();
+  entries[1]!.target.tenantId = tenantId;
+  expect((await deliver()).status).toBe(204);
+  expect(await fetch.mock.calls[0]![0].json()).toMatchObject({ adoption: { owner: staged.owner, ownerEmail: staged.ownerEmail } });
 });

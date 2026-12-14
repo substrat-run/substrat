@@ -88,9 +88,32 @@ async function configure(request: Request, env: RegionEnv) {
     return answerProblem(403, 'Invalid configuration.');
   }
   const { tenantId, scopeId, vertical, sentAt, deliveryId, entries } = config;
-  const entry = (await regionalEntries(env))?.find(({ target }) => target.primary && target.region === null &&
+  const routes = await regionalEntries(env);
+  const entry = routes?.find(({ target }) => target.primary && target.region === null &&
     target.tenantId === tenantId && target.scopeId === scopeId && target.verticalSlug === vertical);
   if (!entry) return answerProblem(404, 'Installation unavailable.');
+  // Only an operator with regional KV access can stage a fresh Meridian seat.
+  // Never take a provision payload from dashboard settings or public requests.
+  let adoption;
+  if (vertical === 'meridian' && entries.some(e => e.key === 'substrat:auth')) {
+    const staged = await env.ROUTES.get<{ tenantId: string; scopeId: string; issuer: string; owner: string; ownerEmail: string; entitlements: unknown[] }>(
+      `adopt/${tenantId}/${scopeId}`, 'json');
+    if (staged) {
+      const auth = entries.filter(e => e.key === 'substrat:auth');
+      try {
+        const current = JSON.parse(auth[0]!.value ?? '');
+        const issuer = new URL(staged.issuer);
+        const binding = routes?.find(route => route.hostname === issuer.hostname);
+        if (staged.tenantId !== tenantId || staged.scopeId !== scopeId || auth.length !== 1 || current.mode !== 'oidc' || current.issuer !== staged.issuer ||
+            issuer.protocol !== 'https:' || issuer.origin !== staged.issuer || issuer.port ||
+            binding?.target.tenantId !== tenantId || binding.target.verticalSlug !== 'auth-server' || !binding.target.primary ||
+            !staged.ownerEmail || !staged.owner || !Array.isArray(staged.entitlements)) throw new Error();
+      } catch {
+        return answerProblem(409, 'Invalid regional adoption.');
+      }
+      adoption = { owner: staged.owner, ownerEmail: staged.ownerEmail, entitlements: staged.entitlements };
+    }
+  }
   // The facet's hosted platform gate sees a one-call credential, never the fleet secret.
   const headers = routedHeaders(entry);
   headers.set('x-substrat-platform', crypto.randomUUID());
@@ -98,7 +121,7 @@ async function configure(request: Request, env: RegionEnv) {
   headers.set('x-substrat-config-id', deliveryId);
   headers.set('content-type', 'application/json');
   const response = await dispatch(env, entry.target, new Request(`https://${entry.hostname}${FLEET_CONFIGURE_PATH}`, {
-    method: 'POST', headers, body: JSON.stringify({ tenantId, scopeId, entries }),
+    method: 'POST', headers, body: JSON.stringify({ tenantId, scopeId, entries, adoption }),
   }), entry).catch(() => undefined);
   if (!response?.ok) {
     await response?.body?.cancel().catch(() => undefined);

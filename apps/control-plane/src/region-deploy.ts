@@ -45,7 +45,14 @@ export async function deployRegion(
   if (!auth || auth.endpoint !== endpoint || auth.bucket !== bucket || auth.bucketRegion !== bucketRegion ||
       typeof auth.keyId !== 'string' || !auth.keyId || typeof auth.secret !== 'string' || !auth.secret ||
       typeof auth.publicKey !== 'string' || !auth.publicKey) return refuseStatus(503, 'No matching region deploy credential.');
-  const { keyId, secret } = auth;
+  // celld stores all fleet objects under the bucket prefix. Pointers inside
+  // the fleet remain relative. Only the pinned credential chooses the prefix.
+  const { keyId, secret, fleetPrefix } = auth;
+  if (fleetPrefix !== undefined && (typeof fleetPrefix !== 'string' || fleetPrefix.length > 255 ||
+      !/^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*$/.test(fleetPrefix))) {
+    return refuseStatus(503, 'Invalid regional fleet prefix.');
+  }
+  const root = '/' + bucket + '/' + (fleetPrefix ? fleetPrefix + '/' : '');
   const size = Number(request.headers.get('content-length'));
   if (!Number.isSafeInteger(size) || size <= 0 || size > 20 * 1024 * 1024) return refuseStatus(413, 'Expected a build up to 20 MiB.');
   const build = await verifyBuild(request, id, auth.publicKey).catch(() => null);
@@ -55,7 +62,7 @@ export async function deployRegion(
   const pointer = JSON.stringify({ script_name: script, version, prefix, rollout: { percent: 100 } });
 
   async function object(key: string, body?: string, condition: Record<string, string> = {}) {
-    const path = '/' + bucket + '/' + key;
+    const path = root + key;
     const method = body === undefined ? 'GET' : 'PUT';
     const payloadHash = key === prefix + '/index.js' ? digest : await hash(body ?? '');
     const headers = {
