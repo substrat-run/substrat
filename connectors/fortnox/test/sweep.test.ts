@@ -33,6 +33,7 @@ import {
   type FortnoxLedgerYears,
   type FortnoxSieFile,
   type FortnoxSupplierInvoicePage,
+  type FortnoxVoucherFilePage,
 } from '../src/index.js';
 import { SIE_FIXTURE } from './fixture.js';
 import {
@@ -68,6 +69,7 @@ describe('fortnox connector — inbound sync', () => {
   const FILED_OPERATION = 'invoices/record-filed';
   const WRITEBACK_READ = 'invoices/writeback';
   const WRITEBACK_RECORD = 'invoices/writeback-record';
+  const VOUCHER_FILE_OPERATION = 'vouchers/record-files';
 
   let dir: string;
   let host: SqliteScopeHost;
@@ -92,6 +94,8 @@ describe('fortnox connector — inbound sync', () => {
   let receipts: FortnoxInvoiceWritebackReceipt[] = [];
   /** Receipts to refuse, counting down: a pass cut off after Fortnox was written. */
   let refuseReceipts = 0;
+  /** Every voucher-file page the landing received, in order. */
+  let voucherPages: FortnoxVoucherFilePage[] = [];
 
   /**
    * A stand-in for the consuming vertical: it owns the landing operation and the
@@ -107,7 +111,10 @@ describe('fortnox connector — inbound sync', () => {
       permissions: [{ key: 'ledger:record', description: 'land external bookkeeping' }],
       events: { emits: [], consumes: [] },
       migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
-      attachmentTargets: [{ entityType: 'invoice', readPermission: 'ledger:record', writePermission: 'ledger:record' }],
+      attachmentTargets: [
+        { entityType: 'invoice', readPermission: 'ledger:record', writePermission: 'ledger:record' },
+        { entityType: 'voucher_file', readPermission: 'ledger:record', writePermission: 'ledger:record' },
+      ],
       entitlementKey: 'ledger',
     }),
     ...undeclaredOperations('a test fixture, built to drive the host rather than declared', {
@@ -154,6 +161,19 @@ describe('fortnox connector — inbound sync', () => {
           })),
         };
       }) as OperationHandler<never, unknown>,
+      // A voucher-file landing that answers, as a vertical does, the files it holds no attachment for.
+      [VOUCHER_FILE_OPERATION]: (async (ctx, input: FortnoxVoucherFilePage) => {
+        assertAllowed(await ctx.check(LEDGER_RECORD));
+        voucherPages.push(input);
+        const held = new Set(
+          ctx.sql.query<{ entity_id: string }>(`SELECT entity_id FROM _substrat_attachments WHERE entity_type = 'voucher_file'`).map((r) => r.entity_id),
+        );
+        return {
+          files: input.files
+            .filter((f) => !held.has(`vf-${f.fileId}`))
+            .map((f) => ({ fileId: f.fileId, entity: { entityType: 'voucher_file', entityId: `vf-${f.fileId}` } })),
+        };
+      }) as OperationHandler<never, unknown>,
       // A landing operation that refuses — a consumer whose own invariant rejects the
       // page. Gated on the same permission, so what fails is the landing, not the
       // authority: the connector must treat both the same way.
@@ -182,6 +202,7 @@ describe('fortnox connector — inbound sync', () => {
     writebackAsked = [];
     receipts = [];
     refuseReceipts = 0;
+    voucherPages = [];
 
     host = new SqliteScopeHost({
       dir,
@@ -1406,6 +1427,208 @@ describe('fortnox connector — inbound sync', () => {
       await sweepFortnoxLedger(host, connId, at(Date.parse('2026-10-25T01:30:00.000Z')));
 
       expect(fortnox.calls[0]).toBe('/3/supplierinvoices?lastmodified=2026-10-25%2002%3A00&limit=500&page=1');
+    });
+
+    describe("a voucher's own files", () => {
+      const bindVouchers = (operation: string = INVOICE_OPERATION) =>
+        bindFortnoxScope(host, {
+          connectionId: connId, tenantId: t, scopeId: s, vertical: 'forecast', operation, permission: LEDGER_RECORD,
+          kind: 'supplier-invoice', voucherFiles: { operation: VOUCHER_FILE_OPERATION },
+        });
+      const voucherFile = (FileId: string, VoucherSeries: string, VoucherNumber: string, VoucherYear: number, Name: string, VoucherDescription?: string) =>
+        fortnox.setVoucherFile({
+          FileId, Name, VoucherSeries, VoucherNumber, VoucherYear, bytes: new TextEncoder().encode(`bytes of ${Name}`),
+          ...(VoucherDescription === undefined ? {} : { VoucherDescription }),
+        });
+      const onVoucherFile = async (fileId: string) =>
+        (await host.getConnectorAttachments(connId, s)).list({ entityType: 'voucher_file', entityId: `vf-${fileId}` });
+      const archiveReads = () => fortnox.calls.filter((c) => c.includes('/archive/'));
+
+      it('lands the current and the previous year as whole lists, then the files the landing lacks', async () => {
+        await bindVouchers();
+        voucherFile('f-a82', 'A', '82', 2, 'kvitto.pdf', 'Utlägg Isak');
+        voucherFile('f-b3', 'B', '3', 1, 'ranta.png');
+
+        const first = await sweepFortnoxLedger(host, connId, at(NOW));
+
+        expect(first.failed).toEqual([]);
+        expect(first.invoices).toEqual([{ scopeId: s, landed: 0, files: 0, held: 0, written: 0, voucherFiles: 2, pending: false }]);
+        expect(fortnox.calls.filter((c) => c.includes('voucherfileconnections'))).toEqual([
+          '/3/voucherfileconnections?voucheryear=2&limit=500&page=1',
+          '/3/voucherfileconnections?voucheryear=1&limit=500&page=1',
+        ]);
+        expect(voucherPages).toEqual([
+          {
+            connectionId: connId,
+            company: { name: 'Testbolaget AB', organizationNumber: '556677-8899' },
+            financialYear: { id: 2, from: '2026-01-01', to: '2026-12-31' },
+            files: [{ fileId: 'f-a82', name: 'kvitto.pdf', series: 'A', number: '82', description: 'Utlägg Isak' }],
+          },
+          {
+            connectionId: connId,
+            company: { name: 'Testbolaget AB', organizationNumber: '556677-8899' },
+            financialYear: { id: 1, from: '2025-01-01', to: '2025-12-31' },
+            files: [{ fileId: 'f-b3', name: 'ranta.png', series: 'B', number: '3', description: null }],
+          },
+        ]);
+        expect((await onVoucherFile('f-a82')).map((f) => [f.filename, f.contentType, f.visibility])).toEqual([['kvitto.pdf', 'application/pdf', 'internal']]);
+        expect((await onVoucherFile('f-b3')).map((f) => f.contentType)).toEqual(['image/png']);
+        // Nothing of the year's list is the invoice landing's.
+        expect(invoicesLanded).toEqual([]);
+
+        // An unchanged list with nothing left to read lands nothing and reads no file.
+        fortnox.calls.length = 0;
+        const idle = await sweepFortnoxLedger(host, connId, at(NOW + 15 * 60_000));
+        expect(idle.unchanged).toBe(1);
+        expect(voucherPages).toHaveLength(2);
+        expect(fortnox.calls.filter((c) => !c.startsWith('/3/supplierinvoices?'))).toEqual([
+          '/3/financialyears',
+          '/3/voucherfileconnections?voucheryear=2&limit=500&page=1',
+          '/3/voucherfileconnections?voucheryear=1&limit=500&page=1',
+        ]);
+
+        // Once a day the list lands anyway; the vertical holds both files, so none is read.
+        const daily = await sweepFortnoxLedger(host, connId, at(NOW + 25 * 60 * 60_000));
+        expect(daily.unchanged).toBe(1);
+        expect(voucherPages).toHaveLength(4);
+        expect(archiveReads()).toEqual([]);
+      });
+
+      it('lands a changed list, without the file disconnected in Fortnox, and reads only the new file', async () => {
+        await bindVouchers();
+        voucherFile('f-a82', 'A', '82', 2, 'kvitto.pdf');
+        await sweepFortnoxLedger(host, connId, at(NOW));
+
+        fortnox.removeVoucherFile('f-a82');
+        voucherFile('f-a83', 'A', '83', 2, 'kvitto-2.pdf');
+        fortnox.calls.length = 0;
+        const second = await sweepFortnoxLedger(host, connId, at(NOW + 15 * 60_000));
+
+        expect(second.invoices).toEqual([{ scopeId: s, landed: 0, files: 0, held: 0, written: 0, voucherFiles: 1, pending: false }]);
+        // Only the year that changed lands again: last year's list is empty and unchanged.
+        expect(voucherPages).toHaveLength(3);
+        expect(voucherPages.at(-1)?.files.map((f) => f.fileId)).toEqual(['f-a83']);
+        expect(archiveReads()).toEqual(['/3/archive/f-a83']);
+      });
+
+      it('lands a file moved to another voucher in the next page', async () => {
+        await bindVouchers();
+        voucherFile('f-a82', 'A', '82', 2, 'kvitto.pdf');
+        await sweepFortnoxLedger(host, connId, at(NOW));
+
+        voucherFile('f-a82', 'A', '84', 2, 'kvitto.pdf');
+        await sweepFortnoxLedger(host, connId, at(NOW + 15 * 60_000));
+
+        expect(voucherPages).toHaveLength(3);
+        expect(voucherPages[2]?.files).toEqual([{ fileId: 'f-a82', name: 'kvitto.pdf', series: 'A', number: '84', description: null }]);
+        expect(await onVoucherFile('f-a82')).toHaveLength(1);
+      });
+
+      it('steps over a file gone from the archive or too large to hold, for good, though the vertical keeps asking', async () => {
+        await bindVouchers();
+        fortnox.setVoucherFile({ FileId: 'big', Name: 'stor.pdf', VoucherSeries: 'A', VoucherNumber: '1', VoucherYear: 2, bytes: new Uint8Array(16 * 1024 * 1024 + 1) });
+        voucherFile('ok', 'A', '2', 2, 'liten.pdf');
+        const fetch: typeof fortnox.fetch = (input, init) => fortnox.fetch(String(input).replace('/archive/ok', '/archive/gone'), init);
+
+        const first = await sweepFortnoxLedger(host, connId, { ...at(NOW), fetch });
+
+        expect(first.failed).toEqual([]);
+        expect(first.invoices).toEqual([{
+          scopeId: s, landed: 0, files: 0, held: 0, written: 0, pending: false,
+          voucherFilesSkipped: [
+            { fileId: 'big', reason: 'stor.pdf on voucher A 1 is 16777217 bytes, over 16777216' },
+            { fileId: 'ok', reason: 'liten.pdf on voucher A 2 is gone from the archive' },
+          ],
+        }]);
+
+        // Both are asked for again once a day, and neither is read again.
+        fortnox.calls.length = 0;
+        const later = await sweepFortnoxLedger(host, connId, { ...at(NOW + 25 * 60 * 60_000), fetch });
+        expect(later.unchanged).toBe(1);
+        expect(voucherPages).toHaveLength(4);
+        expect(archiveReads()).toEqual([]);
+      });
+
+      it('stops reading files when the budget runs out, and reads the rest on the next pass', async () => {
+        await bindVouchers();
+        voucherFile('f-1', 'A', '1', 2, 'a.pdf');
+        voucherFile('f-2', 'A', '2', 2, 'b.pdf');
+        voucherFile('f-3', 'A', '3', 2, 'c.pdf');
+        const run = async (ms: number, budget: { details: number }) =>
+          syncFortnoxSupplierInvoices(host, connId, await binding(), { ...at(ms), budget });
+
+        // One for the year's list, one file.
+        const first = await run(NOW, { details: 2 });
+        expect(first).toEqual({ scopeId: s, landed: 0, files: 0, held: 0, written: 0, voucherFiles: 1, pending: true });
+
+        // The list is unchanged, but files are still unread: it lands again, and the rest are read.
+        const second = await run(NOW + 15 * 60_000, { details: 10 });
+        expect(second).toEqual({ scopeId: s, landed: 0, files: 0, held: 0, written: 0, voucherFiles: 2, pending: false });
+        expect(voucherPages).toHaveLength(3);
+        for (const id of ['f-1', 'f-2', 'f-3']) expect(await onVoucherFile(id)).toHaveLength(1);
+      });
+
+      it('keeps a file it could not read, says which, and reads it next pass', async () => {
+        await bindVouchers();
+        voucherFile('f-1', 'A', '1', 2, 'a.pdf');
+        fortnox.rateLimitOn = '/archive/';
+        fortnox.rateLimitNext = 4;
+
+        const first = await sweepFortnoxLedger(host, connId, { ...at(NOW), sleep: async () => undefined });
+        expect(first.failed).toEqual([{ scopeId: s, error: expect.stringContaining('file f-1 of voucher A 1:') }]);
+        expect(await host.admin.getConnectorState(connId, `fortnox:voucher-file:${s}:f-1`)).toEqual({ attempts: 1 });
+
+        const second = await sweepFortnoxLedger(host, connId, at(NOW + 15 * 60_000));
+        expect(second.failed).toEqual([]);
+        expect(await onVoucherFile('f-1')).toHaveLength(1);
+        expect(await host.admin.getConnectorState(connId, `fortnox:voucher-file:${s}:f-1`)).toBeNull();
+      });
+
+      it('lands the invoices on a consent without the file scopes, and fails the row saying what is missing', async () => {
+        await bindVouchers();
+        invoice('12', '2026-06-10 09:00');
+        voucherFile('f-1', 'A', '1', 2, 'a.pdf');
+        fortnox.grantedScope = 'bookkeeping companyinformation supplierinvoice';
+
+        const result = await sweepFortnoxLedger(host, connId, at(NOW));
+
+        expect(invoicesLanded).toHaveLength(1);
+        expect(voucherPages).toEqual([]);
+        expect(result.failed).toEqual([{ scopeId: s, error: expect.stringContaining('connectfile, archive') }]);
+      });
+
+      it('reads no voucher file for a binding that does not declare them', async () => {
+        await bindInvoices();
+        voucherFile('f-1', 'A', '1', 2, 'a.pdf');
+
+        await sweepFortnoxLedger(host, connId, at(NOW));
+
+        expect(fortnox.calls.filter((c) => c.includes('voucherfileconnections') || c.includes('/archive/'))).toEqual([]);
+        expect(voucherPages).toEqual([]);
+      });
+
+      it('keeps the invoice cursor when a re-bind only turns voucher files on', async () => {
+        await bindInvoices();
+        invoice('1', '2026-06-10 09:00');
+        await sweepFortnoxLedger(host, connId, at(NOW));
+        const cursor = (await binding()).invoiceSync;
+
+        await bindVouchers();
+
+        expect(await binding()).toMatchObject({ voucherFiles: { operation: VOUCHER_FILE_OPERATION }, invoiceSync: cursor });
+      });
+
+      it('refuses voucher files on a ledger binding, and an empty operation', async () => {
+        await expect(bindFortnoxScope(host, {
+          connectionId: connId, tenantId: t, scopeId: s, vertical: 'forecast', operation: OPERATION, permission: LEDGER_RECORD,
+          voucherFiles: { operation: VOUCHER_FILE_OPERATION },
+        })).rejects.toThrow("voucherFiles applies to a supplier-invoice binding, not to 'ledger'");
+        await expect(bindFortnoxScope(host, {
+          connectionId: connId, tenantId: t, scopeId: s, vertical: 'forecast', operation: INVOICE_OPERATION, permission: LEDGER_RECORD,
+          kind: 'supplier-invoice', voucherFiles: { operation: '' },
+        })).rejects.toThrow('voucherFiles names the operation its files land through');
+        expect(await listFortnoxBindings(host, connId)).toEqual([]);
+      });
     });
 
     describe('writing back', () => {

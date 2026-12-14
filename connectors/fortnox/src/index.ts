@@ -34,6 +34,7 @@ import {
   type FortnoxFinancialYear,
   type FortnoxSupplierInvoice,
   type FortnoxSupplierInvoiceFile,
+  type FortnoxVoucherFileConnection,
 } from './api.js';
 import { financialYearFor, ledgerSum } from './aggregate.js';
 import { readSie4, sieReader } from './sie4.js';
@@ -71,6 +72,7 @@ export {
   type FortnoxApiOptions,
   type FortnoxSupplierInvoice,
   type FortnoxSupplierInvoiceFile,
+  type FortnoxVoucherFileConnection,
 } from './api.js';
 export {
   parseSie4,
@@ -91,7 +93,7 @@ export {
   type LedgerBalance,
   type LedgerSummary,
 } from './aggregate.js';
-export { FortnoxMock, type FortnoxMockOptions, type FortnoxMockSupplierInvoice } from './mock.js';
+export { FortnoxMock, type FortnoxMockOptions, type FortnoxMockSupplierInvoice, type FortnoxMockVoucherFile } from './mock.js';
 export { completeFortnoxConsent, type FortnoxConsentCompletion } from './connect.js';
 export {
   FORTNOX_CONSENT_SCOPES,
@@ -228,6 +230,12 @@ export interface FortnoxBinding {
    */
   writeback?: FortnoxInvoiceWritebackOperations;
   /**
+   * The operation an invoice binding lands the files connected directly to the company's vouchers
+   * through: a scanned receipt on a manual voucher, which no supplier invoice carries. Absent, the
+   * binding reads none. See {@link fortnoxVoucherFilePage}.
+   */
+  voucherFiles?: FortnoxVoucherFileOperations;
+  /**
    * WHICH company's connection reads the books (#2316): the connection's `externalAccountRef`.
    *
    * A bureau holds one Fortnox connection per client company in the same (tenant, vertical)
@@ -309,6 +317,14 @@ export type FortnoxInvoiceFirstPass = 'all' | number;
 export interface FortnoxInvoiceWritebackOperations {
   read: string;
   record: string;
+}
+
+/**
+ * The vertical's operation behind a binding's voucher files. It runs as the connection, so it checks
+ * the landing's permission, and it is handed {@link fortnoxVoucherFilePage}.
+ */
+export interface FortnoxVoucherFileOperations {
+  operation: string;
 }
 
 /** One invoice whose file the landing asked for. */
@@ -531,6 +547,52 @@ export const fortnoxInvoiceWritebackReceipt = z.object({
 export type FortnoxInvoiceWritebackReceipt = z.infer<typeof fortnoxInvoiceWritebackReceipt>;
 
 /**
+ * The files connected directly to a company's vouchers in ONE financial year, as a binding that
+ * declares `voucherFiles` lands them: a scanned receipt on a manual voucher, which no supplier
+ * invoice carries (`GET /3/voucherfileconnections`).
+ *
+ * The year's WHOLE list, every time it is landed, so a file missing from it was disconnected in
+ * Fortnox. Fortnox's list has no change filter, so a whole list is also all the connector can say.
+ * Parsed on the way out, like {@link fortnoxLedgerPage}, and frozen the same way.
+ */
+export const fortnoxVoucherFilePage = z.object({
+  connectionId: z.string().min(1),
+  company: z.object({
+    name: z.string(),
+    organizationNumber: z.string(),
+  }),
+  /** As the ledger page states it. `id` is Fortnox's number for the year, which a voucher's year is. */
+  financialYear: z.object({
+    id: z.number(),
+    from: z.string(),
+    to: z.string(),
+  }),
+  files: z.array(
+    z.object({
+      /** Fortnox's id for the file in the company's archive. With `connectionId`, the key a landing upserts by. */
+      fileId: z.string().min(1),
+      name: z.string().nullable(),
+      series: z.string().min(1),
+      /** As Fortnox states it: text. */
+      number: z.string().min(1),
+      /** The voucher's text. */
+      description: z.string().nullable(),
+    }),
+  ),
+});
+export type FortnoxVoucherFilePage = z.infer<typeof fortnoxVoucherFilePage>;
+
+/**
+ * What a voucher-file landing may answer: the files the vertical lacks, and the entity each one lands
+ * on, which must be a declared attachment target the connection can write. An answer without
+ * `files`, or that does not parse, asks for none.
+ */
+export const fortnoxVoucherFileLandingAnswer = z
+  .object({ files: z.array(z.object({ fileId: z.string().min(1), entity: entityRef })).optional() })
+  .passthrough();
+export type FortnoxVoucherFileLandingAnswer = z.infer<typeof fortnoxVoucherFileLandingAnswer>;
+
+/**
  * Invoice details read per connection per pass. The client paces every read to Fortnox's limit,
  * so this bounds how long one pass runs (about 40 seconds at the limit) rather than the rate. A
  * larger change set resumes on the next pass.
@@ -711,6 +773,8 @@ export async function bindFortnoxScope(
     firstPass?: FortnoxInvoiceFirstPass;
     /** An invoice binding's write-back. See {@link FortnoxBinding.writeback}. */
     writeback?: FortnoxInvoiceWritebackOperations;
+    /** An invoice binding's voucher files. See {@link FortnoxBinding.voucherFiles}. */
+    voucherFiles?: FortnoxVoucherFileOperations;
     /** Internal automatic-pass path: the declaration was checked and its grant follows this write. */
     grantPreflighted?: boolean;
     /** The connection's `externalAccountRef` — the company. See {@link FortnoxBinding.externalAccountRef}. */
@@ -736,6 +800,12 @@ export async function bindFortnoxScope(
   }
   if ((input.firstPass !== undefined || input.writeback !== undefined) && input.kind !== 'supplier-invoice') {
     throw new Error(`firstPass and writeback apply to a supplier-invoice binding, not to '${input.kind ?? 'ledger'}'`);
+  }
+  if (input.voucherFiles !== undefined && input.kind !== 'supplier-invoice') {
+    throw new Error(`voucherFiles applies to a supplier-invoice binding, not to '${input.kind ?? 'ledger'}'`);
+  }
+  if (input.voucherFiles !== undefined && !input.voucherFiles.operation) {
+    throw new Error('voucherFiles names the operation its files land through');
   }
   const current = (await listFortnoxBindings(door.state)).find((b) => b.scopeId === input.scopeId);
   if (current && (current.kind ?? 'ledger') !== (input.kind ?? 'ledger')) {
@@ -767,6 +837,7 @@ export async function bindFortnoxScope(
     ...(input.years !== undefined ? { years: input.years } : {}),
     ...(input.firstPass !== undefined ? { firstPass: input.firstPass } : {}),
     ...(input.writeback !== undefined ? { writeback: input.writeback } : {}),
+    ...(input.voucherFiles !== undefined ? { voucherFiles: { operation: input.voucherFiles.operation } } : {}),
     ...(input.externalAccountRef ? { externalAccountRef: input.externalAccountRef } : {}),
     ...(input.ownerScopeId ? { ownerScopeId: input.ownerScopeId } : {}),
     // A re-bind that changes nothing keeps the years already landed: an operator re-PUT or a scope
@@ -779,8 +850,8 @@ export async function bindFortnoxScope(
     // A re-bind starts the cursor over but keeps the files already asked for: an invoice outside a
     // narrowed first pass would otherwise never be asked about again.
     ...(current?.files?.length ? { files: current.files } : {}),
-    // A re-bind that changes what is written back keeps the invoice cursor and its queued files, so
-    // turning writeback on does not re-land the company's history. A different operation or first
+    // A re-bind that changes what is written back, or which voucher files are read, keeps the invoice
+    // cursor and its queued files, so turning either on does not re-land the company's history. A different operation or first
     // pass reads from the start again, since what was landed was landed for the old one.
     ...(current?.invoiceSync && current.operation === input.operation && current.firstPass === input.firstPass
       ? { invoiceSync: current.invoiceSync }
@@ -1146,15 +1217,20 @@ export interface FortnoxInvoiceSyncResult {
   held: number;
   /** Decisions settled in Fortnox this pass. */
   written: number;
-  /** True when changed invoices, queued files or waiting writes are left for a later pass. */
+  /** Files of vouchers landed this pass, for a binding that declares `voucherFiles`. Absent when none. */
+  voucherFiles?: number;
+  /** Voucher files stepped over for good, and why. Absent when none. */
+  voucherFilesSkipped?: { fileId: string; reason: string }[];
+  /** True when changed invoices, queued files, waiting writes or unread voucher files are left for a later pass. */
   pending: boolean;
 }
 
 /**
  * Sync ONE invoice binding (#2422): read the files earlier passes left, list the supplier invoices
  * changed since its cursor, read each one's rows, land them in one page through the binding's
- * operation as the connection, read the files the landing asked for, then write back what the
- * vertical says is waiting.
+ * operation as the connection, read the files the landing asked for, write back what the
+ * vertical says is waiting, then land the files on the company's vouchers when the binding declares
+ * `voucherFiles` ({@link landVoucherFiles}).
  *
  * Read-only toward Fortnox unless the binding declares `writeback`. Reads at most
  * `budget.details` times for invoices and files, oldest number first, and spends from the budget so
@@ -1199,13 +1275,18 @@ export async function syncFortnoxSupplierInvoices(
   // landing that throws below does not cost what was read. Its failures wait for the end.
   await files.drain();
   if (files.moved) await save();
-  const done = (pass: Pick<FortnoxInvoiceSyncResult, 'landed' | 'held' | 'written' | 'pending'>): FortnoxInvoiceSyncResult => ({
+  const done = (
+    pass: Pick<FortnoxInvoiceSyncResult, 'landed' | 'held' | 'written' | 'pending'>,
+    vouchers?: VoucherFileLanding,
+  ): FortnoxInvoiceSyncResult => ({
     scopeId: binding.scopeId,
     landed: pass.landed,
     files: files.landed,
     ...(files.skipped.length > 0 ? { skipped: files.skipped } : {}),
     held: pass.held,
     written: pass.written,
+    ...(vouchers && vouchers.landed > 0 ? { voucherFiles: vouchers.landed } : {}),
+    ...(vouchers && vouchers.skipped.length > 0 ? { voucherFilesSkipped: vouchers.skipped } : {}),
     pending: pass.pending,
   });
   if (!bound) return done({ landed: 0, held: 0, written: 0, pending: false });
@@ -1219,9 +1300,17 @@ export async function syncFortnoxSupplierInvoices(
     ? await writeBackInvoices(conn, binding, binding.writeback, { api, company, budget, expired, nowMs })
         .catch((err: unknown): InvoiceWrites => ({ held: 0, written: 0, more: true, failure: asError(err) }))
     : { held: 0, written: 0, more: false, failure: null };
-  const failure = landing.failure ?? files.failed ?? writes.failure;
+  // Last, because a voucher's file is the least of a pass: it waits for the invoices and the decisions.
+  const vouchers = binding.voucherFiles
+    ? await landVoucherFiles(conn, binding, binding.voucherFiles, { api, company, budget, expired, nowMs })
+        .catch((err: unknown): VoucherFileLanding => ({ landed: 0, skipped: [], more: true, failure: asError(err) }))
+    : undefined;
+  const failure = landing.failure ?? files.failed ?? writes.failure ?? vouchers?.failure;
   if (failure) throw failure;
-  return done({ landed: landing.landed, held: writes.held, written: writes.written, pending: landing.more || writes.more || files.queued > 0 });
+  return done(
+    { landed: landing.landed, held: writes.held, written: writes.written, pending: landing.more || writes.more || files.queued > 0 || !!vouchers?.more },
+    vouchers,
+  );
 }
 
 const asError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
@@ -1762,6 +1851,173 @@ class InvoiceFiles {
   }
 }
 
+/** Financial years a pass lists voucher files for: the current one and the one before it. */
+const VOUCHER_FILE_YEARS = 2;
+/**
+ * How long an unchanged list goes without being landed. Fortnox's list has no change filter, so the
+ * connector compares the whole list with the last one it landed and skips the landing while nothing
+ * moved. Once a day it lands anyway, so a vertical that lost its record gets it back.
+ */
+const VOUCHER_FILE_REFRESH_MS = 24 * 60 * 60_000;
+/** The last landing of a year's list: its hash, when, and how many files it left unread. */
+interface VoucherFilesLanded {
+  hash: string;
+  at: string;
+  wanted: number;
+}
+/** A voucher file that failed to read: its tries, and the reason once it is skipped for good. */
+interface VoucherFileTries {
+  attempts: number;
+  skipped?: string;
+}
+const voucherFilesKey = (scope: string, financialYearId: number): string => `fortnox:voucher-files:${scope}:${financialYearId}`;
+const voucherFileKey = (scope: string, fileId: string): string => `fortnox:voucher-file:${scope}:${fileId}`;
+
+interface VoucherFileLanding {
+  /** Files uploaded this pass. */
+  landed: number;
+  skipped: { fileId: string; reason: string }[];
+  more: boolean;
+  failure: Error | null;
+}
+
+/**
+ * Land the files connected directly to the company's vouchers, for a binding that declares
+ * `voucherFiles`: the current and the previous financial year, each as its whole list, then the files
+ * the landing answers it lacks.
+ *
+ * Reads the list every pass, because Fortnox offers no other way to see a change, and lands it only
+ * when it changed, when files are still unread, or once a day. A file that cannot be read for a
+ * reason that will not pass (gone from the archive, over the attachment limit, failing
+ * {@link INVOICE_FILE_ATTEMPTS} passes) is noted on the connection and not read again, though the
+ * vertical keeps asking for it: the vertical decides what it lacks, the connector what it can read.
+ */
+async function landVoucherFiles(
+  conn: FortnoxOpened,
+  binding: FortnoxBinding,
+  operations: FortnoxVoucherFileOperations,
+  pass: {
+    api: FortnoxApi;
+    company: () => ReturnType<FortnoxApi['companyInformation']>;
+    budget: { details: number };
+    expired: () => boolean;
+    nowMs: number;
+  },
+): Promise<VoucherFileLanding> {
+  const { api, budget, expired, nowMs } = pass;
+  const result: VoucherFileLanding = { landed: 0, skipped: [], more: false, failure: null };
+  if (budget.details <= 0 || expired()) return { ...result, more: true };
+  // #2422: without these every read is a 403, so the row says what consent is missing instead.
+  const missing = await api.lacks([...FORTNOX_INVOICE_FILE_SCOPES, ...FORTNOX_LEDGER_SCOPES]);
+  if (missing.length > 0) return { ...result, failure: new FortnoxConsentShortfall(missing, "a voucher's files") };
+
+  const today = stockholmMinute(nowMs).slice(0, 10);
+  const years = (await api.financialYears())
+    .filter((y) => y.FromDate <= today)
+    .sort((a, b) => (a.FromDate < b.FromDate ? 1 : -1))
+    .slice(0, VOUCHER_FILE_YEARS);
+  const scopeRef = scopeIdSchema.parse(binding.scopeId);
+  const state = conn.state;
+  let attachments: Awaited<ReturnType<FortnoxOpened['attachments']>> | undefined;
+
+  for (const year of years) {
+    if (budget.details <= 0 || expired()) return { ...result, more: true };
+    budget.details -= 1;
+    const connected = await api.voucherFileConnections(year.Id);
+    const financialYear = { id: year.Id, from: year.FromDate, to: year.ToDate };
+    const files = connected
+      .map((f) => ({
+        fileId: f.FileId,
+        name: f.Name || null,
+        series: f.VoucherSeries,
+        number: f.VoucherNumber,
+        description: f.VoucherDescription || null,
+      }))
+      .sort((a, b) => (a.fileId < b.fileId ? -1 : a.fileId > b.fileId ? 1 : 0));
+    // The year and its list are what can change; the company is read only for a landing.
+    const hash = textSha256();
+    await hash.update(JSON.stringify({ connectionId: conn.connection.id, financialYear, files }));
+    const digest = await hash.hex();
+    const key = voucherFilesKey(binding.scopeId, year.Id);
+    const last = (await state.get(key)) as VoucherFilesLanded | null | undefined;
+    if (last?.hash === digest && last.wanted === 0 && nowMs - Date.parse(last.at) < VOUCHER_FILE_REFRESH_MS) continue;
+
+    const company = await pass.company();
+    const page = fortnoxVoucherFilePage.parse({
+      connectionId: conn.connection.id,
+      company: { name: company.CompanyName, organizationNumber: company.OrganizationNumber },
+      financialYear,
+      files,
+    });
+    // The connection acting as itself (#97), gated on the grant the binding was seated with.
+    const scope = await conn.scope(scopeRef);
+    const answered = fortnoxVoucherFileLandingAnswer.safeParse(await scope.invoke(operations.operation, page));
+    const asked = answered.success ? (answered.data.files ?? []) : [];
+    const named = new Map(page.files.map((f) => [f.fileId, f]));
+    let still = 0;
+    let stopped = false;
+    for (const { fileId, entity } of asked) {
+      const file = named.get(fileId);
+      if (!file) continue;
+      const tries = (await state.get(voucherFileKey(binding.scopeId, fileId))) as VoucherFileTries | null | undefined;
+      if (tries?.skipped !== undefined) continue;
+      if (stopped || budget.details <= 0 || expired()) {
+        still += 1;
+        result.more = true;
+        continue;
+      }
+      budget.details -= 1;
+      const name = file.name ?? `voucher-${file.series}${file.number}`;
+      const skip = async (reason: string) => {
+        result.skipped.push({ fileId, reason });
+        await state.put(voucherFileKey(binding.scopeId, fileId), { attempts: tries?.attempts ?? 0, skipped: reason } satisfies VoucherFileTries);
+      };
+      try {
+        let read: Awaited<ReturnType<FortnoxApi['archiveFile']>>;
+        try {
+          read = await api.archiveFile(fileId, INVOICE_FILE_MAX_BYTES);
+        } catch (err) {
+          if (!(err instanceof FortnoxApiError && err.status === 404)) throw err;
+          await skip(`${name} on voucher ${file.series} ${file.number} is gone from the archive`);
+          continue;
+        }
+        if (read.tooLarge !== undefined) {
+          await skip(`${name} on voucher ${file.series} ${file.number} is ${read.tooLarge} bytes, over ${INVOICE_FILE_MAX_BYTES}`);
+          continue;
+        }
+        attachments ??= await conn.attachments(scopeRef);
+        await attachments.upload({ entity, filename: name, contentType: fileType(name, read.contentType), visibility: 'internal', body: read.bytes });
+        result.landed += 1;
+        if (tries) await state.put(voucherFileKey(binding.scopeId, fileId), null);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (err instanceof FortnoxApiError && err.refused) {
+          // The company's consent: every other file would answer the same, so the rest waits.
+          stopped = true;
+          still += 1;
+          result.more = true;
+          result.failure ??= new Error(
+            `voucher files: Fortnox refused the read (${message}). The company's consent must cover ` +
+              `the connectfile and archive scopes; connect the company again (Re-consent).`,
+          );
+          continue;
+        }
+        const attempts = (tries?.attempts ?? 0) + 1;
+        if (attempts >= INVOICE_FILE_ATTEMPTS) {
+          await skip(`its file failed ${attempts} passes: ${message}`);
+        } else {
+          await state.put(voucherFileKey(binding.scopeId, fileId), { attempts } satisfies VoucherFileTries);
+          still += 1;
+          result.failure ??= new Error(`file ${fileId} of voucher ${file.series} ${file.number}: ${message}`);
+        }
+      }
+    }
+    await state.put(key, { hash: digest, at: new Date(nowMs).toISOString(), wanted: still } satisfies VoucherFilesLanded);
+    if (stopped) break;
+  }
+  return result;
+}
+
 /** One Fortnox invoice as the page carries it, parsed here so a bad one is named by number. */
 const landedInvoice = (invoice: FortnoxSupplierInvoice): FortnoxSupplierInvoicePage['invoices'][number] =>
   fortnoxSupplierInvoicePage.shape.invoices.element.parse({
@@ -1933,7 +2189,7 @@ export async function sweepFortnoxLedger(
       const leased: FortnoxOpened = { ...opened, fetch: leaseRenewing(state, binding.scopeId, lease, opened.fetch, clock) };
       if (binding.kind === 'supplier-invoice') {
         const r = await syncFortnoxSupplierInvoices(leased, binding, { ...pass, budget });
-        if (r.landed > 0 || r.files > 0 || r.held > 0 || r.written > 0 || r.skipped || r.pending) result.invoices.push(r);
+        if (r.landed > 0 || r.files > 0 || r.held > 0 || r.written > 0 || r.skipped || r.voucherFiles || r.voucherFilesSkipped || r.pending) result.invoices.push(r);
         else result.unchanged += 1;
         continue;
       }
@@ -2045,7 +2301,7 @@ export function fortnoxScopePollOf(r: FortnoxSweepResult): FortnoxScopePoll {
   }
   if (r.found === 0) return { outcome: 'not-bound', pending: false, errors: [] };
   if (r.busy.length > 0) return { outcome: 'in-progress', pending: false, errors: [] };
-  const landed = r.synced.length > 0 || r.invoices.some((i) => i.landed > 0 || i.files > 0 || i.held > 0 || i.written > 0);
+  const landed = r.synced.length > 0 || r.invoices.some((i) => i.landed > 0 || i.files > 0 || i.held > 0 || i.written > 0 || (i.voucherFiles ?? 0) > 0);
   return { outcome: landed ? 'landed' : 'unchanged', pending, errors: [] };
 }
 

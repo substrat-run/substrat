@@ -21,7 +21,7 @@ The credential model is now proven rather than argued: `grant_type=client_creden
 |---|---|
 | **Provider** | Fortnox (Swedish accounting), REST API v3 + SIE4 export |
 | **Category** | Accounting |
-| **Status** | Ledger live-verified against a Fortnox test company; supplier invoices, their files and the write-back verified against the mock only — poll-only, and it writes to Fortnox only for an invoice binding that declares `writeback` |
+| **Status** | Ledger live-verified against a Fortnox test company; supplier invoices, their files, the files on vouchers and the write-back verified against the mock only — poll-only, and it writes to Fortnox only for an invoice binding that declares `writeback` |
 | **Package** | `@substrat-run/connector-fortnox` — `0.x` |
 | **Consumes** | *nothing* — this connector answers no event |
 | **Registered with** | *nothing* — the platform's sweeper calls it once per bound scope, over the connector call contract |
@@ -243,6 +243,58 @@ the attachment on the entity is the record.
   over 16 MiB, which is the most a pass holds. An invoice with no file connected asks nothing more
   until it next lands. Whether connecting a file later moves an invoice's `lastmodified` is not
   verified, so a file connected after the fact may wait for the next change to the invoice.
+
+#### A voucher's own files
+
+A scanned receipt on a manual voucher is connected to the voucher, not to a supplier invoice, so
+the invoice's file never reaches it. An invoice binding that declares `voucherFiles` reads those
+too:
+
+```ts
+options: {
+  kind: 'supplier-invoice',
+  voucherFiles: { operation: 'vouchers/record-files' },
+},
+```
+
+The operation is gated on the landing's own key, like the invoice landing. After the invoices
+and the write-back, each pass reads the financial years and lists
+`GET /3/voucherfileconnections?voucheryear=` for the **current** year and the one **before** it,
+the newest years that start on or before today in Swedish time. Each year lands as its **whole
+list**, one call per year, parsed by `fortnoxVoucherFilePage`:
+
+```ts
+{
+  connectionId,
+  company: { name, organizationNumber },
+  financialYear: { id, from, to },           // id is Fortnox's number for the year
+  files: [{ fileId, name, series, number, description }], // number as text; description is the voucher's text
+}
+```
+
+Fortnox's list has no change filter, so a whole list is all the connector can say. A file missing
+from it was disconnected in Fortnox, and a file whose voucher changed has moved. The operation
+answers the files it lacks, as the invoice landing does, and each one is read from
+`GET /3/archive/{FileId}` and uploaded to the entity it names with `internal` visibility:
+
+```ts
+return { files: [{ fileId: 'f-a82', entity: { entityType: 'voucher_file', entityId } }] };
+```
+
+- **An unchanged list is not landed again.** The pass hashes each year's list and calls the
+  operation only when the list changed, when files it asked for are still unread, or once a day.
+  The list itself is read every pass, one request per year from the pass's budget, and each file
+  one more.
+- **The app says what it lacks.** Nothing is queued on the binding: a file that did not fit
+  in a pass's budget is asked for again by the next landing.
+- **Stepped over for good, with the reason in the pass's result** (`voucherFilesSkipped`): a file
+  gone from the archive, a file over 16 MiB, and a file that failed eight passes. The note is kept
+  on the connection, so the file is not read again however often the operation asks for it.
+- **A file that fails to read** fails the scope's row by its id and voucher, as an invoice's file
+  does, and is read again on the next pass. A refused read stops the rest for that pass.
+- **The consent** must cover `connectfile`, `archive` and `bookkeeping`, all in the set the
+  platform asks for. When the token mint names a consent without them, the invoices still land and
+  the row says "needs re-consent".
 
 Each client company is its own connection, told apart by its `externalAccountRef`. On the connector
 pass after a company's connection appears — through the dashboard's Connect, a connect link the
