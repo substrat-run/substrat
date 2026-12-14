@@ -51,13 +51,13 @@
     "@substrat-run/kernel": "workspace:^",
     "@substrat-run/model-providers": "workspace:^",
     "@substrat-run/vertical-auth": "workspace:^",
-    "ai": "7.1.1",
+    "ai": "7.1.4",
     "hono": "catalog:",
     "workers-ai-provider": "^4.0.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@scalar/api-reference": "1.87.0",
+    "@scalar/api-reference": "1.88.0",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@types/better-sqlite3": "^9.6.0",

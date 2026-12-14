@@ -30,9 +30,9 @@
     "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "dependencies": {
-    "@ai-sdk/openai-compatible": "3.0.100",
+    "@ai-sdk/openai-compatible": "3.0.104",
     "@substrat-run/contracts": "workspace:^",
-    "ai": "7.1.1"
+    "ai": "7.1.4"
   },
   "devDependencies": {
     "typescript": "catalog:",
