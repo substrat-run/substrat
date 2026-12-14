@@ -44,6 +44,7 @@ it('requires a rostered person even for a service or dev actor', async () => {
   expect((await request('', undefined, {})).status).toBe(401);
   expect((await request('', region('east'), { [SERVICE_TOKEN_HEADER]: 'test-service-token' })).status).toBe(401);
   expect((await request('/placements', placement, { [DEV_ACTOR_HEADER]: actor })).status).toBe(401);
+  expect((await request('/west/deploy', {}, { [SERVICE_TOKEN_HEADER]: 'test-service-token' })).status).toBe(401);
 });
 
 it('rejects credentials in either the registration or the storage URL', async () => {

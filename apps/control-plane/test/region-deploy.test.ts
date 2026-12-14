@@ -1,0 +1,87 @@
+import { beforeAll, expect, it } from 'vitest';
+import { CompactSign, exportJWK, generateKeyPair } from 'jose';
+import { deployRegion } from '../src/region-deploy.js';
+
+const region = {
+  id: 'west', provider: 'example', zone: 'eu', nodes: [], status: 'registered', baseDomain: 'west.example.test',
+  endpoint: 'https://storage.example.test', bucket: 'fleet-west', bucketRegion: 'eu-1',
+  bucketKeyRef: 'REGION_WEST_BUCKET_KEY', platformSecretRef: 'REGION_WEST_PLATFORM_SECRET',
+};
+const version = '0123456789abcdef';
+const source = 'export default {}';
+const previous = 'fedcba9876543210';
+let credential: string;
+let key: CryptoKey;
+
+beforeAll(async () => {
+  const keys = await generateKeyPair('EdDSA');
+  key = keys.privateKey;
+  credential = JSON.stringify({
+    endpoint: region.endpoint, bucket: region.bucket, bucketRegion: region.bucketRegion,
+    publicKey: (await exportJWK(keys.publicKey)).x, keyId: 'fixture', secret: crypto.randomUUID(),
+  });
+});
+
+async function request(from: string | null, code = source) {
+  const bytes = new TextEncoder();
+  const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.encode(source))),
+    n => n.toString(16).padStart(2, '0')).join('');
+  const manifest = { version, script_name: 'substrat-region', main_module: 'index.js', modules: [{ name: 'index.js', sha256 }],
+    raw_metadata: { bindings: [{ name: 'REGION_ID', text: 'west' }] },
+  };
+  const proof = await new CompactSign(bytes.encode(JSON.stringify({ regionId: 'west', previous: from, manifest })))
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'substrat-region-v1' }).sign(key);
+  const body = JSON.stringify({ proof, source: code });
+  return new Request('https://cp.test/api/regions/west/deploy', {
+    method: 'POST', headers: { 'content-length': String(body.length) }, body,
+  });
+}
+
+it('rejects altered code, wrong fleet and mismatched bucket credentials before sending anything', async () => {
+  let sent = false;
+  const send = async () => { sent = true; return new Response(); };
+  expect((await deployRegion(region, credential, await request(null, 'changed'), send)).status).toBe(400);
+  expect((await deployRegion({ ...region, id: 'east' }, credential, await request(null), send)).status).toBe(400);
+  expect((await deployRegion({ ...region, bucket: 'elsewhere' }, credential, await request(null), send)).status).toBe(503);
+  expect(sent).toBe(false);
+});
+
+it('signs the module and manifest before creating either pointer and stops on a failed upload', async () => {
+  const puts: { path: string; match: string | null; body: string }[] = [];
+  let fail = true;
+  const send: typeof fetch = async (url, init) => {
+    const headers = new Headers(init?.headers);
+    expect(init?.redirect).toBe('error');
+    expect(headers.get('authorization')).toContain('/eu-1/s3/aws4_request');
+    expect(String(url)).toMatch(/^https:\/\/storage\.example\.test\/fleet-west\/deploy\//);
+    puts.push({ path: new URL(String(url)).pathname, match: headers.get('if-none-match'), body: String(init?.body) });
+    return new Response(null, { status: fail && puts.length === 2 ? 500 : 200 });
+  };
+  expect((await deployRegion(region, credential, await request(null), send)).status).toBe(502);
+  expect(puts).toHaveLength(2);
+  fail = false;
+  puts.length = 0;
+  expect((await deployRegion(region, credential, await request(null), send)).status).toBe(200);
+  const prefix = 'deploy/substrat-region/' + version;
+  expect(puts.map(p => p.path)).toEqual([
+    '/fleet-west/' + prefix + '/index.js', '/fleet-west/' + prefix + '/manifest.json',
+    '/fleet-west/deploy/substrat-region/current.json', '/fleet-west/deploy/current.json',
+  ]);
+  expect(puts.slice(2).map(p => p.match)).toEqual(['*', '*']);
+  expect(JSON.parse(puts[3]!.body)).toEqual({ script_name: 'substrat-region', version, prefix, rollout: { percent: 100 } });
+});
+
+it('compares the signed predecessor and refuses a concurrent fleet pointer update', async () => {
+  const matched: string[] = [];
+  const send: typeof fetch = async (url, init) => {
+    if (init?.method === 'GET') return Response.json({
+      script_name: 'substrat-region', version: previous, prefix: 'deploy/substrat-region/' + previous,
+    }, { headers: { etag: '"original"' } });
+    if (String(url).endsWith('/current.json')) matched.push(new Headers(init?.headers).get('if-match')!);
+    return new Response(null, { status: String(url).endsWith('/deploy/current.json') ? 412 : 200 });
+  };
+  expect((await deployRegion(region, credential, await request(version), send)).status).toBe(409);
+  expect(matched).toEqual([]);
+  expect((await deployRegion(region, credential, await request(previous), send)).status).toBe(409);
+  expect(matched).toEqual(['"original"', '"original"']);
+});

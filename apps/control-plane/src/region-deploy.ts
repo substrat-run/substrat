@@ -1,0 +1,105 @@
+import { compactVerify, importJWK } from 'jose';
+import { signV4 } from '@substrat-run/adapter-cloudflare';
+import type { FleetRegistry } from '@substrat-run/contracts';
+import { refuse, refuseStatus } from './problem.js';
+
+type Region = FleetRegistry['regions'][number];
+const script = 'substrat-region';
+const encode = new TextEncoder();
+const hash = async (data: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encode.encode(data))),
+  n => n.toString(16).padStart(2, '0')).join('');
+
+async function verifyBuild(request: Request, regionId: string, publicKey: string) {
+  const { proof, source } = await request.json<{ proof: string; source: string }>();
+  if (typeof proof !== 'string' || proof.length > 32_768 || typeof source !== 'string' || !source) return null;
+  const key = await importJWK({ kty: 'OKP', crv: 'Ed25519', x: publicKey }, 'EdDSA');
+  const { payload, protectedHeader } = await compactVerify(proof, key, { algorithms: ['EdDSA'] });
+  const signed = JSON.parse(new TextDecoder().decode(payload));
+  const { previous, manifest } = signed;
+  const region = manifest.raw_metadata.bindings.find((binding: { name: string }) => binding.name === 'REGION_ID');
+  if (protectedHeader.typ !== 'substrat-region-v1' || signed.regionId !== regionId || region?.text !== regionId ||
+      (previous !== null && (typeof previous !== 'string' || !/^[0-9a-f]{16}$/.test(previous))) ||
+      manifest.script_name !== script || manifest.main_module !== 'index.js' ||
+      manifest.modules.length !== 1 || manifest.modules[0].name !== 'index.js' ||
+      typeof manifest.version !== 'string' || !/^[0-9a-f]{16}$/.test(manifest.version) ||
+      manifest.modules[0].sha256 !== await hash(source)) return null;
+  return { source, previous: previous as string | null, manifest: JSON.stringify(manifest), version: manifest.version as string, digest: manifest.modules[0].sha256 as string };
+}
+
+class Conflict extends Error {}
+
+// A registered region supplies the destination. The bucket credential also pins it:
+// even a newly registered endpoint cannot redirect a signed request or receive code.
+export async function deployRegion(region: Region, credential: unknown, request: Request, send: typeof fetch = fetch) {
+  const { endpoint, bucket, bucketRegion, id } = region;
+  let auth: Record<string, unknown> | null;
+  try {
+    auth = typeof credential === 'string' ? JSON.parse(credential) : null;
+  } catch {
+    return refuseStatus(503, 'Invalid region deploy credential.');
+  }
+  if (!auth || auth.endpoint !== endpoint || auth.bucket !== bucket || auth.bucketRegion !== bucketRegion ||
+      typeof auth.keyId !== 'string' || !auth.keyId || typeof auth.secret !== 'string' || !auth.secret ||
+      typeof auth.publicKey !== 'string' || !auth.publicKey) return refuseStatus(503, 'No matching region deploy credential.');
+  const { keyId, secret } = auth;
+  const size = Number(request.headers.get('content-length'));
+  if (!Number.isSafeInteger(size) || size <= 0 || size > 20 * 1024 * 1024) return refuseStatus(413, 'Expected a build up to 20 MiB.');
+  const build = await verifyBuild(request, id, auth.publicKey).catch(() => null);
+  if (!build) return refuse('validation_failed', 'Expected a signed build for this region.');
+  const { version, previous, digest } = build;
+  const prefix = `deploy/${script}/${version}`;
+  const pointer = JSON.stringify({ script_name: script, version, prefix, rollout: { percent: 100 } });
+
+  async function object(key: string, body?: string, condition: Record<string, string> = {}) {
+    const path = '/' + bucket + '/' + key;
+    const method = body === undefined ? 'GET' : 'PUT';
+    const payloadHash = key === prefix + '/index.js' ? digest : await hash(body ?? '');
+    const headers = {
+      'x-amz-date': new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, ''),
+      'x-amz-content-sha256': payloadHash, ...condition,
+    };
+    const authorization = await signV4({
+      method, path, headers: { ...headers, host: new URL(endpoint).host }, payloadHash,
+      region: bucketRegion, service: 's3', keyId, secret,
+    });
+    const res = await send(endpoint + path, {
+      method, headers: { ...headers, authorization }, redirect: 'error', signal: AbortSignal.timeout(15_000),
+      ...(body === undefined ? {} : { body }),
+    });
+    if (res.status === 412 || res.status === 409) throw new Conflict();
+    if (!res.ok) throw new Error('Bucket request failed');
+    return res;
+  }
+
+  // A retry can find the named pointer already updated. The fleet pointer is
+  // authoritative and always moves last, after both immutable objects exist.
+  async function move(key: string) {
+    if (previous === null) {
+      try {
+        await object(key, pointer, { 'if-none-match': '*' });
+        return;
+      } catch (e) {
+        if (!(e instanceof Conflict)) throw e;
+      }
+    }
+    const current = await object(key);
+    const etag = current.headers.get('etag');
+    const old = await current.json<{ script_name: string; version: string; prefix: string }>();
+    if (old.script_name !== script || old.prefix !== `deploy/${script}/${old.version}`) throw new Conflict();
+    if (old.version === version) return;
+    if (!etag || old.version !== previous) throw new Conflict();
+    await object(key, pointer, { 'if-match': etag });
+  }
+
+  try {
+    await object(prefix + '/index.js', build.source);
+    await object(prefix + '/manifest.json', build.manifest);
+    await move(`deploy/${script}/current.json`);
+    await move('deploy/current.json');
+    return Response.json({ version });
+  } catch (e) {
+    return e instanceof Conflict
+      ? refuse('conflict', 'The fleet version changed. Check the current deployment before retrying.')
+      : refuseStatus(502, 'Bucket deployment failed. Check the fleet pointer before retrying.');
+  }
+}

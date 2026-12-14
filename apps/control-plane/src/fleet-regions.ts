@@ -1,3 +1,4 @@
+import { deployRegion } from './region-deploy.js';
 import { Hono } from 'hono';
 import {
   fleetAppPlacement, fleetRegionRegistration,
@@ -26,13 +27,14 @@ async function registry(db: D1Database): Promise<FleetRegistry> {
 }
 
 interface StaffRegistry {
+  bindings: object;
   db: D1Database | undefined;
   staff: ((request: Request) => Promise<PlatformActorId | null>) | undefined;
   scope: (actor: PlatformActorId, tenant: TenantId, id: ScopeId) => Promise<Scope | undefined>;
 }
 
 // Only a rostered person may see infrastructure metadata or record placement.
-export function fleetRegionRoutes({ db, staff, scope }: StaffRegistry) {
+export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry) {
   const routes = new Hono<{ Variables: { actor: PlatformActorId; db: D1Database } }>();
   routes.use('*', async (c, next) => {
     if (!db) return refuseStatus(501, 'No fleet registry bound.');
@@ -69,6 +71,14 @@ export function fleetRegionRoutes({ db, staff, scope }: StaffRegistry) {
       throw error;
     }
     return c.json(await registry(db), 201);
+  });
+
+  routes.post('/:id/deploy', async c => {
+    const region = (await registry(c.var.db)).regions.find(r => r.id === c.req.param('id'));
+    if (!region) return refuse('not_found', 'Unknown fleet region.');
+    const response = await deployRegion(region, Reflect.get(bindings, region.bucketKeyRef), c.req.raw);
+    console.log(JSON.stringify({ operation: 'deployRegion', region: region.id, actor: c.var.actor, status: response.status }));
+    return response;
   });
 
   routes.post('/placements', async c => {

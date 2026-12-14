@@ -6,6 +6,9 @@ import { directoryEntry, receiveDirectory, type DirectoryEnv } from './region-di
 export { DirectoryPublisher } from './region-directory.js';
 export { RateLimitDO } from './celld.js';
 
+// Replaced only in a signed fleet build. Never mix a partial fleet with manual KV releases.
+declare const __REGION_RELEASES__: Record<string, string>;
+
 interface RegionEnv extends DirectoryEnv {
   RELEASES: KVNamespace;
   LOADER: WorkerLoader;
@@ -92,7 +95,10 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     try {
       const facet = this.ctx.facets.get(name, () => {
         const worker = this.env.LOADER.get(id, async () => {
-          const source = await this.env.RELEASES.get(JSON.stringify([app, release]));
+          const key = JSON.stringify([app, release]);
+          const source = typeof __REGION_RELEASES__ === 'undefined'
+            ? await this.env.RELEASES.get(key)
+            : __REGION_RELEASES__[key];
           if (!source) throw new Error('Missing region release');
           return {
             compatibilityDate: '2026-01-01',
@@ -129,6 +135,12 @@ const noDirectory = {
 
 export default {
   async fetch(request: Request, env: RegionEnv, ctx: ExecutionContext) {
+    // celld deploy has no secret binding. Provision the regional secret separately
+    // in the fleet's local KV so no deployment artifact contains it.
+    if (typeof __REGION_RELEASES__ !== 'undefined' && !env.REGION_PLATFORM_SECRET) {
+      if (!env.REGION_ID) return answerProblem(503, 'Regional directory unavailable.');
+      env = { ...env, REGION_PLATFORM_SECRET: await env.ROUTES.get('platform-secret/' + env.REGION_ID) ?? '' };
+    }
     const url = new URL(request.url);
     if (url.pathname === FLEET_DIRECTORY_PATH) return receiveDirectory(request, env);
     const managed = env.REGION_ID !== undefined || env.REGION_PLATFORM_SECRET !== undefined;

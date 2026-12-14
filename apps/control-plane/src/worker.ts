@@ -6906,6 +6906,7 @@ export default {
     }));
 
     app.route('/api/regions', fleetRegionRoutes({
+      bindings: env,
       db: env.AUTH_DB,
       staff: humanStaffActorFor(env),
       scope: (actor, tenant, id) => hostFor(env).admin.getScopeRecord(actor, tenant, id),
