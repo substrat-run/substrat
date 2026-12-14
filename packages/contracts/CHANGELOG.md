@@ -1,5 +1,14 @@
 # @substrat-run/contracts
 
+## 0.260.0
+
+### Minor Changes
+
+- edaa457: Define the regional directory snapshot and its per-region publication key. Add a directory lookup that reads regional route policy and release together and excludes residency-pinned routes.
+- 864118e: Add fleet region registration and app placement contracts and staff client methods.
+- 8597299: Add authenticated region health probes and a staff client method for checking regional router and directory readiness.
+- ba7cf2d: Support authenticated region-local delivery of instance configuration through the existing configure route.
+
 ## 0.259.0
 
 ### Minor Changes
