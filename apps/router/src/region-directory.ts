@@ -56,7 +56,8 @@ export async function receiveDirectory(request: Request, env: DirectoryEnv): Pro
 
 export async function directoryEntry(env: DirectoryEnv, hostname: string) {
   const id = env.REGION_ID;
-  if (!id || !env.REGION_PLATFORM_SECRET) return undefined;
+  // The supervisor rereads this after the router has checked the fleet secret.
+  if (!id) return undefined;
   const snapshot = await env.ROUTES.get<FleetDirectory>(key(id), 'json');
   if (snapshot?.regionId !== id || Date.now() - snapshot.startedAt >= FLEET_DIRECTORY_TTL_MS) return undefined;
   return snapshot.entries.find(entry => entry.hostname === hostname);

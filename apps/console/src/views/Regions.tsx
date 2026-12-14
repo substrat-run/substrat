@@ -25,6 +25,10 @@ export function Regions({ api, scopes, tenants, onToast }: {
   const [error, setError] = useState('');
   const [registrationError, setRegistrationError] = useState('');
   const [placementError, setPlacementError] = useState('');
+  const [destination, setDestination] = useState('');
+  const [build, setBuild] = useState<File>();
+  const [deployError, setDeployError] = useState('');
+  const [deployed, setDeployed] = useState('');
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
   const [scopeId, setScopeId] = useState('');
@@ -77,6 +81,43 @@ export function Regions({ api, scopes, tenants, onToast }: {
           { header: 'Secret references', render: r => <code>{r.bucketKeyRef}<br />{r.platformSecretRef}</code> },
           { header: 'Status', render: r => <Badge status="neutral">{r.status}</Badge> },
         ]} />
+      </Card>
+      <Card title="Deploy a regional build" description="Replace the router and app releases for the whole region. A successful upload updates the fleet pointer. Nodes adopt it on their next poll.">
+        <form onSubmit={async event => {
+          event.preventDefault();
+          if (!destination || !build || busy) return;
+          const owner = event.currentTarget;
+          setBusy(true);
+          setDeployError('');
+          setDeployed('');
+          try {
+            if (build.size > 20 * 1024 * 1024) throw new Error('Choose a build up to 20 MiB.');
+            const { proof, source } = JSON.parse(await build.text());
+            if (typeof proof !== 'string' || typeof source !== 'string') throw new Error('Choose a signed regional build.');
+            const { version } = await api.deployRegion(destination, { proof, source });
+            setDeployed(`Published ${version} to ${destination}.`);
+            setDestination('');
+            setBuild(undefined);
+            owner.reset();
+          } catch (reason) {
+            setDeployError(reason instanceof SyntaxError ? 'Choose a signed JSON build.' : String(reason));
+          } finally {
+            setBusy(false);
+          }
+        }}>
+          <div style={grid}>
+            <Select label="Destination region" value={destination} disabled={busy} options={['', ...registry.regions.map(r => r.id)]}
+              onChange={e => { setDestination(e.target.value); setDeployError(''); setDeployed(''); }} />
+            <label>Signed build (JSON)
+              <input type="file" accept=".json" disabled={busy} onChange={e => {
+                setBuild(e.target.files?.[0]); setDeployError(''); setDeployed('');
+              }} />
+            </label>
+          </div>
+          {deployError && <p role="alert" style={{ color: 'var(--status-danger-fg)' }}>{deployError}</p>}
+          {deployed && <p role="status">{deployed}</p>}
+          <Button type="submit" disabled={busy || !destination || !build}>Deploy region</Button>
+        </form>
       </Card>
       <Card title="Register a region" description="Enter infrastructure identifiers only. Never enter credentials.">
         <form onSubmit={event => {

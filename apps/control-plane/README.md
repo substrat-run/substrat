@@ -115,6 +115,42 @@ If publication stops, the last accepted snapshot expires after 45 minutes.
 The control plane sends an encrypted request to `https://control.<base-domain>`
 without following redirects. See the [router setup](../router/README.md#managed-regional-directory).
 
+### Deploy a signed regional build
+
+Use **Console → Fleet → Regions → Deploy a regional build** for an initialized
+celld 0.6.3 fleet. Select the destination and the [signed JSON build](../router/README.md#build-a-regional-deployment).
+This replaces the entire fleet worker, including every embedded app release.
+The staff route accepts only builds signed for that region. It leaves the
+Cloudflare uploader alone.
+
+Configure the registered bucket key binding as a JSON secret. Its fields are
+`endpoint`, `bucket` and `bucketRegion` (exactly as registered), `keyId`,
+`secret` (the S3 access key pair) and `publicKey` (the Ed25519 public JWK's
+base64url `x` value). Use a dedicated path-style S3 bucket with conditional
+writes. Grant only object writes under `deploy/substrat-region/` and to
+`deploy/current.json`, and reads of that pointer and
+`deploy/substrat-region/current.json`. No provider API token, bucket listing
+or access to tenant state is needed.
+
+Provision the region's platform secret separately in the fleet's `routes`
+KV at `platform-secret/<region-id>` before enabling traffic. It must match
+the control plane's regional platform secret. Keep the signing private key
+off the control plane and out of the fleet.
+
+The control plane uploads the versioned module and manifest before advancing
+the named pointer and finally `deploy/current.json`. Success reports the
+published version. Node adoption happens later. Only one deploy can run
+per region. If another is running, wait for it to finish.
+
+After an interruption or version conflict, inspect both
+`deploy/substrat-region/current.json` (named) and `deploy/current.json` (fleet).
+
+- If the named pointer is ahead, retry the original signed file for that pending
+  deployment first. For example, if named is B and fleet is A, finish A → B
+  before building a successor to B.
+- If the pointers agree and the fleet predecessor has changed, rebuild against
+  the current fleet version. Never reuse an app release ID for different code.
+
 ## Inbound mail: switching on Email Routing (#2611)
 
 The control plane receives mail for scopes' mail-in addresses through its `email()` handler. The

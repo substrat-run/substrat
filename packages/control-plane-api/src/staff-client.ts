@@ -871,6 +871,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
 
   listRegions = (): Promise<FleetRegistry> => this.call('/regions');
   registerRegion = (input: FleetRegionRegistration): Promise<FleetRegistry> => this.post('/regions', input);
+  deployRegion = (id: string, build: { proof: string; source: string }): Promise<{ version: string }> =>
+    this.post(`/regions/${seg(id)}/deploy`, build);
   placeApp = (input: FleetAppPlacement): Promise<FleetRegistry> => this.post('/regions/placements', input);
 
   // -- members (console → Members) ----------------------------------------

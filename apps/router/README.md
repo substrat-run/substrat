@@ -108,6 +108,40 @@ The tenant ID is the stable team key. Publication does not install code or
 transfer existing SQLite data. Configure a fresh fleet with the release modules
 in place before enabling traffic.
 
+### Build a regional deployment
+
+A celld fleet has one active worker. Build all required `AppFacet` modules,
+including versions still referenced during rollout. For auth-server and
+Meridian, run `node scripts/build-region-apps.mjs` after the workspace build.
+Place a plan like this in `.celld/plan.json` relative to `apps/router`.
+
+```json
+{
+  "regionId": "eu-west",
+  "previous": null,
+  "releases": [
+    { "app": "auth-server", "release": "issuer-version-id", "path": "releases/auth-server.txt" },
+    { "app": "meridian", "release": "app-version-id", "path": "releases/meridian.txt" }
+  ]
+}
+```
+
+Use the directory's actual vertical slugs and running version IDs. Set
+`previous` to the 16-character version in the fleet pointer, or `null` only
+for the initial deployment. Paths are relative to the plan. On the trusted
+build machine, run the following with a dedicated Ed25519 private key in PEM
+format outside the workspace.
+
+```sh
+node scripts/build-region-deploy.mjs .celld/plan.json "$SIGNING_KEY_PATH" .celld/fleet.json
+```
+
+The output contains the router, releases and signed manifest. Treat it as
+private code. Upload it through the [staff console](../control-plane/README.md#deploy-a-signed-regional-build).
+The 20 MiB limit applies to the complete JSON file. Signed fleets load only
+embedded releases and never fall back to manual release KV. Building and
+publishing do not change placement, provision app data or switch DNS.
+
 ### Manual local directory
 
 Leave both settings unset. Publish these entries in order, using compact JSON arrays for the composite keys.

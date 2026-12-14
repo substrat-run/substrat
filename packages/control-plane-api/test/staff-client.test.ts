@@ -166,6 +166,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   bindScopeVersion: [(c) => c.bindScopeVersion(T as never, S as never, 'ver1'), 'POST', `/tenants/${T}/scopes/${S}/version`, { versionId: 'ver1' }],
   listRegions: [(c) => c.listRegions(), 'GET', '/regions'],
   registerRegion: [(c) => c.registerRegion(region), 'POST', '/regions', region],
+  deployRegion: [(c) => c.deployRegion('eu', { proof: 'signed', source: 'module' }), 'POST', '/regions/eu/deploy', { proof: 'signed', source: 'module' }],
   placeApp: [(c) => c.placeApp(placement), 'POST', '/regions/placements', placement],
   listMembers: [(c) => c.listMembers(), 'GET', '/members'],
   grantStaffAccess: [(c) => c.grantStaffAccess('a@b.c', 'A'), 'POST', '/members/staff', { email: 'a@b.c', name: 'A' }],
