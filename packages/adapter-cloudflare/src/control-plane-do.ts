@@ -650,7 +650,7 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import type { DependentErasure, OwedDependentErasure } from '@substrat-run/contracts';
+import type { DependentErasure, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
@@ -6009,7 +6009,7 @@ export class ControlPlaneDO extends DurableObject {
   /** The release and policy must come from the same statement even during an in-place serve.
    * Until fleet residency is verified, exclude pinned routes. The publisher intersects
    * sibling names with the set of eligible routes before anything leaves the control plane. */
-  readRegionRoute(hostname: string) {
+  readRegionRoute(hostname: string): { target: RouteTarget; release: string } | undefined {
     const row = this.routeRow(hostname, true);
     const target = toRouteTarget(row);
     if (target?.primary && target.deploymentRef && row?.release_id) return { target, release: row.release_id };
