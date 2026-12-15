@@ -7,5 +7,5 @@
     "rootDir": ".",
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/worker.generated.ts"]
+  "include": ["src/worker.generated.ts", "region.ts"]
 }

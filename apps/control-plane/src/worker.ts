@@ -27,8 +27,8 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
-import { writeUpCallLine } from './up-call-line.js';
+import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import {
@@ -427,6 +427,9 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
+import { regionalConfig } from './region-configure.js';
+import { publishRegionDirectories } from './region-directory.js';
+import { fleetRegionRoutes } from './fleet-regions.js';
 import { d1StaffRoster, grantStaff, listStaff, revokeStaff } from './staff-roster.js';
 import { mountCliAuthRoutes } from './cli-auth.js';
 import { mountModelAccessRoutes } from './model-access.js';
@@ -688,8 +691,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   /**
-   * #4189: the scheduled pass's claim, kept by the one instance named `SCHEDULED_PASS_OBJECT`, which
-   * drains nothing. No other call is delivered between the read and the write.
+   * #4189: the scheduled pass and each regional deploy use separately named instances
+   * that drain nothing. No other call is delivered between the read and the write.
    */
   async claimScheduledPass(holder: string, slot: number | null): Promise<ScheduledPassClaim> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
@@ -836,14 +839,12 @@ function scopeWakeAnswerFor(env: Env) {
  * events it left and those the backstop would have shipped (`overdueEvents`).
  */
 /**
- * Target architecture §11: the columns the bound events stream was provisioned with. `trace_id` is
- * written only with `LAKE_EVENTS_TRACE_ID=on`, set in the deploy that binds a stream recreated from
- * the current `outbox-stream-schema.generated.json`: a stream created before the column refuses a
- * row that carries it, and the drain would stall on every scope.
+ * Target architecture §11: the columns the bound events stream was provisioned with. Every stream a
+ * control plane binds was recreated from the `outbox-stream-schema.generated.json` that carries
+ * `trace_id` (D-92), so the drain writes it into every row. A stream created before the column refuses
+ * a row that carries it: binding one would stall the drain on every scope.
  */
-function eventRowShapeOf(env: Pick<Env, 'LAKE_EVENTS_TRACE_ID'>): EventRowShape {
-  return { traceId: env.LAKE_EVENTS_TRACE_ID === 'on' };
-}
+const EVENT_ROW_SHAPE: EventRowShape = { traceId: true };
 
 /**
  * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
@@ -867,7 +868,7 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
   if (!owner && !handedOver && scopeWakeAnswerFor(env).events !== 'scope') return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
+  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1179,13 +1180,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * kicked drain.
    */
   LAKE_PAYLOAD_SEAL?: string;
-  /**
-   * Target architecture §11: `on` once the bound events stream was recreated from the schema that
-   * carries `trace_id`, so the drain writes the call's trace id into the lake, and a trace read finds
-   * a trace's events there by it (`traceEvents`). Unset, the drain writes the shape every earlier
-   * stream has (`eventRowShapeOf`) and the trace read finds the lake's events through its lines alone.
-   */
-  LAKE_EVENTS_TRACE_ID?: string;
   /**
    * #3464: `fresh-only` or `adopt-oldest` makes every seal first open a canary the directory keeps, so
    * a SecretBox holding another key than the directory's refuses to write (as no key does) instead of
@@ -3965,6 +3959,23 @@ async function upCallRefusal(
   return undefined;
 }
 
+/**
+ * The caller check every relay makes (`checkRelayCaller`), and the refusal line for a call it refuses,
+ * written after the answer (`up-call-line.ts`): which app the refusal reached, so a refusal the switch
+ * should not have made is named rather than only counted.
+ */
+async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }): Promise<RelayCallerVerdict> {
+  const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env));
+  if (verdict.ok) return verdict;
+  const line = writeRelayRefusedLine(c.req.raw, named, deploymentValuesFor(c.env));
+  try {
+    c.executionCtx.waitUntil(line);
+  } catch {
+    // Served with no execution context (a test calling the handler directly): the line settles alone.
+  }
+  return verdict;
+}
+
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
 function hostFor(env: Env): CloudflareScopeHost {
   const stores = platformStoreClients(env);
@@ -6099,7 +6110,24 @@ export default {
    * is wiped — correct for a single-deployment environment, and the directory row
    * never outlives the bytes either way.
    */
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(_controller: ScheduledController, env: Env, ctx?: ExecutionContext): Promise<void> {
+    // Independent of the quarter-hour sweep and its slot claim. Leave delivery
+    // headroom inside D-77's five-minute target, even on a sweep boundary.
+    if (_controller.cron === '*/3 * * * *') {
+      if (!env.AUTH_DB) return;
+      const { admin } = hostFor(env);
+      const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as DurableObjectStub<ControlPlaneDO>;
+      await admin.summarizeAccess?.(SWEEP_ACTOR);
+      try {
+        await publishRegionDirectories(env.AUTH_DB, {
+          listHostnames: (actor, filter) => admin.listHostnames(actor, filter),
+          readRegionRoute: (hostname, tenantId) => directory.readRegionRoute(hostname, tenantId),
+        }, SWEEP_ACTOR, env);
+      } finally {
+        await admin.flushAccessSummary?.(SWEEP_ACTOR);
+      }
+      return;
+    }
     // #4189: a slot can be delivered again beside a later one, and two passes do the same work twice.
     const pass = await claimScheduledPass(scheduledPassClaimsFor(env), _controller.scheduledTime);
     if (!pass) return;
@@ -6295,7 +6323,7 @@ export default {
         // skipped: the host's own scope namespace is the placeholder, and a drain over it
         // would read nothing and report a fleet with no events as drained.
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
-          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, eventRowShapeOf(env)), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
+          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, EVENT_ROW_SHAPE), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
           : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
@@ -6886,6 +6914,13 @@ export default {
       spend: (tenantId, at) => reviewSpend(spendDeps(spendReadsFor(env), reviewConfig(env)), tenantId, at),
     }));
 
+    app.route('/api/regions', fleetRegionRoutes({
+      bindings: env,
+      db: env.AUTH_DB,
+      staff: humanStaffActorFor(env),
+      scope: (actor, tenant, id) => hostFor(env).admin.getScopeRecord(actor, tenant, id),
+    }));
+
     // The members surface (console → Members): the staff roster (staff_actor) —
     // listed, granted, revoked. Lives here rather than in `control-plane-api`
     // because the store is THIS deployment's D1, not the directory: the published
@@ -7102,7 +7137,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = socialRelaySelfRequest.safeParse(body);
       if (!parsed.success) return refuse('validation_failed', 'tenantId, scopeId (ULIDs) and hasClient are required');
@@ -7139,7 +7174,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = emailRelayRequest.safeParse(body);
       if (!parsed.success) {
@@ -7248,7 +7283,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectionUpsert(
@@ -7282,7 +7317,7 @@ export default {
         const body: unknown = await c.req.json().catch(() => ({}));
         const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
-        const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(c.env, hostFor(c.env), body, caller.proven));
@@ -7387,7 +7422,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectUrl(
@@ -7522,7 +7557,7 @@ export default {
         const body: unknown = await c.req.json().catch(() => ({}));
         const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
-        const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(hostFor(c.env), body, c.env));
@@ -7567,7 +7602,7 @@ export default {
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
       const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       if (!caller.proven) {
         return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
@@ -7969,6 +8004,7 @@ export default {
           ? { authenticateTenantService: tenantTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR) }
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
+        resolveRegionalConfig: (scope) => regionalConfig(env.AUTH_DB, scope, env),
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
@@ -8070,8 +8106,8 @@ export default {
         // D-85: the container pass ledger, off unless the environment turns it on.
         ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),
         // Target §11: the trace read finds a trace's events in the lake by their trace id, which the
-        // drain writes only into a stream provisioned with the column: the same setting gates both.
-        traceEvents: eventRowShapeOf(env).traceId ? 'lake' : undefined,
+        // drain writes into every row (`EVENT_ROW_SHAPE`).
+        traceEvents: 'lake',
         directoryLakeReads: directoryLakeReadsOf(env),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The

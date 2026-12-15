@@ -1652,6 +1652,7 @@ export const INDEX_VALUE_EXPORTS = [
   'versionMigrationsOf',
   // #3374 decision (c): a version's retirement date, judged once for both adapters.
   'versionRetirementJudgement',
+  'versionSummary',
   'versionsAwaitDigest',
   'versionsAwaitSplit',
   'verticalOwnerNow',
