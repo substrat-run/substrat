@@ -952,8 +952,8 @@ export interface PermissionSnapshot {
   readonly schedules: Record<string, { keys: string[]; terms: string[] }>;
   /** Peer vertical and its declaring module (#1706) → the keys it holds here, then what it may invoke. */
   readonly peers: Record<string, { keys: string[]; terms: string[] }>;
-  /** App contracts step 5: an offered contract and its declaring module → the keys a bound install holds, then what it may invoke. */
-  readonly offers: Record<string, { keys: string[]; terms: string[] }>;
+  /** An offer and its declaring module → held keys, permitted operations and received event types. */
+  readonly offers: Record<string, { keys: string[]; terms: string[]; events: string[] }>;
   /** #3161: an app that may act for a person here, and its declaring module → the keys it may act with, and its channels. */
   readonly delegations: Record<string, { keys: string[]; channels: string[] }>;
   /** D-89 Q3: a used contract and its declaring module → whether it acts as the person, and receives personal data. */
@@ -1127,7 +1127,7 @@ export function parsePermissions(text: string): PermissionSnapshot {
     grantShapes: {} as Record<string, { keys: string[]; terms: string[] }>,
     schedules: {} as Record<string, { keys: string[]; terms: string[] }>,
     peers: {} as Record<string, { keys: string[]; terms: string[] }>,
-    offers: {} as Record<string, { keys: string[]; terms: string[] }>,
+    offers: {} as PermissionSnapshot['offers'],
     delegations: {} as Record<string, { keys: string[]; channels: string[] }>,
     uses: {} as Record<string, { person: boolean; personalData: boolean }>,
     unread: {} as Record<string, string>,
@@ -1163,11 +1163,13 @@ export function parsePermissions(text: string): PermissionSnapshot {
         };
       }
     } else if (/^Offered to bound installs\b/.test(heading)) {
-      // | Contract | Declared by | May invoke | Holds | — named by both, as a peer's row is.
+      // Receives appears only when some offer releases events. Each entry names the event
+      // first, then the read key the binding skips. Neither is a held key.
       for (const cells of rowsOf(body)) {
         snap.offers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
-          keys: codesIn(cells[cells.length - 1] ?? ''),
-          terms: cells.slice(2, -1),
+          keys: codesIn(cells[3] ?? ''),
+          terms: cells.slice(2, 3),
+          events: (cells[4] ?? '').split(',').flatMap((entry) => /^`([^`]+)`/.exec(entry.trim())?.[1] ?? []),
         };
       }
     } else if (/^Delegations\b/.test(heading)) {
@@ -1270,6 +1272,11 @@ export function classifyPermissions(baseText: string | null, headText: string | 
   // An offered contract is ranked as a peer app is: what any install bound for it may do here is the
   // keys shown. Taking one away from a bound install is refused at push (app-contracts step 4).
   holders('offered contract', keysOf(b.offers), keysOf(h.offers));
+  for (const name of new Set([...Object.keys(b.offers), ...Object.keys(h.offers)])) {
+    const d = setDiff(b.offers[name]?.events ?? [], h.offers[name]?.events ?? []);
+    if (d.removed.length) flag(`offered contract ${name}`, `no longer receives ${d.removed.join(', ')} — narrowing`);
+    if (d.added.length) flag(`offered contract ${name}`, `now receives ${d.added.join(', ')} — widening`);
+  }
   for (const [what, bm, hm] of [
     ['entity grant shape', b.grantShapes, h.grantShapes],
     ['scheduled operation', b.schedules, h.schedules],
