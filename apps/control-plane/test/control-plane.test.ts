@@ -277,6 +277,33 @@ describe('builder auth — live self-serve path', () => {
     await host.close();
   });
 
+  it('sends the signed subject and selected workspace to the private gate on both writes', async () => {
+    const token = await sessionFor(userId, email);
+    const calls: string[][] = [];
+    const access = { allowed: async (team: string, subject: string) => { calls.push([team, subject]); return false; } };
+    for (const suffix of ['', `/${ulid()}/update`]) {
+      const res = await worker.fetch(new Request(`https://cp.test/api/tenants/${t}/installs${suffix}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-substrat-actor': 'forged' },
+        body: JSON.stringify(suffix ? {} : { vertical: 'todo' }),
+      }), { ...env, STUDIO_ACCESS: access } as never);
+      expect(res.status).toBe(403);
+    }
+    expect(calls).toEqual([[t, userId], [t, userId]]);
+  });
+
+  it('forbids signed-in strangers on both install routes even without another workspace', async () => {
+    const token = await sessionFor(ulid(), 'other@example.test');
+    for (const suffix of ['', `/${ulid()}/update`]) {
+      const res = await SELF.fetch(`https://cp.test/api/tenants/${t}/installs${suffix}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(suffix ? {} : { vertical: 'todo' }),
+      });
+      expect(res.status).toBe(403);
+    }
+  });
+
   it('whoami resolves the session to its tenants', async () => {
     const token = await sessionFor(userId, email);
     const res = await SELF.fetch('https://cp.test/api/auth/whoami', {

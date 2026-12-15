@@ -118,6 +118,7 @@ export type {
   StaffActorResolver,
   BuilderIdentity,
   ScopeBuilderBound,
+  BuilderPerson,
   BuilderAuth,
   TenantServiceIdentity,
   TenantServiceAuth,

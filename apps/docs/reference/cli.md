@@ -56,6 +56,8 @@ whatever the setting says.
 | `substrat status [slug]` | One app at a glance: what prod serves, the promote waiting for a person and what it needs, recent versions, live previews and recent failures. `--json` for a script. |
 | `substrat changes [slug]` | The open changes: GitHub pull requests, or a hosted repository's studio chat branches, each with its checks and preview. |
 | `substrat installs <slug>` | This workspace's installs of an app, with each one's directory status and served hostname. |
+| `substrat install <slug>` | Install an app this workspace owns at its `prod` version. [No dashboard visit](#install-update). |
+| `substrat update <slug\|scopeId>` | Move an install to its app's current `prod` version, or print why it cannot. |
 | `substrat environment ls\|add\|rm\|serve\|effects\|record\|connector-recording\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
 | `substrat review upload [dir]` / `review list` / `review <id>` | Upload a committed branch for the hosted code review, list your reviews, and print one in the checklist's report shape (`--wait` polls until it has run). Needs the `review` entitlement on the workspace. |
 | `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
@@ -1147,6 +1149,35 @@ and work for a hostname on **any** scope, including one attached with [`scope do
 A platform hostname (`--surface` with no `--domain`) is live immediately on the wildcard cert; a
 `--domain` custom hostname walks DNS validation. To attach a custom domain to a bare scope id (a
 preview, a test env), reach for [`scope domain`](#scope-domain) instead.
+
+### `install` / `update`
+
+```bash
+substrat install helpdesk --json                       # {"app_scope_id", "hostname", "status", …}
+substrat install helpdesk --name "Support" --config AUTH_PROVIDER=oidc --config OIDC_ISSUER=https://id.example.com
+substrat install helpdesk --people-master <scopeId>    # when more than one install could supply its people
+substrat install <plugin> --host <scopeId> --use <contract>=<scopeId>
+substrat update helpdesk                               # the one install of helpdesk, or name it by scope id
+substrat update <scopeId> --ack-export-break
+```
+
+Both commands require a personal sign-in with permission to manage apps in the selected workspace.
+Owners, admins and members have this permission. Viewers cannot install or update apps.
+
+Choose an app this workspace owns with a `prod` version. The command checks its declared settings.
+If it needs you to choose a people provider, plugin host or contract binding, it lists the
+available installs and the flag to use. A new install requests an owner seat for your verified address. An app that needs a sign-in
+issuer it does not configure itself is refused with the `--config` pair to pass.
+
+A workspace has one install of an app. `install` refuses a second one and names the `update` that
+moves the first. If installation stopped before binding the version, rerun `substrat install`
+with the same options. The retry finishes the existing install. When it skips provisioning,
+`ownerSeat` is `unknown` because the earlier reservation cannot be verified.
+
+`update` moves an install to the version its app's `prod` points at, and says so when it is
+already there. A move that would drop something another app reads is refused with that list, as
+`promote` refuses; `--ack-export-break` moves it anyway. A slug names the workspace's one install
+of that app; with several, name the scope id `substrat installs <slug>` prints.
 
 ### `entitlements`
 

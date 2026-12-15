@@ -307,6 +307,9 @@ import {
 import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
+import { TenantPlane } from './tenant-plane.js';
+import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
+import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
@@ -1280,6 +1283,8 @@ export interface ControlPlaneApiOptions {
    * the vertical-management routes and to the verticals their tenant owns.
    */
   authenticateBuilder?: BuilderAuth;
+  /** Private dashboard decision for person installs and updates, using the verified login subject. */
+  appManagement?: { allowed(team: string, subject: string): Promise<boolean> };
   /**
    * Resolves a TENANT-SCOPED SERVICE principal — the dashboard's own credential
    * (tenant-token.ts, #977). Tried FIRST, before staff: a credential that carries its
@@ -1304,6 +1309,11 @@ export interface ControlPlaneApiOptions {
    * re-mints on its next request, so that is the revocation lever, not an outage.
    */
   tenantTokenSecret?: string;
+  /**
+   * #4599: whether a model id is one the platform lists, for an install made from the CLI that sets
+   * a model setting. Absent, such an install is refused rather than delivered unjudged.
+   */
+  selectableModel?: (id: string) => boolean;
   /**
    * #3177: `POST /tenants/:t/scopes/:s/configure` refuses an issuer-only key
    * (`issuer-config.ts`) from a tenant credential minted without `issuerConfig`. Off by
@@ -3516,6 +3526,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           tenantId: builder.tenantId,
           tenantSlug: builder.tenantSlug,
           ...(builder.scope ? { scope: builder.scope } : {}),
+          ...(builder.person ? { person: builder.person } : {}),
         };
       }
     }
@@ -3626,6 +3637,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // (multi-scope self-serve, M1). Tenant-narrowed + parent-authorized in the handler; the
     // allowlist alone is not authz.
     { method: 'POST', re: /\/tenants\/[^/]+\/scopes$/ },
+    // #4599: install an app the builder's own workspace owns, and move an install to its app's prod
+    // version, as the signed-in person — the dashboard's own sequence, made in-process as the tenant.
+    // Person-only (a push token is refused) and tenant-narrowed in the handler.
+    { method: 'POST', re: /\/tenants\/[^/]+\/installs$/ },
+    { method: 'POST', re: /\/tenants\/[^/]+\/installs\/[^/]+\/update$/ },
     // Per-PR preview instances of the builder's OWN (private) vertical (preview-and-snapshots.md
     // §2/§9). Create/list/reap forks bound to an unpromoted PR version — ownership + private-only
     // are re-checked in each handler; the allowlist alone is not authz.
@@ -6309,6 +6325,118 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // No site-count quota is enforced here yet — that is an open product question
   // (multi-scope-manyfold.md, "Quota policy"); when a cap lands it belongs right here, counting
   // `admin.listScopes({ tenantId, vertical })` against the tenant's `sites` entitlement.
+  /**
+   * #4599: the plane as one tenant, for the person signed in to a builder session — what the CLI's
+   * `install` and `update` run through. Each call is a request to this API's own routes with a tenant
+   * credential minted for the person (`mintTenantToken`, the one the dashboard installs with), made
+   * in-process, so every refusal a tenant meets there holds here and every admin row names the person.
+   * A push token is no person, and a scope builder's sign-in reaches no install.
+   */
+  const asPersonIn = async (
+    c: Context<{ Variables: Vars }>,
+    tenantId: TenantId,
+  ): Promise<{ plane: TenantPlane; owner: PrincipalId; verifiedEmail?: string } | Response> => {
+    const p = c.get('principal');
+    if (p.kind !== 'builder' || p.scope) return refuse(c, 'forbidden', 'an install is made from a person\u2019s sign-in to the CLI');
+    if (!p.person) return refuse(c, 'forbidden', 'a push token installs nothing: sign in to the CLI as a person');
+    const denied = () => refuse(c, 'forbidden', 'Installing or updating apps requires app management permission in this workspace.');
+    if (outsideTenant(p, tenantId)) return denied();
+    const unavailable = () => refuse(c, 'unavailable', 'Could not verify app management permission. Please try again.');
+    if (!options.appManagement) return unavailable();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const allowed = await Promise.race([
+        options.appManagement.allowed(tenantId, p.person.id),
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 5000); }),
+      ]);
+      if (allowed === false) return denied();
+      if (allowed !== true) return unavailable();
+    } catch {
+      return unavailable();
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    const owner = (await host.admin.resolveIdentity(tenantId, PERSON_IDENTITY_PROVIDER, p.person.id))?.principal;
+    if (!owner) return denied();
+    if (!options.tenantTokenSecret) return refuseStatus(c, 501, 'this control plane mints no tenant credential, so it installs nothing for a person');
+    const credential = await mintTenantToken(options.tenantTokenSecret, { tenantId, principal: owner });
+    let ctx: typeof c.executionCtx | undefined;
+    try {
+      ctx = c.executionCtx;
+    } catch {
+      // Outside a Worker there is none, and nothing to hand on.
+    }
+    const plane = new TenantPlane({
+      // The host is never resolved: the request is handed to this API in-process.
+      baseUrl: 'http://control-plane.internal',
+      credential,
+      tenantId,
+      fetch: async (input, init) => app.fetch(new Request(input, init), c.env, ctx),
+    });
+    return { plane, owner, ...(p.person.verifiedEmail ? { verifiedEmail: p.person.verifiedEmail } : {}) };
+  };
+  /** A person's install or update refused: its own refusal, or the plane's relayed with what it carried. */
+  const personRefusal = (c: Context<{ Variables: Vars }>, e: unknown): Response | null => {
+    if (e instanceof PersonInstallRefused) return refuse(c, e.code, e.message, e.carried);
+    if (!(e instanceof ControlPlaneError)) return null;
+    let carried: Record<string, unknown> = {};
+    try {
+      const body = e.body ? (JSON.parse(e.body) as Record<string, unknown>) : null;
+      // #1756: the listing an export break is refused with, as `substrat promote` and `scope bind` read it.
+      if (body && typeof body === 'object' && body['exportBreaks']) carried = { exportBreaks: body['exportBreaks'] };
+    } catch {
+      // A body that is not JSON carries nothing beyond the message.
+    }
+    return relayRefusal(c, e, carried);
+  };
+
+  app.post('/tenants/:tenantId/installs', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const request = appInstallRequest.safeParse(await c.req.json().catch(() => null));
+    if (!request.success) return refuse(c, 'validation_failed', 'the request names the app to install in `vertical`; name, config, peopleMaster, host and uses are optional');
+    const as = await asPersonIn(c, tenantId);
+    if (as instanceof Response) return as;
+    // #3723: the owner seat is reserved for the address the person's issuer verified, and for no other.
+    if (!as.verifiedEmail) return refuse(c, 'conflict', 'this sign-in carries no address its issuer verified, so the install could not be given an owner: sign in again with a verified address');
+    // D-88: an install starts new usage, so a paused workspace is refused before anything is judged.
+    const paused = await paymentRefusal(c, tenantId);
+    if (paused) return paused;
+    try {
+      const answer = await personInstallFor(
+        {
+          plane: as.plane,
+          versionManifest: (slug, id) => c.var.admin.versionManifest(c.get('actor'), slug, id),
+          tenantSlug: (c.get('principal') as { tenantSlug: string }).tenantSlug,
+          baseDomain: options.platformHostnameDomain,
+          selectableModel: options.selectableModel,
+        },
+        { request: request.data, appScopeId: scopeIdSchema.parse(ulid()), owner: as.owner, ownerEmail: as.verifiedEmail },
+      );
+      return c.json(answer, 201);
+    } catch (e) {
+      const refused = personRefusal(c, e);
+      if (refused) return refused;
+      throw e;
+    }
+  });
+
+  app.post('/tenants/:tenantId/installs/:scopeId/update', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const appScopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    // An empty body is no option; one that is not JSON is refused, never read as none.
+    const request = appUpdateRequest.safeParse(await readJsonBody(c, z.unknown()));
+    if (!request.success) return refuse(c, 'validation_failed', 'snapshot and acknowledge are optional, acknowledge only as { exportBreak }');
+    const as = await asPersonIn(c, tenantId);
+    if (as instanceof Response) return as;
+    try {
+      return c.json(await personUpdateFor({ plane: as.plane, baseDomain: options.platformHostnameDomain }, { appScopeId, request: request.data }));
+    } catch (e) {
+      const refused = personRefusal(c, e);
+      if (refused) return refused;
+      throw e;
+    }
+  });
+
   app.post('/tenants/:tenantId/scopes', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const input = addSiblingScopeBody.parse(await c.req.json());

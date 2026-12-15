@@ -345,6 +345,7 @@
 	// non-primary. Same deploy order as CONNECTOR_CALLS.
 	"services": [
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
+		{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard", "entrypoint": "StudioAccess" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
 		{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay", "entrypoint": "PlatformCalls" },
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
@@ -648,6 +649,7 @@
 			"dispatch_namespaces": [{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" }], // differs
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
+				{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard-test", "entrypoint": "StudioAccess" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
 				{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay-test", "entrypoint": "PlatformCalls" },
 				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },

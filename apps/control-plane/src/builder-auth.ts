@@ -1,8 +1,8 @@
 import { TENANT_HEADER } from '@substrat-run/control-plane-api';
 import type { BuilderAuth, BuilderIdentity } from '@substrat-run/control-plane-api';
-import { PLATFORM_IDENTITY_PROVIDER, platformActorId, type PlatformActorId, type PrincipalId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, substratError, type PlatformActorId, type PrincipalId, type TenantId } from '@substrat-run/contracts';
 import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { sessionFromHeaders, verifySession, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
+import { emailRefusalOf, sessionFromHeaders, verifySession, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 
 /**
  * The BUILDER identity seam on the edge (builder-plane.md §4). The mirror of
@@ -148,8 +148,12 @@ export function oidcBuilderReader(host: CloudflareScopeHost, env: OidcEnv): Buil
     const user = await sessionUser(env, request);
     if (!user?.id) return null;
 
-    const tenants = await builderTenantsFor(host, user);
-    if (tenants.length === 0) return null; // no workspace yet — sign up in the dashboard first
+    // Install writes must not register an identity pool during authentication.
+    // A verified login with no matching membership is forbidden, even after removal.
+    const install = request.method === 'POST' && /\/tenants\/[^/]+\/installs(?:\/[^/]+\/update)?$/.test(new URL(request.url).pathname);
+    const tenants = install
+      ? await host.identityTenantRows(BUILDER_RESOLVER, PROVIDER, user.id)
+      : await builderTenantsFor(host, user);
 
     // Pick the tenant: an explicit `--tenant` (id or slug), else the sole membership. A
     // multi-tenant user with no selection is ambiguous → decline (the CLI must pass one).
@@ -159,8 +163,16 @@ export function oidcBuilderReader(host: CloudflareScopeHost, env: OidcEnv): Buil
       : tenants.length === 1
         ? tenants[0]
         : undefined;
+    if (!chosen && install) throw substratError('forbidden', 'Installing or updating apps requires app management permission in this workspace.');
     if (!chosen) return null;
 
-    return { actor: await builderActorFor(user.id), tenantId: chosen.id, tenantSlug: chosen.slug };
+    const builder = { actor: await builderActorFor(user.id), tenantId: chosen.id, tenantSlug: chosen.slug };
+    if (!install) return builder;
+    // #4599: the person, for an install's owner seat — their address only where their issuer verified it.
+    const verifiedEmail = user.email && emailRefusalOf(user) === null ? user.email : undefined;
+    return {
+      ...builder,
+      person: { id: user.id, ...(verifiedEmail ? { verifiedEmail } : {}) },
+    };
   };
 }

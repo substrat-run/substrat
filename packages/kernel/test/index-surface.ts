@@ -931,6 +931,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
   'homeParentOf',
   // #3625 (K-64): the home scope of (tenant, app, environment), one rule both adapters' directories run.
+  // #4599: the same rule over scope rows already read, which the dashboard joins an install by.
+  'homeScopeAmong',
   'homeScopeIn',
   'idempotencyLookupQuery',
   'idempotencyOptedOutMessage',
@@ -982,6 +984,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isExportBreakUnjudged',
   // K-69 (#3540): whether a scope-work point is a fixed cadence's cost, for the host and a reader.
   'isFixedCadenceWork',
+  'isHomeScopeCandidate',
   'isLifecycleWrite',
   'isMediaTypeEssence',
   'isModuleErasureCounts',
