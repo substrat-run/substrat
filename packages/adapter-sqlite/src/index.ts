@@ -841,6 +841,7 @@ import {
   versionMigrationsExtractedOf,
   recordVersionMigrationsExtracted,
   deriveVersionMigrationDigest,
+  deploymentPage,
   versionSummary,
   publishedMigrationDigest,
   migrationChangeRefusal,
@@ -13133,6 +13134,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
+      deploymentPage: async (actor, owner, cursor, limit) =>
+        deploymentPage(switchSqlOf(this.directory), owner, cursor, limit,
+          (method, params, count) => this.recordAccess(actor, method, {}, params, count)),
       versionSummary: async (actor, verticalSlug) => {
         const summary = versionSummary(switchSqlOf(this.directory), verticalSlug);
         this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);

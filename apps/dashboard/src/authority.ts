@@ -101,7 +101,7 @@ import { readPromotionReview, type ExportBreaks, type PromotionReview } from './
 import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
-import type { InstallReleaseNotice } from '@substrat-run/kernel';
+import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   ControlPlaneTransport,
@@ -1143,6 +1143,22 @@ export class TenantNarrowedControlPlane {
       method: 'PATCH',
       body: JSON.stringify({ status, note }),
     });
+  }
+
+  /** Older planes ignore the projection and return ordinary registry rows. */
+  async deploymentSnapshots(): Promise<DeploymentSnapshot[] | null> {
+    const rows: DeploymentSnapshot[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.page<DeploymentSnapshot>(
+        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1`,
+        { limit: LIST_PAGE_MAX, cursor },
+      );
+      if (!('deployments' in page) || page.deployments !== true) return null;
+      rows.push(...page.entries.filter((v) => v.ownerTenant === this.tenantId));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    return rows;
   }
 
   /**
