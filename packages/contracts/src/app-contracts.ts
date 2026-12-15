@@ -117,6 +117,11 @@ export function foldProtocolContracts(input: ProtocolContractFoldInput): Protoco
       problems.push(`substrat.${field}: a list of platform contracts, such as ["@substrat/oidc-issuer@1"]`);
       return { list: capabilities, replaceable };
     }
+    // Folding must not turn a malformed legacy declaration into a valid, shorter list.
+    if (capabilities !== undefined && (!Array.isArray(capabilities) || capabilities.length !== already.length)) {
+      problems.push(`substrat.${field === 'offers' ? 'provides' : 'requires'}: expected a list of capability names`);
+      return { list: capabilities, replaceable };
+    }
     const list = [...already];
     for (const [i, raw] of declared.entries()) {
       const name = typeof raw === 'string' ? parseContractName(raw)?.canonical : undefined;

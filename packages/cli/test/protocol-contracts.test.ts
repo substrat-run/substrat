@@ -26,3 +26,12 @@ it('substrat push refuses a contract with members in substrat.uses before upload
     /is not a platform protocol contract .* used in spec\/model\.ts/,
   );
 });
+
+it.each([
+  { uses: ['@substrat/oidc-issuer@1'], requires: 'scrive' },
+  { uses: ['@substrat/oidc-issuer@1'], requires: ['scrive', 42] },
+  { offers: ['@substrat/oidc-issuer@1'], provides: 'scrive' },
+  { offers: ['@substrat/oidc-issuer@1'], provides: ['scrive', null] },
+])('refuses malformed legacy capabilities alongside a protocol contract: %j', (declaration) => {
+  expect(() => checkedProtocolContracts(declaration, () => {})).toThrow(/substrat\.(requires|provides): expected a list/);
+});

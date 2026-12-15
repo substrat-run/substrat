@@ -548,6 +548,11 @@ const deploymentBase = z.object({
 });
 
 export const deploymentRow = deploymentBase.extend({
+  // The plane may ship another repository kind before the dashboard (#2401).
+  repository: z.object({
+    state: z.string(), kind: z.string(), projectId: z.string().optional(), branch: z.string().optional(),
+    owner: z.string().optional(), repo: z.string().optional(), directory: z.string().optional(),
+  }),
   versionsTotal: z.number().int().nonnegative(),
   gitRepo: z.string().nullable(),
 });
