@@ -439,3 +439,9 @@ A consumer can also take events from **another app of the same tenant**. It decl
 `imports`, never `consumers`. Delivery keeps the same at-least-once journal, and the watermark
 lives in the consumer's own store. See
 [Between apps: exports and imports](/guide/architecture#between-verticals-exports-and-imports).
+
+A module can also declare a contract member in `events.uses` and register its handler
+under `imports[contract][event]`. If a stamped event matches both declarations, the
+source handler runs with the producer's peer grants and the contract handler runs as
+the receiving app. The journal tracks them separately, so a failed source handler
+cannot suppress the contract handler. Redelivery skips each recorded outcome.
