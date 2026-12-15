@@ -31,33 +31,35 @@ export async function allowed(env: StudioAccessEnv, team: string, subject: strin
 /** Only an active turn tolerates brief service failures. A definite denial always ends it. */
 export function watchTurnAccess(
 	env: StudioAccessEnv, team: string, subject: string, revoke: () => void, intervalMs = 30_000,
-): () => void {
+) {
 	let finished = false;
-	let checking = false;
+	let pending: Promise<void> | undefined;
 	let failures = 0;
-	const timer = setInterval(async () => {
-		if (checking || finished) return;
-		checking = true;
+	async function inspect() {
 		const decision = await check(env, team, subject);
-		checking = false;
 		if (finished) return;
 		failures = decision === undefined ? failures + 1 : 0;
 		if (decision === false || failures >= 3) {
 			stop();
 			revoke();
 		}
-	}, intervalMs);
+	}
+	function checkNow() {
+		if (finished) return;
+		return pending ??= inspect().finally(() => { pending = undefined; });
+	}
+	const timer = setInterval(checkNow, intervalMs);
 	function stop() {
 		finished = true;
 		clearInterval(timer);
 	}
-	return stop;
+	return Object.assign(stop, { checkNow });
 }
 
 export function watchTurnStream(
 	env: StudioAccessEnv, team: string, subject: string, running: AbortController,
 	writer: WritableStreamDefaultWriter<Uint8Array>, revoked: AbortController,
-): () => void {
+) {
 	return watchTurnAccess(env, team, subject, () => {
 		revoked.abort(new Error(STUDIO_DENIED));
 		running.abort();

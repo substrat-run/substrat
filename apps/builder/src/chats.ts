@@ -90,7 +90,7 @@ export function withoutChat<T extends ChatHost>(entry: T, id: string): { entry: 
 
 /** Every key the hosted agent stores under one chat's id. */
 export function chatStorageKeys(id: string): string[] {
-	return [`state:${id}`, `phase:${id}`, `snapshot:${id}`, `recovering:${id}`, `record:${id}`, `record-turn:${id}`, `record-turn-seq:${id}`];
+	return [`state:${id}`, `phase:${id}`, `snapshot:${id}`, `record:${id}`, `record-turn:${id}`, `record-turn-seq:${id}`];
 }
 
 /**
