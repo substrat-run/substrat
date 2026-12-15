@@ -1147,7 +1147,7 @@ async function cmdInstall(): Promise<void> {
     console.error('usage: substrat install <slug> [--name <n>] [--config KEY=VALUE ...] [--people-master <scopeId>] [--host <scopeId>] [--use <contract>=<scopeId> ...] [--json] [--tenant <id-or-slug>]');
     process.exit(1);
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: requiredOptionValue('tenant') });
   const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
   await installApp({
     controlPlaneUrl, header, tenantId, slug,
@@ -1167,7 +1167,7 @@ async function cmdUpdate(): Promise<void> {
     console.error('usage: substrat update <slug|scopeId> [--snapshot] [--ack-export-break] [--json] [--tenant <id-or-slug>]');
     process.exit(1);
   }
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: requiredOptionValue('tenant') });
   const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
   await updateInstall({
     controlPlaneUrl, header, tenantId, target,

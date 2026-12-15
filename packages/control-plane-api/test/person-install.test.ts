@@ -5,6 +5,7 @@ import { TenantPlane } from '../src/tenant-plane.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import {
@@ -293,6 +294,37 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     const res = await install({ vertical: TODO, config: { GREETING: 'hello' } });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { detail: string }).detail).toMatch(/prod/);
+  });
+
+  it('refuses a failed choice check before provisioning and allows a corrected retry', async () => {
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+    const read = TenantPlane.prototype.installPreflight;
+    vi.spyOn(TenantPlane.prototype, 'installPreflight')
+      .mockImplementationOnce(read)
+      .mockRejectedValueOnce(new ControlPlaneError(503, 'preflight unavailable'));
+    const request = { vertical: TODO, config: { GREETING: 'hello' } };
+    expect((await install({ ...request, host: ulid() })).status).toBe(503);
+    expect(provisioned).toEqual([]);
+    expect(await installOf(TODO)).toEqual([]);
+    expect((await install(request)).status).toBe(201);
+  });
+
+  it('retries a missing surface after a transient bind failure even when prod is current', async () => {
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+    const installed = await install({ vertical: TODO, config: { GREETING: 'hello' } });
+    const { app_scope_id } = await installed.json() as { app_scope_id: ScopeId };
+    const surfaces = [{ name: 'app', label: 'App' }, { name: 'admin', label: 'Admin' }];
+    await registerApp(TODO, { surfaces });
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO, { surfaces }));
+    const bind = vi.spyOn(TenantPlane.prototype, 'bindHostname').mockRejectedValueOnce(new Error('temporary failure'));
+    const update = () => post(`/tenants/${tenant}/installs/${app_scope_id}/update`, {});
+    expect(await (await update()).json()).toMatchObject({ updated: true });
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(await (await update()).json()).toMatchObject({ updated: false });
+    expect(bind).toHaveBeenCalledTimes(2);
+    expect(await host.admin.resolveHostname('todo-acme-admin.global.substrat.test')).toMatchObject({ scopeId: app_scope_id });
+    await update();
+    expect(bind).toHaveBeenCalledTimes(2);
   });
 
   it('refuses to guess which install a dependent takes its people from, naming the flag and the candidates, then installs with it', async () => {

@@ -62,6 +62,21 @@ describe('substrat install and update (#4599)', () => {
     expect(calls).toEqual([]);
   });
 
+  it('resolves the home by slug even when child scopes and copies share its vertical', async () => {
+    const base = { status: 'active', vertical: 'acme/todo', forkedFrom: null, kind: 'scope', parentScopeId: null };
+    const entries = [
+      { ...base, id: SCOPE, scopeType: 'home' },
+      { ...base, id: OTHER, parentScopeId: SCOPE },
+      { ...base, id: OTHER, scopeType: 'child' },
+      { ...base, id: OTHER, kind: 'preview' },
+      { ...base, id: OTHER, forkedFrom: SCOPE },
+    ];
+    answer((url) => url.endsWith('/update') ? json({ app_scope_id: SCOPE, updated: false }) : json({ entries, nextCursor: null }));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await updateInstall({ ...auth, target: 'todo', snapshot: false, ackExportBreak: false, json: true });
+    expect(calls.at(-1)?.url).toBe(`http://cp/tenants/T1/installs/${SCOPE}/update`);
+  });
+
   it('updates the one live install of an app, and refuses to pick among several', async () => {
     const scopes = (n: number) => ({ entries: [SCOPE, OTHER].slice(0, n).map((id) => ({ id, name: id.slice(-1), status: 'active', vertical: 'acme/todo', forkedFrom: null })), nextCursor: null });
     let installs = 1;

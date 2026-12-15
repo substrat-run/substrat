@@ -165,6 +165,11 @@ describe('Dashboard surface hostnames — mint, custom domain, unbind', () => {
     await expect(
       removeAppHostname(host, { node, appScopeId: appScope, hostname: appHostname, defaultHostname: appHostname }),
     ).rejects.toThrow(/default hostname/);
+    // Adoption during provisioning can leave the stored hostname empty.
+    await expect(
+      removeAppHostname(host, { node, appScopeId: appScope, hostname: appHostname, defaultHostname: null }),
+    ).rejects.toThrow(/default hostname/);
+    expect(await host.admin.resolveHostname(appHostname)).toBeDefined();
     // A hostname that is not the app's reads as not bound — a `not_found`, which is what the
     // route's 404 reads (#113), not the sentence.
     await expect(

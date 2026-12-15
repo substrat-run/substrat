@@ -410,20 +410,24 @@ export async function provisionOnPlane(
  * refusal is the one the step would meet: a use no install fits, a plugin with no one host, a choice that is
  * needed or does not fit, an app's uses split across two installs of one app. The people master and the
  * contract choice are one choice where they come from one app (`oneInstallChoice`), and what comes back is
- * what both steps are handed. A control plane without the preflight (404, 501), or one that cannot be read
- * at all, refuses and changes nothing here: a plan nobody read is no reason to refuse, the install's own
- * effects then answer for the control plane as before, and its steps judge each binding when it is made.
+ * what both steps are handed. The dashboard can defer a failed lookup to the binding steps.
+ * A CLI install requires these reads to succeed before it provisions anything.
  */
 export async function installChoiceIn(
   cp: TenantPlane,
   tenantId: TenantId,
   verticalSlug: string,
   asked: { peopleMaster?: string | undefined; contracts?: ContractBindingChoice | undefined },
+  mode: 'best-effort' | 'strict' = 'best-effort',
 ): Promise<{ peopleMaster?: string | undefined; contracts?: ContractBindingChoice | undefined; refused?: { code: string; message: string } | undefined }> {
-  const preflight = await cp.installPreflight(verticalSlug).catch(() => null);
+  const unread = (error: unknown) => {
+    if (mode === 'strict') throw error;
+    return null;
+  };
+  const preflight = await cp.installPreflight(verticalSlug).catch(unread);
   if (!preflight?.contracts) return asked;
   const master = preflight.named.find((n) => n.via.includes('people'))?.app;
-  const live = master === undefined ? null : await Promise.all([cp.getTenant(), cp.listActiveScopes()]).catch(() => null);
+  const live = master === undefined ? null : await Promise.all([cp.getTenant(), cp.listActiveScopes()]).catch(unread);
   // The master's installs could not be read, so the two choices cannot be compared: as an unread plan.
   if (master !== undefined && !live) return asked;
   const people = live && {
@@ -463,7 +467,7 @@ export interface InstallChoices {
 export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, only?: 'people' | 'contracts'): Promise<InstallChoices> {
   const none: InstallChoices = { people: { master: null, candidates: [] }, contracts: { plugin: false, hosts: [], uses: [], refusal: null } };
   const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    if (only && e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
     throw e;
   });
   if (!preflight) return none;

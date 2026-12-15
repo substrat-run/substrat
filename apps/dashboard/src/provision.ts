@@ -1520,6 +1520,10 @@ export async function resolveDefaultHostname(
     appScopeId: input.appScopeId,
     ...(input.controlPlane ? { controlPlane: input.controlPlane } : {}),
   }).catch(() => [] as AppHostnameRow[]);
+  return primaryHostname(bindings);
+}
+
+function primaryHostname(bindings: AppHostnameRow[]): string | null {
   const best =
     bindings.find((b) => b.canonical && b.status === 'active') ??
     bindings.find((b) => b.status === 'active') ??
@@ -1677,13 +1681,16 @@ export async function removeAppHostname(
   },
 ): Promise<void> {
   const hostname = input.hostname.trim().toLowerCase();
-  if (input.defaultHostname && hostname === input.defaultHostname.toLowerCase()) {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  if (!input.defaultHostname) await scope.invoke('dashboard/authorize-scope-change', {});
+  const bound = await listAppHostnames(host, input);
+  // Adoption can precede the primary binding. Check the same live rows used for removal.
+  const primary = input.defaultHostname ?? primaryHostname(bound);
+  if (primary && hostname === primary.toLowerCase()) {
     throw new Error(`'${hostname}' is the app's default hostname — delete the app to retire it`);
   }
-  const bound = await listAppHostnames(host, input);
   const row = bound.find((h) => h.hostname === hostname);
   if (!row) throw substratError('not_found', `'${hostname}' is not bound to this app`);
-  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   await scope.invoke('dashboard/unbind-app-hostname', {
     appScopeId: input.appScopeId,
     detail: `${hostname} (surface '${row.surface}')`,

@@ -7,7 +7,7 @@
  * form would ask a question — which install a dependent takes its people from, which install a
  * contract use binds to — the control plane refuses instead and names the flag that answers it.
  */
-import { APP_INSTALL_CHOICE_REASON, type AppInstallAnswer, type AppUpdateAnswer } from '@substrat-run/contracts';
+import { APP_INSTALL_CHOICE_REASON, HOME_SCOPE_TYPE, type AppInstallAnswer, type AppUpdateAnswer } from '@substrat-run/contracts';
 import { planeFor, refusalBody, viaPlane, walkAll } from './plane.js';
 import { refusalText } from './scope.js';
 
@@ -95,7 +95,8 @@ export async function installTarget(controlPlaneUrl: string, header: Record<stri
   const client = planeFor(controlPlaneUrl, header);
   const scopes = await walkAll((page) => client.listScopes(tenantId, page));
   const installs = scopes.filter(
-    (s) => !s.forkedFrom && s.kind !== 'preview' && s.status === 'active' && (s.vertical === target || (s.vertical ?? '').endsWith(`/${target}`)),
+    (s) => s.status === 'active' && !s.forkedFrom && s.kind !== 'preview' &&
+      s.parentScopeId == null && (s.scopeType == null || s.scopeType === HOME_SCOPE_TYPE) && (s.vertical === target || (s.vertical ?? '').endsWith(`/${target}`)),
   );
   if (installs.length === 1) return installs[0]!.id;
   if (installs.length === 0) throw new Error(`no live install of '${target}' in this workspace: \`substrat installs ${target}\` lists them`);

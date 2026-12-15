@@ -15,7 +15,7 @@ import {
 } from '@substrat-run/contracts';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { homeScopeAmong } from '@substrat-run/kernel';
+import { homeScopeAmong, isHomeScopeCandidate } from '@substrat-run/kernel';
 import {
   appConfigOf,
   bindContractsStep,
@@ -200,7 +200,7 @@ export async function personInstallFor(
     }
   }
   const contracts = request.host || request.uses ? { ...(request.host ? { host: request.host } : {}), ...(request.uses ? { uses: request.uses } : {}) } : undefined;
-  const choice = await installChoiceIn(plane, plane.tenantId, app.slug, { peopleMaster: request.peopleMaster, contracts });
+  const choice = await installChoiceIn(plane, plane.tenantId, app.slug, { peopleMaster: request.peopleMaster, contracts }, 'strict');
   if (choice.refused) throw new PersonInstallRefused('conflict', `${choice.refused.code}: ${choice.refused.message}`);
 
   const tenant = await plane.getTenant();
@@ -273,7 +273,7 @@ export async function personUpdateFor(
 ): Promise<AppUpdateAnswer> {
   const { plane } = deps;
   const scope = (await plane.listActiveScopes()).find((s) => s.id === input.appScopeId);
-  if (!scope?.vertical || scope.forkedFrom || scope.kind === 'preview') {
+  if (!scope?.vertical || !isHomeScopeCandidate(scope)) {
     throw new PersonInstallRefused('not_found', `no install ${input.appScopeId} in this workspace`);
   }
   if (scope.verticalVersionId === null) {
@@ -289,7 +289,7 @@ export async function personUpdateFor(
   });
   const hostname = await defaultHostnameOn(plane, input.appScopeId);
   // A newer version may declare a surface the install has no URL for yet. Best-effort: the version moved.
-  if (result.updated) await reconcileSurfacesOnPlane(plane, { appScopeId: input.appScopeId, verticalSlug: scope.vertical, baseDomain: deps.baseDomain }).catch(() => {});
+  await reconcileSurfacesOnPlane(plane, { appScopeId: input.appScopeId, verticalSlug: scope.vertical, baseDomain: deps.baseDomain }).catch(() => {});
   return { app_scope_id: input.appScopeId, ...result, hostname };
 }
 

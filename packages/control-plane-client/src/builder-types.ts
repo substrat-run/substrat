@@ -43,6 +43,8 @@ export interface ChannelRow {
 
 /** One scope of a tenant as the directory lists it (`GET /scopes?tenantId=`). */
 export interface ScopeRow {
+  parentScopeId?: string | null;
+  scopeType?: string | null;
   id: string;
   slug: string;
   name: string;
