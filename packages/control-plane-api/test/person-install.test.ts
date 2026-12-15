@@ -1,5 +1,6 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TenantPlane } from '../src/tenant-plane.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -107,6 +108,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     await registerApp(TODO);
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -143,6 +145,51 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     expect(res.status).toBe(status);
     expect(((await res.json()) as { detail: string }).detail).toMatch(detail);
     expect(provisioned).toEqual([]);
+  });
+
+  it.each(['blocked', 'supplied issuer', 'default issuer'])('refuses %s before the directory write', async (reason) => {
+    if (reason === 'default issuer') {
+      await registerApp(TODO, { envSpec: SETTINGS.map((s) => s.key === 'OIDC_ISSUER' ? { ...s, default: 'invalid' } : s) });
+    }
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+    if (reason === 'blocked') await host.admin.setVerticalInstallsBlocked(staff, TODO, true);
+    const directory = vi.spyOn(TenantPlane.prototype, 'provisionScope');
+    const grant = vi.spyOn(TenantPlane.prototype, 'grantEntitlement');
+    const res = await install({ vertical: TODO, config: { GREETING: 'hello', ...(reason === 'supplied issuer' ? { OIDC_ISSUER: 'invalid' } : {}) } });
+    expect(res.status).toBe(409);
+    expect((await res.json() as { detail: string }).detail).toMatch(reason === 'blocked' ? /blocked/ : /issuer/);
+    expect(directory).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  it.each(['channel read', 'binding'])('resumes the same active home after a failed %s', async (failure) => {
+    const version = await publish(TODO);
+    await host.admin.promoteVersion(staff, TODO, 'prod', version);
+    if (failure === 'binding') {
+      vi.spyOn(TenantPlane.prototype, 'bindScopeVersion').mockRejectedValueOnce(new Error('binding failed'));
+    } else {
+      const read = TenantPlane.prototype.listChannels;
+      const channels = vi.spyOn(TenantPlane.prototype, 'listChannels').mockImplementation(async function (this: TenantPlane, slug, mode) {
+        if (provisioned.length === 0) return read.call(this, slug, mode);
+        channels.mockRestore();
+        if (mode === 'throw') throw new Error('read failed');
+        return [];
+      });
+    }
+    const request = { vertical: TODO, config: { GREETING: 'hello' } };
+    expect((await install(request)).ok).toBe(false);
+    const [home] = await installOf(TODO);
+    expect(home?.verticalVersionId).toBeNull();
+    const people = vi.spyOn(TenantPlane.prototype, 'bindPeopleMaster');
+    const contracts = vi.spyOn(TenantPlane.prototype, 'bindContracts');
+    const retry = await install(request);
+    expect(retry.status).toBe(201);
+    expect(await retry.json()).toMatchObject({ app_scope_id: home!.id, hostname: 'todo-acme.global.substrat.test', problems: [] });
+    expect(await installOf(TODO)).toMatchObject([{ id: home!.id, verticalVersionId: version }]);
+    expect(provisioned).toHaveLength(1);
+    expect(configured).toMatchObject([{ scopeId: home!.id }]);
+    expect(people).toHaveBeenCalled();
+    expect(contracts).toHaveBeenCalled();
   });
 
   it('finishes in place an install an earlier attempt left provisioning, and refuses a second once it is active', async () => {

@@ -10,6 +10,7 @@ import {
   type PrincipalId,
   type ScopeId,
 } from '@substrat-run/contracts';
+import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { homeScopeAmong } from '@substrat-run/kernel';
 import {
@@ -117,13 +118,15 @@ export async function personInstallFor(
   const catalog = await plane.listCatalog();
   const app = catalog.find((v) => v.owned && (v.slug === request.vertical || v.slug === `${deps.tenantSlug}/${request.vertical}`));
   if (!app) throw new PersonInstallRefused('not_found', `no app '${request.vertical}' that this workspace owns`);
-  const prod = (await plane.listChannels(app.slug)).find((ch) => ch.channel === 'prod');
+  if (app.installsBlocked) throw new PersonInstallRefused('conflict', 'new installs of this app are blocked');
+  const prod = (await plane.listChannels(app.slug, 'throw')).find((ch) => ch.channel === 'prod');
   if (!prod) throw new PersonInstallRefused('conflict', `'${app.slug}' has no version on its prod channel: promote one first`);
 
   // K-64: the app's home scope in this workspace, if it has one, decides between a new install,
   // finishing one an earlier attempt left provisioning, and a refusal.
   const home = homeScopeAmong((await plane.listLiveScopes()).filter((s) => s.vertical === app.slug));
-  if (home && home.status !== 'provisioning') {
+  const resumeBinding = home?.status === 'active' && home.verticalVersionId === null;
+  if (home && !resumeBinding && home.status !== 'provisioning') {
     throw new PersonInstallRefused(
       'conflict',
       home.status === 'active'
@@ -150,7 +153,7 @@ export async function personInstallFor(
   }
 
   // Sign-in: the dashboard's form chooses an issuer; here the app's own settings must give it one.
-  const signIn = signInSetupOf({ envSpec: spec, delivered: config, identity: null });
+  const signIn = signInSetupOf({ envSpec: spec, delivered: config, identity: null, issuerRefusal });
   if (signIn.state === 'unconfigured') {
     throw new PersonInstallRefused(
       'conflict',
@@ -213,6 +216,8 @@ export async function personInstallFor(
       plane,
       {
         appScopeId,
+        requireProd: true,
+        resumeBinding,
         verticalSlug: app.slug,
         name,
         appEntitlements: installEntitlements(app.slug, app.entitlements),

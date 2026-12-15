@@ -302,9 +302,9 @@ export class TenantPlane {
    * same posture as `listVerticals` above, plus the public (`listed`) tier.
    */
   async listCatalog(): Promise<
-    Array<{ slug: string; name: string; source: string; owned: boolean; listed: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>
+    Array<{ slug: string; name: string; source: string; owned: boolean; listed: boolean; installsBlocked?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>
   > {
-    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>(
+    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; installsBlocked?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>(
       // Same posture as `listVerticals`: ask for the slice, keep the filter.
       `/verticals?visibleTo=${encodeURIComponent(this.tenantId)}`,
     );
@@ -316,6 +316,7 @@ export class TenantPlane {
         source: v.source,
         owned: v.ownerTenant === this.tenantId,
         listed: !!v.listed,
+        ...(v.installsBlocked ? { installsBlocked: true } : {}),
         builtForScope: v.builtForScope,
         entitlements: v.entitlements,
         ownerGrants: v.ownerGrants,

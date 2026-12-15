@@ -28,6 +28,10 @@ export * from './tenant-plane.js';
 
 /** What an install on the plane needs: the app, the names it goes by, and who owns it. */
 export interface PlaneInstallInput {
+  /** A CLI install needs a prod binding even when the channel read fails. */
+  requireProd?: boolean;
+  /** An active, unbound home already completed provisioning and activation. */
+  resumeBinding?: boolean;
   /** The new install's scope id, minted by the caller. */
   appScopeId: ScopeId;
   /** The registry id of the app it runs. */
@@ -285,7 +289,7 @@ export async function provisionOnPlane(
   const slug = `${nameSlug}-${scopeTail}`;
   const tenantSlug = `t-${cp.tenantId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(-10)}`;
 
-  await step('directory', async () => {
+  if (!input.resumeBinding) await step('directory', async () => {
     await cp.ensureTenant(tenantSlug, input.tenantName ?? 'Workspace');
     // The tenant must hold the vertical's SKU flags BEFORE the instance provisions:
     // the control plane gathers entitlements at provision time and delivers them with
@@ -323,7 +327,7 @@ export async function provisionOnPlane(
   // with 501 before it writes a seat, or after recording a window; either way provisioning again
   // without the address converges (K-31) on today's first-sign-in window, rather than failing an
   // install the vertical would otherwise take.
-  const instance = await step('provision', async () => {
+  const instance = input.resumeBinding ? undefined : await step('provision', async () => {
     if (!input.ownerEmail) return provision();
     try {
       return await provision(input.ownerEmail);
@@ -335,13 +339,14 @@ export async function provisionOnPlane(
   const provisionResult = instance?.result;
 
   await step('activate', async () => {
-    await cp.activateScope(input.appScopeId);
+    if (!input.resumeBinding) await cp.activateScope(input.appScopeId);
     // Pin the scope to the vertical's prod version so the router dispatches on it once
     // Workers-for-Platforms is enabled (D-35). No promoted version today ⇒ this is a
     // no-op and the router serves via the static `VERTICAL_<slug>` binding. It is the
     // ONLY thing that differs between the static bring-up and dynamic dispatch, so the
     // dashboard needs NO change when WfP flips on — only the deploy mechanism does.
-    const prod = (await cp.listChannels(input.verticalSlug)).find((ch) => ch.channel === 'prod');
+    const prod = (await cp.listChannels(input.verticalSlug, input.requireProd ? 'throw' : 'empty')).find((ch) => ch.channel === 'prod');
+    if (!prod && input.requireProd) throw new Error('the prod channel has no version to bind');
     if (prod) await cp.bindScopeVersion(input.appScopeId, prod.versionId);
   });
 

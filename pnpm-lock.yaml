@@ -2618,6 +2618,9 @@ importers:
       '@substrat-run/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@substrat-run/oidc-rp':
+        specifier: workspace:^
+        version: link:../oidc-rp
       '@substrat-run/psl':
         specifier: workspace:^
         version: link:../psl

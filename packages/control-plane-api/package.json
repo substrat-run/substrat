@@ -40,6 +40,7 @@
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/control-plane-client": "workspace:^",
     "@substrat-run/kernel": "workspace:^",
+    "@substrat-run/oidc-rp": "workspace:^",
     "@substrat-run/psl": "workspace:^",
     "hono": "catalog:"
   },
