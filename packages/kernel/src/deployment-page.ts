@@ -51,7 +51,7 @@ export async function deploymentPage(
   );
   record('listVerticals', { ownerTenant }, apps.length);
   const entries: DeploymentSnapshot[] = [];
-  let remaining = 1024 * 1024 - 1024;
+  let entriesBytes = 0;
   for (const app of apps.slice(0, size)) {
     const slug = String(app.slug);
     const params = { verticalSlug: slug };
@@ -100,8 +100,12 @@ export async function deploymentPage(
       slug, ownerTenant, name: String(app.name), source: String(app.source), listed: !!app.listed,
       ...summary, channels, versions,
     };
-    remaining -= utf8Length(JSON.stringify(row)) + 1;
-    if (remaining < 0) {
+    entriesBytes += utf8Length(JSON.stringify(row)) + (entries.length ? 1 : 0);
+    // Only the candidate last row supplies the cursor. Count it in the wire
+    // envelope, not in the running total carried into the next iteration.
+    const nextCursor = entries.length + 1 < apps.length ? slug : null;
+    const envelopeBytes = utf8Length(JSON.stringify({ entries: [], nextCursor, deployments: true }));
+    if (entriesBytes + envelopeBytes > 1024 * 1024) {
       if (!entries.length) return null;
       break;
     }

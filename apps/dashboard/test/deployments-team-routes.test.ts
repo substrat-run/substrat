@@ -662,6 +662,16 @@ describe('a plane newer than this dashboard (version skew)', () => {
     expect(await page('')).toBeNull();
   });
 
+  it('counts the last slug twice only when it is also the continuation cursor', async () => {
+    const a = await team('sub-a', 'acme/a');
+    const slug = 'acme/' + 'b'.repeat(600 * 1024);
+    await host.admin.registerVertical(staff, { slug, name: 'B', source: 'cli', ownerTenant: a.tenant });
+    const page = () => host.admin.deploymentPage!(staff, a.tenant, a.vertical, 1);
+    expect((await page())?.entries).toHaveLength(1);
+    await host.admin.registerVertical(staff, { slug: 'acme/c', name: 'C', source: 'cli', ownerTenant: a.tenant });
+    expect(await page()).toBeNull();
+  });
+
   it('walks bounded deployment pages without losing or repeating an app with no pushes', async () => {
     const { a } = await teams();
     const slugs = [a.vertical];
