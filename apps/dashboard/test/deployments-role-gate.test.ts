@@ -222,6 +222,151 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
     }
   });
 
+  describe('source clone', () => {
+    const credential = 'fixture-source-access';
+    const clone = (role: keyof typeof subs, slug = 'hr') => app.request(
+      `/api/clone/${tenant}?slug=${encodeURIComponent(slug)}`,
+      { headers: { authorization: `Bearer ${subs[role]}`, accept: 'application/vnd.substrat.clone+json' } },
+      env, { waitUntil: () => undefined, passThroughOnException: () => undefined },
+    );
+    beforeEach(() => {
+      const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
+        vi.spyOn(console, level).mockImplementation(() => undefined));
+      return () => {
+        const captured = logs.flatMap((log) => log.mock.calls);
+        for (const log of logs) log.mockRestore();
+        expect(JSON.stringify(captured)).not.toContain(credential);
+        expect(String(captured)).not.toContain(credential);
+      };
+    });
+    const issue = vi.fn(async () => ({ plaintext: credential }));
+    const remote = 'https://test.artifacts.cloudflare.net/project';
+    beforeEach(async () => {
+      issue.mockClear();
+      // Exercise the service boundaries with the real handlers, replacing the provider binding.
+      const planePath = new URL('../../control-plane/src/project-clone.ts', import.meta.url).pathname;
+      const builderPath = new URL('../../builder/src/project-repository.ts', import.meta.url).pathname;
+      const { projectClone } = await import(/* @vite-ignore */ planePath);
+      const { cloneRepository } = await import(/* @vite-ignore */ builderPath);
+      env.CONTROL_PLANE_SVC = {
+        fetch: async (url: string, init: RequestInit) => {
+          const req = new Request(url, init);
+          if (new URL(url).pathname === '/api/auth/whoami') {
+            return Response.json({ user: { id: req.headers.get('authorization')!.slice(7) } });
+          }
+          expect(new URL(url).pathname).toBe('/internal/project-clone');
+          return projectClone(req, staff, host.admin, SERVICE_TOKEN, {
+            fetch: async (builder: Request) => {
+              expect(builder.headers.get('x-substrat-tenant')).toBe(tenant);
+              expect(new URL(builder.url).searchParams.get('slug')).toBe('acme/hr');
+              if (builder.method === 'GET') return Response.json({ status: { state: 'artifacts', projectId: 'one', branch: 'main' } });
+              expect(new URL(builder.url).searchParams.get('projectId')).toBe('one');
+              const result = await cloneRepository({
+                get: async (name: string) => {
+                  expect(name).toBe('project');
+                  return { info: async () => ({ remote }), createToken: issue, [Symbol.dispose]() {} };
+                },
+              }, { id: 'one', repository: { kind: 'artifacts', name: 'project', remote, branch: 'main' } });
+              expect(result.headers.get('cache-control')).toBe('no-store');
+              return result;
+            },
+          });
+        },
+      };
+    });
+
+    it('refuses a CLI bearer asserting a principal directly to the plane', async () => {
+      const service = env.CONTROL_PLANE_SVC as { fetch(url: string, init: RequestInit): Promise<Response> };
+      const response = await service.fetch('https://control-plane/internal/project-clone', {
+        method: 'POST',
+        headers: { authorization: 'Bearer sub-member' },
+        body: JSON.stringify({ tenantId: tenant, principal: principalId.parse(ulid()), slug: 'acme/hr' }),
+      });
+      expect(response.status).toBe(403);
+      expect(issue).not.toHaveBeenCalled();
+    });
+
+    it('refuses viewers before issuance', async () => {
+      expect((await clone('viewer')).status).toBe(403);
+      const rows = await host.admin.auditLog(staff, { tenantId: tenant });
+      expect(rows.filter((row) => row.action === 'issueProjectClone')).toEqual([]);
+      expect(issue).not.toHaveBeenCalled();
+    });
+
+    it('checks the live role even on the same login and audits only the issued read', async () => {
+      const member = (await host.admin.resolveIdentity(tenant, PROVIDER, subs.member))!.principal;
+      const response = await clone('member');
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toMatchObject({ slug: 'acme/hr', access: { authorization: `Bearer ${credential}` } });
+      expect(issue).toHaveBeenCalledWith('read', 600);
+      await host.admin.unassignRole(staff, { principalId: member, roleKey: 'member', node: { tenantId: tenant, scopeId: null } });
+      expect((await clone('member')).ok).toBe(false);
+      expect(issue).toHaveBeenCalledTimes(1);
+      const audit = await host.admin.auditLog(staff, { tenantId: tenant });
+      const grants = audit.filter((r) => r.action === 'issueProjectClone');
+      const operationId = (grants[0]!.after as { operationId: string }).operationId;
+      expect(operationId).toBeTruthy();
+      expect(grants).toMatchObject([
+        { after: { phase: 'intent', operationId, projectId: 'one', principal: member } },
+        {
+          at: expect.any(String), actor: staff, onBehalfOf: { tenantId: tenant, principal: member },
+          after: { phase: 'applied', operationId, principal: member, slug: 'acme/hr', projectId: 'one' },
+        },
+      ]);
+      expect(JSON.stringify(audit)).not.toContain(credential);
+    });
+
+    it.each(['intent', 'applied'])('withholds credentials when the %s audit write fails', async (failure) => {
+      const original = host.admin.attributed!.bind(host.admin);
+      const spy = vi.spyOn(host.admin, 'attributed').mockImplementation((who) => {
+        const view = original(who);
+        const write = view.recordProjectClone!.bind(view);
+        view.recordProjectClone = async (actor, entry) => {
+          if (entry.phase === failure) throw new Error(credential);
+          await write(actor, entry);
+        };
+        return view;
+      });
+      try {
+        const response = await clone('member');
+        expect(response.status).toBe(503);
+        expect(await response.text()).not.toContain(credential);
+        expect(issue).toHaveBeenCalledTimes(failure === 'intent' ? 0 : 1);
+        const rows = (await host.admin.auditLog(staff, { tenantId: tenant })).filter((r) => r.action === 'issueProjectClone');
+        expect(rows).toMatchObject(failure === 'intent' ? [] : [{ after: { phase: 'intent', projectId: 'one', operationId: expect.any(String) } }]);
+      } finally { spy.mockRestore(); }
+    });
+
+    it('never relays or logs provider diagnostics', async () => {
+      issue.mockRejectedValueOnce(new Error(credential));
+      const response = await clone('member');
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain(credential);
+    });
+
+    it('fails closed when the role cannot be read', async () => {
+      const read = vi.spyOn(host, 'getScope').mockRejectedValue(new Error('unavailable'));
+      try {
+        expect((await clone('member')).ok).toBe(false);
+        expect(read).toHaveBeenCalled();
+        expect(issue).not.toHaveBeenCalled();
+      } finally { read.mockRestore(); }
+    });
+
+    it('answers foreign and unknown slugs identically', async () => {
+      const other = tenantId.parse(ulid());
+      await provisionDashboard(host, { tenantId: other, scopeId: scopeId.parse(ulid()), owner: principalId.parse(ulid()), slug: 'other', name: 'Other' });
+      await host.admin.registerVertical(staff, { slug: 'other/todo', name: 'Todo', source: 'cli', ownerTenant: other });
+      const foreign = await clone('member', 'other/todo');
+      const unknown = await clone('member', 'missing');
+      expect(foreign.status).toBe(404);
+      expect(unknown.status).toBe(404);
+      expect(await foreign.text()).toEqual(await unknown.text());
+      expect(issue).not.toHaveBeenCalled();
+    });
+  });
+
   /** The declared routes name their team in the path (#2170). */
   const inTeam = `/api/teams/${tenant}`;
   it('email sending: a viewer can read but cannot change it; an owner can enable and revoke', async () => {
