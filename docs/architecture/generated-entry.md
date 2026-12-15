@@ -36,10 +36,11 @@ item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh to
 the signed-in person (below). The scaffold template runs on one too (below). No app in this repository writes its own entry
 now.
 
-**From outside the workspace.** Every workspace member resolves `@substrat-run/*` to the
-workspace, and the one app here that installs from npm, `examples/environment-effects`, is a TEST
-fixture no CI runs. Two checks stand in for an app outside it. On every PR, a fresh scaffold in a temporary directory renders, checks and serves its
-entry with the CLI and model-emit built from the checkout (`packages/template-check/outside`). After
+**From outside the workspace.** The TEST fixtures in `examples/environment-effects` and
+`examples/environment-edge` (`ask` and `answer`) install from npm outside the workspace. When PR
+CI selects `packages/template-check`, its test suite (`packages/template-check/outside`) renders,
+checks and serves a fresh scaffold's entry in a temporary directory with the CLI and model-emit
+built from the checkout. After
 each release and weekly, `tools/scaffold-check.mjs` scaffolds with the published `create-substrat`,
 installs from npm and runs `substrat push --check`, which re-renders the entry with the model-emit the
 project pins and refuses a stale one, so a model-emit release that would render it differently goes
