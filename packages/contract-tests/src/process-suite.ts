@@ -69,6 +69,7 @@ export function processContractSuite(
     let flaky = false;
     let sends = 0;
     const losePublishResult = new Set<ScopeId>();
+    const revokePeerAfterDraft = new Set<ScopeId>();
     const catchHaltAfterDraft = new Set<ScopeId>();
     /** The scopes whose `proc-unheld-late` step body ran: its re-check had let it through. */
     const lateStepRan = new Set<ScopeId>();
@@ -186,6 +187,9 @@ export function processContractSuite(
           undefined,
           { compensate: (draft) => ({ operation: 'proc/restore-doc', input: { docId, title: draft.previous ?? '' } }) },
         );
+        if (revokePeerAfterDraft.delete(door.scopeId)) {
+          await host.admin.revokeFromPeer(staff, { vertical: PROCESS_PEER, node: { tenantId: t, scopeId: door.scopeId }, reason: 'incident' });
+        }
         await finish(pass, docId, next);
         return { done: true };
       };
@@ -478,6 +482,19 @@ export function processContractSuite(
         });
         expect(await refusal(() => stub.invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }))).toMatchObject({ code: 'permission_denied' });
         expect(await host.jobRuns(t, s)).toEqual([]);
+      });
+
+      it('refuses the send callback itself when the peer is revoked after the draft commits', async () => {
+        const s = await newScope();
+        sends = 0;
+        revokePeerAfterDraft.add(s);
+        await (await through(s, [PROCESS_START_KEY, PROCESS_WRITE_KEY])).invoke('proc/start', {
+          job: 'proc-once', instance: 'i1', docId: 'd1', title: 'B',
+        });
+        await host.runDueJobs(t, s);
+        expect(revokePeerAfterDraft.has(s)).toBe(false);
+        expect(sends).toBe(0);
+        expect(await lastRun(s)).not.toMatchObject({ status: 'done' });
       });
 
       it('runs no step the ceiling leaves out, nor one while the peer is switched off', async () => {

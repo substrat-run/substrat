@@ -139,10 +139,13 @@ export async function resolveWhoami(
   host: ScopeHost,
   env: OidcEnv,
   request: Request,
-): Promise<{ user: { id: string; email?: string } | null; tenants: ResolvedTenant[] }> {
+): Promise<{ user: { id: string; email?: string } | null; tenants?: ResolvedTenant[] }> {
   const user = await sessionUser(env, request);
   if (!user?.id) return { user: null, tenants: [] };
-  return { user: { id: user.id, email: user.email }, tenants: await builderTenantsFor(host, user) };
+  // The dashboard resolves memberships itself. Only an explicit opt-in skips the directory.
+  const identity = { id: user.id, email: user.email };
+  if (new URL(request.url).searchParams.get('identityOnly') === '1') return { user: identity };
+  return { user: identity, tenants: await builderTenantsFor(host, user) };
 }
 
 export function oidcBuilderReader(host: ScopeHost, env: OidcEnv): BuilderAuth {

@@ -9554,21 +9554,29 @@ export class SqliteScopeHost implements ScopeHost {
   private async processStepRefusalOf(rt: ScopeRuntime, run: JobRunRow): Promise<string | null> {
     const startKey = this.declaredJobs.get(run.job)?.declaration.start.permission;
     const resume = this.processResume;
-    const fresh = resume
-      ? await rt.actor.enqueue(
-          () => rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined,
-        )
-      : undefined;
-    return processStepRefusal(
-      fresh ? { ...run, hold_terms: fresh.hold_terms } : run,
-      this.clock(),
-      async (principal) =>
-        startKey !== undefined &&
-        (await rt.actor.enqueue(() =>
-          this.checker.check(asPrincipal(principal as PrincipalId), startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId }),
-        )).allowed,
-      resume,
-    );
+    return rt.actor.enqueue(async () => {
+      const fresh = resume
+        ? rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined
+        : undefined;
+      const note = await processStepRefusal(
+        fresh ? { ...run, hold_terms: fresh.hold_terms } : run,
+        this.clock(),
+        async (principal) => startKey !== undefined &&
+          (await this.checker.check(asPrincipal(principal as PrincipalId), startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId })).allowed,
+        resume,
+      );
+      if (note !== null || run.started_under == null) return note;
+      // A callback may act before its first invoke, or never invoke the scope at all.
+      try {
+        const via = startedUnderOf(run.started_under)?.via;
+        const peers = this.peerDeclarations();
+        if (via) admitPeer(switchSqlOf(rt.db), peers, peerCallerAt(peers, via), null, this.offerDeclarations());
+        return null;
+      } catch (error) {
+        if (errorCodeOf(error) !== 'forbidden') throw error;
+        return 'the calling app that started this process is no longer admitted';
+      }
+    });
   }
 
   registerJob(
@@ -13140,9 +13148,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
-      deploymentPage: async (actor, owner, cursor, limit) =>
+      deploymentPage: async (actor, owner, cursor, limit, repositories) =>
         deploymentPage(switchSqlOf(this.directory), owner, cursor, limit,
-          (method, params, count) => this.recordAccess(actor, method, {}, params, count)),
+          (method, params, count) => this.recordAccess(actor, method, {}, params, count), repositories),
       versionSummary: async (actor, verticalSlug) => {
         const summary = versionSummary(switchSqlOf(this.directory), verticalSlug);
         this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);

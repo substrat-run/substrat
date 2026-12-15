@@ -566,6 +566,8 @@ import {
   type ProcessPass,
   declaredJobsOf,
   processDelegationOf,
+  startedUnderOf,
+  peerCallerAt,
   processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
@@ -9329,26 +9331,31 @@ function scopeClass(
     async processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
       await this.ensureMigrations();
       const resume = this.processResume();
-      const read = () =>
-        this.sql
-          .exec('SELECT job, module_id, started_by, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
-          .toArray()[0] as
-          | { job: string; module_id: string; started_by: string | null; hold_until: string | null; hold_terms: string | null }
-          | undefined;
-      const run = resume ? await this.queue.enqueue(read) : read();
-      if (!run) return PROCESS_NO_STARTER_NOTE;
-      const declared = this.declaredJobs.get(run.job);
-      const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
-      return processStepRefusal(
-        run,
-        new Date().toISOString(),
-        async (principal) =>
-          startKey !== undefined &&
-          (await this.queue.enqueue(() =>
-            this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId }),
-          )).allowed,
-        resume,
-      );
+      return this.queue.enqueue(async () => {
+        const run = this.sql
+          .exec('SELECT job, module_id, started_by, started_under, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
+          .toArray()[0] as Pick<JobRunRow, 'job' | 'module_id' | 'started_by' | 'started_under' | 'hold_until' | 'hold_terms'> | undefined;
+        if (!run) return PROCESS_NO_STARTER_NOTE;
+        const declared = this.declaredJobs.get(run.job);
+        const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
+        const note = await processStepRefusal(
+          run,
+          new Date().toISOString(),
+          async (principal) => startKey !== undefined &&
+            (await this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId })).allowed,
+          resume,
+        );
+        if (note !== null || run.started_under == null) return note;
+        // A callback may act before its first invoke, or never invoke the scope at all.
+        try {
+          const via = startedUnderOf(run.started_under)?.via;
+          if (via) admitPeer(this.switchSql(), this.peers, peerCallerAt(this.peers, via), null, this.offers);
+          return null;
+        } catch (error) {
+          if (errorCodeOf(error) !== 'forbidden') throw error;
+          return 'the calling app that started this process is no longer admitted';
+        }
+      });
     }
 
     /**
