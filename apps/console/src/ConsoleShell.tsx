@@ -8,6 +8,7 @@ export type ViewKey =
   | 'tenants'
   | 'scopes'
   | 'domains'
+  | 'regions'
   | 'verticals'
   | 'observability'
   | 'meters'
@@ -135,6 +136,7 @@ export function ConsoleShell({
               { value: 'tenants', label: 'Tenants', icon: <SubIcon d={SubIcons.users} />, count: tenantCount },
               { value: 'scopes', label: 'Scopes', icon: <SubIcon d={SubIcons.layers} />, count: scopeCount },
               { value: 'domains', label: 'Domains', icon: <SubIcon d={SubIcons.globe} />, count: hostnameCount },
+              { value: 'regions', label: 'Regions', icon: <SubIcon d={SubIcons.layers} /> },
               { value: 'verticals', label: 'Apps', icon: <SubIcon d={SubIcons.box} /> },
               { value: 'observability', label: 'Observability', icon: <SubIcon d={SubIcons.pulse} /> },
               { value: 'meters', label: 'Meters', icon: <SubIcon d={SubIcons.gauge} /> },

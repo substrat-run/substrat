@@ -5,8 +5,8 @@
  *
  * Consent is what `github-push-build.ts` will read as `PushBuildOptIn` (the link's app, and the
  * branch consented to), so a project later moved to another branch does not carry it. Storing it
- * starts nothing: the push boundary is not wired, and stays off until the build-only credential
- * D-66 also decides exists.
+ * starts nothing: the push boundary reads it behind `GITHUB_PUSH_BUILDS`, which stays off until the
+ * build-only credential D-66 also decides exists.
  */
 
 /** What the link stores: the branch whose pushes build, who consented, and when (ISO 8601). */

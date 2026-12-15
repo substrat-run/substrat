@@ -7,6 +7,7 @@ import {
   CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES,
   connectionId,
   moduleManifest,
+  oneSchemaShape,
   permissionKey,
   platformActorId,
   principalId,
@@ -1356,7 +1357,7 @@ describe('the public contract', () => {
   // A vertical builds the event with this schema and lands changes with that one: both are frozen
   // once shipped, so a change to either is a visible diff here, never a silent reshape.
   it('pins the write event payload', () => {
-    expect(z.toJSONSchema(microsoft365FilesRequested, { io: 'input' })).toMatchInlineSnapshot(`
+    expect(oneSchemaShape(z.toJSONSchema(microsoft365FilesRequested, { io: 'input' }))).toMatchInlineSnapshot(`
       {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1409,7 +1410,9 @@ describe('the public contract', () => {
     `);
   });
   it('pins the change the sync lands', () => {
-    expect(z.toJSONSchema(microsoft365ChannelChange)).toMatchInlineSnapshot(`
+    // `oneSchemaShape`: the contract, in one spelling whichever zod wrote it (zod 4.5 respelled a
+    // union of plain types, and this pins what the sync lands, not how zod writes it).
+    expect(oneSchemaShape(z.toJSONSchema(microsoft365ChannelChange))).toMatchInlineSnapshot(`
       {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "oneOf": [

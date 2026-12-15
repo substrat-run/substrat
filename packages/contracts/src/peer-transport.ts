@@ -67,10 +67,16 @@ export type PeerOnBehalf = z.infer<typeof peerOnBehalf>;
  * it is running under, so a body that tried to name one would be refused rather than believed.
  * `onBehalf` names no principal either: it carries a token the target verifies (see above),
  * and a call without one runs as the calling vertical, as every peer call did before #3161.
+ *
+ * `scopeId` names the scope the call means (D-96): an install of the target in the caller's own
+ * tenant, or a child scope under one. The router finds it there or refuses, with one refusal for
+ * every reason (`namedScopeRefusedMessage`), and never serves the call from another scope instead.
+ * A call without it is resolved as before: the bound install, or the tenant's one.
  */
 export const peerCallRequest = z
   .object({
     vertical: verticalSlug,
+    scopeId: scopeId.optional(),
     operation: z.string().min(1),
     input: z.unknown().optional(),
     idempotencyKey: z.string().min(1).optional(),
@@ -115,6 +121,12 @@ export const peerCaller = z.object({
   /** The calling version's declared `substrat.calls`. `null` = a version that predates it. */
   calls: z.array(verticalSlug).nullable(),
   depth: z.number().int().min(0),
+  /**
+   * D-96 (#3436): the install whose call this caller is serving, when that call was made for a person.
+   * The router sets it on the dispatch it makes for such a call, where the dispatched code cannot reach
+   * it. A call naming exactly this install, of this app, is the caller asking it who the person is.
+   */
+  serving: z.object({ vertical: verticalSlug, scopeId }).optional(),
 });
 export type PeerCaller = z.infer<typeof peerCaller>;
 
@@ -127,6 +139,15 @@ export const undeclaredCallMessage = (caller: string, target: string): string =>
   `'${caller}' does not declare '${target}' in its outgoing calls. Add it to package.json ` +
   `substrat.calls (e.g. ["${target}"]) and push a new version — the declaration is reviewed ` +
   `at the admit checkpoint, like substrat.outbound (#1706).`;
+
+/**
+ * The one refusal for a named scope the call may not reach (D-96), whatever the reason: it does not
+ * exist, it is another app's, or the caller's binding does not cover it. The same words for all three,
+ * so a caller learns nothing about a scope it may not name.
+ */
+export const namedScopeRefusedMessage = (target: string): string =>
+  `'${target}' has no scope by that id that this app may call in this tenant. A call that names a ` +
+  `scope is never served from another one.`;
 
 /** The refusal a preview earns. It names the way to exercise the edge instead. */
 export const previewCallerMessage = (vertical: string): string =>

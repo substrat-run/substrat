@@ -12,7 +12,7 @@ import { isPrimaryScope, runningVersionOf, type ServingPointer } from './scope-i
 export interface ProvisionReconcileTarget {
   /** The version the install runs, which is what a reconcile runs against and records. */
   target: string;
-  /** True when the receipt names another version (or none); false when only retirements or bound shapes are unreported. */
+  /** True when the receipt names another version (or none); false when only retirements, bound shapes or contract bindings are behind. */
   receiptBehind: boolean;
 }
 
@@ -25,7 +25,13 @@ export type ReconcileScopeFields = Pick<
 /**
  * What a reconcile of `scope` would run against, or null when there is nothing to do: the scope
  * runs no version the platform can name, or its receipt, its finished retirements (#2185) and its
- * bound shapes (#2184) all match the version it runs.
+ * bound shapes (#2184) all match the version it runs, and the contract bindings that reconcile
+ * delivered are the directory's now.
+ *
+ * `contracts` is the directory's live contract bindings to the scope (`seatedContractsOf`), or null when
+ * the caller cannot say: then they are not judged. A binding made while the install could not be reached,
+ * moved, cleared, or lost with a retired caller is found here, whatever wrote it, and the reconcile
+ * carries the whole list.
  *
  * A null receipt is "unknown", NOT "up to date": a scope provisioned before the platform recorded
  * it has no evidence either way, and it costs one reconcile, once.
@@ -33,18 +39,23 @@ export type ReconcileScopeFields = Pick<
 export function provisionReconcileTarget(
   scope: ReconcileScopeFields,
   serving: ServingPointer | null | undefined,
+  contracts: readonly string[] | null,
 ): ProvisionReconcileTarget | null {
   const running = runningVersionOf(scope, serving);
   if (!running) return null;
   if (
     scope.provisionedVersionId === running &&
     scope.retirementsFinishedVersionId === running &&
-    scope.boundShapes?.versionId === running
+    scope.boundShapes?.versionId === running &&
+    (contracts === null || sameLines(scope.boundShapes.contracts ?? [], contracts))
   ) {
     return null;
   }
   return { target: running, receiptBehind: scope.provisionedVersionId !== running };
 }
+
+/** Two sorted lists of lines (`seatedContractsOf`), compared. */
+const sameLines = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((line, i) => line === b[i]);
 
 /**
  * The progress count for one vertical (K-69): every active scope of it, counted as an install
@@ -56,8 +67,10 @@ export function provisionReconcileTarget(
 export function reconcileProgressOf(
   vertical: string,
   servingVersionId: string | null,
-  scopes: readonly (ReconcileScopeFields & Pick<Scope, 'kind' | 'forkedFrom' | 'status' | 'vertical'>)[],
+  scopes: readonly (ReconcileScopeFields & Pick<Scope, 'id' | 'kind' | 'forkedFrom' | 'status' | 'vertical'>)[],
   serving: ServingPointer | null | undefined,
+  /** The contract bindings to each install, as the directory holds them now; null when they were not read. */
+  contractsTo: ReadonlyMap<string, readonly string[]> | null,
   asOf: Instant,
 ): ReconcileProgressReading {
   const running = new Map<string | null, { installs: number; reconciled: number }>();
@@ -76,7 +89,7 @@ export function reconcileProgressOf(
     }
     installs += 1;
     const version = runningVersionOf(s, serving);
-    const behind = provisionReconcileTarget(s, serving);
+    const behind = provisionReconcileTarget(s, serving, contractsTo && (contractsTo.get(s.id) ?? []));
     const row = running.get(version) ?? { installs: 0, reconciled: 0 };
     row.installs += 1;
     receipts.set(s.provisionedVersionId, (receipts.get(s.provisionedVersionId) ?? 0) + 1);

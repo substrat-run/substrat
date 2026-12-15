@@ -6,6 +6,7 @@ import { scopeId, storePersonActor, tenantId } from '@substrat-run/contracts';
 import { verifyScopeStoreCall } from '@substrat-run/contracts/scope-store-envelope';
 import { handleStoreCall, type StoreCallCaller, type StoreCallEnv } from '../src/store-calls.js';
 import type { FetchLike } from '../src/store-person.js';
+import { confirming, DEPLOYMENT } from './confirming.js';
 
 /**
  * K-67: the router verifies a person's token against the issuer the directory records for the scope,
@@ -26,7 +27,7 @@ const vector = JSON.parse(
 ) as { privateKeyPkcs8: string; publicKey: string };
 const PROOF = 'sbsp_' + 'A'.repeat(43);
 const RECORDED = { issuer: ISSUER, clientId: CLIENT };
-const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], signIn: RECORDED };
+const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], signIn: RECORDED, deploymentRef: DEPLOYMENT };
 
 let signingKey: CryptoKey;
 let strangerKey: CryptoKey;
@@ -59,7 +60,7 @@ const notDispatched = { get: () => { throw new Error('not dispatched'); } };
 const personEnv = (overrides: Partial<StoreCallEnv> = {}): StoreCallEnv => ({
   STORE_CALLER_KEY: vector.privateKeyPkcs8,
   STORE_ACTOR_KEY: ACTOR_KEY,
-  DISPATCH: notDispatched,
+  ...confirming(notDispatched),
   ...overrides,
 });
 
@@ -69,7 +70,7 @@ describe('handleStoreCall names a verified person (K-67)', () => {
     const presented = await token();
     const outcome = await handleStoreCall(
       personEnv({
-        DISPATCH: {
+        ...confirming({
           get: () => ({
             fetch: async (request) => {
               seen.raw = await request.text();
@@ -78,7 +79,7 @@ describe('handleStoreCall names a verified person (K-67)', () => {
               return Response.json({ result: 1 });
             },
           }),
-        },
+        }),
       }),
       caller,
       { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF, onBehalf: { token: presented } },
@@ -105,13 +106,30 @@ describe('handleStoreCall names a verified person (K-67)', () => {
       let header = '';
       await handleStoreCall(
         personEnv({
-          DISPATCH: { get: () => ({ fetch: async (request) => ((header = request.headers.get('x-substrat-store-envelope') ?? ''), Response.json({ result: 1 })) }) },
+          ...confirming({ get: () => ({ fetch: async (request) => ((header = request.headers.get('x-substrat-store-envelope') ?? ''), Response.json({ result: 1 })) }) }),
         }),
         { ...caller, signIn },
         { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF },
       );
       expect(atob(header.replaceAll('-', '+').replaceAll('_', '/')).split('\n')[6]).toBe('app');
     }
+  });
+
+  it("signs a child scope's call as the person the dispatched scope's sign-in verifies (K-64)", async () => {
+    let header = '';
+    const CHILD = scopeId.parse('01J00000000000000000000S77');
+    const outcome = await handleStoreCall(
+      personEnv({
+        scopeLink: async () => ({ parentScopeId: SCOPE, vertical: 'docs', status: 'active', servingRef: DEPLOYMENT }),
+        ...confirming({ get: () => ({ fetch: async (request) => ((header = request.headers.get('x-substrat-store-envelope') ?? ''), Response.json({ result: 1 })) }) }),
+      }),
+      caller,
+      { scopeId: CHILD, binding: 'GRAPH', operation: 'read', proof: PROOF, onBehalf: { token: await token() } },
+      undefined,
+      { fetch: issuerFetch },
+    );
+    expect(outcome).toMatchObject({ ok: true });
+    expect(atob(header.replaceAll('-', '+').replaceAll('_', '/')).split('\n')).toContain(VECTOR_ACTOR);
   });
 
   type Setup = { env?: Partial<StoreCallEnv>; signIn?: unknown; token: string; fetch?: FetchLike };
@@ -130,7 +148,7 @@ describe('handleStoreCall names a verified person (K-67)', () => {
     ['an issuer that cannot be reached', async () => ({ token: await token(), fetch: async () => new Response('down', { status: 503 }) }), 503, 'substrat.unavailable'],
   ];
 
-  it.each(refusedCases)('refuses %s, before anything is dispatched', async (_name, setup, status, code) => {
+  it.each(refusedCases)('refuses %s, before anything reaches the store', async (_name, setup, status, code) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const setupOf = await setup();

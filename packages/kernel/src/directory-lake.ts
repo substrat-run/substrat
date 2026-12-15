@@ -196,7 +196,8 @@ export interface DirectoryLakeBackfillPage {
  * rows, and a sink that returned early would turn the lake's copy into a claim nobody can check.
  */
 export interface DirectoryLakeSink {
-  ship(rows: DirectoryLakeRow[]): Promise<{ ref: string }>;
+  /** `refused`: the rows the lake cannot hold. The sink left them out and shipped the rest, so they must stay queued. */
+  ship(rows: DirectoryLakeRow[]): Promise<{ ref: string; refused?: DirectoryLakeRow[] }>;
 }
 
 const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
@@ -366,12 +367,15 @@ export function readDirectoryOutbox(sql: RedactionSql, limit: number): Directory
 
 /**
  * Delete the queued rows up to and including `upToSeq`, once the sink has confirmed them. `seq`
- * is handed out in write order, so rows queued during the shipment sort after it and stay.
+ * is handed out in write order, so rows queued during the shipment sort after it and stay. `keep`
+ * are the numbers the sink refused: they stay queued, which also holds their data set's prune.
  */
-export function ackDirectoryOutbox(sql: RedactionSql, upToSeq: number): number {
+export function ackDirectoryOutbox(sql: RedactionSql, upToSeq: number, keep: readonly number[] = []): number {
   if (!Number.isSafeInteger(upToSeq) || upToSeq < 0) throw new Error(`directory lake: upToSeq must be a whole number, got ${upToSeq}`);
-  const n = (sql(`SELECT COUNT(*) AS n FROM _substrat_directory_outbox WHERE seq <= ?`, [upToSeq]) as { n: number }[])[0]?.n ?? 0;
-  if (n > 0) sql(`DELETE FROM _substrat_directory_outbox WHERE seq <= ?`, [upToSeq]);
+  const where = keep.length > 0 ? `seq <= ? AND seq NOT IN (SELECT value FROM json_each(?))` : `seq <= ?`;
+  const params = keep.length > 0 ? [upToSeq, JSON.stringify(keep)] : [upToSeq];
+  const n = (sql(`SELECT COUNT(*) AS n FROM _substrat_directory_outbox WHERE ${where}`, params) as { n: number }[])[0]?.n ?? 0;
+  if (n > 0) sql(`DELETE FROM _substrat_directory_outbox WHERE ${where}`, params);
   return n;
 }
 
@@ -637,6 +641,8 @@ export interface DirectoryLakeSweepReport {
   shipped: number;
   acked: number;
   ref: string | null;
+  /** Rows the lake cannot hold, still queued after this pass. ABSENT when none. They are offered again on every pass. */
+  refused?: number;
   /** Per data set listed for pruning: rows pruned this pass, or why none were. */
   pruned?: Partial<Record<DirectoryLakeDataset, number | DirectoryLakePruneRefusal>>;
 }
@@ -660,10 +666,13 @@ export async function sweepDirectoryLake(
   for (let i = 0; i < batches; i++) {
     const pending = await admin.directoryOutbox(actor, batch);
     if (pending.length === 0) return;
-    const { ref } = await options.sink.ship(pending);
-    out.shipped += pending.length;
+    const { ref, refused = [] } = await options.sink.ship(pending);
+    // Refused rows are the oldest from here on, so every later batch of this pass meets them again.
+    if (refused.length > 0) out.refused = refused.length;
+    if (refused.length === pending.length) break;
+    out.shipped += pending.length - refused.length;
     out.ref = ref;
-    out.acked += await admin.ackDirectoryOutbox(actor, pending[pending.length - 1]!.seq!, ref);
+    out.acked += await admin.ackDirectoryOutbox(actor, pending[pending.length - 1]!.seq!, ref, refused.map((r) => r.seq!));
     if (pending.length < batch) break;
   }
   // After the drain, so rows it just acknowledged count as shipped.

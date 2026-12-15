@@ -23,6 +23,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import {
   connectorRecording,
+  recordedResponse,
+  replayRecording,
   scrubUrl,
   type ConnectorRecording,
   type DevConnectorMode,
@@ -51,7 +53,6 @@ export interface DevConnectorNetwork {
   readonly fetch: FetchLike;
 }
 
-const NULL_BODY = new Set([101, 204, 205, 304]);
 const TEXTUAL = /^(text\/|application\/(json|[\w.+-]*\+json|xml|[\w.+-]*\+xml|x-www-form-urlencoded|javascript))/i;
 
 function bodyOf(bytes: Uint8Array, contentType: string | undefined): RecordedBody {
@@ -83,16 +84,6 @@ function headersOf(response: ConnectorResponse): Record<string, string> {
   return out;
 }
 
-function answerOf(call: RecordedCall['response']): ConnectorResponse {
-  const bytes =
-    call.body === null || NULL_BODY.has(call.status)
-      ? null
-      : call.body.encoding === 'utf8'
-        ? call.body.data
-        : Uint8Array.from(Buffer.from(call.body.data, 'base64'));
-  return new Response(bytes, { status: call.status, headers: call.headers }) as unknown as ConnectorResponse;
-}
-
 const inside = (dir: string, file: string): boolean => {
   const rel = relative(resolve(dir), resolve(file));
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
@@ -115,7 +106,7 @@ export function devConnectorNetwork(options: DevConnectorNetworkOptions): DevCon
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, `${JSON.stringify(recording, null, 2)}\n`, { mode: 0o600 });
       // The connector reads the answer it would have read: its bytes were consumed recording it.
-      return answerOf(call.response);
+      return recordedResponse(call.response) as unknown as ConnectorResponse;
     };
     return { mode: 'record', file, fetch };
   }
@@ -145,21 +136,8 @@ function readRecording(file: string): ConnectorRecording {
 
 /** A recording answering instead of the provider: by method and URL, in recorded order, refusing a request it has no call for. */
 function replayFetch(recording: ConnectorRecording, label: string): FetchLike {
-  const keyOf = (method: string, url: string) => `${method.toUpperCase()} ${recording.scrubbed ? scrubUrl(url) : url}`;
-  const byKey = new Map<string, RecordedCall[]>();
-  for (const call of recording.calls) {
-    const key = `${call.request.method.toUpperCase()} ${call.request.url}`;
-    byKey.set(key, [...(byKey.get(key) ?? []), call]);
-  }
-  const served = new Map<string, number>();
-  return async (input, init) => {
-    const key = keyOf(init?.method ?? 'GET', input);
-    const calls = byKey.get(key);
-    if (!calls) throw new Error(`connector replay: ${label} has no recorded answer for ${key}. Record it with \`substrat dev --connectors record\`.`);
-    const n = served.get(key) ?? 0;
-    served.set(key, n + 1);
-    return answerOf(calls[Math.min(n, calls.length - 1)]!.response);
-  };
+  const answer = replayRecording(recording, `connector replay: ${label}`, 'Record it with `substrat dev --connectors record`.');
+  return async (input, init) => answer(init?.method ?? 'GET', input) as unknown as ConnectorResponse;
 }
 
 /** The environment a local run's calls come from (D-83): a named environment's scopes are previews, which reach no connector locally. */

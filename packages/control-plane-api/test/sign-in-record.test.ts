@@ -10,8 +10,7 @@ import { deliveredSignIn, deliverSignIn, SIGN_IN_BUSY, SIGN_IN_DELIVERY_DEADLINE
 
 /**
  * K-67: a delivery of `substrat:auth` records the sign-in it names in the directory, which the
- * router verifies a person's token against. Only the issuer and the client are recorded, and only
- * with the control plane's setting on.
+ * router verifies a person's token against. Only the issuer and the client are recorded.
  */
 const ISSUER = 'https://auth.acme.test';
 const auth = (value: unknown) => ({ key: 'substrat:auth', value: typeof value === 'string' ? value : JSON.stringify(value) });
@@ -47,7 +46,7 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
   // The hold the stand-in host gives: one at a time, and what became of each.
   let held: string | null = null;
   const holds: string[] = [];
-  const planes = {} as Record<'on' | 'off', ReturnType<typeof createControlPlaneApi>>;
+  let plane: ReturnType<typeof createControlPlaneApi>;
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-sign-in-record-'));
@@ -79,14 +78,11 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
         if (failDelivery) throw new Error('the instance did not take it');
       },
     } as unknown as VerticalClient;
-    for (const on of [true, false]) {
-      planes[on ? 'on' : 'off'] = createControlPlaneApi({
-        host,
-        authenticate: UNSAFE_devPlatformActorAuth(),
-        verticals: { 'demo-vert': vertical },
-        recordSignIns: on,
-      });
-    }
+    plane = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      verticals: { 'demo-vert': vertical },
+    });
     await host.admin.createTenant(staff, { id: tA, slug: 'acme', name: 'Acme' });
     await host.provisionScope(staff, { tenantId: tA, scopeId: sA, vertical: 'demo-vert' });
     await host.admin.activateScope(staff, tA, sA);
@@ -97,37 +93,31 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const configure = (plane: 'on' | 'off', entries: { key: string; value: string }[]) =>
-    planes[plane].request(`/tenants/${tA}/scopes/${sA}/configure`, { method: 'POST', headers, body: JSON.stringify({ entries }) });
+  const configure = (entries: { key: string; value: string }[]) =>
+    plane.request(`/tenants/${tA}/scopes/${sA}/configure`, { method: 'POST', headers, body: JSON.stringify({ entries }) });
 
-  it('records it with the setting on, clears it with the setting off, and touches nothing without a sign-in or when the delivery failed', async () => {
+  it('records it, and touches nothing without a sign-in or when the delivery failed', async () => {
     recorded.length = 0;
-    expect((await configure('on', [oidc()])).status).toBe(200);
+    expect((await configure([oidc()])).status).toBe(200);
     expect(recorded).toEqual([[tA, sA, { issuer: ISSUER, clientId: 'app-client' }]]);
     expect(JSON.stringify(recorded)).not.toContain('never-recorded');
 
-    // Off, a sign-in delivery clears what an earlier one recorded: a record never outlives its delivery.
     recorded.length = 0;
-    expect((await configure('off', [oidc()])).status).toBe(200);
-    expect(recorded).toEqual([[tA, sA, null]]);
-
-    recorded.length = 0;
-    expect((await configure('off', [{ key: 'ADMIN_EMAIL', value: 'a@acme.test' }])).status).toBe(200);
-    expect((await configure('on', [{ key: 'ADMIN_EMAIL', value: 'a@acme.test' }])).status).toBe(200);
+    expect((await configure([{ key: 'ADMIN_EMAIL', value: 'a@acme.test' }])).status).toBe(200);
     failDelivery = true;
     try {
-      expect((await configure('on', [oidc()])).status).toBeGreaterThanOrEqual(500);
+      expect((await configure([oidc()])).status).toBeGreaterThanOrEqual(500);
     } finally {
       failDelivery = false;
     }
     expect(recorded).toEqual([]);
   });
 
-  it('holds the scope for one delivery with the setting on: another is refused with a 409 and delivers nothing; off, none is held', async () => {
+  it('holds the scope for one delivery: another is refused with a 409 and delivers nothing', async () => {
     recorded.length = 0;
     holds.length = 0;
     deadlines.length = 0;
-    expect((await configure('on', [oidc()])).status).toBe(200);
+    expect((await configure([oidc()])).status).toBe(200);
     expect(holds).toEqual(['begun', 'recorded true']);
     // A held delivery is aborted inside its hold.
     expect(deadlines).toEqual([SIGN_IN_DELIVERY_DEADLINE_MS]);
@@ -135,35 +125,31 @@ describe('the configure route records the sign-in it delivered (K-67)', () => {
     held = 'another delivery';
     delivered = 0;
     try {
-      const refused = await configure('on', [oidc()]);
+      const refused = await configure([oidc()]);
       expect(refused.status).toBe(409);
       expect(refused.headers.get('content-type')).toContain('application/problem+json');
       expect(await refused.json()).toMatchObject({ detail: SIGN_IN_BUSY });
       expect(delivered).toBe(0);
-      // Off, nothing is held, so nothing is refused.
-      expect((await configure('off', [oidc()])).status).toBe(200);
-      expect(delivered).toBe(1);
-      expect(deadlines).toEqual([SIGN_IN_DELIVERY_DEADLINE_MS, undefined]);
     } finally {
       held = null;
     }
     expect(holds).toEqual(['begun', 'recorded true']);
-    expect(recorded).toEqual([[tA, sA, { issuer: ISSUER, clientId: 'app-client' }], [tA, sA, null]]);
+    expect(recorded).toEqual([[tA, sA, { issuer: ISSUER, clientId: 'app-client' }]]);
 
     // A delivery that fails gives its hold up, and records nothing.
     failDelivery = true;
     try {
-      expect((await configure('on', [oidc()])).status).toBeGreaterThanOrEqual(500);
+      expect((await configure([oidc()])).status).toBeGreaterThanOrEqual(500);
     } finally {
       failDelivery = false;
     }
     expect(holds).toEqual(['begun', 'recorded true', 'begun', 'abandoned true']);
-    expect(recorded).toHaveLength(2);
+    expect(recorded).toHaveLength(1);
   });
 });
 
 describe('a delivery into one version’s deployment names that version to the directory (#4134)', () => {
-  it('hands it to the hold and to the record, with the setting on and off', async () => {
+  it('hands it to the hold and to the record', async () => {
     const calls: unknown[][] = [];
     const admin = {
       beginScopeSignIn: async (...args: unknown[]) => (calls.push(['begin', args[4]]), 'hold'),
@@ -171,7 +157,7 @@ describe('a delivery into one version’s deployment names that version to the d
     } as unknown as HostAdmin;
     const actor = platformActorId.parse(ulid());
     const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
-    for (const enabled of [true, false]) await deliverSignIn({ admin, actor, enabled }, t, s, [oidc()], async () => undefined, 'v-pushed');
-    expect(calls).toEqual([['begin', 'v-pushed'], ['record', 'v-pushed'], ['record', 'v-pushed']]);
+    await deliverSignIn({ admin, actor }, t, s, [oidc()], async () => undefined, 'v-pushed');
+    expect(calls).toEqual([['begin', 'v-pushed'], ['record', 'v-pushed']]);
   });
 });

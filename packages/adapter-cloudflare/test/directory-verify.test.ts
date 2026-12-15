@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { insertOf, seed, type World } from './directory-split-fixture.js';
@@ -58,6 +58,25 @@ describe('directory verify (K-68 step 3d)', () => {
     expect(owner.result!.rows).toBeGreaterThan(10);
   });
 
+  it('a tenant created after the backfill finished counts as filled only when it is younger than the mirror', async () => {
+    const { directory } = await filled();
+    // Both arrive after the run is done, through the dual-write alone. One was created after every mirrored
+    // table was switched on; the other carries a creation time from before, so it may hold rows no object got.
+    const [fresh, old] = [ulid(), ulid()];
+    await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      const since = (sql.exec(`SELECT MAX(since) AS since FROM directory_mirror_tables`).one() as { since: string }).since;
+      const after = new Date(Date.parse(since) + 1000).toISOString();
+      insertOf(sql, 'tenants', { tenant_id: fresh, slug: `f-${fresh.toLowerCase()}`, name: 'F', status: 'active', created_at: after });
+      insertOf(sql, 'tenants', { tenant_id: old, slug: `o-${old.toLowerCase()}`, name: 'O', status: 'active', created_at: '2020-01-01T00:00:00.000Z' });
+      sql.exec(`INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, 'F', ?)`, ulid(), fresh, `o-${ulid().toLowerCase()}`, after);
+    });
+    await directory.settleDirectoryMirror();
+    await directory.settleDirectoryVerify();
+    expect((await reportOf(directory, `tenant:${fresh}`)).owner.result).toMatchObject({ verified: true, filled: true });
+    expect((await reportOf(directory, `tenant:${old}`)).owner.result).toMatchObject({ verified: true, filled: false });
+  });
+
   it('reports each difference by shape, and a key still in the outbox as in flight', async () => {
     const { directory, world } = await filled();
     const [lost, changed, queued] = world.orgs as [string, string, string];
@@ -68,7 +87,17 @@ describe('directory verify (K-68 step 3d)', () => {
     await sqlIn(object, `INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, 'Stray', '2026-11-29T00:00:00.000Z')`, stray, world.t, `o-${stray.toLowerCase()}`);
     // Written in the directory, not flushed yet: in flight, not a difference.
     await sqlIn(directory, `UPDATE orgs SET name = 'Pending' WHERE org_id = ?`, queued);
+    // An owner an earlier run compared and this one does not (a tenant restored away since): history, not this run's count.
+    await sqlIn(directory, `INSERT INTO directory_mirror_verify (owner, run, ord, tally, started_at, checked_at, result) VALUES ('tenant:gone', 0, 0, '{"rows":0}', ?, ?, '{"verified":false,"error":"stale"}')`, '2026-11-29T00:00:00.000Z', '2026-11-29T00:00:00.000Z');
+    const log = vi.spyOn(console, 'log');
     await directory.settleDirectoryVerify();
+    const lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"directoryVerify":"run"'));
+    log.mockRestore();
+    // The run's own line says the same in counts, and names no tenant, owner or key.
+    expect(lines).toHaveLength(1);
+    // The registry is one object for the whole file, so it may differ beside the tenant.
+    expect(JSON.parse(lines[0]!)).toMatchObject({ run: 1, tenants: 2, errored: 0, samples: { 'orgs missing': 1, 'orgs extra': 1, 'orgs differs': 1 } });
+    for (const id of [world.t, world.other, lost, changed, stray]) expect(lines[0]).not.toContain(id);
     const { owner } = await reportOf(directory, `tenant:${world.t}`);
     expect(owner.result).toMatchObject({ verified: false, missing: 1, differs: 1, extra: 1, inFlight: 1, entries: null });
     expect(owner.result!.sample.map((d) => [d.kind, JSON.parse(d.key)[0]]).sort()).toEqual(

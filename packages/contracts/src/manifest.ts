@@ -993,6 +993,17 @@ export const moduleManifest = z.object({
       });
     }
     offered.add(o.contract);
+    // K-75 Q3: out of order, a loss and a late event look the same to a copy.
+    const unkeyed = (o.copied ?? []).filter((type) => !m.events.emits.some((e) => e.type === type && e.delivery?.key === 'entity'));
+    if (unkeyed.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['offers', i, 'copied'],
+        message:
+          `module '${m.id}' offers ${o.contract}, whose copies follow ${unkeyed.join(', ')} — declare ` +
+          "`delivery: { key: 'entity' }` on each in `events.emits` (`deliveryDeclaredBy`), so one entity's events are sent in order",
+      });
+    }
   }
   // #3161: one entry per actor, for the reason `peers` has one per vertical: two would be read
   // as their union, and a reviewer reading the second would not see the first.

@@ -62,6 +62,35 @@ export const LIVE_WITHIN_HEADER = 'x-substrat-live-within';
  */
 export const LIVE_EXPIRES_HEADER = 'x-substrat-live-expires';
 
+/**
+ * The scope object's door for the signal socket of `GET /api/reads` (#4361 row 6). The person, tenant
+ * and scope travel in the `LIVE_*` headers above, asserted the same way.
+ */
+export const READS_SOCKET_PATH = '/_substrat/reads';
+
+/** The reads the page may watch (`ReadTable`), as base64url JSON: the host built it from the app's routes. */
+export const READS_TABLE_HEADER = 'x-substrat-reads-table';
+
+/** The person's verified address, where the session carries one (K-61): a run sees what an ask would. */
+export const READS_EMAIL_HEADER = 'x-substrat-reads-email';
+
+/** `text` as base64url of its UTF-8, for a header. */
+export function toHeaderText(text: string): string {
+  let binary = '';
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** The text `toHeaderText` wrote, or null for anything else. */
+export function fromHeaderText(value: string): string | null {
+  try {
+    const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+}
+
 /** An instant as the scope keeps it (`toISOString`), or `undefined` for one that is not an instant. */
 export function liveInstant(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;

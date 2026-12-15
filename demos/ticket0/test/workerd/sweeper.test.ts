@@ -2828,6 +2828,7 @@ describe('ticket0 on workerd — the generated entry serves the routes the hand-
     'GET /api/live',
     'GET /api/conversations/:conversationId/live',
     'GET /openapi.json', // moved: a declared route, ahead of the operations
+    'GET /api/reads', // #4361 row 6: the signal socket on the same path
     'POST /api/reads', // #4361: many of the declared reads in one request
     'GET /api/docs',
     'GET /api/docs/renderer.js',

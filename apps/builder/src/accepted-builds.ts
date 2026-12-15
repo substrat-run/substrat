@@ -198,6 +198,11 @@ export class AcceptedBuilds {
 		await this.storage.setAlarm(this.#now());
 	}
 
+	/** An accepted build that has not ended, whether it waits, builds or is being handed over. */
+	async first(): Promise<AcceptedBuild | undefined> {
+		return (await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values().next().value;
+	}
+
 	/** The alarm: start what is stored and not running here, then come back while anything is left. */
 	async tick(): Promise<void> {
 		const stored = await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX });

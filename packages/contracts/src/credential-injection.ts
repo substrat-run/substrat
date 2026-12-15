@@ -106,13 +106,24 @@ export function injectedHeader(scheme: CredentialInjectionScheme, value: string)
 }
 
 /**
+ * The most a sealed candidate ({@link credentialResolutionCaller}) may hold. It rides in the dispatch's
+ * parameters, so it is bounded; a credential that seals longer is not tried, and the tenant is told.
+ */
+export const CREDENTIAL_CANDIDATE_MAX_LENGTH = 32_768;
+
+/** A credential a person typed and nobody stored, sealed by the control plane: opaque to everyone else. */
+export const credentialCandidateToken = z.string().min(1).max(CREDENTIAL_CANDIDATE_MAX_LENGTH);
+
+/**
  * Who is asking, as the router set it on the dispatch: a scope of the app, or, for a connection-level
  * connector call (`probe`, `sweep-connection`), which serves no scope, the one connection the call was
- * made for. Exactly one of the two: a caller naming both is refused.
+ * made for, or, for the trial of a typed credential (`probe-candidate`), which no connection holds yet,
+ * that credential sealed. Exactly one of the three: a caller naming two is refused.
  */
 export const credentialResolutionCaller = z.union([
   z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), scopeId: z.string().min(1).max(200) }).strict(),
   z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), connectionId: z.string().min(1).max(200) }).strict(),
+  z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), candidate: credentialCandidateToken }).strict(),
 ]);
 export type CredentialResolutionCaller = z.infer<typeof credentialResolutionCaller>;
 

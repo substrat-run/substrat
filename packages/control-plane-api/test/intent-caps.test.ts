@@ -1,17 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import { intentCapsBrokerApps } from '../src/intent-caps.js';
+import { readSignalsApps } from '../src/read-signals-setting.js';
 
 describe('VERTICAL_INTENT_CAPS_BROKER (B18)', () => {
   it.each([
     ['unset', undefined, { state: 'none' }],
     ['blank', '  ', { state: 'none' }],
+    ['every app', ' all ', { state: 'selected', apps: 'all' }],
     ['exact app IDs', 'acme/todo, meridian', { state: 'selected', apps: new Set(['acme/todo', 'meridian']) }],
   ])('%s', (_name, setting, expected) => {
     expect(intentCapsBrokerApps(setting)).toEqual(expected);
   });
 
-  // The caps are lifted app by app, so no value lifts them for every app.
-  it.each(['on', 'all', 'acme/todo,on', 'acme/*'])('refuses %j, selecting no app', (setting) => {
+  it.each(['on', 'all,acme/todo', 'acme/todo,on', 'acme/*'])('refuses %j, selecting no app', (setting) => {
     expect(intentCapsBrokerApps(setting).state).toBe('refused');
+  });
+});
+
+describe('VERTICAL_READ_SIGNALS (#4361 row 6)', () => {
+  it('reads the same as the intent-caps setting: unset none, `all`, exact IDs, anything else refused', () => {
+    expect(readSignalsApps(undefined)).toEqual({ state: 'none' });
+    expect(readSignalsApps('all')).toEqual({ state: 'selected', apps: 'all' });
+    expect(readSignalsApps('acme/todo')).toEqual({ state: 'selected', apps: new Set(['acme/todo']) });
+    expect(readSignalsApps('on').state).toBe('refused');
   });
 });

@@ -44,12 +44,12 @@ describe('the relay client over the supervisor transport (#3491)', () => {
       relay: async () => undefined,
       subscribers: async (sender, query) => {
         seen.push({ sender, query });
-        return { ok: true, subscribers: [{ app: 'billing' }, { app: 'crm', unreadable: true }] };
+        return { ok: true, subscribers: [{ app: 'billing' }, { app: 'crm', unreadable: true }], types: { billing: ['order.placed', 'order.paid'] } };
       },
     });
     const tenantId = ulid();
     const scopeId = ulid();
-    expect(await router.subscribers({ tenantId, scopeId, type: 'order.placed' })).toEqual(['billing', 'crm']);
+    expect(await router.subscribers({ tenantId, scopeId, type: 'order.placed' })).toEqual([{ app: 'billing', types: ['order.placed', 'order.paid'] }, { app: 'crm' }]);
     expect(seen).toEqual([{ sender: { tenantId, scopeId }, query: { type: 'order.placed' } }]);
     // No scope, nothing for the router to hold the caller to.
     await expect(router.subscribers({ tenantId, type: 'order.placed' })).rejects.toThrow('on behalf of one scope');

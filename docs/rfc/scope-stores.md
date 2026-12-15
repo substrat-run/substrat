@@ -14,7 +14,7 @@ description: A platform-run object per scope, declared as a driver and reached t
 > (K-64).
 
 **Status:** accepted (K-49 and K-50 ratified 2026-10-15; D-63 ratified, with a hash-and-commit pin, once [#2306](https://github.com/substrat-run/substrat/pull/2306) merges; D-64 as proposed on [#2298](https://github.com/substrat-run/substrat/pull/2298) not accepted as written; the envelope's own record, K-52, proposed on the same pull request and ratified 2026-10-16; the open items of §10.8 remain open) · **Tracking:** [#2207](https://github.com/substrat-run/substrat/issues/2207)
-· **Evidence:** [spikes/scope-store-binding/FINDINGS.md](../../spikes/scope-store-binding/FINDINGS.md)
+· **Evidence:** the `scope-store-binding` spike, summarised in [What the spike showed](#what-the-spike-showed); its code and findings are in the history at commit `f9a9ef5b74`
 · **Decisions:** [K-49](../decisions/K-049-a-scope-store-is-a-platform-run-object-per-scope-reached-by-its-own-door.md),
 [D-63](../decisions/D-063-a-store-kind-is-platform-code-registered-and-pinned-like-a-connector.md),
 [K-50](../decisions/K-050-a-hosted-scope-store-s-lifecycle-is-driven-by-the-platform-from-its-own-record.md)
@@ -922,8 +922,8 @@ Step 9 does not block it.
    given explicitly (L2).
 7. Done on #2295. A platform-supplied store entry module that runs L4 and L5 in front of the driver's
    class (o). Its Python twin, for a Python driver, is #2296 and runs the same verifier. The trivial test driver runs behind it, and the contract suite
-   asserts L4 and L5 on workerd. The spike's "Not yet evidenced" items move to FINDINGS
-   Shown only when they pass.
+   asserts L4 and L5 on workerd. An item under "Not yet evidenced" moves to
+   "What the spike showed" only when it passes.
 8. #2210 itself: the store script upload. It is the first registration, reviewed against
    D-63, uploaded behind the step-7 entry module. The upload runs only a release the
    registration pins (sha256 and source commit): it hashes the bytes it is about to send,
@@ -1047,10 +1047,37 @@ What each open PR keeps:
 | Q6 | Should a schedule or a connector reach a store? | Not in this amendment. When one needs it, it gets its own door, signed by the platform with audience `caller` for the scope it runs in (§9) |
 | Q7 | Does the control plane sign `platform` envelopes for every tenant from one place? | Yes. It already operates every scope's lifecycle, and the envelope's `name` is built from its own record, which is the authority this amendment relies on |
 
+## What the spike showed
+
+The `scope-store-binding` spike ran locally on 2026-10-12: miniflare and workerd for the
+JavaScript object, `pywrangler dev` for the Python one, with no Cloudflare account and no
+dispatch namespace.
+
+1. **A cross-script binding reaches the object.** A worker holding no store class, bound to
+   the store's script by `scriptName`, incremented a counter and read it back.
+2. **The envelope tells a result from an error.** An unknown operation answered
+   `404 { error: { code: "not_found" } }` with no `result`.
+3. **Two scopes do not share an object.** A second scope's name on the same script read `0`.
+4. **A script shared by verticals does not isolate them.** One vertical incremented a name
+   carrying another vertical's slug, and the other vertical read `1`. The name is chosen by
+   whoever holds the binding, and nothing checked it against the caller.
+5. **One script per vertical does isolate them.** The same name read `0` through a second
+   vertical's script: `idFromName` is per script. This countermeasure needs no shared secret.
+6. **A signature over the addressed name refuses a caller without the key**, and a signature
+   for one name replayed against another is refused too. The object cannot read its own
+   `idFromName`, so the signed name is a header the caller sets, and a key holder can sign
+   any name: the key has to live in platform code.
+7. **Reserved operations.** A vertical was refused `substrat.size`; the platform's caller ran
+   `substrat.size`, `substrat.export`, `substrat.wipe` and `substrat.import`.
+8. **Eviction.** A new miniflare on the same persisted directory read back the incremented
+   and the wiped object correctly: the class keeps no module-level state.
+9. **Python.** The same envelope on a Python SQLite Durable Object answered `increment`,
+   `read`, a second scope at `0` and `substrat.size`. This was one script binding its own
+   class, not a cross-script binding.
+
 ## Not yet evidenced
 
-The spike (`spikes/scope-store-binding`) shows what its FINDINGS list under Shown. It does
-not show these, and the isolation argument in §1 rests on the first two:
+The spike does not show these, and the isolation argument in §1 rests on the first two:
 
 - **First-name memory, and the audience.** Not in the spike. Both are now evidenced outside
   it, on workerd with the counter test driver behind the platform's store entry (#2295,
@@ -1066,7 +1093,7 @@ not show these, and the isolation argument in §1 rests on the first two:
   checked in the object, and a binding holder can reach object activation for any name.
   Resource limits on rejected traffic are not measured.
 - **Hosted behaviour.** A dispatch-namespace upload, isolate sharing, jurisdiction,
-  metering, snapshot and reap (§1, FINDINGS).
+  metering, snapshot and reap (§1).
 
 - **The §10 envelope.** Not in the spike. Signed by the router and the control plane and
   verified by the store entry since #2293–#2295.

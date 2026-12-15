@@ -119,6 +119,7 @@ beforeAll(async () => {
             slug: 'docs',
             tenant: TENANT,
             scope: SCOPE,
+            deploymentRef: 'docs-serving',
             stores: [{ binding: 'GRAPH', driver: 'graph' }],
             // K-67: the sign-in the router resolved with the route, which egress passes back.
             signIn: { issuer: ISSUER, clientId: CLIENT },
@@ -233,7 +234,7 @@ describe('a vertical reaches only its own scope store (#2207)', () => {
     expect(other).toEqual({
       status: 403,
       text: JSON.stringify({
-        error: { code: 'substrat.scope_mismatch', status: 403, body: 'store call refused: this dispatch reaches only its own scope' },
+        error: { code: 'substrat.scope_mismatch', status: 403, body: "store call refused: this dispatch reaches only its own scope and that scope's active children in this deployment" },
       }),
     });
     // Nothing reached the other scope's object: the router refused before it signed.

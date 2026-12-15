@@ -12,8 +12,8 @@
  * plugin needs (§3) waits on it. Until then, this read is the evidence a dashboard or a person can
  * check before installing.
  *
- * Target architecture: the one dependency of target §3 replaces `calls` and `people`. When it is
- * built, this read takes the names from that dependency instead.
+ * Both are read through the one reader of a version's dependencies (`appDependenciesOf`, D-89), so
+ * an app that declares `dependencies` in place of `calls` and `people` is named the same.
  */
 import {
   LIST_PAGE_MAX,
@@ -24,6 +24,7 @@ import {
   peopleOfManifestJson,
   type PlatformActorId,
   type Scope,
+  type ScopeId,
   type ScopeStatus,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -104,7 +105,7 @@ export function namedAppsOf(
 }
 
 export interface InstallPreflightDeps {
-  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant'>;
+  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals'>;
   readonly actor: PlatformActorId;
   /** The majors an app serves (K-65), as the control plane reads them for the release notice. */
   readonly majorsServed: (app: string) => Promise<MajorsServed>;
@@ -188,8 +189,13 @@ export async function installPreflightOf(
     declared,
     named: resolved,
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
-    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES))) : null,
+    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES)), await builtForScopeOf(deps.admin, deps.actor, vertical)) : null,
   };
+}
+
+/** The one scope `app` was built for (D-94, `Vertical.builtForScope`), or null: built for no one scope. */
+export async function builtForScopeOf(admin: Pick<HostAdmin, 'listVerticals'>, actor: PlatformActorId, app: string): Promise<ScopeId | null> {
+  return (await admin.listVerticals(actor)).find((v) => v.slug === app)?.builtForScope ?? null;
 }
 
 /** Whether a declaration binds anything at install: a plugin (to its host), or an app with a use. */
@@ -252,21 +258,22 @@ export async function contractInstallsOf(
   return out;
 }
 
-/** The installs among `installs` that offer a contract, as the binding plan reads them. Never a child scope (K-64): no call reaches it, so no binding may. */
+/** The installs among `installs` that offer a contract, as the binding plan reads them. A child scope (K-64) is marked as one: the plan gives it to a plugin alone. */
 export function offeringInstallsIn(installs: readonly ContractInstall[]): OfferingInstall[] {
   return installs
-    .filter((i) => i.scope.parentScopeId == null && Object.keys(i.declared.offers ?? {}).length > 0)
-    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, offers: i.declared.offers! }));
+    .filter((i) => Object.keys(i.declared.offers ?? {}).length > 0)
+    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, child: i.scope.parentScopeId != null, offers: i.declared.offers! }));
 }
 
 /**
  * The retire guard's read (app-contracts §6): the live installs whose contract binding points at
  * `target`. That is an install whose running version uses a contract `target`'s running version
- * offers, and whose peer binding for `target`'s app, the row the binding wrote, names `target` and
- * is not invalidated. Retiring `target` while one exists would leave that install bound to nothing.
+ * offers, and one of whose peer bindings names `target`, carries that contract and is not invalidated,
+ * whichever spelling of `target`'s app its row is under (#2252). Retiring `target` while one exists would leave that install bound to nothing.
+ * An install bound to a child scope of `target` counts too: archiving a parent archives its children.
  */
 export async function installsBoundTo(
-  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBinding'> },
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
   target: Scope,
 ): Promise<string[]> {
   if (!target.vertical) return [];
@@ -275,13 +282,53 @@ export async function installsBoundTo(
   const offered = Object.keys((await runningContractsOf(deps, target))?.offers ?? {});
   if (offered.length === 0) return [];
   const installs = await contractInstallsOf(deps, target.tenantId, LIVE_INSTALL_STATUSES);
+  const retiring = new Set([target.id, ...installs.filter((i) => i.scope.parentScopeId === target.id).map((i) => i.scope.id)]);
   const bound: string[] = [];
   for (const { scope, declared } of installs) {
-    if (scope.id === target.id || !Object.keys(declared.uses ?? {}).some((c) => offered.includes(c))) continue;
-    const held = await deps.admin.peerBinding(deps.actor, target.tenantId, scope.id, target.vertical);
-    if (held && !held.invalidated && held.targetScopeId === target.id) bound.push(scope.id);
+    const used = Object.keys(declared.uses ?? {}).filter((c) => offered.includes(c));
+    if (retiring.has(scope.id) || used.length === 0) continue;
+    const held = await contractsBoundTo(deps, scope, retiring);
+    if (used.some((c) => held.includes(c))) bound.push(scope.id);
   }
   return bound.sort();
+}
+
+/**
+ * The contracts `caller`'s live bindings to `targets` carry, the list each target's markers converge on. Read
+ * by the install a row names, never by the row's own name: an app registered as `<tenant>/<name>` is bound
+ * under that name or the bare one. A row with no contracts is a pick for calls, and binds none.
+ */
+async function contractsBoundTo(
+  deps: { readonly admin: Pick<HostAdmin, 'peerBindings'>; readonly actor: PlatformActorId },
+  caller: Scope,
+  targets: ReadonlySet<string>,
+): Promise<string[]> {
+  const rows = await deps.admin.peerBindings(deps.actor, caller.tenantId, caller.id);
+  return rows.filter((b) => !b.invalidated && targets.has(b.targetScopeId)).flatMap((b) => b.contracts ?? []);
+}
+
+/** A plugin's install and the install it is bound to, its host. */
+export interface PluginHost {
+  readonly scopeId: string;
+  readonly hostScopeId: string;
+}
+
+/**
+ * The tenant's plugin installs with the host each is bound to (D-84: an installed plugin is shown under
+ * its host). A plugin has one host, the install its live binding carries a contract for; one bound to
+ * nothing is left out, as is every app that is not a plugin, whatever it uses.
+ */
+export async function pluginHostsOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
+  tenantId: TenantId,
+): Promise<PluginHost[]> {
+  const plugins = (await contractInstallsOf(deps, tenantId, LIVE_INSTALL_STATUSES)).filter((i) => i.declared.plugin === true);
+  const held = await Promise.all(plugins.map(async ({ scope }) => {
+    const rows = await deps.admin.peerBindings(deps.actor, tenantId, scope.id);
+    const host = rows.find((b) => !b.invalidated && (b.contracts?.length ?? 0) > 0);
+    return host ? [{ scopeId: scope.id, hostScopeId: host.targetScopeId }] : [];
+  }));
+  return held.flat();
 }
 
 /** `installsBoundTo`, for a scope that may be a copy or already taken down: neither has an install bound to it. */
@@ -310,8 +357,8 @@ export interface BoundUseBreak {
 /**
  * App-contracts §6, the push check: the bound uses a new version of `slug` would break, offering
  * `offers`. A use is bound when an install's running version uses a contract an install of `slug`
- * offers today and its peer binding for that install's app names it, not invalidated, as the binding
- * wrote it and the retire guard reads it. It breaks when the new version no longer offers the contract,
+ * offers today and one of its peer bindings names that install and carries it, not invalidated, as the
+ * retire guard reads it. It breaks when the new version no longer offers the contract,
  * or offers it with a shape the use does not fit, and the version running now did fit it: a use that
  * already misfits is not this push's doing, and its own app's publisher is the one who can mend it, so
  * it never holds up the offering app. Every live, primary install of `slug` is judged, in
@@ -320,7 +367,7 @@ export interface BoundUseBreak {
  * other installs only where an install of `slug` offers something.
  */
 export async function boundUseBreaksOf(
-  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBinding'> },
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
   slug: string,
   offers: Readonly<Record<string, EmittedContractOffer>> | undefined,
 ): Promise<BoundUseBreak[]> {
@@ -358,9 +405,8 @@ export async function boundUseBreaksOf(
       for (const { scope, declared } of installs) {
         const used = Object.keys(declared.uses ?? {}).filter((c) => running[c] && useMisfits(declared.uses![c]!, running[c]).length === 0);
         if (scope.id === target.id || used.length === 0) continue;
-        const held = await deps.admin.peerBinding(deps.actor, tenantId, scope.id, target.vertical!);
-        if (!held || held.invalidated || held.targetScopeId !== target.id) continue;
-        for (const contract of used.sort()) {
+        const held = await contractsBoundTo(deps, scope, new Set([target.id]));
+        for (const contract of used.filter((x) => held.includes(x)).sort()) {
           const offer = offers?.[contract];
           const misfits = offer
             ? useMisfits(declared.uses![contract]!, offer).map((m) => `${m.path}: ${m.reason}`)

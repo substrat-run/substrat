@@ -883,6 +883,12 @@ export function scopeObjectsDueRows(sql: RedactionSql, input: { nowMs: number; r
  * that is not Cloudflare's 64-hex shape is refused.
  */
 export function recordScopeObjectRow(sql: RedactionSql, input: ScopeObjectReadInput): void {
+  recordScopeObjectIdRow(sql, input);
+  attributeScopeObjectCost(sql, input);
+}
+
+/** `recordScopeObjectRow`'s own rows: the id, or the failed attempt. */
+export function recordScopeObjectIdRow(sql: RedactionSql, input: ScopeObjectReadInput): void {
   const attemptedAt = new Date(input.attemptedAt).toISOString();
   if ('error' in input) {
     sql(
@@ -904,6 +910,11 @@ export function recordScopeObjectRow(sql: RedactionSql, input: ScopeObjectReadIn
     [input.objectId, input.scopeId, input.tenantId, input.script, input.vertical, input.kind, input.versionId, input.previewTag, attemptedAt],
   );
   sql('DELETE FROM _substrat_scope_object_reads WHERE scope_id = ? AND script = ?', [input.scopeId, input.script]);
+}
+
+/** Its other half: the cost days stored for an object before its scope was known. */
+export function attributeScopeObjectCost(sql: RedactionSql, input: ScopeObjectReadInput): void {
+  if ('error' in input) return;
   sql(
     `UPDATE _substrat_cost_days
         SET attribution = 'scope', scope_id = ?, tenant_id = ?, vertical = ?, kind = ?, version_id = ?, preview_tag = ?

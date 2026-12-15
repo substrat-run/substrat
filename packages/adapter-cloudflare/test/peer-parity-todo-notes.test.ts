@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { platformActorId, scopeId, tenantId, type PeerCaller, type ScopeId } from '@substrat-run/contracts';
+import { foldDependencies, platformActorId, scopeId, tenantId, type PeerCaller, type ScopeId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
 import { isPrimaryScope, ulid } from '@substrat-run/kernel';
 import todoPackage from '../../../demos/todo/package.json' with { type: 'json' };
@@ -19,7 +19,7 @@ import { warmDurableObject } from './do-warmup.js';
 
 /**
  * K-72's peer row on a LEGITIMATE pair: the two in-repo verticals that declare peer calls to each
- * other, `todo` and `notes` (`substrat.calls` both ways, read from their own package.json), pushed,
+ * other, `todo` and `notes` (each calls the other, read from its own package.json's `substrat.dependencies`), pushed,
  * served and installed in ONE tenant through the host's admin calls a push and an install make —
  * no row is written by hand — as live primary installs with no residency pin.
  *
@@ -46,9 +46,11 @@ import { warmDurableObject } from './do-warmup.js';
  */
 
 type Slug = 'todo' | 'notes';
+/** What each app calls, folded from its package.json as a push folds it (D-89: both write `substrat.dependencies`). */
+const callsOf = (substrat: { dependencies?: unknown }): string[] => (foldDependencies(substrat).calls ?? []) as string[];
 const declared: Record<Slug, { calls: string[] }> = {
-  todo: { calls: todoPackage.substrat.calls },
-  notes: { calls: notesPackage.substrat.calls },
+  todo: { calls: callsOf(todoPackage.substrat) },
+  notes: { calls: callsOf(notesPackage.substrat) },
 };
 
 const directory = () => env.ROUTES_CONTROL_PLANE.get(env.ROUTES_CONTROL_PLANE.idFromName('control-plane')) as unknown as {

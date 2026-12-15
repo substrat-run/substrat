@@ -349,6 +349,9 @@ an environment's scope is handed its own account's key by a reconcile of that sc
 plane's `ENVIRONMENT_OWN_CONNECTION_RECONCILE` on, that reconcile runs as soon as the account is stored,
 through the app's relay or a consent round (`reconcileEnvironmentOwnScope`): for that one scope, only
 while its reach is `own`, carrying what the provision route carries, and writing no provision receipt.
+An environment's script holds no owner record, because nothing installed the app there. So both
+reconciles name the scope as an environment's, and its deployment seats it ownerless with its own
+sealing keys where an install without a record is refused; no owner is made up or copied.
 The tenant's connections and an install's are never reconciled by it. With it off, the default, the
 reconcile is `substrat scope provision`. Microsoft 365's channel-file writes are the third:
 a Microsoft 365 connection is likewise an environment's own alone (`environmentOwned`), stored for the
@@ -685,6 +688,32 @@ through `/internal/configure`. The app implements `onReadPreviewConfig` beside
 `onConfigure` to read its per-scope settings. The flag is off when omitted; a secret setting
 cannot opt in. Other settings remain absent from the preview and use the new deployment's
 defaults. A clean-room preview has no parent settings to carry.
+
+A named environment also holds **connector recordings** (D-93): a scrubbed recording of a connector's
+calls per provider, in `app_environments.connector_recordings`, at most 128 KiB each and eight to an
+environment. Staff give one (`substrat environment connector-recording`, `PUT
+/verticals/:slug/environments/:name/connector-recordings/:provider`); whether the app's own builder may is
+open (#4482), and until then it is refused. One not marked `scrubbed` is refused,
+by the CLI and by the directory; one that is marked the directory scrubs again, so the mark is not taken on
+trust. The headers and bodies the connector sent are dropped, since a replay matches on method and URL alone
+(kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider, never the recording. Production holds none.
+
+A person who chooses `recorded-connections` as the environment's effects has its connector calls
+answered from those recordings, and none sent (D-93 Q4). Everything else is as with `own-connections`:
+the reach is `own`, so the same doors store, bind and dispatch. What differs is decided where a
+connection is opened. `openConnection` refuses a connection of such an environment unless the caller
+says it answers from a recording, and then hands it on with the recording (`recorded`), so a path that
+was never taught this fails instead of reaching the provider. A platform connector's `fetch` is then
+the kernel's `recordedConnectorFetch`; an app's own connector is sent the recording in the call, with no
+egress host admitted, and the app's host answers from it. An app deployed with a host from before this
+refuses the call, unread. Each call replays its recording from the start: a request is matched by method
+and scrubbed URL, answered in recorded order, the last answer again once they run out, and refused when the
+recording has no answer for it; the refusal names the method and the host, never the path, which may hold a
+credential. A credential given there is stored unchecked, since asking the provider about it would be a
+call, with only what the connector makes without one (a certificate's keypair), and no consent round is
+started. The choice is refused unless the control plane has
+`ENVIRONMENT_RECORDED_CONNECTIONS` on (the API's `environmentRecordedConnections`); leaving it never is.
+A control plane from before the choice reads the row as `none`, so a rollback leaves the environment inert.
 
 A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
 (`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A

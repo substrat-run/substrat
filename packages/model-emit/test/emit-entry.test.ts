@@ -97,7 +97,7 @@ describe('renderEntry', () => {
     expect(out).toContain("import { DOOR } from './door.js';");
     expect(out).toContain('export interface Env {');
     expect(out).toContain(
-      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens' | 'signUp'>;",
+      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'delegations' | 'refreshTokens' | 'signUp'>;",
     );
     // First in the literal: an option the entry writes after it wins, so the module adds and replaces nothing.
     expect(out).toContain('const door = workerDoor<Env>({\n  ...(DOOR satisfies EntryDoor),\n  directory: ');
@@ -136,9 +136,16 @@ describe('renderEntry', () => {
       ].join('\n'),
     );
     // A dependent owns no people, so its door module can name no invite or member verb: a compile error.
-    expect(out).toContain("| 'people' | 'refreshTokens' | 'signUp' | 'invites' | 'inviteLinks' | 'members'>;");
+    expect(out).toContain("| 'people' | 'delegations' | 'refreshTokens' | 'signUp' | 'invites' | 'inviteLinks' | 'members'>;");
     // No ttl declared is the door's ceiling, not a number written here.
     expect(renderEntry({ ...BASE, people: { master: 'todo', resolve: 'todo/resolve-person' } })).not.toContain('ttlSeconds');
+  });
+
+  it('hands an app that owns its people the delegations its modules declare (D-96)', () => {
+    expect(renderEntry(BASE)).not.toContain('delegations');
+    const out = renderEntry({ ...BASE, delegations: true });
+    expect(out).toContain('  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),\n});');
+    expect(() => renderEntry({ ...BASE, delegations: true, people: { master: 'todo', resolve: 'todo/resolve-person' } })).toThrow(/delegations:/);
   });
 
   it('asks the profile question where declared, and hands the scope class the read of its copy (K-63)', () => {
@@ -181,6 +188,12 @@ describe('renderEntry', () => {
     expect(renderEntry({ ...BASE, signUp: { role: 'member' } })).toContain("  signUp: { role: 'member' },\n});");
   });
 
+  it('opens sign-up only to whom the admits operation lets in, when declared (#4578)', () => {
+    expect(renderEntry({ ...BASE, signUp: { role: 'member', admits: 'todo/invited' } })).toContain(
+      "  // Open only to whom todo/invited admits: its refusal lets nobody in (#4578).\n  signUp: { role: 'member', admits: (scope) => scope.invoke('todo/invited') },\n});",
+    );
+  });
+
   it("names the setting each install opens or closes sign-up with, when declared (#3378)", () => {
     expect(renderEntry({ ...BASE, envSpec: true, signUp: { role: 'member', setting: 'SIGN_UP' } })).toContain(
       "  // Each install opens or closes it with its SIGN_UP setting: `open` (or no value) or `closed`.\n  signUp: { role: 'member', setting: 'SIGN_UP' },\n});",
@@ -221,6 +234,7 @@ describe('renderEntry', () => {
     ['a sign-up setting that is not a setting key', { envSpec: true, signUp: { role: 'member', setting: 'sign-up' } }, /"sign-up" is not a setting key/],
     ['a sign-up setting with no envSpec', { signUp: { role: 'member', setting: 'SIGN_UP' } }, /exports none/],
     ['a sign-up record that is not an operation', { signUp: { role: 'member', record: 'sign-up' } }, /signUp: "sign-up" is not an operation name/],
+    ['a sign-up admits that is not an operation', { signUp: { role: 'member', admits: 'invited' } }, /signUp: "invited" is not an operation name/],
     ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not an app slug/],
     ['a resolve that is not an operation', { people: { master: 'todo', resolve: 'resolve-person' } }, /is not an operation name/],
     ['a ttl above the K-63 ceiling', { people: { master: 'todo', resolve: 'todo/resolve-person', ttlSeconds: 301 } }, /ttlSeconds 301 .* 0 to 300/],

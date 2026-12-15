@@ -10,7 +10,7 @@
  *   as the decision and its admin row. Its id is also the claim's id, so every later step is keyed by
  *   it and a retry repeats a step rather than doubling it.
  * - `_substrat_directory_claims`, in the registry: one row per key that must be unique across every
- *   tenant (a tenant id, a tenant slug, a hostname). A claim is `leased` until its crossing confirms
+ *   tenant (`CLAIM_NAMESPACES`: a tenant id, a slug, a hostname, a connection id). A claim is `leased` until its crossing confirms
  *   it, `confirmed` after, and `tombstone` for a key that may never be claimed again (a reaped
  *   tenant's id).
  *
@@ -80,8 +80,12 @@ export const DIRECTORY_CROSSINGS_DDL = `
     ON _substrat_directory_crossings (owner, updated_at) WHERE state IN ('intent', 'claimed');
 `;
 
-/** What must be unique across every tenant, and so is claimed in the registry. */
-export const CLAIM_NAMESPACES = ['tenant-id', 'tenant-slug', 'hostname'] as const;
+/**
+ * What must be unique across every tenant, and so is claimed in the registry. The last two are what a
+ * message from outside names instead of a tenant: a provider's callback names a connection id, and mail
+ * names the minted tag of a receiving address. Their claim is how such a call finds its tenant.
+ */
+export const CLAIM_NAMESPACES = ['tenant-id', 'tenant-slug', 'hostname', 'connection', 'mail-address'] as const;
 export type ClaimNamespace = (typeof CLAIM_NAMESPACES)[number];
 
 /** The registry's owner name, and a tenant directory object's (the `owner` column, rfc §7.1). */
@@ -118,6 +122,11 @@ export interface ClaimInput {
   /** On a `tenant-id` claim: the jurisdiction of the tenant's directory object (K-7), fixed here. */
   jurisdiction?: string | null;
   leaseMs: number;
+  /**
+   * When a crossing whose key was already decided elsewhere was recorded (`decidedAt` below). It takes
+   * over a claim the same holder made before then, instead of being refused by it.
+   */
+  decidedAt?: string;
 }
 
 export type ClaimOutcome =
@@ -216,6 +225,10 @@ const leaseLive = (claim: ClaimRow, nowMs: number): boolean => claim.state !== '
  * Claim `key` for `holder`, keyed by the crossing's id. Refuses a key another crossing holds
  * (confirmed, or leased and still live) and a tombstone. A repeated claim with the same id answers
  * the same claim (a lease that ran out meanwhile is leased afresh, since nobody superseded it).
+ * A claim naming `decidedAt` moves an older claim of its own holder to itself, confirmed or leased as
+ * it stands: an object restored from an export records a binding's crossing anew (D-78), and the claim
+ * must carry the id that binding's removal will release. Never the other way round: a late run of the
+ * older crossing was recorded before the claim it finds.
  * Run it inside the registry's transaction.
  */
 export function claimIn(sql: SwitchSql, input: ClaimInput & { nowMs: number }): ClaimOutcome {
@@ -234,7 +247,14 @@ export function claimIn(sql: SwitchSql, input: ClaimInput & { nowMs: number }): 
       );
       return { ok: true, claim: readClaimIn(sql, input.namespace, input.key)! };
     }
-    if (leaseLive(existing, input.nowMs)) return { ok: false, reason: 'held', holder: existing.holder };
+    if (leaseLive(existing, input.nowMs)) {
+      if (existing.holder !== input.holder || input.decidedAt === undefined || input.decidedAt <= existing.claimedAt) return { ok: false, reason: 'held', holder: existing.holder };
+      sql.run(
+        `UPDATE _substrat_directory_claims SET claim_id = ?, scope_id = ?, claimed_at = ?, lease_until = CASE state WHEN 'leased' THEN ? END WHERE namespace = ? AND claim_key = ?`,
+        input.claimId, input.scopeId ?? null, now, leaseUntil, input.namespace, input.key,
+      );
+      return { ok: true, claim: readClaimIn(sql, input.namespace, input.key)! };
+    }
     // An expired lease of another crossing: superseded. Its confirm will refuse.
     sql.run(`DELETE FROM _substrat_directory_claims WHERE namespace = ? AND claim_key = ?`, input.namespace, input.key);
   }
@@ -410,6 +430,9 @@ export interface DirectoryObjects {
   complete(ledger: CrossingLedgerPort, crossingId: string): Promise<CrossingRow>;
 }
 
+/** The dual-write's crossings (`mirror-…`) copy what the directory decided; any other one is the decision itself. */
+const decidedAt = (crossing: CrossingRow): string | undefined => (crossing.kind.startsWith('mirror-') ? crossing.createdAt : undefined);
+
 const refusalText = (r: Exclude<ClaimOutcome, { ok: true }>): string => (r.reason === 'held' ? `held by ${r.holder}` : `tombstone of ${r.holder}`);
 
 /**
@@ -424,7 +447,7 @@ export async function runCrossing(ledger: CrossingLedgerPort, claims: DirectoryC
   if (crossing.state === 'intent') {
     const claimed = await claims.claim({
       namespace: crossing.namespace, key: crossing.claimKey, claimId: crossing.crossingId, holder: crossing.holder,
-      scopeId: crossing.scopeId, jurisdiction: crossing.jurisdiction, leaseMs: crossing.leaseMs,
+      scopeId: crossing.scopeId, jurisdiction: crossing.jurisdiction, leaseMs: crossing.leaseMs, decidedAt: decidedAt(crossing),
     });
     if (!claimed.ok) {
       await ledger.settleCrossing(crossingId, { state: 'failed', outcome: refusalText(claimed) });
@@ -452,7 +475,7 @@ export function runCrossingSync(sql: SwitchSql, owner: string, crossingId: strin
   if (crossing.state === 'intent') {
     const claimed = claimIn(sql, {
       namespace: crossing.namespace, key: crossing.claimKey, claimId: crossing.crossingId, holder: crossing.holder,
-      scopeId: crossing.scopeId, jurisdiction: crossing.jurisdiction, leaseMs: crossing.leaseMs, nowMs,
+      scopeId: crossing.scopeId, jurisdiction: crossing.jurisdiction, leaseMs: crossing.leaseMs, decidedAt: decidedAt(crossing), nowMs,
     });
     if (!claimed.ok) {
       settleCrossingIn(sql, owner, crossingId, { state: 'failed', outcome: refusalText(claimed), nowMs });
