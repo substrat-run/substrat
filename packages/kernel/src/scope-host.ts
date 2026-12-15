@@ -17,6 +17,7 @@ import type {
   ExportedBatch,
   ImportBatch,
   ImportedEvent,
+  WithheldImport,
   ImportResult,
   ImportState,
   ImportCursorMove,
@@ -245,12 +246,13 @@ import type {
   ScopedConnectorConnection,
 } from './connector-transport.js';
 import type { TelemetryPruneReport } from './retention.js';
-import type { LiveReadSurface } from './live-read.js';
+import type { LiveReadSurface, LiveUpgradeRequest } from './live-read.js';
+import type { ReadTable } from './read-signals.js';
 import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type PersonProfile, type ScopeSignIn, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type PersonProfile, type ProcessRunStatus, type ScopeSignIn, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -1144,6 +1146,13 @@ export interface InvokeOptions {
    * entitlement refusal, say) — read that as "not recorded", where `0` is a fact.
    */
   readonly onLogLines?: (count: number) => void;
+  /**
+   * D-90 (`waits`): fired once per process run the call started or joined (`ctx.jobs.start` on a
+   * process job), after it COMMITS. What a route declared to wait reads to find the run it waits
+   * for. Never fired for a rolled-back call or a replay, which started nothing. Not fired by a host
+   * that predates it, which a route reads as "started nothing".
+   */
+  readonly onProcessStarted?: (started: { job: string; runId: string }) => void;
 }
 
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */
@@ -1226,6 +1235,21 @@ export interface ScopeStub {
    * every other door's stub and on one a vertical implements itself; a caller then uses `invoke`.
    */
   readTogether?(reads: readonly TogetherRead[], options?: ReadTogetherOptions): Promise<TogetherAnswer[]>;
+  /**
+   * Open the signal socket of `GET /api/reads` (#4361 row 6, `read-signals.ts`): answer the upgrade
+   * with the runtime's own response, a 101 or a refusal to return as it is. `table` is the reads the
+   * page may watch on it. Present only on a host that holds sockets, and only on a stub minted for a
+   * person acting as themselves: an impersonated or a delegated one polls.
+   */
+  watchReads?(request: LiveUpgradeRequest, table: ReadTable): Promise<unknown>;
+  /**
+   * A process run's status, for the person following it (D-90): the kernel's `processRunStatusFor`
+   * over this scope. `null` when the run is not theirs to read, as when it does not exist.
+   *
+   * Present only on a stub minted for a person acting as themselves: not an impersonation session's,
+   * not a delegated one's, since a process is started by neither. Absent on every other door's stub.
+   */
+  runStatus?(runId: string): Promise<ProcessRunStatus | null>;
 }
 
 /**
@@ -1415,6 +1439,21 @@ export type ConsumerHandler = (ctx: OperationContext, event: DomainEvent) => voi
  * code, and the version you declared is the only one you will be handed.
  */
 export type ImportHandler = (ctx: OperationContext, event: ImportedEvent) => void | Promise<void>;
+
+/**
+ * What a module hears when an event it imports was withheld on the way (K-75, #4511): about a person,
+ * classified, of another version, past the hop cap, or undecodable. Registered under
+ * `ModuleRegistration.withheld`, keyed by the producing app's slug, and called for every withheld
+ * event of a type the module imports from it. The event is named and not carried: its id, type,
+ * entity and reason, never a payload.
+ *
+ * It runs as an import handler does, as the producer's peer, in one transaction with the event's
+ * journal row, which stays the dead letter it always was: the content did not arrive. Once journaled
+ * it is not called again for that event. If it throws, nothing it wrote stays and the dead letter
+ * says so. A module that keeps a copy of another app's entity marks the entity to be read again,
+ * because a withheld event that was the entity's last is followed by nothing that would say so.
+ */
+export type WithheldHandler = (ctx: OperationContext, event: WithheldImport) => void | Promise<void>;
 
 /**
  * One membership change for `HostAdmin.applyMembership` (#1184): a TENANT-level role assigned
@@ -2009,6 +2048,12 @@ export interface ModuleRegistration<C extends readonly EventContract[] = []> {
    * reads this map, so it cannot wire an import in as a local consumer of the same type name.
    */
   imports?: Record<string, Record<string, ImportHandler>>;
+  /**
+   * K-75 (#4511): producer slug → what this module does when an event it imports from that app was
+   * withheld (`WithheldHandler`). A slug it imports nothing from is refused at registration. Absent:
+   * a withheld event is a dead letter and nothing more, as before.
+   */
+  withheld?: Record<string, WithheldHandler>;
   /**
    * Named guard predicates this module contributes to the host — the code half
    * of `manifest.guards`. Names are module-namespaced like operations
@@ -2626,6 +2671,10 @@ export interface HostAdmin {
    * declared as another driver (#2286): see `verticalScopeStores`.
    */
   publishVersion(actor: PlatformActorId, input: StoredVersionInput): Promise<void>;
+  /** Bounded owned deployments. Null asks the caller to use the individual reads. */
+  deploymentPage?(actor: PlatformActorId, owner: TenantId, cursor: string, limit: number): Promise<import('./deployment-page.js').DeploymentPage | null>;
+  /** Count and newest recorded repository across all pushes, independent of the page. */
+  versionSummary(actor: PlatformActorId, verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   /** Ordered by id (ULID = publish order), `asc` unless `page.order` says otherwise. */
   listVersions(
     actor: PlatformActorId,
@@ -4841,10 +4890,15 @@ export interface HostAdmin {
    * one (it returns the session as it stands), because "stop that session" must
    * not fail because somebody else already did. Never deletes the row: a session
    * that once existed is why some rows carry the stamp they do (K-21).
+   *
+   * `of` names the session's tenant (K-68), for a caller that has it: a hosted directory reads the
+   * session where that tenant's records are kept rather than looking it up by id. A session of another
+   * tenant is then unknown, as an id that names none is.
    */
   endImpersonation(
     actor: PlatformActorId,
     session: ImpersonationSessionId,
+    of?: { tenantId: TenantId },
   ): Promise<ImpersonationSession>;
 
   /**
@@ -5641,6 +5695,12 @@ export interface HostAdmin {
    * cannot be written.
    */
   recordCopyMark(actor: PlatformActorId, entry: CopyMarkAudit): Promise<void>;
+
+  /** Hosted source read issued to one dashboard principal. Never accept repository credentials here. */
+  recordProjectClone?(actor: PlatformActorId, entry: {
+    tenantId: TenantId; principal: string; slug: string; projectId: string;
+    operationId: string; phase: 'intent' | 'applied';
+  }): Promise<void>;
 
   /**
    * Record one pass of the platform's orphan-attachment sweep over one scope (#2314) on the admin

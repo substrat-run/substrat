@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/adapter-cloudflare",
-  "version": "0.262.0",
+  "version": "0.267.0",
   "description": "Cloudflare Durable-Object scope host (D-14): DO-per-scope, real kernel semantics on Workers",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -52,6 +52,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/app-client": "workspace:^",
     "@substrat-run/attachment-extractors": "workspace:^",
     "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
@@ -60,6 +61,7 @@
     "@substrat-run/vertical-auth": "workspace:^",
     "@substrat-run/vertical-host": "workspace:^",
     "hono": "catalog:",
+    "superjson": "2.2.6",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"

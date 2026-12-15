@@ -1,6 +1,7 @@
 import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
+import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
@@ -54,7 +55,6 @@ import {
   type FindingRuleInput,
   type FindingStatusInput,
   sweepRunEntry,
-  FRESHNESS_HEARTBEAT_MINUTES,
   sweepRunsPayload,
   modelUsageEntry,
   type AttachmentRecord,
@@ -247,6 +247,7 @@ import {
   type CapabilityRecord,
   type MintedCapability,
   type PrincipalId,
+  type ProcessRunStatus,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -407,6 +408,10 @@ import {
   requiredEntitlementFor,
   assertReadsTogether,
   READ_TOGETHER_LIMITS,
+  readTableSchema,
+  type LiveUpgradeRequest,
+  type ReadShape,
+  type ReadTable,
   type ReadTogetherOptions,
   type TogetherAnswer,
   type TogetherRead,
@@ -432,6 +437,7 @@ import {
   // #2993 part 3: the modules (and seats) a scope of each declared type has.
   HOME_SCOPE_TYPE,
   ownerRoleOfScopeType,
+  scopeTypeRoleRefusal,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRuns,
@@ -549,6 +555,7 @@ import {
   runDueJobRuns,
   SYSTEM_DOOR_WAIT,
   startJobRun,
+  assertWaitsNameProcesses,
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
   type ProcessPass,
@@ -796,6 +803,10 @@ import {
   encodeLiveWithin,
   liveRefusalStatus,
   liveWithinOf,
+  READS_EMAIL_HEADER,
+  READS_SOCKET_PATH,
+  READS_TABLE_HEADER,
+  toHeaderText,
 } from './live-reads.js';
 import { tenantStoreDatabaseName, type D1TenantStores } from './d1.js';
 import { blobStoreBucketName, r2TenantBlobStore, workerdSha256, type R2BlobStores } from './r2.js';
@@ -1288,6 +1299,8 @@ export interface ControlPlaneStub {
   readVersionMigrations(
     id: string,
   ): Promise<{ verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined>;
+  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null): Promise<import('@substrat-run/kernel').DeploymentPage | null>;
+  versionSummary(verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]>;
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
   admitVersion(id: string, audit: AdminEntry, review?: { digest: string }): Promise<void>;
@@ -1860,7 +1873,9 @@ interface ScopeStubRpc {
   pendingExecutorDeliveries(
     deliveryId: string,
     eventType: string,
-  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[] }>;
+    /** K-69: a pass leaving the scope's retries to its alarm; the scope then answers first attempts only, saying so (`retriesOnAlarm`). */
+    leaveRetries?: boolean,
+  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true }>;
   recordExecutorAttempt(
     eventId: string,
     deliveryId: string,
@@ -2074,6 +2089,8 @@ interface ScopeStubRpc {
      * Advisory, like `emitted`: an older DO omits it and the invocation line reads "not recorded".
      */
     logLines?: number;
+    /** D-90: the process runs the call started, when `onProcessStarted` asked. An older DO omits it. */
+    jobsStarted?: { job: string; runId: string }[];
   }>;
   /** Trade a capability secret for a session or a principal (#1672) — the kernel's
    *  `exchangeCapability`, run in this scope's own storage. */
@@ -2202,6 +2219,8 @@ interface ScopeStubRpc {
   peerGrantsStatus(): Promise<PeerGrantsRow[]>;
   /** #3360: the checker's `holdings` for a principal, inside the scope's queue; null when it cannot answer. */
   principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null>;
+  /** D-90: a process run's status, as the person (`processRunStatusFor`), or null. */
+  processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
   /** `grantToSystem`'s scope-level write (#1666): `false`, and nothing written, while the
    *  module's schedule kill switch is off on this scope. */
   writeSystemGrant(moduleId: string, relation: string, object: string, expiresAt: string | null): Promise<boolean>;
@@ -2236,6 +2255,13 @@ interface ScopeStubRpc {
   freshnessProbe(
     types: string[],
   ): Promise<Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }>>;
+  /** K-69: `freshnessProbe`, unless the scope takes the checks onto its alarm with these windows (hours per type). */
+  freshnessByAlarm(
+    windows: Record<string, number>,
+  ): Promise<
+    | { byAlarm: true }
+    | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
+  >;
   /** Write one `_substrat_schedule_state` row (#383) — `unit` is either a schedule
    *  operation (`module/verb`: when it ran, how it ended) or a freshness key
    *  (`freshness:<eventType>`: when the verdict was recorded, and what it was).
@@ -4441,6 +4467,8 @@ export class CloudflareScopeHost implements ScopeHost {
     invocationId: string | null,
     /** #1184: what each attempt did, for the emitting call's `onExecutorOutcomes`. */
     outcomes?: ExecutorOutcome[],
+    /** K-69: the pass leaves this scope's retries to its alarm where the scope agrees (`drainDue`). */
+    alarmRunsRetries = false,
   ): Promise<ExecutorDrainReport> {
     const report: ExecutorDrainReport = {
       attempted: 0,
@@ -4454,7 +4482,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // attempt runs — the DO only journals it.
     const lines = asyncLinePass();
     try {
-      await this.drainExecutorsPass(tenantId, scopeId, invocationId, report, lines, outcomes);
+      await this.drainExecutorsPass(tenantId, scopeId, invocationId, report, lines, outcomes, alarmRunsRetries);
     } finally {
       lines.end();
     }
@@ -4468,6 +4496,7 @@ export class CloudflareScopeHost implements ScopeHost {
     report: ExecutorDrainReport,
     lines: AsyncLinePass,
     outcomes: ExecutorOutcome[] | undefined,
+    alarmRunsRetries = false,
   ): Promise<void> {
     const stub = this.scopeStub(scopeId);
     const scope = this.executorScope(tenantId, scopeId);
@@ -4490,7 +4519,9 @@ export class CloudflareScopeHost implements ScopeHost {
     drain: for (const [id, executor] of this.executors) {
       if (roomFull && executor.kind === 'connector' && this.cpLess) continue;
       const deliveryId = `executor:${id}`;
-      const { events, undecodable } = await stub.pendingExecutorDeliveries(deliveryId, executor.eventType);
+      // K-69: with `alarmRunsRetries`, the scope reads first attempts only where its alarm drains its
+      // retries (`retriesOnAlarm` in the answer); the scope decides, so this drain asks no more of it.
+      const { events, undecodable } = await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries);
       // #1636: an event the DO could not decode is dead-lettered for this executor at once,
       // and its handler never sees it. Terminal on the FIRST failure, unlike a handler's:
       // the decode is pure, so a retry cannot succeed. The rows behind it are delivered
@@ -4629,7 +4660,16 @@ export class CloudflareScopeHost implements ScopeHost {
     }
   }
 
-  async drainDue(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDrainReport> {
+  async drainDue(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    /**
+     * K-69: a sweeper's pass that leaves the scope's executor retries to the scope's alarm, where
+     * the scope agrees (its `pendingExecutorDeliveries`); then this drain runs first attempts only. Absent, it
+     * drains every due delivery, as before: a scope's own alarm, and an older sweeper, ask that way.
+     */
+    options?: { readonly alarmRunsRetries?: true },
+  ): Promise<ExecutorDrainReport> {
     // Same lifecycle gate `getScope` applies (K-3): a suspended or archived scope
     // does not get its effects driven either.
     await this.assertLive(tenantId, scopeId, 'drainDue');
@@ -4637,7 +4677,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // #1525: null, and honestly so — a sweep is not a call. An attempt this pass makes
     // records no invocation, which is what distinguishes it from the first attempt the
     // emitting operation's own tail made.
-    return this.drainExecutors(tenantId, scopeId, null);
+    return this.drainExecutors(tenantId, scopeId, null, undefined, options?.alarmRunsRetries === true);
   }
 
   registerJob(
@@ -6142,6 +6182,8 @@ export class CloudflareScopeHost implements ScopeHost {
     moduleErasurePlan(registration);
     // D-85: the module's jobs, refused here as the scope object refuses them (a name taken, an undeclared key).
     const jobs = declaredJobsOf([...this.jobDeclarers, { manifest, jobs: registration.jobs }]);
+    // D-90: an operation declared to wait names a process of its own module.
+    assertWaitsNameProcesses(manifest.id, registration.operations, registration.jobs);
     const migrations = registration.migrations ?? [];
     const seen = new Set<string>();
     for (const m of migrations) {
@@ -6182,7 +6224,7 @@ export class CloudflareScopeHost implements ScopeHost {
       manifest.schedules,
     );
     // #1705: after the checks above, so a refused module leaves nothing registered here.
-    this.crossVertical.register(manifest, registration.imports);
+    this.crossVertical.register(manifest, registration.imports, registration.withheld);
     this.moduleIds.add(manifest.id);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
     this.declaredJobs = jobs;
@@ -8635,7 +8677,17 @@ export class CloudflareScopeHost implements ScopeHost {
    * any registered module's id as the entry ticket. NOT gated on the system
    * grant — see the kernel interface doc.
    */
-  async checkFreshness(moduleId: ModuleId, tenantId: TenantId, scopeId: ScopeId): Promise<FreshnessReport> {
+  async checkFreshness(
+    moduleId: ModuleId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    /**
+     * K-69: a sweeper's pass that leaves the scope's freshness checks to its alarm, where the scope
+     * agrees (`freshnessByAlarm`); then this pass records nothing. Absent, it judges as before: the
+     * scope's own alarm, and an older sweeper, ask that way.
+     */
+    options?: { readonly alarmRunsFreshness?: true },
+  ): Promise<FreshnessReport> {
     const report: FreshnessReport = { checks: [] };
     if (!this.moduleIds.has(moduleId)) return report;
     if (!this.cpLess) {
@@ -8658,21 +8710,22 @@ export class CloudflareScopeHost implements ScopeHost {
       }
     }
     if (windows.size === 0) return report;
-    const probe = await stub.freshnessProbe([...windows.keys()]);
+    // K-69: in the same one round trip, the scope may take the checks onto its alarm, with the
+    // windows this host judges by; then the pass records nothing.
+    let probe: Awaited<ReturnType<ScopeStubRpc['freshnessProbe']>>;
+    if (options?.alarmRunsFreshness) {
+      const taken = await stub.freshnessByAlarm(Object.fromEntries(windows));
+      if ('byAlarm' in taken) return report;
+      probe = taken.probe;
+    } else {
+      probe = await stub.freshnessProbe([...windows.keys()]);
+    }
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
     for (const [eventType, withinHours] of windows) {
       const p = probe[eventType] ?? { observedAt: null, stateAt: null, stateOutcome: null };
-      const outcome: FreshnessReport['checks'][number]['outcome'] =
-        p.observedAt === null
-          ? 'skipped' // never observed — the never-run analogue, not a failure
-          : now - Date.parse(p.observedAt) <= withinHours * 3_600_000
-            ? 'ok'
-            : 'failed';
-      const changed = p.stateOutcome !== outcome;
-      const heartbeatDue =
-        p.stateAt === null || now - Date.parse(p.stateAt) > FRESHNESS_HEARTBEAT_MINUTES * 60_000;
-      if (!changed && !heartbeatDue) continue;
+      const outcome = freshnessOutcome(p.observedAt, withinHours, now);
+      if (!freshnessRecordDue(outcome, p.stateOutcome, p.stateAt, now)) continue;
       // #1288: 'freshness', said rather than inferred from the key's prefix.
       await stub.recordScheduleRun(`freshness:${eventType}`, nowIso, outcome, 'freshness');
       report.checks.push({ eventType, outcome, observedAt: p.observedAt, withinHours });
@@ -9001,6 +9054,11 @@ export class CloudflareScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // D-90: a person following a process they may read, acting as themselves: neither an
+      // impersonation session nor a delegated call starts one (`process_start_not_own`).
+      ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
+        ? { runStatus: (runId: string) => stub.processRunStatus(principal, tenantId, scopeId, runId) }
+        : {}),
       ...(principal !== undefined && processPass === undefined
         ? {
             readTogether: async (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions): Promise<TogetherAnswer[]> => {
@@ -9037,9 +9095,18 @@ export class CloudflareScopeHost implements ScopeHost {
               return reads.map((r): TogetherAnswer => {
                 const answer = byId.get(r.id);
                 if (!answer) return { id: r.id, error: refused.get(r.operation) };
-                return 'failure' in answer ? { id: r.id, error: fromWireFailure(answer.failure) } : answer;
+                return 'failure' in answer
+                  ? { id: r.id, error: fromWireFailure(answer.failure), ...(answer.token === undefined ? {} : { token: answer.token }) }
+                  : answer;
               });
             },
+          }
+        : {}),
+      // #4361 row 6: a person acting as themselves. Impersonated, delegated and peer stubs poll.
+      ...(principal !== undefined && processPass === undefined && sessionId === undefined && delegation === undefined && door === undefined
+        ? {
+            watchReads: (request: LiveUpgradeRequest, table: ReadTable) =>
+              this.watchReads(request as Request, table, principal, tenantId, scopeId, verifiedEmail),
           }
         : {}),
       invoke: async <O, I>(
@@ -9236,6 +9303,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (envelope.concurrency) invokeOptions?.onEntityVersion?.(envelope.concurrency.version);
         if (envelope.idempotency?.replayed) invokeOptions?.onIdempotentReplay?.();
         if (envelope.emitted) invokeOptions?.onEmitted?.(envelope.emitted);
+        for (const started of envelope.jobsStarted ?? []) invokeOptions?.onProcessStarted?.(started);
         if (executorOutcomes && session?.mode !== 'read-only' && !envelope.idempotency?.replayed) {
           invokeOptions?.onExecutorOutcomes?.(executorOutcomes);
         }
@@ -10857,6 +10925,13 @@ export class CloudflareScopeHost implements ScopeHost {
         const stores = await this.directory('verticalScopeStores', verticalSlug);
         await this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
+      },
+      deploymentPage: async (actor, owner, cursor, limit) =>
+        this.cp.deploymentPage(owner, cursor, limit, actor, this.onBehalfOf),
+      versionSummary: async (actor, verticalSlug) => {
+        const summary = await this.cp.versionSummary(verticalSlug);
+        await this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);
+        return summary;
       },
       listVersions: async (actor, verticalSlug: string, page) => {
         const rows = await this.cp.listVersions(verticalSlug, page);
@@ -12710,8 +12785,10 @@ export class CloudflareScopeHost implements ScopeHost {
       endImpersonation: async (
         actor: PlatformActorId,
         id: ImpersonationSessionId,
+        of?: { tenantId: TenantId },
       ): Promise<ImpersonationSession> => {
-        const row = await this.cp.readImpersonation(String(id));
+        // K-68: named, the read goes where that tenant's sessions are kept; unnamed, the directory looks it up.
+        const row = await this.cp.readImpersonation(String(id), of?.tenantId);
         if (!row) throw new ImpersonationRefused(`unknown impersonation session: ${id}`);
         const before = mapImpersonationRow(row);
         // Idempotent: "stop that session" must not fail because somebody else
@@ -13293,6 +13370,9 @@ export class CloudflareScopeHost implements ScopeHost {
       // promise, which is callable (for pipelining) where `Promise<boolean>` is not (#2131).
       settleUnrecordedOutcome: async (actor, input) =>
         this.cp.settleUnrecordedOutcome({ actor, intentId: input.intentId, error: input.error }),
+      recordProjectClone: async (actor, { tenantId, principal, slug, projectId, operationId, phase }) => {
+        await this.recordAdmin(actor, 'issueProjectClone', { tenantId }, null, { principal, slug, projectId, operationId, phase });
+      },
       /** #2005: one change to a scope's copy marker, written around the vertical's own change. */
       recordCopyMark: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = copyMarkAudit.parse(entry);
@@ -14998,6 +15078,49 @@ export class CloudflareScopeHost implements ScopeHost {
     },
   };
 
+  /**
+   * The signal socket of `GET /api/reads` for one person (#4361 row 6, RFC live-client §4): the same
+   * gates as `liveReads.subscribe`, then the object's own door. A read whose module needs an
+   * entitlement the tenant does not hold is left off the table, as the batch refuses it here; the
+   * object checks its own projection of the rest on every run, as it does for an ask.
+   */
+  private async watchReads(
+    request: Request,
+    table: ReadTable,
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    verifiedEmail: string | null,
+  ): Promise<Response> {
+    if (!isUpgradeRequest(request)) return liveRefusalStatus(426, 'signals for reads are a WebSocket surface', 'not-an-upgrade');
+    if (isOrangeToOrange(request)) {
+      return liveRefusalStatus(501, 'signals for reads cannot cross a proxied customer zone; poll instead', 'poll');
+    }
+    await this.assertLive(tenantId, scopeId, 'subscribe');
+    await this.migrateAndRecord(tenantId, scopeId);
+    const held = new Map<string, boolean>();
+    const shapes: Record<string, ReadShape> = {};
+    for (const [operation, shape] of Object.entries(readTableSchema.parse(table))) {
+      const { entitlement: _fromApp, ...rest } = shape;
+      const key = requiredEntitlementFor(operation, this.operationEntitlement.get(operation), undefined);
+      if (key !== undefined) {
+        if (!held.has(key)) held.set(key, await this.cp.tenantHoldsEntitlement(tenantId, key));
+        if (!held.get(key)) continue;
+      }
+      shapes[operation] = { ...rest, ...(key === undefined ? {} : { entitlement: key }) };
+    }
+    const headers = new Headers(request.headers);
+    headers.set(LIVE_PRINCIPAL_HEADER, principal);
+    headers.set(LIVE_TENANT_HEADER, tenantId);
+    headers.set(LIVE_SCOPE_HEADER, scopeId);
+    headers.set(READS_TABLE_HEADER, toHeaderText(JSON.stringify(shapes)));
+    if (verifiedEmail !== null) headers.set(READS_EMAIL_HEADER, toHeaderText(verifiedEmail));
+    else headers.delete(READS_EMAIL_HEADER);
+    for (const name of [LIVE_WITHIN_HEADER, LIVE_EXPIRES_HEADER]) headers.delete(name);
+    const stub = this.scopeStub(scopeId) as unknown as { fetch(request: Request): Promise<Response> };
+    return stub.fetch(new Request(new URL(READS_SOCKET_PATH, 'https://scope.substrat.internal'), { method: 'GET', headers }));
+  }
+
   // -- scope-local projection (docs/architecture/scope-local-permissions.md, Phase 2) --
   // The write side of the local reader (Phase 1): after any tenant-level change,
   // the coordinator PROJECTS the tenant's current roles + tenant-level tuples into
@@ -15888,6 +16011,16 @@ export class CloudflareScopeHost implements ScopeHost {
   async ownerRoleOf(scopeId: ScopeId, fallback: string): Promise<string> {
     if (!this.scopeTypePlan.declared) return fallback;
     return ownerRoleOfScopeType(this.scopeTypePlan, await this.scopeTypeAt(scopeId), fallback);
+  }
+
+  /**
+   * #2993: whether `roleKey` exists on `scopeId`'s type (`scopeTypeRoleRefusal` refuses nothing), so a
+   * caller seating a list of roles (a vertical's service accounts) seats only these. A host that
+   * declares no types asks the scope nothing.
+   */
+  async scopeTypeHasRole(scopeId: ScopeId, roleKey: string): Promise<boolean> {
+    if (!this.scopeTypePlan.declared) return true;
+    return scopeTypeRoleRefusal(this.scopeTypePlan, await this.scopeTypeAt(scopeId), roleKey) === null;
   }
 
   /**

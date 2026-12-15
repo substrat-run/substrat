@@ -45,6 +45,8 @@ interface DirectoryShape {
   recorded?: unknown;
   /** D-96 (#3436): answer `asks: 'person'`, as the directory does only for a call asked as serving. */
   asks?: true;
+  /** D-96: the registry says one owner holds the caller's app and the target's. */
+  oneOwner?: true;
 }
 
 /** A control-plane namespace answering one `peerCallTarget`, recording what it was asked. */
@@ -91,6 +93,7 @@ function directory(shape: DirectoryShape = {}) {
           // As the directory does: only to a router that asked.
           ...(opts?.recorded === true && shape.recorded !== undefined ? { recorded: JSON.stringify(shape.recorded) } : {}),
           ...(shape.asks ? { asks: 'person' } : {}),
+          ...(shape.oneOwner ? { oneOwner: true } : {}),
         };
       },
     }),
@@ -233,6 +236,18 @@ describe('a synchronous call is held to queries behind PEER_CALLS_QUERY_ONLY (D-
     const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ...env }).invoke(caller(), request(over), context);
     expect(outcome).toMatchObject({ ok: true });
     expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-hold')).toBe(mark);
+  });
+});
+
+describe('a call for a person between two apps of one owner is marked so, and no other (D-96)', () => {
+  it.each([
+    ['one owner, a person’s token', { oneOwner: true } as const, { onBehalf: { token: 't' } }, 'one'],
+    ['one owner, a call made as the app', { oneOwner: true } as const, {}, null],
+    ['not one owner, a person’s token', {}, { onBehalf: { token: 't' } }, null],
+  ])('%s', async (_name, shape, over, mark) => {
+    const d = dispatch();
+    expect(await entrypoint({ CONTROL_PLANE: directory(shape), DISPATCH: d as never }).invoke(caller(), request(over))).toMatchObject({ ok: true });
+    expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-owner')).toBe(mark);
   });
 });
 

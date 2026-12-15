@@ -113,7 +113,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `apps/vertical-egress` | The egress hop a vertical's outbound call takes (D-46) | private |
 | `apps/social-relay` | The platform's social sign-in relay — one OAuth client per upstream (Google, GitHub, Apple), held where no tenant can reach it, behind one OIDC issuer per provider (#1544) | private |
 | `apps/docs` | Docs site | private |
-| `examples/external-vertical` | A vertical built from PUBLISHED packages — deliberately **not** a workspace member, so it proves an npm install works | not a member |
+| `examples/environment-effects` | A test fixture pushed to TEST by hand (D-83, #3530), installed from npm — not an example to copy | not a member |
 | `spikes/*` | What a spike found — one file each, naming the commit that holds the experiment's code, which is not kept (D-82) | not published |
 
 ## Commands
@@ -807,6 +807,14 @@ every export of an entry as an entrypoint, so one exported constant stops `wrang
 accepts the bundle and no suite runs a module as an entry. It imports each bundled entry inside workerd and
 reads what every export is. Declare a value another module needs outside the entry
 (`apps/control-plane/src/constants.ts`), #3495),
+`lint:worker-startup` (`tools/worker-startup.mjs`: the dashboard's, the control plane's, the router's and meridian's bundles, as
+`wrangler deploy` and `substrat push` build them, imported in Node, and the heap each module scope
+leaves allocated held to a budget. Cloudflare refuses a Worker whose startup takes too much CPU
+(validation 10021), nothing else runs a bundle that way, and CPU time is not steady enough in CI to
+gate on, so the heap stands in for it: building schemas is most of a startup, and the collector's
+share grows with what they allocate. Release 0.262's uploads of the dashboard and meridian were refused
+at 84 and 77 MB, and the control plane's TEST deploy after it at 96 MB; zod 4.6 brought them to 36, 47
+and 44 MB. A worker grown near the limit joins its `WORKERS` table),
 `lint:publish-manifests` (`tools/publish-manifests.mjs`: the package.json each public package
 SHIPS — read out of the tarball `pnpm pack` writes, not the source file, because `pnpm publish`
 rewrites `workspace:` and `catalog:` at pack time — names no specifier npm cannot resolve, only

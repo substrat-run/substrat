@@ -79,6 +79,8 @@ export {
 } from './store-actor.js';
 export * from './scope-store-proof.js';
 export * from './routing.js';
+export * from './fleet-region.js';
+export * from './fleet-directory.js';
 export * from './invocation-record.js';
 export * from './wire-headers.js';
 export * from './hostnames.js';
@@ -128,6 +130,7 @@ export * from './relay-caller.js';
 export * from './errors.js';
 export * from './rate-limit.js';
 export * from './platform-request.js';
+export * from './declared-wait.js';
 export * from './denial.js';
 export * from './refusal.js';
 export * from './manifest.js';

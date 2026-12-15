@@ -58,10 +58,11 @@ export interface EntryDeclaration {
   /** A master's half (#3161): keep each session's refresh token, so a route can `door.peerAs`. */
   refreshTokens?: boolean;
   /**
-   * Open sign-up (#3378): the role a newcomer is given, the operation making their record, and the
+   * Open sign-up (#3378): the role a newcomer is given, the operation saying whom it is open to
+   * (#4578), the operation making their record, and the
    * declared setting each install opens or closes it with.
    */
-  signUp?: { role?: string; record?: string; setting?: string };
+  signUp?: { role?: string; admits?: string; record?: string; setting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for an app with no scopes yet. `"new-supervised"`: both classes, so every
@@ -397,9 +398,9 @@ export async function emitEntry(
 
   // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
   // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
-  let signUp: { role: string; record?: string; setting?: string } | undefined;
+  let signUp: { role: string; admits?: string; record?: string; setting?: string } | undefined;
   if (decl.signUp !== undefined) {
-    const { role, record, setting } = decl.signUp ?? {};
+    const { role, admits, record, setting } = decl.signUp ?? {};
     if (typeof role !== 'string' || !role) throw new CannotRun(`substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
     if (!roles.includes(role)) throw new CannotRun(`substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
     if (role === decl.ownerRole) throw new CannotRun(`substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
@@ -407,6 +408,13 @@ export async function emitEntry(
       throw new CannotRun(`substrat.entry.signUp gives '${role}', a service account's role; a person signing up never holds one`);
     }
     if (decl.people !== undefined) throw new CannotRun(`substrat.entry.signUp: an app that takes its people from another app owns none, so it opens no sign-up`);
+    // #4578: whom it is open to, the vertical's own operation, run as the newcomer with no input.
+    if (admits !== undefined) {
+      const op = operations[admits];
+      if (!op) throw new CannotRun(`substrat.entry.signUp.admits names '${admits}', which ${list(decl.operations).join(' + ')} does not declare`);
+      const keys = Object.keys(op.input?.shape ?? {});
+      if (keys.length > 0) throw new CannotRun(`'${admits}' takes { ${keys.join(', ')} }; the door runs a sign-up's admits operation with no input`);
+    }
     if (record !== undefined) {
       const op = operations[record];
       if (!op) throw new CannotRun(`substrat.entry.signUp.record names '${record}', which ${list(decl.operations).join(' + ')} does not declare`);
@@ -417,7 +425,7 @@ export async function emitEntry(
       const why = signUpSettingRefusal(setting, provision.envSpec, s.permissions!);
       if (why) throw new CannotRun(why);
     }
-    signUp = { role, ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
+    signUp = { role, ...(admits !== undefined ? { admits } : {}), ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
   }
 
   // Track B (#3466): the supervisor serves scopes that started behind it, and names its facet's isolate
@@ -512,6 +520,12 @@ export async function emitEntry(
   if (signUp?.setting !== undefined && !content.includes(`setting: '${signUp.setting}'`) && !content.includes(`"setting":${q(signUp.setting)}`)) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.setting.\n  Remedy: upgrade it to a release that lets each install close sign-up.`,
+    );
+  }
+  // #4578: an emitter that drops `admits` would open sign-up to everyone the declaration meant to narrow.
+  if (signUp?.admits !== undefined && !content.includes(`admits: (scope) => scope.invoke(${q(signUp.admits)})`) && !content.includes(`admits: (scope) => scope.invoke('${signUp.admits}')`) && !content.includes(`"admits":${q(signUp.admits)}`)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.admits, so sign-up would be open to everyone.\n  Remedy: upgrade it to a release that opens sign-up only to whom an app's own operation admits.`,
     );
   }
 

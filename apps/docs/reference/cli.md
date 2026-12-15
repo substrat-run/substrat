@@ -177,7 +177,7 @@ written from the declarations the rest of the project is emitted from.
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
-| `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
+| `signUp` | `{ "role", "admits"?, "record"?, "setting"? }`: open sign-up, below |
 
 **Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
 owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
@@ -188,6 +188,14 @@ It is off unless declared: a tenant cannot open it. With `setting`, a non-secret
 module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
+
+With `admits`, an operation that takes no input, the door runs it as the newcomer before it seats
+the role or runs `record`, and a refusal (`permission_denied` or `forbidden`) lets them not in, as if
+sign-up were closed: nothing is written and the request is answered 401. The newcomer holds no role
+when it runs, so it checks nothing that needs one: declare it `narrows: { reason, checks: [],
+unchecked: true }` and read only what is theirs, such as `ctx.verifiedEmail`. That opens sign-up only to the people your own
+records expect. Todo's `todo/invited` refuses everyone no pending invite names, so its invite mail,
+"sign in with this address", is true and nobody else can let themselves in.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is
@@ -237,6 +245,7 @@ is and where the file goes:
 | `types` | a hand-stated type for a schema the printer cannot spell, keyed by the path its refusal prints |
 | `out` | the file to write, a `*.generated.ts` inside the project |
 | `name` | the interface becomes `<name>Client` |
+| `session` | `true`: the app signs in through `@substrat-run/vertical-auth`, so the client gets `me()`, the session read at `/api/me`. It answers the `Session` signed in, a `NeedsSetup` while nobody holds the owner seat, and `null` on a 401. `me<Extra>()` types fields your own session route adds |
 
 `substrat.client` may also be a list, one entry for each base URL the app serves.
 
@@ -265,11 +274,13 @@ Three files describe an app's surface for review: `model.json` (the entities, em
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
 
 A project that declares [`substrat.client`](#client) has that file written and checked by this command
-too. The platform's build does not judge it.
+too, and the platform's build holds it to the source the same way. A project pinning a
+`@substrat-run/model-emit` older than 0.25 cannot render one, so its client is not compared: this command
+and the build both say so and refuse nothing.
 
 **The platform's build holds them to the source.** Every release is built from your source, and
-before the build assembles anything it re-emits each of the three files your source declares and
-compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
+before the build assembles anything it re-emits each of the three files your source declares, and a
+declared client, and compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
 and no version is recorded, and the refusal names the file, its first differing line and this
 command. Run `substrat surface`, read the diff (`PERMISSIONS.md` is a human checkpoint), commit it
 and push again. `substrat surface --check` in CI catches the same thing before a push.
@@ -545,6 +556,7 @@ substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer 
 substrat serve --tenant acme-co   # model calls for this workspace instead
 substrat serve --no-models        # leave model access out
 substrat serve --any-outbound     # let the app call a host it does not declare, in this run
+substrat serve --peer ../crm --peer-query-only   # a peer call made as the app reaches only queries
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -617,6 +629,14 @@ would teach you), a chain of calls stops at the same depth, and the target's own
 the contracts it offers and its switch decide what runs, as on the platform. A target you do not
 serve answers as an app not installed in the tenant.
 
+`serve` marks calls as the platform's router does. With `--peer-query-only` (or
+`PEER_CALLS_QUERY_ONLY=on`, the router's own switch), a call your app makes as itself reaches only an
+operation the target declares a query, and anything else is refused before it runs, as it will be
+once the platform turns its switch on (D-90). It is off by default, as it is hosted. A call made for
+a person is never held this way. And an app answering a call made for a person by another app may
+ask that app who the person is, naming the scope the call came from, as a question about a person
+alone (D-96).
+
 **Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
 it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that
 offers everything it uses. Hosted, a person makes that choice when installing. Here the first app
@@ -645,12 +665,16 @@ the copy before you commit it.
 ```bash
 substrat whoami
 # signed in as you@acme.com
-#   acme-co   (Acme Co)
-#   side-org  (Side Org)
+#   Acme Co  [acme-co]  https://app.substrat.net/acme-co-x1y2z3
+#   Side Org  [side-org]  https://app.substrat.net/side-org-a4b5c6
 ```
 
 Prints the signed-in identity and every workspace you can build for — useful before a push if
-you're unsure which workspace a project will act as.
+you're unsure which workspace a project will act as. Each workspace's slug is in brackets,
+followed by its dashboard address. The dashboard addresses a team by a slug of its own, so the
+address is read from the dashboard with your browser login: with a service token, or a control
+plane no dashboard pairs with (`--dashboard <url>` or `SUBSTRAT_DASHBOARD_URL` names one), none
+is printed. The [dashboard's addresses](/platform/dashboard#addresses) continue under it.
 
 ### `push`
 

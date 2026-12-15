@@ -77,7 +77,8 @@ import { containerPassesModule, formatBundledPasses } from './container-passes.j
 import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
-import { dashboardUrlFor, readDashboard } from './dashboard.js';
+import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
+import { cloneProject, requestClone } from './clone.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
 import { isReleaseSha, packedFilesOf, packStoreDriverDir, parseWaitMs, publishStoreDriver, rebuildStoreDriver, rollBackStoreDriver, skippedInstallerMarkersOf, sourceCommitOf, rollOutStoreDriver, storeDriverPackLines, storeDriverRebuildLines, storeDriverStatus, storeDriverStatusLines, uploadStoreDriverRelease } from './store-driver.js';
@@ -194,7 +195,8 @@ Usage:
                                               Node, the project's wrangler, and on Windows
                                               long paths. --fix turns long paths on (Windows
                                               asks you to allow it, once)
-  substrat whoami                             show who you are + your workspaces
+  substrat whoami                             show who you are + your workspaces, each with
+                                              its dashboard address (/<team>/…)
   substrat workspaces                         list your workspaces (alias of whoami)
   substrat version                            print the CLI version (also --version, -v)
   substrat review upload [dir] [--base <ref>] [--slug <s>] [--json]
@@ -214,7 +216,7 @@ Usage:
                                                answers them from the recording; the app's own calls
                                                are refused a host package.json substrat.outbound
                                                does not declare, as hosted: --any-outbound sends them
-  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--tenant <slug>]
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--peer-query-only] [--tenant <slug>]
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
@@ -225,7 +227,10 @@ Usage:
                                                --peer serves another app beside it, and carries
                                                peer calls between them as the platform does; with
                                                peers, each signs in as the OIDC client named by its slug;
-                                               outbound calls are held as with dev
+                                               outbound calls are held as with dev;
+                                               --peer-query-only lets a peer call made as the
+                                               calling app reach only declared queries (D-90),
+                                               as PEER_CALLS_QUERY_ONLY=on does hosted
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
@@ -325,6 +330,10 @@ Usage:
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat clone <slug> [dir] [--tenant <workspace>] [--json]
+  substrat dashboard deployments --all-workspaces
+                                              latest and served versions grouped by workspace
+  substrat dashboard deployments [--versions <all|count>]
   substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
                                               one of the dashboard's team reads as JSON, with
                                               your browser login: \`apps\`, \`apps/<appId>/members\`,
@@ -1081,13 +1090,7 @@ async function cmdStatus(): Promise<void> {
   else console.log(formatStatus(status).join('\n'));
 }
 
-/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
-async function cmdDashboard(): Promise<void> {
-  const path = argv[1];
-  if (!path || path.startsWith('--')) {
-    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
-    process.exit(1);
-  }
+function dashboardLogin() {
   const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   const bearerToken = environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken;
   if (auth.kind !== 'session' || !bearerToken) {
@@ -1097,12 +1100,49 @@ async function cmdDashboard(): Promise<void> {
   if (!dashboardUrl) {
     throw new Error(`no dashboard pairs with ${auth.controlPlaneUrl} — pass --dashboard <url> or set SUBSTRAT_DASHBOARD_URL`);
   }
+  return { auth, dashboardUrl, bearerToken };
+}
+
+async function dashboardTeam({ auth, dashboardUrl, bearerToken }: ReturnType<typeof dashboardLogin>) {
   const teamId = await resolveTenantId(
     auth.controlPlaneUrl,
     auth.header,
     defaultWorkspace(auth.controlPlaneUrl),
   );
-  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path }), null, 2));
+  return { dashboardUrl, bearerToken, teamId };
+}
+
+async function cmdClone(): Promise<void> {
+  const valid = !positional(2, ['json']) && (!argv.includes('--tenant') || optionValue('tenant'));
+  const result = await cloneProject(valid ? positional(0, ['json']) : undefined, positional(1, ['json']),
+    async (slug) => requestClone(await dashboardTeam(dashboardLogin()), slug));
+  if (argv.includes('--json')) console.log(JSON.stringify(result));
+  else if (result.error) console.error(result.error);
+  else console.log(`Cloned ${result.slug} into ${result.dir} at ${result.revision}.`);
+  if (result.error) process.exitCode = 1;
+}
+
+/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
+async function cmdDashboard(): Promise<void> {
+  const path = argv[1];
+  if (!path || path.startsWith('--')) {
+    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
+    process.exit(1);
+  }
+  const login = dashboardLogin();
+  const { dashboardUrl, bearerToken } = login;
+  if (argv.includes('--all-workspaces')) {
+    if (path !== 'deployments' || argv.includes('--tenant') || argv.includes('--versions')) {
+      throw new Error('use substrat dashboard deployments --all-workspaces without --tenant or --versions');
+    }
+    const groups = await readDashboard({ dashboardUrl, bearerToken, allWorkspaces: true });
+    console.log(JSON.stringify(groups, null, 2));
+    return;
+  }
+  const { teamId } = await dashboardTeam(login);
+  const versions = optionValue('versions');
+  const route = path === 'deployments' && versions ? `deployments?versions=${encodeURIComponent(versions)}` : path;
+  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path: route }), null, 2));
 }
 
 /** `substrat changes [slug]` — the open pull requests or chat branches, checks and previews. */
@@ -2225,8 +2265,8 @@ async function cmdClient(): Promise<void> {
 }
 
 /**
- * The client half of `substrat surface`: 0 when there is nothing to say against it. The platform's
- * build does not judge the client, so a model-emit too old to render one is said here, not refused.
+ * The client half of `substrat surface`: 0 when there is nothing to say against it. A model-emit too
+ * old to render one is said here, not refused, as the platform's build says it (`clientVerdict`).
  */
 async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
   if (!declaresClient(dir)) return 0;
@@ -2244,7 +2284,7 @@ async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
 /**
  * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
  * the check the platform build runs before it assembles a release, and the fix it names. Offline.
- * An app that declares a browser client has it held here too; the platform build does not ask.
+ * An app that declares a browser client has it held here too, as the platform build holds it (D-95).
  */
 async function cmdSurface(): Promise<void> {
   const dir = positional(0, ['check']) ?? '.';
@@ -2314,15 +2354,25 @@ function cmdDoctor(): void {
 }
 
 async function cmdWhoami(): Promise<void> {
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const { user, tenants } = await fetchWhoami(controlPlaneUrl, header);
+  const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const { user, tenants } = await fetchWhoami(auth.controlPlaneUrl, auth.header);
   if (!user) {
     console.log('not signed in.');
     return;
   }
   console.log(`signed in as ${user.email ?? user.id}`);
   if (tenants.length === 0) console.log('  no workspaces yet.');
-  for (const t of tenants) console.log(`  ${t.name}  [${t.slug}]`);
+  // #4599: each workspace's dashboard address, whose team segment is the dashboard's own and is
+  // read from it with the browser login. A service token, or a plane no dashboard pairs with, prints none.
+  const bearerToken = auth.kind === 'session' ? environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken : undefined;
+  const dashboardUrl = optionValue('dashboard') ?? process.env.SUBSTRAT_DASHBOARD_URL ?? dashboardUrlFor(auth.controlPlaneUrl);
+  const teams = bearerToken && dashboardUrl && tenants.length > 0
+    ? await dashboardTeams({ dashboardUrl, bearerToken, teamIds: tenants.map((t) => t.id) })
+    : new Map<string, string | null>();
+  for (const t of tenants) {
+    const page = teams.get(t.id);
+    console.log(`  ${t.name}  [${t.slug}]${page ? `  ${page}` : ''}`);
+  }
 }
 
 async function cmdReview(): Promise<void> {
@@ -2404,12 +2454,13 @@ async function main(): Promise<void> {
       // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
       const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
-        dir: positional(0, ['no-models', 'any-outbound']),
+        dir: positional(0, ['no-models', 'any-outbound', 'peer-query-only']),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
         peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
         models: !argv.includes('--no-models'),
         anyOutbound: argv.includes('--any-outbound'),
+        peerQueryOnly: argv.includes('--peer-query-only'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
       });
       return;
@@ -2441,6 +2492,8 @@ async function main(): Promise<void> {
       return cmdStatus();
     case 'changes':
       return cmdChanges();
+    case 'clone':
+      return cmdClone();
     case 'dashboard':
       return cmdDashboard();
     case 'publish':

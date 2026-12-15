@@ -477,7 +477,9 @@ export interface PagedCommon {
    * Opt-in, because it costs a read and says something the rows do not: when anything last
    * happened in this scope, also to a caller who may see few of its rows. `ctx.page` answers it
    * when asked (`position: true`); a handler that composes its own page takes it from the
-   * kernel's `streamPosition(ctx, input)`. The compiler holds the handler to it.
+   * kernel's `streamPosition(ctx, input)`. Every page of such a list also carries each row's
+   * newest number in its entity's stream (`rowSequences`, #4511), which `ctx.page` answers too
+   * and a composing handler reads with `rowSequencesOf`. The compiler holds the handler to both.
    *
    * It is part of what the operation answers: to another app's call, to a caller in process and
    * to an MCP tool. It is not on the HTTP route, whose body is the entries alone.
@@ -812,6 +814,18 @@ type OperationShape<O, Entities, Engines, PermKey extends string> = {
    */
   readonly query?: true;
   /**
+   * This operation starts a process and its route waits for it (D-90, K-77 "It answers 200 or 202"):
+   * `job` names the process job, which a module of the same host declares, that the handler starts
+   * with `ctx.jobs.start`. The route answers 200 with the operation's result and the run's final
+   * status when the run ends within the wait, and otherwise 202 with the run's status address
+   * (`declared-wait.ts` holds the shapes and the wait bounds). An operation that does not declare
+   * it answers when its handler returns, whatever the handler started.
+   *
+   * Refused beside `query: true`, on a `GET` and on a paged read: each says the operation only
+   * reads, and a process is a change.
+   */
+  readonly waits?: { readonly job: string };
+  /**
    * This operation reaches an entity IN THE TRASH (#119). Absent — the default, and the right
    * answer for nearly every operation — the HOST refuses it on a trashed entity before the
    * guards and the handler run: `not_found` to a caller who holds the operation's key on the
@@ -949,6 +963,7 @@ export function defineOperations<
       assertOneIdPerCheckedEntity,
       assertMcpHintsFitTheMethod,
       assertQueriesOnlyRead,
+      assertWaitsOnAChange,
     ]);
     return operations;
   };
@@ -1294,6 +1309,15 @@ function assertConcurrencyMovesVersion(operations: Record<string, unknown>): voi
  *   quantity }` — two required fields, a command that states its whole intent.
  * - **Every optional field is a column of that entity.** A filter, a flag, or a
  *   reason code alongside the update is not the entity being echoed back.
+ * - **The required field names an EXISTING row** (#4610): the entity's id
+ *   (`id`, `<entity>Id`, or the `idFrom` of a permission narrowed to it) or its
+ *   natural key. A create takes the same shape — `{ name, website?, notes? }` —
+ *   and loses nothing: the platform mints the new row's id, so there is no
+ *   earlier version for a second caller to overwrite, and `name` is only the one
+ *   column the row must have. Counting required columns cannot tell the two
+ *   apart, which made an entity with one required column refused and one with two
+ *   accepted. A `derive: 'create'` is skipped outright: the derived create
+ *   refuses `concurrency` itself, since a row that does not exist has no version.
  *
  * Column names are snake_case and input fields are camelCase, so the comparison
  * crosses that seam explicitly rather than accidentally matching nothing.
@@ -1306,11 +1330,14 @@ function assertFieldBagsDeclareConcurrency(
   for (const [name, op] of Object.entries(operations)) {
     const decl = op as {
       concurrency?: unknown;
+      derive?: unknown;
       emits?: { entity?: unknown };
-      permission?: { entity?: unknown };
+      permission?: { entity?: unknown; idFrom?: unknown };
       input?: z.ZodObject<z.ZodRawShape>;
     };
     if (decl.concurrency !== undefined) continue;
+    // A derived create inserts a row whose id the platform mints: nothing earlier to overwrite.
+    if (decl.derive === 'create') continue;
     // The entity the operation is ABOUT. `emits` is the reliable statement; a
     // narrowed permission is the fallback, and it is what catches the write that
     // does not emit — which would otherwise escape by breaking a second rule.
@@ -1331,21 +1358,58 @@ function assertFieldBagsDeclareConcurrency(
     const columns = new Set(Object.keys(entity.fields.shape));
     if (!optional.every((field) => columns.has(snakeCaseField(field)))) continue;
 
+    // Only a bag that names an existing row can echo one back. Without the id or the natural
+    // key the operation adds a row (an authored create), and there is no version to lose.
+    const field = required[0] as string;
+    const names = rowNamedBy(field, about, entity, decl.permission);
+    if (names === undefined) continue;
+
     const emits = typeof decl.emits?.entity === 'string';
+    const idFrom = names === 'id' ? field : `${camelCaseName(about)}Id`;
     throw new Error(
       `model: '${name}' takes a partial field-bag over '${about}' — ` +
-        `\`${required[0]}\` names the row and ${optional.map((f) => `\`${f}\``).join(', ')} ` +
+        `\`${field}\` names the row${names === 'key' ? ' by its natural key' : ''} and ` +
+        `${optional.map((f) => `\`${f}\``).join(', ')} ` +
         'are its own columns, every one optional — and declares no `concurrency`.\n' +
         '  That is read-modify-write: two callers who both read the row, each change ' +
         'one field and each save, do not conflict. The second write silently destroys ' +
         'the first, and nothing surfaces it.\n' +
-        `  Remedy: \`concurrency: { over: '${about}', idFrom: '${required[0]}' }\`` +
+        (names === 'key'
+          ? `  Remedy: address the row by its id, which is what a precondition reads — take ` +
+            `\`${idFrom}\` and declare \`concurrency: { over: '${about}', idFrom: '${idFrom}' }\``
+          : `  Remedy: \`concurrency: { over: '${about}', idFrom: '${idFrom}' }\``) +
         (emits
           ? '.'
           : `, and emit about '${about}' — a version is the last event about an entity, ` +
             'so a write that announces nothing cannot be guarded.'),
     );
   }
+}
+
+/**
+ * How a field-bag's one required field names an existing row of `about`: as its `id` (the
+ * single primary-key column, `<entity>Id` in any spelling, or the `idFrom` of a permission
+ * narrowed to `about`), as its natural `key`, or not at all — a new row's first column.
+ */
+function rowNamedBy(
+  field: string,
+  about: string,
+  entity: EntityDef,
+  permission: { entity?: unknown; idFrom?: unknown } | undefined,
+): 'id' | 'key' | undefined {
+  if (permission?.entity === about && permission.idFrom === field) return 'id';
+  const primaryKey = entity.primaryKey ?? ['id'];
+  const column = snakeCaseField(field);
+  if (primaryKey.length === 1 && column === primaryKey[0]) return 'id';
+  if (idSpelling(field) === `${idSpelling(about)}id`) return 'id';
+  const key = entity.key ?? [];
+  if (key.length === 1 && key[0] === column) return 'key';
+  return undefined;
+}
+
+/** `work_order`, `work-order` → `workOrder`: an entity name as the stem of an input field. */
+function camelCaseName(value: string): string {
+  return value.replace(/[_-]+([a-zA-Z0-9])/g, (_, c: string) => c.toUpperCase());
 }
 
 /** `customerId` → `customer_id`: input fields and columns sit either side of this seam. */
@@ -1645,6 +1709,26 @@ function assertQueriesOnlyRead(operations: Record<string, unknown>): void {
           : method !== undefined && method !== 'GET' && method !== 'POST'
             ? `declares \`query: true\` and is served as ${method}, which makes a change; drop one of the two`
             : undefined;
+    if (why !== undefined) throw new Error(`model: '${name}' ${why}`);
+  }
+}
+
+/** `waits` (D-90) names a job, on an operation that may change data: a process is a change. */
+function assertWaitsOnAChange(operations: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(operations)) {
+    const op = value as { waits?: { job?: unknown }; query?: unknown; paged?: unknown; http?: { method?: string } };
+    if (op.waits === undefined) continue;
+    const job = op.waits?.job;
+    const why =
+      typeof job !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(job)
+        ? 'declares `waits` without a `job` naming a declared job (a lower-case slug)'
+        : op.query !== undefined
+          ? 'declares `waits` and `query: true`, which says it only reads; drop one of the two'
+          : op.http?.method === 'GET'
+            ? 'declares `waits` and is served as GET, which only reads; serve it with the method of the change it starts'
+            : op.paged !== undefined
+              ? 'declares `waits` and `paged`, which makes it a list read; drop one of the two'
+              : undefined;
     if (why !== undefined) throw new Error(`model: '${name}' ${why}`);
   }
 }
@@ -4053,8 +4137,10 @@ export function defineEngineRoutes<const Ops extends Record<string, object>>(ope
       out[name] = { ...(op as object), http };
     }
     assertPatchInputs(out);
-    // The method is only known here for an engine's operation, so its MCP hints are judged here too.
+    // The method is only known here for an engine's operation, so its MCP hints, and a `waits`
+    // served as GET, are judged here too.
     assertMcpHintsFitTheMethod(out);
+    assertWaitsOnAChange(out);
     return out as { [K in keyof R]: (K extends keyof Ops ? Ops[K] : never) & { http: R[K] } };
   };
 }

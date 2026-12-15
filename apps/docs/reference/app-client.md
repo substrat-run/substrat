@@ -91,6 +91,10 @@ refreshes nothing** until one of the moments below.
 - When the tab is looked at again, or the network is back.
 - Every minute while the tab is visible. `connect(api, { pollEveryMs })` changes that. A hidden
   tab asks for nothing.
+- When the app says a commit changed it, on a host with signals for reads on. The page then keeps
+  a socket open on `GET /api/reads` and asks again only for what changed. Signals are off unless
+  switched on (`SUBSTRAT_READ_SIGNALS=on`). On node, an app serves them with
+  [`serveNode`](/reference/vertical-host#servenode-app-options-—-from-substrat-run-vertical-host-node).
 
 So a change that somebody else made is seen within a minute. An answer that did not change is
 not sent again, so most of these requests are small.

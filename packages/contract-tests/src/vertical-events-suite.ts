@@ -41,6 +41,7 @@ import {
   ACCOUNT_LIST,
   accountCopyOperations,
   accountImports,
+  accountWithheld,
   accountOperations,
   entityCopyCases,
 } from './entity-copy.js';
@@ -327,6 +328,7 @@ export const boardImportMod: ModuleRegistration = {
       throw new Error(`board cannot note member ${event.subjectId}`);
     },
   },
+  withheld: { [CRM_VERTICAL]: accountWithheld },
   imports: {
     [CRM_VERTICAL]: {
       ...accountImports,

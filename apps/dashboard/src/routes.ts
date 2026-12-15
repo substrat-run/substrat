@@ -534,7 +534,7 @@ export const catalogRow = z.object({
 });
 
 /** A vertical this team pushed: its versions and where the `prod` channel points. */
-export const deploymentRow = z.object({
+const deploymentBase = z.object({
   /** The full registry id, e.g. `acme-co/helpdesk` — what the routes below take. */
   slug: z.string(),
   displaySlug: z.string(),
@@ -545,6 +545,11 @@ export const deploymentRow = z.object({
   versions: z.array(deploymentVersion),
   /** `servingVersionId` is what prod's serving script actually runs (#321); it trails `versionId` after a failed serve. */
   channels: z.array(z.object({ channel: z.string(), versionId: z.string(), servingVersionId: z.string().nullish() })),
+});
+
+export const deploymentRow = deploymentBase.extend({
+  versionsTotal: z.number().int().nonnegative(),
+  gitRepo: z.string().nullable(),
 });
 
 /** The binding an acknowledgement carries to the review it answers (#2333): the base version and the digest read with it. */
@@ -594,8 +599,8 @@ const exportBreakOut = z.object({
  * acknowledgement of THIS review carries. A `null` is "cannot show", never "no change".
  */
 export const promotionReviewRow = z.object({
-  serving: z.object({ versionId: z.string() }).nullable(),
-  incoming: z.object({ versionId: z.string() }),
+  serving: z.object({ versionId: z.string(), version: z.string().optional() }).nullable(),
+  incoming: z.object({ versionId: z.string(), version: z.string().optional() }),
   // A registry or SQL diff this dashboard cannot parse reads as "cannot show": the dialog then
   // asks for the acknowledgement it would ask for anyway, instead of the review failing to open.
   servingRegistry: orNull(permissionRegistry, 'promotionReview.servingRegistry'),
@@ -736,6 +741,8 @@ export const appFailuresView = z.object({
   entries: z.array(z.object({ id: z.string(), at: z.string(), kind: z.enum(['sweep', 'operation']), operation: z.string(),
     stage: z.string().nullable(), message: z.string().nullable(), code: z.string().nullable() })),
   unavailableSources: z.array(z.string()), incompleteSources: z.array(z.string()),
+  /** #4374: the app's mails waiting for the platform's daily mail quota to come back; null when unread. */
+  quotaWaiting: z.number().nullable().optional(),
 });
 export const appOverlaysView = z.object({
   unavailableSources: z.array(z.string()).optional(), incompleteSources: z.array(z.string()).optional(),
@@ -945,7 +952,7 @@ const appReleaseSide = z.object({
 const planeDocument = z.unknown();
 
 /** The per-app Deployments tab: one page of versions, plus what THIS scope runs and whether the team pushed it. */
-export const appDeploymentsView = deploymentRow.extend({
+export const appDeploymentsView = deploymentBase.extend({
   owned: z.boolean(),
   /** The version this scope is bound to: a pointer, which the router dispatches on only for a scope with no serving script. */
   boundVersionId: z.string().nullable(),
@@ -2033,6 +2040,16 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'DELETE', path: '/apps/{scopeId}/hostnames/{hostname}' },
   },
 
+  // -- the team itself (#4599) ------------------------------------------------
+  // Any member may read it, as `/api/me` shows every member their teams: the CLI's sign-in
+  // reads it to print the segment the team's pages are addressed by (`/<slug>/apps/…`).
+  'dashboard/get-team': {
+    summary: "This team's id, name and the slug its dashboard pages are addressed by",
+    input: z.object({}),
+    output: z.object({ id: z.string(), name: z.string(), slug: z.string() }),
+    http: { method: 'GET', path: '/about' },
+  },
+
   // -- members & invites (#2170) ----------------------------------------------
   // Each invokes the dashboard-scope operation the cookie route invoked, as the caller, so the
   // checks are that operation's: the roster read is `dashboard:read`; inviting, re-sending,
@@ -2260,7 +2277,10 @@ export const dashboardRoutes = defineRoutes({
   // cookie routes they replace did. Every route below resolves the slug against the TEAM'S OWN
   // verticals, so a slug another team pushed answers as an unknown one.
   'dashboard/list-deployments': {
-    summary: 'The verticals this team pushed, with their versions and where the prod channel points',
+    summary: 'Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions.',
+    input: z.object({
+      versions: z.string().regex(/^(all|[1-9][0-9]*)$/).optional(),
+    }),
     output: z.array(deploymentRow),
     http: { method: 'GET', path: '/deployments' },
   },
@@ -2632,6 +2652,11 @@ export const accountView = z.object({
   roleKey: z.string().nullable(),
 });
 
+export const workspaceDeployments = teamSummary.extend({
+  deployments: z.array(deploymentRow),
+  error: z.string().optional(),
+});
+
 /**
  * The team-less routes (#2170): the ones that are about the signed-in LOGIN rather than one
  * team, so no path can name a team for them — who am I, make a team, pick the team `/` opens
@@ -2650,6 +2675,11 @@ export const accountView = z.object({
  * (their callers are providers or a top-level navigation, not this app's client).
  */
 export const accountRoutes = defineRoutes({
+  'dashboard/workspace-deployments': {
+    summary: 'Latest and served deployments grouped by workspace the signed-in person can read',
+    output: z.array(workspaceDeployments),
+    http: { method: 'GET', path: '/workspaces/deployments' },
+  },
   'dashboard/me': {
     summary: 'Who is signed in: their teams and the current one, or that they have none yet',
     output: z.union([onboardingView, accountView]),

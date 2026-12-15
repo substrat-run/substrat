@@ -184,8 +184,8 @@ function toRow(e: DrainedEvent, shape: EventRowShape): Record<string, unknown> &
  * stream has been recreated from that file, which is a step per environment.
  *
  * `traceId` (target architecture §11): `trace_id`. Off by default, the shape every stream created
- * before the column has; the control plane turns it on with `LAKE_EVENTS_TRACE_ID=on`, set in the
- * same deploy that binds the recreated stream.
+ * before the column has; the control plane passes it on, since every stream it binds was recreated
+ * with the column.
  */
 export interface EventRowShape {
   readonly traceId?: boolean;

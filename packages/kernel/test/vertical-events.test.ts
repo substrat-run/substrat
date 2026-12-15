@@ -9,6 +9,7 @@ import {
   planExportBatch,
   type ExportRow,
   type ImportHandler,
+  type WithheldHandler,
 } from '../src/index.js';
 import { ulidCeiling } from '../src/ulid.js';
 
@@ -26,6 +27,7 @@ const manifest = (id: string, events: object) =>
     entitlementKey: 'm',
   });
 const handler: ImportHandler = () => undefined;
+const toldWithheld: WithheldHandler = () => undefined;
 
 describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () => {
   const importing = (id: string, v = 1) =>
@@ -45,6 +47,17 @@ describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () 
     );
     // …and a declaration under a different source is not the same declaration.
     expect(() => r.register(importing('@test/b'), { 'acme/other': { 'crm.a': handler } })).toThrow(/does not declare/);
+  });
+
+  it('keeps a withheld handler for a source the module imports from, and refuses one for another (#4511)', () => {
+    const r = new CrossVerticalRegistry();
+    r.register(importing('@test/a'), { 'acme/crm': { 'crm.a': handler } }, { 'acme/crm': toldWithheld });
+    r.register(importing('@test/b'), { 'acme/crm': { 'crm.a': handler } });
+    expect(r.withheldFor('acme/crm', 'crm.a')).toEqual([{ moduleId: '@test/a', handler: toldWithheld }, { moduleId: '@test/b' }]);
+    expect(() =>
+      r.register(importing('@test/c'), { 'acme/crm': { 'crm.a': handler } }, { 'acme/other': toldWithheld }),
+    ).toThrow(/withheld handler for 'acme\/other', from which its manifest imports nothing/);
+    expect(r.handlersFor('acme/crm', 'crm.a').map((i) => i.moduleId)).toEqual(['@test/a', '@test/b']);
   });
 
   it('refuses a declared import with no handler — it would deliver into nothing', () => {

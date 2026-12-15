@@ -35,9 +35,11 @@ import {
   type RateLimiter,
   type RateLimitPolicy,
 } from '@substrat-run/contracts';
+import type { RateLimitDO } from './celld.js';
 
 /** The router's bindings and vars this reads. */
 export interface RateLimitEnv {
+  RATE_LIMIT_DO?: DurableObjectNamespace<RateLimitDO>;
   RATE_LIMIT_CREDENTIAL?: RateLimiter;
   RATE_LIMIT_IP?: RateLimiter;
   /** #3706: the public delivery address bucket. Its own namespace, so it never spends the default one. */
@@ -82,16 +84,30 @@ export type RateLimitSelection =
       readonly fallback?: string;
     };
 
+function configuredLimits(value: unknown) {
+  if (typeof value !== 'string') return parseRateLimits(value);
+  try {
+    return parseRateLimits(JSON.parse(value));
+  } catch {
+    return undefined;
+  }
+}
+
 /** The policy and budgets one request on `surface` is counted under. */
 export function selectRateLimits(env: RateLimitEnv, surface: string, headers: Headers): RateLimitSelection {
-  if (!env.RATE_LIMIT_CREDENTIAL && !env.RATE_LIMIT_IP && !env.RATE_LIMIT_PUBLIC_IP) return { count: false };
-  const defaults = parseRateLimits(env.RATE_LIMITS);
+  // Never fill in a deliberately unbound Cloudflare bucket.
+  const native = env.RATE_LIMIT_CREDENTIAL || env.RATE_LIMIT_IP || env.RATE_LIMIT_PUBLIC_IP;
+  const objects = native ? undefined : env.RATE_LIMIT_DO;
+  if (!native && !objects) return { count: false };
+  const defaults = configuredLimits(env.RATE_LIMITS);
   if (!defaults) return { count: false, unavailable: 'RATE_LIMITS is missing or malformed; requests are not being limited' };
+  const limiter = (bucket: RateLimitBucket, binding?: RateLimiter): RateLimiter | undefined =>
+    objects ? { limit: ({ key }) => objects.getByName(`${bucket}:${key}`).take(defaults[bucket]) } : binding;
   const byDefault = {
     count: true,
     policy: 'default',
     policies: defaults,
-    limiters: { credential: env.RATE_LIMIT_CREDENTIAL, ip: env.RATE_LIMIT_IP },
+    limiters: { credential: limiter('credential', env.RATE_LIMIT_CREDENTIAL), ip: limiter('ip', env.RATE_LIMIT_IP) },
   } as const;
   if (env.RATE_LIMIT_PUBLIC === undefined) return byDefault;
   const publicPolicy = parsePublicDeliveryPolicy(env.RATE_LIMIT_PUBLIC);
