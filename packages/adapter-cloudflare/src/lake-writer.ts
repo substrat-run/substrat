@@ -58,7 +58,7 @@ export interface LakeWriterEnv {
 
 /** The scope's two reads the writer makes over RPC. */
 interface ScopeLakeRpc {
-  undrainedEventsRead(limit: number): Promise<UndrainedRead>;
+  undrainedEventsRead(limit: number, offset?: number): Promise<UndrainedRead>;
   eventLakeState(id: string): Promise<EventLakeState>;
 }
 
@@ -115,7 +115,8 @@ export async function shipLakeFromScript(env: LakeWriterEnv, m: Pick<BrokerMessa
   const scope = servingScopeStub<ScopeLakeRpc>(ns, scopeId, env.SCOPE_SUPERVISED);
   const host: EventDrainHost = {
     admin: {
-      readUndrainedEvents: async (_actor, _t, _s, limit) => undrainedEventsOf(await scope.undrainedEventsRead(limit ?? LAKE_SEALER_MAX_ITEMS)),
+      readUndrainedEvents: async (_actor, _t, _s, limit, options) =>
+        undrainedEventsOf(await scope.undrainedEventsRead(limit ?? LAKE_SEALER_MAX_ITEMS, options?.offset)),
       sealSubjectPayloads: async (_actor, t, s, items) => {
         const cells: (LakeSealedCell | null)[] = [];
         for (const call of sealCallsOf(items)) {

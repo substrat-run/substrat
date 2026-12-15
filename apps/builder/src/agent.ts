@@ -91,26 +91,19 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
+import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, repositoryStatus } from './project-repository.js';
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
-import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote, writeSandboxFile } from './repositories.js';
+import { MemoryTurns, stageSnapshot } from './submitted-source.js';
+import { assertPnpmLockfile, checkedExec, checkoutBranch, checkoutRepository, mergeIntoBase, remoteTip, repositoryAccess, saveRepository, shellQuote } from './repositories.js';
 import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './build-snapshots.js';
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
-import { ControlPlaneClient } from '@substrat-run/control-plane-api';
+import { placeContext, type StudioPlace } from './scope-studio.js';
+import { studioPlaneClient } from './teams.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
-
-/** The control plane over the service binding, as the studio (teams.ts builds the same). */
-function studioSignInClient(env: Env): ControlPlaneClient {
-	return new ControlPlaneClient({
-		baseUrl: 'https://control-plane',
-		actor: 'builder-studio',
-		serviceToken: env.CP_SERVICE_TOKEN,
-		fetch: env.CONTROL_PLANE_SVC.fetch.bind(env.CONTROL_PLANE_SVC),
-	});
-}
 
 const REPO = '/workspace';
 const TOOLCHAIN = '/workspace/substrat';
@@ -212,6 +205,8 @@ export class BuilderAgent extends DurableObject<Env> {
 	#occupant: Occupant | null = null;
 	/** The vertical the running studio operation works on, once it knows — a build of it waits. */
 	#studioSlug: string | null = null;
+	/** Keeps the builds a request is held for and the deletion of the whole workspace apart. */
+	#removal = new RemovalGate();
 	#builds = new BuildQueue();
 	/** The builds whose submitted snapshot is being kept now (kept-source.ts). A reset empties it. */
 	#keeping = new Set<string>();
@@ -341,6 +336,20 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (build) return busyRefusal(build, Date.now());
 		this.#studioSlug = entry.slug;
 		return null;
+	}
+
+	/** How `scope-workspace.ts` deletes one of this agent's projects. */
+	#projectHold(): ProjectHold<ProjectEntry> {
+		return {
+			repositories: this.env.ARTIFACTS,
+			destroySandbox: (entry) => this.#sandboxPair(entry).raw.destroy(),
+			forget: async (entry) => {
+				await this.ctx.storage.delete(projectStorageKeys(entry.id, entry.chats?.map((c) => c.id)));
+				// Read again: a build of another vertical may have written its entry meanwhile.
+				const next = withoutProject(await this.#registry(), entry.id);
+				if (next) await this.#save(next.registry);
+			},
+		};
 	}
 
 	get #busy(): boolean {
@@ -475,6 +484,8 @@ export class BuilderAgent extends DurableObject<Env> {
 	#heldSignIns = new HeldSignIns(this.ctx.storage);
 	#builderAnswers = new HeldBuilderAnswers(STUDIO_BUILDER_ANSWER_TTL_MS);
 	#tenantSlug = '';
+	/** A submitted source being read and staged, or a release being collected: one at a time (submitted-source.ts). */
+	#memoryTurns = new MemoryTurns();
 	#repoRoot(entry: ProjectEntry): string { return `${REPO}/${PROJECTS}/${entry.id}`; }
 
 	async #hasRepository(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry): Promise<boolean> {
@@ -542,7 +553,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string } }): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string } }, staged?: () => void): Promise<Response> {
 		/**
 		 * Whether the source is a submitted snapshot rather than a pinned revision. An accepted build's
 		 * is not in `request`: it is kept in storage under the build's id (kept-source.ts).
@@ -570,11 +581,12 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (request.snapshot) {
 				await log.begin('stage submitted source');
 				// stage-source reads the tree from the sandbox's disk, so it goes there before the
-				// queue. Kept in `request` it would sit in this DO's memory for the whole wait and
-				// build: an async frame holds its locals across every await.
+				// queue. It is deleted from the request itself, not from a copy: an async frame holds its
+				// locals across every await, so the caller's frame would keep the tree in this DO's
+				// memory for the whole wait and build.
 				await checkedExec(sb, 'mkdir -p /build');
-				await writeSandboxFile(sb, '/build/snapshot.json', JSON.stringify(request.snapshot));
-				request = { ...request, snapshot: undefined };
+				await stageSnapshot(sb, '/build/snapshot.json', request.snapshot);
+				delete request.snapshot;
 			} else if (accepted?.submitted !== undefined) {
 				// Every start stages the kept snapshot again: a reset took the sandbox it was written to.
 				await log.begin('stage submitted source');
@@ -584,10 +596,12 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				submittedDirectory ??= await stagedDirectory(sb, '/build/snapshot.json');
 			}
+			// Nothing large is held from here to the release, so the next source may be read.
+			staged?.();
 			await log.begin('wait for the build queue');
 			return await this.#builds.run(slug, () => this.#busy && this.#studioSlug === slug, async () => {
 				// What a build's meter counts starts here: the wait above is the platform's, not the tenant's.
-				const startedWork = Date.now();
+				let startedWork = Date.now();
 				await log.begin('check out the repository');
 				entry = (await this.#registry()).projects.find((p) => p.slug === slug);
 				if (!entry && !isSubmitted) {
@@ -665,10 +679,14 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				const checks = await runProjectChecks(checksPlan, { dir: input.root, deadline, exec: (command) => sb.exec(command) });
 				await log.begin('collect the release');
+				// The wait for the turn is the platform's too, so the meter leaves it out.
+				const asked = Date.now();
+				const collected = await this.#memoryTurns.take();
+				startedWork += Date.now() - asked;
 				const { form, dataLoss } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
 					return typeof file === 'string' ? file : file.content;
-				});
+				}).finally(collected);
 				const gate = JSON.parse(form.get('origin') as string)?.gate;
 				const origin = entry.repository.kind === 'github' && submittedDirectory === undefined
 					? { source: 'git', gitRepo: `${entry.repository.owner}/${entry.repository.repo}`, gitCommit: revision, gitRef: entry.repository.branch }
@@ -723,6 +741,24 @@ export class BuilderAgent extends DurableObject<Env> {
 		} finally {
 			await raw.destroy().catch(() => undefined);
 		}
+	}
+
+	/**
+	 * The build a waited-for request asks for, or its refusal. A method of its own so the body as it
+	 * was parsed is let go when this returns, and the request answered here is the only copy.
+	 */
+	async #requestedBuild(req: Request): Promise<{ slug: string; request: SourceBuildRequest } | Response> {
+		const { slug, request, scalars } = await req.json() as { slug: string; request: unknown; scalars?: unknown };
+		// A request the contract refuses is the caller's 400, not an unexplained 500.
+		const parsed = sourceBuildRequest.safeParse(request);
+		if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
+		// A request the control plane streamed here comes with the scalars it judged the push by,
+		// parsed from the bytes before the snapshot. They are the same bytes this parse read, so
+		// a difference means the two parses disagree about what was asked: nothing is built.
+		if (scalars !== undefined && streamedScalarsDiffer(scalars, parsed.data)) {
+			return refuse(400, 'the build request differs from the one the control plane judged');
+		}
+		return { slug, request: parsed.data };
 	}
 
 	/**
@@ -885,8 +921,10 @@ export class BuilderAgent extends DurableObject<Env> {
 
 	async #turn(req: Request): Promise<Response> {
 		if (this.#busy) return this.#refuseBusy();
-		const { message } = (await req.json().catch(() => ({}))) as { message?: string };
+		const { message, place: sentPlace } = (await req.json().catch(() => ({}))) as { message?: string; place?: StudioPlace };
 		if (!message?.trim()) return refuse(400, 'message required');
+		// D-94: what a scope's own builder builds for, from the worker's path for such a person alone.
+		const place = req.headers.get(BUILT_FOR_SCOPE_HEADER) ? sentPlace : undefined;
 
 		const { entry, chat } = await this.#current();
 		const state = await this.#state(chat.id);
@@ -1001,7 +1039,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					skills: await digestOf(phaseSkills.join('\n')),
 					toolchain: toolchain?.exitCode === 0 ? toolchain.stdout.trim() : null,
 				});
-				const concept = `${await buildContext(projectWs, phase)}\n\nHosted project identity: ${entry.slug}. Keep package.json substrat.slug pinned to ${entry.slug.split('/').pop()} and substrat.tenant pinned to ${this.#tenantSlug || this.#tenant}; these identify the same project when exported and pushed with the CLI. A display-name change does not change this identity.`;
+				const concept = `${place ? `${placeContext(place)}\n\n` : ''}${await buildContext(projectWs, phase)}\n\nHosted project identity: ${entry.slug}. Keep package.json substrat.slug pinned to ${entry.slug.split('/').pop()} and substrat.tenant pinned to ${this.#tenantSlug || this.#tenant}; these identify the same project when exported and pushed with the CLI. A display-name change does not change this identity.`;
 
 				// Same shape as the local server's handleTurn: pass → checks → capped
 				// repair loop (H5; the policy constants live in gates.ts so the hosts
@@ -1169,6 +1207,12 @@ export class BuilderAgent extends DurableObject<Env> {
 	}
 
 	async #route(req: Request): Promise<Response> {
+		if (req.method !== 'POST' || !['/internal/build', '/internal/builds'].includes(new URL(req.url).pathname)) return this.#answer(req);
+		// A build that ran beside the deletion of the workspace would put back what was deleted.
+		return await this.#removal.build(() => this.#answer(req)) ?? refuse(409, 'the workspace this build is for is being deleted');
+	}
+
+	async #answer(req: Request): Promise<Response> {
 		this.#tenant = req.headers.get('x-substrat-tenant') ?? '';
 		this.#tenantSlug = req.headers.get('x-substrat-tenant-slug') ?? '';
 		if (!this.#tenant) return refuse(400, 'tenant context is required');
@@ -1182,7 +1226,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (req.method === 'GET') {
 				const scope = scopeIdSchema.safeParse(url.searchParams.get('scope'));
 				if (!scope.success) return refuse(400, 'scope is required');
-				return json(200, await this.#heldSignIns.held(scope.data, () => studioSignInClient(this.env).studioSignIn(tenant.data, scope.data)));
+				return json(200, await this.#heldSignIns.held(scope.data, () => studioPlaneClient(this.env).studioSignIn(tenant.data, scope.data)));
 			}
 			if (req.method === 'POST') {
 				const { issuer, clientSecret } = await req.json() as { issuer?: unknown; clientSecret?: unknown };
@@ -1204,26 +1248,44 @@ export class BuilderAgent extends DurableObject<Env> {
 			}
 			const login = { scopeId: scope.data, issuer, sub, verifiedEmail };
 			try {
-				return json(200, await this.#builderAnswers.answer(login, () => studioSignInClient(this.env).studioBuilder(tenant.data, login)));
+				return json(200, await this.#builderAnswers.answer(login, () => studioPlaneClient(this.env).studioBuilder(tenant.data, login)));
 			} catch (e) {
 				console.warn(JSON.stringify({ msg: 'studio.builder.unanswered', tenant: tenant.data, scope: scope.data, reason: reasonOf(e) }));
 				return refuse(503, 'the app could not say whether you may build here; nobody is let in until it does');
 			}
 		}
+		// D-94: the scope this workspace was for is reaped. Refused while anything runs in it, so a turn
+		// or a build cannot write back what was just deleted; the reap is retried. A GET asks only
+		// whether anything does, before the reap has touched the scope's data. The worker addresses a
+		// scope's workspace only, never a tenant's own.
+		if (url.pathname === '/internal/workspace' && (req.method === 'GET' || req.method === 'DELETE')) {
+			// Asked first: nothing below waits before the workspace is claimed.
+			const accepted = await this.#accepted.first();
+			const running = this.#occupant
+				?? (accepted ? { what: `a build of ${accepted.slug}`, since: accepted.acceptedAt } : this.#removal.building ? { what: 'a build' } : null);
+			if (running) return busyRefusal(running, Date.now());
+			if (req.method === 'GET') return new Response(null, { status: 204 });
+			const removed = await this.#removal.remove(async () => {
+				this.#occupy('removing this workspace');
+				try {
+					await deleteWorkspace((await this.#registry()).projects, this.#projectHold(), this.ctx.storage);
+				} finally { this.#releaseStudio(); }
+			});
+			return removed ? new Response(null, { status: 204 }) : busyRefusal({ what: 'a build' }, Date.now());
+		}
 		if (url.pathname === '/internal/build' && req.method === 'POST') {
 			const buildId = buildIdFrom(req.headers.get(BUILD_ID_HEADER));
 			return orBuildFailure(buildId, async () => {
-				const { slug, request, scalars } = await req.json() as { slug: string; request: unknown; scalars?: unknown };
-				// A request the contract refuses is the caller's 400, not an unexplained 500.
-				const parsed = sourceBuildRequest.safeParse(request);
-				if (!parsed.success) return refuse(400, `invalid build request (${invalidFields(parsed.error.issues).join(', ')})`);
-				// A request the control plane streamed here comes with the scalars it judged the push by,
-				// parsed from the bytes before the snapshot. They are the same bytes this parse read, so
-				// a difference means the two parses disagree about what was asked: nothing is built.
-				if (scalars !== undefined && streamedScalarsDiffer(scalars, parsed.data)) {
-					return refuse(400, 'the build request differs from the one the control plane judged');
+				// The body stays unread until it is this build's turn, so a tenant's overlapping pushes
+				// are never all in memory at once. The turn ends once the source is on the sandbox.
+				const staged = await this.#memoryTurns.take();
+				try {
+					const build = await this.#requestedBuild(req);
+					if (build instanceof Response) return build;
+					return await this.#build(build.slug, build.request, buildId, undefined, staged);
+				} finally {
+					staged();
 				}
-				return await this.#build(slug, parsed.data, buildId);
 			});
 		}
 		// A build accepted without a waiting client (#2951): answered with its id once it is stored,
@@ -1568,19 +1630,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (building) return building;
 				this.#occupy(`removing project "${entry.name}"`);
 				try {
-					// The repository first: a refused delete leaves the project listed and the
-					// removal retryable, never a repository no entry points at any more. A GitHub
-					// repository is the team's own and is never deleted.
-					if (entry.repository.kind === 'artifacts') await this.env.ARTIFACTS.delete(entry.repository.name);
-					// The submitted snapshots of its builds (#2952). Absent unless it is a GitHub
-					// project that took a CLI push; a missing repository deletes as false.
-					await this.env.ARTIFACTS.delete(snapshotRepositoryName(entry.id));
-					await this.#sandboxPair(entry).raw.destroy().catch(() => undefined);
-					await this.ctx.storage.delete(projectStorageKeys(entry.id, entry.chats?.map((c) => c.id)));
-					// Read again: a build of another vertical may have written its entry meanwhile.
-					const next = withoutProject(await this.#registry(), entry.id);
-					if (next) await this.#save(next.registry);
-					return json(200, { removed: entry.id, current: next?.registry.currentId ?? null });
+					await deleteProject(entry, this.#projectHold());
+					return json(200, { removed: entry.id, current: (await this.#registry()).currentId });
 				} finally { this.#releaseStudio(); }
 			}
 			case 'PUT /api/project': {

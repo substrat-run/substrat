@@ -116,9 +116,11 @@ export const TELEMETRY_PRUNE_BATCH = 500;
 export function telemetryRetentionStatements(
   nowMs: number,
   limit: number,
+  /** A predicate that narrows one table's rows (`boundedRetentionDelete`'s `only`). */
+  only: (table: string) => string | undefined = () => undefined,
 ): { table: keyof TelemetryPruneReport; sql: string; params: [string, number] }[] {
   const horizon = (days: number) => new Date(nowMs - days * 86_400_000).toISOString();
-  const bounded = boundedRetentionDelete;
+  const bounded = (table: string, column: string) => boundedRetentionDelete(table, column, only(table));
   return [
     {
       table: 'opsFailures',
@@ -142,10 +144,12 @@ export function telemetryRetentionStatements(
  * One bounded retention DELETE: at most `LIMIT ?` rows whose `column` is before `?`, oldest
  * first through the column's own index, `RETURNING 1` so the count is what was deleted. Takes
  * `(horizon, limit)`. The statement `telemetryRetentionStatements` and `pruneFindings` share.
+ * `only` is a predicate (SQL text, no parameters) the rows must also meet, for a store that holds
+ * rows another store prunes.
  */
-export function boundedRetentionDelete(table: string, column: string): string {
+export function boundedRetentionDelete(table: string, column: string, only?: string): string {
   return (
     `DELETE FROM ${table} WHERE rowid IN ` +
-    `(SELECT rowid FROM ${table} WHERE ${column} < ? ORDER BY ${column} LIMIT ?) RETURNING 1`
+    `(SELECT rowid FROM ${table} WHERE ${column} < ?${only ? ` AND (${only})` : ''} ORDER BY ${column} LIMIT ?) RETURNING 1`
   );
 }

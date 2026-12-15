@@ -218,7 +218,10 @@ export function impersonationContractSuite(
         const open = await host.admin.listImpersonations(staff, { scopeId: scope, active: true });
         expect(open.map((s) => s.id)).toContain(session.id);
 
-        const ended = await host.admin.endImpersonation(staff, session.id);
+        // K-68: a caller naming the session's tenant is held to it; another tenant's name finds no session.
+        const elsewhere = tenantId.parse(ulid()) as TenantId;
+        await expect(host.admin.endImpersonation(staff, session.id, { tenantId: elsewhere })).rejects.toThrow(/unknown impersonation session/);
+        const ended = await host.admin.endImpersonation(staff, session.id, { tenantId: t1 });
         expect(ended.endedAt).not.toBeNull();
         // Idempotent: stopping a stopped session is not an error, and does not
         // move the moment it stopped.

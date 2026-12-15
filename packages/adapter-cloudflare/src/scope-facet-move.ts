@@ -53,6 +53,7 @@ import { CARRIED_AWAY_KEY, metaValueIn, ulid, type CarriedAway, type KeptCopy, t
 import type { DeliveryModeState, HandoffState } from './delivery-handoff.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
 import type { PurgeAlarmState } from './scope-do.js';
+import { SCOPE_RPC } from './scope-facets.js';
 import type { ScopeWakeState } from './scope-wake.js';
 
 /** Which class serves a scope in an app that runs both. */
@@ -115,6 +116,12 @@ export interface ScopeClassRecord {
   class: 'supervised';
   /** When the route moved (ISO 8601). */
   since: string;
+  /**
+   * The fencing token the seal that moved the route was admitted under (0: a scope started in the
+   * facet). The facet's own admitted token is the same until the next rollback or move touches it, so
+   * a caller that remembers the route sends this and is refused once anything has (`serveCall`).
+   */
+  under?: number;
 }
 
 /** A move registered on a scope, run by the scope's own wake (K-69: register once, perform on wake). */
@@ -127,31 +134,70 @@ export interface FacetMoveRegistration {
   lastTriedAt?: string;
 }
 
+/** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
+ *  (from the object form, with the token its record names: `ScopeClassRecord.under`). */
+export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number };
+
+/** How many moved scopes one isolate remembers before it forgets them all. */
+const MOVED_HINTS_MAX = 10_000;
+/**
+ * The scopes this isolate last found served by the supervisor, per supervisor namespace, each with the
+ * token its route moved under. A hint of whom to ask first, never an answer: the facet runs the call
+ * only while no rollback or move has sealed or loaded it since (`serveCall`).
+ */
+const movedHints = new WeakMap<DurableObjectNamespace, Map<string, number>>();
+
+type AnyRpc = Record<string, (...args: unknown[]) => Promise<unknown>>;
+
 /**
  * The stub of the object that serves a scope: how everything in the script that holds the scope
  * namespace addresses one (the scope host, the delivery broker, the lake writer). `supervised` is the
  * supervisor class's namespace in an app that runs both (`SCOPE_SUPERVISED_BINDING`). Without it the
- * answer is the plain stub of the one class there is. With it, every call first asks the object form's
- * object which class serves the scope and is made there, so a stub never outlives a move or a
- * rollback. Never thenable, so it can be returned from an async function as itself.
+ * answer is the plain stub of the one class there is. With it, every call goes where the scope is
+ * served when it is made, so a stub never outlives a move or a rollback.
+ *
+ * What that costs: the object asked reads the record and runs the method in one request
+ * (`serveCall`), so a scope the object form serves costs no request more than in an app that runs one
+ * class. A scope a facet serves costs one request to the object form's object the first time an
+ * isolate calls it, and none after: the isolate asks the supervisor first, whose facet refuses a call
+ * once a rollback has sealed it or another move has loaded it. Never thenable, so it can be returned from an async function as itself.
  */
 export function servingScopeStub<T extends object>(
   scopes: DurableObjectNamespace,
   scopeId: string,
   supervised: DurableObjectNamespace | undefined,
 ): T {
-  const objectForm = scopes.get(scopes.idFromName(scopeId)) as unknown as T & { scopeClassHere(): Promise<ScopeClass> };
+  const objectForm = scopes.get(scopes.idFromName(scopeId)) as unknown as T;
   if (!supervised) return objectForm;
+  const object = objectForm as unknown as AnyRpc;
+  const supervisor = () => supervised.get(supervised.idFromName(scopeId)) as unknown as AnyRpc;
+  const call = async (method: string, args: unknown[]): Promise<unknown> => {
+    // A request (a live read's handshake) is not a method call: ask, then make it there.
+    if (!SCOPE_RPC.has(method)) {
+      return ((await object.scopeClassHere!()) === 'supervised' ? supervisor() : object)[method]!(...args);
+    }
+    const hints = movedHints.get(supervised) ?? new Map<string, number>();
+    const under = hints.get(scopeId);
+    if (under !== undefined) {
+      const answer = (await supervisor().serveCall!(method, args, under)) as ServedCall;
+      if ('served' in answer) return answer.served;
+      hints.delete(scopeId);
+    }
+    const answer = (await object.serveCall!(method, args)) as ServedCall;
+    if ('served' in answer) return answer.served;
+    if (answer.under !== undefined) {
+      if (hints.size >= MOVED_HINTS_MAX) hints.clear();
+      movedHints.set(supervised, hints.set(scopeId, answer.under));
+    }
+    // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
+    return supervisor()[method]!(...args);
+  };
   return new Proxy(
     {},
     {
       get(_target, method) {
         if (typeof method !== 'string' || method === 'then') return undefined;
-        return async (...args: unknown[]) => {
-          const target =
-            (await objectForm.scopeClassHere()) === 'supervised' ? supervised.get(supervised.idFromName(scopeId)) : objectForm;
-          return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
-        };
+        return (...args: unknown[]) => call(method, args);
       },
     },
   ) as T;

@@ -31,7 +31,7 @@ function world() {
           reads.push(tenantId);
           const answer = answers.get(tenantId) ?? 'does-not';
           if (answer === 'unknown') throw new Error('directory unavailable');
-          return answer === 'subscribes' ? [APP] : [];
+          return answer === 'subscribes' ? [{ app: APP }] : [];
         },
         forward: async (_tenantId, handoff) => {
           forwarded.push(handoff.message.id);

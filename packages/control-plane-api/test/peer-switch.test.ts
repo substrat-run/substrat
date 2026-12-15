@@ -255,6 +255,26 @@ describe('the peer switch routes (#1706)', () => {
     expect(await (await get(`${path}?vertical=acme%2Fcrm`, asTenant)).json()).toBeNull();
   });
 
+  it('binds an app built for one scope to that scope, and neither moves nor clears it (D-94)', async () => {
+    const store = await newScope(t, 'acme/crm');
+    const elsewhere = await newScope(t, 'acme/crm');
+    await host.admin.registerVertical(staff, { slug: 'acme/store-plugin', name: 'Plugin', source: 'cli', ownerTenant: t, builtForScope: store });
+    const path = `/tenants/${t}/scopes/${await newScope(t, 'acme/store-plugin')}/peer-bindings`;
+    const bind = async (targetScopeId: string | null, vertical = 'acme/crm') =>
+      (await app.request(path, { method: 'PUT', headers: asTenant, body: JSON.stringify({ vertical, targetScopeId }) })).status;
+    expect(await bind(elsewhere)).toBe(409);
+    expect(await bind(store)).toBe(200);
+    expect(await bind(elsewhere)).toBe(409);
+    // Not cleared under either spelling: a clear removes the row the name reaches.
+    expect([await bind(null), await bind(null, 'crm')]).toEqual([409, 409]);
+    expect(await (await get(`${path}?vertical=acme%2Fcrm`, asTenant)).json()).toMatchObject({ targetScopeId: store });
+    // A row to another app (its people master, say) is not held to the scope: bound, moved and cleared.
+    const [hr, hr2] = [await newScope(t, 'acme/hr'), await newScope(t, 'acme/hr')];
+    const other = async (targetScopeId: string | null) =>
+      (await app.request(path, { method: 'PUT', headers: asTenant, body: JSON.stringify({ vertical: 'acme/hr', targetScopeId }) })).status;
+    expect([await other(hr), await other(hr2), await other(null)]).toEqual([200, 200, 200]);
+  });
+
   it('a reason is required, and an unknown field is refused — the body is strict', async () => {
     const s = await newScope();
     // No reason: a kill switch with no recorded why is not a kill switch.

@@ -90,7 +90,9 @@ describe('a public read (D-86)', () => {
   });
 
   it.each([
-    ['the switch is off', { PUBLIC_READ: undefined }, 'https://feeds.publisher.example/rss', 'GET'],
+    // Production states no PUBLIC_READ, so its switch is a secret (row 32): unset reads as "off" did.
+    ['the switch is unset', { PUBLIC_READ: undefined }, 'https://feeds.publisher.example/rss', 'GET'],
+    ['the switch says "off"', { PUBLIC_READ: 'off' }, 'https://feeds.publisher.example/rss', 'GET'],
     ['the version declares none', { OUTBOUND_POLICY: policy({ publicRead: null }) }, 'https://feeds.publisher.example/rss', 'GET'],
     ['it is a POST', {}, 'https://feeds.publisher.example/rss', 'POST'],
     ['it names an address', {}, 'https://203.0.113.7/rss', 'GET'],

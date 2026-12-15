@@ -1,0 +1,160 @@
+{
+  // Turborepo runs the workspace's `build` and `typecheck` and caches what each package's
+  // task produced, keyed on the package's tracked files, its dependencies' task hashes,
+  // the lockfile slice it resolves and the declarations below. The root scripts call it
+  // through tools/turbo-run.mjs, which leaves the builder studio's scratch projects out the
+  // way the pnpm sweeps did (#769). The remote cache, and who may write to it, is set up by
+  // scripts/turbo-cache.mjs; with no remote configured this is a local cache only.
+  "$schema": "https://turborepo.com/schema.json",
+  "ui": "stream",
+  // Loose: a task sees the whole environment, and only the variables named below change
+  // its hash. Strict mode would also hide `npm_config_script_shell` from the pnpm that runs
+  // each script on the Windows runner. Nothing a build reads from the environment is left
+  // undeclared: tsc reads none, vite's `VITE_*` are hashed by Turborepo's framework
+  // inference, and the two apps that stamp a commit name it in `env`.
+  "envMode": "loose",
+  "globalDependencies": ["tsconfig.base.json"],
+  // Every artifact is signed with TURBO_REMOTE_CACHE_SIGNATURE_KEY, and one whose
+  // signature does not verify is a miss, never a hit.
+  "remoteCache": { "signature": true },
+  // A key under 32 bytes is refused rather than warned about (scripts/turbo-cache.mjs makes 32).
+  "futureFlags": { "longerSignatureKey": true },
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    // Reads its dependencies' emitted declarations, so it waits for their build and its
+    // hash moves with theirs. Emits nothing but the sources a `pretypecheck` generates,
+    // which the packages below declare. Test files across the workspace import a few shared
+    // helpers by relative path (the vitest preloads, the uploaded-entry and lake fixtures), so
+    // those are inputs of every typecheck.
+    "typecheck": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tools/vitest/**",
+        "$TURBO_ROOT$/tools/bundled-entry.mjs",
+        "$TURBO_ROOT$/tools/workerd-as-uploaded.mjs",
+        "$TURBO_ROOT$/tools/jsonc.mjs",
+        "$TURBO_ROOT$/scripts/lake/**"
+      ],
+      "outputs": []
+    },
+    // Not cached yet: ci-scope's "Passed units" decides what the shards test.
+    "test": {
+      "dependsOn": ["^build"],
+      "cache": false
+    },
+
+    // The pinned Scalar bundle, inlined into a gitignored source by build and pretypecheck.
+    "@substrat-run/vertical-host#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", "src/docs-renderer.generated.ts"]
+    },
+    "@substrat-run/vertical-host#typecheck": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tools/vitest/**",
+        "$TURBO_ROOT$/tools/bundled-entry.mjs",
+        "$TURBO_ROOT$/tools/workerd-as-uploaded.mjs",
+        "$TURBO_ROOT$/tools/jsonc.mjs",
+        "$TURBO_ROOT$/scripts/lake/**"
+      ],
+      "outputs": ["src/docs-renderer.generated.ts"]
+    },
+    // `pretypecheck` inlines the built SPA under app/ into src/assets.generated.ts. The app
+    // is not a declared dependency, so the edge is written here: the app's build runs first
+    // and its hash is part of this one.
+    "@substrat-run/demo-auth-server#typecheck": {
+      "dependsOn": ["^build", "@substrat-run/demo-auth-server-app#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tools/vitest/**",
+        "$TURBO_ROOT$/tools/bundled-entry.mjs",
+        "$TURBO_ROOT$/tools/workerd-as-uploaded.mjs",
+        "$TURBO_ROOT$/tools/jsonc.mjs",
+        "$TURBO_ROOT$/scripts/lake/**"
+      ],
+      "outputs": ["src/assets.generated.ts"]
+    },
+    // tools/template-sync.mjs materializes the create-substrat template (and the builder's
+    // project sources) into this member before compiling it (#878). The copy is gitignored
+    // and the edge is a file copy, so the sources are named as inputs and the copy as output.
+    "@substrat-run/template-check#typecheck": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/create-substrat/template/**",
+        "$TURBO_ROOT$/apps/builder/project/src/**",
+        "$TURBO_ROOT$/tools/template-sync.mjs"
+      ],
+      "outputs": [
+        "src/**",
+        "test/**",
+        "builder/**",
+        "tsconfig.json",
+        "tsconfig.worker.json",
+        "vitest.config.ts",
+        "GENERATED.md"
+      ]
+    },
+    // A build that only typechecks (`tsc` with `noEmit`): nothing to store but its log.
+    "@substrat-run/billing#build": { "dependsOn": ["^build"], "outputs": [] },
+    "@substrat-run/builder#build": { "dependsOn": ["^build"], "outputs": [] },
+    "@substrat-run/demo-notes#build": { "dependsOn": ["^build"], "outputs": [] },
+    "@substrat-run/demo-ticket0#build": { "dependsOn": ["^build"], "outputs": [] },
+    "@substrat-run/demo-tock#build": { "dependsOn": ["^build"], "outputs": [] },
+    "@substrat-run/demo-todo#build": { "dependsOn": ["^build"], "outputs": [] },
+    // Its suites import the router's source and two demos' package.json by relative path,
+    // none of them a declared dependency: the router's sources are inputs, and what the router
+    // imports is built first (its `build` does not exist, but its dependencies' do).
+    "@substrat-run/adapter-cloudflare#typecheck": {
+      "dependsOn": ["^build", "@substrat-run/router#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tools/vitest/**",
+        "$TURBO_ROOT$/tools/bundled-entry.mjs",
+        "$TURBO_ROOT$/tools/workerd-as-uploaded.mjs",
+        "$TURBO_ROOT$/tools/jsonc.mjs",
+        "$TURBO_ROOT$/scripts/lake/**",
+        "$TURBO_ROOT$/apps/router/src/**",
+        "$TURBO_ROOT$/demos/todo/package.json",
+        "$TURBO_ROOT$/demos/notes/package.json"
+      ],
+      "outputs": []
+    },
+    // Its suites import adapter-cloudflare's and contract-tests' sources, which it does not
+    // declare: their builds run first, and their hashes are part of this one.
+    "@substrat-run/vertical-egress#typecheck": {
+      "dependsOn": ["^build", "@substrat-run/adapter-cloudflare#build", "@substrat-run/contract-tests#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tools/vitest/**",
+        "$TURBO_ROOT$/tools/bundled-entry.mjs",
+        "$TURBO_ROOT$/tools/workerd-as-uploaded.mjs",
+        "$TURBO_ROOT$/tools/jsonc.mjs",
+        "$TURBO_ROOT$/scripts/lake/**"
+      ],
+      "outputs": []
+    },
+    // VitePress reads pages and sources from all over the repo, which no input list here
+    // would keep complete. Always built.
+    "@substrat-run/docs#build": {
+      "dependsOn": ["^build"],
+      "cache": false
+    },
+    // Both stamp the commit they were built from into the bundle, so each commit builds them.
+    "@substrat-run/console#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "env": ["GITHUB_SHA", "CF_PAGES_COMMIT_SHA"]
+    },
+    "@substrat-run/dashboard-web#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "env": ["GITHUB_SHA", "CF_PAGES_COMMIT_SHA"]
+    }
+  }
+}

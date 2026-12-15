@@ -235,6 +235,7 @@ describe('admitDelegated', () => {
       principal: BJORN,
       scope: ['notes:read'],
       actor: 'todo-client',
+      roles: ['writer'],
     });
     // A login never seen here reaches the master with the address the issuer verified.
     expect(w.state.inputs).toEqual([{ issuer: 'https://issuer.test', sub: 'bjorn', verifiedEmail: 'bjorn@example.com' }]);
@@ -249,12 +250,28 @@ describe('admitDelegated', () => {
     expect(w.state.inputs).toEqual([{ issuer: 'https://issuer.test', sub: 'bjorn', verifiedEmail: null }]);
   });
 
-  it('seats exactly what the same login signing in seats', async () => {
-    await admitDelegated(w.deps, SCOPE, call, door(delegated));
-    const signedIn = world();
-    await admitPerson(signedIn.deps, SCOPE, login('bjorn'));
-    expect(w.rows()).toEqual(signedIn.rows());
-    expect([w.state.bound, w.state.seats]).toEqual([signedIn.state.bound, signedIn.state.seats]);
+  it('binds no login and seats nothing, and keeps each install\'s answer for its own calls alone (D-96)', async () => {
+    const ANNA = '01JZ0000000000000000ANNA00';
+    const at = (install: string) => admitDelegated(w.deps, SCOPE, { ...call, install }, door(delegated));
+    expect(await at('install-a')).toMatchObject({ admitted: true, principal: BJORN, roles: ['writer'] });
+    expect([w.state.bound, w.state.seats, w.rows()]).toEqual([[], [], { logins: [], seats: [] }]);
+    // Another install of the master names the same login another person: asked, never answered from the first's copy.
+    w.state.answer = { person: { id: ANNA, status: 'active', roles: ['guest'] } };
+    expect(await at('install-b')).toMatchObject({ admitted: true, principal: ANNA, roles: ['reader'] });
+    expect(await at('install-a')).toMatchObject({ admitted: true, principal: BJORN, roles: ['writer'] });
+    expect(w.state.asked).toBe(2);
+    // That install's erasure refuses its person in its calls, and the other's stand.
+    await erasePerson({ store: w.deps.store, seat: w.deps.seat, unbind: async () => {} }, SCOPE, ANNA as never);
+    expect(await at('install-b')).toEqual({ admitted: false, reason: 'unknown' });
+    expect(await at('install-a')).toMatchObject({ admitted: true, principal: BJORN });
+  });
+
+  it("refuses an erased person from a fresh call copy that a failed erasure left behind, roles and all", async () => {
+    expect(await admitDelegated(w.deps, SCOPE, call, door(delegated))).toMatchObject({ admitted: true, roles: ['writer'] });
+    const failing = { store: w.deps.store, seat: w.deps.seat, unbind: async () => Promise.reject(new Error('directory unavailable')) };
+    await expect(erasePerson(failing, SCOPE, BJORN as never)).rejects.toThrow('directory unavailable');
+    expect(await admitDelegated(w.deps, SCOPE, call, door(delegated))).toEqual({ admitted: false, reason: 'unknown' });
+    expect(w.state.asked).toBe(1);
   });
 
   it('refuses a caller that is not the master before reading the token', async () => {

@@ -30,13 +30,14 @@ import {
   operationConcurrencyOf,
   operationChecksOf,
   operationIdempotencyOptOutsOf,
+  operationQueriesOf,
   operationImpersonationRefusalsOf,
   operationInputsOf,
   type DerivedKeys,
   type OperationCheck,
   type OperationImpl,
 } from '@substrat-run/contracts';
-import { derivedHandler } from './derived-handlers.js';
+import { derivedCheck, derivedHandler, sharesAnswer } from './derived-handlers.js';
 import type { OperationContext, OperationHandler } from './scope-host.js';
 
 /** name → handler, as the host reads it. */
@@ -48,6 +49,7 @@ interface DerivedMaps {
   readonly concurrency?: Readonly<Record<string, { entity: string; idFrom: string }>>;
   readonly idempotencyOptOuts?: readonly string[];
   readonly impersonationRefused?: readonly string[];
+  readonly queries?: readonly string[];
   /** #2387: the operations the host holds to a `ctx.check` — see {@link checkHeldOperationsOf}. */
   readonly checkHeld?: readonly string[];
   readonly checks?: Readonly<Record<string, OperationCheck>>;
@@ -118,6 +120,8 @@ export class BoundOperations<H = HandlerMap> {
   readonly idempotencyOptOuts?: readonly string[];
   /** The operations that declared `impersonation: 'refused'`, which no impersonation session may invoke (#2821). */
   readonly impersonationRefused?: readonly string[];
+  /** The operations declared to only read, which another app may call synchronously as itself (D-90). */
+  readonly queries?: readonly string[];
   /**
    * name → the check each operation declares (#2384), read by the permission checkpoint so
    * `PERMISSIONS.md` names the key each operation checks. Empty for `undeclaredOperations`, whose
@@ -151,6 +155,7 @@ export class BoundOperations<H = HandlerMap> {
     if (derived.impersonationRefused !== undefined) {
       this.impersonationRefused = Object.freeze([...derived.impersonationRefused]);
     }
+    if (derived.queries !== undefined) this.queries = Object.freeze([...derived.queries]);
     if (derived.checks !== undefined) this.checks = deepFreeze(derived.checks);
     Object.freeze(this);
   }
@@ -242,6 +247,7 @@ export function operationsFor<const Ops extends Record<string, object>>(declarat
       concurrency: operationConcurrencyOf(declaration),
       idempotencyOptOuts: operationIdempotencyOptOutsOf(declaration),
       impersonationRefused: operationImpersonationRefusalsOf(declaration),
+      queries: operationQueriesOf(declaration),
       checkHeld: checkHeldOf(declaration),
       checks: operationChecksOf(declaration),
       declaration,
@@ -259,6 +265,29 @@ export function operationDeclarationOf(operations: unknown): Readonly<Record<str
   if (!BoundOperations.is(operations)) return undefined;
   const declaration = (operations as unknown as Record<symbol, unknown>)[DECLARATION];
   return typeof declaration === 'object' && declaration !== null ? (declaration as Readonly<Record<string, object>>) : undefined;
+}
+
+/**
+ * #4361 row 7 (RFC live-client §8, "one run for many readers"): name → the declared check of each read
+ * whose answer depends on the person only through that check: a derived `get` or `list`
+ * (`sharesAnswer`). A host may run such a read once for everyone it admits and the check alone for
+ * each person, provided no guard is declared before it, since a guard may look at who asks. Empty for
+ * a bound value with no declaration: an authored handler may look at who asks, so it runs per person.
+ */
+export function sharedReadChecksOf(
+  operations: BoundOperations | undefined,
+): ReadonlyMap<string, (ctx: OperationContext, input: unknown) => Promise<void>> {
+  const out = new Map<string, (ctx: OperationContext, input: unknown) => Promise<void>>();
+  const declaration = operationDeclarationOf(operations);
+  if (declaration === undefined) return out;
+  for (const [name, op] of Object.entries(declaration)) {
+    if ((op as { derive?: unknown }).derive === undefined) continue;
+    const plan = derivationPlanOf(op);
+    if (plan === undefined || !sharesAnswer(plan)) continue;
+    const check = derivedCheck(plan);
+    out.set(name, (ctx, input) => check(ctx, input as Record<string, unknown> | undefined));
+  }
+  return out;
 }
 
 /**

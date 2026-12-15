@@ -92,8 +92,21 @@ switches a bound app off per scope with `revokeFromPeer`, as it does a peer.
 | Contract | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
 | `@substrat/identity.person@1` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person` | `people:resolve` |
+| `@todo/lists@1` | `@substrat-run/demo-todo` | `todo/vouch-access` | `people:vouch` |
 
-## 8. Operations — which key each checks
+## 8. Delegations — which apps may act for a person here
+
+Each is another app of the SAME tenant, calling as a person signed in to it, with a token
+the team's auth-server exchanged for that person. The call runs as the person: the keys
+shown are a ceiling over what the person already holds here, never a grant, so a key the
+person lacks stays refused. `mcp` is the two-step exchange this app's MCP endpoint
+takes; `peer` lets the app act for anyone signed in to it, on a peer call, with no step here.
+
+| Actor | Declared by | May act with | Channels |
+| --- | --- | --- | --- |
+| `notes` | `@substrat-run/demo-todo` | `list:contribute` | `peer` |
+
+## 9. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
 proof walk lists this module's keys only; a composed module's key it reaches is declared by
@@ -109,9 +122,11 @@ shapes.
 | `todo/create-list` | `list:create` | the scope | `@substrat-run/demo-todo` |
 | `todo/delete-item` | `list:manage` | one `list`, resolved in the handler: the list the item is on | `@substrat-run/demo-todo` |
 | `todo/delete-list` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
+| `todo/get-item` | `list:contribute` | one `list`, resolved in the handler: the list the item is on | `@substrat-run/demo-todo` |
 | `todo/get-list` | `list:contribute` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/grant-plugin-access` | `people:manage` | the scope | `@substrat-run/demo-todo` |
 | `todo/invite` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
+| `todo/invited` | — none — | nothing: Asked of a newcomer who holds nothing yet, before sign-up seats a role, so a refusal writes nothing (#4578). The issuer-verified address is the authority, and the answer says only whether an open invite names that address: nothing of the list, the invite or anyone else. | `@substrat-run/demo-todo` |
 | `todo/join` | `list:create` | the scope | `@substrat-run/demo-todo` |
 | `todo/list-invites` | `list:manage` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/list-items` | `list:contribute` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
@@ -134,7 +149,7 @@ shapes.
 | `todo/unarchive-list` | `list:archive` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/vouch-access` | `people:vouch` | the scope | `@substrat-run/demo-todo` |
 
-## 9. Not covered by this artifact
+## 10. Not covered by this artifact
 
 - **The grants themselves** — per-principal, per-entity, minted at runtime with
   random ULIDs. Only their shapes above are representable deterministically.

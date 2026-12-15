@@ -44,6 +44,7 @@ const ceilingOperations = defineOperations(entities, ['ceiling:a', 'ceiling:b'] 
     permission: 'ceiling:a',
     output: z.object({ covered: z.boolean(), missing: z.array(z.string()) }),
   },
+  'ceiling/mint': { summary: 'Asks for A and mints a capability carrying A on one entity', permission: 'ceiling:a', output: ok },
   'ceiling/note': {
     summary: 'Asks for A and emits about a note, once directly and once inside ctx.atomic',
     permission: 'ceiling:a',
@@ -112,6 +113,11 @@ export const delegationCeilingMod: ModuleRegistration = {
       assertAllowed(await ctx.check(CEILING_A));
       const { covered, missing } = await ctx.canAssign(CEILING_ROLE);
       return { covered, missing: [...missing] };
+    },
+    'ceiling/mint': async (ctx) => {
+      assertAllowed(await ctx.check(CEILING_A));
+      await ctx.capabilities.mint({ entity: { entityType: CEILING_ENTITY, entityId: 'shared' }, permissions: [CEILING_A] });
+      return { ok: true };
     },
     'ceiling/note': async (ctx, { id }) => {
       assertAllowed(await ctx.check(CEILING_A));

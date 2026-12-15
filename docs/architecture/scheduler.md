@@ -225,7 +225,7 @@ alarm and clears itself without polling the provider.
   the walk is what arms them.
 - **First runs are spread** over five minutes by connection id, so the pass that hands every
   connection over does not start every sweep in the same second.
-- **One read per connection (#3376).** With the switch on, a namespaced connector whose
+- **One read per connection (#3376), with or without the switch.** A namespaced connector whose
   serving version declares `sweepsConnection` is called once per run for every scope the connection
   is bound to (`sweep-connection`), and the platform lands its answer in each scope
   ([vertical-connectors.md §6.1](vertical-connectors.md)). A platform connector is already called
@@ -337,96 +337,15 @@ over every site, which is what retirement is judged on) and the named tenants. T
 answers 501 on a control plane with no index. It is a read: retiring the reserve is a person's call
 on it.
 
-**The copy probe (#3540): one tenant's copies on its alarm, with receipts.** `SCOPE_COPY_OWNER=tenant`
-hands every tenant's copy cleanup to its alarm at once. To verify the direct handoff on one tenant
-first, `SCOPE_COPY_OWNER_TENANTS` (unset by default) names tenant ids, separated by commas or
-whitespace, whose copies are the alarm's while the global switch stays unset
-(`scopeCopyOwnedByTenant`, read alike by the directory's handoff, the pass and the tenant's object):
-- the directory hands a copy-ledger change to the tenant's object only for a named tenant, and that
-  object runs only that tenant's copies; any other tenant's object drops a copies row unrun;
-- the directory's handoff fires only on a copy-ledger write, so a copy already due when the
-  selector lands would never reach the alarm. The pass therefore hands each named tenant's due copies
-  to its object first (`handOverSelectedCopies`), one row per tenant;
-- the pass's own copy sweep still runs over every tenant, the named ones included: it is their
-  fallback, so a copy the alarm could not settle is settled by the pass. It skips only the eligible
-  copies whose handoff this same pass started, a new row, which the alarm has not had its chance at
-  yet. A row the object already held is swept, and an expired move's claim is never skipped, since
-  a claim is leased to one runner;
-- for a named tenant alone, four receipts are written, each a `scopeCopyReceipt` log line and, where
-  `TENANT_DUE_INDEX` is bound, an evidence record under its own source: `copy-handoff` when the
-  object acknowledged a handoff (`started`, `held` or `overdue`), `copy-pass-handoff` when the pass
-  made one (the same verdicts; the object's own `copy-handoff` is written for it too), `copy-alarm`
-  for each copy the alarm looked at, and `copy-pass` for each copy the pass looked at (`done`,
-  `foundWiped`, `kept`, `retained`, `skipped` or `failed`). They read back at
-  `GET /tenant-due/evidence` with the coverage readings, and never add to `reserve`. The index keeps
-  one entry a day per source and tenant: its latest verdict, and how many there were.
-
-For a single isolated scope, set `SCOPE_COPY_OWNER_PROBE` to its exact `<tenantId>:<scopeId>`
-pair with tenant-wide ownership unset for that tenant. The directory hands over only that
-scope's copy changes, and the pass hands over that scope's due copies the same way, as the unit
-`scope:<scopeId>`, skipping in its own sweep only that scope's copies. The alarm claims expired
-moves and retries eligible copies within the same pair. Look for its `scopeId` and `moveId` in the copy receipt logs to distinguish the test from
-any earlier tenant-level receipts. Clear the setting to return the work to the reserve pass.
-
-**The direct path is proven for one scope (2026-12-04 UTC), and nothing more.** On the production control
-plane, with the probe naming one new scope, a fresh adopt moved it away from its first script. The
-directory handed the move's copy changes to the tenant's object, which acknowledged them
-(`copy-handoff` `held` ×3). The tenant's alarm wiped the eligible source about seven seconds after
-the move, before the next `*/15` pass (`copy-alarm` `done` ×1), and the pass left no receipt. This
-proves the directory's handoff and the alarm's run for one scope. It proves no tenant-wide or
-fleet-wide ownership, so the reserve pass stays as the safety net and `SCOPE_COPY_OWNER` stays unset.
-An earlier trial whose move came a few seconds after the selector reached 100% left no receipt at
-all. A Durable Object instance still running the previous version is one explanation; it is not
-shown, because on that path no object writes a line that would show its version. The recipe below
-waits for that reason:
-
-1. Deploy the selector (`SCOPE_COPY_OWNER_PROBE=<tenantId>:<scopeId>`, uppercase ULIDs, one colon)
-   and confirm the version carrying it serves 100%.
-2. Wait at least 60 seconds at 100% before moving the scope. Move it well away from a `*/15`
-   boundary, so the alarm, not the pass, is the first runner, and with no other deploy or setting
-   change in the window.
-3. Adopt or rebind the scope, so the copy-ledger write happens while the selector is live: the
-   directory hands over only on such a write, never for a copy that was already due.
-4. Read `GET /tenant-due/evidence` for the UTC day. A pass is `copy-handoff` for the tenant, then
-   `copy-alarm` `done`, and neither `copy-pass` nor `copy-pass-handoff` for it. A `copy-pass-handoff`
-   means the pass, not the directory, made the handoff: the object writes its own `copy-handoff` for
-   that one too, and the pass then leaves the copy to the alarm, so a lost direct handoff would read as
-   a passing run on the first three alone. A run with one proves nothing about the direct path. (The
-   2026-12-04 proof predates the pass's handoff, so no such row could be written then.)
-5. Remove the selector and confirm the serving version no longer carries it.
-
-So "which path delivered" is a read of the completion verdicts: `copy-alarm` `done` is the alarm's
-wipe, and `copy-pass` `done` is the pass's. A runner that looked and left the copy (`skipped`, say
-while its source was still live) or threw (`failed`) delivered nothing, whichever came first; one that
-found the tombstone of an earlier wipe records `foundWiped`, not `done`. The receipts are evidence of
-what ran, never proof of what did not: the evidence is kept only where `TENANT_DUE_INDEX` is bound,
-and a receipt that fails to record is logged without failing the handoff or the run.
-
-A handoff that never happened leaves no receipt either. So while a copy selector names a tenant
-(`SCOPE_COPY_OWNER_TENANTS`, or a probe pair that parses), the directory also writes one line per
-copy-ledger write that hands that tenant's copies over (a recorded copy, a confirmed move from an
-`eligible` source, a settle to `eligible`): `{"scopeCopyHandoff": "owned" | "probe" | "none",
-tenantId, scopeId, probe, named, dueAt}`. Every other copy-ledger write (a claim, a settle to `done`,
-`kept` or `failed`, an expired claim's settle, a confirm from any other source) writes no line on any
-version.
-- `probe` is the probe as that instance sees it: `unset`; `unusable` (missing wiring); `elsewhere`,
-  for the tenant's other scopes; or `here`.
-- `named` counts the named tenants.
-- The line never carries the setting's value.
-
-A tenant's object given copies that its own selector names the tenant for but does not match writes
-`{"scopeCopyReceipt": "unmatched", tenantId, units, probe, named}`. With no selector set, neither line
-is written: an unconfigured fleet logs nothing new.
-
-Workers Logs stamps every line with the script version (`$workers.scriptVersion.id`). While the probe
-is set, therefore:
-- a copy-ledger write that hands copies over (a recorded copy, a confirmed move from an `eligible`
-  source, a settle to `eligible`) with no `scopeCopyHandoff` line is an instance that sees no
-  selector, one still on an earlier version;
-- a line followed by no receipt points at the tenant's object, or at a handoff that threw
-  (`directory could not arm tenant due work`);
-- a handoff the pass made (`copy-pass-handoff`) has no `scopeCopyHandoff` line on any version: it is
-  no copy-ledger write, so its receipts stand without one.
+**Copy cleanup is every tenant's alarm's (K-69, #3540).** A copy-ledger write in the directory hands the
+tenant's copies to its due-work object, and the alarm wipes each eligible source and claims each expired
+move. The pass sweeps no copies: it only checks that each tenant with a copy due within the horizon has
+its alarm armed (`checkTenantCopyAlarms`). There is no switch and no probe any more. `SCOPE_COPY_OWNER`
+went first. Then `SCOPE_COPY_OWNER_TENANTS` and `SCOPE_COPY_OWNER_PROBE`, with their `copy-*` receipts and
+the directory's `scopeCopyHandoff` line, were retired once the cleanup ran from the alarm for every tenant.
+Receipts already kept still read back at `GET /tenant-due/evidence` until their 90 days run out. A
+`scope:<scopeId>` copies row an object still holds from the probe is dropped unrun. The direct path was
+first proven in production on one scope on 2026-12-04, and has run for every tenant since 2026-12-11.
 
 ### 3.2.3 One pass at a time, and each slot once (#4189)
 

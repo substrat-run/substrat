@@ -86,13 +86,17 @@ describe('credential injection in the fence', () => {
     expect(s.warn).not.toHaveBeenCalled();
   });
 
-  it('asks as the one connection a connection-level call was dispatched for, and as the scope whenever there is one', async () => {
+  it('asks as the one connection or the sealed typed credential a connection-level call was dispatched for, and as the scope whenever there is one', async () => {
     const s = setup({ OUTBOUND_POLICY: { ...policy, scope: '', connection: 'c1' } });
     expect((await call('https://api.crm.example/v1/me', s.env)).status).toBe(200);
     expect(s.asked[0]![0]).toEqual({ vertical: 'acme', tenantId: 't1', connectionId: 'c1' });
     expect(s.sent[0]!.headers.get('authorization')).toBe(`Bearer ${SECRET}`);
 
-    const both = setup({ OUTBOUND_POLICY: { ...policy, connection: 'c1' } });
+    const trial = setup({ OUTBOUND_POLICY: { ...policy, scope: '', candidate: 'sealed' } });
+    expect((await call('https://api.crm.example/v1/me', trial.env)).status).toBe(200);
+    expect(trial.asked[0]![0]).toEqual({ vertical: 'acme', tenantId: 't1', candidate: 'sealed' });
+
+    const both = setup({ OUTBOUND_POLICY: { ...policy, connection: 'c1', candidate: 'sealed' } });
     await call('https://api.crm.example/v1/me', both.env);
     expect(both.asked[0]![0]).toEqual({ vertical: 'acme', tenantId: 't1', scopeId: 's1' });
   });

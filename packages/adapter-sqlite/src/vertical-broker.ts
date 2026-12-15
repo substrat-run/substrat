@@ -35,6 +35,7 @@
  * without the token, which is never logged or echoed in an error.
  */
 import {
+  namedScopeRefusedMessage,
   PEER_CLIENT_OPERATION,
   peerOnBehalf,
   platformActorId,
@@ -48,7 +49,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { isPrimaryScope, resolvePeerInstanceFrom, type InvokeOptions } from '@substrat-run/kernel';
+import { isPrimaryScope, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, type InvokeOptions } from '@substrat-run/kernel';
 import type { SqliteScopeHost } from './index.js';
 
 /** The platform actor the broker reads the directory as — the platform, on the pure host. */
@@ -66,6 +67,8 @@ export interface LocalVerticalCallerRef {
 export interface LocalVerticalInvokeOptions extends InvokeOptions {
   /** A delegated token for the target, as `peerCallRequest.onBehalf` carries it. */
   onBehalf?: { token: string };
+  /** The scope of the target the call means, as `peerCallRequest.scopeId` (D-96): that scope or a refusal. */
+  scopeId?: ScopeId;
 }
 
 /** What a calling harness holds: calls out as ONE scope of ONE vertical, and nothing else. */
@@ -83,9 +86,14 @@ export interface LocalVerticalClient {
   invoke<O = unknown>(target: string, operation: string, input?: unknown, options?: LocalVerticalInvokeOptions): Promise<O>;
 }
 
-/** What the target's harness answers for a call made for a person: its person contract's door. */
+/**
+ * What the target's harness answers for a call made for a person: its person contract's door, or,
+ * in an app that owns its people, its own directory (D-96). `readOnly`: the call may only read, as
+ * the hosted door holds a call into an app that owns its people.
+ */
 export type LocalDelegatedAnswer =
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string }
+  /** `roles` (D-96): the target's roles the person holds for this one call, seated nowhere. */
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[] }
   | { admitted: false; reason: string };
 
 /** Per target vertical: what the platform layer in front of its scopes answers (#3161). */
@@ -197,7 +205,7 @@ export function createLocalVerticalBroker(
       };
       return {
         async invoke<O>(target: string, operation: string, input?: unknown, options?: LocalVerticalInvokeOptions): Promise<O> {
-          const { onBehalf, ...invokeOptions } = options ?? {};
+          const { onBehalf, scopeId: named, ...invokeOptions } = options ?? {};
           // 1. The caller, re-read from ITS host's directory on every call (`assertLiveCaller`).
           //    This is the router's per-call gate; nothing downstream re-checks it.
           await assertLiveCaller(hostOf(caller.vertical), caller);
@@ -219,9 +227,14 @@ export function createLocalVerticalBroker(
           }
           // Exact names (`slug: null`): local verticals register under their bare slug and each
           // has its own host keyed by it, so no tenant-pinned spelling exists to reach (#2252).
-          const resolution = resolvePeerInstanceFrom(
-            scopes, { id: caller.tenantId, slug: null }, target_, binding?.targetScopeId ?? null, binding?.invalidated ?? false,
-          );
+          const at_ = [scopes, { id: caller.tenantId, slug: null }, target_] as const;
+          const bound = [binding?.targetScopeId ?? null, binding?.invalidated ?? false] as const;
+          const resolution = named === undefined
+            ? resolvePeerInstanceFrom(...at_, ...bound)
+            : resolveNamedPeerScopeFrom(...at_, named, ...bound);
+          if (named !== undefined && resolution.outcome !== 'resolved') {
+            throw substratError('not_found', namedScopeRefusedMessage(target_));
+          }
           if (resolution.outcome === 'not-installed') {
             throw substratError('not_found', `app '${target_}' is not installed in this tenant`);
           }
@@ -268,7 +281,13 @@ export function createLocalVerticalBroker(
             }
             // `via`: the target's peer admission for the caller, inside the scope on every invoke.
             const stub = await targetHost!.getScope(answer.principal, at.tenantId, at.scopeId, {
-              delegation: { actor: answer.actor, scope: answer.scope, via: { vertical: caller.vertical, scope: caller.scopeId } },
+              delegation: {
+                actor: answer.actor,
+                scope: answer.scope,
+                via: { vertical: caller.vertical, scope: caller.scopeId },
+                ...(answer.readOnly ? { readOnly: true as const } : {}),
+                ...(answer.roles !== undefined && answer.roles.length > 0 ? { roles: answer.roles } : {}),
+              },
             });
             return stub.invoke<O, unknown>(operation, input, invokeOptions);
           }

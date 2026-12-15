@@ -835,7 +835,10 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
 
       const refused = await reapScope(sid, true);
       expect(refused.status).toBe(409);
-      expect(((await refused.json()) as { error: string }).error).toMatch(/holds none of the app's data.*NOT reaped.*backup=false/);
+      expect(await refused.json()).toMatchObject({
+        reason: 'backup_empty',
+        error: expect.stringMatching(/holds none of the app's data.*NOT reaped.*backup=false/),
+      });
       expect(await backupsOf(sid)).toEqual([]);
       expect(storesOf(ref).has(sid)).toBe(true);
       expect(await statusOf(sid)).toBe('archived');
@@ -909,7 +912,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
 
       const refused = await reapScope(sid, true);
       expect(refused.status).toBe(409);
-      const { error } = (await refused.json()) as { error: string };
+      const { error, reason } = (await refused.json()) as { error: string; reason: string };
+      expect(reason).toBe('kept_copy');
       expect(error).toContain(`has 1 kept copy in another script (${from})`);
       expect(error).toContain('backup=false');
       expect(await backupsOf(sid)).toEqual([]);

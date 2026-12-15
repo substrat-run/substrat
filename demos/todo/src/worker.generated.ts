@@ -129,6 +129,13 @@ const door = workerDoor<Env>({
   envSpec: [],
   join: (scope, who) => scope.invoke('todo/join', { displayName: who.display }),
   world: WORLD,
+  // A call another app makes for a person (D-96): who may make one, and for which keys, as the modules
+  // declare it. The person is who this app's own directory knows, and the call only reads.
+  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),
+  // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in
+  // holding this role.
+  // Open only to whom todo/invited admits: its refusal lets nobody in (#4578).
+  signUp: { role: 'member', admits: (scope) => scope.invoke('todo/invited') },
   // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).
   refreshTokens: true,
 });

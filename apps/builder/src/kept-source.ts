@@ -41,7 +41,10 @@ export const KEPT_SOURCE_CHUNK_CHARS = 512 * 1024;
  */
 export const KEPT_SOURCE_CHARS_MAX = 2 * SOURCE_BYTES_MAX;
 export const KEPT_SOURCE_CHUNKS_MAX = Math.ceil(KEPT_SOURCE_CHARS_MAX / KEPT_SOURCE_CHUNK_CHARS) + 1;
-/** Characters per file written to the sandbox, as `writeSandboxFile` writes a waited-for build's. */
+/**
+ * Characters per file written to the sandbox. A sandbox write is one Workers RPC, and workerd refuses
+ * an RPC argument over 32 MiB serialised: 8 Mi characters stay under it even as a two-byte string.
+ */
 export const STAGE_PART_CHARS = 8 * 1024 * 1024;
 /** Keys one storage call takes. */
 const KEYS_PER_CALL = 128;
