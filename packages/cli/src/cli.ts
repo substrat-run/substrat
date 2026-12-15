@@ -329,6 +329,8 @@ Usage:
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat dashboard deployments --all-workspaces
+                                              latest and served versions grouped by workspace
   substrat dashboard deployments [--versions <all|count>]
   substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
                                               one of the dashboard's team reads as JSON, with
@@ -1099,6 +1101,14 @@ async function cmdDashboard(): Promise<void> {
   const dashboardUrl = optionValue('dashboard') ?? process.env.SUBSTRAT_DASHBOARD_URL ?? dashboardUrlFor(auth.controlPlaneUrl);
   if (!dashboardUrl) {
     throw new Error(`no dashboard pairs with ${auth.controlPlaneUrl} — pass --dashboard <url> or set SUBSTRAT_DASHBOARD_URL`);
+  }
+  if (argv.includes('--all-workspaces')) {
+    if (path !== 'deployments' || argv.includes('--tenant') || argv.includes('--versions')) {
+      throw new Error('use substrat dashboard deployments --all-workspaces without --tenant or --versions');
+    }
+    const groups = await readDashboard({ dashboardUrl, bearerToken, allWorkspaces: true });
+    console.log(JSON.stringify(groups, null, 2));
+    return;
   }
   const teamId = await resolveTenantId(
     auth.controlPlaneUrl,
