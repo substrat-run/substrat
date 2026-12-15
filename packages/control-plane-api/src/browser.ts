@@ -30,7 +30,6 @@ export type {
   RecentLogEvent,
   RecentLogsRead,
   ReprovisionedScope,
-  RestoredScope,
   ScopeCopying,
   ScopeHealth,
   ServiceMetricsRow,

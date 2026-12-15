@@ -6,9 +6,12 @@ import {
   readFilters,
   readLastUse,
   readSort,
-  refusal,
-  restorableUntil,
-  runOrder,
+  backupRefusal,
+  backupRetention,
+  backupExpiry,
+  childrenOf,
+  scopeExpiry,
+  sayMoment,
   writeFilters,
   type ScopeFilters,
 } from '../src/lib/scope-list';
@@ -72,38 +75,46 @@ describe('the URL', () => {
   });
 });
 
-describe('what may be done', () => {
-  it('goes by the stored status, as the server does', () => {
-    const takes = (action: Parameters<typeof refusal>[0]) => fleet.filter((s) => refusal(action, s) === null).map((s) => s.slug);
-    expect(takes('delete')).toEqual(['live', 'preview', 'copy', 'paused', 'cascaded']);
-    expect(takes('restore')).toEqual(['gone']);
-    expect(takes('erase')).toEqual(['gone']);
-    expect(takes('backup')).toEqual(['live', 'preview', 'copy', 'paused', 'cascaded', 'gone']);
-    expect(refusal('backup', scope('pinned', { jurisdiction: 'eu' }))).toMatch(/pinned to EU/);
+describe('scope backups and retention', () => {
+  const unset = { archivedScopeDays: null, scopeBackupDays: null };
+  const zero = { archivedScopeDays: 0, scopeBackupDays: 0 };
+  const policy = { archivedScopeDays: 30, scopeBackupDays: 30 };
+  const early = '2026-12-15T00:00:00.000Z';
+  const later = '2026-12-31T00:00:00.000Z';
+  const copy = { tenantId: 't', scopeId: 's', vertical: null, capturedAt: '2026-12-01T00:00:00.000Z', size: 12, tables: 1 };
+
+  it('only offers backups for scopes with data in the supported jurisdiction', () => {
+    expect(fleet.filter(s => !backupRefusal(s)).map(s => s.slug)).toEqual(['live', 'preview', 'copy', 'paused', 'cascaded', 'gone']);
+    expect(backupRefusal(scope('pinned', { jurisdiction: 'eu' }))).toMatch(/pinned to EU/);
+    expect(backupRefusal(scope('empty', { status: 'archived', archivedFromStatus: 'provisioning' }))).toBeTruthy();
   });
 
-  it('deletes a child before its parent, and restores it after: the server refuses each the other way round', () => {
-    const child = scope('child', { parentScopeId: 'live' as ScopeId });
-    expect(runOrder('delete', [fleet[0]!, child]).map((s) => s.slug)).toEqual(['child', 'live']);
-    expect(runOrder('restore', [child, fleet[0]!]).map((s) => s.slug)).toEqual(['live', 'child']);
+  it('shows unreaped children of this parent only', () => {
+    const child = scope('child', { parentScopeId: fleet[0]!.id });
+    expect(childrenOf([...fleet, child, { ...child, tenantId: nordan.id }, { ...child, status: 'reaped' }], fleet[0]!)).toEqual([child]);
   });
-});
 
-describe('restorableUntil', () => {
-  const retention = { archivedScopeDays: 30, scopeBackupDays: null };
-  const now = new Date('2026-12-11T00:00:00.000Z');
-  it.each([
-    ['archived: from the day it was', fleet[5]!, retention, { kind: 'until', at: '2026-12-31T00:00:00.000Z' }],
-    ['live: from now', fleet[0]!, retention, { kind: 'until', at: '2027-01-10T00:00:00.000Z' }],
-    [
-      'a copy that expires sooner',
-      scope('p', { forkedFrom: 'live' as ScopeId, kind: 'preview', expiresAt: '2026-12-15T00:00:00.000Z' as Scope['expiresAt'] }),
-      retention,
-      { kind: 'until', at: '2026-12-15T00:00:00.000Z' },
-    ],
-    ['no window set', fleet[0]!, { archivedScopeDays: null, scopeBackupDays: null }, { kind: 'kept' }],
-    ['not told', fleet[0]!, null, { kind: 'unknown' }],
-  ])('%s', (_, s, r, until) => expect(restorableUntil(s, r, now)).toEqual(until));
+  it('distinguishes immediate cleanup, unset windows and an unknown policy', () => {
+    expect(backupRetention(zero)).toMatch(/next sweep/);
+    expect(backupRetention(unset)).toMatch(/No age limit/);
+    expect(backupRetention(null)).toMatch(/unknown/);
+    expect(backupExpiry(copy, zero)).toBe('Next sweep');
+    expect(backupExpiry(copy, unset)).toBe('No expiry set');
+    expect(backupExpiry(copy, null)).toBe('Unknown');
+    expect(scopeExpiry(fleet[5]!, zero)).toMatch(/next sweep/);
+    expect(scopeExpiry(fleet[5]!, unset)).toMatch(/No archive expiry/);
+    expect(scopeExpiry(fleet[5]!, null)).toMatch(/unknown/);
+    expect(scopeExpiry(fleet[0]!, zero)).toBeNull();
+  });
+
+  it('shows the earlier of the actual expiry and the age policy', () => {
+    expect(backupExpiry({ ...copy, expiresAt: early }, policy)).toBe(sayMoment(early));
+    expect(backupExpiry({ ...copy, expiresAt: '2027-01-01T00:00:00.000Z' }, policy)).toBe(sayMoment(later));
+    const preview = { ...fleet[5]!, kind: 'preview' as const, expiresAt: early as Scope['expiresAt'] };
+    expect(scopeExpiry(preview, policy)).toContain(sayMoment(early));
+    expect(scopeExpiry(fleet[5]!, policy)).toContain(sayMoment(later));
+    expect(scopeExpiry({ ...preview, status: 'active' }, null)).toContain(sayMoment(early));
+  });
 });
 
 describe('readLastUse', () => {

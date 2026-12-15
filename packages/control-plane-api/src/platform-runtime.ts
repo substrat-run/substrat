@@ -1,6 +1,6 @@
 /**
- * How long this platform keeps what a delete leaves behind, so a surface that offers a delete can say
- * until when it can be undone. `null` means no window is set, and nothing is erased by age.
+ * A zero-day policy permits removal on the next sweep. A null field means that
+ * age policy is unset. Individual copies can also have their own expiry.
  */
 export interface PlatformRetention {
   /** Days an archived scope keeps its data before the sweep erases it. That erase takes no backup. */

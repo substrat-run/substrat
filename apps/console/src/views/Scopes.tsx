@@ -16,18 +16,16 @@ import {
   readFilters,
   readLastUse,
   readSort,
-  refusal,
-  restorableUntil,
-  sayDay,
+  backupRefusal,
+  scopeExpiry,
   shapeOf,
   writeFilters,
-  type BulkScopeAction,
   type ScopeFilters,
   type ScopeShape,
   type StatusFilter,
 } from '../lib/scope-list';
 import type { ScopeRuns } from '../lib/use-scope-run';
-import { ScopeActionDialog, type AskedScopeAction } from '../patterns/ScopeActionDialog';
+import { BackupDialog } from '../patterns/ScopeActionDialog';
 
 export interface ScopesProps {
   api: Api;
@@ -49,11 +47,6 @@ const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: 'All statuses' },
 ];
 const SHAPE_LABEL: Record<ScopeShape, string> = { primary: 'Primary', preview: 'Preview', copy: 'Copy' };
-const ACTIONS: { action: BulkScopeAction; label: string }[] = [
-  { action: 'backup', label: 'Back up' },
-  { action: 'delete', label: 'Delete' },
-  { action: 'restore', label: 'Restore' },
-];
 const SORTED = ['Name', 'Tenant', 'App', 'Kind', 'Status', 'Last used', 'Stale'];
 const quiet = { color: 'var(--text-tertiary)' } as const;
 const clip = { maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as const;
@@ -68,7 +61,7 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
   const [filters, setFilters] = useState<ScopeFilters>(() => readFilters(window.location.search));
   const [sort, setSort] = useState<TableSort | null>(() => readSort(window.location.search, SORTED));
   const [selected, setSelected] = useState<Set<ScopeId>>(new Set());
-  const [asked, setAsked] = useState<AskedScopeAction | null>(null);
+  const [asked, setAsked] = useState<Scope[] | null>(null);
 
   useEffect(() => {
     const search = writeFilters(window.location.search, filters, sort);
@@ -172,12 +165,12 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
       render: (s) => {
         const eff = effectiveStatus(s, tenants.get(s.tenantId));
         const names = bound.get(s.id)?.length ?? 0;
-        const until = s.status === 'archived' ? restorableUntil(s, retention) : null;
+        const expiry = scopeExpiry(s, retention);
         return (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {/* A cascade-suspended scope's own row still says `active`: the lever is the tenant. */}
             {eff === 'suspended-via-tenant' && <span style={{ ...quiet, fontSize: 11 }}>via tenant</span>}
-            {until?.kind === 'until' && <span style={{ ...quiet, fontSize: 11 }}>kept until {sayDay(until.at)}</span>}
+            {expiry && <span style={{ ...quiet, fontSize: 11 }}>{expiry}</span>}
             {names > 0 && s.status === 'active' && <Badge status="info">Serving · {names}</Badge>}
             {s.migrationFailure && <Badge status="danger">Migration failed</Badge>}
             <Badge status={statusTone(eff)}>{statusLabel(eff)}</Badge>
@@ -207,6 +200,7 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
 
   const narrowed = writeFilters('', filters, null) !== '';
   const busy = run?.running ?? false;
+  const eligible = picked.filter(s => !backupRefusal(s)).length;
   const latest = reading?.latest;
 
   return (
@@ -265,21 +259,9 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
           onChange={(on) => pick(rows.map((s) => s.id), on)}
           disabled={rows.length === 0}
         />
-        {ACTIONS.map(({ action, label }) => {
-          const n = picked.filter((s) => refusal(action, s) === null).length;
-          return (
-            <Button
-              key={action}
-              variant="secondary"
-              size="sm"
-              disabled={busy || n === 0}
-              {...(picked.length === 0 ? { title: 'Select one or more scopes first' } : {})}
-              onClick={() => setAsked({ action, scopes: picked })}
-            >
-              {n > 0 ? `${label} ${n}` : label}
-            </Button>
-          );
-        })}
+        <Button variant="secondary" size="sm" disabled={busy || picked.length === 0} onClick={() => setAsked(picked)}>
+          {eligible ? `Back up ${eligible}` : 'Back up'}
+        </Button>
         <span style={{ ...quiet, marginLeft: 'auto', fontSize: 12.5 }}>
           {rows.length} shown
           {hidden.total > 0 && `, ${hidden.total} hidden by the filters: ${hidden.by.map((h) => `${h.count} ${h.label}`).join(', ')}`}
@@ -301,7 +283,7 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
           {latest
             ? `From the daily report of ${latest.day}${latest.takenAt ? '' : `, which failed: ${latest.error ?? 'unknown error'}`}${reading?.truncated ? ', cut at 5000 findings' : ''}. ${
                 latest.idleJudged ? '' : 'Idle was not judged: the request counts do not cover the whole window yet. '
-              }Nothing here is removed automatically.`
+              }The stale report itself changes nothing.`
             : 'No daily report has run yet.'}
         </p>
       )}
@@ -324,13 +306,12 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
         />
       </Card>
 
-      <ScopeActionDialog
+      <BackupDialog
         asked={asked}
         onClose={() => setAsked(null)}
         api={api}
         scopes={scopes}
         tenants={tenants}
-        hostnames={hostnames}
         retention={retention}
         runs={runs}
       />

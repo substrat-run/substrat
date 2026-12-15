@@ -8799,6 +8799,7 @@ describe('control-plane API — runtime descriptor + store inventory', () => {
     const read = async (retention?: PlatformRetention) =>
       (await appWith(undefined, retention).request('/platform/retention', { headers: asStaff })).json();
     expect(await read({ archivedScopeDays: 30, scopeBackupDays: null })).toEqual({ archivedScopeDays: 30, scopeBackupDays: null });
+    expect(await read({ archivedScopeDays: 0, scopeBackupDays: 0 })).toEqual({ archivedScopeDays: 0, scopeBackupDays: 0 });
     expect(await read()).toBeNull();
   });
 

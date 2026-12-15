@@ -1,5 +1,5 @@
 import { isPrimaryScope, retentionReapDueAt, snapshotReapDueAt } from '@substrat-run/kernel';
-import type { HostnameBinding, Scope, ScopeId, StaleScope, StaleScopeFindingKind, Tenant, TenantId } from '@substrat-run/contracts';
+import type { HostnameBinding, Scope, ScopeBackup, ScopeId, StaleScope, StaleScopeFindingKind, Tenant, TenantId } from '@substrat-run/contracts';
 import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 import type { Api } from './api';
 import type { TableSort } from '../components';
@@ -151,50 +151,14 @@ export function filterScopes(
 
 // -- what may be done -----------------------------------------------------------
 
-/** The three acts the list offers on many rows. Erasing for good is never one of them. */
-export type BulkScopeAction = 'backup' | 'delete' | 'restore';
-
-/**
- * Why the server would refuse `action` on this scope, or null when it would take it. Judged on the
- * STORED status, not the effective one: a scope under a suspended tenant is stored `active`, and
- * archiving it is legal.
- */
-export function refusal(
-  action: BulkScopeAction | 'erase' | 'load',
-  s: Pick<Scope, 'status' | 'archivedFromStatus' | 'jurisdiction'>,
-): string | null {
-  const live = s.status === 'active' || s.status === 'suspended';
-  switch (action) {
-    case 'delete':
-      if (live || s.status === 'provisioning') return null;
-      return s.status === 'reaped' ? 'already deleted for good' : 'already deleted';
-    case 'restore':
-    case 'erase':
-      if (s.status === 'archived') return null;
-      return s.status === 'reaped' ? 'deleted for good, so there is nothing left to restore' : 'not deleted';
-    // Nothing to copy, and nothing to replace, in a scope whose data was never made or is gone.
-    case 'backup':
-      if (s.jurisdiction !== 'global') return `pinned to ${s.jurisdiction.toUpperCase()}, and the backup store is outside it`;
-      return live || (s.status === 'archived' && s.archivedFromStatus !== 'provisioning') ? null : 'holds no data';
-    case 'load':
-      return live || s.status === 'archived' ? null : 'holds no data to replace';
-  }
+export function backupRefusal(s: Pick<Scope, 'status' | 'archivedFromStatus' | 'jurisdiction'>): string | null {
+  if (s.jurisdiction !== 'global') return `pinned to ${s.jurisdiction.toUpperCase()}, and the backup store is outside it`;
+  return s.status === 'active' || s.status === 'suspended' || (s.status === 'archived' && s.archivedFromStatus !== 'provisioning')
+    ? null : 'holds no data';
 }
 
-/** A scope's children: archived with it, and erased before it. */
-export function childrenOf(scopes: readonly Scope[], parent: Pick<Scope, 'id'>): Scope[] {
-  return scopes.filter((s) => s.parentScopeId === parent.id);
-}
-
-/**
- * The order a run takes the scopes in. Children before parents, since archiving a parent takes its
- * children along and one already archived would then be refused. Restoring is the other way round: no
- * child comes back while its parent is deleted.
- */
-export function runOrder(action: BulkScopeAction, scopes: readonly Scope[]): Scope[] {
-  const children = scopes.filter((s) => s.parentScopeId !== null);
-  const parents = scopes.filter((s) => s.parentScopeId === null);
-  return action === 'restore' ? [...parents, ...children] : [...children, ...parents];
+export function childrenOf(scopes: readonly Scope[], parent: Scope): Scope[] {
+  return scopes.filter(s => s.tenantId === parent.tenantId && s.parentScopeId === parent.id && s.status !== 'reaped');
 }
 
 export function hostnamesByScope(hostnames: readonly HostnameBinding[]): Map<ScopeId, string[]> {
@@ -203,35 +167,40 @@ export function hostnamesByScope(hostnames: readonly HostnameBinding[]): Map<Sco
   return m;
 }
 
-// -- until when -----------------------------------------------------------------
+// -- retention ---------------------------------------------------------------
 
-/** How long a deleted scope can be restored: to a date, until somebody erases it, or not known here. */
-export type RestorableUntil = { kind: 'until'; at: string } | { kind: 'kept' } | { kind: 'unknown' };
-
-/**
- * When the platform's own sweep erases a scope that is archived, or that is archived now. Two clocks
- * can do it, and the earlier one wins: the archive retention, and a copy's own expiry, which runs
- * whether the copy is archived or not.
- */
-export function restorableUntil(s: Scope, retention: PlatformRetention | null, now: Date = new Date()): RestorableUntil {
-  const archived = s.status === 'archived' ? s : { status: 'archived' as const, archivedAt: now.toISOString() as Scope['archivedAt'] };
-  const expiry = snapshotReapDueAt(s);
-  const aged = retention ? retentionReapDueAt(archived, retention.archivedScopeDays ?? undefined) : null;
-  const first = [expiry, aged].filter((at): at is string => at !== null).sort()[0];
-  if (!retention) return { kind: 'unknown' };
-  return first === undefined ? { kind: 'kept' } : { kind: 'until', at: first };
-}
-
-const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-const MOMENT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-/** A day as a person says it, in the reader's own zone. */
-export const sayDay = (iso: string): string => DAY.format(new Date(iso));
+const MOMENT = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
 export const sayMoment = (iso: string): string => MOMENT.format(new Date(iso));
 
-export function sayUntil(until: RestorableUntil): string {
-  if (until.kind === 'until') return `until ${sayDay(until.at)}`;
-  return until.kind === 'kept' ? 'until somebody erases it' : 'for a while (this control plane did not say how long)';
+export function backupRetention(retention: PlatformRetention | null): string {
+  const days = retention?.scopeBackupDays;
+  if (days === undefined) return 'Backup retention is unknown.';
+  if (days === null) return 'No age limit is set for manual backups.';
+  if (days === 0) return 'The next sweep can remove this backup.';
+  return `Manual backups are eligible for removal after ${days} ${days === 1 ? 'day' : 'days'}.`;
+}
+
+/** A copy's own expiry can precede the platform-wide pruning window. */
+export function backupExpiry(b: ScopeBackup, retention: PlatformRetention | null): string {
+  const days = retention?.scopeBackupDays;
+  const expiry = b.expiresAt ? Date.parse(b.expiresAt) : Infinity;
+  if (days === undefined) return b.expiresAt ? `Policy unknown · copy expires ${sayMoment(b.expiresAt)}` : 'Unknown';
+  if (days === 0) return 'Next sweep';
+  const first = Math.min(expiry, days === null ? Infinity : Date.parse(b.capturedAt) + days * DAY_MS);
+  return first === Infinity ? 'No expiry set' : sayMoment(new Date(first).toISOString());
+}
+
+/** Actual eligibility only. An active scope has no archive clock. */
+export function scopeExpiry(scope: Scope, retention: PlatformRetention | null): string | null {
+  if (scope.status === 'reaped') return null;
+  const copy = snapshotReapDueAt(scope);
+  if (scope.status !== 'archived') return copy ? `Expires ${sayMoment(copy)}` : null;
+  if (!retention) return copy ? `Retention unknown · copy expires ${sayMoment(copy)}` : 'Archive retention unknown';
+  const archive = retentionReapDueAt(scope, retention.archivedScopeDays ?? undefined);
+  const first = [copy, archive].filter((at): at is string => at !== null).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  if (!first) return retention.archivedScopeDays === null ? 'No archive expiry set' : 'Archive date unknown';
+  if (archive && retention.archivedScopeDays === 0) return 'Eligible for erasure at the next sweep';
+  return `Eligible for erasure from ${sayMoment(first)}`;
 }
 
 // -- what the list shows beside the directory -----------------------------------

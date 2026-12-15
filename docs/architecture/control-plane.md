@@ -390,8 +390,9 @@ Dropping a copy is dropping the *only* recoverable form of a reaped scope's data
 window is a deliberate choice, never a shipped TTL. (Erasure does not wait for it: #37
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
-`GET /platform/retention` answers this window and the archive's (§4.4) to staff, so the console can
-say until when a deleted scope can be restored; `null` there is a window nobody set.
+`GET /platform/retention` returns the backup and archive (§4.4) windows to staff. A zero-day
+window allows removal on the next sweep. A null field means that window is unset. A null
+response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
 deletes the copies whose end has passed, read from those keys alone, so it reaches no backup a person

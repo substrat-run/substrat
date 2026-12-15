@@ -1,8 +1,7 @@
-import type { Scope, ScopeBackup, ScopeId } from '@substrat-run/contracts';
-import type { PlatformRetention, RestoredScope, ScopeCopying } from '@substrat-run/control-plane-api/browser';
+import { scopeBackup, type Scope, type ScopeBackup } from '@substrat-run/contracts';
+import type { ScopeCopying } from '@substrat-run/control-plane-api/browser';
 import { ApiError } from './api';
 import type { Api } from './api';
-import { restorableUntil, sayUntil } from './scope-list';
 import { formatBytes } from './storage';
 
 /**
@@ -71,9 +70,9 @@ export const STEP_TIMING: StepTiming = { sleep: (ms) => new Promise((r) => setTi
 /** Asks in a row that may go unanswered before a copy still under way is given up on as unknown. */
 const ASKS_UNANSWERED = 5;
 
-const isCopying = (a: ScopeBackup | RestoredScope | ScopeCopying): a is ScopeCopying => 'status' in a && a.status === 'copying';
+const isCopying = (a: ScopeBackup | ScopeCopying): a is ScopeCopying => 'status' in a && a.status === 'copying';
 const sayCopying = (a: ScopeCopying) => `Copying the app's stores: ${a.storesMoved} of ${a.stores} done, ${a.pages} pages so far.`;
-export const sayBackup = (b: ScopeBackup) => `${formatBytes(b.size)}, ${b.tables} tables`;
+const sayBackup = (b: ScopeBackup) => `Captured ${b.capturedAt} · ${formatBytes(b.size)} · ${b.tables} tables`;
 
 /**
  * Take a backup and wait until it is one. The first call may take minutes, and may answer that a job
@@ -87,96 +86,30 @@ export async function takeBackup(
   timing: StepTiming = STEP_TIMING,
 ): Promise<ScopeBackup> {
   let answer = await api.backupScope(scope.tenantId, scope.id);
+  const capture = answer.capturedAt;
   let unanswered = 0;
   while (isCopying(answer)) {
-    const { capturedAt } = answer;
-    say(sayCopying(answer));
+    if (!capture || answer.capturedAt !== capture) throw new Error('The backup job changed. Check backup history.');
+    say(`Capture ${capture}. ${sayCopying(answer)}`);
     await timing.sleep(timing.askMs);
     try {
-      answer = await api.backupScope(scope.tenantId, scope.id, capturedAt);
+      answer = await api.backupScope(scope.tenantId, scope.id, capture);
       unanswered = 0;
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 0) || ++unanswered >= ASKS_UNANSWERED) throw e;
     }
   }
-  return answer;
+  const result = scopeBackup.safeParse(answer);
+  if (!result.success || result.data.tenantId !== scope.tenantId || result.data.scopeId !== scope.id || result.data.capturedAt !== capture) {
+    throw new Error('Could not confirm the requested backup. Check backup history.');
+  }
+  if (!result.data.tables) throw new Error(`${sayBackup(result.data)}. This copy cannot be restored.`);
+  return result.data;
 }
 
 export const backupStep =
   (api: Pick<Api, 'backupScope'>, timing?: StepTiming): ScopeStep =>
   async (scope, say) => {
-    say('Copying. A large app can take many minutes.');
-    return `Backed up: ${sayBackup(await takeBackup(api, scope, say, timing))}.`;
-  };
-
-export const deleteStep =
-  (api: Pick<Api, 'archiveScope'>, retention: PlatformRetention | null): ScopeStep =>
-  async (scope) => {
-    const archived = await api.archiveScope(scope.tenantId, scope.id);
-    return `Deleted. It can be restored ${sayUntil(restorableUntil(archived, retention))}.`;
-  };
-
-export const restoreStep =
-  (api: Pick<Api, 'unarchiveScope'>): ScopeStep =>
-  async (scope) => {
-    await api.unarchiveScope(scope.tenantId, scope.id);
-    return 'Restored. It is active again.';
-  };
-
-/**
- * Erase one archived scope. The names go first, because the server refuses to erase a scope that still
- * answers one, and they stay released if it then refuses for another reason. The reap takes the backup
- * itself, before it wipes.
- */
-export const eraseStep =
-  (api: Pick<Api, 'unbindHostname' | 'reapScope'>, hostnames: readonly string[]): ScopeStep =>
-  async (scope, say) => {
-    for (const h of hostnames) {
-      say(`Releasing ${h}.`);
-      await api.unbindHostname(h);
-    }
-    say('Taking the last backup, then erasing.');
-    const released = hostnames.length > 0 ? ` ${hostnames.length === 1 ? 'Its address was' : 'Its addresses were'} released.` : '';
-    try {
-      const { backup, storageStranded } = await api.reapScope(scope.tenantId, scope.id);
-      return `Erased.${released}${backup ? ` A backup was kept: ${sayBackup(backup)}.` : ' No backup was taken.'}${
-        storageStranded ? ' Some storage could not be reached and is recorded under Failures.' : ''
-      }`;
-    } catch (e) {
-      throw new Error(`${sayFailure(e)}${released}`);
-    }
-  };
-
-/**
- * Put a backup's contents into `scope`, after a backup of what is there now when asked for one. Unlike
- * a backup's, an unanswered call here is never sent again: the first call after a restore has finished
- * would start another.
- */
-export const loadStep =
-  (
-    api: Pick<Api, 'backupScope' | 'restoreScopeBackup'>,
-    backup: { scopeId: ScopeId; capturedAt: string },
-    opts: { backupFirst: boolean; timing?: StepTiming },
-  ): ScopeStep =>
-  async (scope, say) => {
-    const timing = opts.timing ?? STEP_TIMING;
-    let kept = '';
-    if (opts.backupFirst) {
-      say('Backing up what is there now.');
-      kept = ` What was there before is kept as a backup: ${sayBackup(await takeBackup(api, scope, say, timing))}.`;
-    }
-    say('Replacing the contents.');
-    const call = () =>
-      api.restoreScopeBackup(scope.tenantId, scope.id, backup.capturedAt, backup.scopeId === scope.id ? {} : { sourceScopeId: backup.scopeId });
-    try {
-      let answer = await call();
-      while (isCopying(answer)) {
-        say(sayCopying(answer));
-        await timing.sleep(timing.askMs);
-        answer = await call();
-      }
-      return `Contents replaced: ${answer.tables} tables.${kept}`;
-    } catch (e) {
-      throw new Error(`${sayFailure(e)}${kept}`);
-    }
+    say('Requesting a backup. A large app can take many minutes.');
+    return sayBackup(await takeBackup(api, scope, say, timing));
   };

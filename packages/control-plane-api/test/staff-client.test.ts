@@ -119,12 +119,6 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   rebindReview: [(c) => c.rebindReview(T as never, S as never, 'acme/x'), 'GET', `/tenants/${T}/scopes/${S}/rebind-review?vertical=acme%2Fx`],
   listScopeBackups: [(c) => c.listScopeBackups(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/backups`],
   backupScope: [(c) => c.backupScope(T as never, S as never, '2026-12-11T10:00:00.000Z'), 'POST', `/tenants/${T}/scopes/${S}/backups`, { capturedAt: '2026-12-11T10:00:00.000Z' }],
-  restoreScopeBackup: [
-    (c) => c.restoreScopeBackup(T as never, S as never, '2026-12-11T10:00:00.000Z', { sourceScopeId: 'other' as never }),
-    'POST',
-    `/tenants/${T}/scopes/${S}/backups/2026-12-11T10%3A00%3A00.000Z/restore`,
-    { sourceScopeId: 'other' },
-  ],
   listDirectoryBackups: [(c) => c.listDirectoryBackups(), 'GET', '/directory/backups'],
   backupDirectory: [(c) => c.backupDirectory(), 'POST', '/directory/backups'],
   deleteScope: [(c) => c.deleteScope(T as never, S as never), 'DELETE', `/tenants/${T}/scopes/${S}`],

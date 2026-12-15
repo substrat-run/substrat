@@ -96,7 +96,7 @@ import type { InstallReview } from './install-review.js';
 import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 
-/** A backup or a backup's restore whose stores a job is still moving (D-69): the 202 both routes answer. */
+/** A backup whose stores a job is still moving (D-69): the 202 response. */
 export interface ScopeCopying {
   status: 'copying';
   capturedAt: string;
@@ -104,12 +104,6 @@ export interface ScopeCopying {
   storesMoved: number;
   stores: number;
   startedAt: string;
-}
-
-/** A finished restore: the scope whose contents were replaced, and how many tables it holds now. */
-export interface RestoredScope {
-  restored: ScopeId;
-  tables: number;
 }
 
 /**
@@ -644,7 +638,7 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     t: TenantId,
     s: ScopeId,
     opts: { backup?: boolean } = { backup: true },
-  ): Promise<Scope & { backup: ScopeBackup | null; storageStranded?: boolean }> =>
+  ): Promise<Scope & { backup: ScopeBackup | null }> =>
     this.post(`/tenants/${t}/scopes/${s}/reap`, opts);
   // Move ONE scope onto a DIFFERENT vertical lineage's serving script (#389) — the
   // update-rebind behind retiring a lineage in favour of another. Data-first with the
@@ -678,18 +672,6 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    */
   backupScope = (t: TenantId, s: ScopeId, capturedAt?: string): Promise<ScopeBackup | ScopeCopying> =>
     this.post(`/tenants/${t}/scopes/${s}/backups`, capturedAt === undefined ? undefined : { capturedAt });
-  /**
-   * Replace scope `s`'s contents with a held backup: its own, or with `sourceScopeId` one of another
-   * scope of the same tenant running the same app. A 202 is stores still being staged: the same call
-   * again answers for it, and the first one after it is staged finishes the restore.
-   */
-  restoreScopeBackup = (
-    t: TenantId,
-    s: ScopeId,
-    capturedAt: string,
-    from: { sourceScopeId?: ScopeId } = {},
-  ): Promise<RestoredScope | ScopeCopying> => this.post(`/tenants/${t}/scopes/${s}/backups/${seg(capturedAt)}/restore`, from);
-
   // The PLATFORM's own copies (#40) — the directory, not a tenant's scope. Read and
   // take-now only: `POST /directory/restore` is deliberately NOT on this client. A
   // one-click replace-the-whole-directory control is well past what a type-to-confirm
