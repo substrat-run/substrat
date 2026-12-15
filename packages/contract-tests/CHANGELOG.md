@@ -1,5 +1,42 @@
 # @substrat-run/contract-tests
 
+## 0.267.0
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/kernel@0.267.0
+
+## 0.266.0
+
+### Patch Changes
+
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+
+## 0.265.0
+
+### Minor Changes
+
+- a60d8bf: A copy of another app's entity hears of every loss (K-75, #4511): a module's `withheld` handler is told of each withheld event of a type it imports, and every page of a list that declares `position: true` carries each row's newest number (`rowSequences`, `rowSequencesOf`).
+
+### Patch Changes
+
+- cd1a6f4: `HostAdmin.endImpersonation` takes the session's tenant (K-68): named, the hosted directory reads the session where that tenant's records are kept, and a session of another tenant is unknown. The dev connector paths name their connection's tenant on a bind, a sweep and a dispatch's recorded calls.
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/contracts@0.259.0
+
 ## 0.264.0
 
 ### Minor Changes

@@ -2,7 +2,7 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Dialog, Select } from '../src/wa';
+import { Dialog, Input, Select } from '../src/wa';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +17,19 @@ describe('the wrappers keep what the native element did', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+  });
+
+  it('exposes an Input error on the focused field and clears it on correction', async () => {
+    act(() => root.render(<Input hint="Lowercase" />));
+    const host = container.querySelector('wa-input')!;
+    const input = document.createElement('input');
+    Object.assign(host, { input, updateComplete: Promise.resolve(true) });
+    await act(async () => root.render(<Input hint="Lowercase" error="Check this value" />));
+    expect(host.getAttribute('hint')).toBe('Check this value');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    act(() => root.render(<Input hint="Lowercase" />));
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+    expect(host.getAttribute('hint')).toBe('Lowercase');
   });
 
   it('a Dialog unmounted while open gives focus back to its opener', async () => {

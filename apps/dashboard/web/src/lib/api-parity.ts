@@ -7,7 +7,7 @@ import type {
   MoveReview as WorkerMoveReview,
   RetireOutcome as WorkerRetireOutcome,
 } from '../../../src/bound-scopes';
-import type { Deployment as WorkerDeployment } from '../../../src/deployments';
+import type { DeploymentRow as WorkerDeployment } from '../../../src/deployments';
 import type { PreviewRecord as WorkerPreviewRecord } from '../../../src/authority';
 import type { FailureGroupRow as WorkerFailureGroupRow } from '../../../src/failure-groups';
 import type {

@@ -179,6 +179,7 @@ import {
   type OutboxSubscriber,
   OUTBOX_PRUNED_DDL,
   streamPosition,
+  rowSequencesOf,
   outboxSubscribersOf,
   pruneDrainedOutbox,
   type SwitchedOff,
@@ -2918,7 +2919,7 @@ function scopeClass(
         this.listPlans.set(plan.entityType, plan);
       }
       // #1705: the same registry, the same refusals, as the coordinator and the pure host.
-      this.crossVertical.register(manifest, registration.imports);
+      this.crossVertical.register(manifest, registration.imports, registration.withheld);
       this.modules.set(manifest.id, {
         id: manifest.id,
         // The order the kernel writes once (#1677): authored, then search, then list indexes.
@@ -3654,9 +3655,29 @@ function scopeClass(
         for (const w of batch.withheld) {
           this.sql.exec(IMPORT_RECORD_SQL, w.id, source.scopeId, source.vertical, w.type, w.schemaVersion,
             w.occurredAt, w.entity.entityType, w.entity.entityId, 0, w.reason, at);
-          for (const moduleId of this.crossVertical.modulesImporting(source.vertical, w.type)) {
-            deadLetter(w.id, moduleId, at, withheldNote(w.reason, source.vertical));
-            lines.write({ ...unitOf(moduleId, w.id, w.type), outcome: 'dead-lettered' });
+          for (const { moduleId, handler } of this.crossVertical.withheldFor(source.vertical, w.type)) {
+            const note = withheldNote(w.reason, source.vertical);
+            const unit = unitOf(moduleId, w.id, w.type);
+            if (!handler) {
+              deadLetter(w.id, moduleId, at, note);
+              lines.write({ ...unit, outcome: 'dead-lettered' });
+              continue;
+            }
+            // K-75 (#4511): the module hears of it, in one transaction with the dead letter.
+            if (journaled(w.id, moduleId)) continue;
+            try {
+              await this.revision.transaction(async () => {
+                const ctx = this.importContext(tenantId, scopeId, peerSubject, { causedBy: w.id, invocationId: unit.invocationId });
+                const stamps = watchUpdatedStamps(doSpineSql(this.sql), this.updatedStampPlans);
+                await handler(ctx, structuredClone({ ...w, source }));
+                stamps?.assertHeld(ctx, `${moduleId} told ${w.type} was withheld`);
+                deadLetter(w.id, moduleId, at, note);
+              });
+              lines.write({ ...unit, outcome: 'dead-lettered' });
+            } catch (err) {
+              deadLetter(w.id, moduleId, new Date().toISOString(), `${note} Its withheld handler failed: ${String(err)}`);
+              lines.write({ ...unit, outcome: 'dead-lettered', error: err });
+            }
           }
           result.withheld += 1;
         }
@@ -14577,8 +14598,14 @@ function scopeClass(
           // `pageOf`'s rule, and each row's own cursor when asked (#2073).
           const mint = (row: T) =>
             cursorOf(row as Record<string, unknown>, q.sortColumn, plan.idColumn, q.order, q.view);
-          // K-75: read in the same synchronous step as the rows, so no event falls between them.
-          const at = params.position ? { position: streamPosition({ sql: doSpineSql(sql) }, params) } : {};
+          // K-75: read in the same synchronous step as the rows, so no event falls between them: the
+          // position, and each row's newest number (#4511).
+          const at = params.position
+            ? {
+                position: streamPosition({ sql: doSpineSql(sql) }, params),
+                rowSequences: rowSequencesOf({ sql: doSpineSql(sql) }, entityType, rows.map((r) => String(r[plan.idColumn]))),
+              }
+            : {};
           if (!params.total) return { ...pageOf(rows as T[], limit, mint, params.rowCursors), ...at };
           const counted = sql
             .exec(q.countSql, ...q.countParams)

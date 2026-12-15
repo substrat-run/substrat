@@ -101,7 +101,7 @@ import { readPromotionReview, type ExportBreaks, type PromotionReview } from './
 import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
-import type { InstallReleaseNotice } from '@substrat-run/kernel';
+import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   ControlPlaneTransport,
@@ -1145,6 +1145,22 @@ export class TenantNarrowedControlPlane {
     });
   }
 
+  /** Older planes ignore the projection and return ordinary registry rows. */
+  async deploymentSnapshots(): Promise<DeploymentSnapshot[] | null> {
+    const rows: DeploymentSnapshot[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.page<DeploymentSnapshot>(
+        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1`,
+        { limit: LIST_PAGE_MAX, cursor },
+      );
+      if (!('deployments' in page) || page.deployments !== true) return null;
+      rows.push(...page.entries.filter((v) => v.ownerTenant === this.tenantId));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    return rows;
+  }
+
   /**
    * The verticals this tenant OWNS (builder-plane.md Phase 4). The shared registry is
    * staff-wide over the service token, so filter to `ownerTenant === this.tenantId` here —
@@ -1240,14 +1256,25 @@ export class TenantNarrowedControlPlane {
   async listVersionsPage(
     verticalSlug: string,
     page: ListPage,
+    summary = false,
   ): Promise<
-    Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }>
+    Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }> &
+      { versionsTotal?: number; gitRepo?: string | null; previousDigest?: string | null }
   > {
     try {
-      return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions`, page);
+      return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions${summary ? '?summary=1' : ''}`, page);
     } catch {
       return { entries: [], nextCursor: null };
     }
+  }
+
+  async versionById(slug: string, id: string) {
+    type Version = Awaited<ReturnType<TenantNarrowedControlPlane['listVersions']>>[number];
+    const page = await this.page<Version & { previousDigest?: string | null }>(
+      `/verticals/${encodeURIComponent(slug)}/versions?id=${encodeURIComponent(id)}&limit=1`,
+    );
+    // An older plane ignores the filter.
+    return page.entries.find((v) => v.id === id);
   }
 
   /**
@@ -1459,7 +1486,7 @@ export class TenantNarrowedControlPlane {
    * which case there is nothing to pin. `[]` on any non-200 so callers can treat
    * "no version" and "not registered" the same.
    */
-  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string }>> {
+  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/channels`);
     } catch {

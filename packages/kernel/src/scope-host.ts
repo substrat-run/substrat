@@ -17,6 +17,7 @@ import type {
   ExportedBatch,
   ImportBatch,
   ImportedEvent,
+  WithheldImport,
   ImportResult,
   ImportState,
   ImportCursorMove,
@@ -1447,6 +1448,21 @@ export type ConsumerHandler = (ctx: OperationContext, event: DomainEvent) => voi
 export type ImportHandler = (ctx: OperationContext, event: ImportedEvent) => void | Promise<void>;
 
 /**
+ * What a module hears when an event it imports was withheld on the way (K-75, #4511): about a person,
+ * classified, of another version, past the hop cap, or undecodable. Registered under
+ * `ModuleRegistration.withheld`, keyed by the producing app's slug, and called for every withheld
+ * event of a type the module imports from it. The event is named and not carried: its id, type,
+ * entity and reason, never a payload.
+ *
+ * It runs as an import handler does, as the producer's peer, in one transaction with the event's
+ * journal row, which stays the dead letter it always was: the content did not arrive. Once journaled
+ * it is not called again for that event. If it throws, nothing it wrote stays and the dead letter
+ * says so. A module that keeps a copy of another app's entity marks the entity to be read again,
+ * because a withheld event that was the entity's last is followed by nothing that would say so.
+ */
+export type WithheldHandler = (ctx: OperationContext, event: WithheldImport) => void | Promise<void>;
+
+/**
  * One membership change for `HostAdmin.applyMembership` (#1184): a TENANT-level role assigned
  * or taken away and, when `orgId` is given (#2047), the org joined or left in the same unit.
  */
@@ -2039,6 +2055,12 @@ export interface ModuleRegistration<C extends readonly EventContract[] = []> {
    * reads this map, so it cannot wire an import in as a local consumer of the same type name.
    */
   imports?: Record<string, Record<string, ImportHandler>>;
+  /**
+   * K-75 (#4511): producer slug → what this module does when an event it imports from that app was
+   * withheld (`WithheldHandler`). A slug it imports nothing from is refused at registration. Absent:
+   * a withheld event is a dead letter and nothing more, as before.
+   */
+  withheld?: Record<string, WithheldHandler>;
   /**
    * Named guard predicates this module contributes to the host — the code half
    * of `manifest.guards`. Names are module-namespaced like operations
@@ -2656,6 +2678,10 @@ export interface HostAdmin {
    * declared as another driver (#2286): see `verticalScopeStores`.
    */
   publishVersion(actor: PlatformActorId, input: StoredVersionInput): Promise<void>;
+  /** Bounded owned deployments. Null asks the caller to use the individual reads. */
+  deploymentPage?(actor: PlatformActorId, owner: TenantId, cursor: string, limit: number): Promise<import('./deployment-page.js').DeploymentPage | null>;
+  /** Count and newest recorded repository across all pushes, independent of the page. */
+  versionSummary(actor: PlatformActorId, verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   /** Ordered by id (ULID = publish order), `asc` unless `page.order` says otherwise. */
   listVersions(
     actor: PlatformActorId,

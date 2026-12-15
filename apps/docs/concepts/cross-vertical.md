@@ -182,10 +182,11 @@ fact, such as the business category used for a count, rather than a copied custo
 ### Keeping a copy of an entity
 
 A copy starts from the other app's list and goes on from its events. Keep two things beside each row: the
-id of the newest event it already shows, and that event's number.
+id of the newest event it already shows, and the newest number it shows.
 
 - **From the list**, store the first page's [`position`](/concepts/model#list-position) as that id on every
-  row of the walk, and no number. Insert rows only where the copy has none: one an event wrote is newer.
+  row of the walk, and the row's own number from the page's `rowSequences` (by index, beside `entries`).
+  Insert rows only where the copy has none: one an event wrote is newer.
 - **From an event**, `event.sequence` says where it stands in its entity's own stream: `number` is the
   kernel's count of that entity's events, and `previous` the number of the last one before it that your app
   was due, or `null` for the first.
@@ -193,6 +194,8 @@ id of the newest event it already shows, and that event's number.
 ```ts
 const [held] = ctx.sql.query<{ as_of: string; seen: number | null }>('SELECT as_of, seen FROM accounts WHERE id = ?', [event.entity.entityId]);
 if (held && event.id <= held.as_of) return; // the row already shows it
+const number = event.sequence?.number;
+if (held?.seen != null && number !== undefined && number <= held.seen) return; // shown, by its number
 const previous = event.sequence?.previous ?? null;
 if (previous !== null && (!held || (held.seen !== null && held.seen < previous))) {
   // Something about this account did not arrive: leave the event out and read the account again.
@@ -201,13 +204,29 @@ if (previous !== null && (!held || (held.seen !== null && held.seen < previous))
 // Apply it: write the row with event.id and event.sequence?.number, or delete it.
 ```
 
-An account read again is stored like one from the list, with the position of that read and no number, in
-place of the row it had. If the other app no longer lists it, delete the row.
+An account read again is stored like one from the list, with the position of that read and its number, in
+place of the row it had. If the other app no longer lists it, delete the row. Because a row from the list
+carries its number, the first event after the read says whether one was lost in between.
 
 Compare with `previous`, not with `number - 1`. Your app is sent only the types it subscribes to, so the
 count has steps that are no loss. An event that was withheld from your app counts as due, because it is a
-loss. You hear of it at that entity's next event, and not before. `sequence` is absent when the platform
-cannot say, as for an event written before the count existed.
+loss. `sequence` is absent when the platform cannot say, as for an event written before the count existed.
+
+A withheld event that was the entity's last is followed by nothing that would say so. Register a
+`withheld` handler for the app the copy comes from, and your module is told of every withheld event of a
+type it imports, with its id, type, entity and reason and never a payload, in one transaction with its
+dead letter:
+
+```ts
+withheld: {
+  'acme/crm': async (ctx, event) => {
+    assertAllowed(await ctx.check(SYNC));
+    const [held] = ctx.sql.query<{ as_of: string }>('SELECT as_of FROM accounts WHERE id = ?', [event.entity.entityId]);
+    if (held && event.id <= held.as_of) return; // read again since
+    // Mark the account to be read again.
+  },
+},
+```
 
 Subscribe with `delivery: { ordered: true }` to get one entity's events in order. An app that offers an
 entity keys those events on it (`delivery: { key: 'entity' }`), and its manifest is refused without that.
