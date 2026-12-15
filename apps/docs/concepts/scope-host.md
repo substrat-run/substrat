@@ -319,6 +319,11 @@ gates lifecycle status: a suspended or deleting **tenant**, or a suspended or ar
 Operations are gated once more at `invoke`: a module whose `entitlementKey` the tenant
 does not hold does not resolve.
 
+A tenant can select the install that supplies people to a dependent app. When the
+directory backfills that choice, it marks the binding it read with `setPeerBinding`
+and `expectHeld`. If someone cleared or moved the binding, or archived its target,
+the write returns `conflict` and leaves the current binding untouched.
+
 ### Kernel-stamped events
 
 The event envelope's origin fields are not parameters. See
