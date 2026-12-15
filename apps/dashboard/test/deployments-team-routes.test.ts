@@ -381,12 +381,23 @@ describe('GET /api/workspaces/deployments', () => {
     expect(peak()).toBe(2); // One app's versions and channels.
   });
 
-  it('bounds concurrent workspace reads and includes every group', async () => {
-    for (let i = 0; i < 7; i++) await team('sub-a', 'acme/app' + i);
+  it('bounds concurrent reads and reports only elapsed stages on the aggregate', async () => {
+    const teams = [];
+    for (let i = 0; i < 13; i++) teams.push(await team('sub-a', 'acme/app' + i));
     const peak = trackConcurrency('deployments=1');
-    expect(await (await req('GET', '/api/workspaces/deployments')).json()).toHaveLength(7);
-    expect(peak()).toBeGreaterThan(1);
-    expect(peak()).toBeLessThanOrEqual(4);
+    const res = await req('GET', '/api/workspaces/deployments');
+    const groups = await res.json() as { id: string; deployments: unknown[] }[];
+    expect(groups.map(g => g.id).sort()).toEqual(teams.map(t => t.tenant).sort());
+    expect(groups.every(g => g.deployments.length === 1)).toBe(true);
+    expect(peak()).toBe(12);
+    const header = res.headers.get('server-timing');
+    expect(header).toMatch(/^login;dur=\d+, enumeration;dur=\d+, permission;dur=\d+, deployments;dur=\d+, total;dur=\d+$/);
+    const [login, enumeration, permission, deployments, total] = header!.match(/\d+/g)!.map(Number);
+    // Stages overlap across workers. Only the finishing worker contributes, with ms rounding.
+    expect(deployments!).toBeGreaterThan(0);
+    expect(login! + enumeration! + permission! + deployments!).toBeLessThanOrEqual(total! + 2);
+    const single = await req('GET', inTeam(teams[0]!, '/deployments'));
+    expect(single.headers.has('server-timing')).toBe(false);
   });
 });
 
