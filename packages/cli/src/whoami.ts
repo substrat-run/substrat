@@ -12,5 +12,6 @@ export async function fetchWhoami(controlPlaneUrl: string, header: Record<string
   return viaPlane(
     () => planeFor(controlPlaneUrl, header).whoami(),
     (e) => new Error(`whoami failed (${e.status}): ${bodyOrStatus(e).slice(0, 200)}`),
+    header,
   );
 }

@@ -22,7 +22,7 @@ const refusing = (verb: string) => (e: ControlPlaneError) =>
   new Error(failureMessage(`entitlements ${verb} refused`, e.status, bodyOrStatus(e)));
 
 export const listEntitlements = (t: EntitlementTarget): Promise<EntitlementGrant[]> =>
-  viaPlane(() => planeFor(t.controlPlaneUrl, t.header).listEntitlements(t.tenantId), refusing('list'));
+  viaPlane(() => planeFor(t.controlPlaneUrl, t.header).listEntitlements(t.tenantId), refusing('list'), t.header);
 
 export const grantEntitlement = (t: EntitlementTarget, key: string, plan?: EntitlementGrantInput): Promise<EntitlementGrant[]> =>
   viaPlane(() => planeFor(t.controlPlaneUrl, t.header).grantEntitlement(t.tenantId, key, plan), refusing('grant'));

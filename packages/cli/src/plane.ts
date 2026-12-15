@@ -14,6 +14,8 @@ import { parseJsonBody } from './http.js';
 import { readRefused } from './problem.js';
 import { warnIfStale } from './version.js';
 
+import { SessionExpired } from './config.js';
+
 export interface PlaneOptions {
   /**
    * Nudge the builder when the plane says this CLI is stale (`warnIfStale`), off every
@@ -52,7 +54,7 @@ export function planeFor(
  *   (the control-plane URL points at a web page, #387);
  * - a refusal goes to `refused`, which is the command's own message.
  */
-export async function viaPlane<T>(call: () => Promise<T>, refused: (e: ControlPlaneError) => Error): Promise<T> {
+export async function viaPlane<T>(call: () => Promise<T>, refused: (e: ControlPlaneError) => Error, header?: Record<string, string>): Promise<T> {
   try {
     return await call();
   } catch (e) {
@@ -62,7 +64,9 @@ export async function viaPlane<T>(call: () => Promise<T>, refused: (e: ControlPl
       parseJsonBody(e.body ?? '', e.url ?? '');
       throw e; // a body that parses cannot be malformed; unreachable, and loud if it is not
     }
-    throw refused(e);
+    const error = refused(e);
+    if (e.status === 401 && header?.authorization) throw new SessionExpired(error.message);
+    throw error;
   }
 }
 
@@ -82,6 +86,6 @@ export function refusalBody(e: ControlPlaneError): unknown {
  * Read a paged list to the END (the CLI's reads are complete-list: the max semver, installs
  * joined to hostnames), refusing the way every control-plane read does.
  */
-export function walkAll<T>(fetchPage: (page: { limit: number; cursor: string | null }) => Promise<Page<T>>): Promise<T[]> {
-  return viaPlane(() => walkPages(fetchPage), readRefused);
+export function walkAll<T>(fetchPage: (page: { limit: number; cursor: string | null }) => Promise<Page<T>>, header?: Record<string, string>): Promise<T[]> {
+  return viaPlane(() => walkPages(fetchPage), readRefused, header);
 }

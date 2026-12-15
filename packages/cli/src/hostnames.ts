@@ -44,7 +44,7 @@ export async function listVerticalHostnames(
   slug: string,
 ): Promise<HostnameRow[]> {
   const client = plane(controlPlaneUrl, header);
-  const rows = await viaPlane(() => walkPages((page) => client.listHostnames(tenantId, page)), refused);
+  const rows = await viaPlane(() => walkPages((page) => client.listHostnames(tenantId, page)), refused, header);
   return rows.filter((h) => h.verticalSlug === slug || (h.verticalSlug ?? '').endsWith(`/${slug}`));
 }
 
@@ -67,7 +67,7 @@ export async function bindSurfaceHostname(opts: {
   domain?: string;
   /** Disambiguates when the tenant runs several installs of the vertical. */
   scope?: string;
-}): Promise<{ hostname: string; status: string; canonical: boolean; validationRecords?: DnsRecordRow[] }> {
+}): Promise<HostnameRow> {
   const client = plane(opts.controlPlaneUrl, opts.header);
   const rows = await listVerticalHostnames(opts.controlPlaneUrl, opts.header, opts.tenantId, opts.slug);
   const scopes = [...new Set(rows.map((h) => h.scopeId))];
@@ -86,7 +86,7 @@ export async function bindSurfaceHostname(opts: {
   const bind = (hostname: string) =>
     viaPlane(
       () => client.bindHostname({ hostname, tenantId: opts.tenantId, scopeId, surface: opts.surface, canonical }),
-      refused,
+      refused, opts.header,
     );
 
   if (opts.domain) {
@@ -94,12 +94,7 @@ export async function bindSurfaceHostname(opts: {
     // issuance (§4.7). It comes back `verifying` with the DNS records to publish — surface
     // them so the operator knows what to set. No manual status flip: issuance decides.
     const bound = await bind(opts.domain.toLowerCase());
-    return {
-      hostname: bound.hostname,
-      status: bound.status,
-      canonical,
-      validationRecords: bound.validationRecords ?? [],
-    };
+    return { ...bound, scopeId, surface: opts.surface, canonical, validationRecords: bound.validationRecords ?? [] };
   }
 
   // Platform mint: the install's default label + the surface, on the same base domain.
@@ -122,7 +117,7 @@ export async function bindSurfaceHostname(opts: {
       // A platform hostname rides the wildcard cert — the control plane sets it `active`
       // on bind (§4.7), so no PATCH-to-active round-trip here. `bound.status` is the truth.
       const bound = await bind(hostname);
-      return { hostname, status: bound.status, canonical };
+      return { ...bound, hostname, scopeId, surface: opts.surface, canonical };
     } catch (e) {
       lastError = e instanceof Error ? e : new Error(String(e)); // collision — try the tailed label
     }
@@ -165,6 +160,16 @@ export async function bindScopeHostname(opts: {
   );
 }
 
+export function hostnameJson(row: HostnameRow) {
+  const { hostname, scopeId, surface, canonical, status, statusNote, validationRecords } = row;
+  return {
+    hostname, scopeId, surface, canonical, status, statusNote: statusNote ?? null,
+    validationRecords: (validationRecords ?? []).map(({ type, name, value, status }) => ({
+      type: type === 'hostname' ? 'CNAME' : 'TXT', name, value, status: status ?? null,
+    })),
+  };
+}
+
 /**
  * Re-poll a custom hostname's Cloudflare-for-SaaS issuance ("check again") — CI/support
  * parity with the dashboard's button. Returns the row with its refreshed status +
@@ -175,7 +180,7 @@ export async function verifyHostname(
   header: Record<string, string>,
   hostname: string,
 ): Promise<HostnameRow> {
-  return viaPlane(() => plane(controlPlaneUrl, header).verifyHostname(hostname), refused);
+  return viaPlane(() => plane(controlPlaneUrl, header).verifyHostname(hostname), refused, header);
 }
 
 /** Unbind one hostname. Tenant-narrowed server-side: a foreign hostname is a 404. */
