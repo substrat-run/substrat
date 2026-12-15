@@ -77,6 +77,7 @@ import { containerPassesModule, formatBundledPasses } from './container-passes.j
 import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
+import { cloneProject, requestClone } from './clone.js';
 import { dashboardUrlFor, readDashboard } from './dashboard.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
@@ -328,6 +329,7 @@ Usage:
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat clone <slug> [dir] [--tenant <workspace>] [--json]
   substrat dashboard deployments [--versions <all|count>]
   substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
                                               one of the dashboard's team reads as JSON, with
@@ -1083,13 +1085,7 @@ async function cmdStatus(): Promise<void> {
   else console.log(formatStatus(status).join('\n'));
 }
 
-/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
-async function cmdDashboard(): Promise<void> {
-  const path = argv[1];
-  if (!path || path.startsWith('--')) {
-    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
-    process.exit(1);
-  }
+async function dashboardLogin() {
   const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   const bearerToken = environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken;
   if (auth.kind !== 'session' || !bearerToken) {
@@ -1104,6 +1100,27 @@ async function cmdDashboard(): Promise<void> {
     auth.header,
     defaultWorkspace(auth.controlPlaneUrl),
   );
+  return { dashboardUrl, bearerToken, teamId };
+}
+
+async function cmdClone(): Promise<void> {
+  const valid = !positional(2, ['json']) && (!argv.includes('--tenant') || optionValue('tenant'));
+  const result = await cloneProject(valid ? positional(0, ['json']) : undefined, positional(1, ['json']),
+    async (slug) => requestClone(await dashboardLogin(), slug));
+  if (argv.includes('--json')) console.log(JSON.stringify(result));
+  else if (result.error) console.error(result.error);
+  else console.log(`Cloned ${result.slug} into ${result.dir} at ${result.revision}.`);
+  if (result.error) process.exitCode = 1;
+}
+
+/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
+async function cmdDashboard(): Promise<void> {
+  const path = argv[1];
+  if (!path || path.startsWith('--')) {
+    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
+    process.exit(1);
+  }
+  const { dashboardUrl, bearerToken, teamId } = await dashboardLogin();
   const versions = optionValue('versions');
   const route = path === 'deployments' && versions ? `deployments?versions=${encodeURIComponent(versions)}` : path;
   console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path: route }), null, 2));
@@ -2444,6 +2461,8 @@ async function main(): Promise<void> {
       return cmdStatus();
     case 'changes':
       return cmdChanges();
+    case 'clone':
+      return cmdClone();
     case 'dashboard':
       return cmdDashboard();
     case 'publish':

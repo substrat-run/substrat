@@ -5694,6 +5694,11 @@ export interface HostAdmin {
    */
   recordCopyMark(actor: PlatformActorId, entry: CopyMarkAudit): Promise<void>;
 
+  /** Hosted source read issued to one dashboard principal. Never accept repository credentials here. */
+  recordProjectClone?(actor: PlatformActorId, entry: {
+    tenantId: TenantId; principal: string; slug: string; projectId: string;
+  }): Promise<void>;
+
   /**
    * Record one pass of the platform's orphan-attachment sweep over one scope (#2314) on the admin
    * log, as `sweepOrphanAttachments`. The pass runs in the vertical's deployment, so the platform's

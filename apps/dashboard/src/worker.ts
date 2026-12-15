@@ -6930,6 +6930,31 @@ const routeHandlers = {
   'dashboard/request-github-preview': async (ctx, input) => requestGithubPreviewIn(ctx, input),
 } satisfies RouteImpl<typeof dashboardRoutes, TeamContext>;
 
+// Keep credential responses outside the generic dashboard reads and assistant tools.
+// Require an explicit CLI request, including for HEAD (which otherwise falls through to GET).
+app.get('/api/clone/:teamId', async (c) => {
+  if (c.req.method !== 'GET' || c.req.header('accept') !== 'application/vnd.substrat.clone+json' ||
+      getCookie(c, SESSION_COOKIE) !== undefined || !c.req.header('authorization')) {
+    throw new HTTPException(403, { message: 'Use the clone command with your browser login.' });
+  }
+  const { host, node } = await teamContext(c);
+  await assertMayManageApps(host, node);
+  const svc = c.env.CONTROL_PLANE_SVC;
+  const serviceToken = c.env.CP_SERVICE_TOKEN;
+  if (!svc || !serviceToken) throw new HTTPException(503, { message: 'Source access is unavailable.' });
+  const plane = new ControlPlaneTransport({
+    baseUrl: 'https://control-plane', actor: null, serviceToken, fetch: svc.fetch.bind(svc),
+  });
+  const response = await plane.request('/internal/project-clone', {
+    method: 'POST',
+    body: JSON.stringify({ tenantId: node.tenantId, principal: node.principal, slug: c.req.query('slug') }),
+  });
+  return new Response(response.body, {
+    status: response.status,
+    headers: { 'cache-control': 'no-store', 'content-type': response.headers.get('content-type') ?? 'application/json' },
+  });
+});
+
 mountRoutes(app, dashboardRoutes, { basePath: '/api/teams/:teamId', context: teamContext })(routeHandlers);
 
 // -- Git import (GitHub App) — connections.md §3.5.1 -------------------------
