@@ -1240,14 +1240,25 @@ export class TenantNarrowedControlPlane {
   async listVersionsPage(
     verticalSlug: string,
     page: ListPage,
+    summary = false,
   ): Promise<
-    Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }>
+    Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }> &
+      { versionsTotal?: number; gitRepo?: string | null; previousDigest?: string | null }
   > {
     try {
-      return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions`, page);
+      return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions${summary ? '?summary=1' : ''}`, page);
     } catch {
       return { entries: [], nextCursor: null };
     }
+  }
+
+  async versionById(slug: string, id: string) {
+    type Version = Awaited<ReturnType<TenantNarrowedControlPlane['listVersions']>>[number];
+    const page = await this.page<Version & { previousDigest?: string | null }>(
+      `/verticals/${encodeURIComponent(slug)}/versions?id=${encodeURIComponent(id)}&limit=1`,
+    );
+    // An older plane ignores the filter.
+    return page.entries.find((v) => v.id === id);
   }
 
   /**
@@ -1459,7 +1470,7 @@ export class TenantNarrowedControlPlane {
    * which case there is nothing to pin. `[]` on any non-200 so callers can treat
    * "no version" and "not registered" the same.
    */
-  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string }>> {
+  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/channels`);
     } catch {

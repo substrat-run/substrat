@@ -1,5 +1,40 @@
 # @substrat-run/cli
 
+## 0.94.1
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
+## 0.94.0
+
+### Minor Changes
+
+- c721713: List the newest and channel versions per app with a total and the latest Git repository. Use `substrat dashboard deployments --versions all` for full history or pass a recent version count.
+
+### Patch Changes
+
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/contracts@0.260.0
+
+## 0.93.0
+
+### Minor Changes
+
+- 0c2a41d: `substrat serve` marks peer calls as the platform's router does: `--peer-query-only` (or `PEER_CALLS_QUERY_ONLY=on`) holds a call made as the calling app to declared queries (D-90), and an app serving a call made for a person asks the calling app about that person as a person question (D-96).
+
+### Patch Changes
+
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/contracts@0.259.0
+
 ## 0.92.0
 
 ### Minor Changes

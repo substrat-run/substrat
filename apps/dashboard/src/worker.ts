@@ -6139,7 +6139,17 @@ async function promoteDeploymentIn(
 async function promotionReviewIn(ctx: TeamContext, slug: string, versionId: string) {
   const cp = teamPlane(ctx);
   await assertOwnedFromCp(cp, slug);
-  return cp.promotionReview(slug, versionId);
+  const review = await cp.promotionReview(slug, versionId);
+  if (!review.serving || review.serving.versionId === versionId) return review;
+  const [serving, incoming] = await Promise.all([
+    cp.versionById(slug, review.serving.versionId),
+    cp.versionById(slug, versionId),
+  ]);
+  return {
+    ...review,
+    serving: { ...review.serving, version: serving?.version },
+    incoming: { ...review.incoming, version: incoming?.version },
+  };
 }
 
 /**
@@ -6900,7 +6910,7 @@ const routeHandlers = {
   'dashboard/people-master-choices': async (ctx, { verticalSlug }) => peopleMasterChoicesIn(ctx, verticalSlug),
   'dashboard/contract-choices': async (ctx, { verticalSlug }) => contractChoicesIn(ctx, verticalSlug),
   'dashboard/model-catalog': async () => modelCatalogOptions(),
-  'dashboard/list-deployments': async (ctx) => listDeploymentsFromCp(teamPlane(ctx)),
+  'dashboard/list-deployments': async (ctx, { versions }) => listDeploymentsFromCp(teamPlane(ctx), versions),
   'dashboard/promote-deployment': async (ctx, body) => thenSyncDelegations(ctx, promoteDeploymentIn(ctx, body)),
   'dashboard/get-promotion-review': async (ctx, { slug, versionId }) => promotionReviewIn(ctx, slug, versionId),
   'dashboard/list-channel-history': async (ctx, { slug, channel }) => channelHistoryIn(ctx, slug, channel),

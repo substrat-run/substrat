@@ -34,7 +34,7 @@
 	// DCV defaults to `http` (single CNAME, validated at CF's edge — nothing to serve);
 	// set CF_SAAS_SSL_METHOD=txt for the two-record flow. The CF_API_TOKEN also needs
 	// SSL / custom-hostname write on that zone. Unset ⇒ a custom bind stays `pending`.
-	"triggers": { "crons": ["*/15 * * * *"] },
+	"triggers": { "crons": ["*/15 * * * *", "*/3 * * * *"] },
 	// Which base domains ride the platform wildcard cert: a hostname at or under one is
 	// a PLATFORM MINT — born `active`, no Cloudflare-for-SaaS object, no DNS to publish
 	// (#423). Everything else is a custom domain that walks §4.7 issuance. This MUST be
@@ -372,7 +372,7 @@
 
 	// The staff roster's store (staff_actor, #42) — who has platform access and under
 	// which actor id, separate from the directory DO. No longer a credential store:
-	// identity is handled by the OIDC issuer, this D1 holds only the roster. Apply migrations before
+	// identity is handled by the OIDC issuer, this D1 holds the roster and fleet metadata. Apply migrations before
 	// deploy (the deploy script gates on it). Production account's D1 (region WEUR).
 	"d1_databases": [
 		{
@@ -472,7 +472,7 @@
 			// top-level `triggers` into a named env, so without this line `substrat-control-plane-test`
 			// deploys with NO cron and its scheduled pass — the platform-intent drain included —
 			// never runs (#444). Same schedule as prod.
-			"triggers": { "crons": ["*/15 * * * *"] },
+			"triggers": { "crons": ["*/15 * * * *", "*/3 * * * *"] },
 			// Repeated like `triggers`: #444 proved a named env does not inherit keys we
 			// assumed it would, and a silently log-less TEST control plane is exactly the
 			// blindness #559 removes. Same setting as prod.

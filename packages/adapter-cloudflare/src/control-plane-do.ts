@@ -1,3 +1,4 @@
+import { toRouteTarget } from './route-resolver.js';
 import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -210,6 +211,7 @@ import {
   versionsAwaitDigest,
   deriveMigrationDigestsBatch,
   deriveVersionMigrationDigest,
+  versionSummary,
   writeVersionMigrations,
   type SystemSwitchRecordFilter,
   type SwitchKind,
@@ -648,7 +650,7 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import type { DependentErasure, OwedDependentErasure } from '@substrat-run/contracts';
+import type { DependentErasure, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
@@ -843,7 +845,10 @@ export interface RouteRow {
  * (#2005): the scope's hostname set is a correlated subquery on the hot path every request takes,
  * and it must stay a range read on `hostnames_scope`, never a scan.
  */
-export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region,
+const routeSql = (regional: boolean) => `SELECT ${regional ? `
+                CASE WHEN s.serving_ref IS NULL OR ae.serving_ref IS NOT NULL THEN vv.id
+                     WHEN s.serving_ref = vr.serving_ref OR ${ON_EARLIER_MAJOR_SQL} THEN sv.id
+                     ELSE NULL END AS release_id,` : ''} h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region,
                 COALESCE(s.serving_ref, vv.deployment_ref) AS deployment_ref,
                 -- #3530 step 4: a scope on its environment's own script (\`ae\`) runs the version it is
                 -- bound to, which is what that script was last served: its policy is that version's.
@@ -889,7 +894,12 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
            LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
            ${ENVIRONMENT_SCRIPT_JOIN_SQL}
           WHERE h.hostname = ? AND h.status = 'active'
-            AND s.status = 'active' AND t.status = 'active'`;
+            AND s.status = 'active' AND t.status = 'active'${regional ? `
+            AND h.vertical_slug = s.vertical AND h.region IS NULL
+            AND (s.jurisdiction IS NULL OR s.jurisdiction = 'global')` : ''}`;
+
+export const READ_ROUTE_SQL = routeSql(false);
+const REGION_ROUTE_SQL = routeSql(true);
 
 // #1706: the peer-call read lives beside the read model that publishes from it (#3395).
 export type { PeerCallTargetRow, PeerCallerState, PeerCandidateRow } from './peer-call-target.js';
@@ -5981,6 +5991,36 @@ export class ControlPlaneDO extends DurableObject {
    * unless it is published already. The answer is the same either way.
    */
   readRoute(hostname: string, opts?: { publish?: boolean }): RouteRow | undefined {
+    const row = this.routeRow(hostname, false);
+    if (!row) return undefined;
+    if (opts?.publish === true && this.routePublisher) {
+      // Optional: a fill that cannot be queued (storage full) must not fail a read that succeeded. The
+      // route stays unpublished, and the next miss asks again.
+      try {
+        this.routePublisher.requestPublish(hostname);
+        this.kickRouteReadModel();
+      } catch (err) {
+        console.error('route read model: could not queue a miss for publishing', hostname, err);
+      }
+    }
+    return row;
+  }
+
+  /** The release and policy must come from the same statement even during an in-place serve.
+   * Until fleet residency is verified, exclude pinned routes. The publisher intersects
+   * sibling names with the set of eligible routes before anything leaves the control plane. */
+  async readRegionRoute(hostname: string, tenantId: string): Promise<{ target: RouteTarget; release: string } | undefined> {
+    // A tenant object can have committed a suspension before the fallback copy
+    // caught up. Drain under the same exclusive step as the read when behind.
+    return this.whenLevel(tenantId, () => {
+      const row = this.routeRow(hostname, true);
+      if (row?.tenant_id !== tenantId || !row.release_id) return undefined;
+      const target = toRouteTarget(row);
+      return target?.primary && target.deploymentRef ? { target, release: row.release_id } : undefined;
+    });
+  }
+
+  private routeRow(hostname: string, regional: boolean) {
     // Join the scope's dispatch script, so the router resolves it in the same one
     // directory read (orchestration.md §5.4). A scope whose data lives in the stable
     // serving script (#286) routes THERE — per-scope truth, because rerouting a scope
@@ -5997,9 +6037,10 @@ export class ControlPlaneDO extends DurableObject {
     // back just the `outbound` array as JSON text, or NULL for a pre-#303 manifest —
     // which the egress worker treats as unenforced-but-metered.
     const row = this.sql
-      .exec(READ_ROUTE_SQL, hostname)
+      .exec(regional ? REGION_ROUTE_SQL : READ_ROUTE_SQL, hostname)
       .toArray()[0] as unknown as
       | (Omit<RouteRow, 'primary' | 'scope_hostnames'> & {
+          release_id?: string | null;
           kind: string;
           forked_from: string | null;
           scope_hostnames_json: string;
@@ -6009,16 +6050,6 @@ export class ControlPlaneDO extends DurableObject {
     // #2005: the predicate runs here, once, rather than travelling as two columns for the
     // router to re-derive — every reader of the directory answers it the same way.
     const { kind, forked_from, scope_hostnames_json, ...route } = row;
-    if (opts?.publish === true && this.routePublisher) {
-      // Optional: a fill that cannot be queued (storage full) must not fail a read that succeeded. The
-      // route stays unpublished, and the next miss asks again.
-      try {
-        this.routePublisher.requestPublish(hostname);
-        this.kickRouteReadModel();
-      } catch (err) {
-        console.error('route read model: could not queue a miss for publishing', hostname, err);
-      }
-    }
     return {
       ...route,
       primary: isPrimaryScopeRow({ kind, forked_from }),
@@ -6957,6 +6988,10 @@ export class ControlPlaneDO extends DurableObject {
     return armed(this.writeAndAudit(() => this.sql.exec(PENDING_COPY_KEEP_ALIVE_SQL,
       ...pendingCopyKeepAliveParams(expiresAt, tenantId, scopeId, status, expectedExpiresAt, moveId,
         now)).rowsWritten > 0, audit));
+  }
+
+  versionSummary(verticalSlug: string): { versionsTotal: number; gitRepo: string | null } {
+    return versionSummary(this.kernelSql, verticalSlug);
   }
 
   async listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]> {

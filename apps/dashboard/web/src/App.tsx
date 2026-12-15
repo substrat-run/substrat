@@ -304,7 +304,7 @@ export function App() {
   // installs into or deletes from.
   const currentTeamId = me && !needsOnboarding(me) ? me.currentTeamId : null;
   // The team's own apps. `goLive` runs before `me` is set, so there is a team to ask from here on.
-  const deploymentsLive = useLive(currentTeamId ? reads.listDeployments() : undefined);
+  const deploymentsLive = useLive(currentTeamId ? reads.listDeployments({}) : undefined);
   const deploymentsReq = useMemo<RequestState<Deployment[]>>(() => requestOf(deploymentsLive), [deploymentsLive]);
   const deployments = useMemo(() => valueOr(deploymentsReq, NO_DEPLOYMENTS), [deploymentsReq]);
   const teamClient = useCallback(() => {
@@ -725,16 +725,16 @@ export function App() {
           // The §4 checkpoint (#1677): read what the promotion changes BEFORE promoting, put
           // it in a dialog, and send only the acknowledgements the person gave, one per kind.
           // No change → no dialog, and the promote is the request it always was.
-          const d = deployments.find((x) => x.slug === slug);
-          const label = (id: string) => d?.versions.find((v) => v.id === id)?.version ?? id;
+          let incomingLabel = versionId;
           // The version prod serves is the registry's answer, not this page's copy of the
           // channels — the copy can be a reload behind, the answer is what the gate compares.
           let serving: string | null = null;
           const outcome = await promoteWithCheckpoint({
             review: async () => {
-              const r = promoteReviewOf(await teamClient().getPromotionReview({ slug, versionId }));
-              serving = r.serving?.versionId ?? null;
-              return r;
+              const r = await teamClient().getPromotionReview({ slug, versionId });
+              serving = r.serving?.version ?? r.serving?.versionId ?? null;
+              incomingLabel = r.incoming.version ?? r.incoming.versionId;
+              return promoteReviewOf(r);
             },
             promote: async (acknowledge) => {
               await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
@@ -743,8 +743,8 @@ export function App() {
               new Promise<Acks | null>((resolve) => {
                 setPromoteAsk({
                   slug,
-                  servingLabel: serving ? label(serving) : null,
-                  incomingLabel: label(versionId),
+                  servingLabel: serving,
+                  incomingLabel,
                   checkpoint,
                   round: ++promoteRound.current,
                   resolve,
@@ -756,7 +756,7 @@ export function App() {
             return;
           }
         }
-        await answered(reads.listDeployments());
+        await answered(reads.listDeployments({}));
         setToast({ status: 'success', title: `Promoted to ${channel}`, detail: `${slug} now serves ${channel} from this version.` });
       } catch (e) {
         setToast({ status: 'danger', title: 'Promotion failed', detail: e instanceof Error ? e.message : String(e) });
@@ -764,7 +764,7 @@ export function App() {
         setPromoting(false);
       }
     },
-    [promoting, deployments, teamClient],
+    [promoting, teamClient],
   );
 
   // Remove a pushed vertical (versions + channels included). The registry refuses while
@@ -786,7 +786,7 @@ export function App() {
         } else {
           await act(() => teamClient().deleteDeployment({ slug }));
         }
-        await answered(reads.listDeployments());
+        await answered(reads.listDeployments({}));
         setToast({ status: 'success', title: 'App removed', detail: `${slug} was removed from the registry.` });
       } catch (e) {
         // The registry's one 409 on this route is "still backs N scope(s)" — a count with
