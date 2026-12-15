@@ -230,6 +230,13 @@ describe('an entity other apps keep copies of (K-75)', () => {
 });
 
 describe('foldProtocolContracts — a member-less platform contract in package.json (D-89, row 14 step 4)', () => {
+  it('refuses non-list legacy capabilities before folding either protocol declaration', () => {
+    expect(foldProtocolContracts({ uses: ['@substrat/oidc-issuer@1'], requires: 'scrive' }).problems)
+      .toEqual(['substrat.requires: expected a list of capability names']);
+    expect(foldProtocolContracts({ offers: ['@substrat/oidc-issuer@1'], provides: 'scrive' }).problems)
+      .toEqual(['substrat.provides: expected a list of capability names']);
+  });
+
   it('folds an offer and a use into the capability each stands for, once, and leaves an app that writes none alone', () => {
     expect(foldProtocolContracts({ offers: ['@substrat/oidc-issuer@1'] })).toMatchObject({ provides: ['oidc-issuer'], problems: [] });
     // The bare spelling of a platform contract, beside a connector that stays a capability.
