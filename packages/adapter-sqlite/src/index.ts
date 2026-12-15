@@ -13134,9 +13134,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
-      deploymentPage: async (actor, owner, cursor, limit) =>
+      deploymentPage: async (actor, owner, cursor, limit, repositories) =>
         deploymentPage(switchSqlOf(this.directory), owner, cursor, limit,
-          (method, params, count) => this.recordAccess(actor, method, {}, params, count)),
+          (method, params, count) => this.recordAccess(actor, method, {}, params, count), repositories),
       versionSummary: async (actor, verticalSlug) => {
         const summary = versionSummary(switchSqlOf(this.directory), verticalSlug);
         this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);

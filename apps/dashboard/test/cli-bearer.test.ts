@@ -167,6 +167,19 @@ describe("the team routes, read with the CLI's sign-in", () => {
     app.request(path, init, env, { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined });
   const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
 
+  it('accepts a CLI bearer for the workspace list without opening account writes', async () => {
+    expect((await call('/api/workspaces/deployments')).status).toBe(401);
+    const headers = bearer(token);
+    const res = await call('/api/workspaces/deployments', { headers });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject([{ id: tenant, deployments: [] }]);
+    expect((await call('/api/me', { headers })).status).toBe(401);
+    expect((await call('/api/teams', {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'New' }),
+    })).status).toBe(401);
+    expect(whoamiCalls).toEqual([token]);
+  });
+
   it("answers a read as the person the token signs in, through the team's own resolution", async () => {
     const res = await call(`/api/teams/${tenant}/apps`, { headers: bearer(token) });
     expect(res.status).toBe(200);

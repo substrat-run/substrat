@@ -277,6 +277,8 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     },
     async repositories(tenantId) {
       const response = await request(tenantId, 'project-repository?list=1');
+      // A builder predating the projection requires a single slug on this route.
+      if (response.status === 400) return undefined;
       if (!response.ok) throw new ControlPlaneError(502, 'The builder could not list project repositories.');
       const rows = z.array(z.object({ slug: z.string(), status: projectRepositoryStatus })).safeParse(await response.json().catch(() => null));
       if (!rows.success) throw new ControlPlaneError(502, 'The builder returned invalid project metadata.');
