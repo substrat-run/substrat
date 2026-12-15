@@ -80,6 +80,15 @@ export interface PeerCallTargetRow {
    * published: the read model holds no serving answer.
    */
   asks?: 'person';
+  /**
+   * D-96: the registry says one owner holds both the caller's app and the resolved target's
+   * (`verticals.owner_tenant`, equal and not null), so a call carrying a person's token may write
+   * there directly. Set only for a resolved target. A platform-owned app (no owner) is never one
+   * owner with anything: a row from before the column was written has none either, whoever pushed it.
+   * An app's owner is set when it is registered and never moves while a scope runs it (a slug is
+   * deleted only once nothing runs it), so a published answer cannot outlive it.
+   */
+  oneOwner?: true;
 }
 
 /**
@@ -101,6 +110,9 @@ const readSql = (sql: SqlStorage): SwitchSql => ({
     throw new Error('readPeerCallTarget is a read');
   },
 });
+
+/** D-96: two apps of one owner, as the registry says it. No owner is the platform's, or a row from before the column: one owner with nothing. */
+const oneOwner = (caller: string | null, target: string | null): boolean => caller !== null && caller === target;
 
 /** A jurisdiction that pins storage, which KV cannot honour (K-36). `global` pins nothing. */
 const isPinned = (jurisdiction: string | null): boolean => jurisdiction !== null && jurisdiction !== 'global';
@@ -157,7 +169,8 @@ export function readPeerCallTarget(
               t.status AS tenant_status, t.serving_held_until,
               (SELECT json_group_array(json_object('vertical', vertical, 'targetScopeId', target_scope_id, 'invalidated', json(iif(invalidated = 1, 'true', 'false')), 'contracts', contracts))
                  FROM (SELECT * FROM peer_bindings WHERE tenant_id = s.tenant_id AND caller_scope_id = s.scope_id ORDER BY vertical)) AS bindings_json,
-              (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug
+              (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug,
+              (SELECT owner_tenant FROM verticals WHERE slug = s.vertical) AS owner_tenant
          FROM scopes s
          LEFT JOIN tenants t ON t.tenant_id = s.tenant_id
         WHERE s.scope_id = ?`,
@@ -170,6 +183,7 @@ export function readPeerCallTarget(
         forked_from: string | null; jurisdiction: string | null; has_pinned_hostname: number;
         bindings_json: string; peer_tenant_slug: string | null;
         serving_held_until: string | null;
+        owner_tenant: string | null;
       }
     | undefined;
   // No caller row is refused below ('unknown'); its candidates are then read exactly.
@@ -188,7 +202,8 @@ export function readPeerCallTarget(
                    THEN json_extract(sv.manifest_json, '$.calls')
                    ELSE json_extract(vv.manifest_json, '$.calls') END AS calls_json,
               s.serving_ref, vv.deployment_ref AS version_ref, s.jurisdiction,
-              ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname
+              ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
+              vr.owner_tenant
          FROM scopes s
          LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
          LEFT JOIN verticals vr ON vr.slug = s.vertical
@@ -201,6 +216,8 @@ export function readPeerCallTarget(
     )
     .toArray() as unknown as Array<
       PeerCandidateRow & { serving_ref: string | null; version_ref: string | null; jurisdiction: string | null; has_pinned_hostname: number } &
+      // D-96: who the registry says owns the candidate's app, beside the caller's.
+      { owner_tenant: string | null } &
       // #3625: the parent, type and creation time decide which of several installs is the home scope.
       { parent_scope_id: string | null; scope_type: string | null; created_at: string }
     >;
@@ -292,6 +309,7 @@ export function readPeerCallTarget(
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,
       target,
       ...(resolution.outcome === 'resolved' && resolution.via === 'serving' ? { asks: 'person' as const } : {}),
+      ...(resolved !== null && oneOwner(caller?.owner_tenant ?? null, resolved.owner_tenant) ? { oneOwner: true as const } : {}),
       ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
     },
     source: {

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/vertical-host",
-  "version": "0.262.0",
+  "version": "0.267.0",
   "description": "The platform's /internal/* surface + error envelope, authored once — mount it in a vertical worker instead of re-copying the control-plane contract",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -28,6 +28,10 @@
     "./worker-door": {
       "types": "./dist/worker-door.d.ts",
       "default": "./dist/worker-door.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
     }
   },
   "files": [
@@ -42,19 +46,23 @@
     "pretypecheck": "node scripts/bundle-docs-renderer.mjs"
   },
   "dependencies": {
+    "@hono/node-server": "^1.13.0",
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/kernel": "workspace:^",
     "@substrat-run/model-providers": "workspace:^",
     "@substrat-run/vertical-auth": "workspace:^",
     "ai": "7.1.1",
     "hono": "catalog:",
-    "workers-ai-provider": "^4.0.0"
+    "workers-ai-provider": "^4.0.0",
+    "ws": "^8.18.0"
   },
   "devDependencies": {
     "@scalar/api-reference": "1.87.0",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "catalog:",
+    "@types/ws": "^8.5.10",
     "better-sqlite3": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

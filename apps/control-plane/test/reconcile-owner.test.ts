@@ -244,7 +244,8 @@ describe('K-69: an install no ask reaches is reconciled from its tenant alarm (R
     await worker.scheduled({} as ScheduledController, {
       ...env, ...app, RECONCILE_OWNER: 'tenant', PROVISION_RECONCILE_BATCH: '10000', TENANT_DUE_WORK,
     } as never);
-    expect(handed.filter((item) => item.unit === s)).toEqual([expect.objectContaining({ kind: 'reconcile' })]);
+    // Beside other due work for the scope (its lifecycle delivery), the reconcile is handed over and not run.
+    expect(handed.filter((item) => item.unit === s && item.kind === 'reconcile')).toEqual([expect.objectContaining({ kind: 'reconcile' })]);
     expect(app.asked).not.toContain(s);
   });
 });

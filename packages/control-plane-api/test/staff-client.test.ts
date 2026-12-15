@@ -12,6 +12,9 @@ import { LOGS_INCOMPLETE_HEADER } from '../src/observability.js';
 
 const T = '01HT00000000000000000000T0';
 const S = '01HS00000000000000000000S0';
+const region = { id: 'eu', provider: 'example', zone: 'eu-1', endpoint: 'https://storage.example.test',
+  bucket: 'fleet-eu', bucketRegion: 'eu', baseDomain: 'eu.example.test', nodes: [] };
+const placement = { regionId: region.id, tenantId: T as never, scopeId: S as never, vertical: 'acme/crm' };
 const BASE = 'http://cp.local';
 
 interface Seen {
@@ -119,6 +122,8 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   backupDirectory: [(c) => c.backupDirectory(), 'POST', '/directory/backups'],
   deleteScope: [(c) => c.deleteScope(T as never, S as never), 'DELETE', `/tenants/${T}/scopes/${S}`],
   listRoles: [(c) => c.listRoles({ tenantId: T as never, source: 'vertical' }), 'GET', `/roles?tenantId=${T}&source=vertical`],
+  assignRole: [(c) => c.assignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'POST', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
+  unassignRole: [(c) => c.unassignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'DELETE', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
   listHostnames: [(c) => c.listHostnames({ scopeId: S as never }), 'GET', `/hostnames?scopeId=${S}`],
   bindHostname: [(c) => c.bindHostname({ hostname: 'a.example', tenantId: T as never, scopeId: S as never, surface: 'app' }), 'POST', '/hostnames', { hostname: 'a.example', tenantId: T, scopeId: S, surface: 'app' }],
   setHostnameStatus: [(c) => c.setHostnameStatus('a/b.example', 'active' as never, 'n'), 'PATCH', '/hostnames/a%2Fb.example/status', { status: 'active', note: 'n' }],
@@ -159,6 +164,11 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   versionInstallReview: [(c) => c.versionInstallReview('v', 'ver1'), 'GET', '/verticals/v/versions/ver1/install-review'],
   versionMigrations: [(c) => c.versionMigrations('v', 'ver1', 'base 0'), 'GET', '/verticals/v/versions/ver1/migrations?base=base%200'],
   bindScopeVersion: [(c) => c.bindScopeVersion(T as never, S as never, 'ver1'), 'POST', `/tenants/${T}/scopes/${S}/version`, { versionId: 'ver1' }],
+  listRegions: [(c) => c.listRegions(), 'GET', '/regions'],
+  regionHealth: [(c) => c.regionHealth('eu'), 'GET', '/regions/eu/health'],
+  registerRegion: [(c) => c.registerRegion(region), 'POST', '/regions', region],
+  deployRegion: [(c) => c.deployRegion('eu', { proof: 'signed', source: 'module' }), 'POST', '/regions/eu/deploy', { proof: 'signed', source: 'module' }],
+  placeApp: [(c) => c.placeApp(placement), 'POST', '/regions/placements', placement],
   listMembers: [(c) => c.listMembers(), 'GET', '/members'],
   grantStaffAccess: [(c) => c.grantStaffAccess('a@b.c', 'A'), 'POST', '/members/staff', { email: 'a@b.c', name: 'A' }],
   revokeStaffAccess: [(c) => c.revokeStaffAccess('a@b.c'), 'POST', '/members/staff/revoke', { email: 'a@b.c' }],

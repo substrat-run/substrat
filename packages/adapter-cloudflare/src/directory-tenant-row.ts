@@ -9,7 +9,25 @@
  * covers, and which scopes a binding may join, are judged by the directory on its copy, brought level in
  * the same exclusive step, and handed in.
  */
-import type { TenantStatus } from '@substrat-run/contracts';
+import type { PeerInstanceResolution, ScopeId, ScopeStatus, TenantId, TenantStatus, VerticalResolution } from '@substrat-run/contracts';
+import {
+  contractBindingsToIn,
+  contractListOf,
+  contractsColumnAfter,
+  environmentPeerResolutionIn,
+  isBoundPeerTarget,
+  isPrimaryScopeRow,
+  peerBindingFor,
+  peerBindingHeldMessage,
+  peerBindingWrite,
+  peerVerticalSpellings,
+  resolvePeerInstanceFrom,
+  resolveVerticalInstanceFrom,
+  type ContractBindingTo,
+  type PeerTenant,
+  type SwitchSql,
+  type VerticalInstanceCandidate,
+} from '@substrat-run/kernel';
 import type { CutoverAdminEntry } from './directory-cutover.js';
 import { touchedBy, type TouchStore } from './directory-touched-rows.js';
 
@@ -118,3 +136,151 @@ export function runTenantRowOp(store: TenantRowStore, tenantId: string, op: Tena
 /** The tenant's row as the object holds it, every column. */
 export const readTenantRowIn = (sql: SqlStorage, tenantId: string): Record<string, string | null> | null =>
   (sql.exec('SELECT * FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as Record<string, string | null> | undefined) ?? null;
+
+// -- K-68 step 3f: what a peer call and a binding are judged on, read from whichever store holds them -----------
+
+/** What `setPeerBinding` answers; a refusal is data, with its code. */
+export type PeerBindingSet =
+  | { ok: true; changed: boolean; previous: string | null }
+  | { ok: false; code: 'not_found' | 'conflict'; message: string };
+
+/** A binding judged: the answer, the rows the write drops and puts (none for a refusal or no change), the targets to re-arm. */
+export interface PeerBindingJudgment {
+  answer: PeerBindingSet;
+  write?: PeerBindingWrite;
+  rearm?: (string | null)[];
+}
+
+/** The tenant a peer call is read in, with the store's own slug for it (#2252). */
+export function peerTenantIn(sql: SqlStorage, tenantId: string): PeerTenant {
+  const row = sql.exec('SELECT slug FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { slug: string | null } | undefined;
+  return { id: tenantId as TenantId, slug: row?.slug ?? null };
+}
+
+/**
+ * Every scope of the tenant registered under a spelling of the peer name `vertical` in
+ * `tenant` (`peerVerticalSpellings`, #2252), for the kernel's resolvers to choose among.
+ */
+export function peerCandidatesIn(sql: SqlStorage, tenant: PeerTenant, vertical: string): VerticalInstanceCandidate[] {
+  const rows = sql.exec(
+    `SELECT scope_id, tenant_id, vertical, status, kind, forked_from, parent_scope_id, scope_type, created_at FROM scopes
+     WHERE tenant_id = ? AND vertical IN (SELECT value FROM json_each(?))`,
+    tenant.id, JSON.stringify(peerVerticalSpellings(vertical, tenant.slug)),
+  ).toArray() as unknown as {
+    scope_id: string; tenant_id: string; vertical: string | null; status: string;
+    kind: string | null; forked_from: string | null;
+    parent_scope_id: string | null; scope_type: string | null; created_at: string;
+  }[];
+  return rows.map((r) => ({
+    id: r.scope_id as ScopeId,
+    tenantId: r.tenant_id as TenantId,
+    vertical: r.vertical,
+    status: r.status as ScopeStatus,
+    kind: r.kind ?? '',
+    forkedFrom: (r.forked_from as ScopeId | null) ?? null,
+    parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
+    ...(r.scope_type ? { scopeType: r.scope_type } : {}),
+    createdAt: r.created_at,
+  }));
+}
+
+/** The caller's rows, as they are held. */
+export function peerBindingsIn(sql: SqlStorage, tenantId: string, callerScopeId: string) {
+  return sql.exec(
+    'SELECT vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
+    tenantId, callerScopeId,
+  ).toArray() as { vertical: string; target_scope_id: string; invalidated: number; contracts: string | null }[];
+}
+
+/** The caller's rows, as the kernel's name rule reads them. */
+function heldPeerBindingsIn(sql: SqlStorage, tenantId: string, callerScopeId: string) {
+  return peerBindingsIn(sql, tenantId, callerScopeId).map((b) => ({ ...b, targetScopeId: b.target_scope_id, invalidated: b.invalidated === 1 }));
+}
+
+/** Binding is read at call execution, so a queued invoke follows the current explicit choice. */
+export function resolvePeerInstanceIn(sql: SqlStorage, kernelSql: SwitchSql, tenant: PeerTenant, callerScopeId: string, vertical: string): PeerInstanceResolution {
+  // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
+  const perEnvironment = environmentPeerResolutionIn(kernelSql, tenant, callerScopeId, vertical);
+  if (perEnvironment) return perEnvironment;
+  const candidates = peerCandidatesIn(sql, tenant, vertical);
+  const binding = peerBindingFor(heldPeerBindingsIn(sql, tenant.id, callerScopeId), candidates, tenant, vertical);
+  return resolvePeerInstanceFrom(candidates, tenant, vertical, (binding?.targetScopeId as ScopeId | undefined) ?? null, binding?.invalidated, contractListOf(binding?.contracts).length > 0);
+}
+
+/** The caller's row for the app `vertical` names, under whichever of the app's names it stands. */
+export function peerBindingOfIn(sql: SqlStorage, tenant: PeerTenant, callerScopeId: string, vertical: string) {
+  const row = peerBindingFor(heldPeerBindingsIn(sql, tenant.id, callerScopeId), peerCandidatesIn(sql, tenant, vertical), tenant, vertical);
+  return row ? { vertical: row.vertical, target_scope_id: row.target_scope_id, invalidated: row.invalidated ? 1 : 0, contracts: row.contracts } : null;
+}
+
+/** The endpoint checks, and the rows the write drops and puts; no `write` for a refusal or where nothing changes. */
+export function judgePeerBindingIn(
+  sql: SqlStorage, tenant: PeerTenant, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null, keepHeld: boolean,
+): PeerBindingJudgment {
+  const refused = (code: 'not_found' | 'conflict', message: string) => ({ answer: { ok: false as const, code, message } });
+  const caller = sql.exec(
+    'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?', callerScopeId,
+  ).toArray()[0] as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
+  if (!caller || caller.tenant_id !== tenant.id || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
+    return refused('not_found', 'calling app is not a live primary scope in this tenant');
+  }
+  const scopes = peerCandidatesIn(sql, tenant, vertical);
+  const write = peerBindingWrite(heldPeerBindingsIn(sql, tenant.id, callerScopeId), scopes, tenant, vertical, targetScopeId as ScopeId | null);
+  // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
+  const held = contractsColumnAfter(contracts, write.held?.contracts);
+  if (targetScopeId !== null) {
+    // The rule a call resolves the binding by, with the contracts the row will hold, so none is
+    // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
+    const target = scopes.find((s) => s.id === targetScopeId);
+    if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
+      return refused('not_found', 'target is not a live primary instance of this app in this tenant');
+    }
+  }
+  const previous = write.held?.target_scope_id ?? null;
+  if (keepHeld && previous !== null && previous !== targetScopeId) {
+    return refused('conflict', peerBindingHeldMessage(previous));
+  }
+  const changed = write.changed || (targetScopeId !== null && held !== (write.held?.contracts ?? null));
+  const put = changed && targetScopeId !== null ? { vertical, targetScopeId, contracts: held } : null;
+  // A contract binding moved: what the old target and the new one last delivered names another list.
+  const rearm = changed && (held !== null || !!write.held?.contracts) ? [previous, targetScopeId] : undefined;
+  return {
+    answer: { ok: true, changed, previous },
+    ...(put || write.drop.length > 0 ? { write: { callerScopeId, drop: [...write.drop], put } } : {}),
+    ...(rearm ? { rearm } : {}),
+  };
+}
+
+/** A peer read, as the directory asks a cut-over tenant's object. The tenant's slug is the object's own. */
+export type PeerRead =
+  | { kind: 'resolve'; callerScopeId: string; vertical: string }
+  | { kind: 'binding'; callerScopeId: string; vertical: string }
+  | { kind: 'bindings'; callerScopeId: string }
+  | { kind: 'judge'; callerScopeId: string; vertical: string; targetScopeId: string | null; contracts: string | null; keepHeld: boolean }
+  | { kind: 'vertical'; vertical: string }
+  | { kind: 'contractsTo'; targetScopeId: string };
+
+export type PeerReadResult =
+  | PeerInstanceResolution | ReturnType<typeof peerBindingOfIn> | ReturnType<typeof peerBindingsIn> | PeerBindingJudgment | VerticalResolution | ContractBindingTo[];
+
+export function runPeerRead(sql: SqlStorage, kernelSql: SwitchSql, tenantId: string, q: PeerRead): PeerReadResult {
+  switch (q.kind) {
+    case 'resolve':
+      return resolvePeerInstanceIn(sql, kernelSql, peerTenantIn(sql, tenantId), q.callerScopeId, q.vertical);
+    case 'binding':
+      return peerBindingOfIn(sql, peerTenantIn(sql, tenantId), q.callerScopeId, q.vertical);
+    case 'bindings':
+      return peerBindingsIn(sql, tenantId, q.callerScopeId);
+    case 'judge':
+      return judgePeerBindingIn(sql, peerTenantIn(sql, tenantId), q.callerScopeId, q.vertical, q.targetScopeId, q.contracts, q.keepHeld);
+    case 'vertical': {
+      // As `resolveVerticalInstance` asks it: by the name as written, no slug spelling.
+      const tenant: PeerTenant = { id: tenantId as TenantId, slug: null };
+      return resolveVerticalInstanceFrom(peerCandidatesIn(sql, tenant, q.vertical), tenant, q.vertical);
+    }
+    case 'contractsTo':
+      return contractBindingsToIn(kernelSql, tenantId, q.targetScopeId);
+    default:
+      throw new Error(`unknown peer read ${(q as { kind: string }).kind}`);
+  }
+}

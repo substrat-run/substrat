@@ -177,7 +177,7 @@ written from the declarations the rest of the project is emitted from.
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
-| `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
+| `signUp` | `{ "role", "admits"?, "record"?, "setting"? }`: open sign-up, below |
 
 **Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
 owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
@@ -188,6 +188,14 @@ It is off unless declared: a tenant cannot open it. With `setting`, a non-secret
 module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
+
+With `admits`, an operation that takes no input, the door runs it as the newcomer before it seats
+the role or runs `record`, and a refusal (`permission_denied` or `forbidden`) lets them not in, as if
+sign-up were closed: nothing is written and the request is answered 401. The newcomer holds no role
+when it runs, so it checks nothing that needs one: declare it `narrows: { reason, checks: [],
+unchecked: true }` and read only what is theirs, such as `ctx.verifiedEmail`. That opens sign-up only to the people your own
+records expect. Todo's `todo/invited` refuses everyone no pending invite names, so its invite mail,
+"sign in with this address", is true and nobody else can let themselves in.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is
@@ -548,6 +556,7 @@ substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer 
 substrat serve --tenant acme-co   # model calls for this workspace instead
 substrat serve --no-models        # leave model access out
 substrat serve --any-outbound     # let the app call a host it does not declare, in this run
+substrat serve --peer ../crm --peer-query-only   # a peer call made as the app reaches only queries
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -619,6 +628,14 @@ part. The call is refused unless your `substrat.calls` names the target (with th
 would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration,
 the contracts it offers and its switch decide what runs, as on the platform. A target you do not
 serve answers as an app not installed in the tenant.
+
+`serve` marks calls as the platform's router does. With `--peer-query-only` (or
+`PEER_CALLS_QUERY_ONLY=on`, the router's own switch), a call your app makes as itself reaches only an
+operation the target declares a query, and anything else is refused before it runs, as it will be
+once the platform turns its switch on (D-90). It is off by default, as it is hosted. A call made for
+a person is never held this way. And an app answering a call made for a person by another app may
+ask that app who the person is, naming the scope the call came from, as a question about a person
+alone (D-96).
 
 **Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
 it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that

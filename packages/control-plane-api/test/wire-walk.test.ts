@@ -42,6 +42,8 @@ describe('the fleet walk', () => {
   /** Every script the runtime holds, by name: what its last upload sent, then what the walk wrote. */
   let scripts: Map<string, ScriptBinding[]>;
   let calls: { kind: 'read' | 'write'; script: string }[];
+  /** Each upload's migrations block, by script, in order: `null` where the upload sent none. */
+  let migrationsSent: Map<string, unknown[]>;
   let moduleFetches: string[];
   let routerKeys: string;
   let platformKeys: string;
@@ -58,13 +60,17 @@ describe('the fleet walk', () => {
   let mcpLine: Set<string>;
   /** The vertical's own module as a push uploads it: by default one whose scope host keeps no nonces. */
   let workerSource: string;
+  /** The pushed manifest declares `substrat.usesModels` (#1054). */
+  let declaresModels: boolean;
 
   beforeEach(async () => {
     workerSource = 'export default {}';
+    declaresModels = false;
     dir = mkdtempSync(join(tmpdir(), 'cp-wire-walk-'));
     host = new SqliteScopeHost({ dir });
     scripts = new Map();
     calls = [];
+    migrationsSent = new Map();
     moduleFetches = [];
     readHook = null;
     writeHook = null;
@@ -87,6 +93,7 @@ describe('the fleet walk', () => {
           const script = decodeURIComponent(url.split('/scripts/')[1]!.split('/')[0]!);
           // An upload replaces the script's bindings; the platform's secret rides beside them.
           scripts.set(script, [...(meta.bindings ?? []), { type: 'secret_text', name: 'PLATFORM_HELD', text: SECRET_VALUE }]);
+          migrationsSent.set(script, [...(migrationsSent.get(script) ?? []), meta.migrations ?? null]);
         }
         return new Response('{}', { status: 200 });
       }),
@@ -166,6 +173,7 @@ describe('the fleet walk', () => {
       bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
       digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
       registry: { permissions: [], roles: [], entityGrants: [] },
+      ...(declaresModels ? { usesModels: true } : {}),
     });
     fd.set('manifest', JSON.stringify(manifest));
     fd.set('tenant', tenant);
@@ -388,17 +396,22 @@ describe('the fleet walk', () => {
 
   it('the staff re-wrap: a dry run names a never-rebuilt serving script; applied, it is re-served with values of its own (#3374 (c), Q10)', async () => {
     workerSource = KEEPS_NONCES;
+    // The version declares the model runtime, which its push does not bind on its own script (#1054).
+    declaresModels = true;
     const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
     const deployVertical = createWfpUploader({
-      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared, bindAi: true,
       legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
     });
     const app = (on: boolean) => appWith(fleet(), { deployVertical, ...(on ? { versionRewrap: 'on' as const } : {}) });
     const v = await vertical(app(false), await tenantOf('rewrap'));
-    const serving = v.scripts[0]!;
+    const [serving, , version] = v.scripts as [string, string, string];
     // Pushed now, its bundle makes no up-call; a version never rebuilt has a record that says it does.
-    const before = (await recordsOf(v.slug))[serving]!;
-    await host.admin.recordWireAuth!(person, { ...before, record: { ...before.record, upCalls: ['email-relay'] }, recordedAt: new Date().toISOString() });
+    // Row 11 step 1b: so does the not-served version's own script, which its preview scope runs on.
+    for (const script of [serving, version]) {
+      const before = (await recordsOf(v.slug))[script]!;
+      await host.admin.recordWireAuth!(person, { ...before, record: { ...before.record, upCalls: ['email-relay'] }, recordedAt: new Date().toISOString() });
+    }
     const rewrap = async (on: boolean, body: object) => {
       const res = await app(on).request(`/verticals/${encodeURIComponent(v.slug)}/rewrap`, {
         method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -407,12 +420,27 @@ describe('the fleet walk', () => {
     };
 
     const dry = await rewrap(false, {});
-    expect(dry.body.scripts).toEqual([{ deploymentRef: serving, versionId: v.served, action: 'would-rewrap' }]);
+    // The served version's own script is live too (its preview scope), but its record says it makes no up-call.
+    expect(dry.body.scripts).toEqual([
+      { deploymentRef: serving, versionId: v.served, action: 'would-rewrap' },
+      { deploymentRef: v.scripts[1], versionId: v.served, versionScript: true, action: 'not-needed' },
+      { deploymentRef: version, versionId: expect.any(String), versionScript: true, action: 'would-rewrap' },
+    ]);
     expect((await rewrap(false, { apply: true })).status).toBe(501);
+    const servedVersion = (await host.admin.getVersion(person, dry.body.scripts[2]!.versionId as string, v.slug))!;
+    const bindingNames = (script: string) => (scripts.get(script) ?? []).map((b) => `${b.type}:${b.name}`).sort();
+    const versionBindingsBefore = bindingNames(version);
+    expect(versionBindingsBefore).not.toContain('ai:AI');
+    const servingBefore = await host.admin.verticalServing(person, v.slug);
     const applied = await rewrap(true, { apply: true });
-    expect(applied.body.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied.body)).toEqual([[serving, 'rewrapped']]);
+    expect(applied.body.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied.body)).toEqual([
+      [serving, 'rewrapped'],
+      [v.scripts[1], 'not-needed'],
+      [version, 'rewrapped'],
+    ]);
 
-    const secret = (name: string) => (scripts.get(serving) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
+    const secretOf = (script: string) => (name: string) => (scripts.get(script) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
+    const secret = secretOf(serving);
     // Values of its own where the shared ones were: minted, and one per credential.
     expect([secret('ROUTER_SECRET'), secret('PLATFORM_SECRET')]).toEqual([expect.stringMatching(/^[\w-]{43}$/), expect.stringMatching(/^[\w-]{43}$/)]);
     expect(secret('ROUTER_SECRET')).not.toBe(secret('PLATFORM_SECRET'));
@@ -420,9 +448,24 @@ describe('the fleet walk', () => {
       routerDigest: await deploymentCredentialDigest(secret('ROUTER_SECRET')),
       platformDigest: await deploymentCredentialDigest(secret('PLATFORM_SECRET')),
     });
+    // Row 11 step 1b: the version's own script, uploaded again onto itself: values of its own, not the
+    // serving script's, no migration (its class set is its push's), and nothing about the version or
+    // the serving moved.
+    const versionSecret = secretOf(version);
+    expect(new Set([secret('ROUTER_SECRET'), secret('PLATFORM_SECRET'), versionSecret('ROUTER_SECRET'), versionSecret('PLATFORM_SECRET')]).size).toBe(4);
+    expect((await recordsOf(v.slug))[version]?.record.perDeployment).toEqual({
+      routerDigest: await deploymentCredentialDigest(versionSecret('ROUTER_SECRET')),
+      platformDigest: await deploymentCredentialDigest(versionSecret('PLATFORM_SECRET')),
+    });
+    expect(migrationsSent.get(version)).toEqual([{ new_tag: 'v1', new_sqlite_classes: ['ScopeDO'] }, null]);
+    // The same bindings its push gave it, values aside: no model runtime its push never bound.
+    expect(bindingNames(version)).toEqual(versionBindingsBefore);
+    expect(await host.admin.getVersion(person, servedVersion.id, v.slug)).toEqual(servedVersion);
+    expect(await host.admin.verticalServing(person, v.slug)).toMatchObject({ ref: servingBefore!.ref, versionId: servingBefore!.versionId });
     // Done once: the next dry run says so. The values reach no answer and no admin row.
-    expect((await rewrap(false, {})).body.scripts.map((s) => s.action)).toEqual(['already']);
+    expect((await rewrap(false, {})).body.scripts.map((s) => s.action)).toEqual(['already', 'not-needed', 'already']);
     expect(JSON.stringify([dry, applied, await host.admin.auditLog(person)])).not.toContain(secret('PLATFORM_SECRET'));
+    expect(JSON.stringify([dry, applied, await host.admin.auditLog(person)])).not.toContain(versionSecret('PLATFORM_SECRET'));
 
     // A never-rebuilt script whose bundle keeps no nonces is not re-wrapped: it is pushed again instead.
     workerSource = 'export default {}';
@@ -432,7 +475,7 @@ describe('the fleet walk', () => {
     const res = await app(true).request(`/verticals/${encodeURIComponent(storeless.slug)}/rewrap`, {
       method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify({ apply: true }),
     });
-    expect(((await res.json()) as { scripts: { action: string }[] }).scripts.map((s) => s.action)).toEqual(['no-nonce-store']);
+    expect(((await res.json()) as { scripts: { action: string }[] }).scripts.map((s) => s.action)).toEqual(['no-nonce-store', 'not-needed', 'not-needed']);
   });
 
   it('WIRE_CREDENTIAL_WITHDRAW: every script of an app it names, its version’s own included, holds values of its own; any other or a refused setting keeps the shared ones (K-58 step 7, W6; row 11 step 1)', async () => {

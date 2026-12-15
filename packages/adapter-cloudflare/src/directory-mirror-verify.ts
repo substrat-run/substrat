@@ -357,7 +357,13 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     return (this.sql.exec(`SELECT * FROM ${OWNERS} WHERE owner = ?`, owner).toArray()[0] as unknown as OwnerRow | undefined) ?? null;
   }
 
-  /** Whether 3c's backfill has filled this owner in its current run (null when the backfill was never on). */
+  /**
+   * Whether 3c's backfill has filled this owner in its current run (null when the backfill was never on).
+   * A tenant the run never reached, because it was created after the walk passed, is filled when it was
+   * created after every mirrored table was switched on: the dual-write captured each row it has, so no
+   * row of it predates the mirror and nothing is left to fill. Without this, a tenant created after a run
+   * finished could never be cut over until something started a new run.
+   */
   private filledByBackfill(owner: string): boolean | null {
     const has = this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'directory_mirror_fill'`).toArray().length > 0;
     if (!has) return null;
@@ -365,7 +371,17 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       `SELECT f.filled_at FROM directory_mirror_fill f JOIN directory_mirror_fill_run r ON r.id = 1 AND r.run = f.run WHERE f.owner = ?`,
       owner,
     ).toArray()[0] as { filled_at: string | null } | undefined;
-    return !!row && row.filled_at !== null;
+    if (row) return row.filled_at !== null;
+    return owner.startsWith(tenantPrefix) && this.createdAfterMirror(owner.slice(tenantPrefix.length));
+  }
+
+  /** The tenant's row was written after the last mirrored table was switched on (strictly: a write in the same millisecond may predate it). */
+  private createdAfterMirror(tenantId: string): boolean {
+    const at = this.sql.exec(
+      `SELECT t.created_at AS created, (SELECT MAX(since) FROM directory_mirror_tables) AS since FROM tenants t WHERE t.tenant_id = ?`,
+      tenantId,
+    ).toArray()[0] as { created: string | null; since: string | null } | undefined;
+    return !!at?.created && !!at.since && at.created > at.since;
   }
 
   /** The owner the next page is for: the one in progress, else the registry, else the next tenant. Null: the run is done. */

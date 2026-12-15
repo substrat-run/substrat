@@ -98,7 +98,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { InstallReleaseNotice } from '@substrat-run/kernel';
@@ -1240,14 +1240,25 @@ export class TenantNarrowedControlPlane {
   async listVersionsPage(
     verticalSlug: string,
     page: ListPage,
+    summary = false,
   ): Promise<
-    Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }>
+    Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }> &
+      { versionsTotal?: number; gitRepo?: string | null; previousDigest?: string | null }
   > {
     try {
-      return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions`, page);
+      return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions${summary ? '?summary=1' : ''}`, page);
     } catch {
       return { entries: [], nextCursor: null };
     }
+  }
+
+  async versionById(slug: string, id: string) {
+    type Version = Awaited<ReturnType<TenantNarrowedControlPlane['listVersions']>>[number];
+    const page = await this.page<Version & { previousDigest?: string | null }>(
+      `/verticals/${encodeURIComponent(slug)}/versions?id=${encodeURIComponent(id)}&limit=1`,
+    );
+    // An older plane ignores the filter.
+    return page.entries.find((v) => v.id === id);
   }
 
   /**
@@ -1459,7 +1470,7 @@ export class TenantNarrowedControlPlane {
    * which case there is nothing to pin. `[]` on any non-200 so callers can treat
    * "no version" and "not registered" the same.
    */
-  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string }>> {
+  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/channels`);
     } catch {
@@ -2240,6 +2251,12 @@ export class TenantNarrowedControlPlane {
       method: 'PUT',
       body: JSON.stringify(association),
     });
+  }
+
+  /** Which repository the vertical's project builds from (#2953), read only: what a push is judged against. */
+  async projectRepository(slug: string): Promise<ProjectRepositoryStatus> {
+    const answer = await this.call<RepositoryAssociationResult>(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(slug)}/repository`);
+    return answer.status;
   }
 
   /**

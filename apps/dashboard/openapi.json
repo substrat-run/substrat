@@ -17067,6 +17067,9 @@
                           "properties": {
                             "versionId": {
                               "type": "string"
+                            },
+                            "version": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -17083,6 +17086,9 @@
                       "type": "object",
                       "properties": {
                         "versionId": {
+                          "type": "string"
+                        },
+                        "version": {
                           "type": "string"
                         }
                       },
@@ -22746,7 +22752,7 @@
     "/api/teams/{teamId}/deployments": {
       "get": {
         "operationId": "dashboard-list-deployments",
-        "summary": "The verticals this team pushed, with their versions and where the prod channel points",
+        "summary": "Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions.",
         "parameters": [
           {
             "name": "teamId",
@@ -22754,6 +22760,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "versions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(all|[1-9][0-9]*)$"
             }
           }
         ],
@@ -22977,6 +22992,21 @@
                           ],
                           "additionalProperties": false
                         }
+                      },
+                      "versionsTotal": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "gitRepo": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
@@ -22986,7 +23016,9 @@
                       "source",
                       "listed",
                       "versions",
-                      "channels"
+                      "channels",
+                      "versionsTotal",
+                      "gitRepo"
                     ],
                     "additionalProperties": false
                   }

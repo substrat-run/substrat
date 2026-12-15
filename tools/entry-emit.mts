@@ -44,6 +44,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../packages/model-emit/src/emit-entry.js';
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
+import { foldDependencies } from '../packages/contracts/dist/index.js';
 import { packageJson, TEMPLATE_NAME } from '../packages/create-substrat/project-files.js';
 import { syncTemplate } from './template-sync.mjs';
 
@@ -72,10 +73,11 @@ interface EntryDeclaration {
   people?: { resolve?: string; profile?: string };
   refreshTokens?: boolean;
   /**
-   * Open sign-up (#3378): the role a newcomer is given, the operation making their record, and the
+   * Open sign-up (#3378): the role a newcomer is given, the operation saying whom it is open to
+   * (#4578), the operation making their record, and the
    * declared setting each install opens or closes it with.
    */
-  signUp?: { role?: string; record?: string; setting?: string };
+  signUp?: { role?: string; admits?: string; record?: string; setting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for fresh scopes only. Absent: the scope class as one object.
@@ -92,6 +94,8 @@ interface Pkg {
     permissions?: string;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
+    /** D-89: one entry per app this one depends on, folded into `calls` and `people` as a push folds it. */
+    dependencies?: unknown;
     entry?: EntryDeclaration;
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
   };
@@ -285,13 +289,18 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   // `substrat.people`, so the entry and the deploy manifest read one declaration; the entry adds the
   // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
   // its routes can call another app as the person, which only means something if it calls one.
-  const calls = s.calls ?? [];
+  // Target §3: `substrat.dependencies` folds into `calls` and `people` here as at push and in the CLI's
+  // own entry (`packages/cli/src/entry.ts`), so the entry reads the same master whichever spelling the app wrote.
+  const folded = foldDependencies({ dependencies: s.dependencies, calls: s.calls, people: s.people });
+  if (folded.problems.length > 0) cannot(`${rel}: substrat.dependencies cannot be read: ${folded.problems.join('; ')}`);
+  const calls = (folded.calls ?? []) as string[];
+  const declaredPeople = folded.people as { master?: string; ttlSeconds?: number } | undefined;
   let people: { master: string; resolve: string; profile?: string; ttlSeconds?: number } | undefined;
   if (decl.people !== undefined) {
     if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
       cannot(`${rel}: substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
     }
-    const master = s.people?.master;
+    const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       cannot(
         `${rel}: substrat.entry.people takes its master from substrat.people, which declares none.\n` +
@@ -307,14 +316,14 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
       cannot(`${rel}: substrat.entry.people.profile names the master's profile operation: { "profile": "<master>/person-profile" }, or is absent`);
     }
-    const ttlSeconds = s.people!.ttlSeconds;
+    const ttlSeconds = declaredPeople!.ttlSeconds;
     people = {
       master,
       resolve: decl.people.resolve,
       ...(profile !== undefined ? { profile } : {}),
       ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
     };
-  } else if (s.people !== undefined) {
+  } else if (declaredPeople !== undefined) {
     cannot(
       `${rel}: substrat.people takes this app's people from another app, but substrat.entry does not.\n` +
         '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
@@ -342,9 +351,9 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
 
   // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
   // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
-  let signUp: { role: string; record?: string; setting?: string } | undefined;
+  let signUp: { role: string; admits?: string; record?: string; setting?: string } | undefined;
   if (decl.signUp !== undefined) {
-    const { role, record, setting } = decl.signUp ?? {};
+    const { role, admits, record, setting } = decl.signUp ?? {};
     if (typeof role !== 'string' || !role) cannot(`${rel}: substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
     if (!roles.includes(role)) cannot(`${rel}: substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
     if (role === decl.ownerRole) cannot(`${rel}: substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
@@ -352,6 +361,13 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       cannot(`${rel}: substrat.entry.signUp gives '${role}', a service account's role; a person signing up never holds one`);
     }
     if (decl.people !== undefined) cannot(`${rel}: substrat.entry.signUp: a vertical that takes its people from another app owns none, so it opens no sign-up`);
+    // #4578: whom it is open to, the vertical's own operation, run as the newcomer with no input.
+    if (admits !== undefined) {
+      const op = operations[admits];
+      if (!op) cannot(`${rel}: substrat.entry.signUp.admits names '${admits}', which ${list(decl.operations).join(' + ')} does not declare`);
+      const keys = Object.keys(op.input?.shape ?? {});
+      if (keys.length > 0) cannot(`${rel}: '${admits}' takes { ${keys.join(', ')} }; the door runs a sign-up's admits operation with no input`);
+    }
     if (record !== undefined) {
       const op = operations[record];
       if (!op) cannot(`${rel}: substrat.entry.signUp.record names '${record}', which ${list(decl.operations).join(' + ')} does not declare`);
@@ -366,7 +382,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       if (!declared) cannot(`${rel}: substrat.entry.signUp.setting names '${setting}', which no envSpec in ${s.permissions} declares`);
       if (declared.secret === true) cannot(`${rel}: substrat.entry.signUp.setting names '${setting}', a secret; whether sign-up is open is no secret`);
     }
-    signUp = { role, ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
+    signUp = { role, ...(admits !== undefined ? { admits } : {}), ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
   }
 
   // Track B (#3466): the supervisor serves fresh scopes only, and names its facet's isolate by the

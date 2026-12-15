@@ -22,7 +22,7 @@
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { SCOPE_PROMPTS_BINDING, verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, verticalSlug, WIRE_UP_CALL_FAMILIES, WIRE_UP_CALLS, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import {
   wireEnvelopeMinOf,
   wireEnvelopeTag,
@@ -225,6 +225,11 @@ const UP_CALL_PATTERNS = WIRE_UP_CALL_FAMILIES.map((family) => [family, new RegE
  * table's order. Every script module is read, the platform's included, since the supplied sweeper
  * makes one; an asset or a data module is not. Text only: a path assembled at run time is not seen.
  *
+ * The container passes module (`PLATFORM_PASSES_MODULE`, D-85) is not read either. The worker imports
+ * it only to publish each pass's source as text; the pass runs in a container that reaches nothing but
+ * its door, so it makes no up-call. A pass that imports the contracts root carries their up-call table,
+ * every path in it, and read here it listed every family, the drain prompt beside the binding included.
+ *
  * With `scopePrompts`, the script is given the drain door (#3374), and a module that names the door's
  * binding beside the drain route asks over it (`scopePromptOf`, which is the one place a kernel that
  * knows the door writes the route), so its drain prompt is no credential up-call. A module from before
@@ -234,7 +239,7 @@ export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number
   const decoder = new TextDecoder();
   const found = new Set<WireUpCall>();
   for (const m of modules) {
-    if (!isScriptModule(m)) continue;
+    if (!isScriptModule(m) || m.name === PLATFORM_PASSES_MODULE) continue;
     const text = decoder.decode(m.content);
     for (const [family, pattern] of UP_CALL_PATTERNS) {
       if (family === 'drain-prompt' && scopePrompts && text.includes(SCOPE_PROMPTS_BINDING)) continue;
@@ -242,6 +247,30 @@ export function wireUpCallsOf(modules: readonly VerticalBundle['modules'][number
     }
   }
   return WIRE_UP_CALL_FAMILIES.filter((f) => found.has(f));
+}
+
+/** What a push tells its builder about a bundle built on an older release than the platform's settings ask of it. Fixed sentences. */
+export const WIRE_UPLOAD_WARNINGS = {
+  drainPrompt:
+    'this version asks for its scope drains with the shared credential, not over the drain binding the platform gives it: its bundle was built on an @substrat-run/adapter-cloudflare before 0.260. Push it again built on a current release',
+  nonceStore:
+    'this version keeps no nonces, so it cannot be moved to signed calls only and holds the platform there: its bundle was built on an @substrat-run/adapter-cloudflare before 0.163. Push it again built on a current release',
+} as const;
+
+/**
+ * The warnings a push answers with (#4347's rebuild round), from the record its upload just wrote: the
+ * drain prompt still on the shared credential while the control plane gives the drain door, and no
+ * nonce store on a script the wire is live for. Neither refuses the push: the version runs as it did.
+ */
+export function wireUploadWarnings(
+  settings: Pick<WireUploadSettings, 'scopePrompts'> | undefined,
+  record: Pick<WireAuthRecord, 'envelope' | 'state' | 'nonceStore' | 'upCalls'>,
+): string[] {
+  const W = WIRE_UPLOAD_WARNINGS;
+  const warnings: string[] = [];
+  if (settings?.scopePrompts === true && record.upCalls?.includes('drain-prompt')) warnings.push(W.drainPrompt);
+  if (record.envelope !== null && record.state !== 'legacy-only' && record.nonceStore !== 1) warnings.push(W.nonceStore);
+  return warnings;
 }
 
 /**

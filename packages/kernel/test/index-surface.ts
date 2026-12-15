@@ -398,6 +398,7 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_DDL',
   'REQUEST_ROLLUP_LIMIT_DEFAULT',
   'REQUEST_ROLLUP_LIMIT_MAX',
+  'ReadSignalSession',
   'RequestRollupSaturated',
   // #3540: `due_at` once a due-by-event schedule has run and nothing it acts on is due; both adapters read it.
   'SCHEDULE_DUE_NONE',
@@ -474,6 +475,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ShadowRecorder',
   'SortNotDeclared',
   'StateColumnLost',
+  'StatementTables',
   'StorageReadUnsupported',
   'TABLE_OWNERS_DDL',
   // #2447: the same for a tenant's tenant-level tuples.
@@ -954,6 +956,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): the one read behind it.
   'intentStateQuery',
   'invocationLine',
+  'isAcceptedReadSignals',
   'isActiveContentType',
   'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
@@ -1006,6 +1009,7 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunListLimit',
   'jobRunOf',
   'jobSystemKeysOf',
+  'judgeReadAnswers',
   'kernelJobFor',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
   'knownLengthInit',
@@ -1072,6 +1076,7 @@ export const INDEX_VALUE_EXPORTS = [
   'markGuardRefusal',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'markOf',
+  'markOutsideMembers',
   'markSwitchOwed',
   'markupRecordValues',
   'markupScheduleOf',
@@ -1152,6 +1157,7 @@ export const INDEX_VALUE_EXPORTS = [
   'orphanSweepVersionRefusal',
   'outboxSubscribersOf',
   'outsideCeiling',
+  'outsideGate',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
@@ -1436,6 +1442,7 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
   'rowCountTable',
+  'rowSequencesOf',
   'rowlessAttachmentIds',
   'runAttachmentExtractor',
   'runConnectorSweep',
@@ -1539,6 +1546,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 7: the reads a host may run once for everyone their declared check admits.
   'sharedReadChecksOf',
   'snapshotReapDueAt',
+  'socketStateOf',
   'spineColumnAdditions',
   'splitManifestMigrations',
   'splitSqlStatements',
@@ -1637,6 +1645,7 @@ export const INDEX_VALUE_EXPORTS = [
   'versionMigrationsOf',
   // #3374 decision (c): a version's retirement date, judged once for both adapters.
   'versionRetirementJudgement',
+  'versionSummary',
   'versionsAwaitDigest',
   'versionsAwaitSplit',
   'verticalOwnerNow',
