@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { scopeId, tenantId, verticalSlug } from './ids.js';
+import { credentialCandidateToken } from './credential-injection.js';
 import { outboundHost } from './deploy.js';
 import { CONNECTOR_SCRIPT_PREFIX } from './script-names.js';
 
@@ -20,6 +21,12 @@ export const connectorCallTarget = z
     /** `null` for a connection-level call (probe, probe-candidate). */
     scopeId: scopeId.nullable(),
     hosts: z.array(outboundHost).max(32),
+    /**
+     * #3476: on a `probe-candidate` whose connector has a field injected (`injectAs`), the typed
+     * credential sealed by the control plane. The router puts it on the dispatch's egress policy and
+     * never in the request, so the app cannot read it, and it opens only in the control plane.
+     */
+    candidate: credentialCandidateToken.optional(),
   })
   .strict();
 export type ConnectorCallTarget = z.infer<typeof connectorCallTarget>;

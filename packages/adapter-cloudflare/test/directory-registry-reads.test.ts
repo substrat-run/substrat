@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
+import { ulid } from '@substrat-run/kernel';
 import { durableRegistryReads, registryStub } from '../src/directory-objects.js';
 
 /**
@@ -20,13 +20,13 @@ describe('the registry staff reads (K-68)', () => {
 
     const hostname = `${ulid().toLowerCase()}.example`;
     const claimId = ulid();
-    await registry.claim({ namespace: 'hostname', key: hostname, claimId, holder: tenantOwnerOf(tenantId), scopeId: 'S1', leaseMs: 60_000 });
+    await registry.claim({ namespace: 'hostname', key: hostname, claimId, holder: tenantId, scopeId: 'S1', leaseMs: 60_000 });
     expect(await reads.hostnameClaim(hostname)).toMatchObject({ hostname, tenantId, scopeId: 'S1', state: 'leased' });
     await registry.releaseClaim({ namespace: 'hostname', key: hostname, claimId });
     expect(await reads.hostnameClaim(hostname)).toBeNull();
     // A lease that ran out names nobody, though no other claim has replaced its row yet.
     const lapsed = `lapsed-${ulid().toLowerCase()}.example.com`;
-    await registry.claim({ namespace: 'hostname', key: lapsed, claimId: ulid(), holder: tenantOwnerOf(tenantId), scopeId: 'S1', leaseMs: 0 });
+    await registry.claim({ namespace: 'hostname', key: lapsed, claimId: ulid(), holder: tenantId, scopeId: 'S1', leaseMs: 0 });
     expect(await reads.hostnameClaim(lapsed)).toBeNull();
     expect(durableRegistryReads({})).toBeNull();
   });

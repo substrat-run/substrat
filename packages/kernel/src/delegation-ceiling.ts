@@ -13,6 +13,7 @@
  * check the person fails, and counts as a check (#2387) the same way.
  */
 import {
+  roleKey,
   substratError,
   verticalCaller,
   type Coverage,
@@ -51,6 +52,20 @@ export interface ScopeDelegation {
    * the peer acting as itself. No operation allowlist applies: the ceiling governs what it may do.
    */
   readonly via?: VerticalCaller;
+  /**
+   * The call may only read (D-96): an app that takes a call for a person from an app its owner may
+   * not know lets it read as them and never write. The host holds it to what the operation DID, not
+   * to a declaration: one that changed a row is refused and rolled back ({@link assertDelegatedRead}).
+   * A host that honours it says so on the stub (`ScopeStub.readOnly`).
+   */
+  readonly readOnly?: true;
+  /**
+   * D-96 (#3436): this scope's roles the person holds for THIS call, as the app that called answered
+   * about them, mapped onto this app's own role keys. They are not seated: the call passes a check
+   * their keys cover as a seated role would, still under the ceiling and the read-only hold, and the
+   * next call holds only what it carries itself. Only a peer call (`via`) carries them.
+   */
+  readonly roles?: readonly string[];
 }
 
 const refused = (path: string, message: string) =>
@@ -66,12 +81,14 @@ export function parseScopeDelegation(value: unknown): ScopeDelegation | undefine
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw refused('delegation', 'expected { actor, scope }');
   }
-  const { actor, scope, via, ownKeys, client } = value as {
+  const { actor, scope, via, ownKeys, client, readOnly, roles } = value as {
     actor?: unknown;
     scope?: unknown;
     via?: unknown;
     ownKeys?: unknown;
     client?: unknown;
+    readOnly?: unknown;
+    roles?: unknown;
   };
   if (typeof actor !== 'string' || actor.length === 0) throw refused('delegation.actor', 'expected a non-empty string');
   if (!Array.isArray(scope) || !scope.every((k): k is string => typeof k === 'string')) {
@@ -85,11 +102,21 @@ export function parseScopeDelegation(value: unknown): ScopeDelegation | undefine
   }
   // A peer call (`via`) never carries the person's own keys: the peer door has no per-tool gate.
   if (ownKeys === true && via !== undefined) throw refused('delegation.ownKeys', 'a peer call carries a key list');
+  if (readOnly !== undefined && readOnly !== true) throw refused('delegation.readOnly', 'expected true or absent');
+  if (roles !== undefined) {
+    if (!Array.isArray(roles) || !roles.every((r): r is string => typeof r === 'string' && roleKey.safeParse(r).success)) {
+      throw refused('delegation.roles', 'expected an array of role keys');
+    }
+    // A role answered about a person comes with a call another app made for them, and only then.
+    if (via === undefined) throw refused('delegation.roles', 'only a peer call carries roles');
+  }
   const base = {
     actor,
     scope: Object.freeze([...scope]),
     ...(ownKeys === true ? { ownKeys: true as const } : {}),
     ...(typeof client === 'string' ? { client } : {}),
+    ...(readOnly === true ? { readOnly: true as const } : {}),
+    ...(Array.isArray(roles) ? { roles: Object.freeze([...new Set(roles as string[])]) } : {}),
   };
   if (via === undefined) return Object.freeze(base);
   const caller = verticalCaller.safeParse(via);
@@ -103,6 +130,17 @@ export function parseScopeDelegation(value: unknown): ScopeDelegation | undefine
  */
 export function delegationStampOf(delegation: ScopeDelegation): DelegationStamp {
   return delegation.client === undefined ? { actor: delegation.actor } : { actor: delegation.actor, client: delegation.client };
+}
+
+/**
+ * Refuse a call that may only read (`ScopeDelegation.readOnly`) and changed `rows` rows. Both hosts
+ * ask it after the handler, inside its transaction, so the refusal takes the write back with it. It
+ * reads the connection's own count, which an emit, a grant, a link and a platform request move as a
+ * table write does (`survivingChanges`: not a row undone in `ctx.atomic`, nor a list walk's own place).
+ */
+export function assertDelegatedRead(operation: string, rows: number): void {
+  if (rows === 0) return;
+  throw substratError('forbidden', `'${operation}' changes data, and an app calling for a person may only read here`);
 }
 
 /**

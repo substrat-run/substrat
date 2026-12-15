@@ -3,9 +3,11 @@ import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
   PEER_CALL_DEPTH_MAX,
+  PEER_CALL_HOLD_HEADER,
   PEER_CALL_URL,
   PLATFORM_SECRET_HEADER,
   TRACEPARENT_HEADER,
+  namedScopeRefusedMessage,
   scopeId,
   tenantId,
   undeclaredCallMessage,
@@ -28,11 +30,12 @@ interface Sent {
   body: Record<string, unknown>;
 }
 
-function world(door: (sent: Sent) => Promise<Response> | Response, verticals: LocalVertical[] = [NOTES, TODO]) {
+function world(door: (sent: Sent) => Promise<Response> | Response, verticals: LocalVertical[] = [NOTES, TODO], holdToQueries?: boolean) {
   const sent: Sent[] = [];
   const router = localPeerRouter(verticals, {
     node,
     log: () => {},
+    ...(holdToQueries === undefined ? {} : { holdToQueries }),
     fetch: (async (input: string, init?: RequestInit) => {
       const one = { url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body ?? '{}')) };
       sent.push(one);
@@ -49,7 +52,7 @@ function world(door: (sent: Sent) => Promise<Response> | Response, verticals: Lo
 describe('localPeerRouter', () => {
   it("dispatches a declared call to the target's door behind its secret, as the vertical this process serves", async () => {
     const { sent, call } = world(() => Response.json({ result: { principal: 'p1' } }));
-    const res = await call('notes', { vertical: 'todo', operation: 'todo/resolve-person', input: { sub: 's' }, onBehalf: { token: 't' } });
+    const res = await call('notes', { vertical: 'todo', scopeId: node.scopeId, operation: 'todo/resolve-person', input: { sub: 's' }, onBehalf: { token: 't' } });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ result: { principal: 'p1' } });
     expect(sent).toHaveLength(1);
@@ -69,6 +72,7 @@ describe('localPeerRouter', () => {
     ['a body that names its caller', 'notes', { vertical: 'todo', operation: 'x', caller: { vertical: 'todo' } }, 400, 'names a target app and an operation'],
     ['an undeclared target', 'notes', { vertical: 'shop', operation: 'x' }, 403, undeclaredCallMessage('notes', 'shop')],
     ['a call to itself', 'todo', { vertical: 'todo', operation: 'x' }, 403, "'todo' cannot peer-call itself"],
+    ['a scope this run does not hold (D-96)', 'notes', { vertical: 'todo', operation: 'x', scopeId: '01JZ0000000000000000000000' }, 404, namedScopeRefusedMessage('todo')],
     ['a target nobody serves', 'todo', { vertical: 'notes-two', operation: 'x' }, 404, "app 'notes-two' is not installed in this tenant"],
   ])('refuses %s before any target runs', async (_, from, body, status, words) => {
     const { sent, call } = world(() => Response.json({ result: null }));
@@ -87,6 +91,37 @@ describe('localPeerRouter', () => {
     const down = world(() => Promise.reject(new Error('ECONNREFUSED')));
     const gone = await down.call('notes', { vertical: 'todo', operation: 'todo/list' });
     expect(gone.status).toBe(503);
+  });
+
+  it('holds a call made as the app to queries when the run says so, and never one made for a person (D-90)', async () => {
+    const marks = async (hold: boolean | undefined) => {
+      const w = world(() => Response.json({ result: null }), [NOTES, TODO], hold);
+      await w.call('notes', { vertical: 'todo', operation: 'todo/list' });
+      await w.call('notes', { vertical: 'todo', operation: 'todo/list', onBehalf: { token: 't' } });
+      return w.sent.map((x) => x.headers.get(PEER_CALL_HOLD_HEADER));
+    };
+    expect({ on: await marks(true), off: await marks(false), unset: await marks(undefined) })
+      .toEqual({ on: ['query', null], off: [null, null], unset: [null, null] });
+  });
+
+  it('an app serving a call made for a person asks the calling app about them, naming its scope, as a person question (D-96)', async () => {
+    const asked: Array<unknown> = [];
+    // Todo calls Notes for a person; Notes' door, while it serves that call, calls Todo back as itself.
+    const w = world(async (sent) => {
+      if (!sent.url.startsWith('http://notes.local')) return Response.json({ result: null });
+      const back = (body: Record<string, unknown>) =>
+        w.call('notes', { vertical: 'todo', operation: 'identity.person@1/resolve', ...body }, { [TRACEPARENT_HEADER]: sent.headers.get(TRACEPARENT_HEADER)! });
+      await back({ scopeId: node.scopeId });
+      await back({});
+      await back({ scopeId: node.scopeId, onBehalf: { token: 'u' } });
+      return Response.json({ result: null });
+    }, [NOTES, { ...TODO, calls: ['notes'] }]);
+    await w.call('todo', { vertical: 'notes', operation: 'notes/add', onBehalf: { token: 't' } });
+    // The same calls inside one made as the app, and one outside any call.
+    await w.call('todo', { vertical: 'notes', operation: 'notes/add' });
+    await w.call('notes', { vertical: 'todo', operation: 'identity.person@1/resolve', scopeId: node.scopeId });
+    for (const x of w.sent) if (x.url.startsWith('http://todo.local')) asked.push(x.body['asks'] ?? null);
+    expect(asked).toEqual(['person', null, null, null, null, null, null]);
   });
 
   it('stops a loop at the depth cap, reading each hop from the trace the dispatch continued', async () => {

@@ -766,7 +766,7 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope({ ...retired, DELIVERY_BROKER_LIVE: 'off' }, install)).toEqual({ mode: 'shadow' });
   });
 
-  it('K-74: tells a live production scope to owe the relay only while scripts are given one', () => {
+  it('K-74, D-83: tells a live scope to owe the relay only while scripts are given one, a named environment only by its own opt-in', () => {
     const t = ulid();
     const install = { tenantId: t, vertical: 'acme/shop', status: 'active', kind: 'shop', forkedFrom: null, slug: 'shop' } as unknown as Scope;
     const staging = { ...install, kind: 'preview', slug: 'shop--staging', forkedFrom: ulid() } as unknown as Scope;
@@ -774,8 +774,11 @@ describe('router kick — /internal/drain-scope', () => {
     expect(deliveryOfScope(on, install)).toEqual({ mode: 'live', relay: true });
     // No relay service, no relay: no broker could relay what it would be owed.
     expect(deliveryOfScope({ ...on, SUPERVISOR_RELAY_SERVICE: undefined }, install)).toEqual({ mode: 'live' });
-    // A named environment's events cross by #1705's sweep, as before.
     expect(deliveryOfScope(on, staging, 'own')).toEqual({ mode: 'live', environment: 'staging' });
+    const environments = { ...on, ENVIRONMENT_BROKER_RELAY: 'on' };
+    expect(deliveryOfScope(environments, staging, 'own')).toEqual({ mode: 'live', environment: 'staging', relay: true });
+    // An environment given no connections of its own runs no broker, so it owes nothing either.
+    expect(deliveryOfScope(environments, staging, 'none')).toEqual({ mode: 'off' });
   });
 
   it('only enables issuer mail for the selected live production app and returns it to shadow on cut-back', async () => {

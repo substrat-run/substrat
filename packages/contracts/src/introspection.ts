@@ -523,6 +523,8 @@ export const scopeBackup = z.object({
   size: z.number().int().nonnegative(),
   /** Tables carried; zero means the copy is not restorable. */
   tables: z.number().int().nonnegative(),
+  /** K-79: when the platform deletes this copy. Only a promote's safety copy has one; absent, it is kept. */
+  expiresAt: z.string().min(1).optional(),
 });
 export type ScopeBackup = z.infer<typeof scopeBackup>;
 

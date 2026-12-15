@@ -1,4 +1,5 @@
 import { assertKernelAuthoredType, moduleId, type Actor, type DomainEvent } from '@substrat-run/contracts';
+import { ENTITY_SEQ_SQL, entitySeqParams } from './entity-seq.js';
 
 /** The actor on every event the kernel writes itself, outside any caller's operation. */
 export const KERNEL_ACTOR: Actor = { system: moduleId.parse('@substrat-run/kernel') };
@@ -24,8 +25,8 @@ export function kernelOutboxInsertSql(
     sql: `INSERT INTO _substrat_outbox
             (id, type, schema_version, occurred_at, tenant_id, scope_id, actor,
              entity_type, entity_id, pii_class, subject_id, authorization,
-             impersonation, operation, version, caused_by, invocation_id, ${traced ? 'trace_id, ' : ''}payload)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ${traced ? '?, ' : ''}?)`,
+             impersonation, operation, version, caused_by, invocation_id, ${traced ? 'trace_id, ' : ''}entity_seq, payload)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ${traced ? '?, ' : ''}${ENTITY_SEQ_SQL}, ?)`,
     params: [
       e.id,
       e.type,
@@ -42,6 +43,7 @@ export function kernelOutboxInsertSql(
       e.impersonation ? JSON.stringify(e.impersonation) : null,
       version,
       ...(traced ? [traceId] : []),
+      ...entitySeqParams(e.entity),
       JSON.stringify(e.payload),
     ],
   };

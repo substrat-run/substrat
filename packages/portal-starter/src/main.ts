@@ -1,4 +1,6 @@
 /** The shell: theme, top bar, user menu and hash routing. Screens live in `screens.ts`. */
+import { connect, start } from '@substrat-run/app-client';
+import { queryStore } from '@substrat-run/app-client/query';
 import { html, render } from 'lit';
 import '@substrat-run/elements';
 import '@substrat-run/elements/controls';
@@ -6,7 +8,11 @@ import '@substrat-run/elements/themes/base.css';
 import '@substrat-run/elements/themes/native.css';
 import '@substrat-run/elements/themes/ledger.css';
 import './style.css';
+import { api } from './api.js';
 import { screens } from './screens.js';
+
+// Before the first screen is drawn: every read a screen shows goes through this one store.
+start(queryStore(connect(api)));
 
 const root = document.getElementById('root')!;
 

@@ -27,6 +27,7 @@ import {
 	type GateSpec,
 } from './gates.js';
 import { emitProjectModel, type ModelEmitResult } from './model.js';
+import { declareProjectClient, emitProjectClient } from './client.js';
 import { declareProjectEntry, emitProjectEntry } from './entry.js';
 import { emitProjectMigrations } from './migrations.js';
 import { isDependencyPath } from './snapshot.js';
@@ -250,11 +251,22 @@ export async function runTurn(ws: Workspace, opts: RunTurnOptions): Promise<Turn
 	// entry follows whatever the build changed there. The `entry` gate is the same call, `--check`.
 	const declared = await declareProjectEntry(ws, opts.verticalDir);
 	const entry = await emitProjectEntry(ws, opts.verticalDir);
+	// The app's browser client, generated the same way (#4361 step 6): declared once the model and
+	// app/ exist, re-emitted after every turn so the screens call what the model declares. The
+	// `client` gate is the same call, `--check`.
+	const clientDeclared = await declareProjectClient(ws, opts.verticalDir);
+	const client = await emitProjectClient(ws, opts.verticalDir);
 	// Re-read the tree: the emit may have written the artifact, and a turn whose
 	// ONLY change is the artifact still has to commit it — an uncommitted one never
 	// reaches the snapshot the Model tab reads, and dies with the container.
 	const files =
-		model.status === 'emitted' || migrations.status === 'emitted' || permissions === 'changed' || declared || entry.status === 'emitted'
+		model.status === 'emitted' ||
+		migrations.status === 'emitted' ||
+		permissions === 'changed' ||
+		declared ||
+		entry.status === 'emitted' ||
+		clientDeclared ||
+		client.status === 'emitted'
 			? await changedFiles(ws, opts.verticalDir)
 			: written;
 

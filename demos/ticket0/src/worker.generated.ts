@@ -91,7 +91,7 @@ export interface EntryRoutes {
 }
 
 /** What this app's door module adds (#3524): the door's options this entry does not write itself. */
-export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens' | 'signUp'>;
+export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'delegations' | 'refreshTokens' | 'signUp'>;
 
 /** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */
 const DEV_NODE: Node = {

@@ -127,10 +127,17 @@ export const todoManifest = moduleManifest.parse({
   schedules: purgeSchedulesOf(todoOperations, todoEntities),
   // The plugins that take their people from this workspace (`identity.person@1`). Notes may ask
   // who a login is and what they are called, and whether a person may see a list or item, and
-  // nothing else: the keys are read off those three operations.
+  // nothing else: the keys are read off those three operations. The two contracts below offer the
+  // same three, so this entry is for an install of Notes not bound to this app by contract. It goes
+  // once every install is: the binding then admits the plugin, and Todo names none.
   ...peersDeclaredBy(todoOperations, { notes: ['todo/resolve-person', 'todo/person-profile', 'todo/vouch-access'] }),
-  // The person contract this app offers: an install bound to one of its installs is admitted to
-  // its two operations, holding the keys they check, on that install only (app-contracts §6).
+  // The contracts this app offers: an install bound to one of its installs is admitted to their
+  // operations, holding the keys they check, on that install only (app-contracts §6).
   ...offersDeclaredBy(todoOperations, todoContracts),
+  // Notes may call here AS the person signed in to it (D-96), to read a list or an item the way that
+  // person sees it before it shows or keeps a note on one: the list key alone, on a peer call. Todo
+  // owns its people, so such a call is held to reads whatever the key allows, and the person is who
+  // this app's own directory says the login is.
+  delegations: [{ actor: 'notes', permissions: [TODO_PERM.listContribute], channels: ['peer'] }],
   entitlementKey: 'todo',
 });

@@ -93,6 +93,16 @@ describe('targetScopeOf', () => {
     expect(peerChoicesOf([home, b, c], TENANT, 'acme/crm').map((x) => x.scopeId)).toEqual([b.id, c.id]);
   });
 
+  it('offers a child scope only to a binding made for a contract, and never by name (D-94)', () => {
+    const home = scope();
+    const store = scope({ parentScopeId: home.id });
+    expect(peerChoicesOf([home, store], TENANT, 'acme/crm').map((x) => x.scopeId)).toEqual([home.id]);
+    expect(peerChoicesOf([home, store], TENANT, 'acme/crm', true).map((x) => x.scopeId)).toEqual([home.id, store.id]);
+    expect(targetScopeOf([home, store], TENANT, 'acme/crm')).toEqual({ scopeId: home.id });
+    expect(targetScopeOf([home, store], TENANT, 'acme/crm', store.id, false, true)).toEqual({ scopeId: store.id });
+    expect(targetScopeOf([home, store], TENANT, 'acme/crm', store.id)).toEqual({ boundUnavailable: true });
+  });
+
   it('another tenant’s scope is not this tenant’s instance', () => {
     expect(targetScopeOf([scope({ tenantId: ulid() as TenantId })], TENANT, 'acme/crm')).toBeNull();
   });

@@ -240,7 +240,8 @@ its own URL (`settings/environment` …) so deep links survive:
 
 - **General** — rename the app, read its kind, and the danger zone (deleting an app takes it offline and
   deletes its data, along with every snapshot and test environment copied from it; a backup is taken
-  first where the platform has a backup store, and the audit history is retained). It also carries the **Identity** card: the
+  first where the platform has a backup store, and the audit history is retained; where that backup would not
+  hold all the data, the data is kept, and the dashboard says why and whom to ask). It also carries the **Identity** card: the
   `substrat:auth` choice made at install (which issuer the app trusts), readable and editable after
   the fact — the client secret is write-only.
 - **Environment** — the former *Env* tab. Not a free-form key/value editor, but a form **generated
@@ -285,8 +286,7 @@ its own URL (`settings/environment` …) so deep links survive:
 ## Billing: what the team has used {#billing}
 
 **Billing** in the left menu shows what the team has used over its last **30 closed UTC days**
-(today is not included). It meters usage and does not charge for it: the page says nothing here
-is charged yet, and carries no prices or payments. It is for a team **owner or admin**; anyone else
+(today is not included), at the platform's price. Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged. It is for a team **owner or admin**; anyone else
 sees "Ask a team owner or admin to view usage", as does a caller the platform refuses.
 
 At the top, a summary of four figures: **Requests** (estimated from sampled router datapoints,

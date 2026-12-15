@@ -6,6 +6,9 @@
  * (`state.abort`, as `schedule-invocation-column.test.ts` does) so the next construction runs the
  * ALTERs, and a delegated call must record into them. A second eviction makes the same ALTERs meet
  * columns that are already there, which must be a no-op.
+ *
+ * K-75's `entity_seq` is held the same way here: dropped, added on the wake, and numbered from past
+ * the events that have none.
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
@@ -19,7 +22,7 @@ const delegation = { actor: 'client-todo', scope: ['ceiling:a'] };
 
 beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
 
-it('a DO that predates the delegation column gets it on wake, records into it, and wakes again unchanged', async () => {
+it('a DO that predates the delegation and entity_seq columns gets them on wake, records into it, and wakes again unchanged', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,
@@ -59,10 +62,12 @@ it('a DO that predates the delegation column gets it on wake, records into it, a
         ),
       );
 
-    // Back to how a pre-#3176 build left the scope: neither table has the column.
+    await (await host.getScope(alice, t, s)).invoke('ceiling/note', { id: 'n0' });
+    // Back to how a pre-#3176 build left the scope: neither table has the column, and no event a number.
     await runInDurableObject(freshStub(), (_instance, state) => {
       state.storage.sql.exec('ALTER TABLE _substrat_outbox DROP COLUMN delegation');
       state.storage.sql.exec('ALTER TABLE _substrat_denials DROP COLUMN delegation');
+      state.storage.sql.exec('ALTER TABLE _substrat_outbox DROP COLUMN entity_seq');
     });
     expect(await hasColumn()).toEqual([false, false]);
 
@@ -77,6 +82,10 @@ it('a DO that predates the delegation column gets it on wake, records into it, a
     expect(history.entries[0]?.delegation).toEqual({ actor: 'client-todo' });
     const denials = await host.admin.listDenials(staff, t, s, { operation: 'ceiling/b' });
     expect(denials.filter((d) => d.invocationId === invocationId).map((d) => d.delegation)).toEqual([{ actor: 'client-todo' }]);
+    // K-75: the four events about `n0` (two, each echoed by a consumer) have no number, and the next four go on from there.
+    await stub.invoke('ceiling/note', { id: 'n0' });
+    const numbered = await host.admin.entityHistory(staff, t, s, { entityType: 'ceiling_note', entityId: 'n0' });
+    expect(numbered.entries.map((e) => e.entitySeq)).toEqual([null, null, null, null, 5, 6, 7, 8]);
 
     // The second wake re-runs the same ALTERs against columns already there: tolerated, rows kept.
     await evict('evicted for #3176 test — second wake');

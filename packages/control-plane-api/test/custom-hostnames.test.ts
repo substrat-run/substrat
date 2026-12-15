@@ -222,19 +222,20 @@ describe('reconcilePendingHostnames', () => {
     expect(created).toEqual(['legal.acme.com']); // the platform mint was skipped
   });
 
-  it('hands every row owed an issuance step to its tenant alarm, and still orphans and heals (K-69, #3540)', async () => {
+  it('hands every row owed an issuance step or an orphan unbind to its tenant alarm, and still heals (K-69, #3540)', async () => {
     const owed = [
       binding({ hostname: 'poll.acme.com' }),
       binding({ hostname: 'create.acme.com', status: 'pending', customHostnameId: null }),
       binding({ hostname: 'retry.acme.com', status: 'failed', customHostnameId: null }),
     ];
+    const orphan = binding({ hostname: 'gone.acme.com', scopeId: 's-dead' as HostnameBinding['scopeId'] });
     const unbound: string[] = [];
     const healed: string[] = [];
     const admin = adminOver([
       ...owed,
       binding({ hostname: 'done.acme.com', status: 'active' }),
       binding({ hostname: 'verdict.acme.com', status: 'failed', customHostnameId: 'ch_dead' }),
-      binding({ hostname: 'gone.acme.com', scopeId: 's-dead' as HostnameBinding['scopeId'] }),
+      orphan,
       binding({ hostname: 'acme-app.substrat.run', status: 'pending', customHostnameId: null }),
     ], {
       listScopes: async () => [{ id: 's-dead' as HostnameBinding['scopeId'] }],
@@ -249,11 +250,12 @@ describe('reconcilePendingHostnames', () => {
       isCustom: (h) => !h.endsWith('.substrat.run'),
       handOver: async (rows) => { handed.push(rows); },
     });
-    expect(handed).toEqual([owed]);
-    expect(out).toMatchObject({ handedOver: 3, polled: 0, created: 0, orphaned: 1, healed: 1, errors: [] });
+    expect(handed).toEqual([[orphan, ...owed]]);
+    expect(out).toMatchObject({ handedOver: 4, polled: 0, created: 0, orphaned: 0, healed: 1, errors: [] });
     expect(provisioner.create).not.toHaveBeenCalled();
     expect(provisioner.check).not.toHaveBeenCalled();
-    expect(unbound).toEqual(['gone.acme.com']);
+    expect(provisioner.remove).not.toHaveBeenCalled();
+    expect(unbound).toEqual([]);
     expect(healed).toEqual(['acme-app.substrat.run']);
   });
 
@@ -265,18 +267,19 @@ describe('reconcilePendingHostnames', () => {
       const provisioner = {
         create: vi.fn(async () => issuance(answer)),
         check: vi.fn(async () => issuance(answer)),
-        remove: vi.fn(),
+        remove: vi.fn(async () => {}),
       } as unknown as CustomHostnameProvisioner;
       const activated: string[] = [];
+      const unbound: string[] = [];
       const next = await runHostnameIssuance({
         admin: {
-          ...adminOver(row ? [row] : []),
+          ...adminOver(row ? [row] : [], { unbindHostname: async (_a, h) => { unbound.push(h); } }),
           getScopeRecord: async () => ({ status: scopeStatus as 'active' }),
         },
         actor: ACTOR, provisioner, isCustom: (h) => !h.endsWith('.substrat.run'), now: () => NOW,
         onActivated: async (h) => { activated.push(h.hostname); },
       }, 't1' as HostnameBinding['tenantId'], 'legal.acme.com');
-      return { next, activated, calls: (provisioner.create as ReturnType<typeof vi.fn>).mock.calls.length + (provisioner.check as ReturnType<typeof vi.fn>).mock.calls.length };
+      return { next, activated, ...(unbound.length ? { unbound } : {}), calls: (provisioner.create as ReturnType<typeof vi.fn>).mock.calls.length + (provisioner.check as ReturnType<typeof vi.fn>).mock.calls.length };
     };
     // A create that lands is first polled a minute later; a poll still verifying waits the old quarter hour.
     expect(await run(binding({ status: 'pending', customHostnameId: null }), 'verifying'))
@@ -284,10 +287,12 @@ describe('reconcilePendingHostnames', () => {
     expect(await run(binding({}), 'verifying')).toEqual({ next: { at: NOW + HOSTNAME_ISSUANCE_POLL_MS }, activated: [], calls: 1 });
     expect(await run(binding({}), 'active')).toEqual({ next: 'done', activated: ['legal.acme.com'], calls: 1 });
     expect(await run(binding({}), 'failed')).toEqual({ next: 'done', activated: [], calls: 1 });
-    // Owed nothing any more, or its app is gone (the pass unbinds it): nothing is asked of Cloudflare.
+    // Owed nothing any more: nothing is asked of Cloudflare. Its app gone, it is unbound, whatever its status.
     expect(await run(binding({ status: 'active' }), 'active')).toEqual({ next: 'done', activated: [], calls: 0 });
     expect(await run(undefined, 'active')).toEqual({ next: 'done', activated: [], calls: 0 });
-    expect(await run(binding({}), 'active', 'archived')).toEqual({ next: 'done', activated: [], calls: 0 });
+    expect(await run(binding({}), 'active', 'archived')).toEqual({ next: 'done', activated: [], unbound: ['legal.acme.com'], calls: 0 });
+    expect(await run(binding({ status: 'active', customHostnameId: null }), 'active', 'reaped'))
+      .toEqual({ next: 'done', activated: [], unbound: ['legal.acme.com'], calls: 0 });
   });
 
   it("hands every platform mint owed a heal to its tenant alarm, apart from issuance (K-69, #3540)", async () => {
@@ -553,6 +558,20 @@ describe('reconcilePendingHostnames over a directory with an unreadable dead sco
     expect(out.unreadableScopesUnnamed).toBe(0);
     expect(out.errors).toEqual([]);
     expect((await host.admin.listHostnames(staff)).map((h) => h.hostname)).toEqual(['live-app.global.substrat.run']);
+  });
+
+  it("a tenant's alarm unbinds the hostname of an unreadable archived scope, and leaves an unreadable live one bound (K-69)", async () => {
+    await scopeWithHostname('dead-app.global.substrat.run', { archive: true, storedVertical: '' });
+    await scopeWithHostname('live-app.global.substrat.run', { storedVertical: '' });
+    const run = (hostname: string, admin: typeof host.admin = host.admin) =>
+      runHostnameIssuance({ admin, actor: staff, provisioner, isCustom: () => false }, tenant, hostname);
+
+    expect(await run('dead-app.global.substrat.run')).toBe('done');
+    expect(await run('live-app.global.substrat.run')).toBe('done');
+    expect((await host.admin.listHostnames(staff)).map((h) => h.hostname)).toEqual(['live-app.global.substrat.run']);
+    // A host without the tolerant read still refuses, so the run is tried again rather than guessed.
+    const { listScopesReadable: _readable, ...strict } = host.admin;
+    await expect(run('live-app.global.substrat.run', strict as typeof host.admin)).rejects.toThrow();
   });
 
   it('names at most the sweep cap of unreadable rows a pass and counts the rest, orphaning all of them', async () => {

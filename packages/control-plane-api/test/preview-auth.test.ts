@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { runPlatformSweep, ulid } from '@substrat-run/kernel';
+import { runPlatformSweep, ulid, webCryptoSecretBox, type SecretBox } from '@substrat-run/kernel';
 import {
   MCP_RESOURCES_CONFIG_PREFIX,
   PREVIEW_CLIENT_PATH,
@@ -517,10 +517,9 @@ it("delivers a named environment's own settings at once and on every serve, over
   const put = (key: string, value: string) =>
     app.request(`${base}/staging/settings/${key}`, { method: 'PUT', headers: asStaff, body: JSON.stringify({ value }) });
 
-  // Delivered at once into the version the environment serves; a secret and an undeclared key are refused.
+  // Delivered at once into the version the environment serves; an undeclared key is refused.
   expect(await (await put('THEME', 'light')).json()).toEqual({ name: 'staging', key: 'THEME', set: true, changed: true, delivered: true });
   expect(deployments.stores.get(v1)?.get(env.scopeId)?.THEME).toBe('light');
-  expect((await put('API_KEY', 'private')).status).toBe(400);
   expect((await put('NOT_DECLARED', 'x')).status).toBe(400);
   expect((await put('REGION', 'south')).status).toBe(200);
 
@@ -535,6 +534,62 @@ it("delivers a named environment's own settings at once and on every serve, over
     .toEqual({ name: 'staging', key: 'THEME', set: false, changed: true });
   await created({ tag: 'staging', versionId: v3, ttlHours: null });
   expect(deployments.stores.get(v3)?.get(env.scopeId)).toEqual(expect.objectContaining({ THEME: 'dark', REGION: 'south' }));
+});
+
+it("seals a named environment's own secret, delivers it at once and on every serve, and answers it to nobody (D-83, #3530)", async () => {
+  const settings = [
+    { key: 'API_KEY', description: 'Credential', secret: true },
+    { key: 'LATER_SECRET', description: 'Plain at first', secret: false },
+  ];
+  const [v1, v2, v3] = [
+    await publishSettingsVersion('1.1.0', settings), await publishSettingsVersion('1.1.1', settings),
+    await publishSettingsVersion('1.1.2', settings.map((s) => ({ ...s, secret: !s.secret }))),
+  ];
+  const env = await created({ tag: 'staging', versionId: v1, ttlHours: null });
+  const base = `/verticals/${encodeURIComponent(APP)}/environments`;
+  expect((await app.request(base, { method: 'POST', headers: asStaff, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+  const put = (key: string, body: unknown) => app.request(`${base}/staging/settings/${key}`, { method: 'PUT', headers: asStaff, body: JSON.stringify(body) });
+  const listed = async () => (await (await app.request(base, { headers: asStaff })).json() as { name: string; secrets?: string[] }[]).find((e) => e.name === 'staging');
+  const held = (version: string) => deployments.stores.get(version)?.get(env.scopeId);
+
+  // A host with no seal key refuses it, and stores and delivers nothing.
+  expect((await put('API_KEY', { value: 'SECRET-one' })).status).toBe(503);
+  expect(await listed()).not.toHaveProperty('secrets');
+  expect(held(v1)).not.toHaveProperty('API_KEY');
+
+  const box = (fill: number) => webCryptoSecretBox('k', new Uint8Array(32).fill(fill));
+  const reopen = async (secretBox: SecretBox) => {
+    await host.close();
+    host = new SqliteScopeHost({ dir, secretBox });
+    app = api();
+  };
+  await reopen(box(7));
+  // Written on a command line, where the shell keeps it: refused before anything is stored.
+  expect((await put('API_KEY', { value: 'SECRET-typed', secret: false })).status).toBe(400);
+  expect(await listed()).not.toHaveProperty('secrets');
+
+  expect(await (await put('API_KEY', { value: 'SECRET-one' })).json()).toEqual({ name: 'staging', key: 'API_KEY', set: true, changed: true, secret: true, delivered: true });
+  expect(held(v1)?.API_KEY).toBe('SECRET-one');
+  expect((await put('LATER_SECRET', { value: 'plain-once' })).status).toBe(200);
+  expect(await listed()).toMatchObject({ secrets: ['API_KEY'] });
+
+  await created({ tag: 'staging', versionId: v2, ttlHours: null });
+  expect(held(v2)).toMatchObject({ API_KEY: 'SECRET-one', LATER_SECRET: 'plain-once' });
+  // A version that declares the kinds the other way: the sealed one is delivered, the plain one waits to be set again.
+  await created({ tag: 'staging', versionId: v3, ttlHours: null });
+  expect(held(v3)).toMatchObject({ API_KEY: 'SECRET-one' });
+  expect(held(v3)).not.toHaveProperty('LATER_SECRET');
+
+  // Under another key the serve says which secret it could not open.
+  await reopen(box(8));
+  const failed = await app.request(`/verticals/${encodeURIComponent(APP)}/previews`, { method: 'POST', headers: asStaff, body: JSON.stringify({ tag: 'staging', versionId: v2, ttlHours: null }) });
+  expect(failed.status).toBe(503);
+  expect(await failed.text()).toContain("'API_KEY'");
+  await reopen(box(7));
+
+  const removed = await (await app.request(`${base}/staging/settings/API_KEY`, { method: 'DELETE', headers: asStaff })).json();
+  expect(removed).toMatchObject({ set: false, changed: true, secret: true, note: expect.stringMatching(/revoke it at its provider/) });
+  expect(JSON.stringify([await listed(), removed, await host.admin.auditLog(staff, { limit: 500 })])).not.toContain('SECRET-');
 });
 
 it('requires the source version to declare a carried setting non-secret and opted in', async () => {

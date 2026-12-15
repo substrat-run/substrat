@@ -81,7 +81,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   reassertPeerSwitch: after(...SWITCH_PEER, 'inUnit'),
   restoreToPeer: after(...SWITCH_PEER),
   revokeFromPeer: after(...SWITCH_PEER),
-  setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId'),
+  setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId', 'contracts'),
   // D-83: an environment's app and its preview's scope; never its name, which a person typed.
   defineEnvironment: after('vertical', 'scopeId'),
   removeEnvironment: both(['vertical', 'scopeId'], []),
@@ -91,8 +91,10 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setEnvironmentPeerRecording: both(['recorded'], ['vertical', 'scopeId', 'target', 'recorded']),
   // D-83 (#3530): the target app's slug and whether a pairing is held; never the pair's name, which a person typed.
   setEnvironmentPeerPair: both(['paired'], ['vertical', 'scopeId', 'target', 'paired']),
-  // D-83 (#3530): the declared key and whether a value is held; never the value, which a person typed.
-  setEnvironmentSetting: both(['set'], ['vertical', 'scopeId', 'key', 'set']),
+  // D-93 Q3: the provider's slug and whether a recording is held; never the recording.
+  setEnvironmentConnectorRecording: both(['recorded'], ['vertical', 'scopeId', 'provider', 'recorded']),
+  // D-83 (#3530): the declared key, whether a value is held and whether as a secret; never the value, which a person typed.
+  setEnvironmentSetting: both(['set', 'secret'], ['vertical', 'scopeId', 'key', 'set', 'secret']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),
   revokeCapability: both(
@@ -140,6 +142,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   ),
   rewindScope: after('bookmark', 'force', 'delegated'),
   rewindDirectoryObject: after('object', 'bookmark', 'at', 'force'),
+  restoreDirectoryObject: after('object', 'key', 'force'),
   deleteSnapshot: after('forkedFrom', 'forkedAt', 'expiresAt', 'kind'),
   provisionTenantStore: after('binding', 'kind', 'ref'),
   provisionBlobStore: after('binding', 'kind', 'ref'),
@@ -182,6 +185,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   recordMigrationsExtracted: after('vertical', 'versionId', 'digest'),
   // D-94: never the login's issuer or subject, which name a person's account at an issuer.
   admitStudioBuilder: after('vertical', 'versionId'),
+  confirmStudioInstall: after('vertical', 'versionId', 'installScopeId', 'reviewDigest'),
   recordWireAuth: after(
     'vertical', 'deploymentRef', 'versionId', 'record.envelope', 'record.state', 'record.audience', 'record.routerKids',
     'record.platformKids', 'record.withheld', 'record.walkHold.at', 'record.walkHold.bindings', 'record.walkHold.more',
@@ -289,6 +293,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   bindingImpact: FILTER,
   brokerDeadLetters: FILTER,
   brokerQueue: FILTER,
+  contractBindingTargets: FILTER,
+  contractBindingsTo: FILTER,
   deadLetters: FILTER,
   directoryLakeBackfill: FILTER,
   directoryLakeCapture: FILTER,
@@ -371,6 +377,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listVerticals: FILTER,
   listWireAuth: FILTER,
   liveStoreDriverApproval: FILTER,
+  // D-83 (#3530): its params are the app and the declared keys opened; the lake keeps the method, actor and count alone.
+  openEnvironmentSecrets: FILTER,
   openSubjectPayloads: FILTER,
   operationSeries: FILTER,
   peerBinding: FILTER,

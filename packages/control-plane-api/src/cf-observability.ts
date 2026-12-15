@@ -369,15 +369,16 @@ const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane',
 
 /**
  * The `wire` line's fields the cutover counts are grouped by (RFC wire-signing §8), in two queries.
- * `outcome` and `legacy` are on every line. `reason` is null on every accepted line and `fault` on
+ * The script that wrote the line and the version it ran (the flip is judged per script), `outcome` and
+ * `legacy` are on every line of a script the platform uploaded; a line naming no version is left out. `reason` is null on every accepted line and `fault` on
  * every line but a fault, and a group-by over a null field drops the line: grouped by all four,
  * production read no line at all in a week its entries wrote thousands. So the first query groups by
- * the two keys every line carries, the second adds `reason` and keeps only the rows that have one, and
+ * the keys every line carries, the second adds `reason` and keeps only the rows that have one, and
  * a line without a reason is the difference. `fault` is not grouped by: the tally reads a fault from
  * its outcome.
  */
-const WIRE_COUNT_GROUPS = ['outcome', 'legacy'] as const;
-const WIRE_REASON_GROUPS = ['outcome', 'reason', 'legacy'] as const;
+const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy'] as const;
+const WIRE_REASON_GROUPS = [...WIRE_COUNT_GROUPS, 'reason'] as const;
 const GROUP_PAGE_CAP = 20;
 /** How many times a full span is halved before a single grain is paged instead. */
 const SPLIT_DEPTH_CAP = 6;
@@ -1260,8 +1261,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
   return {
     absoluteTenantWindows: true,
     /**
-     * RFC wire-signing §8, follow-on 7: every entry's `wire` lines over a window, counted by outcome,
-     * refusal reason, fault and legacy credential, for the cutover criterion the flip's gate reads.
+     * RFC wire-signing §8, follow-on 7: every entry's `wire` lines over a window, counted by script,
+     * version, outcome, refusal reason and legacy credential, for the cutover criterion the flip's gate reads.
      * The one read that opts in to the line by name; every other reader leaves it out. One bucket for
      * the whole window, so each group is one point; `complete` is false when the answer was full.
      */
@@ -1273,7 +1274,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           { from: Date.parse(since), to: Date.parse(until) },
           { groupBys: keys.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE },
         );
-        const byGroup = new Map<string, { outcome: string | null; reason: string | null; legacy: string | null; count: number }>();
+        const byGroup = new Map<string, WireCountRow>();
         let points = 0;
         for (const point of calc.series ?? []) {
           for (const d of point.data ?? []) {
@@ -1286,7 +1287,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
               const v = groups.get(key);
               return typeof v === 'string' && v !== '' ? v : null;
             };
-            const row = { outcome: text('outcome'), reason: keys.includes('reason') ? text('reason') : null, legacy: text('legacy') };
+            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy') };
             const key = JSON.stringify(row);
             byGroup.set(key, { ...row, count: (byGroup.get(key)?.count ?? 0) + n });
           }
@@ -1294,19 +1295,19 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         return { rows: [...byGroup.values()], complete: points < GROUP_PAGE };
       };
       const [all, withReason] = await Promise.all([grouped(WIRE_COUNT_GROUPS), grouped(WIRE_REASON_GROUPS)]);
-      // The lines with a reason, as the second query counted them; the rest of each (outcome, legacy)
-      // group carries none. A backend that answered a null reason as its own group is read the same way.
+      // The lines with a reason, as the second query counted them; the rest of each group
+      // without it carries none. A backend that answered a null reason as its own group is read the same way.
       const rows: WireCountRow[] = [];
       const reasoned = new Map<string, number>();
-      const pairOf = (r: { outcome: string | null; legacy: string | null }) => JSON.stringify([r.outcome, r.legacy]);
+      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy]);
       for (const r of withReason.rows) {
         if (r.reason === null) continue;
-        rows.push({ outcome: r.outcome, reason: r.reason, fault: null, legacy: r.legacy, count: r.count });
-        reasoned.set(pairOf(r), (reasoned.get(pairOf(r)) ?? 0) + r.count);
+        rows.push(r);
+        reasoned.set(lessReason(r), (reasoned.get(lessReason(r)) ?? 0) + r.count);
       }
       for (const r of all.rows) {
-        const rest = r.count - (reasoned.get(pairOf(r)) ?? 0);
-        if (rest > 0) rows.push({ outcome: r.outcome, reason: null, fault: null, legacy: r.legacy, count: rest });
+        const rest = r.count - (reasoned.get(lessReason(r)) ?? 0);
+        if (rest > 0) rows.push({ ...r, count: rest });
       }
       return { since, until, rows, sampled: estimated, complete: all.complete && withReason.complete };
     },
@@ -1770,6 +1771,13 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
    * The same reasoning governs the quantiles: `quantileWeighted(q)(value, weight)`, not
    * `quantile(q)(value)`, or the surviving rows are each counted once regardless of how
    * many requests they stand for.
+   *
+   * ## A conditional sum of a double puts the condition on the weight
+   *
+   * Analytics Engine refuses an `if()` whose two branches differ in type, with a 422 for the
+   * whole query. `_sample_interval` is an integer and every `doubleN` is a double, so
+   * `if(c, double3 * _sample_interval, 0)` is refused and `double3 * if(c, _sample_interval, 0)`
+   * is the same sum in a form it takes.
    */
   async function queryTenantMetrics(
     dataset: string,
@@ -1813,7 +1821,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         sum(if(${p.statusClass} = '2xx', _sample_interval, 0)) AS class2xx,
         sum(if(${p.statusClass} = '3xx', _sample_interval, 0)) AS class3xx,
         sum(if(${p.statusClass} = '4xx', _sample_interval, 0)) AS class4xx,
-        sum(if(${p.responseSize} = ${RESPONSE_SIZE.known}, ${p.responseBytes} * _sample_interval, 0)) AS responseBytes,
+        sum(${p.responseBytes} * if(${p.responseSize} = ${RESPONSE_SIZE.known}, _sample_interval, 0)) AS responseBytes,
         sum(if(${p.responseSize} = ${RESPONSE_SIZE.known}, _sample_interval, 0)) AS sizedRequests,
         sum(if(${p.responseSize} = ${RESPONSE_SIZE.unknown}, _sample_interval, 0)) AS unsizedRequests,
         quantileWeighted(0.5)(${p.durationMs}, _sample_interval) AS durationP50,
@@ -2054,7 +2062,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         index1 AS app,
         blob1 AS host,
         sum(if(${left}, _sample_interval, 0)) AS reads,
-        sum(if(${left}, double1 * _sample_interval, 0)) AS bytes,
+        sum(double1 * if(${left}, _sample_interval, 0)) AS bytes,
         sum(if(blob2 = 'capped', _sample_interval, 0)) AS capped,
         sum(if(blob2 = 'budget', _sample_interval, 0)) AS overBudget
       FROM ${aeDataset(dataset)}

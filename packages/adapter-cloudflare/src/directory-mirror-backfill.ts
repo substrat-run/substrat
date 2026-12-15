@@ -359,6 +359,23 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
     return !held || held.signature !== signature || held.phase !== 'done';
   }
 
+  /**
+   * Fill one owner again: its object was restored or rewound (D-78), so it lacks what was written since.
+   * One the run has not reached yet is filled when it is. A page out for it now is not acknowledged
+   * (`started_at`): it may have landed before the object changed. A row the directory removed since stays
+   * in the object, which no backfill can see; the comparison counts it as extra.
+   */
+  fillAgain(owner: string): void {
+    const run = this.runRow();
+    if (!run) return;
+    const reset = this.sql.exec(
+      `UPDATE ${FILL} SET ord = 0, after = NULL, rows = 0, pages = 0, parked = 0, failures = 0, error = NULL, retry_at = NULL, started_at = ?, filled_at = NULL
+        WHERE owner = ? AND run = ?`,
+      this.iso(), owner, run.run,
+    ).rowsWritten > 0;
+    if (reset && run.phase === 'done') this.sql.exec(`UPDATE ${RUN} SET phase = 'retry', finished_at = NULL WHERE id = 1`);
+  }
+
   /** The tables of the run an owner of `kind` takes, in the run's order. */
   private tablesOf(run: RunRow, kind: DirectoryObjectKind): string[] {
     return (JSON.parse(run.tables) as string[]).filter((t) => mirrorOwnerRowsSql(t, 't', kind) !== null);
@@ -411,6 +428,9 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         if (wait.at !== null) return { owner: null, waitUntil: Date.parse(wait.at) };
         this.sql.exec(`UPDATE ${RUN} SET phase = 'done', finished_at = ? WHERE id = 1`, this.iso());
         run.phase = 'done';
+        const filled = this.sql.exec(`SELECT COUNT(*) AS owners, SUM(rows) AS rows, SUM(parked) AS parked FROM ${FILL} WHERE run = ?`, run.run).one();
+        // Counts only, so the fill's end can be read from the logs as well as from the staff report.
+        console.log(JSON.stringify({ directoryBackfill: 'done', run: run.run, owners: Number(filled.owners), rows: Number(filled.rows ?? 0), parked: Number(filled.parked ?? 0) }));
         return { owner: null, waitUntil: null };
       }
     }
@@ -488,7 +508,8 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         const { owner, waitUntil } = this.nextOwner(run);
         if (!owner) return { run, owner, waitUntil, page: null, error: null };
         try {
-          return { run, owner, waitUntil, page: this.readPage(run, owner, this.fillRow(owner)!), first: this.options.firstOf?.(owner) ?? null, error: null };
+          const fill = this.fillRow(owner)!;
+          return { run, owner, waitUntil, startedAt: fill.started_at, page: this.readPage(run, owner, fill), first: this.options.firstOf?.(owner) ?? null, error: null };
         } catch (err) {
           return { run, owner, waitUntil, page: null, error: err };
         }
@@ -521,11 +542,12 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
           continue;
         }
       }
-      // The run may have moved while the page was out (a restore, a switch): acknowledge only the run it was read for.
+      // The run may have moved while the page was out (a restore, a switch), or the owner be filled again
+      // (`fillAgain`): acknowledge only what it was read for.
       const done = transaction(() => {
         const held = this.runRow();
         const fill = this.fillRow(owner);
-        if (!held || held.run !== run.run || !fill || fill.run !== run.run) return null;
+        if (!held || held.run !== run.run || !fill || fill.run !== run.run || fill.started_at !== read.startedAt) return null;
         return this.acknowledge(run, owner, page, parked, claims);
       });
       if (!done) break;

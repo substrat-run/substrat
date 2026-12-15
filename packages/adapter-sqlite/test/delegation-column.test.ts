@@ -41,7 +41,7 @@ const hasColumn = (file: string) => {
   }
 };
 
-it('a scope that predates the delegation column gets it on wake, records into it, and wakes again unchanged', async () => {
+it('a scope that predates the delegation and entity_seq columns gets them on wake, records into it, and wakes again unchanged', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-delegation-column-'));
   dirs.push(dir);
   const staff = platformActorId.parse(ulid());
@@ -61,12 +61,14 @@ it('a scope that predates the delegation column gets it on wake, records into it
   await first.admin.assignRole(staff, { principalId: alice, roleKey: 'ceiling-both', node: { tenantId: t, scopeId: null } });
   await first.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'ceiling-vertical' });
   await first.admin.activateScope(staff, t, s);
+  await (await first.getScope(alice, t, s)).invoke('ceiling/note', { id: 'n0' });
   await first.close();
 
-  // Back to how a pre-#3176 build left the scope: neither table has the column.
+  // Back to how a pre-#3176 build left the scope: neither table has the column, and no event a number.
   const legacy = new Database(file);
   try {
     for (const table of TABLES) legacy.exec(`ALTER TABLE ${table} DROP COLUMN delegation`);
+    legacy.exec('ALTER TABLE _substrat_outbox DROP COLUMN entity_seq');
   } finally {
     legacy.close();
   }
@@ -81,6 +83,10 @@ it('a scope that predates the delegation column gets it on wake, records into it
   expect(history.entries[0]?.delegation).toEqual({ actor: 'client-todo' });
   const denials = await woken.admin.listDenials(staff, t, s, { operation: 'ceiling/b' });
   expect(denials.filter((d) => d.invocationId === invocationId).map((d) => d.delegation)).toEqual([{ actor: 'client-todo' }]);
+  // K-75: the four events about `n0` (two, each echoed by a consumer) have no number, and the next four go on from there.
+  await stub.invoke('ceiling/note', { id: 'n0' });
+  const numbered = await woken.admin.entityHistory(staff, t, s, { entityType: 'ceiling_note', entityId: 'n0' });
+  expect(numbered.entries.map((e) => e.entitySeq)).toEqual([null, null, null, null, 5, 6, 7, 8]);
   await woken.close();
 
   // The second wake meets a table that already has the column, and must leave the rows as they are.

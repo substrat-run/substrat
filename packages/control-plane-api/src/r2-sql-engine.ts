@@ -85,8 +85,8 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
  * **Which permissions the token needs is unverified too.** `scripts/env-provision.mjs` mints it
  * with read groups only (R2 SQL, Data Catalog and Storage Bucket Item read), scoped to the lake
  * bucket. Cloudflare's example grants storage read and write, so whether read-only is enough has
- * not been checked: `pnpm lake:smoke` is the run that checks it, and the whole engine, before the
- * bucket var is set. This client never writes; its callers only ever send the SELECT they compiled.
+ * not been checked: `pnpm lake:smoke` is the run that checks it, and the whole engine, before a
+ * control plane that names the bucket is given the token. This client never writes; its callers only ever send the SELECT they compiled.
  */
 export function createR2SqlEngine(opts: R2SqlEngineOptions): LakeQueryEngine {
   const fetchImpl = opts.fetchImpl ?? fetch;

@@ -354,6 +354,19 @@ Three decisions worth not re-litigating:
   asked for a backup. A copy written before #2839 is one whole dump at the manifest's key, and
   reads, serves and restores as a copy of one entry; a manifest written before #2872 has no
   `storeEntries` and carries its stores inline in `stores`, which a restore still reads.
+- **A copy that does not hold what the reap wipes refuses the reap** (409, nothing wiped and no
+  backup kept). The backup reads the one script the scope routes to, and that can be the wrong
+  one in two ways. A store the scope was moved to without its rows is empty: no migration,
+  grant, event, schedule or module row. And a *kept* copy in another script (#1722) holds
+  writes the routed store never took, while the reap wipes every script the copy ledger names;
+  the refusal says how many there are. Each store named is asked whether it still holds its
+  kept copy, so resolving one lifts the refusal, and a store that cannot answer refuses.
+  `backup: false` is the way past both. A scope that never had a version has nothing to lose,
+  so its empty copy reaps. A retry of a reap that wiped and then failed finds an empty store
+  too: it goes on, and names the backup the first try took. Not caught: an `eligible` copy the
+  sweep has not judged yet and a `retained` one, which a reap also wipes; and a store that was
+  provisioned and never got the old rows, which has its migrations and so looks like any unused
+  app. The retention sweep takes no backup, so neither check is in its way.
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a
@@ -377,6 +390,10 @@ Dropping a copy is dropping the *only* recoverable form of a reaped scope's data
 window is a deliberate choice, never a shipped TTL. (Erasure does not wait for it: #37
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
+**The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
+`scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
+deletes the copies whose end has passed, read from those keys alone, so it reaches no backup a person
+took and no copy a reap left, whatever window is set or not set.
 Jurisdiction-pinned scopes are refused outright until a per-jurisdiction store exists
 (K-32), because the reap must not wipe what the platform may not legally copy.
 

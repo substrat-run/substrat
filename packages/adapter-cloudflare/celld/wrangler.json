@@ -1,0 +1,12 @@
+{
+  "name": "scope-host-contract",
+  "main": "worker.js",
+  "compatibility_date": "2026-01-01",
+  "vars": { "SUBSTRAT_VERSION_ID": "01JTESTVRSN0000000000000AA" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "SCOPE", "class_name": "ScopeDO" },
+      { "name": "CONTROL_PLANE", "class_name": "ControlPlaneDO" }
+    ]
+  }
+}

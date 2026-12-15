@@ -80,7 +80,7 @@ its id into the env file as `CF_SAAS_ZONE_ID`.
 | `app.substrat.net` / `app-test.substrat.net` | `substrat-dashboard[-test]` | the customer dashboard; also where provider consent rounds and the GitHub App land | `apps/dashboard/wrangler.jsonc` `routes` (custom domain) |
 | `builder.substrat.net` / none | `substrat-builder[-test]` | the builder studio. The test block declares no route and serves on its `workers.dev` URL | `apps/builder/wrangler.jsonc` `routes`, `env.test.workers_dev` |
 | `id.substrat.net` / `id-test.substrat.net` | `substrat-social-relay[-test]` | the platform's sign-in relay: one OAuth client per upstream (Google, GitHub, Apple) | `apps/social-relay/wrangler.jsonc` `routes` (custom domain) |
-| `*.global.substrat.run/*` / `*.global.test.substrat.run/*` | `substrat-router[-test]` | tenant platform hostnames, `<label>.global[.test].substrat.run`. A zone route: it needs a proxied DNS record and an advanced certificate, both created by step 2 | `apps/router/wrangler.jsonc` `routes` (zone route) |
+| `*.global.substrat.run/*` / `*.global.test.substrat.run/*` | `substrat-router[-test]` | tenant platform hostnames, `<label>.global[.test].substrat.run`. A zone route: it needs a proxied DNS record and an advanced certificate, both created by step 2. The dashboard and the control plane mint these names under `PLATFORM_HOSTNAME_DOMAIN` (`test.substrat.run` on TEST), or the first of `PLATFORM_BASE_DOMAINS` when it is unset | `apps/router/wrangler.jsonc` `routes` (zone route); `PLATFORM_HOSTNAME_DOMAIN` in the dashboard's and control plane's `vars` |
 | `*/*` on the SaaS zone, prod only | `substrat-router` | the Cloudflare for SaaS leg: a custom hostname reaches the worker only through this catch-all | `apps/router/wrangler.jsonc` `routes` |
 | `auth.substrat.net` / `auth-test.substrat.net` | none of the platform's own: an Auth Server app on the platform | the platform's OIDC issuer (see [section 3](#_3-sign-in-for-the-console-dashboard-and-builder)) | `OIDC_ISSUER` in `secrets/platform.<env>.env` |
 | `in.substrat.run` / `in-test.substrat.run` | `substrat-control-plane[-test]` (its `email()` handler) | inbound mail for scopes' mail-in addresses | `MAIL_IN_DOMAIN` in `apps/control-plane/wrangler.jsonc` `vars` |
@@ -322,9 +322,11 @@ URLs, from the dashboard's routes in `apps/dashboard/src/worker.ts`: the setup c
 
 **Permissions are not listed in one place in the repo.** What the code names:
 `contents: write`, `workflows` and `secrets` for one-click CI setup (`apps/dashboard/src/github.ts`),
-`pull_request` deliveries for previews (`apps/dashboard/src/github-webhook.ts`), and `Checks:
-write` for build check runs, which are off by default. An installation approved before a
-permission was added must be re-approved; the dashboard says so when GitHub refuses.
+`pull_request` deliveries for previews (`apps/dashboard/src/github-webhook.ts`), `Checks:
+write` for build check runs, which are off by default, and `push` and `check_run` deliveries for
+building on push and re-running a failed check (`apps/dashboard/src/github-build-deliveries.ts`),
+which the dashboard ignores until its `GITHUB_PUSH_BUILDS` var is `on`. An installation approved
+before a permission was added must be re-approved; the dashboard says so when GitHub refuses.
 
 The social relay's GitHub sign-in is a separate **OAuth App**, under `RELAY_GITHUB_*`, with the
 callback `https://<relay host>/github/callback`. Each relay provider is optional.
@@ -361,8 +363,8 @@ The run names these at its end, and none of them is automated:
   none. The router's config describes the fallback origin `cname.<SaaS zone>` as a proxied
   placeholder record, which is also the default target tenants point their CNAME at
   (`CF_SAAS_ROUTING_TARGET`).
-- **Lake queries (production).** The query engine stays off until a reviewed PR sets
-  `LAKE_BUCKET` in production's vars, after `pnpm lake:smoke` passes
+- **Lake queries (production).** Production's vars name the lake's bucket, so the query engine is on
+  as soon as the control plane has the query token. Run `pnpm lake:smoke` before that
   ([`secrets/README.md`](https://github.com/substrat-run/substrat/blob/main/secrets/README.md#the-tier-2-lake-needs-three-separate-credentials)).
 - **The Artifacts namespace**, created by the builder's first repository.
 - **Optional values**: the social relay's providers, the builder's model-provider keys, and the
@@ -431,7 +433,7 @@ usage.
 | Artifacts | 10,000 operations, 1 GB | $0.15 per 1,000 operations, $0.50 per GB-month; billed from 2026-11-19. A per-repository charge is announced and not started | the builder's hosted source | [Artifacts](https://developers.cloudflare.com/artifacts/platform/pricing/) (2026-11-19) |
 | Basin Pipelines, production only | ingress free; 50 GB of SQL transforms; 50 GB to sinks | $0.04 per GB transformed (any query counts as a transform); $0.06 per GB to a Parquet or Iceberg sink | the Tier-2 lake streams | [Basin Pipelines](https://developers.cloudflare.com/basin-pipelines/platform/pricing/) (2026-10-01) |
 | Basin Catalog, production only | 1 M operations; compaction 10 GB and 1 M objects | $9.00 per M operations; compaction $0.005 per GB and $2.00 per M objects, only where compaction is on | the lake's Iceberg tables, on top of R2 | [Basin Catalog](https://developers.cloudflare.com/basin-catalog/platform/pricing/) (2026-10-01) |
-| Basin SQL, production only | 10 GB scanned | $0.0025 per GB scanned, 10 MB minimum a query | the lake query gateway, off until `LAKE_BUCKET` is set | [Basin SQL](https://developers.cloudflare.com/basin-sql/platform/pricing/) (2026-10-01) |
+| Basin SQL, production only | 10 GB scanned | $0.0025 per GB scanned, 10 MB minimum a query | the lake query gateway, where the control plane has the query token | [Basin SQL](https://developers.cloudflare.com/basin-sql/platform/pricing/) (2026-10-01) |
 | Queues | 1 M operations | $0.40 per M operations | **nothing**: no platform worker binds a queue today | [Queues](https://developers.cloudflare.com/queues/platform/pricing/) (2026-10-30) |
 
 **The builder's sandbox, per running hour**, from the rates above: a `standard-3` instance (2

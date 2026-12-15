@@ -157,7 +157,11 @@ export function defineKickCoalescerDO<Env>(
         return;
       }
       if (state.dirty) {
-        await this.#pass(state);
+        // K-74: a return that is due joins the pass, so work that keeps asking for its next pass (a lake
+        // backlog, one batch a run) does not keep it waiting. A pass asked for everything names nothing to join.
+        const due = state.later && state.later.at <= Date.now() && state.wants ? state.later : undefined;
+        if (due) await this.#pass({ ...state, wants: wantsUnion(state, due.wants) }, config.later?.of(new Set(state.wants)) === null);
+        else await this.#pass(state);
         return;
       }
       if (state.later) {

@@ -166,7 +166,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   id the platform signs for that person on a store call. A control plane that cannot compute it
   answers `503` before anything is erased. With no sign-in named, and a store to ask, the control
   plane finds them itself: the issuer the platform records for the scope, and each login the app's
-  own directory binds to the person there. An app that cannot say (a deployment pushed before the
+  own directory binds to the person there. For a child scope it looks at the parent too, since the
+  parent's sign-in is the one the child's store calls are made under. An app that cannot say (a deployment pushed before the
   lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
@@ -198,8 +199,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `usedUsd`, `remainingUsd` and `overUsd`, each part on its own (`platform`, `models`), and
   `lowerBound` while the month is not fully counted: the current month always, since a day is read
   only once it has closed. The allowance starts with December 2026: an earlier month in the window
-  still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only,
-  and nothing is charged yet. A team's month counts every tenant below it (D-80), the ones its
+  still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only:
+  this read charges nothing. Usage over the allowance is charged monthly from January 2027. A team's month counts every tenant below it (D-80), the ones its
   managed tenants provisioned included: `managed` lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
   managed tenant's own read names the team at the root of its chain, which pays for it (`billedThrough`) and has no
   allowance of its own. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
@@ -208,7 +209,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`
   or `POST /tenants/:tenantId/scopes`) and new project are refused with a `forbidden`
   problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
-  card in Billing. Apps already running keep serving. `GET /tenants/:tenantId/billing/change-standing`
+  card in Billing. Apps already running keep serving, up to the serving ceiling. `GET /tenants/:tenantId/billing/change-standing`
   (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
   turn, a preview, a release or a new project. A managed tenant is judged by the team at the root of
   its chain, that team's card and month, and its refusal says so. A usage read that fails lets the change
@@ -222,7 +223,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   requests, CPU, Durable Object requests, duration, and the Containers the platform ran for the
   team, such as builder sandboxes: CPU, memory, disk and egress) and what it would cost at the
   platform's price, by app and live or preview. It carries the price only, never the platform's cost or
-  markup, and `chargedUsd` is `0`: nothing is charged yet. `state` is `not-read` while the daily
+  markup, and `chargedUsd` is `0`: this read charges nothing. `state` is `not-read` while the daily
   cost rollup has read no day of the window, `empty` when it has and the team used nothing,
   else `partial` or `complete`; a day not read yet carries nulls, never zeros. The rows an app's
   schedules ran on a fixed cadence are broken out of its rows written and read as `scheduledWakes`

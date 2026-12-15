@@ -38,8 +38,8 @@ export interface StartWorld {
 }
 
 /** A host over `dir`, registering `modules` (the decided limits unless a test passes its own), on `clock`. */
-export function buildStartHost(dir: string, modules = MODULES, clock?: Clock): SqliteScopeHost {
-  const host = new SqliteScopeHost({ dir, permissions: { ...permissions, modules }, ...(clock ? { clock } : {}) });
+export function buildStartHost(dir: string, modules = MODULES, clock?: Clock, options: { purgeDue?: 'cadence' | 'event' } = {}): SqliteScopeHost {
+  const host = new SqliteScopeHost({ dir, permissions: { ...permissions, modules }, ...(clock ? { clock } : {}), ...options });
   for (const m of modules) host.registerModule(m);
   return host;
 }

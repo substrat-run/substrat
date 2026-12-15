@@ -1,6 +1,7 @@
 import type { PlatformActorId, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import type { ClientScope } from './platform-wire.js';
 import { abandonCopy, transferStep, type TransferState, type TransferredScope, type VerticalClient } from './vertical-client.js';
 
 /**
@@ -155,7 +156,7 @@ export const copyJobAt = (job: CopyJobRecord, now: number): CopyJobRecord => {
 
 /** What a step needs: the two deployments, and the ledger to renew the lease in. */
 export interface CopyJobDeps {
-  clientForRef(ref: string): Promise<VerticalClient | undefined>;
+  clientForRef(ref: string, on: ClientScope | null): Promise<VerticalClient | undefined>;
   admin: Pick<HostAdmin, 'renewScopeScriptCopy'>;
   /** Default `Date.now`. */
   now?: () => number;
@@ -231,6 +232,7 @@ export async function advanceCopyJob(
   const now = deps.now ?? Date.now;
   const { spec } = job;
   const staged = job.state;
+  const on = { tenantId: spec.tenantId, id: spec.scopeId };
   /**
    * A failed job's stage is never loaded, so it goes here, best-effort: a job nobody calls again
    * (its caller gave up) would otherwise leave it until the scope is wiped there. The record keeps
@@ -238,8 +240,8 @@ export async function advanceCopyJob(
    * copy holds at the source is ended beside it, the same way.
    */
   const failed = async (status: number, message: string): Promise<CopyJobRecord> => {
-    const dest = await deps.clientForRef(spec.destRef).catch(() => undefined);
-    const source = staged.capture ? await deps.clientForRef(spec.sourceRef).catch(() => undefined) : undefined;
+    const dest = await deps.clientForRef(spec.destRef, on).catch(() => undefined);
+    const source = staged.capture ? await deps.clientForRef(spec.sourceRef, on).catch(() => undefined) : undefined;
     await abandonCopy({ source, dest }, staged);
     return { ...job, status: 'failed', error: { status, message }, nextDelayMs: 0, updatedAt: now() };
   };
@@ -253,7 +255,7 @@ export async function advanceCopyJob(
     if (!lease) {
       return failed(409, `the copy of scope ${spec.scopeId} was settled while it ran (cancelled, refreshed, swept or reaped); nothing was moved`);
     }
-    const [source, dest] = await Promise.all([deps.clientForRef(spec.sourceRef), deps.clientForRef(spec.destRef)]);
+    const [source, dest] = await Promise.all([deps.clientForRef(spec.sourceRef, on), deps.clientForRef(spec.destRef, on)]);
     if (!source || !dest) {
       throw new ControlPlaneError(502, `the copy of scope ${spec.scopeId} could not reach '${!source ? spec.sourceRef : spec.destRef}'`);
     }

@@ -1,4 +1,4 @@
-import type { FetchLike } from '@substrat-run/kernel';
+import type { ByteStream, FetchLike } from '@substrat-run/kernel';
 import { CP437_HIGH } from './sie4.js';
 
 // Web-standard everywhere this runs; declared locally so the mock pulls in no platform typings.
@@ -64,6 +64,22 @@ const fortnoxError = (message: string, code: number) => ({ ErrorInformation: { e
 
 /** What a PUT may still change on an attested invoice (measured, 2026-11-11). */
 const EDITABLE_WHEN_ATTESTED = ['OCR', 'InvoiceNumber', 'DueDate'];
+
+/** A body as a network hands it on: cut where no line ends. */
+function inPieces(bytes: Uint8Array): ByteStream {
+  let at = 0;
+  return {
+    getReader: () => ({
+      read: async () => {
+        if (at >= bytes.length) return { done: true };
+        at += 997;
+        return { done: false, value: bytes.slice(at - 997, at) };
+      },
+      cancel: async () => {},
+      releaseLock: () => {},
+    }),
+  };
+}
 
 /**
  * Encode to PC8 (code page 437) — the charset a real Fortnox SIE export declares in
@@ -315,6 +331,7 @@ export class FortnoxMock {
         status: 200,
         text: async () => text,
         arrayBuffer: async () => bytes.buffer as ArrayBuffer,
+        body: inPieces(bytes),
       } as Awaited<ReturnType<FetchLike>>;
     }
     return this.json({ ErrorInformation: { message: `unmocked path ${path}` } }, 404);

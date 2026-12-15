@@ -937,6 +937,41 @@ bytes, the redemption that spent the link, up to 10 minutes after the link's exp
 are 400, 403, 404, 410, 413, 415 and 422. [Attachments](../concepts/attachments.md#upload-with-it)
 has the table, and [A lost reply](../concepts/attachments.md#a-lost-reply) the replay's rules.
 
+## `serveNode(app, options)` — from `@substrat-run/vertical-host/node`
+
+Serves an app's Hono app from node, as a self-hosted install or a `src/server.ts` does. It is
+`@hono/node-server`'s `serve`, plus one thing a node server cannot do on its own: completing the
+upgrade of the [signal socket](/reference/app-client#when-a-read-is-asked-for-again) on
+`GET /api/reads`, which tells a page when a commit changed a read it shows.
+
+```ts
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { readSignalsOn, serveNode } from '@substrat-run/vertical-host/node';
+
+const host = new SqliteScopeHost({ dir: './data', readSignals: readSignalsOn(process.env) });
+// … mountOperations(app, operations, resolveStub, { reads: true }) as on any host …
+serveNode(app, { port: 8891 });
+```
+
+| Option | What |
+|---|---|
+| `port` | The port to listen on. `0` takes a free one. |
+| `hostname` | Where to listen. Every interface when omitted. |
+| `onListen(port)` | Called once the server listens, with the port it took. |
+
+`readSignalsOn(process.env)` reads `SUBSTRAT_READ_SIGNALS=on`, the same switch as on the hosted
+path. **Signals are off by default**, and with them off every page polls, as it does on any host
+without them.
+
+**Signals on the node host cover one process.** The host notes which tables each commit wrote in
+memory, so a commit made by a second process over the same files is never seen. An install that
+runs several processes leaves the switch off and its pages poll. A refusal before the upgrade
+reaches the page as on the hosted path: `501` with `x-substrat-live: poll` when signals are off
+or the scope is not active, and `426` for a request that is not an upgrade.
+
+The `/node` export holds node's HTTP and WebSocket servers, so a worker never imports it. Without
+`serveNode` in front, `GET /api/reads` on the node host answers `501` with `poll`.
+
 ## `createModelHost(options)` — from `@substrat-run/vertical-host/model`
 
 The platform's model host: governance around one language-model call, provider-neutral.

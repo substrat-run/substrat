@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
-import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type AppReleaseNotice, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
-import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
+import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
 import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
 import { verticalMeta, APP_TABS, MOCK_SIGN_IN_ENV, MOCK_SCOPE_TABLES, MOCK_SCOPE_TABLE_PAGES, MOCK_APP_ENV, MOCK_APP_SCOPES } from '../lib/demo';
 import { MOCK_TIMELINE_TARGETS } from '../lib/mock-timeline';
-import { DEV_MOCK, MOCK_INSTALLED_APP_SCOPE, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
-import { MOCK_APP_DEPLOYMENTS, MOCK_INSTALLED_APP_DEPLOYMENTS } from '../lib/mock-deployments';
-import { updatePlacement } from '../lib/release-ledger';
+import { DEV_MOCK, MOCK_APP_ENVIRONMENTS, MOCK_APP_HOSTNAMES, MOCK_APP_MODEL, MOCK_APP_PERMISSIONS, MOCK_DEPLOYMENTS, MOCK_SNAPSHOTS } from '../lib/mock';
+import { act, answered, reads, useLive } from '../lib/live';
+import { updatePlacement, withWalked, type Walked } from '../lib/release-ledger';
 import { renderModelHtml } from '@substrat-run/model-view';
 import { isPrereleaseVersion, oidcCallbackUrl } from '@substrat-run/contracts';
 import { relativeTime, shortDate, shortId, untilTime } from '../lib/format';
@@ -236,8 +236,8 @@ export function AppDetail({
   // #3530: the page's row is the one copy of an environment's settings. Each successful write is
   // applied to it key by key, to whatever the rows hold when it lands, so a write the tab started
   // before it was closed and opened again is kept, and a later one never drops it.
-  const onEnvironmentSetting = (name: string, key: string, value: string | null) =>
-    setEnvironments((rows) => rows?.map((e) => (e.name === name ? { ...e, settings: withSetting(e.settings, key, value) } : e)) ?? rows);
+  const onEnvironmentSetting = (name: string, key: string, value: string | null, secret?: boolean) =>
+    setEnvironments((rows) => rows?.map((e) => (e.name === name ? { ...e, ...withSetting(e, key, value, secret) } : e)) ?? rows);
   // #1916: a request opened from a record's timeline (Data tab) is part of the address, as
   // on the Observability pages — linkable, kept on reload, closed by Back.
   const openRequest = useRequestInUrl();
@@ -333,7 +333,7 @@ function EnvironmentTab({
   onTab: (t: string) => void;
   canRestore: boolean;
   onProduction: () => void;
-  onSetting: (name: string, key: string, value: string | null) => void;
+  onSetting: (name: string, key: string, value: string | null, secret?: boolean) => void;
 }) {
   if (shown.kind === 'loading') return <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>Reading {app.name}’s environments…</div>;
   if (shown.kind === 'missing') {
@@ -362,17 +362,17 @@ function EnvironmentTab({
     );
   }
   if (main === 'settings' && (sub === undefined || sub === 'environment')) {
-    return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} onSetting={(key, value) => onSetting(env.name, key, value)} />;
+    return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} onSetting={(key, value, secret) => onSetting(env.name, key, value, secret)} />;
   }
   return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
 }
 
 /**
- * A named environment's own settings (#3530): a declared, non-secret setting given a value here is
- * delivered to the environment over the one production carries onto it, at once and on every serve.
- * Production's values are read beside it, so what the environment runs with is plain; a secret or a
- * model setting is production's alone until an environment can hold one. The plane judges the key
- * against the version the environment serves, and its refusal is shown as it said it.
+ * A named environment's own settings (#3530): a declared setting given a value here is delivered to the
+ * environment over the one production carries onto it, at once and on every serve. Production's values
+ * are read beside it, so what the environment runs with is plain. A secret is shown as held or not, never
+ * its value, and production's is never carried; a model setting is production's alone. The plane judges
+ * the key against the version the environment serves, and its refusal is shown as it said it.
  */
 export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting }: {
   teamId: string;
@@ -380,8 +380,8 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
   /** The page's row: `env.settings` is the one copy of the environment's own values, never a local snapshot. */
   env: AppEnvironmentRow;
   onProduction: () => void;
-  /** One successful write (`null` = follows production again), for the page to apply to its row. */
-  onSetting: (key: string, value: string | null) => void;
+  /** One successful write (`null` = follows production again), for the page to apply to its row. A secret's value is not handed on. */
+  onSetting: (key: string, value: string | null, secret?: boolean) => void;
 }) {
   const [view, setView] = useState<AppEnvView | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -416,10 +416,10 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
   if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the declared settings — {err}</div>;
   if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading settings…</div>;
 
-  const settable = view.spec.filter((s) => !s.secret && s.kind !== 'model');
-  const productions = view.spec.filter((s) => s.secret || s.kind === 'model');
+  const settable = view.spec.filter((s) => s.kind !== 'model');
+  const productions = view.spec.filter((s) => s.kind === 'model');
   const declared = new Set(view.spec.map((s) => s.key));
-  const undeclared = Object.keys(own).filter((k) => !declared.has(k));
+  const undeclared = [...Object.keys(own), ...env.secrets].filter((k) => !declared.has(k));
   // Production's stored value, else what the app declares as the setting's default: the values read holds
   // stored rows only, so a setting production never set still runs with its default.
   const productionValue = (key: string): { value: string; isDefault: boolean } | null => {
@@ -434,16 +434,17 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
     setNote(null);
     try {
       if (value === null) {
-        if (!DEV_MOCK) await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
+        const r = DEV_MOCK ? { note: undefined } : await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
         onSetting(key, null);
         dropDraft(key);
         // The plane stops delivering it; nothing takes the value off the running app (#4209 review).
-        setNote(`Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries ${key} from production.`);
+        setNote(r.note ? `Removed ${environmentLabel(env.name)}’s own ${key}: ${r.note}.` : `Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries ${key} from production.`);
       } else {
         const r = DEV_MOCK
-          ? { key, changed: true, delivered: true }
+          ? { key, changed: true, delivered: true, secret: !!view.spec.find((s) => s.key === key)?.secret }
           : await teamApi(teamId).setAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key, value });
-        onSetting(key, value);
+        if (r.secret) onSetting(key, '', true);
+        else onSetting(key, value);
         // The row now holds what was saved; a draft typed over it while the save was in flight stays.
         dropDraft(key, value);
         setNote(r.delivered ? `Saved ${key} and applied it to ${environmentLabel(env.name)}.` : (('note' in r ? r.note : undefined) ?? `Saved ${key}; it applies on the environment’s next serve.`));
@@ -455,40 +456,49 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
     }
   };
 
-  const row = (key: string, opts: { label?: string; description?: string; placeholder?: string; declared: boolean }) => {
-    const held = key in own;
+  const row = (key: string, opts: { label?: string; description?: string; placeholder?: string; declared: boolean; secret: boolean }) => {
+    const sealed = env.secrets.includes(key);
+    const held = sealed || key in own;
+    const secret = opts.secret || sealed;
+    // Saved before the app declared the key secret: never sealed, so it is not delivered until it is set again.
+    const stale = opts.secret && key in own;
     const prod = productionValue(key);
-    const input = drafts[key] ?? own[key] ?? '';
+    const input = drafts[key] ?? (secret ? '' : own[key]) ?? '';
     return (
       <div key={key} data-environment-setting={key} style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-subtle)' }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 }}>
           <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>{opts.label ?? key}</span>
           <MonoTag color="var(--text-tertiary)">{key}</MonoTag>
-          <Pill kind={held ? 'info' : 'neutral'}>{held ? 'own value' : 'follows production'}</Pill>
+          <Pill kind={held ? 'info' : 'neutral'}>{held ? (sealed ? 'own secret' : 'own value') : secret ? 'not set' : 'follows production'}</Pill>
+          {secret && <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>secret</span>}
+          {stale && <span style={{ fontSize: 11, color: 'var(--status-warning-fg)' }}>now a secret: set it again</span>}
           {!opts.declared && <span style={{ fontSize: 11, color: 'var(--status-warning-fg)' }}>no longer declared</span>}
         </div>
         {opts.description && <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8, lineHeight: 1.5 }}>{opts.description}</div>}
         <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
-          Production: {prod !== null ? <><MonoTag>{prod.value}</MonoTag>{prod.isDefault && <span> (default)</span>}</> : <span>no value</span>}
+          {secret
+            ? 'Production’s secret is never carried here. A value saved here is stored encrypted and never shown again.'
+            : <>Production: {prod !== null ? <><MonoTag>{prod.value}</MonoTag>{prod.isDefault && <span> (default)</span>}</> : <span>no value</span>}</>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {opts.declared && (
             <Input
               mono
+              type={secret ? 'password' : 'text'}
               value={input}
               onChange={(e) => setDrafts((m) => ({ ...m, [key]: e.target.value }))}
               ariaLabel={opts.label ?? key}
-              placeholder={prod?.value ?? opts.placeholder ?? ''}
+              placeholder={secret ? (sealed ? 'Replace the secret' : (opts.placeholder ?? '')) : (prod?.value ?? opts.placeholder ?? '')}
               style={{ maxWidth: 460, flex: 1 }}
             />
           )}
           {opts.declared && (
-            <Button size="sm" disabled={busy !== null || input === '' || input === own[key]} onClick={() => write(key, input)}>
+            <Button size="sm" disabled={busy !== null || input === '' || (!secret && input === own[key])} onClick={() => write(key, input)}>
               {busy === key ? 'Saving…' : 'Save'}
             </Button>
           )}
           {held && (
-            <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => write(key, null)}>Follow production</Button>
+            <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => write(key, null)}>{secret ? 'Remove' : 'Follow production'}</Button>
           )}
         </div>
       </div>
@@ -510,14 +520,15 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
             description: s.description,
             ...(s.placeholder !== undefined ? { placeholder: s.placeholder } : {}),
             declared: true,
+            secret: s.secret,
           }))}
-          {undeclared.map((k) => row(k, { declared: false }))}
+          {undeclared.map((k) => row(k, { declared: false, secret: false }))}
         </div>
       )}
       {productions.length > 0 && (
         <div style={{ ...card, padding: 16, fontSize: 12.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <span style={{ flex: 1, minWidth: 240 }}>
-            {productions.map((s) => s.key).join(', ')} {productions.length === 1 ? 'is a secret or model setting, which stays' : 'are secret or model settings, which stay'} production’s: an environment cannot hold one of its own yet.
+            {productions.map((s) => s.key).join(', ')} {productions.length === 1 ? 'is a model setting, which stays' : 'are model settings, which stay'} production’s: an environment does not hold one of its own.
           </span>
           <Button size="sm" variant="secondary" onClick={onProduction}>Show production</Button>
         </div>
@@ -542,7 +553,9 @@ function EnvironmentOverview({ app, env }: { app: AppRow; env: AppEnvironmentRow
         <KV label="Outside effects">
           {env.effects === 'own-connections'
             ? 'Through connections of its own. It never reaches production’s, and sends to a broker of its own.'
-            : 'None: it sends no mail, calls no connection and runs no schedule.'}
+            : env.effects === 'recorded-connections'
+              ? 'Through connections of its own, answered from recordings. Nothing is sent to a provider, and it never reaches production’s.'
+              : 'None: it sends no mail, calls no connection and runs no schedule.'}
         </KV>
         <KV label="Scope"><MonoTag>{env.scopeId}</MonoTag></KV>
         <KV label="Created" last>{env.createdAt ? shortDate(env.createdAt) : '—'}</KV>
@@ -570,11 +583,12 @@ function EnvironmentVersion({ env }: { env: AppEnvironmentRow }) {
 }
 
 /** A section that reads production's install and is not narrowed to an environment says so, rather than showing production's data under the environment's name. */
-/** An environment's settings with one key set, or removed when `value` is null (it follows production again). */
-function withSetting(settings: Record<string, string>, key: string, value: string | null): Record<string, string> {
-  if (value !== null) return { ...settings, [key]: value };
-  const { [key]: _gone, ...rest } = settings;
-  return rest;
+/** An environment's own settings with one key set, plain or secret and never both, or taken away when `value` is null. */
+function withSetting(env: Pick<AppEnvironmentRow, 'settings' | 'secrets'>, key: string, value: string | null, secret = false): Pick<AppEnvironmentRow, 'settings' | 'secrets'> {
+  const { [key]: _gone, ...settings } = env.settings;
+  const secrets = env.secrets.filter((k) => k !== key);
+  if (value === null) return { settings, secrets };
+  return secret ? { settings, secrets: [...secrets, key] } : { settings: { ...settings, [key]: value }, secrets };
 }
 
 function NotThisEnvironment({ name, what, onProduction }: { name: string; what: string; onProduction: () => void }) {
@@ -762,12 +776,11 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
   const [eventsCursor, setEventsCursor] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   // The app's REAL running version (the version its scope is bound to — what the router
-  // serves), not a hardcoded label. Same source as the Deployments tab. `undefined` while
-  // asking, `null` when the read failed: the two render differently ('…' against '—'), and
-  // the Running tile is derived from this, so a scope change clears it — or the tile
-  // would caption the previous app's version until the new read lands, and for ever if
-  // it does not.
-  const [dep, setDep] = useState<AppDeployments | null | undefined>(undefined);
+  // serves), not a hardcoded label. The Deployments tab's own read. `undefined` while
+  // asking, `null` when the read failed: the two render differently ('…' against '—'). An app
+  // still being set up runs nothing yet, and is asked about the moment it does.
+  const deployments = useLive(app.status === 'provisioning' ? undefined : reads.getAppDeployments({ scopeId: app.app_scope_id }));
+  const dep = deployments.status === 'loading' || deployments.status === 'idle' ? undefined : (deployments.data ?? null);
   // The owner seat, read ONCE here for both the status band's tile and the card below —
   // see OwnerSeatCard. `undefined` = still asking, `null` = the platform cannot answer.
   const [seat, setSeat] = useState<OwnerSeatView | null | undefined>(undefined);
@@ -776,10 +789,6 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
   // under the new app's name.
   const seatScope = useRef(app.app_scope_id);
   const seatRead = useRef(0);
-  // The scope `dep` was read for. The seat read waits for `dep` (it is keyed by the running
-  // version, #1345), and in the render right after navigating `dep` still holds the
-  // previous app's deployments — which must not become this app's version key.
-  const depScope = useRef<string | null>(null);
   // Its own generation, beside `seatScope`: the seat
   // effect re-runs on the running VERSION as well as the scope, so a scope guard alone
   // lets a slow answer for the version this app just moved off overwrite the new one's.
@@ -793,13 +802,11 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
   useEffect(() => {
     if (DEV_MOCK) {
       setEvents(mockEventsFor(app));
-      setDep(MOCK_DEPLOYMENTS[0] ?? null);
       setSeat({ state: 'claimed', owner: app.created_by, firstSignIn: null, claimLink: null });
       return;
     }
     let live = true;
     seatScope.current = app.app_scope_id;
-    setDep(undefined);
     setSeat(undefined);
     // An active app's seat is read by the effect below, once its running version is known.
     if (app.status !== 'active') setSeat(null);
@@ -811,20 +818,6 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
         setEventsCursor(p.nextCursor);
       })
       .catch(() => live && setEvents([]));
-    api
-      .appDeployments(teamId, app.app_scope_id)
-      .then((d) => {
-        if (!live) return;
-        depScope.current = app.app_scope_id;
-        setDep(d);
-      })
-      // Settled as unavailable, never left loading: '—' is what the other three tiles
-      // say when a read fails, and a '…' that never resolves is a claim of progress.
-      .catch(() => {
-        if (!live) return;
-        depScope.current = app.app_scope_id;
-        setDep(null);
-      });
     return () => {
       live = false;
     };
@@ -858,7 +851,7 @@ function Overview({ teamId, app, meta, statusKind, statusLabel, surfaceUrls, can
   // keeps no seat answers 501, and that answer is remembered per running version so a
   // re-render does not ask again (#1345). A failed deployments read leaves the id null,
   // which asks without the memo.
-  const seatVersion = dep !== undefined && depScope.current === app.app_scope_id ? (runningId ?? null) : undefined;
+  const seatVersion = dep !== undefined ? (runningId ?? null) : undefined;
   useEffect(() => {
     if (DEV_MOCK || app.status !== 'active' || seatVersion === undefined) return;
     readSeat(app.app_scope_id);
@@ -1115,7 +1108,7 @@ export function Deployments({
   app,
   canManageApp,
   ownedVertical,
-  promoting = false,
+  promoting: promotingApp = false,
   onPromote,
 }: {
   teamId: string;
@@ -1125,9 +1118,11 @@ export function Deployments({
   promoting?: boolean;
   onPromote?: (versionId: string) => Promise<void>;
 }) {
-  const [dep, setDep] = useState<AppDeployments | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [nonce, setNonce] = useState(0);
+  const scopeId = app.app_scope_id;
+  const newest = useLive(reads.getAppDeployments({ scopeId }));
+  // The versions loaded below the first page, which is the part that is kept current.
+  const [walked, setWalked] = useState<Walked | null>(null);
+  const dep = useMemo(() => (newest.data ? withWalked(newest.data, walked) : null), [newest.data, walked]);
   const [updating, setUpdating] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -1146,50 +1141,40 @@ export function Deployments({
   // #286: pre-migration rewind points, offered as a time-boxed backout. Fresh =
   // within the 24h window the platform will actually honor without force.
   const [bookmarks, setBookmarks] = useState<MigrationBookmark[]>([]);
+  const [rewinds, setRewinds] = useState(0);
+  // New versions are a reason to look again.
+  useEffect(() => setSearchGaveUp(false), [newest.data]);
   // K-65 (#3539 part 3): what this app is told — an update applied within its major, a newer major.
-  const [notice, setNotice] = useState<AppReleaseNotice | null>(null);
+  // No notice read (an older plane) → simply no notice.
+  const notice = useLive(reads.getAppReleaseNotice({ scopeId })).data ?? null;
   const [moving, setMoving] = useState(false);
+  // Held past the promote itself, until this tab's own list says what prod is now.
+  const [promotingHere, setPromotingHere] = useState(false);
+  const promoting = promotingApp || promotingHere;
+  // The app itself answers this one, so it is asked when what the app runs has changed and not on a
+  // clock, which would keep its scope awake.
+  const runs = newest.data ? `${newest.data.boundVersionId} ${newest.data.runningVersionId}` : null;
   useEffect(() => {
-    if (DEV_MOCK) {
-      setDep(app.app_scope_id === MOCK_INSTALLED_APP_SCOPE ? MOCK_INSTALLED_APP_DEPLOYMENTS : MOCK_APP_DEPLOYMENTS);
-      return;
-    }
+    if (DEV_MOCK || runs === null) return;
     let live = true;
     teamApi(teamId)
-      .getAppReleaseNotice({ scopeId: app.app_scope_id })
-      .then((n) => live && setNotice(n))
-      .catch(() => undefined); // no notice read (an older plane) → simply no notice
-    setSearchGaveUp(false);
-    api
-      .appDeployments(teamId, app.app_scope_id)
-      .then((d) => live && setDep(d))
-      .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
-    teamApi(teamId)
-      .listAppBookmarks({ scopeId: app.app_scope_id })
+      .listAppBookmarks({ scopeId })
       .then((b) => live && setBookmarks(b))
       .catch(() => undefined); // no bookmarks surface (embedded/dev) → simply no backout offer
     return () => {
       live = false;
     };
-  }, [teamId, app.app_scope_id, nonce]);
+  }, [teamId, scopeId, runs, rewinds]);
 
-  const ledger = useLedger(teamId, dep);
+  const ledger = useLedger(dep);
 
   // Append the next (older) page of versions below the loaded ones.
   const loadOlderVersions = async () => {
     if (DEV_MOCK || loadingOlder || !dep?.nextCursor) return;
     setLoadingOlder(true);
     try {
-      const p = await api.appDeployments(teamId, app.app_scope_id, { cursor: dep.nextCursor });
-      setDep((d) =>
-        d
-          ? {
-              ...d,
-              versions: [...d.versions, ...p.versions.filter((v) => !d.versions.some((x) => x.id === v.id))],
-              nextCursor: p.nextCursor,
-            }
-          : d,
-      );
+      const p = await teamApi(teamId).getAppDeployments({ scopeId, cursor: dep.nextCursor });
+      setWalked({ versions: [...dep.versions, ...p.versions.filter((v) => !dep.versions.some((x) => x.id === v.id))], nextCursor: p.nextCursor });
     } finally {
       setLoadingOlder(false);
     }
@@ -1211,7 +1196,8 @@ export function Deployments({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lookingForAdmitted, loadingOlder, dep]);
 
-  if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load deployments — {err}</div>;
+  if (newest.status === 'refused' || newest.status === 'failed')
+    return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load deployments — {newest.error.message}</div>;
   if (!dep) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading deployments…</div>;
 
   const channelsOf = (versionId: string) => dep.channels.filter((c) => c.versionId === versionId).map((c) => c.channel);
@@ -1240,9 +1226,13 @@ export function Deployments({
   const owner = !!dep.owned;
   const canPromote = selfServe && canManageApp && !!onPromote;
   const promote = async (versionId: string) => {
-    if (!onPromote) return;
-    await onPromote(versionId);
-    setNonce((n) => n + 1); // re-read: the channel moved, and so may the offered update
+    setPromotingHere(true);
+    try {
+      await onPromote?.(versionId);
+      await answered(reads.getAppDeployments({ scopeId }));
+    } finally {
+      setPromotingHere(false);
+    }
   };
   // The stuck state this tab must not leave unexplained: the newest admitted release
   // isn't what prod points at, so no update can be offered until someone promotes it.
@@ -1298,7 +1288,7 @@ export function Deployments({
     setNote(null);
     try {
       const r = await sendWithExportBreakAck(
-        (ackExportBreak) => teamApi(teamId).updateInstalledApp({ scopeId: app.app_scope_id, snapshot: snapFirst, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) }),
+        (ackExportBreak) => act(() => teamApi(teamId).updateInstalledApp({ scopeId: app.app_scope_id, snapshot: snapFirst, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
         confirmExportBreak,
       );
       if (r === 'cancelled') {
@@ -1306,7 +1296,6 @@ export function Deployments({
         return;
       }
       setNote(r.updated ? `Updated ${r.previousVersion ?? '—'} → ${r.version ?? ''}` : 'Already on the latest version.');
-      setNonce((n) => n + 1); // refetch so Running + the table reflect the rebind
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1331,7 +1320,7 @@ export function Deployments({
     setNote(null);
     try {
       const r = await sendWithExportBreakAck(
-        (ackExportBreak) => teamApi(teamId).bindInstalledApp({ scopeId: app.app_scope_id, versionId: v.id, snapshot: snap, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) }),
+        (ackExportBreak) => act(() => teamApi(teamId).bindInstalledApp({ scopeId: app.app_scope_id, versionId: v.id, snapshot: snap, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
         confirmExportBreak,
       );
       if (r === 'cancelled') {
@@ -1339,7 +1328,6 @@ export function Deployments({
         return;
       }
       setNote(`Bound this app to ${v.version}.`);
-      setNonce((n) => n + 1);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1361,7 +1349,7 @@ export function Deployments({
     setNote(null);
     try {
       const r = await sendWithExportBreakAck(
-        (ackExportBreak) => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) }),
+        (ackExportBreak) => act(() => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
         confirmExportBreak,
       );
       if (r === 'cancelled') {
@@ -1369,7 +1357,6 @@ export function Deployments({
         return;
       }
       setNote(r.alreadyOnMajor ? `Already on major ${r.major}.` : `Moved to major ${r.major}${r.version ? ` (${r.version})` : ''}. A snapshot of the data before the move is kept.`);
-      setNonce((n) => n + 1);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1389,10 +1376,10 @@ export function Deployments({
     setUpdating(true);
     setNote(null);
     try {
-      await teamApi(teamId).rewindApp({ scopeId: app.app_scope_id, bookmark: bookmark.bookmark });
+      await act(() => teamApi(teamId).rewindApp({ scopeId, bookmark: bookmark.bookmark }));
       setNote('Rewinding — the app restarts on its pre-migration data in a few seconds.');
       setBookmarks([]);
-      setNonce((n) => n + 1);
+      setRewinds((n) => n + 1);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1961,6 +1948,13 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
                 <Pill kind="warning">acting for a person</Pill>
                 <MonoTag>{dc.actor}</MonoTag>
                 <span style={{ color: 'var(--text-secondary)' }}>{delegationNote(dc)}</span>
+              </div>
+            ))}
+            {diff!.offerChanges.map((oc) => (
+              <div key={oc.contract} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Pill kind="warning">offered to a bound app</Pill>
+                <MonoTag>{oc.contract}</MonoTag>
+                <span style={{ color: 'var(--text-secondary)' }}>{offerNote(oc)}</span>
               </div>
             ))}
             {/* #2993 part 4: the declared scope types, one row per type that moved. */}

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, rateLimitOf, type Env } from '../src/routes.js';
+import { createApp, PLATFORM_DOOR, rateLimitOf, type Env } from '../src/routes.js';
 import { b64url, b64urlDecode, sha256b64url, signJwt } from '../src/jwt.js';
 import { namespaceOf, pkcs8Pem, testStore, type TestStore } from './support.js';
 
@@ -585,6 +585,13 @@ describe('the platform surface', () => {
     const created = (await authorized.json()) as { clientId: string; clientSecret: string };
     expect(created.clientId).toBeTruthy();
     expect(await store.verifyClientSecret(created.clientId, created.clientSecret)).toBe(true);
+  });
+
+  it('admits a call through the platform’s own door with no credential', async () => {
+    const list = (env: Parameters<typeof envWith>[0]) => createApp({ now: () => NOW }).request('https://id.substrat.net/internal/clients', {}, envWith(env));
+    expect((await list({ [PLATFORM_DOOR]: true })).status).toBe(200);
+    // The door is a symbol: nothing a deploy or a request can name opens it.
+    expect((await list({ 'platform door': true } as never)).status).toBe(403);
   });
 
   it('refuses a redirect URI that is not https, and one carrying a fragment', async () => {

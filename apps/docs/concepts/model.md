@@ -381,10 +381,45 @@ return pageOverFold(entries, input, (e) => `${e.occurredAt}${CURSOR_FIELD_SEPARA
 through the constant, never inline at the call site: the two ends of one cursor cannot then
 drift apart, and it appears in a search for "cursor".
 
+#### A list another app copies from — `position` {#list-position}
+
+A paged list is not a snapshot: a row changed after its page was read is wrong in whatever was
+built from it, and only the [event stream](/concepts/events#reading-everything-since-a-watermark)
+says so. Declare `position: true` on a list that another app starts a copy from, and its **first
+page** also carries `position`: where this scope's stream stood when those rows were read. Later
+pages carry `null`.
+
+```ts
+paged: { over: { entity: 'customer', sortable: ['id'] }, position: true },
+```
+
+```ts
+const page = ctx.page<CustomerRow>('customer', { ...input, position: true });
+```
+
+The reader keeps the first page's `position`, walks the list to its end, and then reads the
+events from that position, not from after the walk. A change made during the walk may reach it
+twice, in a row and as an event, and never not at all. Whatever operation serves those events
+hands the position to `readScopeHistory` as `cursor`. If [retention](/concepts/events#drain) has
+removed an event after it by then, the read refuses with `cursor_restart`, and the reader starts
+over from the list's first page.
+
+Every page of such a list also carries `rowSequences`, by index beside `entries`: each row's
+entity's newest number in its own stream, `0` for one no event has named. A copy keeps it beside
+the row, so the first event it takes about the row says whether one was lost after the read.
+
+A handler that composes its own page, or filters it with `pageVisible`, takes the position from
+the kernel, **before** it reads any row: `const position = streamPosition(ctx, input)`, and the
+numbers over the rows it read: `rowSequencesOf(ctx, 'customer', page.entries.map((r) => r.id))`. Both are
+part of the operation's answer, so another app's call and an MCP tool receive it. The HTTP
+route does not carry it, since its body is the entries alone. It says when anything last happened
+in the scope, also to a caller who may see few of its rows, so declare it where a copy needs it
+and nowhere else.
+
 #### What follows from the declaration
 
 - the **handler's return type** becomes `Page<Entry>` — or `CountedPage<Entry>` with
-  `total: true` — so declaring `paged` and returning a bare array does not compile;
+  `total: true`, and `PositionedPage<Entry>` with `position: true` — so declaring `paged` and returning a bare array does not compile;
 - **`limit` / `cursor` / `order` / `sort` are supplied by the platform**, not declared per
   operation, so the default page size and the `LIST_PAGE_MAX` ceiling are true of every paged
   read. A request above the ceiling is refused, not silently capped;
@@ -445,7 +480,10 @@ Every one of these is a compile error, not a lint:
 - **a field-bag update declares `concurrency`** — an input with one required field naming
   the row and every other field optional over that entity's own columns is the shape that
   loses updates, and one with no `concurrency` is refused at module load, the same way a
-  bare-array list output is
+  bare-array list output is. "Naming the row" means the entity's id (`id`, `<entity>Id`, or the
+  `idFrom` of a permission narrowed to it) or its natural key. A create has the same shape and
+  is not refused: a `derive: 'create'`, or an input carrying neither, adds a row whose id the
+  platform mints, so there is no earlier version to overwrite
 - **an entity-narrowed check takes its id once**: an operation whose `permission` is
   `{ entity, idFrom }` may not take a second input field that spells the same id, so
   `{ dealId, deal_id }` beside `idFrom: 'dealId'` is refused at module load, and so is `dealId`

@@ -131,6 +131,9 @@ export interface OutboxPruneInput {
  * - its type is not exported to another vertical;
  * - a newer row about the same entity exists that is not a kernel state move, so the row an
  *   entity's version (`entityVersionOf`, the If-Match ETag) reads is never removed;
+ * - when its entity has numbered rows (K-75), a newer NUMBERED row about the same entity exists.
+ *   The next number is counted on from the newest numbered row and the unnumbered ones after it
+ *   (a build from before the column wrote those), so removing one would give a number out twice;
  * - a newer row of the same type exists, so "when did this type last happen" (freshness) is
  *   never answered by a prune;
  * - its own cause chain does not reach an imported event (#1705): an export's hop count walks
@@ -159,7 +162,8 @@ export function pruneDrainedOutbox(sql: SwitchSql, input: OutboxPruneInput): num
   ) as { id: string; drained_at: string }[];
   const judged = sql
     .all(
-      `SELECT o.id AS id FROM json_each(?) s JOIN _substrat_outbox o ON o.id = s.value
+      `SELECT o.id AS id, o.entity_type AS entityType, o.entity_id AS entityId
+         FROM json_each(?) s JOIN _substrat_outbox o ON o.id = s.value
         WHERE ${emittedHere('o.')}
           AND o.type NOT IN (SELECT value FROM json_each(?))
           AND NOT EXISTS (
@@ -184,19 +188,40 @@ export function pruneDrainedOutbox(sql: SwitchSql, input: OutboxPruneInput): num
       ...(input.handedOffThrough === undefined ? [] : [input.handedOffThrough ?? '']),
       input.limit,
     )
-    .map((r) => r.id as string);
+    .map((r) => r as { id: string; entityType: string; entityId: string });
+  // K-75: each judged entity's newest numbered row. Asked once per entity rather than per row, since
+  // an entity with no number yet answers only after its whole history was read.
+  const entities = [...new Set(judged.map((r) => JSON.stringify([r.entityType, r.entityId])))];
+  const countedFrom = new Map(
+    sql
+      .all(
+        `SELECT e.value AS entity,
+                (SELECT x.id FROM _substrat_outbox x
+                  WHERE x.entity_type = json_extract(e.value, '$[0]') AND x.entity_id = json_extract(e.value, '$[1]')
+                    AND x.entity_seq IS NOT NULL ORDER BY x.id DESC LIMIT 1) AS id
+           FROM json_each(?) e`,
+        JSON.stringify(entities),
+      )
+      .map((r) => [r.entity as string, r.id as string | null]),
+  );
+  const releasable = judged
+    .filter((r) => {
+      const from = countedFrom.get(JSON.stringify([r.entityType, r.entityId]));
+      return !from || r.id < from;
+    })
+    .map((r) => r.id);
   // #1705: an export's hop count walks `caused_by` back to the nearest import. A row whose own
   // chain reaches one is a link some exported row may still need, so it stays; a row whose
   // chain reaches none cannot change any count, since the walk past it would find none either.
   // Primary-key steps only, and only in a scope that has imported anything.
   const imports = sql.all('SELECT 1 FROM _substrat_imports LIMIT 1').length > 0;
-  const ids = imports ? judged.filter((id) => sql.all(EXPORT_HOPS_SQL, id).length === 0) : judged;
+  const ids = imports ? releasable.filter((id) => sql.all(EXPORT_HOPS_SQL, id).length === 0) : releasable;
   // Where the next pass starts: after the last row this one deleted when the delete cap stopped
   // it (the rows behind that were not judged), after the last row it examined when the scan cap
   // did, and nowhere (a new lap, when due) when it reached the end of the window.
   const stopAt =
     judged.length === input.limit
-      ? scanned.find((r) => r.id === judged[judged.length - 1])!
+      ? scanned.find((r) => r.id === judged[judged.length - 1]!.id)!
       : scanned.length === scanLimit
         ? scanned[scanned.length - 1]!
         : null;

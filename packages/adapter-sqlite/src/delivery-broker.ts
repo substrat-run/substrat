@@ -69,6 +69,7 @@ import {
   type RelayReply,
   type RelayRequest,
   type WaitRecord,
+  type RelaySubscription,
 } from '@substrat-run/kernel';
 import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import { assertDistinctEdges, assertEdgesInMemory, relayEdgeReceiver, relayEdgeSubscription, routerWithout, type RelayEdge } from './relay-edges.js';
@@ -311,7 +312,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private async judgeEdgeEligibility(): Promise<void> {
     if (!this.edgeRouter || this.edges.length === 0) return;
     const now = this.now();
-    const answers = new Map<string, Promise<readonly string[]>>();
+    const answers = new Map<string, Promise<readonly RelaySubscription[]>>();
     for (const edge of this.edges) {
       const receiver = relayEdgeSubscription(edge);
       for (const tenantId of this.store.eligibilityTenants(receiver)) {
@@ -319,7 +320,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
         if (hold && hold.retryAt > now) continue;
         const asked = JSON.stringify([tenantId, edge.type]);
         if (!answers.has(asked)) answers.set(asked, this.edgeRouter.subscribers({ tenantId, type: edge.type }));
-        let apps: readonly string[];
+        let apps: readonly RelaySubscription[];
         try {
           apps = await answers.get(asked)!;
         } catch {
@@ -327,7 +328,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
           continue;
         }
         this.store.releaseEligibility(receiver, tenantId);
-        if (!apps.includes(edge.app)) this.store.settleIneligible(receiver, tenantId, now);
+        if (!apps.some((s) => s.app === edge.app)) this.store.settleIneligible(receiver, tenantId, now);
       }
     }
   }

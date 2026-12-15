@@ -17,6 +17,8 @@ export function ProjectMenu(props: {
 	/** The project's id: a release it is following is remembered under it, so a reload picks it up. */
 	project: string;
 	sourceProjects: boolean;
+	/** D-94: a person building for one place. They open no repository of the team's and no app of it, and build from the install dialog. */
+	place?: boolean;
 	dir: string;
 	/** The branch a release builds; chats reach it by merging (ChatBar). */
 	base?: string;
@@ -55,7 +57,7 @@ export function ProjectMenu(props: {
 	}, [creating]);
 	useEffect(() => {
 		if (!open) return;
-		if (props.sourceProjects) void api.verticals().then(({ entries }) => setVerticals(entries)).catch(() => setVerticals([]));
+		if (props.sourceProjects && !props.place) void api.verticals().then(({ entries }) => setVerticals(entries)).catch(() => setVerticals([]));
 		void api.projects().then(({ current, projects }) => {
 			setCurrent(current);
 			setProjects(projects);
@@ -222,7 +224,7 @@ export function ProjectMenu(props: {
 					>
 						＋ New project
 					</button>
-					{props.sourceProjects && <button className="pd-row" onClick={() => { setOpen(false); setError(''); setReleaseResult(''); setReleasing(true); }}>Build release…</button>}
+					{props.sourceProjects && !props.place && <button className="pd-row" onClick={() => { setOpen(false); setError(''); setReleaseResult(''); setReleasing(true); }}>Build release…</button>}
 					{projects?.some((p) => p.id === current) && <button className="pd-row" onClick={() => { setOpen(false); setError(''); setRemoving(projects.find((p) => p.id === current)!); }}>Remove project…</button>}
 				</div>
 			)}
@@ -246,7 +248,7 @@ export function ProjectMenu(props: {
 				<div className="picker-backdrop" onClick={() => setCreating(false)}>
 					<div className="picker prompt-dialog" onClick={(e) => e.stopPropagation()}>
 						<h2>New project</h2>
-						<div className="sub">{props.sourceProjects ? "Start a project or open a repository from your team’s connected GitHub account." : "Leave the name empty to let the AI name it at concept time."}</div>
+						<div className="sub">{props.place ? 'Start a plugin for your place.' : props.sourceProjects ? "Start a project or open a repository from your team’s connected GitHub account." : "Leave the name empty to let the AI name it at concept time."}</div>
 						<input
 							ref={newNameRef}
 							className="prompt-input"
@@ -258,7 +260,7 @@ export function ProjectMenu(props: {
 								if (e.key === 'Escape') setCreating(false);
 							}}
 						/>
-						{props.sourceProjects && <>
+						{props.sourceProjects && !props.place && <>
 						<label>App
 							<select value={slug} onChange={(e) => { setSlug(e.target.value); const v = verticals.find((v) => v.slug === e.target.value); if (v) setNewName(v.name); }}>
 								<option value="">New app</option>

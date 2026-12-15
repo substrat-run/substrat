@@ -135,16 +135,16 @@ export function ensureDirectorySummaryProjection(sql: SqlStorage): void {
 const EXPORT_STATE_TABLE = '_substrat_directory_export';
 
 /**
- * Set the object's one alarm to the earliest due time either job holds (the D-78 export's, this
- * projection's), or leave it alone when neither is due. Each job's own arm sets the alarm to its own
+ * Set the object's one alarm to the earliest due time either job holds (the D-78 export's next one and
+ * the expiry of the exports it replaced, this projection's), or leave it alone when neither is due. Each job's own arm sets the alarm to its own
  * time, so this runs after them and wins.
  */
 export function armDirectoryObjectAlarm(storage: DurableObjectStorage): void {
   const due: number[] = [];
   for (const table of [EXPORT_STATE_TABLE, DIRECTORY_SUMMARY_STATE_TABLE]) {
     if (!hasTable(storage.sql, table)) continue;
-    const [r] = storage.sql.exec(`SELECT due_at FROM ${table} WHERE id = 1 AND due_at IS NOT NULL`).toArray();
-    if (r) due.push(Date.parse(String(r.due_at)));
+    const [r] = storage.sql.exec(`SELECT * FROM ${table} WHERE id = 1`).toArray();
+    for (const at of [r?.due_at, r?.expire_at]) if (typeof at === 'string') due.push(Date.parse(at));
   }
   if (due.length > 0) void storage.setAlarm(Math.min(...due));
 }

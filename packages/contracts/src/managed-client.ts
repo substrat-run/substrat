@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { scopeId, tenantId } from './ids.js';
+import { placeRegistration } from './places.js';
 
 /**
  * A MANAGED tenant's sign-in client at its manager's team auth-server (#3202, D-72, #3261).
@@ -15,6 +16,8 @@ import { scopeId, tenantId } from './ids.js';
  *
  *   - `POST   /internal/managed-client` — ensure the managed app's client: register it, or give
  *     the one recorded for it a new secret.
+ *   - `PATCH  /internal/managed-client` — pause the managed app's client while the app is archived,
+ *     or resume it.
  *   - `DELETE /internal/managed-client` — remove the managed app's client, and its place and
  *     redirect record at this issuer.
  *
@@ -34,6 +37,15 @@ import { scopeId, tenantId } from './ids.js';
  * one: the new client's, or a new one for the recorded client, which keeps its id. Its caller
  * delivers it to the managed scope straight away. Tokens already issued are left alone.
  *
+ * ## Its place
+ *
+ * A provisioned tenant's place comes with the platform's own delivery of the tenant's set
+ * (`places.ts`). An app a tenant adds beside others has no such set to send: an ensure that names
+ * a `place` lists that one app, with the client the issuer recorded for it, so nobody can list an
+ * app under a client that is not its own. A later delivery of the tenant's set leaves it listed,
+ * unless it delivers none at all, which is how a tenant's end unlists everything. The remove below
+ * unlists the app.
+ *
  * ## URIs come from the hostname
  *
  * An ensure names the managed app's hostname, never a URI. The issuer derives the callback and
@@ -41,7 +53,7 @@ import { scopeId, tenantId } from './ids.js';
  * no call can register an arbitrary redirect.
  */
 
-/** The issuer-side path of both verbs. */
+/** The issuer-side path of the three verbs. */
 export const MANAGED_CLIENT_PATH = '/internal/managed-client';
 
 /** The issuer the call addresses: its own scope, and the tenant (the manager's) it must belong to. */
@@ -74,6 +86,12 @@ export const managedClientEnsure = z
     ...managedApp,
     hostname: managedHostname,
     clientName: z.string().trim().min(1).max(200),
+    /**
+     * List the app as a place under `appTenantId`, with this name, in the same transaction as its
+     * client (D-94): for an app the tenant signs in to beside others, whose set this caller does not
+     * hold. The tenant's other places stay as they are. Absent, nothing is listed.
+     */
+    place: placeRegistration.shape.name.optional(),
   })
   .strict();
 export type ManagedClientEnsure = z.infer<typeof managedClientEnsure>;
@@ -107,6 +125,28 @@ export const removedManagedClient = z.object({
   unlisted: z.boolean(),
 });
 export type RemovedManagedClient = z.infer<typeof removedManagedClient>;
+
+/**
+ * `PATCH /internal/managed-client` — pause the managed app's client, or resume it (D-94). An archived
+ * app is offline but can be restored, so its client is neither used nor deleted: paused, nobody signs
+ * in with it, the tokens it holds are gone, and no account page lists the app. Resuming gives back
+ * what the pause took: a client an operator had disabled before it stays disabled. Repeating either
+ * is a no-op.
+ */
+export const managedClientPause = z
+  .object({
+    ...issuerAddress,
+    ...managedApp,
+    paused: z.boolean(),
+  })
+  .strict();
+export type ManagedClientPause = z.infer<typeof managedClientPause>;
+
+/** The client the pause or resume was for, or null when this issuer holds none for the app. */
+export const pausedManagedClient = z.object({
+  clientId: z.string().nullable(),
+});
+export type PausedManagedClient = z.infer<typeof pausedManagedClient>;
 
 /**
  * THE STUDIO'S sign-in client at a tenant's issuer (D-94).

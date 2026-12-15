@@ -14,7 +14,11 @@
  * - **migrations**: the stored set, in host order, with each one's declared moves and discards;
  * - **apps it names**: the other apps the version calls or takes its people from (`namedAppsOf`,
  *   as the install preflight reads them), and the one `dependencies` declaration as recorded;
- * - **hosts it declares**: `outbound`, the public read (D-86) and the declared connectors.
+ * - **hosts it declares**: `outbound`, the public read (D-86) and the declared connectors;
+ * - **contracts** (app-contracts §5, guard 2): the contracts it defines, offers and uses, and whether
+ *   it is a plugin, as its model declares them. On a tenant's read, also the binding plan: which of
+ *   the tenant's live installs each use would bind to and whether its shape fits. The plan is the
+ *   tenant's, moves with its installs and is judged again at install, so it is not in the digest.
  *
  * The digest is the server's, over the server's stored rows, as the promote review's is
  * (`promoteReviewDigest`), under its own tag, so a promote's or a rebind's binding is never taken
@@ -30,9 +34,10 @@
  * pending one included, which is the version a listing's approval is about.
  *
  * Target architecture: the "apps it names" half reads today's `calls` and `people`, which the one
- * dependency of target §3 replaces, and a plugin's host contracts (app-contracts.md) are not built.
+ * dependency of target §3 replaces.
  */
 import {
+  appContractsOfManifestJson,
   appDependencies,
   connectorsOfManifestJson,
   INSTALL_REVIEW_REASONS,
@@ -43,6 +48,7 @@ import {
   permissionRegistry,
   PUBLIC_READ_MAX_BYTES_CEILING,
   type AppDependencies,
+  type EmittedAppContracts,
   type DeclaredMigration,
   type PermissionRegistry,
   type VerticalConnectorDeclaration,
@@ -50,9 +56,10 @@ import {
 } from '@substrat-run/contracts';
 import { majorOf, type HostAdmin } from '@substrat-run/kernel';
 import { namedAppsOf, versionToBind, type InstallPreflightDeps, type NamedVia } from './install-preflight.js';
+import type { ContractBindingPlan } from './contract-binding.js';
 
 /** The tag every install review digest starts with. A new shape of what is shown is a new tag. */
-export const INSTALL_REVIEW_TAG = 'install-review/1';
+export const INSTALL_REVIEW_TAG = 'install-review/2';
 
 /** What an install review shows, every field read from the version's stored rows. */
 export interface InstallReviewFacts {
@@ -75,6 +82,8 @@ export interface InstallReviewFacts {
   readonly publicRead: { readonly maxBytes: number } | null;
   /** The declared connectors. Null when it declares none. */
   readonly connectors: readonly VerticalConnectorDeclaration[] | null;
+  /** The contracts it defines, offers and uses, and its plugin marker (app-contracts §3). Null when it declares none. */
+  readonly contracts: EmittedAppContracts | null;
   /** The manifest fields that are present and do not parse, so the review cannot show them. */
   readonly unreadable: readonly string[];
 }
@@ -114,6 +123,12 @@ export function installReviewFactsOf(input: {
   };
   const connectors = connectorsOfManifestJson(input.manifestJson);
   if (connectors.kind === 'unreadable' && !unreadable.includes('manifest')) unreadable.push('connectors');
+  // A model that declares contracts the reader cannot parse is named, never shown as none.
+  const contracts = appContractsOfManifestJson(input.manifestJson);
+  const model = raw.model as Record<string, unknown> | null | undefined;
+  const declaresContracts =
+    model !== null && typeof model === 'object' && ['contracts', 'offers', 'uses', 'plugin'].some((k) => model[k] !== undefined && model[k] !== null);
+  if (declaresContracts && contracts === null) unreadable.push('model.contracts');
   // `outboundOfManifestJson` keeps the strings of a list and is null for anything else, as the fence reads it.
   if (raw.outbound !== undefined && raw.outbound !== null && !Array.isArray(raw.outbound)) unreadable.push('outbound');
   return {
@@ -128,6 +143,7 @@ export function installReviewFactsOf(input: {
     outbound: outboundOfManifestJson(input.manifestJson),
     publicRead: field('publicRead', publicReadField),
     connectors: connectors.kind === 'connectors' ? connectors.rows : null,
+    contracts: contracts !== null && Object.keys(contracts).length > 0 ? contracts : null,
     unreadable: unreadable.sort(),
   };
 }
@@ -163,6 +179,7 @@ export async function installReviewDigest(vertical: string, facts: InstallReview
     facts.outbound,
     facts.publicRead,
     facts.connectors,
+    facts.contracts,
     facts.unreadable,
   ]);
 }
@@ -176,6 +193,12 @@ export interface InstallReview extends Omit<InstallReviewFacts, 'migrations' | '
   readonly migrationsWithheld: boolean;
   /** What an install acknowledging this review would carry. */
   readonly review: { readonly versionId: string; readonly digest: string };
+  /**
+   * On a tenant's read, for a version that uses a contract: each use's candidates among the tenant's
+   * live installs, whether each fits, and what the install would be refused for (guard 2). Not in
+   * the digest. Absent on a read of one version, which is about no tenant.
+   */
+  readonly binding?: ContractBindingPlan | null;
 }
 
 export interface InstallReviewDeps {

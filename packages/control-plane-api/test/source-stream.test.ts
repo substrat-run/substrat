@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { migrationDigestOf, platformActorId, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, tenantId, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
+import { migrationDigestOf, platformActorId, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, tenantId, type BuiltSource, type SourceBuildService } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { createControlPlaneApi, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
@@ -151,7 +151,7 @@ describe('a push sent with its snapshot last', () => {
 
     const accepted = await push([atBound], asked(atBound));
     expect(accepted.status, await accepted.clone().text()).toBe(202);
-    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: expect.objectContaining({ files: [expect.objectContaining({ base64: 'e30=' })] }) }));
+    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: expect.objectContaining({ files: [expect.objectContaining({ base64: 'e30=' })] }) }), { actor: expect.any(String) });
     expect(buildStream).not.toHaveBeenCalled();
 
     // A longer path, and it is past the bound: still streamed, its snapshot unread here, and built while its caller waits.
@@ -245,6 +245,91 @@ describe('a push sent with its snapshot last', () => {
     it('is bounded at 24 MiB by default', () => {
       expect(BUFFERED_SOURCE_REQUEST_BYTES_MAX).toBe(24 * 1024 * 1024);
     });
+  });
+
+  describe('whose client asks for an answer at once, to a build service that keeps a snapshot as it arrives', () => {
+    const asked = () => ({ ...headers, prefer: 'respond-async' });
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>();
+    let acceptStream: ReturnType<typeof vi.fn<NonNullable<SourceBuildService['acceptStream']>>>;
+
+    beforeEach(() => {
+      accept.mockReset();
+      // Reads the snapshot as the builder does, and accepts only once it came whole.
+      acceptStream = vi.fn(async (_tenant, _slug, _scalars, snapshot) => {
+        pulledAtCall.push(current.pulls);
+        let text = '';
+        try {
+          for await (const chunk of snapshot) text += new TextDecoder().decode(chunk);
+        } catch {
+          partial.push(text);
+          throw new ControlPlaneError(400, 'the submitted source ended before it was whole');
+        }
+        forwarded.push(text);
+        return { buildId: 'b1' };
+      });
+      app = createControlPlaneApi({
+        host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+        sourceBuilds: { build, buildStream, accept, acceptStream, projects: vi.fn(), record: vi.fn(), changes: vi.fn() }, deployVertical: deploy,
+        // Under every size below, so what is accepted is accepted as it streams, not by its size.
+        sourceRequestBytesMax: 1024, acceptedSourceBytesMax: 1, acceptedSourceRequestBytesMax: 1,
+      });
+    });
+
+    const snapshot = `{"files":[${file}], "directory":"." }`;
+    // Chunk boundaries inside the key, at the snapshot's first and last byte, and between the two braces.
+    it.each([
+      ['in one chunk', [`{"version":"1.0.0","snapshot": ${snapshot} }`]],
+      ['a byte at a time', [...`{"version":"1.0.0","snapshot":${snapshot}}`]],
+      ['cut at its edges', ['{"version":"1.0.0","snapshot":', snapshot, '}']],
+    ])('is accepted whatever its size, sent on as the snapshot alone, %s', async (_case, parts) => {
+      const response = await push(parts, asked());
+      expect(response.status, await response.clone().text()).toBe(202);
+      expect(await response.json()).toMatchObject({ buildId: 'b1' });
+      expect(response.headers.get('preference-applied')).toBe('respond-async');
+      expect(acceptStream).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0' }), expect.any(ReadableStream), { actor: expect.any(String) });
+      expect(forwarded.map((text) => text.trim())).toEqual([snapshot]);
+      // Nothing held or built it here, and nothing is published before the build hands over.
+      for (const other of [accept, build, buildStream, deploy]) expect(other).not.toHaveBeenCalled();
+    });
+
+    it('is refused with what was wrong when it is out of shape past its snapshot, and nothing is accepted', async () => {
+      const response = await push(['{"version":"1.0.0","snapshot":', snapshot, ',"version":"9.9.9"}'], asked());
+      expect(response.status).toBe(400);
+      expect((await response.json()).detail).toMatch(/key after its snapshot/);
+      expect(forwarded).toEqual([]);
+      expect(partial).toEqual([snapshot]);
+    });
+
+    it('is built while it waits when it did not ask', async () => {
+      expect((await push([`{"version":"1.0.0","snapshot":${snapshot}}`])).status).toBe(201);
+      expect(acceptStream).not.toHaveBeenCalled();
+      expect(buildStream).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('is sent to be accepted between the line naming its build and the byte that says it came whole', async () => {
+    const received: Array<{ type: string | null; body: string }> = [];
+    const service = sourceBuildService({
+      async fetch(request) {
+        received.push({ type: request.headers.get('content-type'), body: await request.text() });
+        return Response.json({ buildId: 'b1' }, { status: 202 });
+      },
+    }, 'service-token');
+    const scalars = { version: '1.0.0', allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
+    await expect(service.acceptStream!(tenant, 'acme/demo', scalars, chunked(['{"files"', ':[]}']).stream, { actor: 'actor-1' })).resolves.toEqual({ buildId: 'b1' });
+    expect(received).toEqual([{
+      type: SOURCE_STREAM_TYPE,
+      body: `${JSON.stringify({ slug: 'acme/demo', scalars })}\n{"files":[]}${String.fromCharCode(SOURCE_STREAM_END)}`,
+    }]);
+
+    const refused = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"files":[]}'));
+        controller.error(new Error('refused'));
+      },
+    });
+    await expect(service.acceptStream!(tenant, 'acme/demo', scalars, refused, { actor: 'actor-1' })).rejects.toThrow();
+    expect(received).toHaveLength(1);
   });
 
   it('is sent to the builder whole, beside the scalars judged, and never whole once its stream is refused', async () => {

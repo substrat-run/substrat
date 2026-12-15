@@ -119,6 +119,12 @@ diffs as above, tell the person the pane is waiting, and stop: a command of your
 `--ack-*` flag is refused there. Their acknowledgement comes back to you as a message; go on
 to step 6.
 
+**A refusal that says the safety copy could not be taken** is another kind. A version that changes
+the database is released only after its data is copied, and this one's copy failed: nothing was
+changed, and the old version still runs. Try the same promote once more. If it fails again, show
+the person the reason and the `--without-copy` line the refusal printed. Releasing without a copy
+is their choice, never yours to add.
+
 If they reply "yes, go ahead" without having read the diff you printed, that is not an
 approval — ask them to confirm the specific line that matters (the widened role, or the
 migration that rewrites rows). One ask, not an argument.

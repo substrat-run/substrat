@@ -79,6 +79,7 @@ import { importBody, importUsers, wallClock } from './user-import.js';
 import { platformOwnerOf } from './resources.js';
 import { log, servedVersion } from './log.js';
 import { adminEraseUser } from './user-erasure.js';
+import { isPausedClient } from './managed-clients.js';
 
 /**
  * The issuer's own admin surface — what neither Better Auth nor `oauthProvider` has an
@@ -1181,7 +1182,13 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
       set('metadata', JSON.stringify(patch.metadata));
     }
     if (patch.skip_consent !== undefined) set('skip_consent', patch.skip_consent ? 1 : 0);
-    if (patch.disabled !== undefined) set('disabled', patch.disabled ? 1 : 0);
+    if (patch.disabled !== undefined) {
+      // The platform turned it off with its app, and turns it back as it was (`pauseManagedClient`).
+      if (isPausedClient(deps.sql, clientId)) {
+        throw new HTTPException(409, { message: 'this client is off because its app is archived; restoring the app turns it on again' });
+      }
+      set('disabled', patch.disabled ? 1 : 0);
+    }
     // A machine client's stored type is the plugin's `web`; restating `machine` writes nothing.
     if (patch.application_type !== undefined && !machine) set('application_type', patch.application_type);
     if (patch.client_credentials_scopes !== undefined) {

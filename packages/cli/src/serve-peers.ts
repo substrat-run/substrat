@@ -21,6 +21,9 @@
  * router's words and codes; a target that is not served answers as one not installed; the target's
  * `/internal/vertical-invoke`, so its peer admission, its operation allowlist, its switch and its
  * person contract's door decide what runs; the refusal relayed to the caller as egress relays it.
+ * The router's two marks, too: a call made as the app is held to queries (D-90) when the run holds
+ * it so, never one carrying a person's token; and an app serving a call made for a person by
+ * another asks that app's install who the person is as a person question (D-96, #3436).
  *
  * What is local, and said so: there is one tenant and every entry sits on its own dev node (the same
  * ids, in its own storage), so the instance is the served one, with no binding, no ambiguity and no
@@ -35,6 +38,8 @@
 import {
   PARENT_REQUEST_ID_HEADER,
   PEER_CALL_DEPTH_MAX,
+  PEER_CALL_HOLD_HEADER,
+  PEER_CALL_HOLD_QUERY,
   PLATFORM_SECRET_HEADER,
   PROBLEM_CATALOG,
   PROBLEM_CONTENT_TYPE,
@@ -51,6 +56,7 @@ import {
   substratError,
   toProblem,
   traceIdOf,
+  namedScopeRefusedMessage,
   undeclaredCallMessage,
   type ErrorCode,
   type Problem,
@@ -80,6 +86,11 @@ export interface LocalPeerRouterDeps {
   issuer?: string;
   /** The transport to the targets and to the outside. Defaults to the runtime's `fetch`. */
   fetch?: typeof fetch;
+  /**
+   * D-90: mark a call made as the calling app, as the router does behind `PEER_CALLS_QUERY_ONLY`, so
+   * the target's door answers only a declared query. Never a call carrying a person's token.
+   */
+  holdToQueries?: boolean;
   log?: (line: string) => void;
 }
 
@@ -110,6 +121,8 @@ interface InFlight {
   trace: string;
   target: string;
   depth: number;
+  /** D-96 (#3436): the app whose call made for a person this dispatch carries, as the router's `serving` names it. */
+  serving?: string;
 }
 
 export function localPeerRouter(verticals: readonly LocalVertical[], deps: LocalPeerRouterDeps): LocalPeerRouter {
@@ -126,11 +139,11 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
    * call with no trace is a request a person made, depth 0. Two requests of one trace in the same
    * vertical at once are counted at the deeper one, so the cap errs towards refusing.
    */
-  const depthOf = (slug: string, trace: string | undefined): number => {
-    if (trace === undefined) return 0;
-    let depth = 0;
-    for (const f of inFlight) if (f.trace === trace && f.target === slug) depth = Math.max(depth, f.depth + 1);
-    return depth;
+  const dispatchOf = (slug: string, trace: string | undefined): InFlight | undefined => {
+    if (trace === undefined) return undefined;
+    let found: InFlight | undefined;
+    for (const f of inFlight) if (f.trace === trace && f.target === slug && (found === undefined || f.depth > found.depth)) found = f;
+    return found;
   };
 
   const peerCall = async (caller: LocalVertical, request: Request): Promise<Response> => {
@@ -140,7 +153,9 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     }
     const call = parsed.data;
     const incoming = request.headers.get(TRACEPARENT_HEADER);
-    const depth = depthOf(caller.slug, traceIdOf(incoming));
+    // The dispatch the calling request sits in, one hop below it, or none for a request a person made.
+    const within = dispatchOf(caller.slug, traceIdOf(incoming));
+    const depth = within === undefined ? 0 : within.depth + 1;
     // The router's gates, in its order and its words (`createPeerCallResolver`).
     if (depth >= PEER_CALL_DEPTH_MAX) return byCode('forbidden', callDepthMessage(depth));
     if (!callsDeclares(caller.calls, call.vertical)) return byCode('forbidden', undeclaredCallMessage(caller.slug, call.vertical));
@@ -153,9 +168,22 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
           `substrat serve --peer <its directory>`,
       );
     }
+    // D-96: each app served here has the one scope of this run, so a call may name that one alone.
+    if (call.scopeId !== undefined && call.scopeId !== deps.node.scopeId) {
+      return byCode('not_found', namedScopeRefusedMessage(call.vertical));
+    }
+    // D-96 (#3436): naming the install whose call it serves, of the app that made it, is a person question.
+    // A call that itself carries a person's token is not resolved as serving, as the router has it.
+    const asks = call.onBehalf === undefined && within?.serving === call.vertical && call.scopeId === deps.node.scopeId;
+    // D-90: a synchronous call made as the app reads, when the run holds it so.
+    const held = deps.holdToQueries === true && call.onBehalf === undefined;
     const trace = nextTraceparent(incoming);
     const parent = parentRequestIdOf(request.headers.get(PARENT_REQUEST_ID_HEADER));
-    const flight: InFlight = { trace: trace.traceId, target: target.slug, depth };
+    const flight: InFlight = {
+      trace: trace.traceId, target: target.slug, depth,
+      // D-96: only a call made for a person makes the target an app serving the caller's install.
+      ...(call.onBehalf === undefined ? {} : { serving: caller.slug }),
+    };
     inFlight.add(flight);
     let response: Response;
     try {
@@ -166,10 +194,12 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
           [PLATFORM_SECRET_HEADER]: target.secret,
           'x-substrat-vertical': target.slug,
           ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
+          ...(held ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
           [TRACEPARENT_HEADER]: trace.traceparent,
         },
         body: JSON.stringify({
           caller: { vertical: caller.slug, scope: deps.node.scopeId },
+          ...(asks ? { asks: 'person' } : {}),
           tenantId: deps.node.tenantId,
           scopeId: deps.node.scopeId,
           operation: call.operation,

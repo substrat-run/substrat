@@ -122,7 +122,7 @@ describe('delivery broker switches (A5)', () => {
     expect([bad.modeFor(a, app), bad.lakeFor(a, app)]).toEqual(['live', false]);
   });
 
-  it('K-74: owes the relay only the production scopes of a live tenant or app it names, and reads a value it cannot read as off', () => {
+  it('K-74: owes the relay only the scopes of a live tenant or app it names, and reads a value it cannot read as off', () => {
     const app = 'acme/shop';
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a }).relayFor(a, app)).toBe(false);
     for (const named of [a, `${a}:${app}`, 'all']) {
@@ -130,6 +130,9 @@ describe('delivery broker switches (A5)', () => {
       expect([s.relayFor(a, app), s.relayFor(a, app, 'prod'), s.relayFor(a, app, 'staging')]).toEqual([true, true, false]);
     }
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: `${a}:${app}` }).relayFor(a, 'acme/crm')).toBe(false);
+    // D-83: the environments' opt-in widens which scopes of a named app owe it, never which apps.
+    const environments = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: `${a}:${app}`, ENVIRONMENT_BROKER_RELAY: 'on' });
+    expect([environments.relayFor(a, app, 'staging'), environments.relayFor(a, 'acme/crm', 'staging')]).toEqual([true, false]);
     // Relay without live is off, and so is a value it cannot read (live stays).
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_SHADOW: a, DELIVERY_BROKER_RELAY: 'all' }).relayFor(a, app)).toBe(false);
     const bad = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: `${a},acme` });
