@@ -510,7 +510,13 @@ export class BuilderAgent extends DurableObject<Env> {
 		const { fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant, revoked), root, chat.branch, entry.repository.branch, async (branch) => {
 			const left = entry.chats?.find((c) => c.branch === branch);
 			if (left && !(await this.ctx.storage.get(`recovering:${left.id}`))) {
-				await this.#saveSnapshot(pair.sb, entry, left, 'work', revoked);
+				if (!(await this.#saveSnapshot(pair.sb, entry, left, 'work', revoked))) {
+					throw new SourceBuildError('Could not save the current chat before switching branches.');
+				}
+				// Reset can finish before the next checkout. The old branch may
+				// still be selected when an authorized user returns to it.
+				revoked?.throwIfAborted();
+				await this.ctx.storage.put(`recovering:${left.id}`, true);
 			}
 		}, async () => {
 			revoked?.throwIfAborted();
