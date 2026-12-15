@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { watchTurnAccess, watchTurnStream } from '../src/studio-access.js';
+import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
+import { saveRepository } from '../src/repositories.js';
+import { turnSandbox, watchTurnAccess, watchTurnStream } from '../src/studio-access.js';
 import app from '../src/worker.js';
 
 vi.mock('cloudflare:workers', () => ({
@@ -136,11 +138,44 @@ it('aborts the running turn and closes the stream on the first definite denial',
 	const stream = new TransformStream<Uint8Array>();
 	const reader = stream.readable.getReader();
 	const closed = expect(reader.read()).rejects.toThrow('manage apps');
-	watchTurnStream(env, 'team', 'login', running, stream.writable.getWriter());
+	watchTurnStream(env, 'team', 'login', running, stream.writable.getWriter(), new AbortController());
 	await vi.advanceTimersByTimeAsync(29_999);
 	expect(allowed).not.toHaveBeenCalled();
 	await vi.advanceTimersByTimeAsync(1);
 	expect(running.signal.aborted).toBe(true);
 	await closed;
 	expect(vi.getTimerCount()).toBe(0);
+});
+
+const access = { remote: 'https://example.test/repo', authorization: 'fixture' };
+const success = { stdout: 'tip', stderr: '', exitCode: 0 };
+
+it('cannot commit or push when a gate completes after access was revoked', async () => {
+	vi.useFakeTimers();
+	let finish!: () => void;
+	const exec = vi.fn(async (cmd: string) => {
+		if (cmd === 'gate') await new Promise<void>((resolve) => { finish = resolve; });
+		return success;
+	});
+	const sb = { exec, writeFile: vi.fn() } as unknown as SandboxLike;
+	const revoked = new AbortController();
+	const running = new AbortController();
+	const writer = new TransformStream<Uint8Array>().writable.getWriter();
+	watchTurnStream(env, 'team', 'login', running, writer, revoked);
+	const guarded = turnSandbox(sb, revoked.signal);
+	const pending = guarded.exec('gate');
+	await vi.advanceTimersByTimeAsync(30_000);
+	finish();
+	await expect(pending).rejects.toThrow('manage apps');
+	await expect(guarded.exec('git commit')).rejects.toThrow('manage apps');
+	await expect(saveRepository(sb, access, '/repo', 'chat', revoked.signal)).rejects.toThrow('manage apps');
+	expect(exec.mock.calls).toEqual([['gate']]);
+});
+
+it('cleans up without pushing if access is lost while preparing the push', async () => {
+	const revoked = new AbortController();
+	const exec = vi.fn(async (_cmd: string) => success);
+	const sb = { exec, writeFile: async () => revoked.abort() } as unknown as SandboxLike;
+	await expect(saveRepository(sb, access, '/repo', 'chat', revoked.signal)).rejects.toThrow();
+	expect(exec.mock.calls.map(([cmd]) => cmd)).toEqual(['git rev-parse HEAD', expect.stringMatching(/^rm -f /)]);
 });

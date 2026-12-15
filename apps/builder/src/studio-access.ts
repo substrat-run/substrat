@@ -1,3 +1,5 @@
+import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
+
 /** The dashboard resolves the verified login in its own directory on each call. */
 export interface StudioAccessEnv {
 	STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
@@ -53,10 +55,30 @@ export function watchTurnAccess(
 
 export function watchTurnStream(
 	env: StudioAccessEnv, team: string, subject: string, running: AbortController,
-	writer: WritableStreamDefaultWriter<Uint8Array>,
+	writer: WritableStreamDefaultWriter<Uint8Array>, revoked: AbortController,
 ): () => void {
 	return watchTurnAccess(env, team, subject, () => {
+		revoked.abort(new Error(STUDIO_DENIED));
 		running.abort();
 		void writer.abort(new Error(STUDIO_DENIED)).catch(() => undefined);
 	});
+}
+
+// A user stop still runs the final checks. Revocation instead prevents every
+// subsequent gate and commit command, even when an earlier command was pending.
+export function turnSandbox(sb: SandboxLike, revoked: AbortSignal): SandboxLike {
+	const guard = async <T>(operation: () => Promise<T>): Promise<T> => {
+		revoked.throwIfAborted();
+		const result = await operation();
+		revoked.throwIfAborted();
+		return result;
+	};
+	return {
+		exec: (...args) => guard(() => sb.exec(...args)),
+		readFile: (...args) => guard(() => sb.readFile(...args)),
+		writeFile: (...args) => guard(() => sb.writeFile(...args)),
+		mkdir: (...args) => guard(() => sb.mkdir(...args)),
+		listFiles: (...args) => guard(() => sb.listFiles(...args)),
+		exposePort: (...args) => guard(() => sb.exposePort(...args)),
+	};
 }

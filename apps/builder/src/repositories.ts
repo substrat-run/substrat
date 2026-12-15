@@ -39,11 +39,13 @@ export async function repositoryAccess(
 }
 
 /** Credentials exist only for the Git invocation; never stored in remotes or build env. */
-export async function repositoryGit(sb: SandboxLike, access: RepositoryAccess, args: string[], cwd?: string): Promise<string> {
+export async function repositoryGit(sb: SandboxLike, access: RepositoryAccess, args: string[], cwd?: string, revoked?: AbortSignal): Promise<string> {
+  revoked?.throwIfAborted();
   if (/[\r\n]/.test(access.authorization)) throw new Error('invalid repository credential');
   const file = `/tmp/substrat-git-${crypto.randomUUID()}`;
   await sb.writeFile(file, `Authorization: ${access.authorization}`);
   try {
+    revoked?.throwIfAborted();
     const r = await sb.exec(
       `GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c core.hooksPath=/dev/null -c http.extraHeader="$(cat ${shellQuote(file)})" ${args.map(shellQuote).join(' ')}`,
       cwd ? { cwd } : undefined,
@@ -99,10 +101,11 @@ export async function checkoutRepository(sb: SandboxLike, access: RepositoryAcce
   }
 }
 
-export async function saveRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string): Promise<string> {
+export async function saveRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string, revoked?: AbortSignal): Promise<string> {
+  revoked?.throwIfAborted();
   const revision = await checkedExec(sb, 'git rev-parse HEAD', root);
   // Ordinary push is compare-and-swap against the remote's history, never force-push.
-  await repositoryGit(sb, access, ['push', access.remote, `HEAD:refs/heads/${branch}`], root);
+  await repositoryGit(sb, access, ['push', access.remote, `HEAD:refs/heads/${branch}`], root, revoked);
   return revision;
 }
 

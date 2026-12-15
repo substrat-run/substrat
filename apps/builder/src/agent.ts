@@ -19,7 +19,7 @@
  * SLOT, released from the saved revision by the worker's /api/preview (#2895,
  * studio-preview.ts), so nothing in the sandbox has to run or be exposed.
  */
-import { watchTurnStream, type StudioAccessEnv } from './studio-access.js';
+import { turnSandbox, watchTurnStream, type StudioAccessEnv } from './studio-access.js';
 import { DurableObject } from 'cloudflare:workers';
 import { getSandbox, type Sandbox } from '@cloudflare/sandbox';
 import {
@@ -519,8 +519,10 @@ export class BuilderAgent extends DurableObject<Env> {
 	}
 
 	/** Push the chat's commit to the chat's branch — never the base (chats.ts). */
-	async #saveSource(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry): Promise<void> {
-		chat.revision = await saveRepository(pair.sb, await this.#access(entry, 'write', this.#tenant), this.#repoRoot(entry), chat.branch);
+	async #saveSource(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry, revoked?: AbortSignal): Promise<void> {
+		revoked?.throwIfAborted();
+		const access = await this.#access(entry, 'write', this.#tenant);
+		chat.revision = await saveRepository(pair.sb, access, this.#repoRoot(entry), chat.branch, revoked);
 		chat.updatedAt = entry.updatedAt = new Date().toISOString();
 		await this.#putEntry(entry);
 	}
@@ -967,9 +969,10 @@ export class BuilderAgent extends DurableObject<Env> {
 		const { readable, writable } = new TransformStream<Uint8Array>();
 		const writer = writable.getWriter();
 		const running = this.#abort;
+		const revoked = new AbortController();
 		const stopWatching = req.headers.has(BUILT_FOR_SCOPE_HEADER) || req.headers.get('x-substrat-studio-staff') === '1'
 			? undefined
-			: watchTurnStream(this.env, this.#tenant, actor ?? '', running, writer);
+			: watchTurnStream(this.env, this.#tenant, actor ?? '', running, writer, revoked);
 		const enc = new TextEncoder();
 		const emit = (e: BuildEvent): void => {
 			record?.event(e);
@@ -1005,10 +1008,12 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				// A slept container reopens the chat's branch.
 				// A turn that died before committing left its work in the snapshot.
+				revoked.signal.throwIfAborted();
 				const carried = await this.#restoreProject(pair, entry, chat);
 				if (carried) record?.note('work-recovered', `${carried} files restored from the last snapshot`, { files: carried });
 				if (entry.directory === '.') {
 					const head = await sb.exec('git rev-parse HEAD', { cwd: this.#repoRoot(entry) });
+					revoked.signal.throwIfAborted();
 					if (head.exitCode !== 0) await checkedExec(sb, "git -c core.hooksPath=/dev/null -c user.name=Substrat -c user.email=builder@substrat.invalid commit --allow-empty -m 'Project created'", this.#repoRoot(entry));
 				}
 				const projectWs = this.#projectWs(sb, entry.dir);
@@ -1059,6 +1064,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				};
 
 				const runPass = async (text: string, carriedReport?: string): Promise<boolean> => {
+					revoked.signal.throwIfAborted();
 					let assistant = '';
 					let truncated = false;
 					// A continuation opens here too, and its container may not be the last pass's.
@@ -1135,12 +1141,14 @@ export class BuilderAgent extends DurableObject<Env> {
 				};
 
 				const runChecks = async (label: string): Promise<TurnResult> => {
-					const turn = await runTurn(this.#sourceWs(sb, entry), {
+					revoked.signal.throwIfAborted();
+					const turn = await runTurn(this.#sourceWs(turnSandbox(sb, revoked.signal), entry), {
 						verticalDir: entry.directory,
 						message: label,
 						gates: standaloneGates(entry.directory),
 						onGateResult: (result) => emit({ type: 'check', result }),
 					});
+					revoked.signal.throwIfAborted();
 					// A failed model emit leaves the PREVIOUS model.json in the tree, so the
 					// Model tab would go on showing it as current with nothing saying so.
 					const stale = modelEmitWarning(turn.model);
@@ -1149,7 +1157,8 @@ export class BuilderAgent extends DurableObject<Env> {
 					if (turn.commit) {
 						emit({ type: 'commit', sha: turn.commit, summary: `${turn.changedFiles.length} files` });
 						// The commit is durable once pushed to the authoritative repository.
-						await this.#saveSource(pair, entry, chat);
+						await this.#saveSource(pair, entry, chat, revoked.signal);
+						revoked.signal.throwIfAborted();
 						// The SPA's container-free read path — refresh it while the
 						// container is provably awake and at the commit it just made.
 						await this.#saveSnapshot(pair.sb, entry, chat, 'commit');
@@ -1178,6 +1187,10 @@ export class BuilderAgent extends DurableObject<Env> {
 				state.history.push(...transcript);
 				if (signal.aborted) outcome = { kind: 'stopped' };
 			} catch (err) {
+				if (revoked.signal.aborted) {
+					outcome = { kind: 'stopped' };
+					return;
+				}
 				// The record takes the message from this fatal event (record.ts).
 				outcome = { kind: 'error' };
 				emit({ type: 'error', message: turnFailure(err), fatal: true });
