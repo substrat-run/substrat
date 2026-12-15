@@ -130,6 +130,7 @@ function shape(
 export async function listDeploymentsFromCp(
   cp: TenantNarrowedControlPlane,
   history: string = '1',
+  options: { serialFallback?: boolean } = {},
 ): Promise<DeploymentRow[]> {
   if (history === '1') {
     const snapshots = await cp.deploymentSnapshots();
@@ -138,7 +139,7 @@ export async function listDeploymentsFromCp(
     }));
   }
   const owned = await cp.listVerticals();
-  return Promise.all(owned.map(async (v) => {
+  const read = async (v: RawVertical): Promise<DeploymentRow> => {
     if (history === 'all') {
       const [versions, channels] = await Promise.all([cp.listVersions(v.slug), cp.listChannels(v.slug)]);
       const row = shape(v, versions, channels);
@@ -173,7 +174,13 @@ export async function listDeploymentsFromCp(
       versionsTotal: page.versionsTotal ?? versions.length,
       gitRepo: page.gitRepo ?? null,
     };
-  }));
+  };
+  // Across workspaces the caller already runs several teams at once. An older
+  // plane or oversized row must not multiply that fan-out by the app count.
+  if (!options.serialFallback) return Promise.all(owned.map(read));
+  const rows: DeploymentRow[] = [];
+  for (const app of owned) rows.push(await read(app));
+  return rows;
 }
 
 /**
