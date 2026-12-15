@@ -46,7 +46,7 @@ export function withoutProject<T extends Listed>(
  * project from before chats has its keys under its own id, which is its first chat's.
  */
 export function projectStorageKeys(id: string, chatIds: readonly string[] = []): string[] {
-	return [`preparing:${id}`, ...[...new Set([id, ...chatIds])].flatMap(chatStorageKeys)];
+	return [...new Set([id, ...chatIds])].flatMap(chatStorageKeys);
 }
 
 /**

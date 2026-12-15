@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
 import { PNPM_LOCKFILE_REQUIRED } from '@substrat-run/contracts';
-import { turnSandbox } from '../src/studio-access.js';
 import { SourceBuildError } from '../src/problem.js';
 import { assertPnpmLockfile, checkoutBranch, checkoutRepository, mergeIntoBase, repositoryAccess, saveRepository, type ArtifactRepositories } from '../src/repositories.js';
 
@@ -29,32 +28,6 @@ const commit = (root: string, name: string, contents: string) => {
 };
 
 describe('project repositories', () => {
-  it('reopens an interrupted orphan checkout without committing the previous chat’s files', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'orphan-recovery-'));
-    roots.push(root);
-    const remote = join(root, 'remote.git'), work = join(root, 'work');
-    execFileSync('git', ['init', '--bare', '--initial-branch=main', '-q', remote]);
-    const access = { remote, authorization: 'Bearer fixture' };
-    await checkoutBranch(sandbox, access, work, 'builder/a', 'main');
-    commit(work, 'only-a.ts', 'unmerged');
-    await saveRepository(sandbox, access, work, 'builder/a');
-    const revoked = new AbortController();
-    const interrupted = turnSandbox({
-      ...sandbox,
-      async exec(command, options) {
-        const result = await sandbox.exec(command, options);
-        if (command.includes('--orphan') && result.exitCode === 0) revoked.abort();
-        return result;
-      },
-    }, revoked.signal);
-    await expect(checkoutBranch(interrupted, access, work, 'builder/b', 'main')).rejects.toThrow();
-    expect(revoked.signal.aborted).toBe(true);
-    expect(await checkoutBranch(sandbox, access, work, 'builder/b', 'main')).toMatchObject({ fresh: false, from: null });
-    expect(execFileSync('git', ['-C', work, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('');
-    commit(work, 'only-b.ts', 'new chat');
-    expect(execFileSync('git', ['-C', work, 'ls-tree', '--name-only', 'HEAD'], { encoding: 'utf8' }).trim()).toBe('only-b.ts');
-  });
-
   it('reopens saved source, refreshes a clean checkout, and refuses to overwrite a concurrent writer', async () => {
     const root = mkdtempSync(join(tmpdir(), 'project-repository-'));
     roots.push(root);

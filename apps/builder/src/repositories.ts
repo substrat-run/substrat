@@ -41,10 +41,9 @@ export async function repositoryAccess(
   }
 }
 
-// A turn exposes only this bounded Git operation to repository helpers. It can
+// A turn exposes only this Git operation to repository helpers. It can
 // finish credential cleanup and acknowledge an already dispatched push.
 export interface RepositorySandbox extends SandboxLike {
-  removeCredential?(file: string): Promise<void>;
   runRepositoryGit?(access: RepositoryAccess, args: string[], cwd?: string): Promise<string>;
 }
 
@@ -65,8 +64,7 @@ export async function repositoryGit(sb: RepositorySandbox, access: RepositoryAcc
     if (r.exitCode !== 0) throw new SourceBuildError('repository operation failed; check access and whether the branch changed');
     return r.stdout.trim();
   } finally {
-    if (sb.removeCredential) await sb.removeCredential(file);
-    else await sb.exec(`rm -f ${shellQuote(file)}`);
+    await sb.exec(`rm -f ${shellQuote(file)}`);
   }
 }
 
@@ -82,9 +80,7 @@ export async function assertPnpmLockfile(sb: SandboxLike, root: string): Promise
   if (r.exitCode !== 0) throw new SourceBuildError(PNPM_LOCKFILE_REQUIRED);
 }
 
-export async function checkoutRepository(
-  sb: SandboxLike, access: RepositoryAccess, root: string, branch: string, beforeChange?: () => Promise<void>,
-): Promise<void> {
+export async function checkoutRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string): Promise<void> {
   await checkedExec(sb, `git check-ref-format --branch ${shellQuote(branch)}`);
   const probe = await sb.exec(`test -d ${shellQuote(`${root}/.git`)}`);
   if (probe.exitCode === 0) {
@@ -94,25 +90,17 @@ export async function checkoutRepository(
     // changed files, so an interview turn leaves the remote empty. Fetching it would fail.
     const refs = await repositoryGit(sb, access, ['ls-remote', '--heads', access.remote, `refs/heads/${branch}`], root);
     if (!refs) return;
-    await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${branch}`], root);
     const head = await sb.exec('git rev-parse --verify HEAD', { cwd: root });
     if (head.exitCode !== 0) {
       // Another writer initialized the branch since this empty clone was opened.
-      await beforeChange?.();
+      await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${branch}`], root);
       await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
       return;
     }
-    // A rejected editor push leaves a clean tree with a local-only commit.
-    // Only mark the checkout rebuildable when the remote contains that commit.
-    if (await isAncestor(sb, root, 'FETCH_HEAD', 'HEAD')) return;
-    if (!(await isAncestor(sb, root, 'HEAD', 'FETCH_HEAD'))) {
-      throw new SourceBuildError('The local and remote branches have diverged. The local commit was preserved.');
-    }
-    await beforeChange?.();
+    await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${branch}`], root);
     await checkedExec(sb, 'git -c core.hooksPath=/dev/null merge --ff-only FETCH_HEAD', root);
     return;
   }
-  await beforeChange?.();
   await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, root]);
   // A new Artifacts repository has no branch yet. Only an empty repo may initialize one.
   const refs = await checkedExec(sb, 'git for-each-ref --format="%(refname)" refs/remotes', root);
@@ -161,30 +149,27 @@ export async function checkoutBranch(
   branch: string,
   base: string,
   park?: (from: string) => Promise<void>,
-  beforeChange?: () => Promise<void>,
 ): Promise<{ fresh: boolean; from: string | null; fromBase: boolean }> {
   for (const name of [branch, base]) await checkedExec(sb, `git check-ref-format --branch ${shellQuote(name)}`);
   const fresh = (await sb.exec(`test -d ${shellQuote(`${root}/.git`)}`)).exitCode !== 0;
+  if (fresh) await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, root]);
   const current = fresh ? null : (await sb.exec('git symbolic-ref --short -q HEAD', { cwd: root })).stdout.trim() || null;
   if (current === branch) {
-    await checkoutRepository(sb, access, root, branch, beforeChange);
+    await checkoutRepository(sb, access, root, branch);
     return { fresh: false, from: null, fromBase: false };
   }
-  const dirtyChat = current && current.startsWith(CHAT_BRANCH_PREFIX) && (await checkedExec(sb, 'git status --porcelain', root));
-  if (dirtyChat) await park?.(current);
-  // Until parking succeeds, the checkout may be the only copy of the edits.
-  await beforeChange?.();
-  if (fresh) await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, root]);
-  if (dirtyChat) await checkedExec(sb, 'git -c core.hooksPath=/dev/null reset -q --hard && git clean -fdq', root);
+  if (current && (await checkedExec(sb, 'git status --porcelain', root)) && current.startsWith(CHAT_BRANCH_PREFIX)) {
+    await park?.(current);
+    await checkedExec(sb, 'git -c core.hooksPath=/dev/null reset -q --hard && git clean -fdq', root);
+  }
   const start = (await remoteTip(sb, access, root, branch)) ? branch : (await remoteTip(sb, access, root, base)) ? base : null;
   if (start) {
     await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${start}`], root);
     await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
   } else {
-    // Orphan checkout inherits the previous branch's index. Dispatch cleanup
-    // with it so revocation cannot leave those files staged for the new chat.
-    const clear = fresh ? '' : ' && git read-tree --empty && git clean -fdq';
-    await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -q --orphan ${shellQuote(branch)}${clear}`, root);
+    await checkedExec(sb, `git checkout -q --orphan ${shellQuote(branch)}`, root);
+    // An orphan keeps the old branch's files staged; an empty base starts empty.
+    if (!fresh) await checkedExec(sb, 'git read-tree --empty && git clean -fdq', root);
   }
   return { fresh, from: current, fromBase: start !== branch };
 }

@@ -32,7 +32,6 @@ import {
 import {
 	checkModel,
 	ContainerWorkspace,
-	gitPaths,
 	gateReport,
 	modelEmitWarning,
 	runGates,
@@ -45,7 +44,7 @@ import {
 	type TurnResult,
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
-import { beforeDeadline, BUILD_COMMAND_TIMEOUT_MS, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
+import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
 import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
@@ -182,7 +181,7 @@ function sandboxLike(sb: Sandbox, deadline?: number): SandboxLike {
 			return typeof r === 'string' ? r : { content: (r as { content: string }).content };
 		},
 		writeFile: async (path, content) => await bounded(() => sb.writeFile(path, content)),
-		mkdir: async (path, opts) => await bounded(() => sb.mkdir(path, opts)),
+		mkdir: async (path, opts) => await sb.mkdir(path, opts),
 		listFiles: async (path) => {
 			const r = (await sb.listFiles(path)) as unknown;
 			if (Array.isArray(r)) return r as string[];
@@ -503,60 +502,21 @@ export class BuilderAgent extends DurableObject<Env> {
 		return (await pair.sb.exec(`test -d ${shellQuote(`${this.#repoRoot(entry)}/.git`)}`)).exitCode === 0;
 	}
 
-	// Serialize callers so only a previous failed preparation can leave a
-	// marker. A live preparation owns the checkout until it reaches rest.
-	#preparations = new Map<string, Promise<number>>();
-
-	async #restoreProject(entry: ProjectEntry, chat: ChatEntry, checkpoint?: () => Promise<void>): Promise<number> {
-		const prior = this.#preparations.get(entry.id);
-		const prepare = async () => {
-			if (prior) await prior.catch(() => undefined);
-			await checkpoint?.();
-			try {
-				return await this.#prepareWorkspace(entry, chat);
-			} finally {
-				await checkpoint?.();
-			}
-		};
-		const pending = prepare();
-		this.#preparations.set(entry.id, pending);
-		try {
-			return await pending;
-		} finally {
-			if (this.#preparations.get(entry.id) === pending) this.#preparations.delete(entry.id);
-		}
-	}
-
-	// Revocation closes the stream immediately but must not interrupt this
-	// bounded local operation. Only read access is available to preparation.
-	async #prepareWorkspace(entry: ProjectEntry, chat: ChatEntry): Promise<number> {
-		const deadline = Date.now() + BUILD_COMMAND_TIMEOUT_MS;
-		const access = await beforeDeadline(deadline, () => this.#access(entry, 'read', this.#tenant));
-		const { raw } = this.#sandboxPair(entry);
-		const sb = {
-			...sandboxLike(raw, deadline),
-			// A fetch can exhaust the preparation budget. Always give its
-			// credential cleanup a separate, short command budget.
-			removeCredential: async (file: string) => {
-				await checkedExec(sandboxLike(raw, Date.now() + 5000), `rm -f ${shellQuote(file)}`);
-			},
-		};
+	/**
+	 * The repository on the sandbox's disk, and on a fresh checkout any uncommitted work the
+	 * last container took with it. Every route that reaches the sandbox comes through here, so
+	 * this is the one place that sees the loss: the next caller finds a repository. Returns how
+	 * many files that work changed.
+	 */
+	async #restoreProject(pair: { sb: SandboxLike; raw: Sandbox }, entry: ProjectEntry, chat: ChatEntry): Promise<number> {
 		const root = this.#repoRoot(entry);
-		const key = `preparing:${entry.id}`;
-		const rebuild = await this.ctx.storage.get(key);
-		if (rebuild) {
-			// A crash can leave any branch or a half-written tree. Never park
-			// that tree over a good snapshot or trust its index on retry.
-			if (!/^[a-zA-Z0-9_-]+$/.test(entry.id)) throw new SourceBuildError('Invalid project directory.');
-			await checkedExec(sb, `rm -rf -- ${shellQuote(root)}`);
-		}
-		const { fresh, from, fromBase } = await checkoutBranch(sb, access, root, chat.branch, entry.repository.branch, async (branch) => {
+		// One checkout per project, on the current chat's branch. The chat it leaves keeps its
+		// unfinished work in its own snapshot, put back below when that chat is next opened.
+		const { fresh, from, fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant), root, chat.branch, entry.repository.branch, async (branch) => {
 			const left = entry.chats?.find((c) => c.branch === branch);
-			if (left && !(await this.#saveSnapshot(sb, entry, left, 'work'))) {
-				throw new SourceBuildError('Could not save the current chat before switching branches.');
-			}
-		}, () => this.ctx.storage.put(key, true));
-		const head = await sb.exec('git rev-parse --verify HEAD', { cwd: root });
+			if (left) await this.#saveSnapshot(pair.sb, entry, left, 'work');
+		});
+		const head = await pair.sb.exec('git rev-parse --verify HEAD', { cwd: root });
 		const at = head.exitCode === 0 ? head.stdout.trim() : null;
 		if (at && (chat.revision !== at || (fromBase && chat.startRevision !== at))) {
 			chat.revision = at;
@@ -564,9 +524,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			await this.#putEntry(entry);
 		}
 		const work = fresh || from !== null ? workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat))) : null;
-		const restored = work ? await restoreWork(this.#sourceWs(sb, entry), entry.directory, work) : 0;
-		await this.ctx.storage.delete(key);
-		return restored;
+		return work ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
 	}
 
 	/** Push the chat's commit to the chat's branch — never the base (chats.ts). */
@@ -591,20 +549,11 @@ export class BuilderAgent extends DurableObject<Env> {
 	async #saveSnapshot(sb: SandboxLike, entry: ProjectEntry, chat: ChatEntry, kind: 'work' | 'commit' | 'fill', revoked?: AbortSignal): Promise<boolean> {
 		const key = this.#snapshotKey(chat);
 		try {
-			const ws = this.#sourceWs(sb, entry);
-			const snap = await snapshotWorkspace(ws, entry.directory);
-			// A tracked deletion also fails the snapshot read. Only confirmed
-			// deletions should be restored as absent rather than skipped.
-			let skipped = snap.skipped;
-			if (kind === 'work' && skipped.length) {
-				const prefix = entry.directory === '.' ? '' : entry.directory + '/';
-				const deleted = new Set(await gitPaths(ws, `-d -- ${shellQuote(entry.directory)}`, '.'));
-				skipped = skipped.filter((path) => !deleted.has(prefix + path));
-			}
+			const snap = await snapshotWorkspace(this.#sourceWs(sb, entry), entry.directory);
 			// A turn may have stored its work while this one was reading the tree.
 			if (kind === 'fill' && (await this.ctx.storage.get(key))) return true;
 			revoked?.throwIfAborted();
-			await this.ctx.storage.put(key, JSON.stringify({ dir: entry.dir, generatedAt: new Date().toISOString(), work: kind === 'work', ...snap, skipped }));
+			await this.ctx.storage.put(key, JSON.stringify({ dir: entry.dir, generatedAt: new Date().toISOString(), work: kind === 'work', ...snap }));
 			return true;
 		} catch (err) {
 			revoked?.throwIfAborted();
@@ -1044,6 +993,16 @@ export class BuilderAgent extends DurableObject<Env> {
 			await stopWatching?.checkNow();
 			revoked.signal.throwIfAborted();
 		};
+		// Revocation closes the stream immediately. Let local preparation
+		// finish switching and restoring the tree before stopping the turn.
+		const prepare = async () => {
+			await checkpoint();
+			try {
+				return await this.#restoreProject(this.#sandboxPair(entry), entry, chat);
+			} finally {
+				await checkpoint();
+			}
+		};
 		const enc = new TextEncoder();
 		const emit = (e: BuildEvent): void => {
 			record?.event(e);
@@ -1082,7 +1041,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 				// A slept container reopens the chat's branch.
 				// A turn that died before committing left its work in the snapshot.
-				const carried = await step(() => this.#restoreProject(entry, chat, checkpoint));
+				const carried = await prepare();
 				if (carried) record?.note('work-recovered', `${carried} files restored from the last snapshot`, { files: carried });
 				if (entry.directory === '.') {
 					const head = await sb.exec('git rev-parse HEAD', { cwd: this.#repoRoot(entry) });
@@ -1143,7 +1102,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					let assistant = '';
 					let truncated = false;
 					// A continuation opens here too, and its container may not be the last pass's.
-					const recovered = (await this.#hasRepository(pair, entry)) ? 0 : await step(() => this.#restoreProject(entry, chat, checkpoint));
+					const recovered = (await this.#hasRepository(pair, entry)) ? 0 : await prepare();
 					if (recovered) {
 						record?.note('work-recovered', `${recovered} files restored from the last snapshot`, { files: recovered });
 						emit({ type: 'workspace-updated' });
@@ -1508,7 +1467,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					// GitHub project that has not had a studio turn yet. A preview runs the chat's
 					// commit; a release builds the base's, which only a merge moves.
 					const pair = this.#sandboxPair(entry);
-					await this.#restoreProject(entry, chat);
+					await this.#restoreProject(pair, entry, chat);
 					const baseRevision = await remoteTip(pair.sb, await this.#access(entry, 'read', this.#tenant), this.#repoRoot(entry), entry.repository.branch);
 					return json(200, { ...entry, revision: chat.revision, baseRevision });
 				} finally { this.#releaseStudio(); }
@@ -1570,7 +1529,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			case 'POST /api/gates': {
 				const { entry, chat } = await this.#current();
 				const pair = this.#sandboxPair(entry);
-				await this.#restoreProject(entry, chat);
+				await this.#restoreProject(pair, entry, chat);
 				// Source checkout already established the repository boundary.
 				return json(200, await runGates(this.#sourceWs(pair.sb, entry), entry.directory, standaloneGates(entry.directory)));
 			}
@@ -1588,7 +1547,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					});
 				}
 				const pair = this.#sandboxPair(entry);
-				await this.#restoreProject(entry, chat);
+				await this.#restoreProject(pair, entry, chat);
 				const probe = await pair.sb.exec(`test -d ${JSON.stringify(`${this.#repoRoot(entry)}/.git`)}`);
 				if (probe.exitCode !== 0) return refuse(404, 'no snapshot yet');
 				await this.#saveSnapshot(pair.sb, entry, chat, 'fill');
@@ -1605,7 +1564,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const rel = underProject(path, entry.dir);
 				if (rel === null) return refuse(403, `reads are limited to ${entry.dir}/`);
 				const pair = this.#sandboxPair(entry);
-				await this.#restoreProject(entry, chat);
+				await this.#restoreProject(pair, entry, chat);
 				// Through the PROJECT-rooted workspace, so the read is confined twice. NOTE
 				// the asymmetry with the local server: `ContainerWorkspace.resolveWithin` is
 				// purely lexical — the files live in the container, so it cannot realpath the
@@ -1620,14 +1579,11 @@ export class BuilderAgent extends DurableObject<Env> {
 				}
 			}
 			case 'GET /api/file': {
-				const { entry, chat } = await this.#current();
+				const { entry } = await this.#current();
 				const path = url.searchParams.get('path');
 				if (!path) return refuse(400, 'path required');
 				const rel = underProject(path, entry.dir);
 				if (rel === null) return refuse(403, `reads are limited to ${entry.dir}/`);
-				if (this.#preparations.has(entry.id) || await this.ctx.storage.get(`preparing:${entry.id}`)) {
-					await this.#restoreProject(entry, chat);
-				}
 				try {
 					return json(200, {
 						path,
@@ -1661,7 +1617,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				this.#occupy(`saving a file in project "${entry.name}"`);
 				try {
 					const pair = this.#sandboxPair(entry);
-					await this.#restoreProject(entry, chat);
+					await this.#restoreProject(pair, entry, chat);
 					await this.#projectWs(pair.sb, entry.dir).writeFile(rel, content);
 					const sourcePath = entry.directory === '.' ? rel : `${entry.directory}/${rel}`;
 					await checkedExec(pair.sb, `git -c core.hooksPath=/dev/null add -- ${shellQuote(sourcePath)} && git -c core.hooksPath=/dev/null -c user.name=Substrat -c user.email=builder@substrat.invalid commit --allow-empty -m 'Save source'`, this.#repoRoot(entry));
@@ -1827,7 +1783,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				this.#occupy(`merging "${chat.title}" into ${entry.repository.branch} in project "${entry.name}"`);
 				try {
 					const pair = this.#sandboxPair(entry);
-					await this.#restoreProject(entry, chat);
+					await this.#restoreProject(pair, entry, chat);
 					if (chatStatus(chat) === 'empty') return refuse(409, 'this chat has no commits to merge yet');
 					const result = await mergeIntoBase(
 						pair.sb,
