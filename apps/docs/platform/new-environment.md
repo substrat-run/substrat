@@ -80,7 +80,7 @@ its id into the env file as `CF_SAAS_ZONE_ID`.
 | `app.substrat.net` / `app-test.substrat.net` | `substrat-dashboard[-test]` | the customer dashboard; also where provider consent rounds and the GitHub App land | `apps/dashboard/wrangler.jsonc` `routes` (custom domain) |
 | `builder.substrat.net` / none | `substrat-builder[-test]` | the builder studio. The test block declares no route and serves on its `workers.dev` URL | `apps/builder/wrangler.jsonc` `routes`, `env.test.workers_dev` |
 | `id.substrat.net` / `id-test.substrat.net` | `substrat-social-relay[-test]` | the platform's sign-in relay: one OAuth client per upstream (Google, GitHub, Apple) | `apps/social-relay/wrangler.jsonc` `routes` (custom domain) |
-| `*.global.substrat.run/*` / `*.global.test.substrat.run/*` | `substrat-router[-test]` | tenant platform hostnames, `<label>.global[.test].substrat.run`. A zone route: it needs a proxied DNS record and an advanced certificate, both created by step 2 | `apps/router/wrangler.jsonc` `routes` (zone route) |
+| `*.global.substrat.run/*` / `*.global.test.substrat.run/*` | `substrat-router[-test]` | tenant platform hostnames, `<label>.global[.test].substrat.run`. A zone route: it needs a proxied DNS record and an advanced certificate, both created by step 2. The dashboard and the control plane mint these names under `PLATFORM_HOSTNAME_DOMAIN` (`test.substrat.run` on TEST), or the first of `PLATFORM_BASE_DOMAINS` when it is unset | `apps/router/wrangler.jsonc` `routes` (zone route); `PLATFORM_HOSTNAME_DOMAIN` in the dashboard's and control plane's `vars` |
 | `*/*` on the SaaS zone, prod only | `substrat-router` | the Cloudflare for SaaS leg: a custom hostname reaches the worker only through this catch-all | `apps/router/wrangler.jsonc` `routes` |
 | `auth.substrat.net` / `auth-test.substrat.net` | none of the platform's own: an Auth Server app on the platform | the platform's OIDC issuer (see [section 3](#_3-sign-in-for-the-console-dashboard-and-builder)) | `OIDC_ISSUER` in `secrets/platform.<env>.env` |
 | `in.substrat.run` / `in-test.substrat.run` | `substrat-control-plane[-test]` (its `email()` handler) | inbound mail for scopes' mail-in addresses | `MAIL_IN_DOMAIN` in `apps/control-plane/wrangler.jsonc` `vars` |
@@ -322,9 +322,11 @@ URLs, from the dashboard's routes in `apps/dashboard/src/worker.ts`: the setup c
 
 **Permissions are not listed in one place in the repo.** What the code names:
 `contents: write`, `workflows` and `secrets` for one-click CI setup (`apps/dashboard/src/github.ts`),
-`pull_request` deliveries for previews (`apps/dashboard/src/github-webhook.ts`), and `Checks:
-write` for build check runs, which are off by default. An installation approved before a
-permission was added must be re-approved; the dashboard says so when GitHub refuses.
+`pull_request` deliveries for previews (`apps/dashboard/src/github-webhook.ts`), `Checks:
+write` for build check runs, which are off by default, and `push` and `check_run` deliveries for
+building on push and re-running a failed check (`apps/dashboard/src/github-build-deliveries.ts`),
+which the dashboard ignores until its `GITHUB_PUSH_BUILDS` var is `on`. An installation approved
+before a permission was added must be re-approved; the dashboard says so when GitHub refuses.
 
 The social relay's GitHub sign-in is a separate **OAuth App**, under `RELAY_GITHUB_*`, with the
 callback `https://<relay host>/github/callback`. Each relay provider is optional.

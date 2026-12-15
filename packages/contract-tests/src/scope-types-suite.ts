@@ -41,6 +41,10 @@ async function provisioned(host: ScopeHost, t: TenantId, type?: string, parent?:
   return s;
 }
 
+/** The host's `scopeTypeHasRole` (#2993): not on `ScopeHost`, which a vertical's door asks it through. */
+const typeHasRole = (host: ScopeHost) => (scope: ScopeId, role: string) =>
+  (host as unknown as { scopeTypeHasRole(scope: ScopeId, role: string): Promise<boolean> }).scopeTypeHasRole(scope, role);
+
 const modulesApplied = async (host: ScopeHost, t: TenantId, s: ScopeId) =>
   [...new Set((await host.admin.scopeAppliedMigrations(staff, t, s)).map((m) => m.moduleId))].filter((id) => id.startsWith('@test/scope-type-')).sort();
 
@@ -129,6 +133,9 @@ export function scopeTypesContractSuite(adapterName: string, makeFixture: () => 
       await expect(seat(state.record, 'scope-type-custom')).resolves.toBeUndefined();
       // The person's door asks the same question.
       await expect(state.host.canAssign(state.t, state.record, someone, SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
+      // Asked without seating (a vertical's service accounts are seated only in the roles a scope has).
+      const asked = [[state.home, SCOPE_TYPE_RECORD_ROLE], [state.record, SCOPE_TYPE_CLINIC_ROLE], [state.home, SCOPE_TYPE_CLINIC_ROLE], [state.record, 'scope-type-custom']] as const;
+      expect(await Promise.all(asked.map(([scope, role]) => typeHasRole(state.host)(scope, role)))).toEqual([false, false, true, true]);
     });
 
     it("gives a copy its source's type, so the copy runs the modules its tables belong to", async () => {
@@ -176,6 +183,8 @@ export function untypedScopeTypeContractSuite(adapterName: string, makeFixture: 
       ).rejects.toMatchObject({ code: 'validation_failed' });
       const listed = await state.host.admin.listScopes(staff, { tenantId: state.t });
       expect(listed.map((x) => x.id)).not.toContain(s);
+      // Every role exists on every scope of a host with no types.
+      expect(await typeHasRole(state.host)(home, 'scope-type-custom')).toBe(true);
     });
   });
 }

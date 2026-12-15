@@ -1,5 +1,182 @@
 # @substrat-run/control-plane-api
 
+## 0.267.0
+
+### Minor Changes
+
+- fca8335: Allow staff to register regional credentials once in the console and store them encrypted in the control plane.
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/kernel@0.267.0
+
+## 0.266.0
+
+### Minor Changes
+
+- c721713: List the newest and channel versions per app with a total and the latest Git repository. Use `substrat dashboard deployments --versions all` for full history or pass a recent version count.
+- 864118e: Add fleet region registration and app placement contracts and staff client methods.
+- 8631549: Expose the existing Signature V4 signer for bucket requests and add a staff client method for publishing signed regional builds.
+- 8597299: Add authenticated region health probes and a staff client method for checking regional router and directory readiness.
+- ba7cf2d: Support authenticated region-local delivery of instance configuration through the existing configure route.
+
+### Patch Changes
+
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+
+## 0.265.0
+
+### Patch Changes
+
+- cd1a6f4: `HostAdmin.endImpersonation` takes the session's tenant (K-68): named, the hosted directory reads the session where that tenant's records are kept, and a session of another tenant is unknown. The dev connector paths name their connection's tenant on a bind, a sweep and a dispatch's recorded calls.
+- 2969d4f: The events lake always carries each event's trace id, and a trace read always looks for a trace's events there: the setting that turned it on while the lake's stream was recreated is gone.
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/contracts@0.259.0
+
+## 0.264.0
+
+### Minor Changes
+
+- 06cd0d2: The staff client gives a person one of a team's roles and takes it back (`assignRole`, `unassignRole`), over the audited role-assignment routes.
+- 23d3fd9: A push answers with a warning when its bundle is older than what the control plane's settings ask of it: its scope drains still ask with the shared credential while the platform gives the drain binding (an `@substrat-run/adapter-cloudflare` before 0.260), or it keeps no nonces where the signed wire is live (before 0.163). The push still succeeds; the CLI prints each warning.
+- 3b24792: Every delivery of `substrat:auth` records the sign-in it delivered: there is no setting for it any more. `createControlPlaneApi`, `ManagedTenantDeps` and `StudioInstallDeps` lose the optional `recordSignIns`; a host that implements no `recordScopeSignIn` records nothing, as before (K-67, #3567).
+
+### Patch Changes
+
+- 1d8617a: `substrat serve` fulfils `provision-child`: the child scope is provisioned under the dev node, kept across restarts and drained; the rules it shares with the control plane's drain move to `@substrat-run/contracts`.
+
+  A child's id is reserved for its parent and slug before the entry is asked, the child types the home type declares are judged before anything is written (`childTypeRefusal`, shared with the kernel), and a child is recorded before its request settles `done`.
+
+- 381f576: A clean-room preview's hostname is minted under `platformHostnameDomain` when the control plane names one, as provisioning's is.
+- fd6e7a2: The up-calls a wire record lists no longer read the container passes module. A pass runs in a container that reaches only its door, and one importing the contracts root listed every up-call family, the drain prompt included, so the push warned about an old adapter that was not there.
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [1d8617a]
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/contracts@0.258.0
+
+## 0.263.0
+
+### Minor Changes
+
+- e9227d4: The staff client reads the platform's mail over the last 24 hours against its daily quota (`readMailQuota`), and the console's Observability page shows it as a "Platform mail" card.
+- 60d1432: An upload can bind the platform's egress gate, with the app, the version and that version's declared outbound hosts as the binding's props.
+- 1b7ac14: Each tenant's app can have a daily share of the platform's mail quota (`PLATFORM_MAIL_APP_SHARE`), so one app's batch waits for tomorrow instead of using the day up for every other app (#4374). Over its share, an app's mail waits as for a spent quota. The senders behind `send-email` and `connect-link-send` are told whose tenant the mail is for. Off until the setting names a share.
+- 6114b0b: The control plane's `VERTICAL_READ_SIGNALS` (`all`, or exact app IDs) makes the uploader bind `SUBSTRAT_READ_SIGNALS=on` on the named apps' scripts, so their scopes open the signal socket. Unset binds nothing (#4361 row 6). The kernel exports the binding's name and value.
+- 817a1f5: The staff re-wrap also reaches every version's own script a live scope runs on: it uploads the version again onto that script, in place and with no migration, with values of its own in place of the shared ones.
+- 49ab03a: D-94: archiving a plugin built for a scope turns its sign-in client off at the tenant's auth-servers, and restoring it turns it on again. `PATCH /internal/managed-client` pauses and resumes a client the platform registered: paused, it signs nobody in, its tokens are gone and no account page lists the app. The archive happens first; when an auth-server cannot be told the route answers 502, and the same request repeated finishes it.
+- e4bda66: `WIRE_CREDENTIAL_WITHDRAW` reaches every upload of an app it names, not only its serving script: a version's own script at its push and an environment's script at its serve hold values of their own too.
+
+### Patch Changes
+
+- 87aaf44: A keyed connector's write-back dispatch reads its binding naming the asking scope's tenant, and answers another tenant's connection with the same final refusal as an unbound one.
+- 3e69f72: A scope whose whole batch of events the lake refused now ships the events behind them, and an event too large for one request is refused and counted instead of stopping its scope. The refused events stay in the outbox, unstamped. `readUndrainedEvents` takes an optional `offset` and says where it started.
+- 31df219: `appDependenciesOf` is the one reader of what an app depends on (D-89): the apps it calls, where it takes its people from, the events it consumes, who may act for a person in it and the capabilities it needs, read the same whether the app wrote `dependencies` or the declarations it replaces. `callsOfManifestJson` and `peopleOfManifestJson` read through it.
+- fe62bde: Where `SUBSTRAT_CADENCE_DUE=alarm` puts a scope's due work on its own alarm, the sweeper's pass now leaves the scope's executor retries to that alarm too, and drains first attempts only. The alarm is armed for each retry as it is written, and runs it through the vertical's own host. `drainDue` takes `{ alarmRunsRetries }` for that; a host or sweeper older than it drains every retry, as before.
+- f370abb: Where `SUBSTRAT_CADENCE_DUE=alarm` puts a scope's due work on its own alarm, the sweeper's pass now leaves the scope's freshness checks to that alarm too. The alarm records a verdict when a window lapses or the heartbeat is due, and a commit wakes it when a type it last judged stale may be fresh again. `checkFreshness` takes `{ alarmRunsFreshness }` for that; a host or sweeper older than it judges every pass, as before.
+- 5e57633: A scope arms its own due alarm when it is provisioned or reconciled, rather than at its sweeper's first pass, where the bundle registers the vertical's own host and the sweeper says it leaves that work to scopes (`leavesDueWorkToScopes`). The platform's supplied sweeper carries the new answer.
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [882e9e1]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [49ab03a]
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/kernel@0.263.0
+
+## 0.262.0
+
+### Minor Changes
+
+- 244f40a: D-94: a person an app lets build for a scope confirms the install of a plugin built for it (`studioInstallFor`, `ControlPlaneClient.studioInstall`). The app is asked again on every call. The confirmation names the digests of the version's install review and of the promote review over the version it replaces, and the entitlement keys the plugin needs that the tenant does not hold, and anything else answers the review again. It adds the plugin's own name and none of those: an install that needs one the tenant lacks is refused until the workspace's owner adds it. The own name counts as one of them when an engine, or another app the tenant can install or runs, goes by it (`ownNameEntitlement`). A plugin the tenant suspended or archived is refused until the tenant turns it on or installs it again. Each step is a request to the control plane's own route as the tenant holding the scope, and each install is written to that tenant's admin log first (`confirmStudioInstall`).
+- 244f40a: D-94: a plugin a store owner installs from the studio gets a default hostname and a sign-in at the auth-server its store signs in at. `POST /internal/managed-client` takes an optional `place`, which lists the app beside its tenant's other places in the same transaction as its client, and a later delivery of the tenant's set leaves it listed. `studioInstall` answers `hostname` and `signsIn`. The reap of a plugin built for a scope removes its client and place at the tenant's own auth-servers too.
+- 028d439: D-94: a person an app lets build for one scope gets a studio workspace of that scope's own. An allowed answer to `studioBuilder` carries `place`: the tenant holding the scope, the app serving it, and the contracts it offers, which are all a plugin built there may use.
+
+### Patch Changes
+
+- 99199b7: In `dual`, a platform call whose envelope verified and that only lacks a nonce store reaches the app as a proven call, with the app's own credential value, instead of as it came. An app holding values of its own and no registered scope host is no longer refused its provision, configure and lifecycle calls.
+- 7fbd5f8: The kept-copy routes answer a script the dispatch namespace no longer holds with a 404 problem instead of an unhandled 502.
+- 7aee94d: A promote made right after its push no longer fails with "WfP content read failed (404)": the read of the version's stored bundle is tried again for up to 90 seconds while Cloudflare settles the script the push just wrote.
+- e9d0590: An app is given credential values of its own only when the envelope alone can prove every call into it: its scope host keeps nonces and its entry binds streamed uploads. An app without them keeps the shared values, and the re-wrap leaves it for a push.
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+- Updated dependencies [028d439]
+  - @substrat-run/kernel@0.262.0
+  - @substrat-run/contracts@0.256.0
+  - @substrat-run/control-plane-client@0.19.0
+
+## 0.261.0
+
+### Minor Changes
+
+- 59da625: A schedule with a fixed cadence can run from its scope's own alarm instead of the scope sweeper's pass. Off by default.
+- 75c84cd: D-84 as D-94 amends it: a peer binding made for a contract may name a child scope of the target app, while the child's parent is a live install, and a peer call then reaches that child. A call by name and a binding made for no contract never do. `contractBindingPlan` offers a child scope as a host to a plugin alone, and archiving a parent is refused while an install is bound to one of its children. A plugin that takes its people from an app is refused a child scope of that app as its host, since the app answers for its people in its home scope only. The dashboard's install form offers the home scope alone, so adding a child scope changes no install.
+- 38662bd: A promote that changes the database of a private app copies every install before the new code is served, and is refused with nothing changed when a copy fails. `substrat promote … --without-copy` (`acknowledge.withoutCopy`) releases it without one, and is recorded. The copy is a backup the platform deletes after 30 days; `promoteVersion` takes `judgeOnly` (K-79).
+- b2e6275: `devConnectorPlatform` takes `platform`: a local run connects, binds, sweeps and dispatches the platform's own connectors (Planima, WooCommerce, Scrive) through the control plane's drivers, answered by a mock or a recording and never by the provider.
+- 22a9c68: A contract may offer an entity other apps keep copies of: the list a copy starts from and the events that carry it on. An install whose use does not say that it handles a merge and an erasure is refused (K-75).
+- b2e6275: A named environment holds a scrubbed recording of a connector's calls, one per provider (D-93): `substrat environment connector-recording <name> <provider> <file>`, `HostAdmin.setEnvironmentConnectorRecording`, `PUT`/`DELETE /verticals/:slug/environments/:name/connector-recordings/:provider`. Production holds none. What answers from one is a separate choice.
+- b2e6275: A named environment's connector calls can be answered from its recordings instead of the provider (D-93): `substrat environment effects <name> recorded-connections`. Nothing is sent, and a request with no recorded answer is refused. Off until the control plane switches it on.
+- bd96d2b: A script moves to `signed-only` on its own counts: one app's refusals or faults hold that app, not the fleet. The counts are read by the hour, so a day or a week is exact, and the version must have run for the whole window, which no schedule of the app may be slower than.
+- 91068a5: A queued call to another app reports back: when it ends, the platform writes `peer-call.done` or `peer-call.refused` into the scope that asked, so a consumer can act on it without polling (D-90).
+- 7176ba5: The platform's own workers can call each other over a binding that names the caller, with no shared credential. `SocialRelayOptions` takes a `door`, and `platformSecret` is optional.
+- 29a4cf1: The dashboard shows an installed plugin under the app it is bound to, in the app list and on both apps' pages. The control plane answers a tenant's plugins with their hosts (`GET /tenants/:tenantId/plugin-hosts`).
+- 47e9645: An install that no version ask reaches (no receipt yet, or one that left something open) can be reconciled from its tenant's alarm instead of the scheduled pass. Off by default.
+- 95b850d: D-94: an app built for one scope (`builtForScope`) binds to that scope only. `contractBindingPlan` takes the app's `builtForScope` as a required third argument and refuses another host with `built_for_another_scope`, and every peer-binding write refuses to make, move or clear such an app's binding to any other scope.
+- 2eedf53: D-94: reaping a scope deletes the studio workspace kept for the people its app let build there: the source and its repositories, the sandboxes and the chats. It is the last step before the directory ends the scope, after the scope can no longer be restored. While a turn or a build runs in the workspace, or the studio cannot be reached, the reap is refused before it backs up or wipes anything. A scope nobody was ever let in to build for has no workspace, and is reaped without asking the studio. A reap asked again with a backup after an earlier try was cut short still takes no second one, and its refusal now names the backup the earlier try stored. The dashboard's Delete and Retire then finish with that backup instead of failing.
+- bd96d2b: The wire-key walk and readiness report cover live scripts only, and now include named environments and earlier majors.
+
+### Patch Changes
+
+- 1bf98cb: Every signed call the control plane makes to a deployment names the tenant and scope it is for, so each one that changes state can be verified on its signature alone.
+- 139c10c: A platform call waits up to five seconds for a scope's replay store instead of one, so a scope busy with its own work no longer fails the call.
+- 7b4f0dc: The copy taken before a promote that changes the database refuses an empty backup again with its 409.
+- dedb9ef: Storing a connection of its own on a named environment now reaches the environment's scope. An app that keeps an owner record has none for an environment, so the delivery was refused and the scope kept sealing to production's key. An install without an owner record is refused as before. Update the app's packages and push the environment again to receive it.
+- d34a5e0: A row that does not fit a column of the lake's stream stays in the outbox and is counted, and the rows around it ship. The stream dropped it without an error, and it was then marked as shipped. A lake sink may answer `refused`: the rows it left out of the batch.
+- a595ebf: The texts about a team with no card say that running apps serve up to the limit, and that paused apps resume within about five minutes of a card being added.
+- Updated dependencies [59da625]
+- Updated dependencies [75c84cd]
+- Updated dependencies [38662bd]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [b2e6275]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [2eedf53]
+- Updated dependencies [7b57e9a]
+  - @substrat-run/kernel@0.261.0
+  - @substrat-run/contracts@0.255.0
+  - @substrat-run/control-plane-client@0.18.0
+
 ## 0.260.0
 
 ### Minor Changes

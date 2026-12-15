@@ -117,7 +117,7 @@ describe('#1572: a directory DO carrying the (request_id, unit) index', () => {
 
   it('then keeps a schedule and a freshness row of one batch on one unit — and still refuses a true duplicate', async () => {
     const stub = await legacyDirectory();
-    const counts = await runInDurableObject(stub, (_instance, state) => {
+    const counts = await runInDurableObject(stub, async (_instance, state) => {
       const cp = new ControlPlaneDO(state, env);
       const unit = 'scope-1:orders.placed';
       const request_id = '01JUPGRADEDINTENTAAAAAAAAA';
@@ -125,19 +125,19 @@ describe('#1572: a directory DO carrying the (request_id, unit) index', () => {
         cp.recordSweepRun(row({ kind: 'schedule', unit, outcome: 'skipped', operation: 'orders.placed', request_id }));
       const freshness = () =>
         cp.recordSweepRun(row({ kind: 'freshness', unit, outcome: 'failed', event_type: 'orders.placed', request_id }));
-      schedule();
-      freshness();
-      const kinds = cp.listSweepRuns({ unit }).map((r) => r.kind).sort();
+      await schedule();
+      await freshness();
+      const kinds = (await cp.listSweepRuns({ unit })).map((r) => r.kind).sort();
       // The positive twin, on the migrated index — including a row the OLD index let in.
-      schedule();
-      freshness();
-      cp.recordSweepRun(
+      await schedule();
+      await freshness();
+      await cp.recordSweepRun(
         row({ kind: 'schedule', unit: 'scope-1:acme/tick', outcome: 'ok', request_id: '01JLEGACYINTENTAAAAAAAAAAA' }),
       );
       return {
         kinds,
-        afterReplay: cp.listSweepRuns({ unit }).length,
-        legacyUnit: cp.listSweepRuns({ unit: 'scope-1:acme/tick' }).length,
+        afterReplay: (await cp.listSweepRuns({ unit })).length,
+        legacyUnit: (await cp.listSweepRuns({ unit: 'scope-1:acme/tick' })).length,
       };
     });
     expect(counts.kinds).toEqual(['freshness', 'schedule']);
@@ -147,9 +147,9 @@ describe('#1572: a directory DO carrying the (request_id, unit) index', () => {
 
   it('stores an unsupported connector outcome without a failure row', async () => {
     const stub = await legacyDirectory();
-    const saved = await runInDurableObject(stub, (_instance, state) => {
+    const saved = await runInDurableObject(stub, async (_instance, state) => {
       const cp = new ControlPlaneDO(state, env);
-      cp.recordSweepRun(row({ kind: 'connector', unit: 'invoice-connection', outcome: 'unsupported', error: 'invoice sweep unavailable' }));
+      await cp.recordSweepRun(row({ kind: 'connector', unit: 'invoice-connection', outcome: 'unsupported', error: 'invoice sweep unavailable' }));
       return cp.listSweepRuns({ kind: 'connector', unit: 'invoice-connection' });
     });
     expect(saved).toEqual([expect.objectContaining({ outcome: 'unsupported', error: 'invoice sweep unavailable' })]);
@@ -175,7 +175,7 @@ describe('#1840: a directory DO whose sweep-run table predates platform_requests
 
   it('gains the column on construction, keeps old rows, and is a no-op on the construction after', async () => {
     const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`sweep-totals-${ulid()}`));
-    const seen = await runInDurableObject(stub, (_instance, state) => {
+    const seen = await runInDurableObject(stub, async (_instance, state) => {
       state.storage.sql.exec('ALTER TABLE _substrat_sweep_runs DROP COLUMN platform_requests');
       state.storage.sql.exec(
         "INSERT INTO _substrat_sweep_runs (id, kind, unit, outcome, at) VALUES ('01JOLDROWAAAAAAAAAAAAAAAAA', 'connector', 'conn-1', 'ok', '2099-01-01T00:00:00.000Z')",
@@ -188,12 +188,12 @@ describe('#1840: a directory DO whose sweep-run table predates platform_requests
         constructions.push(hasColumn(state));
       }
       const totals = { scopes: 1, drained: 2, done: 1, failed: 0, pending: 1, skipped: 0, unreachable: 0, unsettleable: 0 };
-      cp.recordSweepRun(row({ kind: 'platform-request', unit: 'fleet', outcome: 'ok', platform_requests: JSON.stringify(totals) }));
+      await cp.recordSweepRun(row({ kind: 'platform-request', unit: 'fleet', outcome: 'ok', platform_requests: JSON.stringify(totals) }));
       return {
         staged,
         constructions,
-        old: cp.listSweepRuns({ unit: 'conn-1' })[0]?.platformRequests,
-        written: cp.listSweepRuns({ kind: 'platform-request', unit: 'fleet', limit: 1 })[0]?.platformRequests,
+        old: (await cp.listSweepRuns({ unit: 'conn-1' }))[0]?.platformRequests,
+        written: (await cp.listSweepRuns({ kind: 'platform-request', unit: 'fleet', limit: 1 }))[0]?.platformRequests,
         totals,
       };
     });
@@ -217,7 +217,7 @@ describe('a directory DO whose _substrat_sweep_runs predates request_id', () => 
 
   it('constructs, gains the column and the index, and keeps its rows', async () => {
     const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`sweep-precolumn-${ulid()}`));
-    const seen = await runInDurableObject(stub, (_instance, state) => {
+    const seen = await runInDurableObject(stub, async (_instance, state) => {
       const sql = state.storage.sql;
       // The table as it stood before #1262: no request_id, event_type, observed_at or platform_requests.
       sql.exec('DROP TABLE _substrat_sweep_runs');

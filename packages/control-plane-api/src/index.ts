@@ -110,7 +110,7 @@ export {
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
 export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
-export { scopeBuildRefusal } from './scope-build.js';
+export { reapedWorkspaceOf, scopeBuildRefusal } from './scope-build.js';
 export type {
   PlatformActorAuth,
   StaffIdentity,
@@ -136,7 +136,7 @@ export {
   isScopeNotHeld,
   notHeldIsBenign,
 } from './vertical-client.js';
-export { platformSignedFetch, type PlatformWireSettings } from './platform-wire.js';
+export { platformSignedFetch, type ClientScope, type PlatformWireSettings } from './platform-wire.js';
 export {
   advanceCopyJob,
   copyJobId,
@@ -218,6 +218,7 @@ export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-s
 export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
+  pauseManagedSignIn,
   removeManagedSignIn,
   unlistManagedTenant,
   ManagedSignInIncomplete,
@@ -225,6 +226,7 @@ export {
   type ManagedSignInOutcome,
 } from './managed-sign-in.js';
 export { studioSignInFor, STUDIO_SIGN_IN_ANCESTORS_MAX, type StudioSignIn, type StudioSignInDeps } from './studio-sign-in.js';
+export { studioInstallFor, type StudioInstallAnswer, type StudioInstallDeps } from './studio-install.js';
 export { studioBuilderAnswerFor, type StudioBuilderAnswer, type StudioBuilderDeps, type StudioBuilderRefusal } from './studio-builder.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
@@ -235,8 +237,11 @@ export {
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
   reconcileWakeOnlyOf,
+  runOwnedReconcile,
+  RECONCILE_ALARM_ACTOR,
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
+  type InstallReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
@@ -301,6 +306,7 @@ export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
 export {
   contractBindingTargets,
+  offeredHostsOf,
   oneInstallChoice,
   refusalText,
   type ContractBindingAnswer,
@@ -383,6 +389,8 @@ export {
 } from './broker-delivery-lake.js';
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
 export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
+export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export type { AppSelection } from './app-selection.js';
 export {
   SNAPSHOT_STORE_JOBS_SETTING,
   snapshotStoreJobAdmission,
@@ -633,6 +641,7 @@ export {
   // phase has been complete on both adapters and unreachable from any deployment.
   createR2EventSink,
   pruneAccessLogBatches,
+  pruneEndedScopeBackups,
   pruneScopeBackups,
 } from './r2-backups.js';
 // The same seam's Pipelines shape — kernel-design §5.3's Cloudflare row for event
@@ -721,6 +730,8 @@ export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from 
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';
 export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOptions, DevConnectorSweep } from './dev-connectors.js';
+// D-93 Q2: a platform connector in that run, against a recording or a mock.
+export type { DevPlatformBindTarget, DevPlatformConnector, DevPlatformConnectors, DevPlatformIo } from './dev-platform-connectors.js';
 
 // D-81 (#3640): the running versions whose connectors bind a secret to no host.
 export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';

@@ -1,5 +1,136 @@
 # @substrat-run/router
 
+## 0.10.7
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/adapter-cloudflare@0.267.0
+
+## 0.10.6
+
+### Patch Changes
+
+- 34d2740: Provision a fresh Meridian owner seat on an existing celld fleet and bind shared-issuer sign-in to the registered client.
+
+## 0.10.5
+
+### Patch Changes
+
+- Updated dependencies [652548f]
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8631549]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/adapter-cloudflare@0.266.0
+  - @substrat-run/contracts@0.260.0
+
+## 0.10.4
+
+### Patch Changes
+
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [69b75a8]
+- Updated dependencies [959171b]
+- Updated dependencies [eba64a9]
+- Updated dependencies [b013781]
+- Updated dependencies [fec2fdf]
+- Updated dependencies [d6160e2]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/adapter-cloudflare@0.265.0
+  - @substrat-run/contracts@0.259.0
+
+## 0.10.3
+
+### Patch Changes
+
+- Updated dependencies [7af9a6c]
+- Updated dependencies [a5f5d90]
+- Updated dependencies [1d8617a]
+- Updated dependencies [72e41d4]
+- Updated dependencies [4f0820d]
+  - @substrat-run/adapter-cloudflare@0.264.0
+  - @substrat-run/contracts@0.258.0
+
+## 0.10.2
+
+### Patch Changes
+
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [b7f9408]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [882e9e1]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [fe62bde]
+- Updated dependencies [f370abb]
+- Updated dependencies [5e57633]
+- Updated dependencies [49ab03a]
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/adapter-cloudflare@0.263.0
+
+## 0.10.1
+
+### Patch Changes
+
+- dc3b321: An app serving a call made for a person may ask the install that made the call who that person is: the call reaches that install's `@substrat/identity.person@1` questions alone, holding that offer's permissions for the one call, with nothing seated (D-96).
+- dfd3315: The router's drain kick and the control plane's calls to the social relay go through their named entrypoints: the two bindings are added (K-58, #3374).
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+  - @substrat-run/adapter-cloudflare@0.262.0
+  - @substrat-run/contracts@0.256.0
+
+## 0.10.0
+
+### Minor Changes
+
+- 2224604: D-96: a peer call may name the scope it means (`scopeId` on `peerClient(...).invoke` and `door.peerAs`): an install of the target app in the caller's tenant, or a child scope under one. It reaches that scope or is refused with `not_found`, never another one. A caller bound to one install may name that install and the scopes under it.
+
+### Patch Changes
+
+- 7e21262: An event another app receives says where it stands in its entity's own stream: `event.sequence` has its number, and the number of the last event before it that the receiver was due, so a copy of the entity can tell a loss from an event it never subscribed to. An app that offers an entity keys its events on it, so they arrive in order (K-75). `RelayRouter.subscribers` answers each app with the types it imports.
+- b18c31a: An operation that only reads can say `query: true`, as one served by `GET` already does by its method. Behind a router switch that is off by default, another app's synchronous call made as that app may reach only such an operation, and a write in another app is queued (D-90).
+- 7176ba5: The platform's own workers can call each other over a binding that names the caller, with no shared credential. `SocialRelayOptions` takes a `door`, and `platformSecret` is optional.
+- Updated dependencies [59da625]
+- Updated dependencies [75c84cd]
+- Updated dependencies [38662bd]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [dedb9ef]
+- Updated dependencies [b2e6275]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [35d913f]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [7124849]
+- Updated dependencies [2eedf53]
+- Updated dependencies [7b57e9a]
+- Updated dependencies [7885317]
+  - @substrat-run/adapter-cloudflare@0.261.0
+  - @substrat-run/contracts@0.255.0
+
 ## 0.9.31
 
 ### Patch Changes

@@ -4,9 +4,11 @@
  * here under its former names, for the control plane and the directory's sink.
  */
 export {
+  pipelineMisfit,
   createPipelinesEventSink,
   PIPELINES_MAX_REQUEST_BYTES as MAX_REQUEST_BYTES,
   pipelineRowBytes as byteLength,
   sendPacked,
   type EventRowShape,
+  type PipelineColumn,
 } from '@substrat-run/kernel';

@@ -448,6 +448,9 @@ describe('tenant tokens', () => {
       const mine = await app.request(`/verticals?ownerTenant=${tA}`, { headers: asA });
       expect(mine.status).toBe(200);
       expect((await mine.json()).entries.map((v: { slug: string }) => v.slug)).toEqual(['acme/app']);
+      const batch = await app.request(`/verticals?ownerTenant=${tA}&deployments=1`, { headers: asA });
+      expect(await batch.json()).toMatchObject({ deployments: true, entries: [{ slug: 'acme/app', ownerTenant: tA }] });
+      expect((await app.request(`/verticals?ownerTenant=${tB}&deployments=1`, { headers: asA })).status).toBe(403);
       // Asking for the whole registry, or for the rival's slice, is refused rather
       // than quietly narrowed — the dashboard used to page everything and filter.
       expect((await app.request('/verticals', { headers: asA })).status).toBe(403);

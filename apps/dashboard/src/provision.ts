@@ -735,7 +735,12 @@ export async function deprovisionApp(
   //    hostname rows an earlier attempt left bound (unbind is itself idempotent).
   if (input.controlPlane) {
     const cur = await input.controlPlane.scopeStatus(input.appScopeId);
-    if (cur && ARCHIVABLE_STATUSES.has(cur.status)) {
+    // A plugin the team's people installed from the studio (D-94) is the exception: archiving it also
+    // turns its sign-in client off, and a repeat finishes what an attempt could not. Before the
+    // hostname goes, since that client still sends people there.
+    const unfinished =
+      cur?.status === 'archived' && (await input.controlPlane.listVerticals()).some((v) => v.slug === cur.vertical && v.builtForScope);
+    if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) {
       await input.controlPlane.archiveScope(input.appScopeId);
     }
     await input.controlPlane.unbindScopeHostnames(input.appScopeId);

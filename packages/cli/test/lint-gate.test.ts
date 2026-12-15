@@ -280,3 +280,20 @@ describe('R10 at push — empty dashboard logs are a warning, not a refusal (#17
     expect(said.join('\n')).toMatch(/dashboard logs will be empty/);
   });
 });
+
+describe('R14 at push — a hand-written API call (D-95)', () => {
+  const withPage = (pkg: Record<string, unknown>) => {
+    const dir = vertical(CLEAN, pkg);
+    mkdirSync(join(dir, 'app', 'src'), { recursive: true });
+    writeFileSync(join(dir, 'app', 'src', 'main.ts'), "await fetch('/api/tickets');\n");
+    return dir;
+  };
+
+  it('warns and pushes where no client is declared, and refuses where one is', () => {
+    const said: string[] = [];
+    expect(() => assertLayerRules(withPage({}), false, (m) => said.push(m))).not.toThrow();
+    expect(said.join('\n')).toMatch(/1 layer-rule warning[^]*app\/src\/main\.ts:1: R14 \(warning\)/);
+    const client = { model: 'spec/model.ts', operations: 'ops', out: 'app/src/api.generated.ts', name: 'Crm' };
+    expect(() => assertLayerRules(withPage({ substrat: { client } }), false, () => {})).toThrow(/cannot be pushed[^]*app\/src\/main\.ts:1: R14 a hand-written call/);
+  });
+});

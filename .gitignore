@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# Turborepo's local cache and per-package task logs (turbo.json, tools/turbo-run.mjs).
+.turbo/
 *.tsbuildinfo
 coverage/
 .DS_Store

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { reconcileEnvironmentOwnScope, relayConnectionUpsert, type VerticalClient } from '../src/index.js';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, reconcileEnvironmentOwnScope, relayConnectionUpsert, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 
 /**
  * D-83, #3530 step 6: a hosted scope seals to the keys a reconcile projects into it, so the scope of a
@@ -28,18 +28,18 @@ describe("a named environment's scope is reconciled when its own connection is s
   /** What the relay told the caller it stored, as the control plane's `onUpserted` hears it. */
   let upserted: { tenantId: TenantId; ownerScopeId: ScopeId | null }[];
 
-  const deps = () => ({
+  /** A deployment with no owner of record; `answers` is what its seat says beside `owner: null`. */
+  const deployment = (answers: Record<string, unknown> = { sealingKeys: 1 }) =>
+    ({
+      reconcileInstance: async (input: Parameters<VerticalClient['reconcileInstance']>[0]) => {
+        reconciled.push(input);
+        return { owner: null, ...answers };
+      },
+    }) as unknown as VerticalClient;
+  const deps = (answers?: Record<string, unknown>) => ({
     admin: host.admin,
     actor,
-    deploymentFor: async () => ({
-      client: {
-        reconcileInstance: async (input: Parameters<VerticalClient['reconcileInstance']>[0]) => {
-          reconciled.push(input);
-          return { owner: null };
-        },
-      } as unknown as VerticalClient,
-      via: 'bound-version' as const,
-    }),
+    deploymentFor: async () => ({ client: deployment(answers), via: 'bound-version' as const }),
   });
 
   /** Store a Scrive account through the relay as the control plane wires it: an environment's alone. */
@@ -100,10 +100,25 @@ describe("a named environment's scope is reconciled when its own connection is s
 
     expect(await reconcileEnvironmentOwnScope(deps(), upserted[1]!)).toMatchObject({ outcome: 'reconciled', scopeId: env });
     expect(reconciled).toHaveLength(1);
-    expect(reconciled[0]).toMatchObject({ tenantId: t, scopeId: env, ownerless: 'seat' });
+    expect(reconciled[0]).toMatchObject({ tenantId: t, scopeId: env, ownerless: 'seat', environment: true });
     // Its own account's key, in place of the tenant's, and never production's.
     expect((reconciled[0]!.connectionKeys ?? []).map((k) => k.connectionId)).toEqual([own.connectionId]);
     expect(tenants.connectionId).not.toBe(own.connectionId);
+  });
+
+  it('is no reconcile when the deployment seated the scope without projecting its keys', async () => {
+    await store(env, true);
+    await expect(reconcileEnvironmentOwnScope(deps({}), upserted[0]!)).rejects.toThrow(/predate an environment's own sealing keys/);
+  });
+
+  /** The repair by hand says it too, for the environment's scope alone: an install's missing owner record stays refused. */
+  it("the provision route names an environment's scope as one, and never an install's", async () => {
+    const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { [SLUG]: deployment() } });
+    for (const s of [install, env]) {
+      const res = await api.request(`/tenants/${t}/scopes/${s}/provision`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: actor } });
+      expect(res.status).toBe(200);
+    }
+    expect(reconciled.map((r) => [r.scopeId, r.environment])).toEqual([[install, undefined], [env, true]]);
   });
 
   it('reconciles no scope that may not use its own connection: an install, or an environment taken back', async () => {

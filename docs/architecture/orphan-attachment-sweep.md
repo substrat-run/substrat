@@ -97,6 +97,12 @@ deployment's side.
 - If the admin-log row cannot be written after a pass deleted anything, the pass logs a line with
   the scope, the counts and every deleted key, and records an `attachment-sweep` error. The bytes
   are gone by then, and that line is the record of which ones.
+- With `ORPHAN_ATTACHMENT_OWNER=tenant` (K-69, off by default), the pass still draws the same
+  window but visits none of it. It hands each scope to its tenant's due-work object, due now, and
+  counts them in `handedOver`; a tenant whose object cannot be reached is an `attachment-sweep`
+  error for each of its scopes. The alarm makes the same visit (`visitOrphanAttachmentScope`) under
+  the mode `ORPHAN_ATTACHMENT_SWEEP` holds when it runs, so turning the sweep off stops visits
+  already handed over. It logs what the tail would have, and a failed visit is an error line.
 
 ## The admin log
 

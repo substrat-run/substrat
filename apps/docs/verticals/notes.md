@@ -37,9 +37,9 @@ notepad is the whole product, so the only thing on the page is who is let in. It
   notes show it done, a deleted item's notes stay the plugin's and say their item is gone, and a
   binned list's notes leave the tab, because Todo stops vouching for it.
 - **A note on a Todo item follows the item's sharing.** Notes keeps the note; Todo knows who may
-  see the item. So before showing or adding one, Notes asks Todo (`todo/vouch-access`) whether the
-  person may see that list or item, and answers `403` otherwise, the same for an item that does not
-  exist.
+  see the item. So before showing or adding one, Notes asks Todo, as that person, to read the list or
+  the item (`todo/get-list`, `todo/get-item`), and answers `403` when Todo refuses, the same for an
+  item that does not exist. Todo holds such a call to reads (D-96).
 - **Nothing personal is copied.** The answer carries no name and no address. Notes keeps which
   login is which id, and the roles it seated.
 - **Todo can call Notes as the person signed in to it.** The call carries a token the issuer
@@ -55,7 +55,7 @@ notepad is the whole product, so the only thing on the page is who is let in. It
 | **Own tables** | `notes_notes` · `notes_item_notes` |
 | **Roles** | `writer` (read and write notes, on the notepad and on items), seated only by the door: Todo's `member` answer maps to it |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/notes/PERMISSIONS.md) — 4 keys, 1 module, 1 role, 1 delegation (`todo`, notepad keys, `peer`) |
-| **Calls** | `todo`, for `todo/resolve-person`, `todo/person-profile` and `todo/vouch-access`, and nothing else |
+| **Calls** | `todo`, for `todo/resolve-person`, `todo/person-profile` and `todo/vouch-access`, and nothing else: the two contracts it uses, `@substrat/identity.person@1` and `@todo/lists@1` |
 | **Auth** | [OIDC only](/concepts/identity), at the same issuer as Todo |
 | **Apps** | API only (`:8881`). The dev command serves Todo beside it as its peer (`:8882`) and runs Todo's web app (`:5278`) against that |
 | **Status** | Runs locally, both apps on their generated entries in workerd (`substrat serve --peer`). The hosted door and the call made as a person are built (`workerDoor({ people })`, `peerAs`); this pair is not deployed |

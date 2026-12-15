@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -51,11 +51,13 @@ import type {
   PreviewClientMint,
   PreviewClientRetire,
   ManagedClientEnsure,
+  ManagedClientPause,
   ManagedClientRemove,
   RemovedStudioClient,
   StudioClientEnsure,
   StudioClientRemove,
   EnsuredManagedClient,
+  PausedManagedClient,
   RemovedManagedClient,
   PrincipalId,
   RetiredPreviewClients,
@@ -111,6 +113,7 @@ import {
   PREVIEW_CLIENT_PATH,
   MANAGED_CLIENT_PATH,
   ensuredManagedClient,
+  pausedManagedClient,
   removedManagedClient,
   STUDIO_CLIENT_PATH,
   removedStudioClient,
@@ -813,6 +816,13 @@ export interface ReconcileInstanceInput {
    * built before the field ignores it and refuses too.
    */
   ownerless?: 'seat';
+  /**
+   * D-83: the scope is a named environment's, given connections of its own (`isOwnEnvironmentScope`).
+   * Beside `ownerless`, a vertical that keeps an owner of record and finds none for it seats it
+   * ownerless too, and either seat projects `connectionKeys`, answering `sealingKeys`. Never set for
+   * an install. A vertical built before the field strips it: 409 with a record kept, no keys without.
+   */
+  environment?: true;
   /** Of `switchedOff`, the modules held only by a tenant-level grant (#1823) — as at provision. */
   tenantHeld?: ModuleId[];
   /** #2029: the recorded-off peers, and those held only by a tenant grant — as at provision. */
@@ -882,6 +892,11 @@ export interface ReconciledInstance {
    * answer that does not parse: both read as unknown (`reconcileOutcomeOf`).
    */
   boundShapeTypes?: string[];
+  /**
+   * D-83: with `environment` and an ownerless seat, how many of `connectionKeys` the scope now holds.
+   * Absent from a full reconcile, which projects them, and from a deployment that predates the field.
+   */
+  sealingKeys?: number;
   /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
    *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
   contractBindings?: { bound: number; unbound: number };
@@ -920,21 +935,10 @@ export class VerticalClient {
     // body's only reader was `await res.json()` and everything beyond the ack died
     // with the response.
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    // #2993 part 3: a typed scope's provision is done only when the vertical fixed that type.
-    if (input.scopeType !== undefined && body['scopeType'] !== input.scopeType) {
-      throw new ControlPlaneError(
-        502,
-        `the app did not fix scope ${input.scopeId} as a '${input.scopeType}' scope (its answer named ` +
-          `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`,
-      );
-    }
-    // #2995: and a child's, only when the vertical fixed its parent: its doors judge the child by it.
-    if (input.childOf !== undefined && body['childOf'] !== input.childOf) {
-      throw new ControlPlaneError(
-        502,
-        `the app did not fix scope ${input.scopeId} as a child of ${input.childOf}; it predates child scopes — redeploy it`,
-      );
-    }
+    // #2993 part 3, #2995: a typed scope's provision is done only when the vertical fixed that type, and
+    // a child's only when it fixed the parent: its doors judge the child by it.
+    const shortfall = provisionAnswerShortfall(input, body);
+    if (shortfall) throw new ControlPlaneError(502, shortfall);
     const ack = { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner };
     const result = provisionResultFrom(body);
     return {
@@ -2011,6 +2015,11 @@ export class VerticalClient {
     return this.previewClientCall('POST', MANAGED_CLIENT_PATH, input, ensuredManagedClient, 'managed-client ensure', input.scopeId, 'managed clients (#3261)');
   }
 
+  /** Pause the client while its app is archived, or resume it (D-94). */
+  async pauseManagedClient(input: ManagedClientPause): Promise<PausedManagedClient> {
+    return this.previewClientCall('PATCH', MANAGED_CLIENT_PATH, input, pausedManagedClient, 'managed-client pause', input.scopeId, 'paused clients (D-94)');
+  }
+
   async removeManagedClient(input: ManagedClientRemove): Promise<RemovedManagedClient> {
     return this.previewClientCall('DELETE', MANAGED_CLIENT_PATH, input, removedManagedClient, 'managed-client remove', input.scopeId, 'managed clients (#3261)');
   }
@@ -2030,7 +2039,7 @@ export class VerticalClient {
   }
 
   private async previewClientCall<T>(
-    method: 'POST' | 'DELETE',
+    method: 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
@@ -2836,11 +2845,14 @@ export class VerticalClient {
    * Asks for what the read stepped over too (#1636, `withSkipped=1`), and takes either
    * answer: a vertical deployed before that parameter ignores it and sends the bare array,
    * which reads as a read that said nothing about skips — never as one that skipped none.
+   * The same holds for `offset` (#4479): a vertical that predates it reads from the start and
+   * echoes nothing, and the drain stops stepping rather than count the first rows twice.
    */
-  async undrainedEvents(scopeId: ScopeId, limit: number): Promise<UndrainedEvents> {
+  async undrainedEvents(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents> {
     const answer = await this.getInternal<DrainedEvent[] | UndrainedRead>(
       `/internal/undrained-events?scopeId=${encodeURIComponent(scopeId)}` +
-        `&limit=${encodeURIComponent(String(limit))}&withSkipped=1`,
+        `&limit=${encodeURIComponent(String(limit))}&withSkipped=1` +
+        (offset ? `&offset=${encodeURIComponent(String(offset))}` : ''),
     );
     return Array.isArray(answer) ? answer : undrainedEventsOf(answer);
   }

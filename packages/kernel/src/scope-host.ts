@@ -17,6 +17,7 @@ import type {
   ExportedBatch,
   ImportBatch,
   ImportedEvent,
+  WithheldImport,
   ImportResult,
   ImportState,
   ImportCursorMove,
@@ -123,6 +124,8 @@ import type {
   EnvironmentEffects,
   PeerRecording,
   ConnectionReach,
+  ConnectorRecording,
+  RecordedConnector,
   PeerInstanceResolution,
   CreateOrgInput,
   Node,
@@ -132,6 +135,7 @@ import type {
   PermissionKey,
   PlatformActorId,
   StudioBuilderAdmission,
+  StudioInstallConfirmation,
   ChannelName,
   ExportBreak,
   ChannelHistoryEntry,
@@ -195,6 +199,7 @@ import type {
   TenantStatus,
   Page,
   CountedPage,
+  PositionedPage,
   FreshnessSpec,
   EntityHistoryInput,
   EventFacetInput,
@@ -241,12 +246,13 @@ import type {
   ScopedConnectorConnection,
 } from './connector-transport.js';
 import type { TelemetryPruneReport } from './retention.js';
-import type { LiveReadSurface } from './live-read.js';
+import type { LiveReadSurface, LiveUpgradeRequest } from './live-read.js';
+import type { ReadTable } from './read-signals.js';
 import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type PersonProfile, type ScopeSignIn, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type PersonProfile, type ProcessRunStatus, type ScopeSignIn, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -315,6 +321,8 @@ export interface PageParams {
   readonly filters?: Readonly<Record<string, unknown>>;
   /** Also count the filtered set — the declaration's `total`, passed through. */
   readonly total?: boolean;
+  /** Also answer `position` (K-75) — the declaration's `position`, passed through. */
+  readonly position?: boolean;
   /**
    * Which rows of an archivable entity (#119): `active` when unset, `archived` to read the
    * archive. Refused for an entity that declares no archive. The bin is `ctx.pageTrashed`.
@@ -635,7 +643,7 @@ export interface OperationContext {
    * already applied by `operationInputsOf`. A cursor replayed under another sort
    * or order throws `CursorMismatch` (`reason: 'cursor_restart'`) — #2001, K-44.
    */
-  page<T>(entityType: string, params: PageParams): Page<T> | CountedPage<T>;
+  page<T>(entityType: string, params: PageParams): Page<T> | CountedPage<T> | PositionedPage<T>;
   /**
    * Read one of the tenant's currently-held entitlements at request time (#304) — the
    * sanctioned way a hosted vertical gates a feature or enforces its own quota WITHOUT a
@@ -802,7 +810,7 @@ export interface OperationContext {
    * short; the walk still ends only at a null `nextCursor`. No `total`: a count over rows the
    * caller cannot see would disclose them.
    */
-  pageTrashed<T>(entityType: string, params: Omit<PageParams, 'view' | 'total'>): Promise<Page<T>>;
+  pageTrashed<T>(entityType: string, params: Omit<PageParams, 'view' | 'total' | 'position'>): Promise<Page<T>>;
   /** `ctx.search` over the trash, the declared trash key checked per hit (#119). */
   searchTrashed(entityType: string, term: string, options?: Omit<SearchOptions, 'view'>): Promise<SearchHit[]>;
   /**
@@ -1138,6 +1146,13 @@ export interface InvokeOptions {
    * entitlement refusal, say) — read that as "not recorded", where `0` is a fact.
    */
   readonly onLogLines?: (count: number) => void;
+  /**
+   * D-90 (`waits`): fired once per process run the call started or joined (`ctx.jobs.start` on a
+   * process job), after it COMMITS. What a route declared to wait reads to find the run it waits
+   * for. Never fired for a rolled-back call or a replay, which started nothing. Not fired by a host
+   * that predates it, which a route reads as "started nothing".
+   */
+  readonly onProcessStarted?: (started: { job: string; runId: string }) => void;
 }
 
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */
@@ -1189,6 +1204,8 @@ export interface ScopeStub {
    * absent kind reads as unrecorded, never as a principal.
    */
   readonly subjectKind?: CheckSubject['kind'];
+  /** The host holds this stub to reads (`ScopeDelegation.readOnly`): a door that asked for it and is not told so calls nothing. */
+  readonly readOnly?: true;
   invoke<O = unknown, I = unknown>(
     operation: string,
     input?: I,
@@ -1218,6 +1235,21 @@ export interface ScopeStub {
    * every other door's stub and on one a vertical implements itself; a caller then uses `invoke`.
    */
   readTogether?(reads: readonly TogetherRead[], options?: ReadTogetherOptions): Promise<TogetherAnswer[]>;
+  /**
+   * Open the signal socket of `GET /api/reads` (#4361 row 6, `read-signals.ts`): answer the upgrade
+   * with the runtime's own response, a 101 or a refusal to return as it is. `table` is the reads the
+   * page may watch on it. Present only on a host that holds sockets, and only on a stub minted for a
+   * person acting as themselves: an impersonated or a delegated one polls.
+   */
+  watchReads?(request: LiveUpgradeRequest, table: ReadTable): Promise<unknown>;
+  /**
+   * A process run's status, for the person following it (D-90): the kernel's `processRunStatusFor`
+   * over this scope. `null` when the run is not theirs to read, as when it does not exist.
+   *
+   * Present only on a stub minted for a person acting as themselves: not an impersonation session's,
+   * not a delegated one's, since a process is started by neither. Absent on every other door's stub.
+   */
+  runStatus?(runId: string): Promise<ProcessRunStatus | null>;
 }
 
 /**
@@ -1264,7 +1296,8 @@ export interface PersonScopeOptions extends ScopeStubOptions {
    * empty `scope` admits nothing. Absent: the person acting directly, as before. A malformed one is
    * refused at `getScope` (`validation_failed`), never ignored. With `via`, the call also passes
    * the peer door's admission for that vertical (declared, switched on) on every invoke, and is
-   * refused `forbidden` as the peer itself would be.
+   * refused `forbidden` as the peer itself would be. With `readOnly`, an operation that changes a
+   * row is refused `forbidden` and rolled back.
    */
   delegation?: ScopeDelegation;
 }
@@ -1406,6 +1439,21 @@ export type ConsumerHandler = (ctx: OperationContext, event: DomainEvent) => voi
  * code, and the version you declared is the only one you will be handed.
  */
 export type ImportHandler = (ctx: OperationContext, event: ImportedEvent) => void | Promise<void>;
+
+/**
+ * What a module hears when an event it imports was withheld on the way (K-75, #4511): about a person,
+ * classified, of another version, past the hop cap, or undecodable. Registered under
+ * `ModuleRegistration.withheld`, keyed by the producing app's slug, and called for every withheld
+ * event of a type the module imports from it. The event is named and not carried: its id, type,
+ * entity and reason, never a payload.
+ *
+ * It runs as an import handler does, as the producer's peer, in one transaction with the event's
+ * journal row, which stays the dead letter it always was: the content did not arrive. Once journaled
+ * it is not called again for that event. If it throws, nothing it wrote stays and the dead letter
+ * says so. A module that keeps a copy of another app's entity marks the entity to be read again,
+ * because a withheld event that was the entity's last is followed by nothing that would say so.
+ */
+export type WithheldHandler = (ctx: OperationContext, event: WithheldImport) => void | Promise<void>;
 
 /**
  * One membership change for `HostAdmin.applyMembership` (#1184): a TENANT-level role assigned
@@ -1735,6 +1783,13 @@ export interface ScheduleTick {
    * `alarmRunsPurges`, which a coordinator that cannot take that call already sends.
    */
   alarmRunsDue?: true;
+  /**
+   * K-69 (#3540): the deployment puts ordinary schedules on the scope's alarm too
+   * (`CADENCE_DUE_BINDING`). Beside `alarmRunsDue`, a pass offers the scope its schedules with a fixed
+   * cadence as it offers its `due: 'event'` ones; beside `dueAlarm`, the alarm runs those whose last
+   * run plus cadence has come. Absent, the pass runs them on their cadence, as it always did.
+   */
+  alarmRunsCadence?: true;
 }
 
 /**
@@ -1993,6 +2048,12 @@ export interface ModuleRegistration<C extends readonly EventContract[] = []> {
    * reads this map, so it cannot wire an import in as a local consumer of the same type name.
    */
   imports?: Record<string, Record<string, ImportHandler>>;
+  /**
+   * K-75 (#4511): producer slug → what this module does when an event it imports from that app was
+   * withheld (`WithheldHandler`). A slug it imports nothing from is refused at registration. Absent:
+   * a withheld event is a dead letter and nothing more, as before.
+   */
+  withheld?: Record<string, WithheldHandler>;
   /**
    * Named guard predicates this module contributes to the host — the code half
    * of `manifest.guards`. Names are module-namespaced like operations
@@ -2610,6 +2671,10 @@ export interface HostAdmin {
    * declared as another driver (#2286): see `verticalScopeStores`.
    */
   publishVersion(actor: PlatformActorId, input: StoredVersionInput): Promise<void>;
+  /** Bounded owned deployments. Null asks the caller to use the individual reads. */
+  deploymentPage?(actor: PlatformActorId, owner: TenantId, cursor: string, limit: number): Promise<import('./deployment-page.js').DeploymentPage | null>;
+  /** Count and newest recorded repository across all pushes, independent of the page. */
+  versionSummary(actor: PlatformActorId, verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   /** Ordered by id (ULID = publish order), `asc` unless `page.order` says otherwise. */
   listVersions(
     actor: PlatformActorId,
@@ -2778,6 +2843,12 @@ export interface HostAdmin {
    * not move and no timeline row is written: what moves is the earlier major's serving record, after
    * the caller's upload (`setVerticalServing`'s `earlierMajor`). The audited `promoteVersion` row
    * names the major, and lands only while that major's script still runs the version judged.
+   *
+   * **`judgeOnly` (K-79) runs every gate above and stops there**: it throws what the promote would
+   * throw, and otherwise moves nothing and records nothing. The control-plane API asks it before it
+   * copies the data a promote is about to migrate, so a version that would be refused costs no copy.
+   * It is no reservation. The promote that follows is judged again, in full. What only the unit that
+   * moves the channel reads (a listing or a promote that lands meanwhile) is judged there alone.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -2785,7 +2856,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -3034,6 +3105,12 @@ export interface HostAdmin {
    * Optional: a host without it admits nobody.
    */
   admitStudioBuilder?(actor: PlatformActorId, admission: StudioBuilderAdmission): Promise<void>;
+  /**
+   * D-94: write one install confirmed in the studio to the admin log of the tenant holding the scope
+   * the plugin was built for, before the install is made. Refuses a scope that is not that tenant's.
+   * The caller installs nothing whose row was not written. Optional: a host without it installs nothing.
+   */
+  confirmStudioInstall?(actor: PlatformActorId, confirmation: StudioInstallConfirmation): Promise<void>;
   /**
    * Record what one upload gave the script it went to (RFC wire-signing §7, Q8): the capability
    * record, written by the uploader from what it built and injected, never declared by the
@@ -3627,6 +3704,19 @@ export interface HostAdmin {
     recording: PeerRecording | null,
   ): Promise<{ changed: boolean; had: boolean }>;
   /**
+   * Give a named environment a scrubbed recording of the connector `provider`'s calls, or take it away
+   * with `null` (D-93 Q3, kernel `setEnvironmentConnectorRecordingIn`): a choice a person makes per
+   * environment. `prod` and a name that is no environment are `not_found`; a recording that is not
+   * scrubbed, or is over its limit, is `validation_failed`. Audited when it changed, naming the provider
+   * and never the recording; `changed: false` writes nothing.
+   */
+  setEnvironmentConnectorRecording(
+    actor: PlatformActorId,
+    input: { tenantId: TenantId; vertical: string; name: string },
+    provider: string,
+    recording: ConnectorRecording | null,
+  ): Promise<{ changed: boolean; had: boolean }>;
+  /**
    * Pair a named environment's peer calls to `target` with `target`'s environment `pair`, whatever its
    * name, or pair them by name again with `null` (D-83, #3530, kernel `setEnvironmentPeerPairIn`): a
    * choice a person makes per environment. `prod` and a name that is no environment are `not_found`;
@@ -4039,12 +4129,16 @@ export interface HostAdmin {
    * past it so the rows behind it still ship, and says what it stepped over in the answer's
    * optional `skipped` — absent on a clean read, so every caller that reads an array reads
    * the one it always did. See `readUndrainedOutbox` for the bound, and for the cost.
+   *
+   * `offset` (#4479) starts the read that many undrained rows in, so a drain whose whole batch the
+   * lake refused can read the batch behind it. The answer's `offset` echoes it when the host took it.
    */
   readUndrainedEvents(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     limit?: number,
+    options?: { offset?: number },
   ): Promise<UndrainedEvents>;
 
   /**
@@ -4796,10 +4890,15 @@ export interface HostAdmin {
    * one (it returns the session as it stands), because "stop that session" must
    * not fail because somebody else already did. Never deletes the row: a session
    * that once existed is why some rows carry the stamp they do (K-21).
+   *
+   * `of` names the session's tenant (K-68), for a caller that has it: a hosted directory reads the
+   * session where that tenant's records are kept rather than looking it up by id. A session of another
+   * tenant is then unknown, as an id that names none is.
    */
   endImpersonation(
     actor: PlatformActorId,
     session: ImpersonationSessionId,
+    of?: { tenantId: TenantId },
   ): Promise<ImpersonationSession>;
 
   /**
@@ -5061,6 +5160,10 @@ export interface HostAdmin {
    * tenant-owned connection is opened: a scope-owned one is never what a
    * tenant-level read meant, and counting it would make an unchanged caller throw
    * on "several live" the moment a scope connected the same account.
+   *
+   * A scope's own connection whose environment answers connector calls from recordings (D-93 Q4) is
+   * refused, unless `options.recorded` says the caller will: it is then handed on with `recorded` set,
+   * and no request may be sent with its credential (`recordedConnectorFetch`).
    */
   openConnection(
     tenantId: TenantId,
@@ -5068,7 +5171,15 @@ export interface HostAdmin {
     provider: string,
     externalAccountRef?: string,
     ownerScopeId?: ScopeId,
+    options?: { recorded?: true },
   ): Promise<OpenConnection | undefined>;
+
+  /**
+   * What answers calls to `provider` made through this scope's own connections (D-93 Q4): the recording
+   * of the named environment it is the scope of, when that environment answers connector calls from
+   * recordings; null when they go to the provider. Asked by a door before a connection exists.
+   */
+  recordedConnector(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, provider: string): Promise<RecordedConnector | null>;
 
   /**
    * Record that a connection worked, or did not (§3.7). Written by the connector
@@ -5696,8 +5807,9 @@ export interface HostAdmin {
   /**
    * Delete the queued rows up to `upToSeq`, **only after the sink confirmed them**. Records one
    * `drainDirectoryOutbox` admin row with `ref` in the same transaction when anything was deleted.
+   * `keep`: the rows among them the sink refused, which stay queued.
    */
-  ackDirectoryOutbox?(actor: PlatformActorId, upToSeq: number, ref: string): Promise<number>;
+  ackDirectoryOutbox?(actor: PlatformActorId, upToSeq: number, ref: string, keep?: readonly number[]): Promise<number>;
 
   /**
    * One page of the rows a data set held before its capture began, read by rowid after `after`,

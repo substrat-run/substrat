@@ -34,10 +34,15 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * longer serves it, its unit the scope: before the reaps, which drop a reaped scope's delivery
  * bookkeeping, so the run then finds nothing owed. `gauge` (#3540) is one scope's storage-gauge reading
  * (#1524), its unit the scope, handed over by the pass right after its drain woke the scope: before
- * the reaps too, so a scope reaped in the same alarm is not read.
+ * the reaps too, so a scope reaped in the same alarm is not read. `reconcile` is one install's
+ * provision reconcile, its unit the scope: for an install the on-wake ask does not reach (no receipt
+ * yet, a receipt that left something open, a wake that was lost or never asks). Before the reading of
+ * its storage, and before the reaps for the gauge's reason. `orphans` (#3540) is one scope's
+ * orphan-attachment visit (#2314), its unit the scope, handed over by the pass's window in place of the
+ * visit: before the reaps, so a scope reaped in the same alarm is not swept.
  */
-export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'gauge' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'gauge', 'snapshot', 'retention', 'tenant'];
+export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'retention' | 'tenant';
+const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'retention', 'tenant'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {
@@ -46,16 +51,24 @@ export interface TenantDueItem {
   unit: string;
   /** Epoch ms it is due. */
   dueAt: number;
+  /**
+   * The work changed (an install bound to another version, say), so what failed before says nothing about
+   * it: a standing back-off ends and this `dueAt` counts. Absent, as the pass's hand-over and a run's own
+   * receipt leave it, a back-off stands.
+   */
+  fresh?: boolean;
 }
 
 /** A row as the object keeps it. */
-export interface TenantDueRow extends TenantDueItem {
+export interface TenantDueRow extends Omit<TenantDueItem, 'fresh'> {
   /** Epoch ms the row is next looked at: its due time, or a retry's. */
   nextAt: number;
   /** Runs that failed in a row, for the back-off. */
   attempts: number;
   /** A handoff during the run needs another look even if the run reports completion. */
   generation: number;
+  /** The last `fresh` handoff that met this row: one later than a run's own `generation` outranks its retry. */
+  freshAs?: { generation: number; dueAt: number };
 }
 
 /**
@@ -118,75 +131,36 @@ export function tenantDueWorkName(tenantId: string): string {
   return `tenant-due:${tenantId}`;
 }
 
-/** The bindings that decide who runs a tenant's copy cleanup ({@link scopeCopyOwnedByTenant}). */
-export interface ScopeCopyOwnerEnv {
+/** The bindings that decide who runs an install's owed provision reconcile ({@link reconcileOwnedByTenant}). */
+export interface ReconcileOwnerEnv {
   TENANT_DUE_WORK?: unknown;
-  /** `'tenant'`: every tenant's copy cleanup runs from its own alarm, and the pass only hands it over. */
-  SCOPE_COPY_OWNER?: string;
-  /**
-   * #3540's probe: the tenant ids, separated by commas or whitespace, whose copy cleanup runs from
-   * their own alarm while `SCOPE_COPY_OWNER` is unset. Exact ids, no pattern. Unset or empty, nothing
-   * changes. The pass's own copy sweep keeps running over every tenant, these included: it is their
-   * fallback, and the receipts say which of the two settled each copy.
-   */
-  SCOPE_COPY_OWNER_TENANTS?: string;
-  /** One `tenantId:scopeId` pair for a scoped copy alarm probe, unset by default. */
-  SCOPE_COPY_OWNER_PROBE?: string;
+  /** `'tenant'`: an install the on-wake ask does not reach is reconciled from its tenant's alarm. */
+  RECONCILE_OWNER?: string;
   DISPATCH?: unknown;
   PLATFORM_SECRET?: string;
 }
 
-/** The tenant ids `SCOPE_COPY_OWNER_TENANTS` names (empty when unset). */
-export function scopeCopyOwnerTenants(raw: string | undefined): ReadonlySet<string> {
-  return new Set((raw ?? '').split(/[\s,]+/).filter((id) => id.length > 0));
+/** Whether installs' owed reconciles run from their tenants' alarms (K-69): the one rule the directory and the control plane read. */
+export function reconcileOwnedByTenant(env: ReconcileOwnerEnv): boolean {
+  return env.RECONCILE_OWNER === 'tenant' && !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+}
+
+/** The bindings that decide who runs a tenant's copy cleanup ({@link scopeCopyOwnedByTenant}). */
+export interface ScopeCopyOwnerEnv {
+  TENANT_DUE_WORK?: unknown;
+  DISPATCH?: unknown;
+  PLATFORM_SECRET?: string;
 }
 
 /**
- * Whether `tenantId`'s copy cleanup runs from its tenant's alarm (K-69, #3540): for every tenant
- * under `SCOPE_COPY_OWNER=tenant`, or for a tenant `SCOPE_COPY_OWNER_TENANTS` names. Either way it
- * needs the due-work objects and a way to reach a script (`DISPATCH`, `PLATFORM_SECRET`). The one
- * rule the directory's handoff, the pass and the tenant's object all read, so they cannot disagree.
+ * Whether `tenantId`'s copy cleanup runs from its tenant's alarm (K-69, #3540): for every tenant,
+ * wherever the due-work objects are bound and a script can be reached (`DISPATCH`, `PLATFORM_SECRET`).
+ * The one rule the directory's handoff, the pass and the tenant's object all read, so they cannot
+ * disagree. It had a switch (`SCOPE_COPY_OWNER`) and a probe of one tenant or scope until it was on for
+ * every tenant; `tenantId` is kept so a caller still asks about the tenant it holds.
  */
-export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, tenantId: string): boolean {
-  if (!env.TENANT_DUE_WORK || !env.DISPATCH || !env.PLATFORM_SECRET) return false;
-  return env.SCOPE_COPY_OWNER === 'tenant' || scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
-}
-
-/** The exact isolated copy probe. Missing wiring or a malformed pair leaves it off. */
-export function scopeCopyProbeOf(env: ScopeCopyOwnerEnv): { tenantId: TenantId; scopeId: ScopeId; unit: string } | undefined {
-  if (!env.TENANT_DUE_WORK || !env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
-  const pair = env.SCOPE_COPY_OWNER_PROBE?.trim().split(':');
-  if (pair?.length !== 2) return undefined;
-  const tenant = tenantId.safeParse(pair[0]);
-  const scope = scopeId.safeParse(pair[1]);
-  return tenant.success && scope.success ? { tenantId: tenant.data, scopeId: scope.data, unit: `scope:${scope.data}` } : undefined;
-}
-
-/**
- * What one object makes of the copy selectors for a tenant's copy (#3540), for the line a copy handoff
- * writes:
- * - `names`: whether a selector names this tenant (`SCOPE_COPY_OWNER_TENANTS`, or a probe pair
- *   that parses). The lines are written only then, so a fleet with no selector writes nothing.
- * - `via`: whose the copy is.
- * - `probe`: the probe as this object sees it (`unset`; `unusable`, a pair that does not parse or
- *   wiring that is missing; `elsewhere`; `here`).
- * - `named`: how many tenants are named.
- * It describes the setting's shape and never its value. `scope` absent judges the tenant alone, as a
- * tenant-wide unit does.
- */
-export function scopeCopySelectorSeen(env: ScopeCopyOwnerEnv, tenant: string, scope?: string): {
-  names: boolean;
-  via: 'owned' | 'probe' | 'none';
-  probe: 'unset' | 'unusable' | 'elsewhere' | 'here';
-  named: number;
-} {
-  const pair = scopeCopyProbeOf(env);
-  const tenants = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS);
-  const probe = !env.SCOPE_COPY_OWNER_PROBE?.trim() ? 'unset'
-    : !pair ? 'unusable'
-      : pair.tenantId === tenant && (scope === undefined || pair.scopeId === scope) ? 'here' : 'elsewhere';
-  const via = scopeCopyOwnedByTenant(env, tenant) ? 'owned' : probe === 'here' ? 'probe' : 'none';
-  return { names: tenants.has(tenant) || pair?.tenantId === tenant, via, probe, named: tenants.size };
+export function scopeCopyOwnedByTenant(env: ScopeCopyOwnerEnv, _tenantId: string): boolean {
+  return !!env.TENANT_DUE_WORK && !!env.DISPATCH && !!env.PLATFORM_SECRET;
 }
 
 /** How far past its time a row may be before the check calls it overdue: K-69's hour. */
@@ -195,9 +169,14 @@ export const TENANT_DUE_OVERDUE_MS = 60 * 60_000;
 /** Rows one alarm runs; the rest run on an alarm armed at once after it. */
 export const TENANT_DUE_ROWS_PER_ALARM = 10;
 
-/** The retry back-off after a failed run: 1, 2, 4, 8 minutes, then the pass's 15. */
-export function tenantDueBackoffMs(attempts: number): number {
-  return Math.min(15 * 60_000, 60_000 * 2 ** Math.max(0, attempts - 1));
+/**
+ * The retry back-off after a failed run: 1, 2, 4, 8 minutes, then the pass's 15. A `reconcile` goes on
+ * doubling to six hours: one that stays open past an hour needs a new version of its app, not another
+ * wake of the install, and a version that cannot say it finished stays open until then.
+ */
+export function tenantDueBackoffMs(attempts: number, kind?: TenantDueKind): number {
+  const ceiling = kind === 'reconcile' ? 6 * 60 * 60_000 : 15 * 60_000;
+  return Math.min(ceiling, 60_000 * 2 ** Math.max(0, attempts - 1));
 }
 
 /** Coalesce already-due work and avoid immediately re-delivering an alarm backed by a past deadline. */
@@ -218,7 +197,7 @@ export interface TenantDueWorkConfig<Env> {
   /** Default {@link TENANT_DUE_ROWS_PER_ALARM}. */
   rowsPerAlarm?: number;
   /** Default {@link tenantDueBackoffMs}. */
-  backoffMs?(attempts: number): number;
+  backoffMs?(attempts: number, kind?: TenantDueKind): number;
   onError?(err: unknown, env: Env, row: TenantDueRow): void;
   /**
    * A handoff's receipt (#3540): called once `ensure` has kept the items and armed (or noted) for
@@ -340,7 +319,7 @@ export function defineTenantDueWorkDO<Env>(
           }
         }
         if (stored === undefined) await this.ctx.storage.put(TENANT_KEY, tenantId);
-        for (const item of items) {
+        for (const { fresh, ...item } of items) {
           const key = rowKey(item.kind, item.unit);
           const row = await this.ctx.storage.get<TenantDueRow>(key);
           if (!row) {
@@ -349,9 +328,11 @@ export function defineTenantDueWorkDO<Env>(
             continue;
           }
           // Revalidation follows a deadline moved later. An earlier deadline can advance the
-          // alarm, unless a failed run already has a back-off.
-          const nextAt = row.attempts === 0 ? Math.min(row.nextAt, item.dueAt) : row.nextAt;
-          await this.ctx.storage.put(key, { ...row, nextAt, generation: row.generation + 1 });
+          // alarm, unless a failed run already has a back-off, which only fresh work ends.
+          const attempts = fresh ? 0 : row.attempts;
+          const nextAt = attempts === 0 ? Math.min(row.nextAt, item.dueAt) : row.nextAt;
+          const generation = row.generation + 1;
+          await this.ctx.storage.put(key, { ...row, nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
           check.heldDueAt = Math.min(check.heldDueAt ?? nextAt, nextAt);
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
           else check.held += 1;
@@ -465,9 +446,12 @@ export function defineTenantDueWorkDO<Env>(
         await this.ctx.blockConcurrencyWhile(async () => {
           const current = await this.ctx.storage.get<TenantDueRow>(key);
           if (!current) return;
-          if (run === 'retry') {
+          if (run === 'retry' && current.freshAs && current.freshAs.generation > row.generation) {
+            // The work changed under the run, so its failure is not the new work's: no back-off.
+            await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
+          } else if (run === 'retry') {
             const attempts = row.attempts + 1;
-            await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts) });
+            await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
           } else if (current.generation !== row.generation) {
             // The new handoff may have arrived after the directory read that produced this result.
             await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });

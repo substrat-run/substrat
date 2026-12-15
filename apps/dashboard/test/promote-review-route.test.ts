@@ -206,8 +206,8 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       const res = await get(subs.viewer, reviewPath(v.v2));
       expect(res.status).toBe(200);
       const body = (await res.json()) as PromoteReviewWire;
-      expect(body.serving).toEqual({ versionId: v.v1 });
-      expect(body.incoming).toEqual({ versionId: v.v2 });
+      expect(body.serving).toEqual({ versionId: v.v1, version: '1.0.0' });
+      expect(body.incoming).toEqual({ versionId: v.v2, version: '1.1.0' });
       expect(body.servingRegistry!.permissions.map((p) => p.key)).toEqual(['hr:read']);
       expect(body.incomingRegistry!.permissions.map((p) => p.key)).toEqual(['hr:read', 'hr:admin']);
     });

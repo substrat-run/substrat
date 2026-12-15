@@ -24,5 +24,6 @@ export {
   type DevSqliteDatabase,
 } from './member-invites.js';
 export { devPeople, type DevPeople, type DevPeopleHost, type DevPeopleOptions } from './people.js';
+export { devOwnerDelegated, type DevOwnerDelegated, type DevOwnerDelegatedOptions, type OwnerDelegatedRefusal } from './owner.js';
 export { PEOPLE_TTL_SECONDS, type DelegatedRefusal, type PersonRefusal } from '@substrat-run/vertical-auth/people';
 export type { RefreshStore } from '@substrat-run/vertical-auth/session-refresh';

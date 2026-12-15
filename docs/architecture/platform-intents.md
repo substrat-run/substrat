@@ -309,6 +309,13 @@ Five additions to the general mechanism, each usable by later kinds:
   an app that provides `oidc-issuer`, and the platform's own, goes on until the service refuses. Mail that
   other workers of the account send is not counted. Off by default, and a count that cannot be read never
   stops a mail.
+- **Each tenant's app has a share of it (#4374).** With `PLATFORM_MAIL_APP_SHARE` set as well, an app's
+  mail for one tenant is also counted in an object of its own over the same 24 hours, and waits as above
+  once that app has sent its share: a fraction of the quota, at least one mail. The setting is a comma list
+  of a fraction for every app and `<app id>=<fraction>` for one, such as `0.25,acme/todo=0.5`. An app with
+  no fraction, an issuer's mail and the platform's own have no share. Unset or `off`, no app has one; a
+  value that does not parse is logged and names none. Staff read the platform's count at
+  `GET /api/mail-quota`, and the failure digest says it once a day at 80%.
 - **One drain at a time per mail.** Two drains can read the same pending row: a scheduled pass
   beside a kick's, or a pass started twice. The settle keeps one outcome, but by then both have
   sent. So the handler runs under a claim (`oncePerIntent`) at the scope's drain object, which every
@@ -572,6 +579,18 @@ as on the relay (#605). A
 double submission stores twice, the second a rotation of the first with the same value, and one
 settle lands. The upsert relay stays accepted until K-58 step 7 for versions not rebuilt.
 
+### 3i. A queued call to another app — it reports back (D-90)
+
+A `peer-invoke` intent (#1706) ends with an event in the scope that asked, written by the settle as a mail's
+is (§3b). `peer-call.done` and `peer-call.refused` carry the request id, the target app and operation, the
+attempts, the taxonomy code of a refusal, and `gaveUp` when the drain's ceiling ended it. Never the answer,
+nor the sentence of a refusal: both stay on the row, read with `peerInvokeAnswerOf`. The handler keeps the
+drain's generic ceiling, so it hands the give-up's event over beforehand (`gaveUpEvent`) and the drain
+writes it on the pass that reaches the ceiling.
+
+An app built before the event types refuses a settle that carries one, with a `400`. The drain then settles
+without it, for every kind: the outcome is on the row, and the work does not run again.
+
 ### 4. The router kick
 
 The router recognises a generic response header ("this scope has a pending platform request") and
@@ -579,6 +598,11 @@ fires a fire-and-forget scoped drain for that `(tenant, scope)`. It is **generic
 never learns "site creation" — it only knows "drain scope S," and the control-plane handler
 interprets the `kind`. Wiring the router → drain path (a binding to the sweeper/control plane) is
 an implementation detail below.
+
+The kick goes to the control plane's `RouterKicks` entrypoint. A binding to a named entrypoint is
+the proof of who calls, so no credential travels with it, and an upload can declare no such binding.
+Until the binding is there, or while the control plane that answers predates the entrypoint, the kick
+goes the old way; a drain asked for twice runs once.
 
 **Where a kicked drain runs, and how a backlog drains (#3365).** The control plane hands a kicked
 scope to that scope's own drain object (`PlatformDrainKickDO`), which runs the drain from its alarm,

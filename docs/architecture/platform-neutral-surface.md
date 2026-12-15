@@ -321,7 +321,7 @@ single-writer semantics** — and a per-scope leader lease + a single-consumer q
 SQLite-on-a-PV satisfies it.
 
 That last sentence has been run once, on one machine, in
-[`spikes/k3s-sharding`](../../spikes/k3s-sharding/FINDINGS.md) (#1638, layer 1), and only for
+the `k3s-sharding` spike (#1638, layer 1; its code and findings are in the history at commit `f9a9ef5b74`), and only for
 **copy-on-takeover between scope directories on one filesystem**: the new holder can open
 the old holder's live files, fences them, and copies them once the old lease has ended. That
 is the shared-storage case with working locks. Genuinely node-local volumes across nodes,

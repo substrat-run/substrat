@@ -84,3 +84,5 @@ export {
 	type ModelEmitResult,
 	type ModelEmitStatus,
 } from './model.js';
+
+export { declareProjectClient, emitProjectClient } from './client.js';

@@ -678,16 +678,18 @@ export const MOCK_BUSINESS_VOLUMES: BusinessVolumesView = (() => {
 
 /** Fleet verdicts for the Apps table (#1767): one of each state the table sorts on. */
 export const MOCK_FLEET_HEALTH: AppHealthRow[] = [
-  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P789AB', name: 'Acme HR', vertical: 'protocol', state: 'failing', reason: '3 operation failures and 1 failed schedule run recorded.', failures: 3, sweepFailures: 1, stale: 0, lastSweepAt: ago(4 * 60e3), setup: null },
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P789AB', name: 'Acme HR', vertical: 'protocol', state: 'failing', reason: '3 operation failures and 1 failed schedule run recorded.', failures: 3, sweepFailures: 1, stale: 0, lastSweepAt: ago(4 * 60e3), setup: null, hostScopeId: null },
   { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7LEGA', name: 'Acme Legal', vertical: 'protocol', state: 'stale', reason: '1 freshness expectation overdue — an event that should have arrived has not.', failures: 0, sweepFailures: 0, stale: 1, lastSweepAt: ago(9 * 60e3),
     // #3462: installed with no issuer, so nobody can sign in — shown before what its sweeps say.
-    setup: { setting: 'sign-in', reason: 'Sign-in is not configured: no issuer is chosen, and this app has no sign-in of its own, so every sign-in fails.', remedy: SIGN_IN_SETUP_REMEDY } },
+    setup: { setting: 'sign-in', reason: 'Sign-in is not configured: no issuer is chosen, and this app has no sign-in of its own, so every sign-in fails.', remedy: SIGN_IN_SETUP_REMEDY }, hostScopeId: null },
   // Field Ops is still installing and Finance's install failed: neither runs any code, so
   // no sweep has reached either, and `silent` is what the worker answers for both. The
   // web side judges them by install state instead (`appVerdict`), which is the point.
-  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FIEL', name: 'Acme Field Ops', vertical: 'workorder', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null },
-  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FINA', name: 'Acme Finance', vertical: 'invoicing', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null },
-  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7SUPP', name: 'Acme Support', vertical: 'ticket0', state: 'ok', reason: 'Swept, with nothing failing or overdue.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: ago(2 * 60e3), setup: null },
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FIEL', name: 'Acme Field Ops', vertical: 'workorder', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null, hostScopeId: null },
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FINA', name: 'Acme Finance', vertical: 'invoicing', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null, hostScopeId: null },
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7SUPP', name: 'Acme Support', vertical: 'ticket0', state: 'ok', reason: 'Swept, with nothing failing or overdue.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: ago(2 * 60e3), setup: null, hostScopeId: null },
+  // A plugin of Acme Support (D-84), so its row comes right after its host's.
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7HELP', name: 'Helpdesk', vertical: 'acme/helpdesk', state: 'ok', reason: 'Swept, with nothing failing or overdue.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: ago(2 * 60e3), setup: null, hostScopeId: '01J2Q8Z3V9K4W7X2M5N6P7SUPP' },
 ];
 
 export const MOCK_APP_METRICS: AppMetricsView = {

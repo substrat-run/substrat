@@ -15,7 +15,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { buildOpenApiDocument } from '../src/openapi.js';
+import { apiCatalogFrom, buildOpenApiDocument } from '../src/openapi.js';
 
 interface TreeNode {
   id: string;
@@ -401,5 +401,45 @@ describe('a path parameter documents the field it fills (#1870)', () => {
 
   it('keeps a plain string when no input field names the parameter', () => {
     expect(pathSchema('/api/things/{thingId}', 'get', 'thingId')).toEqual({ type: 'string' });
+  });
+});
+
+describe('a route declared to wait documents both answers (D-90)', () => {
+  type Op = { parameters?: { name: string; in: string }[]; responses: Record<string, any> };
+  const waiting = buildOpenApiDocument(
+    { title: 'Test', version: '1.0.0' },
+    apiCatalogFrom({
+      'doc/review': {
+        summary: 'Review a document',
+        input: z.object({ docId: z.string() }),
+        output: z.object({ docId: z.string() }),
+        http: { method: 'POST', path: '/docs/{docId}/review' },
+        waits: { job: 'review' },
+      },
+    }),
+  ) as { paths: Record<string, Record<string, Op>>; components: { schemas: Record<string, unknown> } };
+  const op = waiting.paths['/api/docs/{docId}/review']!['post']!;
+  const result = { type: 'object', properties: { docId: { type: 'string' } } };
+
+  it('answers its result inside the outcome, 200 beside the run and 202 with where to follow it', () => {
+    expect(op.responses['200'].content['application/json'].schema).toMatchObject({
+      properties: { outcome: { const: 'done' }, result, run: { oneOf: [{ $ref: '#/components/schemas/RunStatus' }, { type: 'null' }] } },
+    });
+    expect(op.responses['202']).toMatchObject({
+      headers: { Location: expect.anything() },
+      content: { 'application/json': { schema: { properties: { outcome: { const: 'accepted' }, handle: { type: 'string' }, result } } } },
+    });
+    expect(op.parameters?.find((p) => p.name === 'Prefer')).toMatchObject({ in: 'header' });
+  });
+
+  it('documents the status address once, and nothing of it in a document where no route waits', () => {
+    expect(waiting.paths['/api/runs/{runId}']!['get']!.responses['200'].content['application/json'].schema).toEqual({
+      $ref: '#/components/schemas/RunStatus',
+    });
+    expect(waiting.components.schemas['RunStatus']).toMatchObject({ required: ['id', 'job', 'status', 'startedAt', 'endedAt'] });
+    const plain = JSON.stringify(doc);
+    expect(plain).not.toContain('RunStatus');
+    expect(plain).not.toContain('/api/runs/');
+    expect(plain).not.toContain('"Prefer"');
   });
 });

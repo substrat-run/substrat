@@ -1286,6 +1286,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     ['backup_empty', /^The backup .* came out empty, so the data was kept/],
     ['kept_copy', /^An earlier version .* so the data was kept/],
     ['backup_failed', /^No backup could be made .* so the data was kept/],
+    ['reap_started', /^An earlier delete stopped partway, .* what is left was kept/],
+    ['workspace_busy', /^A build or an agent .* still working .* Wait until that is done and delete it again/],
     [undefined, /^Deleting the data did not finish/],
   ])('a delete whose wipe is refused (%s) says the data is kept, why, and whom to ask, in no API terms', async (reason, why) => {
     const acme = await bootstrap(`acme-kept-${ulid().toLowerCase()}`);
@@ -1298,6 +1300,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const cp = {
       tenantId: acme.tenantId,
       scopeStatus: async () => ({ status: 'archived' }),
+      listVerticals: async () => [],
       assertNothingBoundTo: async () => {},
       unbindScopeHostnames: async () => {},
       listSnapshots: async () => [],
@@ -1306,10 +1309,45 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
 
     const kept = await deleteApp(host, { node: acme, appScopeId, controlPlane: cp });
     expect(kept).toMatch(why);
-    expect(kept).toContain(`Contact Substrat support to finish it, and quote this app id: ${appScopeId}`);
+    expect(kept).toMatch(new RegExp(`ontact Substrat support (to finish it, )?and quote this app id: ${appScopeId}$`));
     expect(kept).not.toContain('backup=false');
     // The app is off the team's list either way, which is why a throw would have told it nothing true.
     expect(await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).toHaveLength(0);
+  });
+
+  it('a delete that archived a plugin but could not turn its sign-in off finishes that before it releases the name (D-94)', async () => {
+    const acme = await bootstrap('acme-plugin-delete');
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Plugin',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    const calls: string[] = [];
+    let status = 'active';
+    let down = true;
+    const cp = (builtForScope: string | null) =>
+      ({
+        tenantId: acme.tenantId,
+        assertNothingBoundTo: async () => {},
+        scopeStatus: async () => ({ status, vertical: 'protocol' }),
+        listVerticals: async () => [{ slug: 'protocol', builtForScope }],
+        archiveScope: async () => {
+          calls.push('archive');
+          status = 'archived';
+          if (down) throw new Error('its sign-in is still on');
+        },
+        unbindScopeHostnames: async () => void calls.push('unbind'),
+      }) as unknown as Parameters<typeof deprovisionApp>[1]['controlPlane'];
+
+    await expect(deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(ulid()) })).rejects.toThrow(/still on/);
+    down = false;
+    await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(ulid()) });
+    expect(calls).toEqual(['archive', 'archive', 'unbind']);
+
+    // Any other archived app is left as it is.
+    calls.length = 0;
+    await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(null) });
+    expect(calls).toEqual(['unbind']);
   });
 
   it('deleting an app whose scope was already reaped out-of-band cleans up, does not throw', async () => {
@@ -1736,6 +1774,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
   /** The reads of a tenant's narrowed control plane, answered by the real directory in `host`. */
   const planeOf = (tenant: TenantId) =>
     ({
+      deploymentSnapshots: async () => null,
       listVerticals: async () => (await host.admin.listVerticals(staff)).filter((v) => v.ownerTenant === tenant),
       listVersions: (slug: string) => host.admin.listVersions(staff, slug),
       listChannels: (slug: string) => host.admin.listChannels(staff, slug),
@@ -1763,8 +1802,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     expect(mine.map((d) => d.slug)).toEqual(['helpdesk']); // not callout, not billing
     const hd = mine[0]!;
     expect(hd.displaySlug).toBe('helpdesk');
-    // Newest-first: 0.2.0 (v2) before 0.1.0 (v1).
-    expect(hd.versions.map((v) => v.id)).toEqual([v2, v1]);
+    expect(hd.versions.map((v) => v.id)).toEqual([v2]);
     // No in-place serve ran (host.admin.promoteVersion moves the pointer only), so
     // servingVersionId stays null (#321 advances it only after a successful serve).
     expect(hd.channels).toContainEqual({ channel: 'prod', versionId: v2, servingVersionId: null });

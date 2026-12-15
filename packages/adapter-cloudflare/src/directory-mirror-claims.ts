@@ -13,7 +13,8 @@
  *   changed (no directory path updates it), so the slug claim's id is fixed per tenant;
  * - a `tenants` row moving to `reaped` (or arriving reaped): release the slug, tombstone the id, so an
  *   id is never reused (§7.3);
- * - a `hostnames` row the object did not hold: a `hostname` claim, its id unique per binding;
+ * - a `hostnames` row the object did not hold: a `hostname` claim, its id unique per binding. One sent again to a
+ *   restored object takes over the claim its first crossing made (`claimIn`'s `decidedAt`);
  * - a `hostnames` row deleted: release that binding's claim.
  * - a `_substrat_connections` row the object holds and has not claimed: a `connection` claim of its id,
  *   and for an inbound mail address a `mail-address` claim of its minted tag. A provider's callback and
@@ -165,8 +166,10 @@ export function recordMirrorClaims(
         crossingId: hostnameCrossingOf(hostname, version), kind: 'mirror-hostname-bind', namespace: 'hostname', key: hostname,
         holder: String(after['tenant_id']), scopeId: (after['scope_id'] as string | null) ?? null, nowMs: target.nowMs,
       });
-    } else if (!after && before) {
-      const hostname = String(before['hostname']);
+    } else if (!after) {
+      // By the key, not the row: an object restored from an older export (D-78) may hold the claim's crossing
+      // and not yet the binding. A name released before is asked for once more, and nothing answers to its id.
+      const hostname = String((JSON.parse(change.key) as unknown[])[0]);
       const held = target.sql
         .exec(
           `SELECT crossing_id FROM _substrat_directory_crossings WHERE owner = ? AND namespace = 'hostname' AND claim_key = ?

@@ -74,7 +74,7 @@ import {
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
-import { exportBreakLines, parseReviewToken, promote, type PromoteResult } from './promote.js';
+import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
 import { dashboardUrlFor, readDashboard } from './dashboard.js';
@@ -92,7 +92,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -111,7 +111,7 @@ import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
 import { scrubRecordingFile } from './recording.js';
-import { devConnectorMode, isPrereleaseVersion, peerRecording, scrubPeerRecording, type PeerRecording } from '@substrat-run/contracts';
+import { connectorRecording, devConnectorMode, isPrereleaseVersion, peerRecording, scrubPeerRecording, type ConnectorRecording, type PeerRecording } from '@substrat-run/contracts';
 import {
   listVerticalHostnames,
   bindSurfaceHostname,
@@ -214,7 +214,7 @@ Usage:
                                                answers them from the recording; the app's own calls
                                                are refused a host package.json substrat.outbound
                                                does not declare, as hosted: --any-outbound sends them
-  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--tenant <slug>]
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--peer-query-only] [--tenant <slug>]
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
@@ -225,7 +225,10 @@ Usage:
                                                --peer serves another app beside it, and carries
                                                peer calls between them as the platform does; with
                                                peers, each signs in as the OIDC client named by its slug;
-                                               outbound calls are held as with dev
+                                               outbound calls are held as with dev;
+                                               --peer-query-only lets a peer call made as the
+                                               calling app reach only declared queries (D-90),
+                                               as PEER_CALLS_QUERY_ONLY=on does hosted
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
@@ -302,6 +305,9 @@ Usage:
   substrat promote  <slug> --version <versionId>
                     [--ack-permissions] [--ack-migrations] [--ack-export-break]  (prod is the only channel)
                     [--ack-entitlement-change]
+                    [--without-copy]             a version that changes the database is released
+                                                 after its data is copied, and refused when the
+                                                 copy fails; this releases it without one (K-79)
                     [--review <token>]           the review the acks answer, as the refusal printed it
                     [--earlier-major-ends <date>] releasing a listed app's new major: when the
                                                  major it supersedes stops being served (at
@@ -322,6 +328,7 @@ Usage:
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat dashboard deployments [--versions <all|count>]
   substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
                                               one of the dashboard's team reads as JSON, with
                                               your browser login: \`apps\`, \`apps/<appId>/members\`,
@@ -473,7 +480,7 @@ Usage:
                                               change against what the environment serves is
                                               refused until acknowledged here; production's
                                               acknowledgement does not count
-  substrat environment effects <name> own-connections|none [--slug <s>]
+  substrat environment effects <name> own-connections|recorded-connections|none [--slug <s>]
                                               give the environment connections of its own (a
                                               provider's sandbox, say) or take that back. It never
                                               uses production's; without its own it is inert
@@ -482,6 +489,12 @@ Usage:
                                               recording while <app> has no environment <name>;
                                               scrubbed before it is sent. Answered only while the
                                               router is switched to (D-83)
+  substrat environment connector-recording <name> <provider> <file>|--remove [--slug <s>]
+                                              keep a recording of a connector's calls for the
+                                              environment. Scrub it first ('substrat recording
+                                              scrub'): one that was not is refused. Its
+                                              connections answer from it once its effects are
+                                              recorded-connections (D-93)
   substrat environment pair <name> <app> <env>|--remove [--slug <s>]
                                               send the environment's calls to <app> to <app>'s
                                               environment <env> in place of the one named <name>,
@@ -992,6 +1005,7 @@ async function reportPushed(
   if (promoteTo) {
     const ch = await promote({ controlPlaneUrl, header, slug: v.verticalSlug ?? slug, channel: promoteTo, versionId: v.id });
     console.log(`✓ ${v.verticalSlug ?? slug} → ${ch.channel} now points at ${version}`);
+    for (const line of safetyCopyLines(ch)) console.log(line);
     reportStoreBackfill(ch);
   } else if (v.admission === 'admitted') {
     // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
@@ -1090,7 +1104,9 @@ async function cmdDashboard(): Promise<void> {
     auth.header,
     defaultWorkspace(auth.controlPlaneUrl),
   );
-  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path }), null, 2));
+  const versions = optionValue('versions');
+  const route = path === 'deployments' && versions ? `deployments?versions=${encodeURIComponent(versions)}` : path;
+  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path: route }), null, 2));
 }
 
 /** `substrat changes [slug]` — the open pull requests or chat branches, checks and previews. */
@@ -1110,7 +1126,7 @@ async function cmdPromote(): Promise<void> {
   const version = flag('version');
   if (!slug || slug.startsWith('--') || !version) {
     console.error(
-      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
+      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--without-copy] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
     );
     process.exit(1);
   }
@@ -1125,13 +1141,15 @@ async function cmdPromote(): Promise<void> {
   console.log(`authenticating with ${as}`);
   const acknowledge =
     argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || argv.includes('--ack-export-break') ||
-    argv.includes('--ack-entitlement-change')
+    argv.includes('--ack-entitlement-change') || argv.includes('--without-copy')
       ? {
           ...(argv.includes('--ack-permissions') ? { permissionChange: true } : {}),
           ...(argv.includes('--ack-migrations') ? { migrationChange: true } : {}),
           ...(argv.includes('--ack-export-break') ? { exportBreak: true } : {}),
           // #3721: move installs whose tenant holds only a renamed entitlement key anyway.
           ...(argv.includes('--ack-entitlement-change') ? { entitlementChange: true } : {}),
+          // K-79: release it without the safety copy of the data it migrates.
+          ...(argv.includes('--without-copy') ? { withoutCopy: true } : {}),
           ...(review ? { review } : {}),
         }
       : review
@@ -1154,6 +1172,7 @@ async function cmdPromote(): Promise<void> {
   console.log(ch.earlierMajor
     ? `✓ ${slug} → major ${ch.earlierMajor.major} now runs ${ch.earlierMajor.versionId}; ${ch.channel} still points at ${ch.versionId}`
     : `✓ ${slug} → ${ch.channel} now points at ${ch.versionId}`);
+  for (const line of safetyCopyLines(ch)) console.log(line);
   if (ch.exportBreaks) {
     console.error(
       `\n⚠ acknowledged: this version drops or re-versions an export these apps import — their edges stop delivering it:\n` +
@@ -1814,8 +1833,9 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment add <name> [--slug <slug>]\n' +
     '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
-    '       substrat environment effects <name> own-connections|none [--slug <slug>]\n' +
+    '       substrat environment effects <name> own-connections|recorded-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
+    '       substrat environment connector-recording <name> <provider> <file>|--remove [--slug <slug>]\n' +
     '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]\n' +
     '       substrat environment set <name> <KEY>[=<value>] [--slug <slug>]\n' +
     '       substrat environment unset <name> <KEY> [--slug <slug>]';
@@ -1825,11 +1845,12 @@ async function cmdEnvironment(): Promise<void> {
   const isServe = sub === 'serve';
   const isEffects = sub === 'effects';
   const isRecord = sub === 'record';
+  const isConnectorRecording = sub === 'connector-recording';
   const isPair = sub === 'pair';
   const isSet = sub === 'set';
   const isUnset = sub === 'unset';
   const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
-  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord && !isPair && !isSet && !isUnset) {
+  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord && !isConnectorRecording && !isPair && !isSet && !isUnset) {
     console.error(usage);
     process.exit(1);
   }
@@ -1855,17 +1876,19 @@ async function cmdEnvironment(): Promise<void> {
   if (isEffects) {
     // #3530 step 6: a choice a person makes per environment, never a default.
     const effects = argv[3];
-    if (effects !== 'own-connections' && effects !== 'none') {
+    if (effects !== 'own-connections' && effects !== 'recorded-connections' && effects !== 'none') {
       console.error(usage);
       process.exit(1);
     }
     const r = await setEnvironmentEffects({ controlPlaneUrl, header, slug, name, effects });
     console.log(
       !r.changed
-        ? `'${name}' already had ${effects === 'none' ? 'no connections of its own' : 'connections of its own'}`
+        ? `'${name}' already had ${effects === 'none' ? 'no connections of its own' : effects === 'own-connections' ? 'connections of its own' : 'connections answered from its recordings'}`
         : effects === 'none'
           ? `✓ '${name}' causes no outside effects again; its own connections stay, unused`
-          : `✓ '${name}' may make, bind and use connections of its own; it never uses production's`,
+          : effects === 'own-connections'
+            ? `✓ '${name}' may make, bind and use connections of its own; it never uses production's`
+            : `✓ '${name}' answers its own connections' calls from its recordings; nothing is sent to a provider`,
     );
     return;
   }
@@ -1895,6 +1918,38 @@ async function cmdEnvironment(): Promise<void> {
           ? `✓ '${name}''s calls to '${target}' are no longer answered from a recording`
           : `✓ '${name}''s calls to '${target}' are answered from ${recording!.calls.length} recorded call(s) while '${target}' has no ` +
             `environment '${name}'. The scrub removed credentials and e-mail addresses only: read what you recorded.`,
+    );
+    return;
+  }
+  if (isConnectorRecording) {
+    // D-93 Q3: a recording leaves the laptop only as `recording scrub` wrote it, which was told the credential.
+    const provider = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const remove = argv.includes('--remove');
+    const file = argv[4] && !argv[4].startsWith('--') ? argv[4] : undefined;
+    if (!provider || (remove ? file !== undefined : file === undefined)) {
+      console.error(usage);
+      process.exit(1);
+    }
+    let recording: ConnectorRecording | null = null;
+    if (file !== undefined) {
+      const parsed = connectorRecording.safeParse(JSON.parse(readFileSync(file, 'utf8')));
+      if (!parsed.success) {
+        console.error(`${file} is not a connector recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+        process.exit(1);
+      }
+      if (!parsed.data.scrubbed) {
+        console.error(`${file} was not scrubbed: it holds the credential and the provider's data. Run \`substrat recording scrub ${file} <out> --secret-env <NAME>\`, read the result, and give that.`);
+        process.exit(1);
+      }
+      recording = parsed.data;
+    }
+    const r = await setEnvironmentConnectorRecording({ controlPlaneUrl, header, slug, name, provider, recording });
+    console.log(
+      !r.changed
+        ? `'${name}' already held ${remove ? 'no recording' : 'this recording'} for the connector '${provider}'`
+        : remove
+          ? `✓ '${name}' no longer holds a recording for the connector '${provider}'`
+          : `✓ '${name}' holds ${recording!.calls.length} recorded call(s) for the connector '${provider}'`,
     );
     return;
   }
@@ -2172,8 +2227,8 @@ async function cmdClient(): Promise<void> {
 }
 
 /**
- * The client half of `substrat surface`: 0 when there is nothing to say against it. The platform's
- * build does not judge the client, so a model-emit too old to render one is said here, not refused.
+ * The client half of `substrat surface`: 0 when there is nothing to say against it. A model-emit too
+ * old to render one is said here, not refused, as the platform's build says it (`clientVerdict`).
  */
 async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
   if (!declaresClient(dir)) return 0;
@@ -2191,7 +2246,7 @@ async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
 /**
  * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
  * the check the platform build runs before it assembles a release, and the fix it names. Offline.
- * An app that declares a browser client has it held here too; the platform build does not ask.
+ * An app that declares a browser client has it held here too, as the platform build holds it (D-95).
  */
 async function cmdSurface(): Promise<void> {
   const dir = positional(0, ['check']) ?? '.';
@@ -2351,12 +2406,13 @@ async function main(): Promise<void> {
       // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
       const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
-        dir: positional(0, ['no-models', 'any-outbound']),
+        dir: positional(0, ['no-models', 'any-outbound', 'peer-query-only']),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
         peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
         models: !argv.includes('--no-models'),
         anyOutbound: argv.includes('--any-outbound'),
+        peerQueryOnly: argv.includes('--peer-query-only'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
       });
       return;

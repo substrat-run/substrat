@@ -122,7 +122,19 @@ import {
   type DirectorySummaryState,
 } from './directory-object-summary.js';
 import {
+  directoryObjectExportReaderOf,
+  DIRECTORY_OBJECT_RESTORE_REFUSED,
+  listTenantExports,
+  loadTenantExport,
+  readTenantExport,
+  type DirectoryObjectRestored,
+  type DirectoryObjectRestoreInput,
+  type ErasedSubject,
+  type ExportReader,
+} from './directory-object-restore.js';
+import {
   bookmarkBeforeSchema,
+  currentBookmark,
   directoryObjectBookmarksOn,
   listDirectoryObjectBookmarks,
   recordDirectorySchema,
@@ -165,7 +177,7 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected readonly sql: SqlStorage;
   protected readonly kernelSql: SwitchSql;
   /** The directory tables placed in this object: the only ones the dual-write may write (step 3b). */
-  private readonly placed: ReadonlySet<string>;
+  protected readonly placed: ReadonlySet<string>;
   /** D-78: the object's own export, or null when the deployment has not switched it on. */
   private readonly exportConfig: DirectoryObjectExportConfig | null;
   /** K-68: a tenant object's projection of its summary into the registry, or null where it is off. */
@@ -527,6 +539,34 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
 export class TenantDirectoryDO extends DirectoryObjectBase {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env, 'tenant');
+  }
+
+  /** D-78: where this object's exports are read from, or null where no bucket is bound. */
+  private readonly exportReader: ExportReader | null = directoryObjectExportReaderOf(this.env);
+
+  /** D-78: this tenant's exports in the account, newest first. Reads only. */
+  async exports(owner: string, jurisdiction: Jurisdiction, tenantId: string): Promise<string[]> {
+    this.assertOwner(owner, jurisdiction, false);
+    return this.exportReader ? listTenantExports(this.exportReader, tenantId, jurisdiction) : [];
+  }
+
+  /**
+   * D-78: load one of this tenant's exports into this object (`directory-object-restore.ts`). The
+   * directory's staff door is the caller: it audits first, refuses a tenant cut over, and says which
+   * ledger number it has applied (`owedAbove`) and whom it has erased (`erased`).
+   */
+  async restoreExport(
+    owner: string, jurisdiction: Jurisdiction, tenantId: string, input: DirectoryObjectRestoreInput & { owedAbove: number; erased: readonly ErasedSubject[] },
+  ): Promise<DirectoryObjectRestored> {
+    this.assertOwner(owner, jurisdiction, false);
+    if (!this.exportReader) throw new Error(`${DIRECTORY_OBJECT_RESTORE_REFUSED}no bucket with exports is bound`);
+    const body = await readTenantExport(this.exportReader, tenantId, jurisdiction, input.key);
+    const undo = await currentBookmark(this.ctx.storage);
+    const loaded = this.tx(() => {
+      this.assertOwner(owner, jurisdiction, true);
+      return loadTenantExport(this.sql, body, this.placed, { force: input.force ?? false, owedAbove: input.owedAbove, erased: input.erased, nowMs: Date.now() });
+    });
+    return { key: input.key, capturedAt: body.capturedAt, ...loaded, undo };
   }
 
   /** Step 3d: a hostname's route read, per hostname, over this object's own hostnames, scopes and tenants. */

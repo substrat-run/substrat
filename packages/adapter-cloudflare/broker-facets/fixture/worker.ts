@@ -19,7 +19,7 @@ import {
   type IntentState,
 } from '@substrat-run/kernel';
 import { defineDeliveryBrokerSupervisorDO, type DeliveryBrokerSupervisorEnv } from '../../src/delivery-broker-supervisor-do.js';
-import type { ScopeClass } from '../../src/scope-facet-move.js';
+import type { ScopeClass, ServedCall } from '../../src/scope-facet-move.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_PREARM_MS, FIXTURE_SECRET } from './constants.js';
 
 export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
@@ -89,6 +89,11 @@ export class FakeScopeDO extends DurableObject {
   /** The record of the class that serves this scope (`scopeClassHere` on the object form). */
   async scopeClassHere(): Promise<ScopeClass> {
     return (await this.ctx.storage.get<ScopeClass>('class')) ?? 'object';
+  }
+  /** A call run only where the record says the scope is served (`serveCall` on either class). */
+  async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
+    if ((await this.scopeClassHere()) === 'supervised') return { moved: true };
+    return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
   }
   async serveFrom(to: ScopeClass): Promise<void> {
     await this.ctx.storage.put('class', to);

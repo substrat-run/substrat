@@ -76,10 +76,11 @@ export interface SendEmailDeps {
   /** Does this vertical hold the `emailSender` grant? Read per pass, so a revoke takes effect. */
   mayEmail(vertical: string): Promise<boolean>;
   /**
-   * Send as the platform's own address, for the app `vertical`. A refusal throws an error carrying
-   * `status` (and `retryAfter` seconds for a throttle), read structurally.
+   * Send as the platform's own address, for the app `vertical` of `tenantId` (#4374: whose daily share
+   * the mail counts against). A refusal throws an error carrying `status` (and `retryAfter` seconds for
+   * a throttle), read structurally.
    */
-  sendAsPlatform(mail: Omit<SendEmailRequest, 'from' | 'attachments' | 'about'>, vertical: string): Promise<EmailSent>;
+  sendAsPlatform(mail: Omit<SendEmailRequest, 'from' | 'attachments' | 'about'>, vertical: string, tenantId?: TenantId): Promise<EmailSent>;
   /**
    * Send as a tenant address, through the connection that covers it. Same error contract; a
    * wrapper that rewords a provider's failure keeps the original as `cause`.
@@ -198,6 +199,7 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
                 ...(mail.fromName ? { fromName: mail.fromName } : {}),
               },
               ctx.vertical,
+              ctx.tenantId,
             )
           : await sendAsAddress({
               tenantId: ctx.tenantId,

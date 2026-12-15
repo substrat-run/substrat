@@ -2016,6 +2016,11 @@ export function scopeHostContractSuite(
           // A larger budget reaches past it.
           const wider = await host.admin.readUndrainedEvents(staff, t1, s, 2);
           expect(wider.map((e) => e.id)).toEqual([event.id]);
+          // So does a read started past them (#4479), which says where it started.
+          const stepped = await host.admin.readUndrainedEvents(staff, t1, s, 1, { offset: 10 });
+          expect(stepped.map((e) => e.id)).toEqual([event.id]);
+          expect(stepped.offset).toBe(10);
+          expect(stepped.skipped).toBeUndefined();
         });
       });
     });
@@ -8606,6 +8611,22 @@ export function scopeHostContractSuite(
         expect(await prodOf(slug)).toBe(a);
         await host.admin.promoteVersion(staff, slug, 'prod', c, { migrationChange: true, review: shown });
         expect(await prodOf(slug)).toBe(c);
+      });
+
+      it('`judgeOnly` refuses what the promote would refuse, and otherwise moves and records nothing (K-79)', async () => {
+        const { slug, put, a } = await fresh();
+        const c = await put('pA', 'gC', [MIGRATION({ c: 'gone' })]);
+        const judged = (ack?: Parameters<typeof host.admin.promoteVersion>[4]) => host.admin.promoteVersion(staff, slug, 'prod', c, ack, { judgeOnly: true });
+        await expect(judged()).rejects.toThrow(/acknowledge it explicitly/);
+        const ack = { migrationChange: true, withoutCopy: true, review: await reviewOf(slug, c) };
+        await judged(ack);
+        expect(await prodOf(slug)).toBe(a);
+        const recorded = async () => (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(c));
+        expect(await recorded()).toEqual([]);
+        // The promote itself is judged again, and records what it was given.
+        await host.admin.promoteVersion(staff, slug, 'prod', c, ack);
+        expect(await prodOf(slug)).toBe(c);
+        expect((await recorded()).map((e) => (e.after as { acknowledged?: unknown }).acknowledged)).toEqual([ack]);
       });
 
       it('a permission change needs a bound review', async () => {

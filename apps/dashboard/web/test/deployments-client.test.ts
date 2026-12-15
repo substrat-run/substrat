@@ -34,7 +34,7 @@ describe('teamApi: the deployments & previews calls', () => {
     const seen = stub();
     const client = teamApi('T 1');
     const slug = 'acme/hr';
-    await client.listDeployments();
+    await client.listDeployments({});
     await client.promoteDeployment({ slug, channel: 'prod', versionId: 'V1', acknowledge: { migrationChange: true, review: { base: 'V0', digest: 'a'.repeat(64) } } });
     await client.getPromotionReview({ slug, versionId: 'V 1' });
     await client.listChannelHistory({ slug, channel: 'prod' });

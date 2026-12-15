@@ -59,6 +59,10 @@ export const readTogetherMod: ModuleRegistration = {
         n: ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM together_notes')[0]!.n,
       })),
       'together/clock': op(async (ctx) => ({ at: ctx.now() })),
+      // Two runs over the same data may differ (#4361 row 6: a read the live filter must poll).
+      'together/shuffled': op(async (ctx) => ({
+        first: ctx.sql.query<{ id: string }>('SELECT id FROM together_notes ORDER BY random() LIMIT 1')[0]?.id ?? null,
+      })),
       'together/refused': op(async (ctx) => {
         assertAllowed(await ctx.check(READ_TOGETHER_NEVER));
         return {};

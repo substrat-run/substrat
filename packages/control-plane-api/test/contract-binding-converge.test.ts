@@ -36,6 +36,8 @@ describe('a contract binding the offering install was not told of is delivered b
   let asTenant: Record<string, string>;
   let shelf: ScopeId;
   let label: ScopeId;
+  /** A plugin as `label` is, which also takes its people from `shelf`. */
+  let badge: ScopeId;
 
   /** The contracts each install was last handed, by the calling install. */
   const door = new Map<string, Record<string, string[]>>();
@@ -81,7 +83,10 @@ describe('a contract binding the offering install was not told of is delivered b
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-contract-converge-'));
-    host = new SqliteScopeHost({ dir });
+    host = new SqliteScopeHost({
+      dir,
+      permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['store'] }, { name: 'store', modules: [] }] },
+    });
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -95,7 +100,7 @@ describe('a contract binding the offering install was not told of is delivered b
 
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
     const member = { input: shape, output: shape };
-    const installed = async (slug: string, model: Record<string, unknown>) => {
+    const installed = async (slug: string, model: Record<string, unknown>, more: Record<string, unknown> = {}) => {
       await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: t, listed: true });
       const version = ulid();
       await host.admin.publishVersion(staff, {
@@ -103,7 +108,7 @@ describe('a contract binding the offering install was not told of is delivered b
         deploymentRef: `${slug}-v1`, // Whole, since a reconcile reads the version's reviewed shapes off it.
         manifestJson: JSON.stringify({
           version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-01-01', doClasses: ['ScopeDO'], calls: [],
-          digests: { manifest: `m-${slug}`, permission: 'p', migration: 'g' }, model: { entities: {}, ...model },
+          digests: { manifest: `m-${slug}`, permission: 'p', migration: 'g' }, model: { entities: {}, ...model }, ...more,
         }),
       });
       await host.admin.admitVersion(staff, version).catch(() => undefined);
@@ -122,7 +127,9 @@ describe('a contract binding the offering install was not told of is delivered b
         [TITLES]: { operations: { page: { operation: 'shelf/page', ...member } } },
       },
     });
-    label = await installed('label', { plugin: true, uses: { [PERSON]: { operations: { resolve: member } } } });
+    const plugin = { plugin: true, uses: { [PERSON]: { operations: { resolve: member } } } };
+    label = await installed('label', plugin);
+    badge = await installed('badge', plugin, { calls: ['shelf'], people: { master: 'shelf' } });
     await sweep();
     expect(await sweep()).toEqual([]);
   });
@@ -182,5 +189,26 @@ describe('a contract binding the offering install was not told of is delivered b
     await pick(shelf);
     expect(handed()).toEqual(bound);
     expect(await sweep()).toEqual([]);
+  });
+
+  it('a plugin whose people come from the app is refused a store of it by name and on the panel, and nothing is written (D-94)', async () => {
+    const store = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: store, vertical: 'shelf', scopeType: 'store', parentScopeId: shelf });
+    await host.admin.activateScope(staff, t, store);
+    const home = (await host.admin.getScopeRecord(staff, t, shelf))!;
+    await host.admin.setScopeServingRef(staff, t, store, home.servingRef!);
+    await host.admin.bindScopeVersion(staff, t, store, home.verticalVersionId!);
+    const refused = async (method: string, path: string, body: object) => {
+      const res = await app.request(`/tenants/${t}/scopes/${badge}/${path}`, { method, headers: asTenant, body: JSON.stringify(body) });
+      expect([res.status, await res.text()]).toEqual([409, expect.stringContaining('people_at_home_scope')]);
+    };
+    await refused('POST', 'contract-bindings', { host: store });
+    await refused('PUT', 'peer-bindings', { vertical: 'shelf', targetScopeId: store });
+    expect(await host.admin.peerBindings(staff, t, badge)).toEqual([]);
+    // The twin: the same store hosts a plugin that takes no people from the app.
+    await host.admin.setPeerBinding(staff, t, label, 'shelf', null);
+    const bound = await app.request(`/tenants/${t}/scopes/${label}/contract-bindings`, { method: 'POST', headers: asTenant, body: JSON.stringify({ host: store }) });
+    expect(bound.status, await bound.clone().text()).toBe(200);
+    expect((await host.admin.peerBindings(staff, t, label)).map((b) => b.targetScopeId)).toEqual([store]);
   });
 });

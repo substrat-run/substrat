@@ -102,7 +102,7 @@ const byPath = z.object({
   onWake: count,
   /** Written by the batched phase (the platform sweep's actor). */
   pass: count,
-  /** Written by anyone else: a provision, a staff reconcile, a restore. */
+  /** Written by anyone else: a provision, a staff reconcile, a restore, the tenant's alarm (`RECONCILE_OWNER`). */
   other: count,
 });
 

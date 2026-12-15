@@ -203,6 +203,15 @@ export function upgradeLegacySchema(sql: SqlExec): SchemaUpgrade {
     upgrade.added.push('delegation_grant.channels');
   }
 
+  // A managed app's client paused with its archived app (D-94): \`managed_client\` grew
+  // \`paused_disabled_before\`. Nullable with NO backfill: NULL is "not paused", which every client
+  // registered before the column existed is.
+  const managedClient = columnsOf(sql, 'managed_client');
+  if (managedClient.length > 0 && !managedClient.includes('paused_disabled_before')) {
+    sql.exec('ALTER TABLE managed_client ADD COLUMN paused_disabled_before INTEGER');
+    upgrade.added.push('managed_client.paused_disabled_before');
+  }
+
   return upgrade;
 }
 

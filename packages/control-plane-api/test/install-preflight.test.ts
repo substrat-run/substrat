@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type PendingPlatformRequest } from '@substrat-run/kernel';
 import { ARCHIVE_SCOPE_KIND, migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
@@ -156,6 +157,23 @@ describe('the install preflight (#3611)', () => {
     });
   });
 
+  it('binds a plugin built for one scope to that scope, with another fitting host beside it, and to no other (D-94)', async () => {
+    const contract = '@acme/rack.tags@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const v = await served('crate', '1.0.0', { calls: [], model: { entities: {}, offers: { [contract]: { operations: { resolve: { operation: 'crate/resolve', ...resolve } } } } } });
+    const [other, own] = [await install(installer, 'crate', v), await install(installer, 'crate', v)];
+    await host.admin.registerVertical(staff, { slug: 'sticker', name: 'sticker', source: 'cli', ownerTenant: publisher, builtForScope: own });
+    const tag = await install(installer, 'sticker', await served('sticker', '1.0.0', { calls: [], model: { entities: {}, plugin: true, uses: { [contract]: { operations: { resolve } } } } }));
+    const bind = (body: Record<string, unknown>) =>
+      app.request(`/tenants/${installer}/scopes/${tag}/contract-bindings`, { method: 'POST', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+    expect((await bind({ host: other })).status).toBe(409);
+    expect(await host.admin.peerBinding(staff, installer, tag, 'crate')).toBeUndefined();
+    // No choice is asked: only the scope it was built for is a candidate.
+    expect(await (await bind({})).json()).toMatchObject({ outcome: 'bound', bindings: [{ targetScopeId: own, contracts: [contract] }] });
+  });
+
   it('binds a plugin to its host as its peer binding, keeps it, never replaces it, and guards the host against retire', async () => {
     const person = '@substrat/identity.person@1';
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
@@ -209,6 +227,12 @@ describe('the install preflight (#3611)', () => {
     expect(await (await boundInstalls(shelf)).json()).toEqual({ installs: [label], refusal: expect.stringContaining(`install_bound: ${label} is bound`) });
     expect(await (await boundInstalls(other)).json()).toEqual({ installs: [], refusal: null });
     expect((await boundInstalls(shelf, asPublisher)).status).toBe(403);
+    // The same binding from the plugin's side: the dashboard shows it under its host.
+    const pluginHosts = (headers: Record<string, string>) => app.request(`/tenants/${installer}/plugin-hosts`, { headers });
+    // The tenant is shared with the other cases in this file, so read this plugin's row alone.
+    const { plugins } = (await (await pluginHosts(asInstaller)).json()) as { plugins: { scopeId: string }[] };
+    expect(plugins.filter((p) => p.scopeId === label)).toEqual([{ scopeId: label, hostScopeId: shelf }]);
+    expect((await pluginHosts(asPublisher)).status).toBe(403);
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
     // Nor by the app's own request to archive an install of itself, nor moved onto another app.
@@ -225,6 +249,16 @@ describe('the install preflight (#3611)', () => {
     expect([moved.status, JSON.stringify(await moved.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
     expect((await host.admin.getScopeRecord(staff, installer, shelf))!).toMatchObject({ status: 'active', vertical: 'shelf' });
     expect((await archive(other)).status).toBe(200);
+
+    // Nor is the parent of a child scope the plugin is bound to: archiving it archives the child (D-94).
+    const home = await install(installer, 'shelf', v);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    db.prepare('UPDATE scopes SET parent_scope_id = ? WHERE scope_id = ?').run(home, shelf);
+    const parent = await archive(home);
+    expect([parent.status, JSON.stringify(await parent.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
+    db.prepare('UPDATE scopes SET parent_scope_id = NULL WHERE scope_id = ?').run(shelf);
+    db.close();
+    expect((await archive(home)).status).toBe(200);
 
     // Only an active install takes a row, so a suspended one is no candidate here or in the preflight,
     // and a suspended caller is refused too. It still holds its row, so it still guards its host.

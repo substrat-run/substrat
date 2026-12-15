@@ -1,4 +1,4 @@
-import { principalId, slug, tenantId, z } from '@substrat-run/contracts';
+import { emittedContractOffer, principalId, scopeId, slug, studioInstallReview, tenantId, verticalSlug, z } from '@substrat-run/contracts';
 
 /**
  * A tenant a login builds for, as the control plane's studio membership read states it
@@ -59,6 +59,51 @@ export const studioBuilderResponse = z.object({
    * as long as the answer holds. The studio's own: never shown to the person.
    */
   pushToken: z.string().min(1).optional(),
+  /**
+   * With an allowed answer: the tenant holding the scope, the app serving it, and the contracts that
+   * app offers, which are all a plugin built for the scope may use.
+   */
+  place: z
+    .object({
+      tenant: z.object({ slug, name: z.string().min(1) }),
+      app: verticalSlug,
+      offers: z.record(z.string(), emittedContractOffer),
+    })
+    .optional(),
 });
 
 export type StudioBuilderResponse = z.infer<typeof studioBuilderResponse>;
+
+const shownReview = z.object({
+  vertical: z.string().min(1),
+  version: z.object({ versionId: z.string().min(1), version: z.string().min(1) }).passthrough(),
+}).passthrough();
+
+/**
+ * The control plane's answer to an install asked for in the studio (D-94,
+ * `POST /internal/builder/studio-install`). `review`: nothing was made. It is what the person is
+ * asked to confirm: the version's install review, that of the version it replaces, and the entitlements
+ * the plugin needs that the tenant does not hold, which whoever runs the tenant adds before it can be
+ * installed. `confirm` is what the studio sends back once the person has.
+ * Only the parts the studio acts on are named here, the rest is passed through.
+ * `installed`: the plugin runs in the tenant as `scopeId`; `seated: 'pending'` means the app it plugs
+ * into has not taken the binding yet, and does at its next reconcile.
+ */
+export const studioInstallResponse = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('review'),
+    review: shownReview,
+    replaces: shownReview.nullable(),
+    confirm: studioInstallReview,
+  }),
+  z.object({
+    outcome: z.literal('installed'),
+    scopeId,
+    versionId: z.string().min(1),
+    seated: z.enum(['reconciled', 'pending']),
+    hostname: z.string().nullable(),
+    signsIn: z.boolean(),
+  }),
+]);
+
+export type StudioInstallResponse = z.infer<typeof studioInstallResponse>;
