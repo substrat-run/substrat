@@ -204,6 +204,17 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
     expect(await allowed(subs.member)).toBe(false);
   });
 
+  it('checks a legacy owner in this team without repeating inventory reads on each poll', async () => {
+    const owner = (await host.admin.resolveIdentity(tenant, PROVIDER, subs.owner))!.principal;
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'legacy', principal: owner, tenantId: tenant });
+    expect(await host.admin.resolveIdentity(tenant, PROVIDER, 'legacy')).toEqual({ principal: owner, scopeId: null });
+    const check = () => StudioAccess.prototype.allowed.call({ env }, tenant, 'legacy');
+    expect(await check()).toBe(true);
+    const reads = await host.admin.accessLog(staff, { method: 'listScopes' });
+    expect(await check()).toBe(true);
+    expect(await host.admin.accessLog(staff, { method: 'listScopes' })).toEqual(reads);
+  });
+
   it('does not expose the named Studio check over HTTP', async () => {
     for (const method of ['GET', 'POST']) {
       const response = await asRole('owner', method, '/api/StudioAccess/allowed');

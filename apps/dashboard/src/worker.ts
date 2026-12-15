@@ -804,18 +804,30 @@ export class BillingNotices extends WorkerEntrypoint<Env> {
   }
 }
 
+// Older links identify the team but omit its dashboard scope. Memoize only that
+// address per isolate. Membership and permissions are resolved on every call.
+const studioScopes = new Map<TenantId, ScopeId>();
+
 // Private service binding. The builder supplies its verified OIDC subject, never a browser principal.
 export class StudioAccess extends WorkerEntrypoint<Env> {
   async allowed(team: string, subject: string): Promise<boolean> {
     const host = hostFor(this.env);
     const id = tenantId.parse(team);
     const identity = await host.admin.resolveIdentity(id, PROVIDER, subject);
-    if (!identity?.scopeId) return false;
+    if (!identity) return false;
+    let dashboard = identity.scopeId ?? studioScopes.get(id);
+    if (!dashboard) {
+      const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
+      if (!scope) return false;
+      dashboard = scope.id;
+      studioScopes.set(id, dashboard);
+    }
     try {
-      await assertMayManageApps(host, { tenantId: id, scopeId: identity.scopeId, principal: identity.principal });
+      await assertMayManageApps(host, { tenantId: id, scopeId: dashboard, principal: identity.principal });
       return true;
     } catch (error) {
       if (errorCodeOf(error) === 'permission_denied') return false;
+      if (!identity.scopeId) studioScopes.delete(id);
       throw error;
     }
   }
