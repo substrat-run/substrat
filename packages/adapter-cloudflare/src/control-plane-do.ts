@@ -693,6 +693,11 @@ export type ServingCheckClaim = { payer: string } & ServingCheck;
 
 export type { PeerBindingSet } from './directory-tenant-row.js';
 
+export interface IdentityTenantCursor {
+  after: string;
+  linked: number;
+}
+
 interface TenantRow {
   tenant_id: string;
   slug: string;
@@ -8330,43 +8335,37 @@ export class ControlPlaneDO extends DurableObject {
   async identityTenantPage(
     provider: string,
     externalId: string,
-    after: string | null,
+    cursor: IdentityTenantCursor | null,
     access: { actor: string; onBehalfOf: OnBehalfOf | null },
-  ): Promise<{ topology: string | null; tenants: Tenant[]; next: string | null; oversized?: string }> {
+  ): Promise<{ topology: string | null; tenants: Tenant[]; next: IdentityTenantCursor | null; oversized?: string }> {
     const topology = this.readPool(provider)?.topology ?? null;
     if (topology !== 'central') return { topology, tenants: [], next: null };
-    if (after === null) {
-      const count = this.sql.exec(
-        'SELECT count(*) AS n FROM _substrat_identities WHERE provider = ? AND external_id = ?',
-        provider, externalId,
-      ).one().n;
-      this.recordAccess({
-        ...access, id: ulid(), at: new Date().toISOString(), method: 'listIdentityTenants',
-        tenantId: null, scopeId: null, params: JSON.stringify({ provider }).slice(0, 500), resultCount: Number(count),
-      });
-    }
     const limit = 16;
     const rows = this.sql.exec(
       `SELECT i.tenant_id, t.slug, t.name, t.status, t.created_at, t.deleting_at, t.provisioned_by_tenant
          FROM _substrat_identities i LEFT JOIN tenants t ON t.tenant_id = i.tenant_id
         WHERE i.provider = ? AND i.external_id = ? AND i.tenant_id > ?
         ORDER BY i.tenant_id LIMIT ?`,
-      provider, externalId, after ?? '', limit + 1,
+      provider, externalId, cursor?.after ?? '', limit + 1,
     );
     const tenants: Tenant[] = [];
     // The envelope and two fixed-length tenant IDs take less than 256 bytes.
     let remaining = 1024 * 1024 - 256;
-    let last = after;
+    // Carry the linked count, including missing and oversized tenants. The lookahead
+    // belongs to the next page. A separate COUNT would scan the whole index again.
+    let next = cursor;
     let seen = 0;
     for (const row of rows) {
-      if (seen++ === limit) return { topology, tenants, next: last };
+      if (seen === limit) return { topology, tenants, next };
+      seen++;
       const id = String(row.tenant_id);
+      next = { after: id, linked: (cursor?.linked ?? 0) + seen };
       const tenant = this.tenantRowCutOver(id)
         ? await this.getTenant(id)
         : row.slug == null ? undefined : this.mapTenant(row as unknown as TenantRow);
       if (tenant) {
         const size = new TextEncoder().encode(JSON.stringify(tenant)).length + 1;
-        if (size > remaining) return { topology, tenants, oversized: id, next: id };
+        if (size > remaining) return { topology, tenants, oversized: id, next };
         remaining -= size;
         tenants.push(tenant);
       }
@@ -8374,8 +8373,11 @@ export class ControlPlaneDO extends DurableObject {
         ...access, id: ulid(), at: new Date().toISOString(), method: 'getTenant',
         tenantId: id, scopeId: null, params: null, resultCount: tenant ? 1 : 0,
       });
-      last = id;
     }
+    this.recordAccess({
+      ...access, id: ulid(), at: new Date().toISOString(), method: 'listIdentityTenants',
+      tenantId: null, scopeId: null, params: JSON.stringify({ provider }).slice(0, 500), resultCount: next?.linked ?? 0,
+    });
     return { topology, tenants, next: null };
   }
 

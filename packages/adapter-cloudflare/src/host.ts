@@ -837,6 +837,7 @@ import type {
   VersionRow,
   VersionListRow,
   LifecycleTargetRow,
+  IdentityTenantCursor,
   RepliedMethod,
 } from './control-plane-do.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
@@ -1623,9 +1624,9 @@ export interface ControlPlaneStub {
   ): Promise<boolean>;
   identityTenants(provider: string, externalId: string): Promise<string[]>;
   identityTenantPage(
-    provider: string, externalId: string, after: string | null,
+    provider: string, externalId: string, cursor: IdentityTenantCursor | null,
     access: { actor: string; onBehalfOf: OnBehalfOf | null },
-  ): Promise<{ topology: string | null; tenants: Tenant[]; next: string | null; oversized?: string }>;
+  ): Promise<{ topology: string | null; tenants: Tenant[]; next: IdentityTenantCursor | null; oversized?: string }>;
   identityMemberships(
     provider: string,
     externalId: string,
@@ -9344,9 +9345,9 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Ordered tenant rows for a central login, including non-active tenants as in getTenant. */
   async identityTenantRows(actor: PlatformActorId, provider: string, externalId: string): Promise<Tenant[]> {
     const tenants: Tenant[] = [];
-    let after: string | null = null;
+    let cursor: IdentityTenantCursor | null = null;
     do {
-      const page = await this.cp.identityTenantPage(provider, externalId, after, { actor, onBehalfOf: this.onBehalfOf });
+      const page = await this.cp.identityTenantPage(provider, externalId, cursor, { actor, onBehalfOf: this.onBehalfOf });
       if (page.topology === null) throw substratError('not_found', `identity pool '${provider}' is not registered`);
       if (page.topology !== 'central') throw substratError('forbidden', `identity pool '${provider}' is tenant-bound`);
       for (const row of page.tenants) tenants.push(tenantSchema.parse(row));
@@ -9354,8 +9355,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const tenant = await this.admin.getTenant(actor, tenantIdSchema.parse(page.oversized));
         if (tenant) tenants.push(tenant);
       }
-      after = page.next;
-    } while (after !== null);
+      cursor = page.next;
+    } while (cursor !== null);
     return tenants;
   }
 
