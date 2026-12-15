@@ -179,3 +179,15 @@ it('cleans up without pushing if access is lost while preparing the push', async
 	await expect(saveRepository(sb, access, '/repo', 'chat', revoked.signal)).rejects.toThrow();
 	expect(exec.mock.calls.map(([cmd]) => cmd)).toEqual(['git rev-parse HEAD', expect.stringMatching(/^rm -f /)]);
 });
+
+it('stops scaffold writes and installation after revocation during setup', async () => {
+	const revoked = new AbortController();
+	const writeFile = vi.fn(async () => revoked.abort());
+	const exec = vi.fn();
+	const setup = turnSandbox({ writeFile, exec } as unknown as SandboxLike, revoked.signal);
+	await expect(setup.writeFile('first', 'saved')).rejects.toThrow();
+	await expect(setup.writeFile('second', 'later')).rejects.toThrow();
+	await expect(setup.exec('pnpm install')).rejects.toThrow();
+	expect(writeFile).toHaveBeenCalledTimes(1);
+	expect(exec).not.toHaveBeenCalled();
+});

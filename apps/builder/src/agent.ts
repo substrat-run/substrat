@@ -935,7 +935,10 @@ export class BuilderAgent extends DurableObject<Env> {
 			((await this.ctx.storage.get('modelSpec')) as string | undefined) ?? 'anthropic:claude-opus-5';
 
 		const pair = this.#sandboxPair(entry);
-		const sb = pair.sb;
+		// Protect setup, model tools and gates alike. Repository operations use
+		// the original pair so their credential cleanup can still finish.
+		const revoked = new AbortController();
+		const sb = turnSandbox(pair.sb, revoked.signal);
 		// Validate the provider config EARLY so a missing secret is a 422, not a
 		// mid-stream error. The generator itself is built inside run(), AFTER the
 		// Repository checkout — phase detection reads the workspace, and a slept
@@ -969,7 +972,6 @@ export class BuilderAgent extends DurableObject<Env> {
 		const { readable, writable } = new TransformStream<Uint8Array>();
 		const writer = writable.getWriter();
 		const running = this.#abort;
-		const revoked = new AbortController();
 		const stopWatching = req.headers.has(BUILT_FOR_SCOPE_HEADER) || req.headers.get('x-substrat-studio-staff') === '1'
 			? undefined
 			: watchTurnStream(this.env, this.#tenant, actor ?? '', running, writer, revoked);
@@ -1027,11 +1029,13 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (phase === 'scaffold' && entry.directory === '.') {
 					const references = openReferences((dir, id) => new ContainerWorkspace({ sandbox: sb, root: `${TOOLCHAIN}/${dir}`, id }));
 					const laid = await layProject(projectWs, references).catch((err: unknown) => {
+						revoked.signal.throwIfAborted();
 						// The cause to the server log, as every other failure here: problem.ts is the one door.
 						console.error('builder.lay-project.failed', { project: entry.id }, err);
 						record?.note('project-lay-failed', 'the project files were not laid down; the install gate runs next');
 						return false;
 					});
+					revoked.signal.throwIfAborted();
 					if (laid) {
 						record?.note('project-laid', 'project files, app shell and install');
 						emit({ type: 'workspace-updated' });
@@ -1142,7 +1146,7 @@ export class BuilderAgent extends DurableObject<Env> {
 
 				const runChecks = async (label: string): Promise<TurnResult> => {
 					revoked.signal.throwIfAborted();
-					const turn = await runTurn(this.#sourceWs(turnSandbox(sb, revoked.signal), entry), {
+					const turn = await runTurn(this.#sourceWs(sb, entry), {
 						verticalDir: entry.directory,
 						message: label,
 						gates: standaloneGates(entry.directory),
@@ -1161,7 +1165,7 @@ export class BuilderAgent extends DurableObject<Env> {
 						revoked.signal.throwIfAborted();
 						// The SPA's container-free read path — refresh it while the
 						// container is provably awake and at the commit it just made.
-						await this.#saveSnapshot(pair.sb, entry, chat, 'commit');
+						await this.#saveSnapshot(sb, entry, chat, 'commit');
 					}
 					return turn;
 				};

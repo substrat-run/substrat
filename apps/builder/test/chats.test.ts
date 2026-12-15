@@ -37,9 +37,9 @@ describe('chats', () => {
 		// file-routes.test.ts), so its push sites are read off the source. A new push to the base
 		// has to change this list on purpose: merges go through mergeIntoBase alone.
 		const source = readFileSync(fileURLToPath(new URL('../src/agent.ts', import.meta.url)), 'utf8');
-		const targets = [...source.matchAll(/saveRepository\(.*,\s*([^,()]+)\);$/gm)].map((m) => m[1]);
+		const targets = [...source.matchAll(/saveRepository\((.*)\);$/gm)].map((m) => m[1]!.split(/,\s*/).slice(-2));
 		// `#saveSource` (turns, editor saves) · a CLI snapshot of a studio project.
-		expect(targets).toEqual(['chat.branch', 'entry.repository.branch']);
+		expect(targets).toEqual([['chat.branch', 'revoked'], ['root', 'entry.repository.branch']]);
 		// A GitHub project's CLI snapshot goes to its own snapshot repository, as branch
 		// builds/<buildId>, never to a base (build-snapshots.ts, #2952).
 		const snapshots = [...source.matchAll(/saveBuildSnapshot\((.*)\);$/gm)].map((m) => m[1]!.split(/,\s*/).at(-1));
