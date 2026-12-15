@@ -43,6 +43,20 @@ function captureHandoffs() {
   };
 }
 
+// The index tests inspect scheduling, not execution. Disarm in the same object
+// turn so an overdue snapshot cannot start a real RPC during worker teardown.
+async function checkScheduling<T>(
+  stub: DurableObjectStub, bindings: object, call: (owner: TenantDueWorkDo) => Promise<T>,
+): Promise<T> {
+  return runInDurableObject(stub, async (_instance, state) => {
+    try {
+      return await call(new TenantDueWorkDO(state, { ...env, ...bindings } as never));
+    } finally {
+      await state.storage.deleteAlarm();
+    }
+  });
+}
+
 async function fire(tenant: string, items: TenantDueItem[], bindings: object) {
   expect(items.length).toBeGreaterThan(0);
   await runInDurableObject(ownerOf(tenant), async (_instance, state) => {
@@ -661,8 +675,7 @@ describe('K-69 tenant due work', () => {
           idFromName: (name: string) => name,
           get: (name: string) => ({
             ensure: (tenant: string, items: TenantDueItem[]) =>
-              runInDurableObject(work.get(work.idFromName(name)), (_instance, state) =>
-                new TenantDueWorkDO(state, { ...env, ...on } as never).ensure(tenant, items)),
+              checkScheduling(work.get(work.idFromName(name)), on, (owner) => owner.ensure(tenant, items)),
           }),
         },
       });
@@ -710,8 +723,7 @@ describe('K-69 tenant due work', () => {
       const work = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
       const reached = { rechecked: new Set<string>(), ensured: new Set<string>() };
       const within = <T,>(name: string, call: (owner: TenantDueWorkDo) => Promise<T>) =>
-        runInDurableObject(work.get(work.idFromName(name)), (_instance, state) =>
-          call(new TenantDueWorkDO(state, { ...env, ...bindings } as never)));
+        checkScheduling(work.get(work.idFromName(name)), bindings, call);
       return {
         reached,
         TENANT_DUE_WORK: {
@@ -861,7 +873,7 @@ describe('K-69 tenant due work', () => {
 
       // The 15-minute pass wipes nothing of either: it only checks the alarms are armed.
       const before = wipes.length;
-      await pass(bindings);
+      await pass({ ...bindings, TENANT_DUE_WORK: captureHandoffs().TENANT_DUE_WORK });
       expect(wipes.slice(before).filter((w) => w.scopeId === one.s || w.scopeId === other.s)).toEqual([]);
     });
   });

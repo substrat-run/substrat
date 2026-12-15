@@ -26,7 +26,7 @@
 
 	// The shared control plane — membership lookups (which teams does this
 	// login build for), authenticated with CP_SERVICE_TOKEN like the dashboard.
-	"services": [{ "binding": "CONTROL_PLANE_SVC", "service": "substrat-control-plane" }],
+	"services": [{ "binding": "CONTROL_PLANE_SVC", "service": "substrat-control-plane" }, { "binding": "STUDIO_ACCESS", "service": "substrat-dashboard", "entrypoint": "StudioAccess" }],
 
 	"durable_objects": {
 		"bindings": [
@@ -93,7 +93,7 @@
 			// where the app holding the scope lets them. Set together with the control plane's STUDIO_TENANT_SIGN_IN.
 			// Production leaves both unset until TEST has proven it. Off again: remove it here and there.
 			"vars": { "STUDIO_ASYNC_BUILD": "on", "STUDIO_TENANT_SIGN_IN": "on" },
-			"services": [{ "binding": "CONTROL_PLANE_SVC", "service": "substrat-control-plane-test" }],
+			"services": [{ "binding": "CONTROL_PLANE_SVC", "service": "substrat-control-plane-test" }, { "binding": "STUDIO_ACCESS", "service": "substrat-dashboard-test", "entrypoint": "StudioAccess" }],
 			"durable_objects": { "bindings": [
 				{ "name": "BUILDER_AGENT", "class_name": "BuilderAgent" },
 				{ "name": "Sandbox", "class_name": "Sandbox" },

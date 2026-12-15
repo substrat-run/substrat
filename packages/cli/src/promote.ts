@@ -56,7 +56,7 @@ import {
 } from '@substrat-run/control-plane-client';
 import type { AckFlag } from './promote-review.js';
 import { planeFor, viaPlane, walkAll } from './plane.js';
-import { failureMessage, readRefused } from './problem.js';
+import { failureMessage, readProblem, readRefused } from './problem.js';
 
 // A tool reads the review as data itself. Do not fetch a second, possibly different
 // review just to render the terminal explanation first.
@@ -131,7 +131,9 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
               ...(opts.earlierMajorEndsAt ? { earlierMajorEndsAt: opts.earlierMajorEndsAt } : {}),
               ...(opts.earlierMajor !== undefined ? { earlierMajor: opts.earlierMajor } : {}),
             }
-          : undefined),
+          : undefined).catch(async (e: unknown) => {
+            throw e instanceof ControlPlaneError && answerLost(e) ? new Error(await lostAnswer(opts, e), { cause: e.cause ?? e }) : e;
+          }),
       (e) => e,
     );
   } catch (e) {
@@ -228,6 +230,41 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies'>): st
       ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}`
       : `  copied install ${copy.scopeId} before the release: snapshot ${copy.snapshotScopeId}, ${until}`;
   });
+}
+
+/**
+ * A promote nobody answered: the connection went, or what came back is not the control plane's own
+ * (a killed request). Its own answer is a problem document, which has a title even when it names no
+ * code (`about:blank`, as its 502s are), and says what to do next itself.
+ */
+const answerLost = (e: ControlPlaneError): boolean => {
+  if (e.status === 0) return true;
+  const { code, title } = readProblem(e.body ?? '');
+  return e.status >= 500 && code === undefined && title === undefined;
+};
+
+/**
+ * What to say of a promote whose answer was lost (K-79). It may have died while it copied the data,
+ * with nothing released, or after the release. So prod is read, and only what it says is said. The
+ * likeliest cause of the first is an app too large to copy in one request, which no refusal names.
+ */
+async function lostAnswer(opts: PromoteOptions, e: ControlPlaneError): Promise<string> {
+  const cause = e.cause instanceof Error ? e.cause.message : e.message;
+  const lost = e.status === 0 ? `promote: no answer from the control plane (${cause})` : failureMessage('promote failed', e.status, e.body ?? '');
+  // K-65: a release into an earlier major never moves the channel, so the channel cannot answer for it.
+  if (opts.earlierMajor !== undefined) {
+    return `${lost}\nwhether this version was released into major ${opts.earlierMajor} is not known: such a release leaves ${opts.channel} as it is, so ${opts.channel} does not show it.`;
+  }
+  const check = `substrat versions ${idOf(opts.slug)}`;
+  const channels = await walkAll((page) => planeFor(opts.controlPlaneUrl, opts.header).listChannels(opts.slug, page)).catch(() => null);
+  const now = channels?.find((c) => c.channel === opts.channel);
+  const pointer = channels === null
+    ? `${opts.channel} could not be read.`
+    : `${opts.channel} names ${now ? idOf(now.versionId) : 'no version'}.`;
+  const serving = now?.servingVersionId && now.servingVersionId !== now.versionId
+    ? ` Currently serving ${idOf(now.servingVersionId)}.`
+    : '';
+  return `${lost}\nThe outcome of this request is unknown. ${pointer}${serving}\nCheck again with:\n  ${check}`;
 }
 
 /**
