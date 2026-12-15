@@ -42,6 +42,12 @@ and child scopes under a parent (`getChildScope`, see
 [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes)) — surfaces
 the rest of these docs introduce where they belong.
 
+A queued peer write can start a process on a person's behalf if that person has the
+start permission without the roles carried by the call. The run records the calling app
+and the limits of its delegation. Each step runs as the person within those limits and
+checks that the peer is still enabled. A direct start by the same person cannot join
+that delegated run.
+
 `getSystemScope(moduleId, tenantId, scopeId)` is the mirror of `getConnectorScope`: a door
 for a non-human caller. Where a connection's stub stamps `{ connection }` on its events, a
 system stub stamps `{ system: moduleId }` and checks against `system:<moduleId>` grants — so
@@ -439,3 +445,9 @@ A consumer can also take events from **another app of the same tenant**. It decl
 `imports`, never `consumers`. Delivery keeps the same at-least-once journal, and the watermark
 lives in the consumer's own store. See
 [Between apps: exports and imports](/guide/architecture#between-verticals-exports-and-imports).
+
+A module can also declare a contract member in `events.uses` and register its handler
+under `imports[contract][event]`. If a stamped event matches both declarations, the
+source handler runs with the producer's peer grants and the contract handler runs as
+the receiving app. The journal tracks them separately, so a failed source handler
+cannot suppress the contract handler. Redelivery skips each recorded outcome.

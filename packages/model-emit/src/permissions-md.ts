@@ -129,6 +129,8 @@ interface ScheduleLike {
 interface EventsLike {
   consumes?: { type: string; schemaVersion: number; from?: string }[];
   exports?: { type: string; schemaVersion: number; readPermission: string }[];
+  /** D-89 (row 14 step 2): events taken through a use, by contract and member. */
+  uses?: { use: string; event: string }[];
 }
 interface PeerLike {
   vertical: string;
@@ -167,6 +169,8 @@ interface ModuleLike {
     entityStates?: { entityType: string; purgeAfterDays?: number }[];
     peers?: PeerLike[];
     offers?: OfferLike[];
+    /** D-89 Q3: the contracts this app uses, as whom and with or without personal data. */
+    uses?: { contract: string; as: 'app' | 'person'; personalData: boolean }[];
     delegations?: DelegationLike[];
     events?: EventsLike;
     /** Upload links: which attachment targets admit a single-use upload URL, and under what policy. */
@@ -715,6 +719,32 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
     section += 1;
   }
 
+  // §_. Used contracts (D-89 Q3): whom this app acts as through each, and whether a person's data
+  // reaches it. Acting as the person, or receiving personal data, is a widening, so it lands here.
+  const uses = modules
+    .flatMap((m) => (m.manifest.uses ?? []).map((u) => ({ module: m.manifest.id, ...u })))
+    .sort((a, b) => a.contract.localeCompare(b.contract, 'en') || a.module.localeCompare(b.module, 'en'));
+  if (uses.length) {
+    out.push(
+      `## ${section}. Used through a binding — as whom this app calls, and what it receives`,
+      ``,
+      `Each is a contract this app uses from the app a tenant binds it to, and what the use declares.`,
+      `**As the app**: a call is made as \`vertical:<this app>\`, holding what the other app's offer opens.`,
+      `**As the person**: a call is made for the person signed in here, within the offer's keys and what`,
+      `that person holds there. **Personal data**: whether the fields the offer marks as a person's data`,
+      `are to reach this app.`,
+      ``,
+      `| Contract | Declared by | Acts as | Personal data |`,
+      `| --- | --- | --- | --- |`,
+      ...uses.map(
+        (u) =>
+          `| ${code(u.contract)} | ${code(u.module)} | ${u.as === 'person' ? '**the person**' : 'the app'} | ${u.personalData ? '**received**' : 'withheld'} |`,
+      ),
+      ``,
+    );
+    section += 1;
+  }
+
   // §_. Store operations (#2996, K-64): the key an operation checks before it mints the proof a
   // scope-store call needs. A store operation with no row here cannot be called, so widening what a
   // store may be asked to do lands in this section. Rendered only when one is declared.
@@ -857,6 +887,24 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `| From | Event type | Version | Handled by |`,
       `| --- | --- | --- | --- |`,
       ...imported.map((i) => `| ${code(i.from)} | ${code(i.type)} | ${i.schemaVersion} | ${code(i.module)} |`),
+      ``,
+    );
+    section += 1;
+  }
+  const used = modules
+    .flatMap((m) => (m.manifest.events?.uses ?? []).map((u) => ({ module: m.manifest.id, ...u })))
+    .sort((a, b) => a.use.localeCompare(b.use, 'en') || a.event.localeCompare(b.event, 'en'));
+  if (used.length) {
+    out.push(
+      `## ${section}. Events through a use — what this app takes from the app a tenant binds`,
+      ``,
+      `Delivered from the install a tenant's admin bound this app to for the contract, never from`,
+      `an app named here. The handler runs as this app, as its own consumers do: the offering app`,
+      `holds no key here, and its kill switch still stops the delivery.`,
+      ``,
+      `| Contract | Event | Handled by |`,
+      `| --- | --- | --- |`,
+      ...used.map((u) => `| ${code(u.use)} | ${code(u.event)} | ${code(u.module)} |`),
       ``,
     );
     section += 1;

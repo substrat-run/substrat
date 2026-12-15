@@ -1146,12 +1146,12 @@ export class TenantNarrowedControlPlane {
   }
 
   /** Older planes ignore the projection and return ordinary registry rows. */
-  async deploymentSnapshots(): Promise<DeploymentSnapshot[] | null> {
+  async deploymentSnapshots(): Promise<Array<DeploymentSnapshot & { repository?: ProjectRepositoryStatus }> | null> {
     const rows: DeploymentSnapshot[] = [];
     let cursor: string | undefined;
     do {
       const page = await this.page<DeploymentSnapshot>(
-        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1`,
+        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1&repositories=1`,
         { limit: LIST_PAGE_MAX, cursor },
       );
       if (!('deployments' in page) || page.deployments !== true) return null;
@@ -1166,14 +1166,14 @@ export class TenantNarrowedControlPlane {
    * staff-wide over the service token, so filter to `ownerTenant === this.tenantId` here —
    * the dashboard's Deployments view shows a customer only their own pushed verticals.
    */
-  async listVerticals(): Promise<
-    Array<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>
+  async listVerticals(repositories = false): Promise<
+    Array<{ repository?: ProjectRepositoryStatus; slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>
   > {
     // `ownerTenant` asks the plane for this tenant's slice instead of the registry. The
     // filter below STAYS: it is the narrowing this seam answers for, and a plane that
     // predates the param (the two ship separately) ignores it and returns everything.
     const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>(
-      `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}`,
+      `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}${repositories ? '&repositories=1' : ''}`,
     );
     return all.filter((v) => v.ownerTenant === this.tenantId);
   }
@@ -1237,12 +1237,14 @@ export class TenantNarrowedControlPlane {
   /** A vertical's versions (admission state + deploymentRef). `[]` if it has none/unknown. */
   async listVersions(
     verticalSlug: string,
+    onError: 'empty' | 'throw' = 'empty',
   ): Promise<
     Array<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }>
   > {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/versions`);
-    } catch {
+    } catch (error) {
+      if (onError === 'throw') throw error;
       return [];
     }
   }
@@ -1257,13 +1259,15 @@ export class TenantNarrowedControlPlane {
     verticalSlug: string,
     page: ListPage,
     summary = false,
+    onError: 'empty' | 'throw' = 'empty',
   ): Promise<
     Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }> &
       { versionsTotal?: number; gitRepo?: string | null; previousDigest?: string | null }
   > {
     try {
       return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions${summary ? '?summary=1' : ''}`, page);
-    } catch {
+    } catch (error) {
+      if (onError === 'throw') throw error;
       return { entries: [], nextCursor: null };
     }
   }
@@ -1483,13 +1487,17 @@ export class TenantNarrowedControlPlane {
   /**
    * The vertical's release channels. Empty when it has no registered/promoted
    * versions — a static-binding vertical (a platform-owned builtin), in
-   * which case there is nothing to pin. `[]` on any non-200 so callers can treat
+   * which case there is nothing to pin. By default `[]` on any non-200 so callers can treat
    * "no version" and "not registered" the same.
    */
-  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
+  async listChannels(
+    verticalSlug: string,
+    onError: 'empty' | 'throw' = 'empty',
+  ): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/channels`);
-    } catch {
+    } catch (error) {
+      if (onError === 'throw') throw error;
       return [];
     }
   }

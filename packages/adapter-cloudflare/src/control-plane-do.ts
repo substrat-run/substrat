@@ -6991,12 +6991,12 @@ export class ControlPlaneDO extends DurableObject {
         now)).rowsWritten > 0, audit));
   }
 
-  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null) {
+  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null, repositories?: ReadonlyMap<string, import('@substrat-run/contracts').ProjectRepositoryStatus>) {
     return deploymentPage(this.kernelSql, owner, cursor, limit, (method, params, resultCount) =>
       this.recordAccess({
         id: ulid(), actor, method, tenantId: null, scopeId: null, params: JSON.stringify(params).slice(0, 500),
         resultCount, onBehalfOf, at: new Date().toISOString(),
-      }));
+      }), repositories);
   }
 
   versionSummary(verticalSlug: string): { versionsTotal: number; gitRepo: string | null } {

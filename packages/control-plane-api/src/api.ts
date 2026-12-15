@@ -415,6 +415,7 @@ import {
   pushedModuleRegistryProblems,
   pushedLandingProblems,
   pushedDelegationProblems,
+  pushedUseProblems,
   pushedPermissionRegistry,
   delegationsOf,
   deploymentRefFor,
@@ -13322,12 +13323,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/verticals', async (c) => {
     const page = pageParams(c);
     const p = c.get('principal');
+    // One registry read per page, restricted to the authenticated tenant's own deployments.
+    const projects = p.kind === 'tenant' && c.req.query('repositories') === '1' &&
+        c.req.query('ownerTenant') === p.tenantId && c.req.query('visibleTo') === undefined &&
+        options.sourceBuilds?.repositories
+      // A repository outage must not hide healthy deployments. Directory errors still propagate.
+      ? await options.sourceBuilds.repositories(p.tenantId).catch(() => undefined)
+      : undefined;
+    const repositories = projects && new Map(projects.map(({ slug, status }) => [slug, status]));
     // An opt-in projection of the tenant credential's own catalog. Never take the
     // owner from a query parameter or expand a visible/listed catalog into deployments.
     if (p.kind === 'tenant' && c.req.query('deployments') === '1' &&
         c.req.query('ownerTenant') === p.tenantId && c.req.query('visibleTo') === undefined &&
         c.var.admin.deploymentPage) {
-      const result = await c.var.admin.deploymentPage(p.actor, p.tenantId, page.cursor ?? '', page.limit);
+      const result = await c.var.admin.deploymentPage(p.actor, p.tenantId, page.cursor ?? '', page.limit, repositories);
       if (result) return c.json({ ...result, deployments: true });
     }
     const all = await c.var.admin.listVerticals(c.get('actor'));
@@ -13358,7 +13367,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       visibleTo === undefined || p.kind === 'builder'
         ? visible
         : visible.map((v) => (v.entitlements ? { ...v, entitlements: grantableOf(v, slugs) } : v));
-    return c.json(pageSlice(rows, page, (v) => v.slug));
+    const result = pageSlice(rows, page, (v) => v.slug);
+    if (!repositories || p.kind !== 'tenant') return c.json(result);
+    const entries = result.entries.map((row) => row.ownerTenant === p.tenantId && !row.builtForScope
+      ? { ...row, repository: repositories.get(row.slug) ?? { state: 'none' } }
+      : row);
+    return c.json({ ...result, entries });
   });
 
   // -- the service→dimensions resolver (#1231's last item) -----------------------
@@ -13595,6 +13609,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const delegationProblems = pushedDelegationProblems(checked.data.modules, registry.data);
         if (delegationProblems.length > 0) return refuseManifest({ path: ['registry', 'delegations'], message: delegationProblems.join('; ') });
       }
+      const useProblems = pushedUseProblems(checked.data);
+      if (useProblems.length > 0) return refuseManifest({ path: ['registry', 'uses'], message: useProblems.join('; ') });
       // #2430: an owner grant is a person's, so it holds no key the registry reserves.
       const ownerGrants = pushedOwnerGrantProblems(checked.data);
       if (ownerGrants.length > 0) return refuseManifest({ path: ['ownerGrants'], message: ownerGrants.join('; ') });
@@ -15854,6 +15870,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (landingProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.connections: ${landingProblems.join('; ')}`);
     const delegationProblems = pushedDelegationProblems(manifest.modules, manifest.registry);
     if (delegationProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.delegations: ${delegationProblems.join('; ')}`);
+    const useProblems = pushedUseProblems(manifest);
+    if (useProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.uses: ${useProblems.join('; ')}`);
     // #2430: an owner grant is a person's, so it holds no key the registry reserves.
     const ownerGrants = pushedOwnerGrantProblems(manifest);
     if (ownerGrants.length > 0) return refuse(c, 'validation_failed', `manifest ownerGrants: ${ownerGrants.join('; ')}`);

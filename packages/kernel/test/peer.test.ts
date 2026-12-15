@@ -11,6 +11,7 @@ import {
 } from '@substrat-run/contracts';
 import {
   actorOf,
+  admitImport,
   admitPeer,
   applyContractBindings,
   boundOfferedKeys,
@@ -188,6 +189,28 @@ describe('peerSeats + admitPeer (#1706)', () => {
     expect(live).toEqual([]);
     switchPeer(sql, { vertical: CALLER, scopeId: S, to: 'on', at: '2026-09-22T00:01:00.000Z' });
     expect(admitPeer(sql, peers, caller, 'doc/list')).toMatchObject({ kind: 'vertical' });
+  });
+
+  // D-89 (row 14 step 2): a batch whose only handlers here are a use's needs no peers entry.
+  it.each([
+    ['a declared peer runs as itself', CALLER, { peerHandled: true, useHandled: true }, 'peer'],
+    ['an app only a use takes events from is vouched for, and runs as nothing of its own', 'acme/items', { peerHandled: false, useHandled: true }, 'app'],
+    ['an app whose batch a `from` import would also handle pauses whole', 'acme/items', { peerHandled: true, useHandled: true }, 'paused'],
+    ['an app nothing here takes events from pauses, as before', 'acme/items', { peerHandled: false, useHandled: false }, 'paused'],
+  ] as const)('admitImport: %s', (_name, vertical, wants, expected) => {
+    const { sql } = fresh();
+    const admission = admitImport(sql, peers, { vertical, scope: callerScope }, undefined, wants);
+    const got = 'paused' in admission ? 'paused' : admission.peer === null ? 'app' : 'peer';
+    expect(got).toBe(expected);
+  });
+
+  // The app holds nothing here, so only the tenant-wide switch writes its marker (`tenantHeld`).
+  it('admitImport: the kill switch holds for an app a use takes events from', () => {
+    const { sql } = fresh();
+    switchPeer(sql, { vertical: 'acme/items', scopeId: S, to: 'off', at: '2026-12-12T00:00:00.000Z', tenantHeld: true });
+    expect(admitImport(sql, peers, { vertical: 'acme/items', scope: callerScope }, undefined, { peerHandled: false, useHandled: true })).toEqual({
+      paused: expect.stringContaining('switched off'),
+    });
   });
 
   it('an idempotency key is scoped per calling instance, not per vertical', () => {

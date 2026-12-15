@@ -46,6 +46,13 @@ export const exportedEvent = z.object({
   payload: z.unknown(),
   hops: z.number().int().positive(),
   sequence: z.object({ number: z.number().int().positive(), previous: z.number().int().positive().nullable() }).optional(),
+  /**
+   * D-89 (row 14 step 2): the contract member this event is, stamped by the producer's platform from
+   * the offer its running code makes, for a receiver bound to it for that contract. The receiver runs
+   * the handlers it declares for the member (`events.uses`). Absent for every other event, and an
+   * older receiver strips it.
+   */
+  offered: z.object({ contract: z.string().min(1), event: z.string().min(1) }).optional(),
 });
 export type ExportedEvent = z.infer<typeof exportedEvent>;
 

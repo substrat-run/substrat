@@ -255,7 +255,7 @@ app.all('/internal/*', async (c) => {
 	const acceptScopeBuild = c.req.method === 'POST' && path === '/internal/scope-builds';
 	const acceptBuild = acceptScopeBuild || (c.req.method === 'POST' && path === '/internal/builds');
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
-	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
+	const projectRepository = ['GET', 'PUT', 'POST'].includes(c.req.method) && path === '/internal/project-repository';
 	// D-94: the scope a workspace was for is reaped, so everything in it goes. Asked first whether anything runs there.
 	const reapedWorkspace = (c.req.method === 'GET' || c.req.method === 'DELETE') && path === '/internal/workspace';
 	if (path !== '/internal/build' && path !== '/internal/projects' && !reapedWorkspace && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');

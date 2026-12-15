@@ -33,6 +33,7 @@ import { ask, readHidden } from './prompt.js';
 import { doctor } from './doctor.js';
 import { commandUsage, helpRequested } from './help.js';
 import {
+  NotSignedIn, SessionExpired,
   currentEnvironment,
   DEFAULT_CONTROL_PLANE_URL,
   environmentFor,
@@ -77,7 +78,8 @@ import { containerPassesModule, formatBundledPasses } from './container-passes.j
 import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
-import { dashboardUrlFor, readDashboard } from './dashboard.js';
+import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
+import { cloneProject, requestClone } from './clone.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
 import { isReleaseSha, packedFilesOf, packStoreDriverDir, parseWaitMs, publishStoreDriver, rebuildStoreDriver, rollBackStoreDriver, skippedInstallerMarkersOf, sourceCommitOf, rollOutStoreDriver, storeDriverPackLines, storeDriverRebuildLines, storeDriverStatus, storeDriverStatusLines, uploadStoreDriverRelease } from './store-driver.js';
@@ -118,12 +120,14 @@ import {
   bindScopeHostname,
   unbindHostname,
   verifyHostname,
-  formatHostnames,
+  hostnameJson, formatHostnames,
   formatDnsRecords,
 } from './hostnames.js';
 import { ENTITLEMENT_CHANGE_REACH, formatEntitlements, grantEntitlement, listEntitlements, planOf, revokeEntitlement } from './entitlements.js';
 
 const argv = process.argv.slice(2);
+const jsonOutput = argv.includes('--json');
+const printJson = (value: unknown): void => console.log(JSON.stringify(value));
 
 /** `--name value` → value, else undefined. */
 function flag(name: string): string | undefined {
@@ -194,7 +198,8 @@ Usage:
                                               Node, the project's wrangler, and on Windows
                                               long paths. --fix turns long paths on (Windows
                                               asks you to allow it, once)
-  substrat whoami                             show who you are + your workspaces
+  substrat whoami                             show who you are + your workspaces, each with
+                                              its dashboard address (/<team>/…)
   substrat workspaces                         list your workspaces (alias of whoami)
   substrat version                            print the CLI version (also --version, -v)
   substrat review upload [dir] [--base <ref>] [--slug <s>] [--json]
@@ -328,6 +333,9 @@ Usage:
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat clone <slug> [dir] [--tenant <workspace>] [--json]
+  substrat dashboard deployments --all-workspaces
+                                              latest and served versions grouped by workspace
   substrat dashboard deployments [--versions <all|count>]
   substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
                                               one of the dashboard's team reads as JSON, with
@@ -607,7 +615,18 @@ authenticated response; an out-of-date CLI prints a one-line upgrade nudge to st
 async function cmdLogin(): Promise<void> {
   // `--list` and `--use` read and switch the stored environments; neither signs anyone in.
   if (argv.includes('--list')) {
-    for (const line of formatStoredLogins(loadConfig())) console.log(line);
+    const cfg = loadConfig();
+    if (jsonOutput) {
+      return printJson(Object.keys(cfg.environments).sort().map((key) => {
+        const { controlPlaneUrl, defaultTenant, bearerToken, serviceToken } = cfg.environments[key]!;
+        const url = new URL(controlPlaneUrl.includes('://') ? controlPlaneUrl : `https://${controlPlaneUrl}`);
+        return {
+          controlPlaneUrl: url.origin + (url.pathname === '/' ? '' : url.pathname), defaultTenant: defaultTenant ?? null, active: key === cfg.current,
+          kind: bearerToken && serviceToken ? 'both' : bearerToken ? 'session' : serviceToken ? 'service' : 'none',
+        };
+      }));
+    }
+    for (const line of formatStoredLogins(cfg)) console.log(line);
     return;
   }
   if (argv.includes('--use')) return useEnvironment(optionValue('use'));
@@ -941,6 +960,8 @@ async function cmdPush(): Promise<void> {
     entitlements: meta.entitlements,
     provides: meta.provides,
     requires: meta.requires,
+    offers: meta.offers,
+    uses: meta.uses,
     provisions: meta.provisions,
     sendsEmail: meta.sendsEmail,
     lifecycle: meta.lifecycle,
@@ -1049,7 +1070,7 @@ async function cmdInstalls(): Promise<void> {
     header,
     defaultWorkspace(controlPlaneUrl),
   );
-  await printInstalls(controlPlaneUrl, header, tenantId, slug);
+  await printInstalls(controlPlaneUrl, header, tenantId, slug, jsonOutput);
 }
 
 /** The slug a read-only command names: its first argument, else this project's (as `push` derives it). */
@@ -1083,13 +1104,7 @@ async function cmdStatus(): Promise<void> {
   else console.log(formatStatus(status).join('\n'));
 }
 
-/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
-async function cmdDashboard(): Promise<void> {
-  const path = argv[1];
-  if (!path || path.startsWith('--')) {
-    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
-    process.exit(1);
-  }
+function dashboardLogin() {
   const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   const bearerToken = environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken;
   if (auth.kind !== 'session' || !bearerToken) {
@@ -1099,11 +1114,46 @@ async function cmdDashboard(): Promise<void> {
   if (!dashboardUrl) {
     throw new Error(`no dashboard pairs with ${auth.controlPlaneUrl} — pass --dashboard <url> or set SUBSTRAT_DASHBOARD_URL`);
   }
+  return { auth, dashboardUrl, bearerToken };
+}
+
+async function dashboardTeam({ auth, dashboardUrl, bearerToken }: ReturnType<typeof dashboardLogin>) {
   const teamId = await resolveTenantId(
     auth.controlPlaneUrl,
     auth.header,
     defaultWorkspace(auth.controlPlaneUrl),
   );
+  return { dashboardUrl, bearerToken, teamId };
+}
+
+async function cmdClone(): Promise<void> {
+  const valid = !positional(2, ['json']) && (!argv.includes('--tenant') || optionValue('tenant'));
+  const result = await cloneProject(valid ? positional(0, ['json']) : undefined, positional(1, ['json']),
+    async (slug) => requestClone(await dashboardTeam(dashboardLogin()), slug));
+  if (argv.includes('--json')) console.log(JSON.stringify(result));
+  else if (result.error) console.error(result.error);
+  else console.log(`Cloned ${result.slug} into ${result.dir} at ${result.revision}.`);
+  if (result.error) process.exitCode = 1;
+}
+
+/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
+async function cmdDashboard(): Promise<void> {
+  const path = argv[1];
+  if (!path || path.startsWith('--')) {
+    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
+    process.exit(1);
+  }
+  const login = dashboardLogin();
+  const { dashboardUrl, bearerToken } = login;
+  if (argv.includes('--all-workspaces')) {
+    if (path !== 'deployments' || argv.includes('--tenant') || argv.includes('--versions')) {
+      throw new Error('use substrat dashboard deployments --all-workspaces without --tenant or --versions');
+    }
+    const groups = await readDashboard({ dashboardUrl, bearerToken, allWorkspaces: true });
+    console.log(JSON.stringify(groups, null, 2));
+    return;
+  }
+  const { teamId } = await dashboardTeam(login);
   const versions = optionValue('versions');
   const route = path === 'deployments' && versions ? `deployments?versions=${encodeURIComponent(versions)}` : path;
   console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path: route }), null, 2));
@@ -1530,7 +1580,7 @@ async function cmdEntitlements(): Promise<void> {
     process.exit(1);
   }
   const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  console.log(`authenticating with ${as}`);
+  (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
@@ -1543,6 +1593,11 @@ async function cmdEntitlements(): Promise<void> {
       : sub === 'grant'
         ? await grantEntitlement(target, key!, planOf({ plan: flag('plan'), expires: flag('expires'), quota: flag('quota') }))
         : await revokeEntitlement(target, key!);
+  if (jsonOutput && sub === 'list') {
+    return printJson(rows.map(({ entitlementKey, plan, quota, expiresAt }) => ({
+      entitlementKey, plan: plan ?? null, quota: quota ?? null, expiresAt: expiresAt ?? null,
+    })));
+  }
   console.log(formatEntitlements(rows));
   if (sub !== 'list') console.log(`\n${ENTITLEMENT_CHANGE_REACH}`);
 }
@@ -1567,7 +1622,7 @@ async function cmdHostnames(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    console.log(`authenticating with ${as}`);
+    (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
     await unbindHostname(controlPlaneUrl, header, hostname);
     console.log(`✓ ${hostname.toLowerCase()} unbound — requests to it stop resolving`);
     return;
@@ -1579,8 +1634,9 @@ async function cmdHostnames(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    console.log(`authenticating with ${as}`);
+    (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
     const row = await verifyHostname(controlPlaneUrl, header, hostname);
+    if (jsonOutput) return printJson(hostnameJson(row));
     if (row.status === 'active') {
       console.log(`✓ https://${row.hostname} is live`);
     } else {
@@ -1596,7 +1652,7 @@ async function cmdHostnames(): Promise<void> {
     console.error(usage);
     process.exit(1);
   }
-  console.log(`authenticating with ${as}`);
+  (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
@@ -1615,6 +1671,7 @@ async function cmdHostnames(): Promise<void> {
       ...(domain ? { domain } : {}),
       ...(flag('scope') ? { scope: flag('scope')! } : {}),
     });
+    if (jsonOutput) return printJson(hostnameJson(bound));
     if (bound.status === 'active') {
       console.log(`✓ https://${bound.hostname} serves surface '${surface}'`);
     } else {
@@ -1627,6 +1684,7 @@ async function cmdHostnames(): Promise<void> {
   }
 
   const rows = await listVerticalHostnames(controlPlaneUrl, header, tenantId, slug);
+  if (jsonOutput) return printJson(rows.map(hostnameJson));
   console.log(formatHostnames(rows));
   if (rows.some((r) => r.canonical)) console.log('\n* = canonical for its (scope, surface)');
   // The reverse of the `versions` cross-check (#399): installs bound here but zero versions
@@ -1751,6 +1809,8 @@ async function cmdPreview(): Promise<void> {
         entitlements: meta.entitlements,
         provides: meta.provides,
         requires: meta.requires,
+        offers: meta.offers,
+        uses: meta.uses,
         provisions: meta.provisions,
         sendsEmail: meta.sendsEmail,
         lifecycle: meta.lifecycle,
@@ -2316,15 +2376,31 @@ function cmdDoctor(): void {
 }
 
 async function cmdWhoami(): Promise<void> {
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const { user, tenants } = await fetchWhoami(controlPlaneUrl, header);
+  const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const { user, tenants } = await fetchWhoami(auth.controlPlaneUrl, auth.header);
   if (!user) {
-    console.log('not signed in.');
+    if (jsonOutput) printJson({ user: null, tenants: [] });
+    else console.log('not signed in.');
+    process.exitCode = auth.kind === 'session' ? 4 : 3;
     return;
   }
-  console.log(`signed in as ${user.email ?? user.id}`);
-  if (tenants.length === 0) console.log('  no workspaces yet.');
-  for (const t of tenants) console.log(`  ${t.name}  [${t.slug}]`);
+  if (!jsonOutput) console.log(`signed in as ${user.email ?? user.id}`);
+  if (!jsonOutput && tenants.length === 0) console.log('  no workspaces yet.');
+  // #4599: each workspace's dashboard address, whose team segment is the dashboard's own and is
+  // read from it with the browser login. A service token, or a plane no dashboard pairs with, prints none.
+  const bearerToken = auth.kind === 'session' ? environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken : undefined;
+  const dashboardUrl = optionValue('dashboard') ?? process.env.SUBSTRAT_DASHBOARD_URL ?? dashboardUrlFor(auth.controlPlaneUrl);
+  const teams = bearerToken && dashboardUrl && tenants.length > 0
+    ? await dashboardTeams({ dashboardUrl, bearerToken, teamIds: tenants.map((t) => t.id) })
+    : new Map<string, string | null>();
+  if (jsonOutput) return printJson({
+    user: { id: user.id, email: user.email ?? null },
+    tenants: tenants.map(({ id, slug, name }) => ({ id, slug, name, dashboardUrl: teams.get(id) ?? null })),
+  });
+  for (const t of tenants) {
+    const page = teams.get(t.id);
+    console.log(`  ${t.name}  [${t.slug}]${page ? `  ${page}` : ''}`);
+  }
 }
 
 async function cmdReview(): Promise<void> {
@@ -2444,6 +2520,8 @@ async function main(): Promise<void> {
       return cmdStatus();
     case 'changes':
       return cmdChanges();
+    case 'clone':
+      return cmdClone();
     case 'dashboard':
       return cmdDashboard();
     case 'publish':
@@ -2512,5 +2590,5 @@ main().catch((err: unknown) => {
   // chatter (`--dry-run: exiting now.`) precedes this line — an unprefixed message after
   // it reads as more narration, not as the reason the command failed.
   console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
+  process.exit(err instanceof NotSignedIn ? 3 : err instanceof SessionExpired ? 4 : 1);
 });
