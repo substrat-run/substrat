@@ -9,9 +9,17 @@ import { bindPlanimaScope, listPlanimaBindings, unbindPlanimaScope } from '@subs
 import {
   ConnectionRelayError,
   chooseScopeConnection,
+  SERVICE_TOKEN_HEADER,
   connectionBindingOptions,
+  createControlPlaneApi,
+  firstBuilderAuth,
+  mintPushToken,
+  mintTenantToken,
+  pushActorFor,
+  pushTokenBuilderAuth,
   readScopeConnectionChoice,
   relayConnectionCheckout,
+  tenantTokenAuth,
   type PaymentCheckout,
 } from '../src/index.js';
 import { connectionBindingDoor } from '../src/first-party-connections.js';
@@ -210,5 +218,64 @@ describe('choosing the connection an install lands through (#3221)', () => {
     await runs('on-request');
     expect(await refusal(choose(a, first))).toBe(409);
     expect(await boundTo(first)).toEqual({ [a]: [], [b]: [] });
+  });
+
+  /** The route as the dashboard calls it: a tenant's own credential, naming the person it checked. */
+  const plane = (exclusive = false) =>
+    createControlPlaneApi({
+      host,
+      authenticate: async () => null,
+      authenticateTenantService: tenantTokenAuth('tenant-secret', actor),
+      authenticateBuilder: firstBuilderAuth(pushTokenBuilderAuth('push-secret')),
+      tenantTokenSecret: 'tenant-secret',
+      connectionLandings: landings(exclusive),
+    });
+  const takeOff = async (s: ScopeId, c: string, opts: { exclusive?: boolean; credential?: string; of?: string } = {}) => {
+    const credential = opts.credential ?? await mintTenantToken('tenant-secret', { tenantId: t });
+    return plane(opts.exclusive).request(`/tenants/${opts.of ?? t}/connections/${c}/bindings/${s}?removedBy=${person}`, {
+      method: 'DELETE',
+      headers: { [SERVICE_TOKEN_HEADER]: credential },
+    });
+  };
+
+  it('takes one install off a shared connection and leaves the connection and its other installs, for the person named', async () => {
+    const shared = await connect('acct_shared');
+    await pass(false);
+    await runs('on-request');
+    expect(await boundTo(shared)).toEqual({ [a]: [shared], [b]: [shared] });
+
+    const res = await takeOff(a, shared);
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toEqual({ connectionId: shared, scopeId: a, unbound: true });
+    expect([await holds(a, shared), await holds(b, shared)]).toEqual([false, true]);
+    expect((await host.admin.listConnections(actor, { tenantId: t })).map((c) => [c.id, c.status])).toEqual([[shared, 'active']]);
+    const rows = (await host.admin.auditLog(actor, { tenantId: t })).filter((e) => e.action === 'bindConnectionScope' && (e.after as { removed?: true }).removed);
+    expect(rows.map((e) => e.after)).toEqual(['intent', 'applied'].map((phase) => expect.objectContaining({ phase, connectionId: shared, requestedBy: person })));
+
+    // The next pass does not put it back, and there is nothing left to take off.
+    await pass(false);
+    expect(await boundTo(shared)).toEqual({ [a]: [], [b]: [shared] });
+    expect((await takeOff(a, shared)).status).toBe(404);
+  });
+
+  it("refuses to take off a landing the next pass would bind again, a scope's own connection, and any other credential", async () => {
+    const shared = await connect('acct_shared');
+    await pass(false);
+    const push = await mintPushToken('push-secret', { actor: await pushActorFor(t), tenantId: t, tenantSlug: 'acme' });
+    const other = tenantId.parse(ulid());
+    await host.admin.createTenant(actor, { id: other, slug: 'other', name: 'Other' });
+    const foreign = await mintTenantToken('tenant-secret', { tenantId: other });
+    const own = connectionId.parse(ulid());
+    await host.admin.createConnection(actor, { id: own, tenantId: t, vertical: SLUG, provider: 'planima', label: 'own', externalAccountRef: 'own', ownerScopeId: a, secret: { token: 'own' } });
+
+    const says = async (p: Promise<Response>) => { const res = await p; return [res.status, await res.text()]; };
+    expect(await says(takeOff(a, shared))).toEqual([409, expect.stringContaining('on-request')]);
+    expect(await says(takeOff(a, shared, { exclusive: true }))).toEqual([409, expect.stringContaining('choose another one')]);
+    await runs('on-request');
+    expect((await takeOff(a, own)).status).toBe(409);
+    expect((await takeOff(a, shared, { credential: foreign })).status).toBe(403);
+    expect((await takeOff(a, shared, { credential: foreign, of: other })).status).toBe(404);
+    expect((await takeOff(a, shared, { credential: push })).status).toBe(403);
+    expect(await boundTo(shared)).toEqual({ [a]: [shared], [b]: [shared] });
   });
 });

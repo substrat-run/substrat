@@ -165,6 +165,11 @@ const domainEventShape = z
     // pseudo-name here would make "which operations emit this" answer with
     // things that are not operations — and absent on rows that predate the field.
     operation: z.string().min(1).optional(),
+    // K-75: this event's place in its entity's own stream, the count of the entity's events up to and
+    // including this one. Stamped kernel-side on the same pattern. It counts every event about the
+    // entity, so a jump is a missed event only to a consumer that is sent all of them. Absent on an event written before the field existed; an entity
+    // that has such events is numbered from past them, so its numbers start above one.
+    entitySeq: z.number().int().positive().optional(),
     payload: z.unknown(),
   });
 
@@ -323,6 +328,12 @@ export const historyEntry = timelineEntry.extend({
    * call), or the row predates the column.
    */
   invocationId: z.string().nullable(),
+  /**
+   * This entry's place in its entity's own stream (K-75): the count of the entity's events up to and
+   * including it, whatever their types. Null on a row
+   * written before the column. Optional for version skew alone, as `delegation` is.
+   */
+  entitySeq: z.number().int().positive().nullable().optional(),
 });
 export type HistoryEntry = z.infer<typeof historyEntry>;
 
@@ -679,6 +690,23 @@ export const drainedEvent = domainEventShape
      * and never which request did it.
      */
     invocationId: z.string().nullable(),
+    /**
+     * The W3C trace id (`traceparent`'s 32 lowercase hex) of the call this event was emitted
+     * during, or null: the request's trace, which the router starts or continues and every hop
+     * after it carries. What `invocationId` cannot give: the invocation names one call in one
+     * scope, while a trace crosses the router, calls between apps and the broker, so it is the
+     * key a reader follows from one app's events to another's. Carried into the lake so a trace
+     * is followed past Workers Logs' retention.
+     *
+     * Null is three facts: the call carried no trace (a seed, a test, an internal call, an
+     * alarm-driven drain), or the row predates the column. Optional, unlike the columns above,
+     * because a control plane reads drained events from a deployed app that may predate it.
+     */
+    traceId: z
+      .string()
+      .regex(/^[0-9a-f]{32}$/)
+      .nullable()
+      .optional(),
   })
   .superRefine(piiInvariant);
 export type DrainedEvent = z.infer<typeof drainedEvent>;

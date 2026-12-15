@@ -5,8 +5,8 @@
  * runs `@test/scope-type-record`. Each module has one table and one operation that writes to it, so a
  * scope of the wrong type answers for the operation by having no table to write.
  *
- * #2995: `record` is reached through its parent only (its default), `ledger` runs the same module and
- * is reached directly only, and the record module has one operation that checks a key, so a child's
+ * #2995: `record` is reached through its parent only, as a person or as the app itself (K-64,
+ * `accepts: ['parent', 'app']`), `ledger` runs the same module and is reached directly only, and the record module has one operation that checks a key, so a child's
  * own check can be seen refusing a person who holds that key at the parent only.
  *
  * #2995: the `NOTES` store's operations are keyed by that same key, and the record module mints a
@@ -109,7 +109,7 @@ export const SCOPE_TYPE_PERMISSIONS: DeclaredPermissions = {
   modules: SCOPE_TYPE_MODULES,
   scopeTypes: [
     { name: 'home', modules: [SCOPE_TYPE_CLINIC_MODULE_ID], roles: [SCOPE_TYPE_CLINIC_ROLE], children: ['record', 'ledger'] },
-    { name: 'record', modules: [SCOPE_TYPE_RECORD_MODULE_ID], roles: [SCOPE_TYPE_RECORD_ROLE] },
+    { name: 'record', modules: [SCOPE_TYPE_RECORD_MODULE_ID], roles: [SCOPE_TYPE_RECORD_ROLE], accepts: ['parent', 'app'] },
     { name: 'ledger', modules: [SCOPE_TYPE_RECORD_MODULE_ID], accepts: ['direct'] },
   ],
   stores: [{ binding: SCOPE_TYPE_STORE, operations: { increment: SCOPE_TYPE_READ_NOTE, read: SCOPE_TYPE_READ_NOTE } }],

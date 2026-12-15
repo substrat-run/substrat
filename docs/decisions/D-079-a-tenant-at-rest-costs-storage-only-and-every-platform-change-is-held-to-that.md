@@ -3,7 +3,7 @@ id: D-79
 date: 2026-11-25
 layer: plan
 title: "A tenant at rest costs the platform storage only, and every platform change is held to that"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: ["#3316"]
@@ -11,8 +11,10 @@ tracking: ["#3316"]
 
 # D-79 — A tenant at rest costs the platform storage only, and every platform change is held to that
 
-> **Proposed 2026-11-25, not ratified.** The numbers are in [rfc/tenant-scale.md](../rfc/tenant-scale.md)
+> **Proposed 2026-11-25, ratified 2026-12-09.** The numbers are in [rfc/tenant-scale.md](../rfc/tenant-scale.md)
 > (§5.6). Nothing in it is built.
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **A tenant nobody uses costs the platform its stored bytes and nothing else.** No scheduled job wakes
 its objects, writes rows for it, or calls Cloudflare on its behalf

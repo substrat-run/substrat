@@ -523,6 +523,8 @@ export const scopeBackup = z.object({
   size: z.number().int().nonnegative(),
   /** Tables carried; zero means the copy is not restorable. */
   tables: z.number().int().nonnegative(),
+  /** K-79: when the platform deletes this copy. Only a promote's safety copy has one; absent, it is kept. */
+  expiresAt: z.string().min(1).optional(),
 });
 export type ScopeBackup = z.infer<typeof scopeBackup>;
 
@@ -836,7 +838,7 @@ function assertNoSpineParent(ddl: string, name: string): void {
   if (spine.length === 0) return;
   throw new Error(
     `refusing this dump: table ${JSON.stringify(name)} declares a foreign key to the platform spine ` +
-      `(REFERENCES ${spine.join(', ')}). The kernel writes those tables itself, and a vertical row ` +
+      `(REFERENCES ${spine.join(', ')}). The kernel writes those tables itself, and an app's row ` +
       'depending on one would make those writes fail, so the dump is not loaded. Nothing was changed.',
   );
 }

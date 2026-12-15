@@ -16,6 +16,17 @@ tracking: ["#2994"]
 > that [K-64](./K-064-a-scope-has-a-declared-type-and-may-have-a-parent-and-nothing-crosses-a-scope-s-boundary-inside-its-transaction.md)
 > owes before any receiver relies on the calling app or the actor (#2994). The maintainer's choices
 > and the answers given are at the end. Nothing in it is built.
+>
+> **Amended 2026-12-08 ([#4149](https://github.com/substrat-run/substrat/issues/4149)), by owner decision.**
+> The router's route names its caller in one place: a delivery on the internal MCP line (#3360) to
+> the fleet MCP endpoint, `/api/mcp`. There it carries the calling app and the calling scope as the
+> router's dispatch proved them, and the actor `person:` followed by the digest of the bearer the
+> request carries. A route off the internet still carries none, and at any other target a route
+> naming a caller is refused as `caller`, the same as a misplaced row on a call. The reason: a target
+> app serving a master app's call needs to know which app and scope is asking, and on the line that
+> fact is one the router proved, so the router is the one to sign it. The table below shows the new
+> row. Contracts' `wireCallerShapesOf` is the list both the signer and the verifier read. The router
+> signs the row only behind a switch, which stays off until every deployment's entry verifies it.
 
 **`substrat-wire/2` adds three lines to K-58's fifteen: the calling app, the calling scope and the
 actor.** They follow the `<vertical>` line, which keeps naming the target. The other fourteen lines
@@ -81,7 +92,8 @@ this record.
 
 | (issuer, kind) | caller app | caller scope | actor |
 |---|---|---|---|
-| (router, route) | absent | absent | absent |
+| (router, route), off the internet | absent | absent | absent |
+| (router, route), a delivery on the internal MCP line to `/api/mcp` (amended, #4149) | required | required | `person:…` |
 | (router, call), a peer invocation | required | required | `app` or `person:…` |
 | (router, call), a call for the platform | absent | absent | `platform` |
 | (platform, call) | absent | absent | `platform` |

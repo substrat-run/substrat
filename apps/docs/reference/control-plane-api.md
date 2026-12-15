@@ -2,7 +2,7 @@
 
 The **HTTP surface over [`HostAdmin`](/reference/kernel)** — the audited control-plane
 transport (control-plane.md §4.5). It is the seam between the platform's admin
-operations (provision a scope, bind a hostname, grant a role, deploy a vertical) and
+operations (provision a scope, bind a hostname, grant a role, deploy an app) and
 whatever runs them: the CLI, the Console, and the Dashboard all call this one surface.
 
 It is a **transport, not a source of truth**. Every route lands on a `HostAdmin` method,
@@ -52,9 +52,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`. The table, query, health,
   denial and event reads (`tables`, `tables/:table`, `query`, `health`, `denials`,
   `denials/summary`, `capabilities`, `history`, `facets`, `cause`, `effects`, `invocation`, `dead-letters`, `lifecycle-flow`, `operation-series`) run one ladder: resolve the
-  scope record, then ask the vertical's own `/internal/*` route when one is bound and the
-  co-located host otherwise. The vertical's answer is relayed as it came, with one
-  exception: a `facets` answer is normalized, and a payload grouping from a vertical whose
+  scope record, then ask the app's own `/internal/*` route when one is bound and the
+  co-located host otherwise. The app's answer is relayed as it came, with one
+  exception: a `facets` answer is normalized, and a payload grouping from an app whose
   kernel predates #1762 is refused — no buckets, the events counted in `withheldPersonal`,
   and `withheldReason: 'vertical-predates-rule'` — since that kernel groups personal data.
   On the delegated branch the transport writes the K-24
@@ -62,35 +62,35 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   which branch served a read from the row it left. A `facets` row also records the
   answer's `withheldPersonal` and any `withheldReason`, on both branches. Two scope reads sit outside that
   ladder on purpose: `export` always goes through `HostAdmin.exportScope` first, because
-  that is the call that writes its access-log entry (the vertical supplies only the bytes
+  that is the call that writes its access-log entry (the app supplies only the bytes
   when one is bound), and `migrations` is schema metadata, read from whichever side holds
   it with no access row at all.
-  Two routes are forwarded to the scope's own [vertical host](/reference/vertical-host)
+  Two routes are forwarded to the scope's own [app host](/reference/vertical-host)
   rather than answered from the directory: `GET …/owner-seat` reads whether the instance's
   owner seat has been claimed, and `POST …/owner-claim` mints the short-lived claim link
   (`201`), addressed to the scope's bound `app` hostname. `owner-claim` answers `409` when
   no hostname is bound or the seat is already claimed; either route answers `501` when the
-  scope is bound to no vertical (with the diagnosis) or the bound vertical keeps no owner
+  scope is bound to no app (with the diagnosis) or the bound app keeps no owner
   seat — both callbacks are optional in [`vertical-host`](/reference/vertical-host), and the
-  vertical's own status is forwarded unchanged.
+  app's own status is forwarded unchanged.
   The member routes are forwarded the same way: `GET …/members` (the roster),
   `POST …/members` with `{ roleKey, email? }` (an invite: `201` and a one-time accept link on
   the scope's `app` hostname), `POST …/members/:principal/role` with `{ from, to }`, and
   `POST …/members/:principal/remove`. A change is made **as the person** the tenant credential
-  was minted for, and the vertical bounds it by what that person holds in the instance. A
+  was minted for, and the app bounds it by what that person holds in the instance. A
   credential naming nobody (a builder, staff, or a tenant token minted without a person) is
   refused `403` on the three writes; the roster still reads. Each write leaves two
   `manageScopeMember` rows on the admin log, the intent and then `applied`, `refused` or
-  `failed`, paired by the `operationId` a refusal also answers with. The vertical's own status (`403` past the person's authority, `409` for the owner
+  `failed`, paired by the `operationId` a refusal also answers with. The app's own status (`403` past the person's authority, `409` for the owner
   of record, `501` for an app that declares no member roles) is forwarded unchanged.
   A third, `POST …/owner-transfer` with `{ from, to }`, hands the owner seat to another member
   of the instance. It is **staff-only**: a tenant credential or a builder is refused `403`.
-  The vertical moves its owner of record, seats `to` in the owner role, revokes `from`'s,
+  The app moves its owner of record, seats `to` in the owner role, revokes `from`'s,
   and closes the hand-over. A repeat after that answers `outcome: 'done'` and changes nothing. It refuses with `409`, changing nothing, when the seat is still unclaimed, `from`
   is not the owner of record, no login is bound to `to`, `to` holds no role in the instance
   (grant one first: an entity-narrowed grant is not a role), or another hand-over on the same
   instance is still unfinished (resend that one first). It answers `501`, changing nothing, for
-  a scope no vertical serves or an app that keeps no owner seat, for a deployment whose scope host
+  a scope no app serves or an app that keeps no owner seat, for a deployment whose scope host
   cannot seat a new owner (redeploy it), and for one whose scope host cannot judge the new owner's
   seat as a person's: an adapter older than the `@substrat-run/vertical-host` beside it, which
   is upgraded with it (#2531). A hand-over that can no longer finish,
@@ -101,15 +101,15 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   hand-over starts. The original `from` keeps any owner seat it still holds, since the abandon
   revoked nothing; the next owner removes it in the app. Its rows carry `abandon: true`. Every attempt writes two
   `transferOwner` rows to the admin log, paired by the `operationId` the route answers with:
-  an `intent` before the vertical is asked, then `applied`, `refused` or `failed`. A `failed`
+  an `intent` before the app is asked, then `applied`, `refused` or `failed`. A `failed`
   hand-over may have stopped part-way, and sending the same request again completes it.
   **When an outcome row cannot be written** (on either route), the answer still reflects what
-  the vertical did. A refusal or failure keeps the vertical's own status, and the missing row
+  the app did. A refusal or failure keeps the app's own status, and the missing row
   is logged as `audit-outcome-unrecorded` with the `operationId`. A change that went through
   is answered as the success it is (`200`, or `201` for an invite, with the result: an invite
   keeps its accept link), carrying `auditWarning` beside the `operationId` every answer
   carries. A client shows the warning and does not offer the change again. The call to the
-  vertical has a 60 s deadline: past it the route answers `504`, audited `failed`. The
+  app has a 60 s deadline: past it the route answers `504`, audited `failed`. The
   platform's scheduled pass closes an intent that still has no outcome an hour later. It
   writes an `unknown` row, saying the log cannot tell whether the change happened, and an
   ops-failure row that the staff failure digest reports, both in one transaction, and only if
@@ -131,13 +131,13 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   The answer's `fromRevoked` is about the instance's own owner seat only. `false` means `from`
   held none there; if `from` holds the owner role at the tenant level, that grant is untouched
   and still applies, and it is taken back through the tenant's role assignments.
-- **Verticals** — `/verticals` (+ `versions`, `versions/:id/admit`|`reject`, `channels`,
+- **Apps** — `/verticals` (+ `versions`, `versions/:id/admit`|`reject`, `channels`,
   `channels/:c/promote`, `deploy`, `instances`, `listing`, `publish-request`,
   `install-block`): the registry, admission, promotion, and the deploy path. A staff or
   service caller may narrow `GET /verticals` to one tenant's slice — `?ownerTenant=<id>` for
   what it owns, `?visibleTo=<id>` to add the published tier, which is what its install
   catalog shows; both only narrow, and both are ignored for a builder session, whose list is
-  already fixed to what it owns. A vertical has one
+  already fixed to what it owns. An app has one
   channel — `prod` ([dev/staging retired](/concepts/deploying#the-one-channel-prod)); `channels/:c/promote`
   refuses a non-`prod` channel with a `400`. `GET /verticals/:slug/egress` (staff-only, like
   the other observability reads) lays each deployed version's *observed* outbound hosts
@@ -161,20 +161,28 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `/scopes/:s/subjects/:id/shred`, which redacts the spine payloads and destroys the sealing
   key in one audited, idempotent call — returning **a receipt the DSAR response is written
   from**. Deliberately staff-only: a builder forwards the request, the platform executes it.
+  The body may name the person's sign-ins at the app, `{ "signIns": [{ "issuer", "sub" }] }`
+  (at most 8): each scope store is then also asked to erase what it keeps under the pseudonymous
+  id the platform signs for that person on a store call. A control plane that cannot compute it
+  answers `503` before anything is erased. With no sign-in named, and a store to ask, the control
+  plane finds them itself: the issuer the platform records for the scope, and each login the app's
+  own directory binds to the person there. For a child scope it looks at the parent too, since the
+  parent's sign-in is the one the child's store calls are made under. An app that cannot say (a deployment pushed before the
+  lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
-  installation of the vertical. The owning team's dashboard manages this under
+  installation of the app. The owning team's dashboard manages this under
   **Settings → Permissions**; tenant credentials are checked against registry ownership,
   and staff retain an override. Deployment manifests cannot grant it.
 - **Provisioner grant** — `/verticals/:slug/tenant-provisioner` remains staff-only.
 - **Ownership history** — `GET /verticals/:slug/owners` (staff-only) lists every period of a
-  slug's ownership, oldest first: the owning tenant (or none, for a platform vertical), from
+  slug's ownership, oldest first: the owning tenant (or none, for a platform app), from
   when, until when. A period opens when the slug is registered and closes when it is deleted,
-  so a deleted slug still answers with its history. It takes the vertical's **full** slug and ignores
+  so a deleted slug still answers with its history. It takes the app's **full** slug and ignores
   the tenant pin: the pin resolves a bare name through the registry row, which a deleted slug no
   longer has. A bare name is read as a slug of its own, and one never registered answers with no
   periods. `501` on a control plane that keeps none.
-- **Roles**, **admin-log**, **ops-failures**, **meters** (`/meters/requests` is the daily request count per tenant, app and scope, kept from the router's sampled datapoints: every count is an estimate, and the answer names which days have been read; `/meters/days` is each tenant's scope and entitlement counts as the first scheduled pass of each day found them, kept, with the record of which days were taken; `/meters/scope-work`, staff only, is the rows each tenant's scope objects ran per UTC day, by origin and by what ran a declared schedule's work, the sweeper's pass on its fixed cadence or the scope's own due alarm, read live from Analytics Engine as estimates over at most 31 days, with each tenant's total and the fixed cadence's share of it; nothing is stored, so the window is what the dataset keeps, and it answers `501` on a control plane with no scope-work dataset named), **model-usage** (meter 3: the lines a vertical's model host raised as `model-usage` intents, listed and folded per tenant × model, each line priced at read time at the markup schedule's model-calls rate in force for its tenant on its day; `/model-usage/reconciliation` compares each closed UTC day of it with Cloudflare's AI Gateway and Workers AI analytics per tenant, scope and model, as matched, discrepancy, ledger-only or gateway-only, beside the calls nothing attributes), **platform-costs** (`/meters/platform-costs`, staff only: per tenant and per closed UTC day, the attributed Cloudflare cost at list price, the markup and the price side by side, each tenant's five costliest verticals and its preview share, and the unattributed residual by why: `unmapped`, `platform`, `unknown`; `?days=` 1–92, default 30, ending `?until=`, default yesterday), **markup-schedule** (staff only: `GET` lists the schedule, the owner's seed beneath the rows staff added, all of it or what can price one `tenantId`; `POST` adds one dated row, a default or an override per tenant, billed dimension and live or preview kind, never editing one, refusing a row that takes effect before today, and recording it in the admin log), and **observability**
+- **Roles**, **admin-log**, **ops-failures**, **meters** (`/meters/requests` is the daily request count per tenant, app and scope, kept from the router's sampled datapoints: every count is an estimate, and the answer names which days have been read; `/meters/days` is each tenant's scope and entitlement counts as the first scheduled pass of each day found them, kept, with the record of which days were taken; `/meters/scope-work`, staff only, is the rows each tenant's scope objects ran per UTC day, by origin and by what ran a declared schedule's work, the sweeper's pass on its fixed cadence or the scope's own due alarm, read live from Analytics Engine as estimates over at most 31 days, with each tenant's total and the fixed cadence's share of it; nothing is stored, so the window is what the dataset keeps, and it answers `501` on a control plane with no scope-work dataset named), **model-usage** (meter 3: the lines an app's model host raised as `model-usage` intents, listed and folded per tenant × model, each line priced at read time at the markup schedule's model-calls rate in force for its tenant on its day; `/model-usage/reconciliation` compares each closed UTC day of it with Cloudflare's AI Gateway and Workers AI analytics per tenant, scope and model, as matched, discrepancy, ledger-only or gateway-only, beside the calls nothing attributes), **platform-costs** (`/meters/platform-costs`, staff only: per tenant and per closed UTC day, the attributed Cloudflare cost at list price, the markup and the price side by side, each tenant's five costliest apps and its preview share, and the unattributed residual by why: `unmapped`, `platform`, `unknown`; `?days=` 1–92, default 30, ending `?until=`, default yesterday), **markup-schedule** (staff only: `GET` lists the schedule, the owner's seed beneath the rows staff added, all of it or what can price one `tenantId`; `POST` adds one dated row, a default or an override per tenant, billed dimension and live or preview kind, never editing one, refusing a row that takes effect before today, and recording it in the admin log), and **observability**
   (`/observability/logs`, `/observability/metrics`, `/observability/metrics-series` —
   staff-only, script-grain, and `/observability/tenant-metrics`,
   `/observability/tenant-metrics-series`, `/observability/tenant-logs` — the only
@@ -184,24 +192,66 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   close; both log routes set `x-substrat-logs-incomplete: 1` beside the list when the page
   may be missing lines) — the permission surface, the append-only audit history, operational failures,
   billable readings, and fleet telemetry.
+- **A team's free allowance** (D-88) — `GET /tenants/:tenantId/billing/allowance` is path-pinned
+  like platform usage and priced the same way: the month's closed UTC days of platform usage plus
+  its platform-provided model calls so far, at the platform's price, against the month's free
+  allowance (5 USD). `?month=YYYY-MM`, default the current UTC month, back two months. It answers
+  `usedUsd`, `remainingUsd` and `overUsd`, each part on its own (`platform`, `models`), and
+  `lowerBound` while the month is not fully counted: the current month always, since a day is read
+  only once it has closed. The allowance starts with December 2026: an earlier month in the window
+  still answers its usage, with `allowanceUsd`, `remainingUsd` and `overUsd` all `null`. Price only:
+  this read charges nothing. Usage over the allowance is charged monthly from January 2027. A team's month counts every tenant below it (D-80), the ones its
+  managed tenants provisioned included: `managed` lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
+  managed tenant's own read names the team at the root of its chain, which pays for it (`billedThrough`) and has no
+  allowance of its own. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
+- **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
+  and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
+  promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`
+  or `POST /tenants/:tenantId/scopes`) and new project are refused with a `forbidden`
+  problem whose `reason` is `payment_required` and whose `detail` says what was used and to add a
+  card in Billing. Apps already running keep serving, up to the serving ceiling. `GET /tenants/:tenantId/billing/change-standing`
+  (path-pinned) answers `{ "open": true }` or that same refusal; the builder studio asks it before a
+  turn, a preview, a release or a new project. A managed tenant is judged by the team at the root of
+  its chain, that team's card and month, and its refusal says so. A usage read that fails lets the change
+  through. The card is read on every change; the month is kept for 60 seconds per team, so a team that
+  crosses its allowance can still make changes for up to a minute, while a card it adds counts at once.
+  Behind the control plane's `BILLING_GATE=on`; unset, nothing is
+  refused and every team reads open.
 - **Tenant platform usage** — `GET /tenants/:tenantId/platform-usage` is path-pinned like
   metered usage, and priced: per closed UTC day (`?days=` 1–92, default 30, ending `?until=`,
   default yesterday) what the team's apps used of the platform (rows written and read, storage,
   requests, CPU, Durable Object requests, duration, and the Containers the platform ran for the
   team, such as builder sandboxes: CPU, memory, disk and egress) and what it would cost at the
   platform's price, by app and live or preview. It carries the price only, never the platform's cost or
-  markup, and `chargedUsd` is `0`: nothing is charged yet. `state` is `not-read` while the daily
+  markup, and `chargedUsd` is `0`: this read charges nothing. `state` is `not-read` while the daily
   cost rollup has read no day of the window, `empty` when it has and the team used nothing,
-  else `partial` or `complete`; a day not read yet carries nulls, never zeros. Workers Logs and
+  else `partial` or `complete`; a day not read yet carries nulls, never zeros. The rows an app's
+  schedules ran on a fixed cadence are broken out of its rows written and read as `scheduledWakes`
+  (rows written and read together, and their price), never charged on top: each keeps the price of
+  the rows it came from, so the total is the same. It is an estimate from the scope objects' own
+  count, and `scheduledWakesCounted` is `false` where it could not be read, when the rows keep them
+  all. Workers Logs and
   traces volume is measured per app and installation (the staff `GET /meters/cloudflare-costs`
   rows `log_events`, `log_bytes`, `span_events`, `span_bytes`) but is not part of this answer yet:
   it is not priced until the platform decides who pays for a listed app's lines.
+- **Tenant container passes** — `GET /tenants/:tenantId/container-passes?since=&until=` is
+  path-pinned like platform usage: one page of the team's [container passes](/concepts/platform#container-passes),
+  newest first, over at most 31 UTC days (`since` and `until` inclusive; `limit` 1–64, default 50;
+  `cursor`, the `nextCursor` of the page before). Each pass carries its run, scope, app and version,
+  job, runtime and instance size, start, end, duration, outcome (`committed`, `failed` or `lost`),
+  `live` or `preview`, the bytes its public reads carried, and its price: Cloudflare's list price for
+  what its instance holds for its duration, times the markup in force for the team and kind on the
+  day it started. A pass whose scope no longer exists, such as a deleted preview's, has no kind to
+  read: its kind and its price are `null`, never priced as live. A staff caller also sees the cost. It is read from the lake, so `consistency` is
+  `eventual` and a pass shows a few minutes after it ends. It is a per-pass view of the container
+  usage in platform usage above, never added to it. A control plane answers `501` unless it runs with
+  the pass ledger on and the lake configured.
 - **Tenant metered usage** — `GET /tenants/:tenantId/metered-usage` is a path-pinned,
   read-only answer for that tenant's dashboard owner or admin (the dashboard's **Billing**
   view). It meters usage and does not charge: it carries no prices, person or scope identifiers.
   It returns, for the last 30 closed UTC days, four sections, each with its own `state`
   (`complete`, `partial`, `truncated`, `empty`, `unavailable`, and for storage also `stale`,
-  `failing` and `not-sampled`), a `lowerBound` flag and a breakdown by vertical:
+  `failing` and `not-sampled`), a `lowerBound` flag and a breakdown by app:
   `storage` (the stored scope-database gauge), `requests` (estimated daily router requests, with
   `coveredDays` of `totalDays`), `models` (recorded calls and provider-reported tokens) and
   `builds`. `builds` answers `builds` (a count), `ms` (milliseconds) and `byVertical`
@@ -213,6 +263,21 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   closed day; a null there is a day with no reading, not zero. `retention` states how long each
   source is kept. Capped scans are labelled as truncated, and an absent source is `unavailable`,
   never zero. The fleet meter and model-usage routes above remain staff-only.
+- **The tenants a manager provisioned** — `GET /tenants/:tenantId/managed-tenants` lists, for the
+  manager in the path, the tenants it provisioned, paged like `GET /tenants` (`?limit=&cursor=`,
+  ordered by id). Each entry carries the tenant's `id`, `slug`, `name`, `status` and `createdAt`,
+  and nothing about its scopes, apps or people. The manager's own credential and staff reach it; a
+  builder's credential is refused, and a tenant that provisioned none lists none. The hosted platform
+  has it on. A control plane run without it, which is the default, answers `501`.
+- **A managed tenant's usage, read by its manager** —
+  `GET /tenants/:tenantId/managed-tenants/:managedId/metered-usage` answers the manager in the
+  path with the usage of one tenant it provisioned: the same window, sections and states as the
+  tenant's own read, as totals only. Every breakdown by app or model is left out, and so is every
+  price, so paying for a tenant shows nothing of what it built. Each `days` row keeps its
+  totals. `tenant` names the managed tenant (`id`, `slug`, `name`). The manager's own credential
+  and staff reach it. A tenant the manager did not provision answers `404`, as an unknown one does,
+  and a builder's credential is refused. The hosted platform has it on. A control plane run
+  without it, which is the default, answers `501`.
 - **Model usage for a call outside a scope** — `POST /model-usage` (staff-only) records one
   line for a model call that ran in no tenant's scope, so no intent could carry it to the drain.
   The body is validated as a model-usage record; a tenant the directory does not hold answers
@@ -236,7 +301,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   Staff read fleet-wide; a builder's tenant is forced from the principal, the
   `/ops-failures` posture exactly.
 - **Service refs** — `/service-refs`: what a Cloudflare service ref *means* — each owned
-  vertical's serving script and per-version archive scripts, mapped to the signals stamp
+  app's serving script and per-version archive scripts, mapped to the signals stamp
   `{vertical, version}` plus the label beside it. A directory read, deliberately outside the
   observability `501` guard, so the release-health and issues views can join whether or
   not a telemetry backend is configured.
@@ -260,6 +325,19 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   refused with a validation error. The dashboard's team route checks `dashboard:read-event-lake`
   (held by owner and admin) before it makes that call. Builders are refused. The R2 SQL transport
   is implemented but remains unverified against the real lake; this is not yet a history browser.
+- **The directory registry's staff reads** (K-68) — `GET /directory-registry/tenants` lists tenants
+  for staff from the summary each tenant's directory object projects into the registry, never by
+  walking them. A tenant object projects its summary only where the control plane's
+  `DIRECTORY_TENANT_SUMMARY` is on, which it is not by default, so until then the list is empty,
+  `asOf` is null, and `GET /tenants` stays the staff list. Once it is on, a tenant enters the list on
+  its next write, or when staff run the backfill page by page (`POST /api/directory-split/summary/backfill?after=&limit=`,
+  `after` the answer's `next`), which asks each tenant object to project once: `?q=` matches a slug prefix or any part of the name, `?status=` and
+  `?provisionedByTenant=` narrow it, and `?after=&limit=` pages it (at most 200). A removed tenant is
+  left out unless `?status=deleted` asks for it. The page says when its rows were true (`asOf`, the
+  oldest row's, and `consistency: 'eventual'`). `GET /directory-registry/hostnames/:hostname` answers
+  which tenant and scope the registry's live claim on a hostname names, or `404`. A staff action still
+  opens the tenant itself. Staff only, and each read writes an access-log row; both return `501` unless
+  the host supplies `directoryRegistry`.
 - **Capabilities** — `/tenants/:t/scopes/:s/capabilities` (#1686): the operator's read of the
   directory behind link shares and claim links — what each may do (mode, entity, keys, operation
   allowlist, or the principal a claim link yields), who minted and revoked it, its expiry, use
@@ -269,7 +347,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   is set only when more records follow (a malformed cursor is a 400), so a screen can always
   tell a complete list from a first page. **Staff-only** — a
   builder or a tenant credential is refused 403 even for its own tenant, because a row names the
-  vertical's end users — and ladder-delegated like the denial log. Records only: no secret is
+  app's end users — and ladder-delegated like the denial log. Records only: no secret is
   stored and no hash is ever selected or returned.
 - **Peer bindings** — `GET` and `PUT /tenants/:t/scopes/:s/peer-bindings` (#1720): the
   tenant's explicit target for a call made by scope `s`. `GET ?vertical=acme/crm` returns
@@ -279,6 +357,20 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   an intent and outcome in the admin log, and responds with its operation id. A target
   archived after binding remains invalidated even if later unarchived; an admin must bind it
   again. Queued peer calls read the binding when they execute.
+- **People master binding** — `POST /tenants/:t/scopes/:s/people-master` (K-63): binds an
+  app that takes its people from another (its running version declares `people.master`) to
+  an install of that app, as the scope's peer binding for the master's app, so the person
+  question always reaches that install. The body is optional: `{ "targetScopeId": … }` names
+  the install the tenant chose, for a tenant with several; without it, the tenant's one
+  install is bound. The dashboard's install and its resume run it as their `people` step.
+  Answers `{ "outcome": … }`: `bound` (with `master`, `targetScopeId`, `changed` and the admin
+  log's operation id), or, writing nothing, `kept` (the scope already holds a live binding, the
+  tenant's earlier choice, which a new choice does not replace), `bound-unavailable` (it holds
+  one whose install went away, and nothing moves it to another), `not-installed`, `ambiguous`
+  (no choice was named; with the `candidates` to choose between, here or with
+  `PUT …/peer-bindings`), `no-master` and `no-version`. A `targetScopeId` that is not a live
+  install of the master in the tenant is refused `409 conflict`, writing nothing. The tenant's
+  own credential only; staff are refused 403.
 - **Denials** — `/tenants/:t/scopes/:s/denials` and `…/denials/summary`: the refusals a
   scope recorded (K-35). The third log beside the two above — the admin log holds staff
   *mutations*, the K-24 access log staff *reads*, and this one the operations that were
@@ -286,7 +378,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   back and so must be written where that operation ran; the summary is bucketed per
   (actor, permission) so a prober's volume cannot hide a quiet actor, or per operation
   with `?groupBy=operation` — the answer echoes `groupBy` so a caller can tell which
-  question a vertical pushed before that parameter existed actually answered. An operation
+  question an app pushed before that parameter existed actually answered. An operation
   bucket's key is nullable: refusals that unwound no operation invocation form one
   `operation: null` bucket that still counts toward `total`.
 - **`/push-tokens`** — mints the scoped builder tokens a `substrat push` authenticates with.
@@ -297,7 +389,7 @@ surface — `ControlPlaneClient` (Console/CLI) and the narrowed, tenant-scoped `
 (an app provisioning itself) — plus the deploy helpers (`deployManifest`, `createWfpUploader`)
 that validate a bundle against the sandbox contract and upload it to Workers-for-Platforms.
 
-The upload puts the platform's entry (`withPlatformEntry`) in front of every pushed vertical. A
+The upload puts the platform's entry (`withPlatformEntry`) in front of every pushed app. A
 bundle that places a job in a container (D-85, its `substrat-passes.js` written by `substrat push`)
 also gets the platform's pass box: the container class the passes run in, declared with the runtime
 images the platform curates (`PASS_RUNTIME_IMAGES`, pinned by digest and resolved per account with

@@ -6,10 +6,10 @@ description: Reservation and slot allocation.
 
 # `engine-booking` — reservation / slot allocation
 
-Status: **built** — the engine ships on npm
+Status: **built** — the module ships on npm
 
-> Surface sketch for the reservation engine. Companion to
-> [booking-social.md](../rfc/booking-social.md) (tier split, locking model). The driving vertical
+> Surface sketch for the reservation published module. Companion to
+> [booking-social.md](../rfc/booking-social.md) (tier split, locking model). The driving app
 > was a racket-club demo, since removed along with its concept. This settles decisions 1 and 2
 > of that concept's §12.
 
@@ -18,7 +18,7 @@ Status: **built** — the engine ships on npm
 ### D-A: capacity is first-class — but it is **not** the 4-player match
 
 A correction to [booking-social.md §2](../rfc/booking-social.md), which conflated two axes. They
-are different concepts and the engine needs both:
+are different concepts and the module needs both:
 
 | Axis | Question | Padel | Bike shop | Rental pool |
 |---|---|---|---|---|
@@ -34,17 +34,17 @@ general-admission slots) where you don't care *which* unit. Where you do care wh
 Both stay first-class now: adding `quantity`/`capacity` later would be a frozen-payload
 `schemaVersion` bump. Exclusive booking is `capacity = 1, quantity = 1` and costs nothing.
 
-### D-B: the engine is **timezone-free**
+### D-B: the module is **timezone-free**
 
-The engine stores and compares **absolute instants only**. It never does timezone math.
+The module stores and compares **absolute instants only**. It never does timezone math.
 All local-time reasoning — the venue's IANA zone, opening hours, "every Tuesday 19:00",
-DST edges — is **vertical** territory, resolved to instants *before* calling the engine.
+DST edges — is **app** territory, resolved to instants *before* calling the module.
 
 This is the right boundary because "do two bookings overlap?" is a question about physical
 time, while "19:00 on Tuesdays" is a question about human intent. Keeping them apart makes
-the invariant trivially correct and the engine reusable in any locale.
+the invariant trivially correct and the module reusable in any locale.
 
-Vertical rules (documented here so they're decided, not discovered):
+App rules (documented here so they're decided, not discovered):
 
 - The venue carries an **IANA zone** (`Europe/Stockholm`), never a fixed offset — offsets
   move with DST.
@@ -159,13 +159,13 @@ held ──confirm──▶ confirmed ──start──▶ in_service ──comp
 
 ## 4. In-scope exports (the composable surface)
 
-Engine logic lives in plain exports so verticals extend by composition, never fork.
+Published module logic lives in plain exports so apps extend by composition, never fork.
 Operations are thin: `assertAllowed(await ctx.check(PERM))` + one call.
 
 **The signatures live in one place, and it is not here:**
 [`apps/docs/engines/booking/surface.md`](../../apps/docs/engines/booking/surface.md),
 published at [substrat.net/engines/booking/surface](https://substrat.net/engines/booking/surface).
-This page restated them until it disagreed with the engine on the return type of every
+This page restated them until it disagreed with the module on the return type of every
 transition, on `openReservation`, and on the three paged twins — which is what
 [`docs/README.md`](../README.md) means by *nothing belongs in both*. What stays here is
 the reasoning the published page does not carry: why the surface has these verbs.
@@ -180,7 +180,7 @@ preserving its duration, which is what dragging a calendar cell means.
 
 A generic `updateReservation` was considered and rejected:
 
-- **Engines model named transitions** (`engine-workorder` has assign/start/report/complete/
+- **Published modules model named transitions** (`engine-workorder` has assign/start/report/complete/
   close, no `update`). One verb per invariant keeps the guards honest.
 - **Participants are an append-only log, not a patchable field.** `join`/`leave` emit
   per-subject events keyed for crypto-shredding (D-C); folding people into a PATCH would
@@ -193,23 +193,23 @@ nothing needs it, and a later `changeQuantity` is purely additive.
 
 `SlotUnavailable` is the typed rejection the demo's concurrency scenario asserts on.
 
-**Not in the engine** (vertical policy): pricing rules, level bands, unanimity-to-join,
+**Not in the module** (app policy): pricing rules, level bands, unanimity-to-join,
 the 24h cancellation window, membership discounts, recurrence, opening hours, and
-**allowed durations + start-time granularity** (§4.1). The engine knows only *fill target*
+**allowed durations + start-time granularity** (§4.1). The module knows only *fill target*
 and *deadline*.
 
 ### 4.1 Variable durations and fragmentation
 
-Padel books in 60 / 90 / 120 minutes. This needs **no engine change** — a duration is just
+Padel books in 60 / 90 / 120 minutes. This needs **no published module change** — a duration is just
 a different `ends_at`, and the §2 check is duration-agnostic. (Had reservations carried a
 fixed `slot_number`, this would have been a schema break; it is the payoff for storing
 instants.)
 
 It is also why `availability()` returns **`FreeInterval[]`** rather than a list of bookable
-slots: with mixed durations there is no canonical slot list, so the vertical must ask "at
+slots: with mixed durations there is no canonical slot list, so the app must ask "at
 19:00, does 60 fit? 90? 120?" against free intervals.
 
-The **vertical** owns the resulting product concern: mixed durations at arbitrary start
+The **app** owns the resulting product concern: mixed durations at arbitrary start
 times strand unbookable gaps (an 18:00–19:30 booking then a 60-min at 19:30 can leave a
 dead 30 minutes). Constrain **start-time granularity** (e.g. a 30-minute grid) alongside
 allowed durations so the calendar stays tileable. Allowed durations may vary by resource
@@ -264,27 +264,27 @@ Consequences, all of them wanted:
 - A projection consumer reconstructs the roster by correlating `participant-joined` /
   `-left` with the lifecycle event on `reservationId`. That is ordinary stream processing
   over one module's own events, **not** a cross-module read — the fat-event rule is intact.
-- Split invoicing is unaffected: the vertical composes invoicing's in-scope functions in the
+- Split invoicing is unaffected: the app composes invoicing's in-scope functions in the
   **same transaction**, where it already holds the roster. It never needed the event.
 
 `booking.match-played` is **not** emitted. `booking.completed` is the same fact, and one
-transition should not produce two events; a vertical wanting match vocabulary emits its own.
+transition should not produce two events; an app wanting match vocabulary emits its own.
 
 ## 7. Open questions
 
 1. **Recurring reservations** — materialize N instances up front (simple, bounded) vs a
    rule evaluated at query time (flexible, harder invariant). Leaning materialization in
-   the vertical, keeping the engine per-instance.
+   the app, keeping the module per-instance.
 2. **`availability()` cost** — a scan per query is fine at demo scale; a maintained free/busy
    projection may be wanted before a real club's calendar view.
-3. **Buffer/turnaround time** between reservations (cleaning, next customer) — engine
-   concept or vertical padding of the interval? Leaning vertical.
-4. Whether `no_show` belongs in the engine at all, or is a vertical state over `completed`.
+3. **Buffer/turnaround time** between reservations (cleaning, next customer) — published module
+   concept or app padding of the interval? Leaning app.
+4. Whether `no_show` belongs in the module at all, or is an app state over `completed`.
 
 **Recorded use case for question 3 ([#327](https://github.com/substrat-run/substrat/issues/327)).**
 Room turnaround can make a resource physically unavailable after the booked interval.
-Padding that interval in vertical code would also lengthen the stored reservation, its
+Padding that interval in app code would also lengthen the stored reservation, its
 events and `availability()` output, so readers would need to recover the booked end.
 Buffer policy can vary by resource and time, as allowed durations do (§4.1). Whether
-turnaround belongs in the allocation invariant (§2) or in vertical policy remains an
-open decision; no engine change is scheduled.
+turnaround belongs in the allocation invariant (§2) or in app policy remains an
+open decision; no published module change is scheduled.

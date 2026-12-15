@@ -50,6 +50,11 @@ export class ConnectUrlRelayError extends Error {
   }
 }
 
+/** D-93 Q4: the refusal of a consent round for an environment whose connector calls are answered from recordings. */
+const RECORDED_CONSENT_REFUSAL =
+  'this environment answers its connector calls from recordings and sends nothing to a provider, so it starts no consent round: ' +
+  'give the credential directly (any value serves, since nothing is sent with it), or connect first and choose recorded-connections after';
+
 /** Where a provider's platform-hosted consent round begins. */
 export interface ConnectFlowSpec {
   /**
@@ -215,7 +220,7 @@ export async function mintConnectRound(
   // the signed state, so neither hop trusts the other's word for it.
   const rec = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
   if (!rec?.vertical) {
-    throw new ConnectUrlRelayError('scope has no vertical bound', 404);
+    throw new ConnectUrlRelayError('scope has no app bound', 404);
   }
   // #2005: no URL is minted for a preview or a fork — the round would end in a write to the
   // tenant's connection, which the store refuses for such a scope anyway (connection-relay.ts).
@@ -227,6 +232,12 @@ export async function mintConnectRound(
   }
   if (reach === 'own' && input.owner !== 'scope') {
     throw new ConnectUrlRelayError(ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, 403);
+  }
+
+  // D-93 Q4: a consent round is the provider's own page and a code exchange with it, which an
+  // environment whose connector calls are answered from recordings makes none of.
+  if (reach === 'own' && (await host.admin.recordedConnector(actor, input.tenantId, input.scopeId, input.provider)) !== null) {
+    throw new ConnectUrlRelayError(RECORDED_CONSENT_REFUSAL, 409);
   }
 
   // #3410: a round that ends in the scope's OWN connection is refused here on the upsert relay's

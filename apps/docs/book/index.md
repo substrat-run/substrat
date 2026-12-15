@@ -14,41 +14,47 @@ book links to it and moves on.
 ## What you will know at the end
 
 ::: info Target architecture
-The book describes the platform as it runs. Three things it walks through are being replaced: the
+The book describes the platform as it runs. Four things it walks through are being replaced: the
 shared secret between the router and an app, the control plane as the one that drains every scope,
-and the pass that runs every fifteen minutes. The chapters say so where they describe them.
+the pass that runs every fifteen minutes, and the one directory object that holds every tenant's
+rows. Much of what replaces them is built and switched off, and the chapters say which. The chapters say so where they describe them.
 [Where the platform is going](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md)
 says, part by part, what is decided and what is built.
 :::
 
-- What the words mean: tenant, scope, module, engine, vertical, door, plugin, the spine,
-  consumer, executor, connector, platform intent, store, request id.
+- What the words mean: the five concepts, scope, module, app, store and dependency, and the
+  words around them: tenant, door, plugin, the spine, consumer, executor, connector, platform
+  intent, job, delivery broker, request id.
 - What a scope is, why every one of them is its own database, and what that buys.
 - The complete path of one HTTP request, from hostname to SQL and back, with every hop
   named, including the door that decides who a signed-in person is in this app.
 - What a handler can reach, what it cannot, and why each ban exists. Also why plain SQL with
-  no query builder is safe enough, why timestamps are text, and what a slow `await` blocks.
+  no query builder is safe enough, why timestamps are text, and what a slow `await` blocks. And
+where work too heavy for a worker goes: a job, run in a container the platform supplies.
 - How an event gets from `ctx.emit` to a consumer in another module, what happens when
   the consumer throws, and which failures retry and which do not. Also how a platform intent
-  gets run in seconds instead of at the next sweep.
+  gets run in seconds instead of at the next sweep, and the delivery broker that is to own every
+  message after commit.
 - How permission checks are answered without a network call.
-- Why engines never call each other, and what they do instead.
+- Why published modules never call each other, and what they do instead.
 - How notifications turn an occasion into durable email or a daily digest, and how the
-  assistant engine separates conversation history, a running model and approval of a change.
+  assistant module separates conversation history, a running model and approval of a change.
 - Where the line between a module and another app falls, and what crosses it: peer calls and
   exported events, a plugin that takes its people from another app, a call made as the
   signed-in person, and an app that creates tenants.
 - What the platform supplies for screens, and what it deliberately does not.
 - What `substrat push` actually does, who builds the release, and what happens to data across a
-  version change, including a migration that would lose it.
+  version change, including a migration that would lose it. What a breaking change to an app
+  other tenants install becomes, and what an environment beside production is.
 - What the two background clocks are, what each sweeps, and why both are alarms rather
   than crons.
 - What the platform records about a running app, from sampled traffic to exact event history,
-  and how one request id joins a response, its log lines, its events and the records it touched.
+  how one request id joins a response, its log lines, its events and the records it touched, and
+  how one trace id follows it across apps.
 - Which log is the audit log for which question, and how events leave their scope for a lake
-  you can query with SQL.
-- How a vertical meters and bills its own customers, how the platform meters a tenant, and
-  what is not counted yet.
+  you can query with SQL, and what an app holds about one person.
+- How an app meters and bills its own customers, how the platform meters a tenant and prices
+  what it costs, and what is not counted yet.
 - What breaks in production, where you look, and what the lifecycle states mean.
 
 ## How to read it
@@ -93,35 +99,37 @@ book — that is [llms-full.txt](/llms-full.txt), and the index agents read firs
 
 ## What changed in this edition
 
-**Third edition, 20 November 2026.** This edition reviews the five complete weeks
-[12–18 October](/changelog/2026-w42), [19–25 October](/changelog/2026-w43),
-[26 October–1 November](/changelog/2026-w44), [2–8 November](/changelog/2026-w45) and
-[9–15 November](/changelog/2026-w46), and what merged from 16 to 20 November. Two chapters are
-new, so the book has fifteen and the chapters from the old chapter 8 onwards moved up by two.
-Their addresses changed with their numbers.
+**Fourth edition, 7 December 2026.** This edition reviews the three complete weeks
+[16–22 November](/changelog/2026-w47), [23–29 November](/changelog/2026-w48) and
+[30 November–6 December](/changelog/2026-w49), and what merged on 7 December. No chapter is
+new and none moved, so every address from the third edition still works.
+
+**The words changed.** The platform now describes itself with five concepts: scope, module,
+app, store and dependency. What earlier editions called a *vertical* is an **app**, an *engine*
+is a **published module**, a store's *kind* is its **driver**, and a *first-party* connector is a
+**platform connector**. The book uses the new words throughout, and the glossary at the end of
+chapter 1 is rewritten around them. The code, package names and page addresses keep the old
+words, so chapter 7's address still says *engines-and-verticals*. The question the third edition
+left open, whether a module and a vertical need two words, is answered by that change.
 
 | If you read the previous edition | Where to return |
 |---|---|
-| Peer calls and exported events, moved out of chapter 7; a plugin that takes its people from another app; a call made as the signed-in person; an app that creates tenants; where the module and vertical line falls | [Chapter 8](/book/08-apps-made-of-apps), new |
-| Web components for screens, the generated client from the browser's side, files served as the person | [Chapter 9](/book/09-screens), new |
-| The worker door: joining on arrival, invites admitted by verified address, request ids and problem documents on the way out | [Chapter 3](/book/03-one-request) |
-| `ctx.verifiedEmail` and `ctx.requestId`, `inList` and `csvTable`, unchecked operations, declarations refused at load, streamed attachments and upload and download links | [Chapter 4](/book/04-inside-an-operation) |
-| Connections that land by declaration, a scope's own connection, connectors a vertical ships, mail as an inbound connection | [Chapter 5](/book/05-one-event) |
-| Keys reserved to the platform, system-held roles, bind links, member invites without a link | [Chapter 6](/book/06-permissions-and-identity) |
-| Platform-built releases, the migration data-loss fence, bound promote reviews, previews you can sign in to, copies of any size | [Chapter 10](/book/10-one-deploy) |
-| Request ids handed out, the Logs view, local traces, AI explanations and Ask | [Chapter 12](/book/12-seeing-what-happened) |
-| A failure's text kept from other tenants, admin writes that commit with their row, erasure reaching stores | [Chapter 13](/book/13-audit-and-the-lake) |
-| Usage captured by day, the Billing page, builds and reviews metered | [Chapter 14](/book/14-metering-and-billing) |
+| The five concepts and the rewritten glossary | [Chapter 1](/book/01-why-a-substrate) |
+| Scope types, a parent scope and the home scope; a store call's proof; no store shared between apps | [Chapter 2](/book/02-tenants-and-scopes) |
+| The router's routes read from the edge, with a lifecycle delivered to the deployment; geo headers and `traceparent`; the generated worker entry and self sign-up | [Chapter 3](/book/03-one-request) |
+| Jobs, container passes and their one public read, and processes; `ctx.storeProof` and `ctx.personProfile` | [Chapter 4](/book/04-inside-an-operation) |
+| One call contract for every connector; connections keyed on the account; mail-in limits; the delivery broker, built and off by default; `asyncapi.json` | [Chapter 5](/book/05-one-event) |
+| Roles per scope type; the directory split, behind switches | [Chapter 6](/book/06-permissions-and-identity) |
+| The new words for engines and verticals; an approved assistant call as a process; modules taking the kernel as a peer | [Chapter 7](/book/07-engines-and-verticals) |
+| Dependencies; a queued peer call's three outcomes; the person contract's profile and erasure; contracts other people publish, as a design | [Chapter 8](/book/08-apps-made-of-apps) |
+| Environments beside production; a breaking change as a new major; previews on request and smaller forks; a promote's reconcile on wake; builds refused when an emitted file differs | [Chapter 10](/book/10-one-deploy) |
+| Work due by event from the scope's own alarm; the pass becoming a check, and which parts of that are switched off | [Chapter 11](/book/11-the-two-clocks) |
+| One trace across every hop and *Follow its trace*; trace rates per app | [Chapter 12](/book/12-seeing-what-happened) |
+| Subject access; erasure reaching dependent apps and broker messages; the directory's logs in the lake | [Chapter 13](/book/13-audit-and-the-lake) |
+| The daily cost rollup, the markup schedule, the second account of model calls, prices on the Billing page | [Chapter 14](/book/14-metering-and-billing) |
 
-Stores, a second kind of storage attached to a scope, are introduced in chapter 2, and the
-glossary in chapter 1 gains the door, plugin, delegated call, store and request id. Chapter 11
-covers a sweep that reports a failure once rather than every pass, and chapter 15 adds
-symptoms for the new failure shapes and refreshes what is not solved.
-
-One subject is deliberately left open. What an author writes for a module and for a vertical
-is already close, and the platform may not keep two words for it. Chapter 8 describes the
-boundary as it is built today, and names the property any future shape has to keep: code
-someone else wrote runs in its own deployment.
+Chapter 9 gains the event contract on `/api/docs` and a line on words in your own language, and
+chapter 15 adds symptoms for the new failure shapes and refreshes what is not solved.
 
 ## A note on honesty
 

@@ -52,6 +52,8 @@ import {
   schedulePlatformRequestsContractSuite,
   jobRunContractSuite,
   jobStartContractSuite,
+  platformContractSuite,
+  processContractSuite,
   containerPassContractSuite,
   systemSwitchContractSuite,
   adminRowFaultSql,
@@ -72,6 +74,8 @@ import {
   emittedReportContractSuite,
   moduleLogContractSuite,
   verifiedEmailContractSuite,
+  personProfileContractSuite,
+  contractPersonProfiles,
   checkTallyContractSuite,
   delegationCeilingContractSuite,
   asyncLogContractSuite,
@@ -79,6 +83,7 @@ import {
   listContractSuite,
   migrationDigestContractSuite,
   inputParseContractSuite,
+  readTogetherContractSuite,
   entityStateContractSuite,
   entityStateMigrationContractSuite,
   entityTrashContractSuite,
@@ -306,6 +311,7 @@ storeProofContractSuite('adapter-sqlite', async (scopeStores) => {
   return {
     host,
     advance: (ms: number) => void clock.advance(ms),
+    confirm: (scope, input) => host.storeProofConfirmLocal(scope, input),
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
@@ -527,9 +533,11 @@ scheduleContractSuite('adapter-sqlite', async () => {
     },
   };
 }, (host, suspend, resumeBeforeCatch) => {
-  const original = host.getSystemScope.bind(host);
+  // The pass opens the host's own system door, not the public one (K-64 judges a child there).
+  const target = host as unknown as { openSystemScope: (...args: unknown[]) => Promise<unknown> };
+  const original = target.openSystemScope.bind(host);
   let once = false;
-  host.getSystemScope = async (...args) => {
+  target.openSystemScope = async (...args) => {
     if (!once) {
       once = true;
       await suspend();
@@ -541,16 +549,17 @@ scheduleContractSuite('adapter-sqlite', async () => {
       throw error;
     }
   };
-  return () => { host.getSystemScope = original; };
+  return () => { target.openSystemScope = original; };
 }, (host, suspend) => {
   // Each fire opens its own system door, so the second open is after the first fire.
-  const original = host.getSystemScope.bind(host);
+  const target = host as unknown as { openSystemScope: (...args: unknown[]) => Promise<unknown> };
+  const original = target.openSystemScope.bind(host);
   let opened = 0;
-  host.getSystemScope = async (...args) => {
+  target.openSystemScope = async (...args) => {
     if (++opened === 2) await suspend();
     return original(...args);
   };
-  return () => { host.getSystemScope = original; };
+  return () => { target.openSystemScope = original; };
 });
 
 // #1654: a composed engine's own schedule runs without the engine's SKU, and nothing else
@@ -832,7 +841,12 @@ systemAttachmentRemoveContractSuite('adapter-sqlite', attachmentHostFixture);
 // D-85 (#3752): a container-placed job's pass, run in-process against the same door.
 containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-container-pass-'));
-  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), containerPasses });
+  const host = new SqliteScopeHost({
+    dir,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    containerPasses,
+    passRecords: true,
+  });
   return {
     host,
     cleanup: async () => {
@@ -1366,6 +1380,19 @@ inputParseContractSuite('adapter-sqlite', async () => {
   };
 });
 
+// #4361: many reads over one moment. The DEFAULT checker, for the refusal among them.
+readTogetherContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-together-'));
+  const host = new SqliteScopeHost({ dir });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
 // #954: the spine guard on ctx.sql. Allow-all checker — the module's forge
 // operations check nothing, because what is being pinned is the connection, not
 // the permission in front of it.
@@ -1511,6 +1538,19 @@ verifiedEmailContractSuite('adapter-sqlite', async () => {
   };
 });
 
+// K-63: the profile copy module code reads, through the reader a dev server hands this host.
+personProfileContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-profile-'));
+  const host = new SqliteScopeHost({ dir, personProfiles: contractPersonProfiles });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
 // #1746/#1747: ctx.log — what the host stamps on a module's line. The sink is the host
 // option a deployment leaves at its console default.
 moduleLogContractSuite('adapter-sqlite', async () => {
@@ -1614,6 +1654,38 @@ jobStartContractSuite('adapter-sqlite', async () => {
   const host = new SqliteScopeHost({
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// D-94: a contract the platform calls, answered as the offering module with the keys its offer seated.
+platformContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-platform-contract-'));
+  const host = new SqliteScopeHost({ dir });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// Track C process v0: a process job's run records its starter, holds the entity its operation
+// addresses, and runs each step as the starter, re-checked before the step.
+processContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-process-'));
+  // Process v1's resume checks on, as the workerd suite's `SUBSTRAT_PROCESS_RESUME` has them.
+  const host = new SqliteScopeHost({
+    dir,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    processResume: true,
   });
   return {
     host,

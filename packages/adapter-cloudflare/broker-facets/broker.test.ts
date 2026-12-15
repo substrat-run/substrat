@@ -9,6 +9,9 @@
  *   - a handoff, the alarm that delivers it, a failed attempt's retry and the delivery's ack each
  *     survive a reload of the facet, and a reset of the whole object;
  *   - every call naming another tenant, and every reach into a scope no handoff came from, is refused;
+ *   - with a telemetry dataset and the two lake streams bound on the supervisor's script, the facet's
+ *     points, counts and delivery events reach them through the supervisor, and nothing naming
+ *     another tenant, app or environment does;
  *   - the two fences: an object that held a broker's rows is refused, and the broker class as an
  *     object refuses storage a supervisor served.
  *
@@ -17,12 +20,12 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
-import { brokerName, ulid, type BrokerCountDay, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
+import { BROKER_COUNT_SHIP_MS, brokerName, ulid, type BrokerCountDay, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
 import { BrokerFacetFenced, BrokerSupervisedFenced } from '../src/broker-facet-seam.js';
 import { defineDeliveryBrokerDO } from '../src/delivery-broker-do.js';
 import { servedBySupervisor } from '../src/scope-facets.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_SECRET, RETRY_MS } from './fixture/constants.js';
-import { BrokerDO, type FixtureEnv } from './fixture/worker.js';
+import { BrokerDO, carriedSink, type FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
 
@@ -34,14 +37,21 @@ interface BrokerStub {
   deadLetters(): Promise<unknown[]>;
   probe(): Promise<{ envKeys: string[]; ambientEnvKeys: string[]; fetchError: string | null; instance: string }>;
   misuse(tenantId: string, scopeId: string, other: string): Promise<{ what: string; error: string | null }[]>;
+  advance(ms: number): Promise<void>;
+  misuseCarried(other: string): Promise<{ what: string; error: string | null }[]>;
 }
 interface FakeScope {
+  serveFrom(to: 'object' | 'supervised'): Promise<void>;
+  drained(): Promise<void>;
   commit(id: string): Promise<void>;
   reads(): Promise<number>;
 }
 
 const brokerOf = (t: string) => e.BROKER.get(e.BROKER.idFromName(brokerName(t, FIXTURE_APP))) as DurableObjectStub & BrokerStub;
-const scopeOf = (s: string) => e.FAKE_SCOPE.get(e.FAKE_SCOPE.idFromName(s)) as unknown as FakeScope;
+/** The same broker behind a supervisor whose script binds the telemetry dataset and both lake streams. */
+const observedOf = (t: string) =>
+  e.OBSERVED_BROKER.get(e.OBSERVED_BROKER.idFromName(brokerName(t, FIXTURE_APP))) as DurableObjectStub & BrokerStub;
+const scopeOf = (s: string, ns = e.FAKE_SCOPE) => ns.get(ns.idFromName(s)) as unknown as FakeScope;
 
 /** A rollout or an eviction of the facet: the supervisor stays, the broker is constructed again. */
 const reloadFacet = (t: string) =>
@@ -66,17 +76,25 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 3_
 
 const alarmAt = (t: string) => runInDurableObject(brokerOf(t), (_instance, state) => state.storage.getAlarm());
 
+/**
+ * The supervisor's alarm, once it reads armed. A firing alarm reads null from the moment workerd runs
+ * it until its handler pre-arms again (about 2 ms locally, longer on a loaded runner or when a reset
+ * lands in it), and a retry here is due every `RETRY_MS`, so a single read can fall in that gap with
+ * nothing lost (main, 2026-12-09). A lost alarm stays null, and this returns null after `ms`.
+ */
+const armedAt = (t: string, ms = 1_000) => until(() => alarmAt(t), (at) => at !== null, ms);
+
 /** A pending intent committed in its scope, as a scope's handoff carries it. */
-async function intent(t: string, s: string): Promise<BrokerMessage> {
+async function intent(t: string, s: string, ns = e.FAKE_SCOPE): Promise<BrokerMessage> {
   const id = ulid();
-  await scopeOf(s).commit(id);
+  await scopeOf(s, ns).commit(id);
   return { id, kind: 'intent', tenantId: t, scopeId: s, type: 'notify', body: '{}', committedAt: new Date().toISOString() };
 }
 
 /** The day's counts at the live receiver, by outcome. */
-async function live(t: string): Promise<Record<string, number>> {
+async function live(t: string, broker: BrokerStub = brokerOf(t)): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
-  for (const c of await brokerOf(t).counts()) if (c.receiver === 'live') out[c.outcome] = (out[c.outcome] ?? 0) + c.n;
+  for (const c of await broker.counts()) if (c.receiver === 'live') out[c.outcome] = (out[c.outcome] ?? 0) + c.n;
   return out;
 }
 
@@ -96,7 +114,7 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
       const status = answers.shift() ?? 200;
       if (status !== 200) return new Response('busy', { status });
       // The drain ran: the scope's intents are settled, as the drain engine would leave them.
-      await (e.FAKE_SCOPE.get(e.FAKE_SCOPE.idFromName(body.scopeId)) as unknown as { drained(): Promise<void> }).drained();
+      for (const ns of [e.FAKE_SCOPE, e.FAKE_SUPERVISED_SCOPE]) await scopeOf(body.scopeId, ns).drained();
       return Response.json({ broker: 'driven' });
     });
   });
@@ -134,12 +152,12 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     await reloadFacet(t);
     expect((await broker.probe()).instance).not.toBe(first);
     expect((await broker.marks(t, s)).intent).toBe(m.id);
-    expect(await alarmAt(t)).not.toBeNull();
+    expect(await armedAt(t)).not.toBeNull();
 
     // Then the whole object resets (every stub to it breaks; each read below takes a fresh one): the
     // retry is still owed, and the supervisor's alarm still armed.
     await reset(t);
-    expect(await alarmAt(t)).not.toBeNull();
+    expect(await armedAt(t)).not.toBeNull();
 
     // The retries run from that alarm; the third attempt's drain settles the intent, and it is acked.
     const counts = await until(() => live(t), (c) => c.delivered === 1, 5_000);
@@ -158,6 +176,15 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     expect(mine()).toHaveLength(3);
     expect(await live(t)).toEqual({ retried: 2, delivered: 1 });
     expect(await brokerOf(t).deadLetters()).toEqual([]);
+  });
+
+  it('reads a scope moved into a facet where the facet serves it, so its intent is driven', async () => {
+    const t = ulid();
+    const s = ulid();
+    await scopeOf(s).serveFrom('supervised');
+    await brokerOf(t).handOff([await intent(t, s, e.FAKE_SUPERVISED_SCOPE)], { mode: 'live' });
+    expect(await until(() => live(t), (c) => c.delivered === 1)).toEqual({ delivered: 1 });
+    expect(drains.filter((d) => d.body.scopeId === s)).toHaveLength(1);
   });
 
   it('refuses every call naming another tenant, and every reach into a scope no handoff came from', async () => {
@@ -187,6 +214,68 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     ]);
     expect(await scopeOf(other).reads()).toBe(readsBefore);
     expect(drains.filter((d) => d.body.tenantId === t || d.body.tenantId === other)).toEqual([]);
+  });
+
+  it('writes its points, counts and delivery events through the supervisor\'s bindings, and only its own', async () => {
+    const t = ulid();
+    const s = ulid();
+    const broker = observedOf(t);
+    const sink = carriedSink();
+    const mine = <T extends Record<string, unknown>>(rows: T[]) => rows.filter((r) => r.tenant_id === t);
+    // Told what is carried beside its name, and still no binding.
+    expect((await broker.probe()).envKeys).toEqual(['SUBSTRAT_BROKER_NAME', 'SUBSTRAT_BROKER_CARRIED']);
+
+    // One busy answer, then the drain: a retry and a delivery.
+    answers.push(503);
+    await broker.handOff([await intent(t, s)], { mode: 'live' });
+    expect(await until(() => live(t, broker), (c) => c.delivered === 1, 5_000)).toEqual({ retried: 1, delivered: 1 });
+
+    // The points, in the dataset the supervisor binds, each naming this broker. A pass hands its points
+    // on at the end of its call, after its counts commit, so wait for them rather than read once.
+    const kinds = ['receipt', 'retry', 'delivery', 'state'];
+    const points = await until(
+      async () => sink.points.filter((p) => p.indexes[0] === t),
+      (ps) => kinds.every((k) => ps.some((p) => p.blobs[1] === k)),
+    );
+    expect(points.every((p) => p.blobs[0] === FIXTURE_APP && p.blobs[8] === '')).toBe(true);
+    expect([...new Set(points.map((p) => p.blobs[1]))]).toEqual(expect.arrayContaining(kinds));
+    // The retry's delivery event, shipped right after the pass that made it.
+    const events = await until(async () => mine(sink.deliveryEvents), (r) => r.length > 0);
+    expect(events).toEqual([
+      expect.objectContaining({ tenant_id: t, app: FIXTURE_APP, environment: null, scope_id: s, receiver: 'live', step: 'retry', outcome: 'scheduled' }),
+    ]);
+
+    // The counts wait for their ship, which comes due once the broker's clock passes it.
+    expect(mine(sink.counts)).toEqual([]);
+    await broker.advance(BROKER_COUNT_SHIP_MS + 1_000);
+    await runDurableObjectAlarm(observedOf(t));
+    const counts = mine(sink.counts).map((r) => r.row);
+    expect(counts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tenant_id: t, app: FIXTURE_APP, scope_id: s, receiver: 'live', outcome: 'retried', n: 1 }),
+        expect.objectContaining({ tenant_id: t, app: FIXTURE_APP, scope_id: s, receiver: 'live', outcome: 'delivered', n: 1 }),
+      ]),
+    );
+
+    // Nothing naming another tenant, app or environment is written.
+    const other = ulid();
+    const refused = await broker.misuseCarried(other);
+    expect(refused).toEqual([
+      { what: 'telemetry for another tenant', error: expect.stringMatching(/another tenant/) },
+      { what: 'telemetry for another app', error: expect.stringMatching(/another app/) },
+      { what: 'telemetry for another environment', error: expect.stringMatching(/another environment/) },
+      { what: 'a count for another tenant', error: expect.stringMatching(/another tenant/) },
+      { what: 'a count keyed for another app', error: expect.stringMatching(/not the one this broker builds/) },
+      { what: 'a count keyed for another environment', error: expect.stringMatching(/not the one this broker builds/) },
+      { what: 'a delivery event for another tenant', error: expect.stringMatching(/another tenant/) },
+      { what: 'a delivery event for another app', error: expect.stringMatching(/another app/) },
+    ]);
+    expect(sink.points.filter((p) => p.indexes[0] === other || p.blobs[0] !== FIXTURE_APP || p.blobs[8] !== '')).toEqual([]);
+    expect(
+      sink.counts.filter((r) => r.tenant_id === other || (r.row as Record<string, unknown>).app !== FIXTURE_APP || 'environment' in (r.row as object)),
+    ).toEqual([]);
+    expect(sink.deliveryEvents.filter((r) => r.tenant_id === other || r.app !== FIXTURE_APP || r.environment !== null)).toEqual([]);
+    expect(await broker.deadLetters()).toEqual([]);
   });
 
   it('refuses an object named for no broker, or for another app', async () => {

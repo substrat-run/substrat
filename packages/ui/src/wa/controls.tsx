@@ -184,7 +184,24 @@ export const Input = forwardRef<FieldHandle, InputProps>(function Input(
   },
   handle,
 ) {
-  const ref = useLiveValue<HTMLElement & { value: string }>(value);
+  const ref = useLiveValue<HTMLElement & {
+    value: string;
+    input?: HTMLInputElement;
+    updateComplete?: Promise<boolean>;
+  }>(value);
+  // Web Awesome associates the hint with its inner input but leaves aria-invalid on the host.
+  useEffect(() => {
+    const field = ref.current;
+    if (!field || !error) return;
+    let active = true;
+    void field.updateComplete?.then(() => {
+      if (active) field.input?.setAttribute('aria-invalid', 'true');
+    });
+    return () => {
+      active = false;
+      field.input?.removeAttribute('aria-invalid');
+    };
+  }, [ref, error]);
   useImperativeHandle(handle, () => ({ focus: () => ref.current?.focus() }), [ref]);
   const classes = [!label && 'wa-visually-hidden-label', error && 'ui-invalid', mono && 'ui-mono', bare && 'ui-bare'].filter(Boolean);
   return (
@@ -192,6 +209,7 @@ export const Input = forwardRef<FieldHandle, InputProps>(function Input(
       ref={ref as never}
       class={classes.join(' ') || undefined}
       label={label ?? ariaLabel}
+      aria-invalid={error ? 'true' : undefined}
       hint={error ?? hint}
       size={WA_SIZE[size]}
       type={type}

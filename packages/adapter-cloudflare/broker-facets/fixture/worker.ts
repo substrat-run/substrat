@@ -5,17 +5,31 @@
  * `FakeScopeDO` stands in for the app's scopes: it answers the three reads a broker's receivers
  * make, and settles its intents when the suite's control plane says the drain ran. `ScratchDO` is a
  * plain object whose storage the fence tests fill by hand.
+ *
+ * `ObservedBrokerDO` is the same supervisor with the three observability bindings an upload may add
+ * (#3474, #3472): a telemetry dataset and the two lake streams, each a recorder the suite reads
+ * (`carriedSink`). `BrokerDO` binds none of them, as a script that binds none.
  */
 import { DurableObject } from 'cloudflare:workers';
-import type { DeliveryWitness, IntentState } from '@substrat-run/kernel';
+import {
+  BROKER_DELIVERY_LAKE_BINDING,
+  BROKER_LAKE_BINDING,
+  BROKER_TELEMETRY_BINDING,
+  type DeliveryWitness,
+  type IntentState,
+} from '@substrat-run/kernel';
 import { defineDeliveryBrokerSupervisorDO, type DeliveryBrokerSupervisorEnv } from '../../src/delivery-broker-supervisor-do.js';
+import type { ScopeClass, ServedCall } from '../../src/scope-facet-move.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_PREARM_MS, FIXTURE_SECRET } from './constants.js';
 
 export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
   /** The inert facet bundle (`facet.ts`, bundled), as text. */
   BROKER_FACET_BUNDLE: string;
   BROKER: DurableObjectNamespace;
+  OBSERVED_BROKER: DurableObjectNamespace;
   FAKE_SCOPE: DurableObjectNamespace;
+  /** The supervisor class of an app that runs both (`SCOPE_SUPERVISED`): where a moved scope's rows are. */
+  FAKE_SUPERVISED_SCOPE: DurableObjectNamespace;
   SCRATCH: DurableObjectNamespace;
 }
 
@@ -28,17 +42,62 @@ const Supervisor = defineDeliveryBrokerSupervisorDO({
   }),
   app: FIXTURE_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['probe', 'misuse'],
+  forward: ['probe', 'misuse', 'advance', 'misuseCarried'],
 });
 
-/** The supervisor with the bindings an upload would give it: the app's scopes and the control plane. */
+/** The supervisor with the bindings an upload would give it: the app's scopes, in an app that runs both classes, and the control plane. */
 export class BrokerDO extends Supervisor {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
-    super(ctx, { ...env, SCOPE: env.FAKE_SCOPE, CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL, PLATFORM_SECRET: FIXTURE_SECRET } as FixtureEnv);
+    super(ctx, {
+      ...env,
+      SCOPE: env.FAKE_SCOPE,
+      SCOPE_SUPERVISED: env.FAKE_SUPERVISED_SCOPE,
+      CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL,
+      PLATFORM_SECRET: FIXTURE_SECRET,
+    } as FixtureEnv);
+  }
+}
+
+/** What the observed supervisor's recorders received. The suite and the objects share one isolate. */
+export interface CarriedSink {
+  points: { indexes: string[]; blobs: string[]; doubles: number[] }[];
+  counts: Record<string, unknown>[];
+  deliveryEvents: Record<string, unknown>[];
+}
+export function carriedSink(): CarriedSink {
+  const g = globalThis as unknown as Record<symbol, CarriedSink | undefined>;
+  return (g[Symbol.for('broker-facets.carried')] ??= { points: [], counts: [], deliveryEvents: [] });
+}
+
+/** The supervisor with a telemetry dataset and both lake streams bound, each a recorder. */
+export class ObservedBrokerDO extends Supervisor {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const sink = carriedSink();
+    super(ctx, {
+      ...env,
+      SCOPE: env.FAKE_SCOPE,
+      CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL,
+      PLATFORM_SECRET: FIXTURE_SECRET,
+      [BROKER_TELEMETRY_BINDING]: { writeDataPoint: (p: CarriedSink['points'][number]) => void sink.points.push(p) },
+      [BROKER_LAKE_BINDING]: { send: async (records: Record<string, unknown>[]) => void sink.counts.push(...records) },
+      [BROKER_DELIVERY_LAKE_BINDING]: { send: async (records: Record<string, unknown>[]) => void sink.deliveryEvents.push(...records) },
+    } as FixtureEnv);
   }
 }
 
 export class FakeScopeDO extends DurableObject {
+  /** The record of the class that serves this scope (`scopeClassHere` on the object form). */
+  async scopeClassHere(): Promise<ScopeClass> {
+    return (await this.ctx.storage.get<ScopeClass>('class')) ?? 'object';
+  }
+  /** A call run only where the record says the scope is served (`serveCall` on either class). */
+  async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
+    if ((await this.scopeClassHere()) === 'supervised') return { moved: true };
+    return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
+  }
+  async serveFrom(to: ScopeClass): Promise<void> {
+    await this.ctx.storage.put('class', to);
+  }
   async intentDeliveryState(id: string): Promise<IntentState> {
     await this.#count();
     return (await this.ctx.storage.get<boolean>('drained')) ? 'settled' : (await this.ctx.storage.get<boolean>(`intent:${id}`)) ? 'pending' : 'absent';
@@ -66,6 +125,9 @@ export class FakeScopeDO extends DurableObject {
     await this.ctx.storage.put('reads', ((await this.ctx.storage.get<number>('reads')) ?? 0) + 1);
   }
 }
+
+/** The same scope under the supervisor class. */
+export class FakeSupervisedScopeDO extends FakeScopeDO {}
 
 export class ScratchDO extends DurableObject {}
 

@@ -86,8 +86,8 @@ function assertDriverClass(className: string, identifier: RegExp): void {
 
 /**
  * The bindings every store entry, JavaScript or Python, is uploaded with: the object namespace,
- * the script's own name and both audiences' public keys. Throws on an empty script name and on
- * keys `scopeStorePublicKeysFrom` refuses, one key for both audiences included.
+ * the script's own name and both audiences' public keys. Throws on an empty script name and on keys
+ * `scopeStorePublicKeysFrom` refuses, one key for both audiences included.
  */
 function storeEntryBindings(options: StoreEntryOptions): DeclaredBinding[] {
   if (options.script.length === 0 || options.script.includes('\n')) {

@@ -13,8 +13,10 @@
  * - `estimated` is carried through from any sampled part of a cube.
  */
 import { splitEntityTypes } from '@substrat-run/contracts';
-import { grainFor, type AggregateSource, type Cube, type CubeQuery, type PatternCubeRow, type RequestCubeRow } from './aggregate-source.js';
+import { grainFor, type AggregateSource, type Cube, type CubeQuery, type EgressCubeRow, type PatternCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import {
+  PUBLIC_READ_ROWS_MAX,
+  type PublicReadRow,
   LINE_FACET_KEYS,
   type LineFacetKey,
   type LineFacets,
@@ -370,4 +372,96 @@ export function aggregateReads(
       return lineFacetsFrom(cube, input);
     },
   };
+}
+
+/** An app as the public-read view names it, and the script family its container's lines are in. */
+export interface PublicReadApp {
+  /** The app's slug, the name the egress meter's rows carry. */
+  app: string;
+  /** Its script family, the service its pass box writes `egress` lines from. */
+  service: string;
+}
+
+/**
+ * D-86: one tenant's container reads, per app and host, from the egress cube: the `egress` lines
+ * its apps' pass boxes wrote. A `public-read` or `capped` line is a read that left, with the bytes
+ * it carried; `refused`, `unbudgeted` and `failed` lines are not reads. A `budget` line is a read
+ * refused for its `(tenant, app)`'s daily budget (D-86, owner decision 2026-12-09), counted as
+ * `overBudget` as the worker's meter counts its own. The cube carries every tenant the script served, so the tenant is applied
+ * before anything is counted. A source with no egress cube answers no rows.
+ */
+export async function containerPublicReads(
+  source: AggregateSource,
+  input: { tenantId: string; apps: readonly PublicReadApp[]; from: number; to: number },
+  /**
+   * Where a part of the window narrower than one grain is counted over its exact bounds: the
+   * uncached source. The window's whole grains come from `source`'s cube; a grain the window only
+   * partly covers would bring in reads from outside it, which the egress meter's rows never do.
+   */
+  exact: AggregateSource = source,
+): Promise<PublicReadRow[]> {
+  const egress = source.egress?.bind(source);
+  const edge = exact.egress?.bind(exact);
+  if (!egress || !edge) return [];
+  const grainMs = grainFor(input.to - input.from);
+  const lo = Math.ceil(input.from / grainMs) * grainMs;
+  const hi = Math.floor(input.to / grainMs) * grainMs;
+  // A span at most one grain wide is counted as one bucket over its own bounds, never cached.
+  const exactly = (service: string, from: number, to: number) =>
+    edge({ service, from, to, grainMs: to - from, tenantId: input.tenantId });
+  const countService = async (service: string): Promise<Cube<EgressCubeRow>> => {
+    if (lo >= hi) return exactly(service, input.from, input.to);
+    const parts = await Promise.all([
+      egress({ service, from: lo, to: hi, grainMs, tenantId: input.tenantId }),
+      ...(input.from < lo ? [exactly(service, input.from, lo)] : []),
+      ...(hi < input.to ? [exactly(service, hi, input.to)] : []),
+    ]);
+    return mergeCubes(parts);
+  };
+  const byService = new Map(input.apps.map((a) => [a.service, a.app]));
+  const cubes = await Promise.all([...byService].map(async ([service, app]) => ({ app, cube: await countService(service) })));
+  const rows = new Map<string, PublicReadRow>();
+  for (const { app, cube } of cubes) {
+    for (const r of cube.rows) {
+      if (r.tenantId !== input.tenantId || (r.verdict !== 'public-read' && r.verdict !== 'capped' && r.verdict !== 'budget')) continue;
+      const key = JSON.stringify([app, r.host]);
+      const row = rows.get(key) ?? { app, host: r.host, reads: 0, bytes: 0, capped: 0, overBudget: 0 };
+      rows.set(key, row);
+      if (r.verdict === 'budget') {
+        row.overBudget += r.count;
+        continue;
+      }
+      row.reads += r.count;
+      row.bytes += r.bytes;
+      if (r.verdict === 'capped') row.capped += r.count;
+    }
+  }
+  return [...rows.values()].map((r) => ({
+    ...r,
+    reads: Math.round(r.reads),
+    bytes: Math.round(r.bytes),
+    capped: Math.round(r.capped),
+    overBudget: Math.round(r.overBudget),
+  }));
+}
+
+/** Two sets of public-read rows as one, summed per (app, host), busiest first and bounded. */
+export function mergePublicReads(a: readonly PublicReadRow[], b: readonly PublicReadRow[]): PublicReadRow[] {
+  const rows = new Map<string, PublicReadRow>();
+  for (const r of [...a, ...b]) {
+    const key = JSON.stringify([r.app, r.host]);
+    const was = rows.get(key);
+    rows.set(
+      key,
+      was
+        ? { ...was, reads: was.reads + r.reads, bytes: was.bytes + r.bytes, capped: was.capped + r.capped, overBudget: was.overBudget + r.overBudget }
+        : { ...r },
+    );
+  }
+  // The meter's own ranking, so the rows it kept are the ones this keeps: reads, then budget
+  // refusals, then the pair itself for a stable order.
+  const byName = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+  return [...rows.values()]
+    .sort((x, y) => y.reads - x.reads || y.overBudget - x.overBudget || byName(x.app, y.app) || byName(x.host, y.host))
+    .slice(0, PUBLIC_READ_ROWS_MAX);
 }

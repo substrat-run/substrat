@@ -83,6 +83,7 @@ export const adminAction = z.enum([
   'setVerticalTenantProvisioner', // #412 — grant/revoke the tenant-provisioner capability (manager verticals)
   'setVerticalEmailSender', // #303 — grant/revoke the email-sender capability (relay-sends transactional mail)
   'setVerticalTraceSampling', // #3358 — the owner's Workers trace rate for the app's serving and preview scripts
+  'setVersionRetirement', // #3374 (c) — a version's retirement date (K-58 step 7), at least 90 days out, never moved earlier
   'deleteVertical', // remove a vertical + its versions/channels; refused while any scope is bound
   'bindScopeVersion',
   // #1172 — the receipt that a scope's provision hook ran against a given version. Its
@@ -96,6 +97,7 @@ export const adminAction = z.enum([
   'setVerticalServing',
   'setScopeServingRef',
   'setScopeExpiresAt', // preview-and-snapshots.md §9 — push a fork's GC deadline forward on reuse, or pin it (null)
+  'recordScopeSignIn', // K-67 — the sign-in issuer and client an instance was delivered, which the router verifies a person against
   'resolveKeptCopy', // #1722 — a staff resolution of a copy a carry kept for a write it never copied: discarded or restored forward
   // #1722 — a copy made before the copy ledger existed, recorded `retained` by the staff backfill. Its id is
   // the backfill's clock: a subject erased in that scope before it never reached the recorded copy.
@@ -143,6 +145,7 @@ export const adminAction = z.enum([
   // exactly as suspend/unsuspend are — the reap that follows is its own action below.
   'setTenantStatus',
   'setTenantName', // §4.1 — display rename only; the slug (in registry ids) never moves
+  'setServingHold', // D-88 serving ceiling: a payer's apps held from serving, or released, team-wide
   // §4.8 — the terminal tenant reap: wipe every scope's storage (via reapScope) and clear
   // the tenant's PII/config directory rows, keeping the `tenants` row + admin log as a
   // tombstone. Irreversible, so it only leaves `deleting`, never `active`. The tenant-level
@@ -154,6 +157,8 @@ export const adminAction = z.enum([
   'importScope', // preview-and-snapshots.md §3 — provision a scope + load a dump (fork)
   'restoreScope', // §8's write half — load a dump into an EXISTING scope in place (backup restore / backout)
   'rewindScope', // #286's backout — PITR-rewind a scope to a pre-migration bookmark (schema AND data)
+  'rewindDirectoryObject', // D-78 — PITR-rewind a directory object (the registry or a tenant's) to a point in time
+  'restoreDirectoryObject', // D-78 — load a tenant's exported directory object into a fresh one, under a new epoch
   'deleteSnapshot', // preview-and-snapshots.md §9 — reap an expired fork: storage + directory row
   'suspendScope', // §4.2
   'unsuspendScope', // §4.2
@@ -285,6 +290,12 @@ export const adminAction = z.enum([
   // #2309 — a staff request ran a pass of the platform's rebuild of every script of a driver at the
   // release it runs (after a key list changed). Names the driver and what the pass walked.
   'rebuildStoreDriver',
+  // #2614 (outside-connectors.md §2) — an outside connector's release: its bytes stored under the
+  // digest the control plane took of them, a person's approval of that digest, and its revoke. Each
+  // row names the provider and the digest; the approval and the revoke name the approval's id too.
+  'uploadOutsideConnectorRelease',
+  'approveOutsideConnectorRelease',
+  'revokeOutsideConnectorRelease',
   // #2314 — the platform's pass over one scope's attachment bytes found objects no row names, and
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
@@ -323,6 +334,26 @@ export const adminAction = z.enum([
   'setEnvironmentServing',
   // #3530 step 6: a named environment given connections of its own, or that taken back.
   'setEnvironmentEffects',
+  // D-83 (#3530): a named environment given a recording to answer its calls to an app with no pair, or that
+  // taken away. Names the app, the preview's scope and the target app; never the recording, which holds its data.
+  'setEnvironmentPeerRecording',
+  // D-93 Q3: a named environment given a recording of a connector's provider, or that taken away. Names the
+  // app, the preview's scope and the provider; never the recording, which holds what the provider answered.
+  'setEnvironmentConnectorRecording',
+  // D-83 (#3530): a named environment paired with an environment of another name of a target app, or
+  // paired by name again. Names the app, the preview's scope, the target app and the pair.
+  'setEnvironmentPeerPair',
+  // D-83 (#3530): a named environment given its own value for a declared setting, or that taken away.
+  // Names the app, the preview's scope and the key, and whether it is held as a secret; never the value.
+  'setEnvironmentSetting',
+  // D-94 — the platform let a login build in the studio for a scope, because the app holding it
+  // answered `@substrat/studio.builder@1` with `allowed`. Written to the tenant holding the scope;
+  // names the scope, the app, the version that answered, and the login's issuer and subject.
+  'admitStudioBuilder',
+  // D-94 — a login the app lets build for a scope confirmed the install of a plugin built for it.
+  // Written to the tenant holding the scope before the install is made; names the scope, the plugin,
+  // its version and scope, the digest of the review confirmed, and the login's issuer and subject.
+  'confirmStudioInstall',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,
@@ -841,12 +872,16 @@ export const peerBindingAudit = z.object({
   previousScopeId: scopeId.nullable().optional(),
   changed: z.boolean().optional(),
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
+  /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
+  contracts: z.array(z.string().min(1)).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
-/** Intent and outcome of an explicit poll-connector landing binding. */
+/** Intent and outcome of an explicit poll-connector landing binding, or of taking one off. */
 export const connectionBindingAudit = z.object({
   phase: z.enum(['intent', 'applied', 'refused', 'failed', 'unknown']),
+  /** Set when the binding was taken off: `operation` and `permission` are what it held. */
+  removed: z.literal(true).optional(),
   tenantId,
   scopeId,
   operationId: auditOperationId,
@@ -1029,8 +1064,8 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue',
-  'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryOutbox',
+  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
+  'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
@@ -1039,15 +1074,15 @@ export const ACCESS_LOG_METHODS = [
   'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
-  'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals',
+  'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',
   'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
   'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
   'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
-  'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readMeters',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredSubject',
@@ -1220,6 +1255,15 @@ export const delegatedReadRecord = z.union([
   }),
   z.object({
     method: z.literal('lakeDirectory'),
+    tenantId: tenantId.nullable(),
+    scopeId: scopeId.nullable(),
+    params: z.unknown(),
+    resultCount: z.number().int().nonnegative(),
+  }),
+  // K-68: the staff team list and a hostname's claim, read from the directory registry rather than
+  // through `HostAdmin`. Neither names a tenant: a list spans them, and a lookup starts from a hostname.
+  z.object({
+    method: z.enum(['listRegistryTenants', 'readHostnameClaim']),
     tenantId: tenantId.nullable(),
     scopeId: scopeId.nullable(),
     params: z.unknown(),
@@ -2845,7 +2889,11 @@ export const WALK_HOLD_BINDINGS_MAX = 64;
  * built before; until then a bundle naming the path is counted as making the call.
  */
 export const WIRE_UP_CALLS = {
-  /** A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt. */
+  /**
+   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
+   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
+   * and a script uploaded with the door asks over it, so such a module is not counted.
+   */
   'drain-prompt': ['/internal/drain-scope'],
   /** B1, B2: the outbound mail relay. */
   'email-relay': ['/internal/email/send'],
@@ -2893,6 +2941,34 @@ export const wireAuthRecord = z
      * that, so the report reads it from the counts.
      */
     envelope: z.union([z.literal(1), z.literal(2)]).nullable(),
+    /**
+     * `1` when the uploaded entry verifies a streamed call's stream marker (RFC wire-signing §3.6, Q5:
+     * `WIRE_STREAM_MARKER_TAG`, `substrat-wire-stream/1`), which an upload of the current entry does and
+     * the fleet walk reads from the entry's own text. Absent on an entry built before it, which refuses
+     * the signed streamed upload as malformed, and on a record written before it was read: the readiness
+     * report names each such script as blocking `signed-only`. Only beside an envelope version.
+     */
+    streamMarker: z.literal(1).optional(),
+    /**
+     * `1` when the uploaded bundle carries the scope's nonce store (RFC wire-signing §4): its own
+     * scope host has `claimWireNonceLocal` and builds the nonce tables, which an upload and the fleet
+     * walk read from the vertical's own modules, never the platform's entry. A version without it
+     * answers every signed call that changes state with the `no-nonce-store` fault, which `dual`
+     * counts and serves through the legacy credential and `signed-only` cannot, so the flip gives
+     * `signed-only` only to a script that records it (follow-on 7). Absent on a bundle without it and
+     * on a record written before it was read. Only beside an envelope version.
+     */
+    nonceStore: z.literal(1).optional(),
+    /**
+     * `1` when the uploaded entry admits the caller row a route delivered on the internal MCP line
+     * carries (K-66 as amended by #4149): the master app, its scope and the person, at the fleet MCP
+     * endpoint. An upload of the current entry does, and the fleet walk reads it from the entry's own
+     * text (the endpoint's path is in it only since the amendment). Absent on an entry built before
+     * it, which verifies version 2 but refuses that row as `caller`, and on a record written before it
+     * was read: the readiness report names each such script as blocking the router's `MCP_LINE_CALLER`
+     * (#4159). Only beside an entry that verifies version 2.
+     */
+    mcpLineCaller: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
     entrySkipped: z.string().nullable(),
     /** The state the upload gave (one of `WIRE_STATES`; `legacy-only` when it gave no lists). */
@@ -2921,6 +2997,32 @@ export const wireAuthRecord = z
      */
     upCalls: z.array(z.enum(WIRE_UP_CALL_FAMILIES)).optional(),
     /**
+     * Q10 (RFC wire-signing, #3374 decision (c)): this upload gave the script values of its own in
+     * place of the two shared legacy credentials, and these are their SHA-256 digests, lowercase hex
+     * (`deploymentCredentialDigest`). Never the values. With them the entry satisfies the version's
+     * own legacy checks on every request an envelope proves, and the control plane accepts the
+     * platform one on this script's up-calls only, for the tenants and scopes the script serves.
+     * Absent on every other upload: the next ordinary upload of the script gives the shared
+     * credentials again and writes a record without it. A walk, which changes no secret, carries it
+     * forward. Only beside lists given and an entry that verifies, since a script holding them
+     * refuses every request no envelope proves.
+     */
+    perDeployment: z
+      .object({
+        routerDigest: z.string().regex(/^[0-9a-f]{64}$/),
+        platformDigest: z.string().regex(/^[0-9a-f]{64}$/),
+      })
+      .strict()
+      .optional(),
+    /**
+     * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
+     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
+     * which every record written before version 1 could be refused is. Only beside lists given. The walk
+     * and the readiness report compare it, so a change of the control plane's `WIRE_ENVELOPE_MIN`
+     * makes every script's record stale until the script is given the new value.
+     */
+    envelopeMin: z.literal(2).optional(),
+    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload
@@ -2947,6 +3049,21 @@ export const wireAuthRecord = z
     const none = r.audience === null && r.routerKids.length === 0 && r.platformKids.length === 0 && r.state === 'legacy-only';
     if (r.withheld === null ? !given : !none) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: 'lists given (an audience, both lists, a state) or withheld with a reason: exactly one' });
+    }
+    if (r.perDeployment && (r.withheld !== null || r.envelope === null)) {
+      ctx.addIssue({ code: 'custom', path: ['perDeployment'], message: 'per-deployment values only beside lists given and an entry that verifies' });
+    }
+    if (r.streamMarker !== undefined && r.envelope === null) {
+      ctx.addIssue({ code: 'custom', path: ['streamMarker'], message: 'the stream marker is verified only by an entry that verifies an envelope' });
+    }
+    if (r.nonceStore !== undefined && r.envelope === null) {
+      ctx.addIssue({ code: 'custom', path: ['nonceStore'], message: 'the nonce store is spent only by an entry that verifies an envelope' });
+    }
+    if (r.mcpLineCaller !== undefined && r.envelope !== 2) {
+      ctx.addIssue({ code: 'custom', path: ['mcpLineCaller'], message: 'the MCP line’s caller row is admitted only by an entry that verifies version 2' });
+    }
+    if (r.envelopeMin !== undefined && r.withheld !== null) {
+      ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
     }
     if (r.withheld === 'unverified' && r.walkHold === undefined) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: '`unverified` is the fleet walk’s, and only beside its hold' });

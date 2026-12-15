@@ -12,12 +12,14 @@
  * `--delegations` (optional, #3161) names a module exporting `DELEGATIONS: DevDelegation[]`,
  * the grants the peer token exchange reads — for a master app that calls its plugin as the
  * signed-in person. Without it the issuer is started exactly as before, and every exchange is
- * refused.
+ * refused. The same module may export `MCP_RESOURCES: DevMcpResource[]`, which app each MCP
+ * resource is, for the person exchange (#3360) that `--person-exchange` switches on; without the
+ * flag that exchange is refused, as the hosted one is with its setting off.
  */
 import { serve } from '@hono/node-server';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { createDevIssuer, type DevDelegation } from './issuer.js';
+import { createDevIssuer, type DevDelegation, type DevMcpResource } from './issuer.js';
 import type { DevPersona } from './personas.js';
 
 function arg(name: string): string | undefined {
@@ -43,18 +45,35 @@ if (!Array.isArray(personas) || personas.length === 0) {
 
 const delegationsArg = arg('delegations');
 let delegations: DevDelegation[] | undefined;
+let mcpResources: DevMcpResource[] | undefined;
 if (delegationsArg) {
   const url = pathToFileURL(resolve(process.cwd(), delegationsArg)).href;
-  const exported = ((await import(url)) as { DELEGATIONS?: unknown }).DELEGATIONS;
-  if (!Array.isArray(exported)) {
+  const mod = (await import(url)) as { DELEGATIONS?: unknown; MCP_RESOURCES?: unknown };
+  if (!Array.isArray(mod.DELEGATIONS)) {
     console.error(`substrat-dev-issuer: ${delegationsArg} exports no DELEGATIONS array`);
     process.exit(1);
   }
-  delegations = exported as DevDelegation[];
+  delegations = mod.DELEGATIONS as DevDelegation[];
+  if (mod.MCP_RESOURCES !== undefined) {
+    if (!Array.isArray(mod.MCP_RESOURCES)) {
+      console.error(`substrat-dev-issuer: ${delegationsArg} exports MCP_RESOURCES that is not an array`);
+      process.exit(1);
+    }
+    mcpResources = mod.MCP_RESOURCES as DevMcpResource[];
+  }
 }
+const personExchange = process.argv.includes('--person-exchange');
 
 const port = Number(arg('port') ?? process.env.ISSUER_PORT ?? 8879);
-serve({ fetch: createDevIssuer({ personas, ...(delegations ? { delegations } : {}) }).fetch, port });
+serve({
+  fetch: createDevIssuer({
+    personas,
+    ...(delegations ? { delegations } : {}),
+    ...(mcpResources ? { mcpResources } : {}),
+    ...(personExchange ? { personExchange } : {}),
+  }).fetch,
+  port,
+});
 
 console.log(
   [
@@ -66,6 +85,7 @@ console.log(
     '  ' + '─'.repeat(52),
     `    cast   ${personas.map((p) => p.sub).join(', ')}`,
     ...(delegations ? [`    grants ${delegations.map((d) => `${d.actor} → ${d.host}`).join(', ') || 'none'}`] : []),
+    ...(personExchange ? ['    person exchange on (#3360)'] : []),
     '    note   dev only — the signing key is checked in and public',
     '',
   ].join('\n'),

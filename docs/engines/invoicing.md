@@ -8,18 +8,18 @@ description: The invoice-basis ledger — consumes delivery events, immutable af
 
 Status: **built** — `@substrat-run/engine-invoicing`, live on npm.
 
-> **Written after the fact**, from the source. This engine predates the convention of
-> writing an engine design document; §7 marks what is genuinely open rather than
+> **Written after the fact**, from the source. This module predates the convention of
+> writing a published module design document; §7 marks what is genuinely open rather than
 > reconstructing arguments nobody recorded.
 
 **Composed by event** ([CLAUDE.md](../../CLAUDE.md)) — and it is the reference case for that
-mode. The vertical *emits*; this engine consumes and is the only writer of its rows. There
+mode. The app *emits*; this module consumes and is the only writer of its rows. There
 are **deliberately no in-scope exports**. That absence is the design: `exported` means
-immutable, and an engine that handed out a composable write path could not promise it,
+immutable, and a published module that handed out a composable write path could not promise it,
 because a half-finished caller could leave an exported basis mutated.
 
-A vertical reads results back through the engine's own operations, or by consuming its
-events into a side table keyed by the engine's id (D-28).
+An app reads results back through the module's own operations, or by consuming its
+events into a side table keyed by the module's id (D-28).
 
 ## 1. What it consumes, and the rule that shapes everything
 
@@ -30,13 +30,13 @@ timesheet.period-closed  v1  ─┘
 ```
 
 **Snapshot, never join.** Prices and quantities are frozen from the event payload at the
-moment of consumption; provenance is kept as `EntityRef` columns. The engine holds **zero
-imports from the workorder engine** — star topology (D-19) enforced by there being nothing
+moment of consumption; provenance is kept as `EntityRef` columns. The module holds **zero
+imports from the workorder module** — star topology (D-19) enforced by there being nothing
 to import. If a work order's prices later change, the basis does not, which is the point: an
 invoice basis is a record of what was agreed, not a live view.
 
 Three producers of three different shapes — field service, e-commerce, timesheets — is what
-makes this an engine rather than Callout code, and it is D-27's extraction condition met
+makes this a published module rather than Callout code, and it is D-27's extraction condition met
 several times over.
 
 ## 2. Tables
@@ -56,8 +56,8 @@ parsed and thrown away.
 Money is stored as amount-string plus currency, never a float (K-14).
 
 Currency lives on the **line**, so the one total the stored rows cannot label is an **empty**
-basis's zero — and the engine used to answer that with `SEK`, a Swedish answer handed to a
-vertical that may never have priced in it
+basis's zero — and the module used to answer that with `SEK`, a Swedish answer handed to a
+app that may never have priced in it
 ([#967](https://github.com/substrat-run/substrat/issues/967)). The optional `currency` on
 `invoicing/export` is where a caller says otherwise. It is additive: omit it and the fallback
 is still `SEK`, so every existing caller keeps its total. When there ARE lines they decide,
@@ -78,16 +78,16 @@ needs a migration, so it stays a human checkpoint (commerce-gaps §3.1).
 `open` accretes lines as delivery events arrive. `export` is one-way. There is no reopen —
 the compensating move is a new basis, which is what keeps an exported artifact evidence.
 
-## 4. The invariant this engine exists for
+## 4. The invariant this module exists for
 
-**Immutable after export**, enforced in the engine and not by convention:
+**Immutable after export**, enforced in the module and not by convention:
 
 ```
 underlag <n> is 'exported' — exported underlag are immutable
 ```
 
 Every write path checks the status first. Combined with the absence of in-scope exports
-(above), there is no reachable code path — from a vertical, from another engine, from a
+(above), there is no reachable code path — from an app, from another published module, from a
 connector — that mutates an exported basis. That is a structural guarantee rather than a
 reviewed one, which is the distinction the whole platform is built on.
 
@@ -110,7 +110,7 @@ What is emitted and consumed, with payloads, is at
 The version argument below is what belongs here, and the published page does not carry it.
 
 `invoicing.underlag-exported` is at **v2** because v1 stated `total` as a bare amount string with no
-currency — on a financial artifact. The engine's original spec had always specified
+currency — on a financial artifact. The module's original spec had always specified
 `total: Money`, so the bump is the code meeting its own spec rather than a change of intent.
 
 **The bump shipped as a replace, deliberately violating D-28's dual-emit rule**, and the
@@ -126,12 +126,12 @@ question 16 (§7).
 
 ## 7. Open questions
 
-1. **D-28's dual-emit clause is unimplementable, and this engine is where it bites.**
+1. **D-28's dual-emit clause is unimplementable, and this module is where it bites.**
    Either dispatch honours `(type, schemaVersion)`, or the clause is struck and every
    payload change becomes a loud-failure replace. The current state — a written rule the
    platform cannot execute — is the one option that should not survive review. Kernel open
    question 16; [#128](https://github.com/substrat-run/substrat/issues/128). The question
-   says *decide before a third party consumes an engine event*; this package is on public
+   says *decide before a third party consumes a published module event*; this package is on public
    npm.
 2. **VAT is not modelled.** Lines carry a unit price, a currency and a line total, with no
    rate and no tax amount, and the document has no per-rate decomposition. VAT *carriage*

@@ -34,7 +34,7 @@ import {
   type OutboxDrainRow,
   type ScopedSql,
 } from '../src/index.js';
-import { drainedEventOf, UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS } from '../src/outbox-event.js';
+import { drainedEventOf, UNDRAINED_MAX_OFFSET, UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS } from '../src/outbox-event.js';
 import { mapDenialBucketRow } from '../src/denial-query.js';
 import { UNDECODED_ACTOR, UNDECODED_PERMISSION } from '../src/row-decode.js';
 
@@ -62,7 +62,7 @@ const OUTBOX_DDL = `
     actor TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
     pii_class TEXT NOT NULL, subject_id TEXT, payload TEXT, authorization TEXT,
     impersonation TEXT, delegation TEXT, operation TEXT, version TEXT, caused_by TEXT, invocation_id TEXT,
-    drained_at TEXT
+    trace_id TEXT, entity_seq INTEGER, drained_at TEXT
   );
   CREATE TABLE _substrat_deliveries (
     event_id TEXT NOT NULL, consumer_module TEXT NOT NULL, delivered_at TEXT NOT NULL,
@@ -155,6 +155,7 @@ function strictHistoryOf(row: RawOutboxRow): HistoryEntry {
     version: row.version,
     causedBy: row.caused_by as EventId | null,
     invocationId: row.invocation_id,
+    entitySeq: row.entity_seq ?? null,
   };
 }
 
@@ -478,7 +479,8 @@ describe('the executed decode — strict, naming every column (#1636)', () => {
   // envelope as stored, into a value merely typed as a DrainedEvent — so a corrupt one
   // reached the lake. The whole event is parsed by the published schema now.
   it('drains a healthy row exactly as the adapters’ lift did', () => {
-    const [row] = rawRows([eventRow(1, { caused_by: ULID(2), version: 'v-1', invocation_id: 'call-1' })]);
+    const trace = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const [row] = rawRows([eventRow(1, { caused_by: ULID(2), version: 'v-1', invocation_id: 'call-1', trace_id: trace })]);
     const r = row as RawOutboxRow;
     expect(drainedEventOf(r)).toStrictEqual({
       ...strictEventOf(r),
@@ -486,6 +488,8 @@ describe('the executed decode — strict, naming every column (#1636)', () => {
       version: r.version ?? null,
       causedBy: r.caused_by ?? null,
       invocationId: r.invocation_id ?? null,
+      // §11: lifted beside the invocation, as stored.
+      traceId: trace,
     });
   });
 
@@ -547,6 +551,17 @@ describe('readUndrainedOutbox — the Tier-2 read, contained per row (#1636)', (
       [0, 2],
       [2, 2],
     ]);
+  });
+
+  it('#4479: starts at an offset, pages on from it, and echoes it; a bad offset is refused', () => {
+    const { page, reads } = pageOver([good(1), good(2), bad(3), good(4), good(5)]);
+    const read = readUndrainedOutbox(page, 2, 1);
+    expect(read.events.map((e) => e.id)).toEqual([ULID(2), ULID(4)]);
+    expect(read).toMatchObject({ offset: 1, skipped: { count: 1 } });
+    expect(reads).toEqual([[1, 2], [3, 2]]);
+    // No offset asked, none echoed: a reader that steps can tell this from a host that took one.
+    expect(readUndrainedOutbox(page, 2)).not.toHaveProperty('offset');
+    for (const offset of [-1, 1.5, UNDRAINED_MAX_OFFSET + 1]) expect(() => readUndrainedOutbox(page, 2, offset)).toThrow(RangeError);
   });
 
   it('is bounded — and says so: past limit × factor bad rows in a row, a pass ships nothing', () => {

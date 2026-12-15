@@ -24,11 +24,49 @@ export function excludedSourcePath(path: string): boolean {
     /^(?:\.env|\.dev\.vars)(?:\.|$)/i.test(s) || /^(?:\.npmrc|\.netrc|credentials)$/i.test(s) || /\.(?:pem|key|p12|pfx)$/i.test(s));
 }
 
+/** A file's content as its SHA-256, lowercase hex: how a held file is named (#4196). */
+export const sourceSha256 = z.string().regex(/^[0-9a-f]{64}$/, 'expected a lowercase hex SHA-256');
+
+/**
+ * One file of a submitted tree. Its content travels inline as `base64`, or, when the platform's
+ * builder already holds a file with that content, as its `sha256` alone (#4196): a held file. The
+ * builder's image keeps every file of the platform checkout it was built from, named by content
+ * (`apps/builder/held-store.mjs`), and writes a held file from there, checking the hash again, so the
+ * tree it builds is byte for byte the tree an inline snapshot would have staged. A client offers a
+ * held file only for a hash the plane listed (`GET /source-builds/held-files`, `heldSourceIndex`):
+ * for an in-repo app that is nearly all the platform's own packages, which are most of its snapshot.
+ */
 export const sourceFile = z.object({
   path: sourcePath.refine((p) => !excludedSourcePath(p), 'credential or generated path is excluded'),
-  base64: z.string().max(SOURCE_BYTES_MAX).refine((s) => s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s), 'invalid base64'),
+  base64: z.string().max(SOURCE_BYTES_MAX).refine((s) => s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s), 'invalid base64').optional(),
+  sha256: sourceSha256.optional(),
   executable: z.boolean().default(false),
-}).strict();
+}).strict().refine((f) => (f.base64 === undefined) !== (f.sha256 === undefined), 'a source file carries exactly one of base64 or sha256');
+export type SourceFile = z.infer<typeof sourceFile>;
+
+/** The bytes a snapshot's files carry inline, as `SOURCE_BYTES_MAX` counts them: a held file carries none. */
+export function inlineSourceBytes(files: readonly { path: string; base64?: string }[]): number {
+  return files.reduce((bytes, file) => bytes + (file.base64?.length ?? 0), 0);
+}
+
+/**
+ * The file contents the platform's builder holds (#4196), as `GET /source-builds/held-files` answers:
+ * each a SHA-256 in lowercase hex. A client may send any of its files whose content hashes to one of
+ * these as `{ path, sha256 }` instead of its base64. `id` names the index (a hash of the sorted
+ * list), so a client and a log can say which one a push was cut against.
+ */
+export const heldSourceIndex = z.object({
+  id: z.string().min(1).max(100),
+  files: z.array(sourceSha256).max(200_000),
+});
+export type HeldSourceIndex = z.infer<typeof heldSourceIndex>;
+
+/**
+ * How every refusal of a held file the builder does not hold begins. A builder rolled over between
+ * a client reading the index and its build staging the tree can meet one; a client that sent held
+ * files and is refused in these words sends the same tree again with every file inline.
+ */
+export const HELD_SOURCE_UNRESOLVED = 'the builder does not hold';
 
 export const sourceSnapshot = z.object({
   files: z.array(sourceFile).min(1).max(SOURCE_FILES_MAX),
@@ -41,7 +79,7 @@ export const sourceSnapshot = z.object({
     const folded = file.path.toLowerCase();
     if (paths.has(folded)) ctx.addIssue({ code: 'custom', message: 'duplicate source path' });
     paths.add(folded);
-    bytes += file.base64.length;
+    bytes += file.base64?.length ?? 0;
     const parent = file.path.split('/');
     while (parent.length > 1) {
       parent.pop();
@@ -100,19 +138,72 @@ export const repositoryAssociationResult = z.object({
 });
 export type RepositoryAssociationResult = z.infer<typeof repositoryAssociationResult>;
 
-export const sourceBuildRequest = z.object({
+const sourceBuildFields = {
   version: z.string().min(1).max(100),
   name: z.string().min(1).max(200).optional(),
   origin: versionOrigin.optional(),
-  snapshot: sourceSnapshot.optional(),
   revision: z.string().regex(/^[0-9a-f]{40}$/).optional(),
   tenant: z.string().min(1).optional(),
   allowFork: z.boolean().default(false),
   allowUnservedUi: z.boolean().default(false),
   allowUnsweptSchedules: z.boolean().default(false),
   requireDataLossCheck: z.boolean().default(false),
-}).strict().refine((v) => Boolean(v.snapshot) !== Boolean(v.revision), 'supply exactly one of snapshot or revision');
+};
+
+export const sourceBuildRequest = z.object({ ...sourceBuildFields, snapshot: sourceSnapshot.optional() })
+  .strict().refine((v) => Boolean(v.snapshot) !== Boolean(v.revision), 'supply exactly one of snapshot or revision');
 export type SourceBuildRequest = z.infer<typeof sourceBuildRequest>;
+
+/**
+ * Every field of a build request but its snapshot: what the control plane decides a push by (who
+ * it acts for, which app, which version) and judges without holding the snapshot when the client
+ * sends the snapshot last (`SOURCE_SNAPSHOT_HEADER`).
+ */
+export const sourceBuildScalars = z.object(sourceBuildFields).strict();
+export type SourceBuildScalars = z.infer<typeof sourceBuildScalars>;
+
+/** A parsed request's scalars, in the shape `sourceBuildScalars` parses to. */
+export function sourceBuildScalarsOf(request: SourceBuildRequest): SourceBuildScalars {
+  const { snapshot: _snapshot, ...scalars } = request;
+  return scalars;
+}
+
+/** Whether two sets of scalars say the same thing, key order aside. */
+export function sameSourceBuildScalars(a: SourceBuildScalars, b: SourceBuildScalars): boolean {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([k, v]) => [k, canonical(v)]));
+    }
+    return value;
+  };
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+/**
+ * A client that writes `snapshot` as the request's last key says so with this header set to
+ * `SOURCE_SNAPSHOT_LAST`. The control plane then parses only the scalars before the snapshot and
+ * streams the body on to the builder, checking its shape as it passes, instead of holding the
+ * snapshot, which runs to tens of MB, parsed. A request without the header is read whole, as before.
+ */
+export const SOURCE_SNAPSHOT_HEADER = 'x-substrat-snapshot';
+export const SOURCE_SNAPSHOT_LAST = 'last';
+
+/**
+ * The largest request body streamed on with its snapshot last: the snapshot's own cap
+ * (`SOURCE_BYTES_MAX`, its files' base64) and room for its paths, the JSON around them and the
+ * scalars. The builder still holds the base64 to `SOURCE_BYTES_MAX` when it parses the request.
+ */
+export const SOURCE_REQUEST_BYTES_MAX = SOURCE_BYTES_MAX + 8 * 1024 * 1024;
+
+/**
+ * How the control plane sends the builder a snapshot to accept without either of them holding it
+ * (`SourceBuildService.acceptStream`): one line of JSON, `{ slug, scalars }`, then the snapshot's JSON
+ * byte for byte as the client sent it, then `SOURCE_STREAM_END`. JSON holds no raw NUL, so a body cut
+ * short, its client gone or refused midway, is told from a whole one by its last byte.
+ */
+export const SOURCE_STREAM_TYPE = 'application/x-substrat-source';
+export const SOURCE_STREAM_END = 0x00;
 
 /** What a build's data-loss replay (#2321) came to, as a release reports it. */
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
@@ -161,6 +252,33 @@ export type SourceBuildPublished = z.infer<typeof sourceBuildPublished>;
  * client asking for it working against an older one; it says it honoured it in `Preference-Applied`.
  */
 export const RESPOND_ASYNC = 'respond-async';
+
+/**
+ * The header a deploy client names itself in on `POST /verticals/:slug/deploy` (D-66): `cli/<version>`
+ * from `substrat push`, `studio` from the builder studio. The control plane records it beside whether
+ * the build was waited for or accepted, which is what tells when a waited-for build is still asked
+ * for and by which CLI: the CLI's default changes, and the waited-for path is retired, on that count.
+ * A CLI released before the header sends none, so a push without it is read as one of those. It is
+ * a label the client chooses, never an authority: nothing is decided on it.
+ */
+export const DEPLOY_CLIENT_HEADER = 'x-substrat-deploy-client';
+
+/** Who sent a deploy, as its header says; `unnamed` without one, `unrecognised` for any other value. */
+export type DeployClient =
+  | { client: 'cli'; version: string | null }
+  | { client: 'studio' | 'unnamed' | 'unrecognised'; version: null };
+
+/** The header's value for a deploy client. */
+export const deployClientHeader = (client: 'cli' | 'studio', version?: string): string =>
+  version ? `${client}/${version}` : client;
+
+/** Reads `DEPLOY_CLIENT_HEADER`. A version is kept only in a semver's characters, at most 64 of them. */
+export function deployClientOf(value: string | null | undefined): DeployClient {
+  if (value === null || value === undefined || value.trim() === '') return { client: 'unnamed', version: null };
+  const m = /^(cli|studio)(?:\/([0-9A-Za-z.+-]{1,64}))?$/.exec(value.trim());
+  if (!m) return { client: 'unrecognised', version: null };
+  return m[1] === 'cli' ? { client: 'cli', version: m[2] ?? null } : { client: 'studio', version: null };
+}
 
 /**
  * The deploy route's 202 when it accepted the build (#2951): the build's id, the registry id it
@@ -252,13 +370,50 @@ export const sourceBuilderToolchain = z.object({
 });
 export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
 
+/**
+ * The scope a build or a read of one is for (D-94), where the caller may build for that scope alone.
+ * The studio keeps such a person's projects apart from their tenant's, in a workspace of the scope's
+ * own, so the builder has to be told which one holds the source.
+ */
+export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
+
+/**
+ * The audited actor whose push an accepted build is: sent by the control plane that verified it, kept
+ * with the build, and named back at the hand-over, so the release is recorded as published by them
+ * and not by the builder. The control plane takes it from the platform's own service actor alone.
+ */
+export const PUSHED_BY_HEADER = 'x-substrat-pushed-by';
+
+/** Whose push an accepted build is, as the control plane judged it when it accepted the build. */
+export interface SourcePush {
+  actor: string;
+  /** The one scope the pusher may build for (D-94); absent for anybody else. */
+  builtForScope?: string;
+}
+
 export interface SourceBuildService {
   /**
    * The package versions the builder builds with; null when the builder does not say (one from
    * before #3503). Optional for the same reason on the control plane's side.
    */
   toolchain?(): Promise<SourceBuilderToolchain | null>;
-  build(tenantId: string, slug: string, request: SourceBuildRequest): Promise<BuiltSource>;
+  /**
+   * The file contents the builder holds (#4196), which a push may name by SHA-256 instead of
+   * sending; null when the builder lists none (switched off, or from before #4196). Optional: a
+   * service without it lists none, and a client then sends every file inline.
+   */
+  heldFiles?(): Promise<HeldSourceIndex | null>;
+  /**
+   * `received` is the request JSON exactly as the client sent it, `request` being what it parsed to.
+   * Given it, the service forwards those bytes rather than serialising `request` again, and reads
+   * `request` for its `revision` alone, so a caller may leave the parsed snapshot out of it. A
+   * snapshot runs to tens of MB, and the control plane holding it parsed, serialised again and
+   * encoded all at once went over its isolate's memory limit on a push.
+   *
+   * `builtForScope` (here and on the reads below) names the scope whose workspace holds the source,
+   * for a caller that may build for that scope alone (D-94).
+   */
+  build(tenantId: string, slug: string, request: SourceBuildRequest, received?: string, builtForScope?: string): Promise<BuiltSource>;
   /**
    * Accepts a build of a pinned revision or a submitted snapshot and answers at once; the build runs
    * to an outcome on its record (`record`) with nobody waiting (#2951). A snapshot is kept by the
@@ -266,11 +421,32 @@ export interface SourceBuildService {
    * tree. Once built, the builder keeps the release and hands it to the control plane, which
    * publishes it as a deploy does and meters its minutes. Optional: a service from before it has
    * none, and one from before snapshots were accepted refuses a snapshot with a 400.
+   *
+   * Whose `push` it is stays with the build and is named at the hand-over: the release is recorded as
+   * that actor's and, with a scope, judged within its bounds (D-94). A builder that would lose the
+   * scope refuses the build.
    */
-  accept?(tenantId: string, slug: string, request: SourceBuildRequest): Promise<SourceBuildAccepted>;
+  accept?(tenantId: string, slug: string, request: SourceBuildRequest, push: SourcePush): Promise<SourceBuildAccepted>;
+  /**
+   * `accept` for a snapshot the caller has not parsed, of any size the contract allows: `snapshot` is
+   * its JSON as the client sent it, checked by the caller as it streams (one it refuses errors the
+   * stream, and nothing is accepted), and `scalars` the rest of the request. The builder keeps it as
+   * it arrives and parses it in the build, so a snapshot the contract refuses fails the build rather
+   * than the accept. Optional: without it, only what `accept` takes is accepted.
+   */
+  acceptStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, snapshot: ReadableStream<Uint8Array>, push: SourcePush): Promise<SourceBuildAccepted>;
+  /**
+   * A build of a request whose snapshot the caller has not parsed: `body` is the request JSON as the
+   * client sent it, snapshot last, checked by the caller as it streams (a body it refuses errors the
+   * stream, so the builder never reads a whole one), and `scalars` what the caller parsed from the
+   * bytes before the snapshot and judged the push by. The builder parses the same bytes and refuses
+   * a request whose scalars differ from these. Optional: a service without it is sent the body read
+   * whole (`build`).
+   */
+  buildStream?(tenantId: string, slug: string, scalars: SourceBuildScalars, body: ReadableStream<Uint8Array>, builtForScope?: string): Promise<BuiltSource>;
   projects(tenantId: string, request: Request): Promise<Response>;
-  /** Null when the tenant's builder holds no record of that build. */
-  record(tenantId: string, buildId: string): Promise<SourceBuildRecord | null>;
+  /** Null when the tenant's builder, or the named scope's workspace, holds no record of that build. */
+  record(tenantId: string, buildId: string, builtForScope?: string): Promise<SourceBuildRecord | null>;
   /** The tenant's studio project for `slug` and its open chat branches; `repository: null` when it keeps none. */
   changes(tenantId: string, slug: string): Promise<HostedChanges>;
   /**
@@ -279,6 +455,17 @@ export interface SourceBuildService {
    * never re-pointed. Optional: a control plane given a service without it answers 501.
    */
   repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
+  /**
+   * The studio workspace kept for one scope (D-94), which is deleted when the scope is reaped. Both
+   * refuse while a turn or a build runs in it, for the caller to repeat, and a workspace that holds
+   * nothing answers as any other. Optional: a service without it keeps no such workspace.
+   */
+  scopeWorkspace?: {
+    /** Refuse while anything runs in it, changing nothing: asked before the scope's data goes. */
+    assertIdle(tenantId: string, scopeId: string): Promise<void>;
+    /** Delete it, its source and chats included. */
+    remove(tenantId: string, scopeId: string): Promise<void>;
+  };
 }
 
 /**

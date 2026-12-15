@@ -44,12 +44,21 @@
  * from, and `pnpm --filter @substrat-run/docs cover` re-renders one from the other with
  * `rsvg-convert`. That is a tool nobody's CI has, which is exactly why this is an asset
  * pair a human maintains and not a build step that would be red everywhere but here.
+ *
+ * ## Two editions
+ *
+ * The book is built once per language (editions.mts): `/book.epub` in English and
+ * `/sv/bok.epub` in Swedish, each its own book to a reader — its own identifier, title
+ * page, language and cover (`assets/book-cover-sv.svg`, rendered by the same script).
+ * The Swedish one carries the chapters translated so far (`svBookChapters()`).
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
 import MarkdownIt from 'markdown-it';
 import { bookPages, type BookPage } from './book.mjs';
+import { ENGLISH, EDITIONS, type Edition } from './editions.mjs';
+import { bookChapters, svBookChapters } from './sidebar.mjs';
 import { SITE, altTwin, type Artifact, type ComponentTwin } from './llms.mjs';
 import {
   componentOf,
@@ -60,19 +69,20 @@ import {
   type FigureSet,
 } from './figures.mjs';
 
-const TITLE = 'Substrat, end to end';
 const AUTHOR = 'Substrat';
-const LANGUAGE = 'en';
 
-/**
- * The book's identity, as readers use it.
- *
- * A stable URN rather than a fresh UUID per build: a reader keyed on the identifier
- * treats a changed one as a DIFFERENT book, so re-downloading after a docs update
- * would shelve a second copy beside the first and lose the reader's position in it.
- * The edition moves in `dcterms:modified` instead, which is what that field is for.
+/*
+ * Each language is its own book (editions.mts): its own title page, language and
+ * identifier. The identifier is a stable URN rather than a fresh UUID per build: a
+ * reader keyed on it treats a changed one as a DIFFERENT book, so re-downloading after
+ * a docs update would shelve a second copy beside the first and lose the reader's
+ * position in it. The edition moves in `dcterms:modified` instead, which is what that
+ * field is for.
  */
-const BOOK_ID = 'urn:uuid:5f3b9c62-8a4e-4d17-9f21-7c6e0b2a4d83';
+
+/** The chapters of an edition, in reading order — one list per language, in sidebar.mts. */
+const chaptersOf = (edition: Edition): { text: string; link: string }[] =>
+  edition.lang === ENGLISH.lang ? bookChapters() : svBookChapters();
 
 /** XML text escape. Attribute values go through the same one — `"` is covered. */
 const xml = (s: string): string =>
@@ -125,22 +135,26 @@ const idOf = (page: BookPage): string => `ch-${page.slug}`;
  *
  * `/book.txt` and `/book/read.html` survive both rules intact: they are the other
  * editions, they really do live on the web, and neither is inside this file.
+ *
+ * A page under the edition's base is only a chapter if THIS archive packs it
+ * (`packed`). The Swedish glossary lives at `/sv/bok/ordlista` and is not a chapter,
+ * so its link takes the web rule; rewritten to `ordlista.xhtml` it would point at a
+ * file the archive does not have. The same holds for a chapter not translated yet.
  */
-function relinkForEpub(html: string): string {
+function relinkForEpub(html: string, base: string, packed: ReadonlySet<string>): string {
   return html
     .replace(
-      new RegExp(`${SITE}/book/([a-z0-9-]+)\\.md`, 'g'),
-      (_m, slug: string) => `${slug}.xhtml`,
+      new RegExp(`${SITE}${base}([a-z0-9-]+)\\.md`, 'g'),
+      (link: string, slug: string) => (packed.has(slug) ? `${slug}.xhtml` : link),
     )
-    .replace(new RegExp(`${SITE}/book/index\\.md`, 'g'), 'index.xhtml')
     .replace(new RegExp(`(${SITE}/[^"']*?)\\.md(?=["'#])`, 'g'), '$1');
 }
 
 /** One chapter as an XHTML document. */
-function chapterDoc(page: BookPage): string {
+function chapterDoc(page: BookPage, edition: Edition, packed: ReadonlySet<string>): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${LANGUAGE}" xml:lang="${LANGUAGE}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${edition.lang}" xml:lang="${edition.lang}">
 <head>
 <meta charset="UTF-8"/>
 <title>${xml(page.text)}</title>
@@ -148,7 +162,7 @@ function chapterDoc(page: BookPage): string {
 </head>
 <body epub:type="${page.slug === 'index' ? 'frontmatter' : 'bodymatter'}">
 <section epub:type="chapter">
-${relinkForEpub(md.render(page.markdown))}
+${relinkForEpub(md.render(page.markdown), edition.base, packed)}
 </section>
 </body>
 </html>
@@ -156,19 +170,19 @@ ${relinkForEpub(md.render(page.markdown))}
 }
 
 /** The title page — the first thing the reader sees on opening. */
-function titlePage(): string {
+function titlePage(edition: Edition): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${LANGUAGE}" xml:lang="${LANGUAGE}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${edition.lang}" xml:lang="${edition.lang}">
 <head>
 <meta charset="UTF-8"/>
-<title>${xml(TITLE)}</title>
+<title>${xml(edition.title)}</title>
 <link rel="stylesheet" type="text/css" href="style.css"/>
 </head>
 <body epub:type="frontmatter">
 <section epub:type="titlepage" class="titlepage">
-<h1 class="booktitle">Substrat,<br/>end to end</h1>
-<p class="subtitle">How the pieces join — fifteen chapters, front to back.</p>
+<h1 class="booktitle">${edition.titleHtml}</h1>
+<p class="subtitle">${xml(edition.subtitle)}</p>
 <p class="imprint">${xml(SITE)}</p>
 </section>
 </body>
@@ -177,29 +191,29 @@ function titlePage(): string {
 }
 
 /** The EPUB 3 navigation document. Doubles as the reader's table of contents. */
-function navDoc(pages: BookPage[]): string {
+function navDoc(pages: BookPage[], edition: Edition): string {
   const items = pages
     .map((p) => `      <li><a href="${fileFor(p)}">${xml(p.text)}</a></li>`)
     .join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${LANGUAGE}" xml:lang="${LANGUAGE}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${edition.lang}" xml:lang="${edition.lang}">
 <head>
 <meta charset="UTF-8"/>
-<title>Contents</title>
+<title>${xml(edition.contents)}</title>
 <link rel="stylesheet" type="text/css" href="style.css"/>
 </head>
 <body>
 <nav epub:type="toc" id="toc" class="toc">
-  <h1>Contents</h1>
+  <h1>${xml(edition.contents)}</h1>
   <ol>
 ${items}
   </ol>
 </nav>
 <nav epub:type="landmarks" hidden="hidden">
   <ol>
-    <li><a epub:type="toc" href="nav.xhtml">Contents</a></li>
-    <li><a epub:type="bodymatter" href="${fileFor(pages[1]!)}">Start of content</a></li>
+    <li><a epub:type="toc" href="nav.xhtml">${xml(edition.contents)}</a></li>
+    <li><a epub:type="bodymatter" href="${fileFor(pages[1] ?? pages[0]!)}">${xml(edition.startOfContent)}</a></li>
   </ol>
 </nav>
 </body>
@@ -214,7 +228,7 @@ ${items}
  * several shipping readers still look for it first and show an empty table of
  * contents when it is absent. It costs a kilobyte.
  */
-function ncxDoc(pages: BookPage[]): string {
+function ncxDoc(pages: BookPage[], edition: Edition): string {
   const points = pages
     .map(
       (p, i) => `  <navPoint id="nav${i + 1}" playOrder="${i + 1}">
@@ -226,12 +240,12 @@ function ncxDoc(pages: BookPage[]): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
 <head>
-  <meta name="dtb:uid" content="${BOOK_ID}"/>
+  <meta name="dtb:uid" content="${edition.id}"/>
   <meta name="dtb:depth" content="1"/>
   <meta name="dtb:totalPageCount" content="0"/>
   <meta name="dtb:maxPageNumber" content="0"/>
 </head>
-<docTitle><text>${xml(TITLE)}</text></docTitle>
+<docTitle><text>${xml(edition.title)}</text></docTitle>
 <navMap>
 ${points}
 </navMap>
@@ -240,7 +254,12 @@ ${points}
 }
 
 /** The package document: metadata, every file in the zip, and the reading order. */
-function packageDoc(pages: BookPage[], modified: string, hasCover: boolean): string {
+function packageDoc(
+  pages: BookPage[],
+  edition: Edition,
+  modified: string,
+  hasCover: boolean,
+): string {
   const chapterItems = pages
     .map(
       (p) =>
@@ -249,15 +268,15 @@ function packageDoc(pages: BookPage[], modified: string, hasCover: boolean): str
     .join('\n');
   const spine = pages.map((p) => `    <itemref idref="${idOf(p)}"/>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id" xml:lang="${LANGUAGE}">
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id" xml:lang="${edition.lang}">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="book-id">${BOOK_ID}</dc:identifier>
-    <dc:title>${xml(TITLE)}</dc:title>
+    <dc:identifier id="book-id">${edition.id}</dc:identifier>
+    <dc:title>${xml(edition.title)}</dc:title>
     <dc:creator>${xml(AUTHOR)}</dc:creator>
-    <dc:language>${LANGUAGE}</dc:language>
+    <dc:language>${edition.lang}</dc:language>
     <dc:publisher>${xml(AUTHOR)}</dc:publisher>
-    <dc:description>How Substrat works, end to end: the path of one request, the life of one event, the two clocks, and everything a reference page cannot say about how the pieces join.</dc:description>
-    <dc:source>${xml(`${SITE}/book/`)}</dc:source>
+    <dc:description>${xml(edition.description)}</dc:description>
+    <dc:source>${xml(`${SITE}${edition.base}`)}</dc:source>
     <meta property="dcterms:modified">${modified}</meta>
 ${hasCover ? '    <meta name="cover" content="cover-image"/>\n' : ''}  </metadata>
   <manifest>
@@ -328,10 +347,20 @@ th { font-weight: bold; }
  */
 export function figureRequests(srcDir: string): FigureRequest[] {
   const found: FigureRequest[] = [];
-  bookPages(srcDir, (name, props) => {
-    found.push({ name, props });
-    return '';
-  });
+  const seen = new Set<string>();
+  // Every edition's: a translated chapter draws the same components, and one with
+  // props the English chapters never pass still gets its picture. Each distinct
+  // figure is asked for once, however many editions draw it.
+  for (const edition of EDITIONS) {
+    bookPages(srcDir, (name, props) => {
+      const key = figureKey(name, props);
+      if (!seen.has(key)) {
+        seen.add(key);
+        found.push({ name, props });
+      }
+      return '';
+    }, chaptersOf(edition), edition.base);
+  }
   return found;
 }
 
@@ -358,8 +387,9 @@ export function buildEpub(
   srcDir: string,
   coverPng?: Uint8Array,
   figures: FigureSet = new Map(),
+  edition: Edition = ENGLISH,
 ): Uint8Array {
-  const pages = bookPages(srcDir, twinWith(figures));
+  const pages = bookPages(srcDir, twinWith(figures), chaptersOf(edition), edition.base);
   // Second-resolution UTC, which is the only form `dcterms:modified` accepts.
   const modified = `${new Date().toISOString().slice(0, 19)}Z`;
   const hasCover = coverPng !== undefined && coverPng.length > 0;
@@ -376,35 +406,40 @@ export function buildEpub(
 `),
       { level: 6 },
     ],
-    'EPUB/package.opf': [strToU8(packageDoc(pages, modified, hasCover)), { level: 6 }],
-    'EPUB/nav.xhtml': [strToU8(navDoc(pages)), { level: 6 }],
-    'EPUB/toc.ncx': [strToU8(ncxDoc(pages)), { level: 6 }],
+    'EPUB/package.opf': [strToU8(packageDoc(pages, edition, modified, hasCover)), { level: 6 }],
+    'EPUB/nav.xhtml': [strToU8(navDoc(pages, edition)), { level: 6 }],
+    'EPUB/toc.ncx': [strToU8(ncxDoc(pages, edition)), { level: 6 }],
     'EPUB/style.css': [
       // Styles for the figures actually embedded — not for every one the chapters
       // ask for, so the sync path ships no rules for pictures it does not carry.
       strToU8(STYLE + figureCss(srcDir, [...figures.keys()].map(componentOf))),
       { level: 6 },
     ],
-    'EPUB/titlepage.xhtml': [strToU8(titlePage()), { level: 6 }],
+    'EPUB/titlepage.xhtml': [strToU8(titlePage(edition)), { level: 6 }],
   };
   if (hasCover) files['EPUB/cover.png'] = [coverPng, { level: 6 }];
+  const packed = new Set(pages.map((p) => p.slug));
   for (const page of pages) {
-    files[`EPUB/${fileFor(page)}`] = [strToU8(chapterDoc(page)), { level: 6 }];
+    files[`EPUB/${fileFor(page)}`] = [strToU8(chapterDoc(page, edition, packed)), { level: 6 }];
   }
 
   return zipSync(files as unknown as Parameters<typeof zipSync>[0], { level: 6 });
 }
 
-/** The checked-in cover asset, or undefined when it is absent. */
-export function readCover(srcDir: string): Uint8Array | undefined {
+/** An edition's checked-in cover asset, or undefined when it is absent. */
+export function readCover(srcDir: string, edition: Edition = ENGLISH): Uint8Array | undefined {
   try {
-    return new Uint8Array(readFileSync(join(srcDir, 'assets/book-cover.png')));
+    return new Uint8Array(readFileSync(join(srcDir, edition.cover)));
   } catch {
     return undefined;
   }
 }
 
+/** One EPUB per edition: `/book.epub` and `/sv/bok.epub`. */
 export async function epubArtifacts(srcDir: string, rendered?: FigureSet): Promise<Artifact[]> {
   const figures = rendered ?? await renderFigures(srcDir, figureRequests(srcDir));
-  return [{ path: 'book.epub', contents: buildEpub(srcDir, readCover(srcDir), figures) }];
+  return EDITIONS.map((edition) => ({
+    path: edition.epub,
+    contents: buildEpub(srcDir, readCover(srcDir, edition), figures, edition),
+  }));
 }

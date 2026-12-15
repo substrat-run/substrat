@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { INERT_SCOPE_REASON, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import {
   PEER_INVOKE_KIND,
+  platformOutcomeEvent,
   platformRequestId,
   platformActorId,
   principalId,
@@ -18,10 +19,13 @@ import {
 } from '@substrat-run/contracts';
 import {
   ENVIRONMENT_PEER_UNPAIRED,
+  MAX_PLATFORM_REQUEST_ATTEMPTS,
   drainScopePlatformRequests,
   peerInvokeHandler,
   type EnvironmentPeerCallOutcome,
+  type PlatformRequestHandler,
 } from '../src/platform-drain.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { VerticalClient } from '../src/vertical-client.js';
 
 /**
@@ -50,6 +54,14 @@ function intent(over: Partial<PlatformRequest> = {}): PlatformRequest {
   };
 }
 
+/** What the handler decided, without the event the settle writes: that has a case of its own. */
+const decided =
+  (handler: PlatformRequestHandler): PlatformRequestHandler =>
+  async (ctx, request) => {
+    const { event: _event, gaveUpEvent: _gaveUp, ...rest } = await handler(ctx, request);
+    return rest;
+  };
+
 describe('peerInvokeHandler (#1706)', () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -69,12 +81,13 @@ describe('peerInvokeHandler (#1706)', () => {
     },
   } as unknown as VerticalClient;
 
-  const handler = (over: { client?: VerticalClient | undefined } = {}) =>
+  const whole = (over: { client?: VerticalClient | undefined } = {}) =>
     peerInvokeHandler({
       host,
       actor: staff,
       resolveVerticalForScope: async () => ('client' in over ? over.client : client),
     });
+  const handler = (over: { client?: VerticalClient | undefined } = {}) => decided(whole(over));
 
   const ctx = { tenantId: t, scopeId: caller, vertical: 'acme/board-room' };
 
@@ -145,7 +158,8 @@ describe('peerInvokeHandler (#1706)', () => {
     });
     expect(await handler()(ctx, intent({ payload: { vertical: 'desk', operation: 'x/y' } }))).toEqual({
       status: 'failed',
-      error: "vertical 'desk' is not installed in this tenant",
+      error: "app 'desk' is not installed in this tenant",
+      failure: { origin: 'platform', code: 'not_found', permission: null },
     });
   });
 
@@ -158,7 +172,11 @@ describe('peerInvokeHandler (#1706)', () => {
       { tenantId: t, scopeId: self, vertical: 'acme/desk' },
       intent({ payload: { vertical: 'desk', operation: 'x/y' } }),
     );
-    expect(outcome).toEqual({ status: 'failed', error: "'acme/desk' cannot peer-call itself" });
+    expect(outcome).toEqual({
+      status: 'failed',
+      error: "'acme/desk' cannot peer-call itself",
+      failure: { origin: 'platform', code: 'validation_failed', permission: null },
+    });
     expect(calls).toHaveLength(0);
   });
 
@@ -195,7 +213,7 @@ describe('peerInvokeHandler (#1706)', () => {
       { tenantId: other, scopeId: elsewhere, vertical: 'acme/crm' },
       intent({ payload: { vertical: 'acme/absent', operation: 'x/y' } }),
     );
-    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(outcome).toMatchObject({ status: 'failed', failure: { origin: 'platform', code: 'not_found' } });
     expect(String(outcome.error)).toMatch(/not installed in this tenant/);
     expect(calls).toHaveLength(0);
   });
@@ -231,7 +249,7 @@ describe('peerInvokeHandler (#1706)', () => {
 
   it('refuses a vertical calling itself', async () => {
     const outcome = await handler()(ctx, intent({ payload: { vertical: 'acme/board-room', operation: 'x/y' } }));
-    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'validation_failed' } });
     expect(String(outcome.error)).toMatch(/cannot peer-call itself/);
   });
 
@@ -240,8 +258,83 @@ describe('peerInvokeHandler (#1706)', () => {
       ctx,
       intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }),
     );
-    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'not_found' } });
     expect(String(outcome.error)).toMatch(/no deployment serves/);
+  });
+
+  // one-model §5.11: a door's refusal is the call's answer, not a fault to wait out for a hundred passes.
+  it("a refusal at the target's door settles at once with its code; the platform credential's 401 or codeless 403, and a 5xx, stay pending", async () => {
+    const secret = 'the target said something private';
+    const answering = (status: number, code?: string) =>
+      ({
+        verticalInvoke: async () => {
+          throw new ControlPlaneError(status, secret, undefined, code ? { body: JSON.stringify({ code }) } : {});
+        },
+      }) as unknown as VerticalClient;
+    const request = () => intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } });
+    expect(await handler({ client: answering(403, 'permission_denied') })(ctx, request())).toEqual({
+      status: 'failed',
+      error: secret,
+      failure: { origin: 'platform', code: 'permission_denied', permission: null },
+      withheld: "the call to 'acme/crm' (operation 'customer/list') was refused at its deployment",
+    });
+    // A codeless 403 is the `/internal/*` gate refusing the platform's credential (vertical-host), not the call.
+    for (const status of [401, 403, 503]) {
+      expect(await handler({ client: answering(status) })(ctx, request())).toMatchObject({ status: 'pending' });
+    }
+  });
+
+  /** D-90: the caller's scope is told how the call ended, by an event its settle writes. */
+  describe('the settle announces the end of the call (D-90)', () => {
+    const answering = (status: number, code?: string) =>
+      ({
+        verticalInvoke: async () => {
+          throw new ControlPlaneError(status, 'the target said something private', undefined, code ? { body: JSON.stringify({ code }) } : {});
+        },
+      }) as unknown as VerticalClient;
+    /** One pass over one request. `refusesEvents`: the caller's deployment is older than the event. */
+    const settlesOf = async (over: { client?: VerticalClient }, attempts = 0, refusesEvents = false) => {
+      const request = intent({ attempts, payload: { vertical: 'acme/crm', operation: 'customer/list' } });
+      const settles: { status: string; event?: unknown }[] = [];
+      await drainScopePlatformRequests(
+        {
+          listPlatformRequests: async () => [request],
+          settlePlatformRequest: async (_t: unknown, _s: unknown, _id: string, o: { status: string; event?: unknown }) => {
+            settles.push(o);
+            if (refusesEvents && o.event) throw new ControlPlaneError(400, 'invalid body');
+          },
+        } as unknown as Pick<VerticalClient, 'listPlatformRequests' | 'settlePlatformRequest'>,
+        { ...ctx, scope: { kind: 'primary', forkedFrom: null }, lifecycle: { scope: 'active', tenant: 'active' } },
+        { [PEER_INVOKE_KIND]: whole(over) },
+      );
+      const ended = (type: string, rest: object) =>
+        platformOutcomeEvent.parse({
+          type,
+          entity: { entityType: 'platform-request', entityId: request.id },
+          payload: { request: request.id, vertical: 'acme/crm', operation: 'customer/list', attempts: attempts + 1, gaveUp: false, code: null, ...rest },
+        });
+      return { settles, ended };
+    };
+
+    it.each([
+      ['ran', { client }, 0, 'done', 'peer-call.done', {}],
+      ['was refused at the door', { client: answering(403, 'permission_denied') }, 0, 'failed', 'peer-call.refused', { code: 'permission_denied' }],
+      ['was given up on', { client: answering(503) }, MAX_PLATFORM_REQUEST_ATTEMPTS - 1, 'failed', 'peer-call.refused', { gaveUp: true }],
+    ] as const)('a call that %s', async (_how, over, attempts, status, type, rest) => {
+      const { settles, ended } = await settlesOf(over, attempts);
+      expect(settles).toEqual([expect.objectContaining({ status, event: ended(type, rest) })]);
+    });
+
+    it('a call still being tried announces nothing', async () => {
+      const { settles } = await settlesOf({ client: answering(503) });
+      expect(settles).toEqual([expect.objectContaining({ status: 'pending' })]);
+      expect(settles[0]).not.toHaveProperty('event');
+    });
+
+    it('an app built before the event is settled without it, so the call does not run again', async () => {
+      const { settles } = await settlesOf({ client }, 0, true);
+      expect(settles.map((o) => [o.status, o.event !== undefined])).toEqual([['done', true], ['done', false]]);
+    });
   });
 
   it('refuses a malformed payload rather than guessing at it', async () => {
@@ -281,7 +374,7 @@ describe('peerInvokeHandler (#1706)', () => {
         { ...ctx, versionId },
         intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }),
       );
-      expect(outcome).toMatchObject({ status: 'failed' });
+      expect(outcome).toMatchObject({ status: 'failed', failure: { code: 'permission_denied' } });
       expect(String(outcome.error)).toMatch(/substrat\.calls/);
       expect(calls).toHaveLength(0);
     });
@@ -365,16 +458,16 @@ describe('peerInvokeHandler (#1706)', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('is ambiguous, never a guess, when the tenant runs two instances of the target', async () => {
+  it('reaches the home scope when the tenant runs two instances of the target, and a binding chooses', async () => {
     const second = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: second, vertical: 'acme/crm' });
     await host.admin.activateScope(staff, t, second);
     calls.length = 0;
 
+    // #3625: the earlier install is the app's home scope in the tenant, and an unbound call reaches it.
     const outcome = await handler()(ctx, intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }));
-    expect(outcome).toMatchObject({ status: 'failed' });
-    expect(String(outcome.error)).toMatch(/runs 2 instances/);
-    expect(calls).toHaveLength(0);
+    expect(outcome.status).toBe('done');
+    expect(calls.at(-1)?.scopeId).toBe(target);
 
     // Queuing records a target slug, not a scope. Execution consults the binding then in force.
     const queued = intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } });
@@ -389,7 +482,7 @@ describe('peerInvokeHandler (#1706)', () => {
     await host.admin.archiveScope(staff, t, second);
     calls.length = 0;
     const stale = await handler()(ctx, intent({ payload: { vertical: 'acme/crm', operation: 'customer/list' } }));
-    expect(stale).toMatchObject({ status: 'failed' });
+    expect(stale).toMatchObject({ status: 'failed', failure: { code: 'precondition_failed' } });
     expect(String(stale.error)).toMatch(/bound instance.*unavailable/);
     expect(calls).toHaveLength(0);
     await host.admin.setPeerBinding(staff, t, caller, 'acme/crm', null); // leave the fixture as we found it
@@ -422,7 +515,7 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
   let dispatched: number;
 
   const handler = (wired = true) =>
-    peerInvokeHandler({
+    decided(peerInvokeHandler({
       host,
       actor: staff,
       resolveVerticalForScope: async () =>
@@ -430,7 +523,7 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
       ...(wired
         ? { placeEnvironmentCall: async (caller: PeerCaller, request: PeerCallRequest) => (placed.push({ caller, request }), answer()) }
         : {}),
-    });
+    }));
   const from = (s: ScopeId) => ({ tenantId: t, scopeId: s, vertical: DESK });
   const call = () => intent({ payload: { vertical: CRM, operation: 'customer/list', input: { q: 'a' } } });
 
@@ -488,8 +581,8 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
   });
 
   it("an environment with no pair, and a preview no environment names, reach nothing — production's install least of all", async () => {
-    expect(await handler()(from(deskQa), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM) });
-    expect(await handler()(from(scratch), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM) });
+    expect(await handler()(from(deskQa), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM), failure: { origin: 'platform', code: 'not_found', permission: null } });
+    expect(await handler()(from(scratch), call())).toEqual({ status: 'failed', error: ENVIRONMENT_PEER_UNPAIRED(CRM), failure: { origin: 'platform', code: 'not_found', permission: null } });
     expect(placed).toEqual([]);
     expect(dispatched).toBe(0);
   });
@@ -515,6 +608,7 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
     expect(await handler()(from(deskStaging), call())).toEqual({
       status: 'failed',
       error: "the call to 'acme/crm' (operation 'customer/list') was answered 403 forbidden",
+      failure: { origin: 'platform', code: 'forbidden', permission: null },
     });
     answer = async () => {
       throw new Error('rpc broke');

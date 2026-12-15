@@ -294,7 +294,7 @@ export function Meters({ api, tenants, onOpenTenant, onToast }: MetersProps) {
         <Table
           columns={usageColumns}
           rows={usage?.rows ?? []}
-          emptyText="No model usage recorded this month — no vertical has answered through the platform’s model host yet."
+          emptyText="No model usage recorded this month — no app has answered through the platform’s model host yet."
         />
       </Card>
 
@@ -330,7 +330,7 @@ export function Meters({ api, tenants, onOpenTenant, onToast }: MetersProps) {
             {Object.values(EXCLUSION_LABEL).join(', ')}. The samples are kept thirteen months, but
             nothing prices them as byte-days yet. Reads emit nothing at all, so an exact API count
             cannot come from the event spine. The platform keeps a daily estimate of requests per
-            tenant, vertical and scope, taken from the router's sampled datapoints. It is served
+            tenant, app and scope, taken from the router's sampled datapoints. It is served
             at the staff API's /meters/requests, and nothing on this page reads it.
           </li>
           <li>

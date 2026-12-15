@@ -259,9 +259,10 @@ describe('a studio release that follows an accepted build (STUDIO_ASYNC_BUILD)',
 	const BUILD = '01JC8M3T6Q9V5W7X2Y4Z6A8B0C';
 	/** A plane that records each request's path and headers and answers one response. */
 	function recorder(status: number, body: unknown) {
-		const seen: Array<{ path: string; prefer: string | null }> = [];
+		const seen: Array<{ path: string; prefer: string | null; client?: string | null }> = [];
 		const cp: ControlPlaneCall = async (path, init) => {
-			seen.push({ path, prefer: new Headers(init?.headers).get('prefer') });
+			const headers = new Headers(init?.headers);
+			seen.push({ path, prefer: headers.get('prefer'), ...(path.endsWith('/deploy') ? { client: headers.get('x-substrat-deploy-client') } : {}) });
 			return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 		};
 		return { cp, seen };
@@ -272,11 +273,11 @@ describe('a studio release that follows an accepted build (STUDIO_ASYNC_BUILD)',
 		expect(studioAsyncBuild('on')).toBe(true);
 		const waited = recorder(201, { id: 'ver_1' });
 		await releaseRevision(waited.cp, project, 'ten_a', '1.0.0');
-		expect(waited.seen).toEqual([{ path: deploy, prefer: null }]);
+		expect(waited.seen).toEqual([{ path: deploy, prefer: null, client: 'studio' }]);
 		const accepted = { buildId: BUILD, slug: 'acme/todo', status: `/verticals/acme%2Ftodo/deploy/${BUILD}?tenantId=ten_a` };
 		const asked = recorder(202, accepted);
 		const res = await releaseRevision(asked.cp, project, 'ten_a', '1.0.0', { async: true });
-		expect(asked.seen).toEqual([{ path: deploy, prefer: 'respond-async' }]);
+		expect(asked.seen).toEqual([{ path: deploy, prefer: 'respond-async', client: 'studio' }]);
 		expect(res.status).toBe(202);
 		expect(await res.json()).toEqual(accepted);
 	});

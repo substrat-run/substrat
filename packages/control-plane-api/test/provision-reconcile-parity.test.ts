@@ -65,6 +65,7 @@ function directory(rows: Row[]) {
       rows.filter((r) => (!filter?.vertical || r.vertical === filter.vertical) && (!filter?.status || r.status === filter.status)),
     getScopeRecord: async (_a: unknown, _t: unknown, s: string) => rows.find((r) => r.id === s) ?? null,
     listVerticals: async () => [VERTICAL],
+    contractBindingsTo: async () => [],
     verticalServing: async () => ({ ref: VERTICAL.servingRef, versionId: VERTICAL.servingVersionId, doClasses: [], migrationTag: 't', earlier: VERTICAL.earlierMajors }),
     listConnections: async () => [],
     markScopeProvisioned: async (actor: string, _t: unknown, s: string, versionId: string, outcome?: { retirementsFinished?: boolean; boundShapes?: string[] }) => {

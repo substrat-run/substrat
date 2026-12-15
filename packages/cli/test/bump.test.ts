@@ -435,6 +435,82 @@ describe('model.json — handlers, exports, version', () => {
   });
 });
 
+describe('model.json — app contracts', () => {
+  const C = '@substrat/identity.person@1';
+  const served = (operation: string, required = ['sub']) => ({
+    operation,
+    input: { type: 'object', properties: { sub: { type: 'string' } }, required },
+    output: { type: 'object', properties: { id: { type: 'string' } } },
+  });
+  const offering = (m: Json) => (m.offers = { [C]: { operations: { resolve: served('todo/resolve') } } });
+  const offered = (mutate: (m: Json) => void): Classification => {
+    const base = clone(MODEL);
+    offering(base);
+    const head = clone(base);
+    mutate(head);
+    return classifyModel(JSON.stringify(base), JSON.stringify(head));
+  };
+
+  it('an offer or member added is minor; one removed, or an input narrowed, is major', () => {
+    expect(model(offering).bump).toBe('minor');
+    expect(offered((m) => (m.offers[C].operations.profile = served('todo/profile'))).bump).toBe('minor');
+    expect(offered((m) => delete m.offers[C]).bump).toBe('major');
+    expect(offered((m) => delete m.offers[C].operations.resolve).bump).toBe('major');
+    expect(offered((m) => m.offers[C].operations.resolve.input.properties.extra = { type: 'string' }).bump).toBe('minor');
+    expect(offered((m) => (m.offers[C].operations.resolve = served('todo/resolve', ['sub', 'extra']))).bump).toBe('major');
+  });
+
+  it('an enum value added is major where a bound use reads it, and minor where the use sends it', () => {
+    // The match refuses an offer that may send a value the use does not list.
+    const status = (...values: string[]) => ({ type: 'object', properties: { status: { type: 'string', enum: values } } });
+    const offer = (input: unknown, output: unknown, payload: unknown) => {
+      const m = clone(MODEL);
+      m.offers = { [C]: { operations: { resolve: { operation: 'todo/resolve', input, output } }, events: { changed: { type: 'todo.changed', payload } } } };
+      return JSON.stringify(m);
+    };
+    const [one, two] = [status('active'), status('active', 'blocked')];
+    const base = offer(one, one, one);
+    expect(classifyModel(base, offer(one, two, one)).bump).toBe('major');
+    expect(classifyModel(base, offer(one, one, two)).bump).toBe('major');
+    expect(classifyModel(base, offer(two, one, one)).bump).toBe('minor');
+  });
+
+  it('an offered entity (K-75): offering one is minor; a type lost or gained, a field lost or another identity is major; another list serving it is minor', () => {
+    const row = (...fields: string[]) => ({ type: 'object', properties: Object.fromEntries(fields.map((f) => [f, { type: 'string' }])), required: fields });
+    const event = (type: string) => [{ type, payload: row('id') }];
+    const account = () => ({
+      entity: 'account',
+      identity: 'id',
+      list: { operation: 'crm/list', row: row('id', 'name') },
+      events: { created: event('crm.created'), changed: event('crm.renamed'), deleted: event('crm.deleted') },
+    });
+    const base = (m: Json) => (offering(m), (m.offers[C].entities = { account: account() }));
+    const moved = (mutate: (a: Json) => void) => {
+      const [before, after] = [clone(MODEL), clone(MODEL)];
+      base(before);
+      base(after);
+      mutate(after.offers[C].entities.account);
+      return classifyModel(JSON.stringify(before), JSON.stringify(after)).bump;
+    };
+    expect(offered((m) => (m.offers[C].entities = { account: account() })).bump).toBe('minor');
+    expect(moved((a) => a.events.changed.push(...event('crm.moved')))).toBe('major');
+    expect(moved((a) => delete a.events.deleted)).toBe('major');
+    expect(moved((a) => (a.list.row = row('id')))).toBe('major');
+    expect(moved((a) => (a.identity = 'name'))).toBe('major');
+    expect(moved((a) => (a.list.operation = 'crm/page'))).toBe('minor');
+  });
+
+  it('a use added, or the plugin marker set, is major; a use dropped or a definition changed is minor', () => {
+    const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
+    expect(model((m) => (m.uses = { [C]: use })).bump).toBe('major');
+    expect(model((m) => (m.plugin = true)).bump).toBe('major');
+    const using = clone(MODEL);
+    using.uses = { [C]: use };
+    expect(classifyModel(JSON.stringify(using), JSON.stringify(MODEL)).bump).toBe('minor');
+    expect(model((m) => (m.contracts = { '@acme/board.notes@1': use })).bump).toBe('minor');
+  });
+});
+
 describe('openapi.json — operations', () => {
   it('an operation removed is major; one added is minor', () => {
     expect(oas((d) => delete d.paths['/api/lists'].get).bump).toBe('major');
@@ -618,6 +694,10 @@ describe('alternatives are a set (#3569)', () => {
 
   it('a reordered union ranks no change, in openapi.json and model.json, at any depth', () => {
     expect(oas((d) => due(d).anyOf.reverse()).bump).toBe('none');
+    // zod 4.5 respelled it: the lockfile moved, the document did not. Losing a type with it is a change.
+    const respell = (type: string[]) => (d: Json) => (d.components.schemas.List.properties.due = { type });
+    expect(oas(respell(['string', 'null'])).bump).toBe('none');
+    expect(oas(respell(['number', 'null'])).bump).toBe('major');
     for (const k of ['anyOf', 'oneOf', 'allOf'] as const) {
       expect(between(union(k, [S, N, NULL]), union(k, [NULL, S, N])).bump, k).toBe('none');
     }
@@ -776,7 +856,7 @@ describe('PERMISSIONS.md', () => {
     const row = (module: string, invoke: string, holds = '`list:read`') => `| \`notes\` | \`${module}\` | ${invoke} | ${holds} |\n`;
     const peers = (...rows: string[]) =>
       `\n## 6. Other verticals — what each may do here\n\n| Vertical | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n${rows.join('')}`;
-    const path = 'peer vertical notes (declared by @acme/vertical)';
+    const path = 'peer app notes (declared by @acme/vertical)';
     const added = classifyPermissions(PERMS, PERMS + peers(row('@acme/vertical', '`todo/get`')));
     expect(added).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }] });
     const widened = classifyPermissions(PERMS + peers(row('@acme/vertical', '`todo/get`')), PERMS + peers(row('@acme/vertical', '`todo/get`, `todo/list`')));
@@ -788,6 +868,29 @@ describe('PERMISSIONS.md', () => {
       PERMS + peers(row('@acme/vertical', '`todo/get`', '`list:manage`, `list:read`'), second),
     );
     expect(first).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }] });
+  });
+
+  it('an offered contract appearing, or serving another operation, is a flagged minor and never an unread section (app contracts step 5)', () => {
+    const offers = (invoke: string) =>
+      `\n## 6. Offered to bound installs — what an app using a contract may do here\n\n| Contract | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n| \`@substrat/identity.person@1\` | \`@acme/vertical\` | ${invoke} | \`list:read\` |\n`;
+    const path = 'offered contract @substrat/identity.person@1 (declared by @acme/vertical)';
+    expect(parsePermissions(PERMS + offers('`todo/get`')).unread).toEqual({});
+    expect(classifyPermissions(PERMS, PERMS + offers('`todo/get`'))).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }] });
+    expect(classifyPermissions(PERMS + offers('`todo/get`'), PERMS + offers('`todo/get`, `todo/list`'))).toMatchObject({
+      bump: 'minor',
+      changes: [{ path, flagged: true }],
+    });
+  });
+
+  it("a file an earlier emitter wrote in D-75's retired words is the same surface, prose only", () => {
+    const peers = (who: string, head: string) =>
+      `\n## 6. Other ${who} — what each may do here\n\n| ${head} | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n| \`notes\` | \`@acme/vertical\` | \`todo/get\` | \`list:read\` |\n`;
+    const exported = (who: string) =>
+      `\n## 7. Exported events — what leaves this ${who}\n\nAnother ${who} of the SAME tenant receives an event of these types only while its\n\n| Event type | Version | Key the receiver must hold | Declared by |\n| --- | --- | --- | --- |\n| \`todo.done\` | 1 | \`list:read\` | \`@acme/vertical\` |\n`;
+    const earlier = PERMS + peers('verticals', 'Vertical') + exported('vertical');
+    const today = PERMS + peers('apps', 'App') + exported('app');
+    expect(Object.keys(parsePermissions(earlier).peers)).toEqual(['notes (declared by @acme/vertical)']);
+    expect(classifyPermissions(earlier, today)).toMatchObject({ bump: 'patch', changes: [{ path: 'PERMISSIONS.md', level: 'patch' }] });
   });
 
   it('a delegation gaining an actor, a key or a channel is a flagged minor; losing one is major; never an unread section (#3161)', () => {
@@ -808,6 +911,33 @@ describe('PERMISSIONS.md', () => {
     });
     expect(classifyPermissions(wide, narrow)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }, { path, level: 'major', flagged: true }] });
     expect(classifyPermissions(narrow, PERMS)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }] });
+  });
+
+  it("a delegation moving onto the person's own keys is a flagged minor; moving off them is major (#3360)", () => {
+    const row = (keys: string, channels = '`mcp`') => `| \`todo\` | \`@acme/vertical\` | ${keys} | ${channels} |\n`;
+    const delegations = (r: string) =>
+      `\n## 6. Delegations — which apps may act for a person here\n\n| Actor | Declared by | May act with | Channels |\n| --- | --- | --- | --- |\n${r}`;
+    const path = 'delegation todo (declared by @acme/vertical)';
+    const listed = PERMS + delegations(row('`list:read`'));
+    const own = PERMS + delegations(row("the person's own keys (`own`)"));
+    expect(classifyPermissions(listed, own)).toMatchObject({
+      bump: 'minor',
+      changes: [{ path, level: 'minor', flagged: true, detail: expect.stringMatching(/own keys, in place of list:read — widening/) }],
+    });
+    expect(classifyPermissions(own, listed)).toMatchObject({
+      bump: 'major',
+      changes: [{ path, level: 'major', flagged: true, detail: expect.stringMatching(/no longer act with the person's own keys, only with list:read/) }],
+    });
+    // With `peer` on both sides the channels do not move, but the own keys reach no peer call: the
+    // acting app's peer calls end, which is major, and moving back starts them again.
+    const both = '`mcp`, `peer`';
+    const listedPeer = PERMS + delegations(row('`list:read`', both));
+    const ownPeer = PERMS + delegations(row("the person's own keys (`own`)", both));
+    expect(classifyPermissions(listedPeer, ownPeer)).toMatchObject({
+      bump: 'major',
+      changes: expect.arrayContaining([expect.objectContaining({ path, level: 'major', flagged: true, detail: expect.stringMatching(/its peer calls are refused/) })]),
+    });
+    expect(classifyPermissions(ownPeer, listedPeer).changes).toContainEqual(expect.objectContaining({ path, level: 'minor', flagged: true, detail: expect.stringMatching(/peer calls are admitted again, with list:read — widening/) }));
   });
 
   /** PERMS with §1 as the emitter writes it once some key is reserved: a fourth cell, `yes` or `—`, on every row. */
@@ -1272,7 +1402,7 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
   it('is read, never an unread section, and restated unchanged ranks nothing', () => {
     const snap = parsePermissions(typed());
     expect(snap.unread).toEqual({});
-    expect(snap.scopeTypes?.record).toEqual({ modules: ['@acme/record'], roles: ['viewer'], stores: ['GRAPH'], children: [], accepts: ['parent'] });
+    expect(snap.scopeTypes?.record).toEqual({ modules: ['@acme/record'], roles: ['viewer'], stores: ['GRAPH'], children: [], accepts: ['parent'], ownerRole: null });
     expect(classifyPermissions(typed(), typed()).bump).toBe('none');
   });
 
@@ -1310,6 +1440,10 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
     const direct = typed([HOME, withRecord({ 5: 'directly, through its parent' })]);
     expect(classifyPermissions(direct, typed())).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer be reached directly/)] });
     expect(classifyPermissions(typed(), direct)).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /now be reached directly/)] });
+    // K-64: the app reaching a child as itself reads back as its own way in.
+    const app = typed([HOME, withRecord({ 5: 'as the app through its parent, through its parent' })]);
+    expect(classifyPermissions(app, typed())).toMatchObject({ bump: 'major', changes: [change('scope type record', 'major', /no longer be reached as the app through its parent/)] });
+    expect(classifyPermissions(typed(), app)).toMatchObject({ bump: 'minor', changes: [change('scope type record', 'minor', /now be reached as the app through its parent/)] });
   });
 
   it('a key no longer existing on a type, with no module moving, is major; newly existing is a flagged minor', () => {
@@ -1354,6 +1488,20 @@ describe('PERMISSIONS.md — scope types (#3649, K-64)', () => {
     expect(classifyPermissions(typed(), incomplete)).toMatchObject({
       bump: 'major', changes: [change('scope types', 'major', /no row for list:read/)],
     });
+  });
+
+  it('reads the owner role column, and ranks a type naming or changing its owner role as a flagged minor (#3962)', () => {
+    const owned = (record: string) =>
+      typed()
+        .replace('| Reached |\n| --- | --- | --- | --- | --- | --- |', '| Reached | Owner role |\n| --- | --- | --- | --- | --- | --- | --- |')
+        .replace('| `record` | directly |', '| `record` | directly | — |')
+        .replace('| through its parent |', `| through its parent | ${record} |`);
+    expect(parsePermissions(owned('`viewer`')).scopeTypes?.record?.ownerRole).toBe('viewer');
+    expect(parsePermissions(owned('`viewer`')).scopeTypes?.home?.ownerRole).toBeNull();
+    expect(classifyPermissions(typed(), owned('`viewer`'))).toMatchObject({
+      bump: 'minor', changes: [change('scope type record', 'minor', /seats its owner in viewer, was the app's owner role/)],
+    });
+    expect(parsePermissions(owned('`viewer`, `member`')).scopeTypesUnreadable).toMatch(/owner role is not one role/);
   });
 
   it('a section this classifier cannot read is major when it changed, and nothing when it did not', () => {

@@ -1,0 +1,11 @@
+{
+  "provider": "fixturebox",
+  "packageName": "@acme/fixturebox-connector",
+  "packageVersion": "1.0.0",
+  "protocolMajor": 1,
+  "entry": "worker.js",
+  "roles": ["probe", "bind", "sweep", "dispatch"],
+  "grants": ["files:land"],
+  "outbound": ["api.fixturebox.example"],
+  "credentialFields": [{ "name": "apiKey", "sentTo": ["api.fixturebox.example"] }]
+}

@@ -554,6 +554,45 @@ describe('the router’s envelopes, judged by the entry’s verifier', () => {
     expect(claimed).toEqual([S]);
   });
 
+  it('a nonce store that fails once costs a peer invocation and a sweep one resend, signed afresh, and the vertical runs once; one that keeps failing is asked twice', async () => {
+    const connection = { id: '01JZ00000000000000C0NNECT0', tenantId: T, vertical: 'fsm', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: { k: 'v' } };
+    const binding = { scopeId: S, operation: 'docs/land', permission: 'documents:land', options: {}, declared: {}, boundAt: '2026-10-01T00:00:00.000Z' };
+    const calls = {
+      peer: async (d: ReturnType<typeof deployment>) => (await peer(peerEnv(d, ON()))).ok,
+      sweep: async (d: ReturnType<typeof deployment>) =>
+        (await handleConnectorCall({ PLATFORM_SECRET: CALL_SECRET, DISPATCH: d, ...ON() } as unknown as Env, { deploymentRef: PEER_REF, slug: 'fsm', tenantId: T, hosts: [], scopeId: S }, { role: 'sweep', provider: 'acme.docbox', connection, binding, state: [] })).status === 200,
+    };
+    for (const call of Object.values(calls)) {
+      for (const failures of [1, 2]) {
+        let left = failures;
+        const d = deployment(deploymentEnv('signed-only', active.publicKey, PEER_REF), {
+          nonceCache: () => ({
+            claim: () => {
+              if (left-- > 0) throw new Error('the scope object is starting');
+              return true;
+            },
+          }),
+        });
+        const log = captured();
+        expect(await call(d)).toBe(failures === 1);
+        expect(log.lines.filter((l) => l['router'] === 'wire-fault')).toEqual(
+          [1, 2].slice(0, failures).map((attempt) => ({ router: 'wire-fault', kind: 'call', aud: PEER_REF, attempt })),
+        );
+        expect(d.handed).toHaveLength(failures === 1 ? 1 : 0);
+        expect(d.lines.map((l) => l.fault ?? l.outcome)).toEqual(['nonce-store', failures === 1 ? 'signed-accepted' : 'nonce-store']);
+        expect(new Set(d.seen().map((s) => claimsOf(s.request).nonce)).size).toBe(2);
+      }
+    }
+  });
+
+  it('a 503 of the target’s own is its answer, never resent', async () => {
+    const d = namespace(() => Response.json({ status: 503, detail: 'busy' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }));
+    const log = captured();
+    expect(await peer(peerEnv(d, ON()))).toMatchObject({ ok: false, status: 503 });
+    expect(d.seen()).toHaveLength(1);
+    expect(log.lines.map((l) => l['router'])).not.toContain('wire-fault');
+  });
+
   it('rotation: a deployment listing the active and the standby key accepts the router signing with either', async () => {
     const both = `${active.publicKey},${standby.publicKey}`;
     for (const key of [active.privateKey, standby.privateKey]) {

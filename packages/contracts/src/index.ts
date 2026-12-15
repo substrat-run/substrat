@@ -20,6 +20,12 @@ export { z } from 'zod';
 
 export * from './ids.js';
 export * from './registry.js';
+// D-84, D-89: does an offered contract's shape fit a use (app-contracts.md §4).
+export * from './contract-shape.js';
+export * from './schema-shape.js';
+// D-84, D-89: the contracts an app defines, offers and uses, as model.json carries them.
+export * from './app-contracts.js';
+export * from './release-version.js';
 export * from './request-trace.js';
 export * from './trace-sink.js';
 export * from './script-names.js';
@@ -27,7 +33,6 @@ export * from './script-names.js';
 export {
   SCOPE_STORE_ACTOR_HEADER,
   SCOPE_STORE_ENVELOPE_VERSION,
-  SCOPE_STORE_ENVELOPE_VERSIONS,
   SCOPE_STORE_ENVELOPE_WINDOW_SECONDS,
   SCOPE_STORE_ENVELOPE_HEADER,
   SCOPE_STORE_SIGNATURE_HEADER,
@@ -55,13 +60,27 @@ export {
   type ScopeStoreAudience,
   type ScopeStoreCallVerdict,
   type ScopeStoreEnvelope,
-  type ScopeStoreEnvelopeVersion,
   type ScopeStorePublicKeys,
   type ScopeStoreRefusal,
 } from './scope-store-envelope.js';
 export * from './scope-store-transport.js';
+export {
+  STORE_ACTOR_KEY_MIN_BYTES,
+  STORE_ACTOR_KEYS_MAX,
+  STORE_SESSION_OTHER_ACTOR_CODE,
+  STORE_SESSION_OTHER_ACTOR_STATUS,
+  StoreActorKeyError,
+  storeActorKeyId,
+  storeActorKeysFrom,
+  storePersonActor,
+  storePersonActors,
+  storeSessionActorVerdict,
+  type StoreSessionVerdict,
+} from './store-actor.js';
 export * from './scope-store-proof.js';
 export * from './routing.js';
+export * from './fleet-region.js';
+export * from './fleet-directory.js';
 export * from './invocation-record.js';
 export * from './wire-headers.js';
 export * from './hostnames.js';
@@ -82,7 +101,10 @@ export * from './vertical-connector.js';
 export * from './credential-binding.js';
 export * from './credential-injection.js';
 export * from './egress-gate.js';
+export * from './egress-deny.js';
+export * from './outbound-refusal.js';
 export * from './connector-call-target.js';
+export * from './outside-connector-release.js';
 export * from './connection-health.js';
 export * from './control-plane.js';
 export * from './lake.js';
@@ -99,6 +121,7 @@ export * from './peer.js';
 export * from './peer-transport.js';
 export * from './broker-relay.js';
 export * from './issuer-mail-broker.js';
+export * from './lake-sealer.js';
 export * from './supervisor-relay.js';
 export * from './supervisor-signed-relay.js';
 export * from './broker-dead-letters.js';
@@ -107,12 +130,14 @@ export * from './relay-caller.js';
 export * from './errors.js';
 export * from './rate-limit.js';
 export * from './platform-request.js';
+export * from './declared-wait.js';
 export * from './denial.js';
 export * from './refusal.js';
 export * from './manifest.js';
 export * from './openapi.js';
 export * from './deploy.js';
 export * from './dev-recording.js';
+export * from './peer-recording.js';
 export * from './reserved-keys.js';
 export * from './delegation-surface.js';
 export * from './scope-types.js';
@@ -134,9 +159,12 @@ export * from './outbox-mail.js';
 export * from './dev-node.js';
 export * from './connect-intent.js';
 export * from './relay-intents.js';
+export * from './peer-call-outcome.js';
 export * from './entity-state.js';
 export * from './job-run.js';
 export * from './public-read.js';
+export * from './pass-public-reads.js';
+export * from './scope-prompts.js';
 export * from './entity-stamps.js';
 export * from './subject-erasure.js';
 export * from './subject-access.js';
@@ -148,11 +176,13 @@ export * from './routed-geo.js';
 export * from './model-usage.js';
 export * from './markup.js';
 export * from './platform-usage.js';
+export * from './billing-allowance.js';
 export * from './container-labels.js';
 export * from './seam.js';
 export * from './signals.js';
 export * from './mcp.js';
 export * from './mcp-image.js';
+export * from './mcp-line.js';
 export * from './auth-delivery.js';
 export * from './places.js';
 export * from './delegations.js';
@@ -167,4 +197,6 @@ export * from './source-build.js';
 export * from './changes.js';
 export * from './builder-turns.js';
 export * from './people.js';
+export * from './studio-builder.js';
+export * from './dependencies.js';
 export * from './provision-reconcile.js';

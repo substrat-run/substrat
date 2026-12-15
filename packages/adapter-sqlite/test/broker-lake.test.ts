@@ -61,22 +61,29 @@ brokerLakeContractSuite('adapter-sqlite', async () => {
     secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(6)),
   });
   for (const [name, handler] of Object.entries(contractTestBareOps)) host.defineOperation(name, handler);
+  /** One read of the tenant's broker file, beside the broker that holds it open. */
+  const read = async <R>(t: TenantId, fn: (db: Database.Database) => R): Promise<R> => {
+    brokerOf(t);
+    const db = new Database(fileOf(t), { readonly: true });
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
   return {
     host,
-    applyMode: (t, s, mode, lake) => host.applyDeliveryMode(t, s, mode, lake),
+    applyMode: (t, s, mode, lake, relay) => host.applyDeliveryMode(t, s, mode, lake, relay),
     deliverDue: async (t: TenantId) => void (await brokerOf(t).deliverDue()),
     setShip: (handler) => void (platform = handler),
-    owed: async (t, messageId) => {
-      brokerOf(t);
-      const db = new Database(fileOf(t), { readonly: true });
-      try {
-        return (db.prepare('SELECT receiver FROM broker_deliveries WHERE message_id = ? ORDER BY receiver').all(messageId) as { receiver: string }[]).map(
+    owed: (t, messageId) =>
+      read(t, (db) =>
+        (db.prepare('SELECT receiver FROM broker_deliveries WHERE message_id = ? ORDER BY receiver').all(messageId) as { receiver: string }[]).map(
           (r) => r.receiver,
-        );
-      } finally {
-        db.close();
-      }
-    },
+        ),
+      ),
+    handoffMode: (t, messageId) =>
+      read(t, (db) => (db.prepare('SELECT handoff_mode FROM broker_messages WHERE id = ?').get(messageId) as { handoff_mode: string | null } | undefined)?.handoff_mode ?? null),
     cleanup: async () => {
       await host.close();
       for (const b of brokers.values()) b.close();

@@ -52,6 +52,13 @@ export type DeploymentWireAuthReach = { readonly tenantId: TenantId } | { readon
 export interface DeploymentWireAuthFilter {
   readonly reach: DeploymentWireAuthReach;
   readonly verticalSlug?: string;
+  /** One script's record by its exact name (Q10's acceptance reads the script that serves a scope). */
+  readonly deploymentRef?: string;
+  /**
+   * Only records holding Q10's per-deployment values (`record.perDeployment`): the set the control
+   * plane reads, at most once a minute per isolate, before it does any other read for a presented value.
+   */
+  readonly perDeployment?: true;
   readonly limit: number;
   readonly cursor?: string;
   readonly order?: 'asc' | 'desc';
@@ -62,7 +69,7 @@ const refused = (message: string) => substratError('validation_failed', message)
 /** The longest `verticalSlug` or `cursor` a read takes. A script name is far shorter. */
 export const WIRE_AUTH_FILTER_TEXT_MAX = 256;
 
-const FILTER_KEYS: ReadonlySet<string> = new Set(['reach', 'verticalSlug', 'limit', 'cursor', 'order']);
+const FILTER_KEYS: ReadonlySet<string> = new Set(['reach', 'verticalSlug', 'deploymentRef', 'perDeployment', 'limit', 'cursor', 'order']);
 
 /** The longest caller-supplied key name a refusal echoes, so its text stays bounded. */
 const ECHOED_KEY_MAX = 64;
@@ -88,7 +95,7 @@ export function assertWireAuthFilter(filter: unknown): DeploymentWireAuthFilter 
   const own = (o: object, key: string): unknown => (Object.hasOwn(o, key) ? (o as Record<string, unknown>)[key] : undefined);
   const extra = Object.keys(filter).filter((key) => !FILTER_KEYS.has(key));
   if (extra.length > 0) {
-    throw refused(`a capability-record read takes reach, verticalSlug, limit, cursor and order; not ${extra.slice(0, 3).map(echoedKey).join(', ')}`);
+    throw refused(`a capability-record read takes reach, verticalSlug, deploymentRef, perDeployment, limit, cursor and order; not ${extra.slice(0, 3).map(echoedKey).join(', ')}`);
   }
   const r = own(filter, 'reach');
   if (typeof r !== 'object' || r === null || Array.isArray(r)) throw refused(REACH_REFUSAL);
@@ -103,7 +110,7 @@ export function assertWireAuthFilter(filter: unknown): DeploymentWireAuthFilter 
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > LIST_PAGE_MAX) {
     throw refused(`limit must be an integer from 1 to ${LIST_PAGE_MAX}, got ${typeof limit === 'number' ? String(limit) : typeof limit}`);
   }
-  const text = (name: 'verticalSlug' | 'cursor'): string | undefined => {
+  const text = (name: 'verticalSlug' | 'deploymentRef' | 'cursor'): string | undefined => {
     const v = own(filter, name);
     if (v === undefined) return undefined;
     if (typeof v !== 'string' || v.length === 0 || v.length > WIRE_AUTH_FILTER_TEXT_MAX) {
@@ -112,12 +119,17 @@ export function assertWireAuthFilter(filter: unknown): DeploymentWireAuthFilter 
     return v;
   };
   const verticalSlug = text('verticalSlug');
+  const deploymentRef = text('deploymentRef');
   const cursor = text('cursor');
   const order = own(filter, 'order');
   if (order !== undefined && order !== 'asc' && order !== 'desc') throw refused('order must be asc or desc');
+  const perDeployment = own(filter, 'perDeployment');
+  if (perDeployment !== undefined && perDeployment !== true) throw refused('perDeployment is true or absent');
   return {
     reach,
     ...(verticalSlug !== undefined ? { verticalSlug } : {}),
+    ...(deploymentRef !== undefined ? { deploymentRef } : {}),
+    ...(perDeployment === true ? { perDeployment: true as const } : {}),
     limit,
     ...(cursor !== undefined ? { cursor } : {}),
     ...(order !== undefined ? { order } : {}),
@@ -179,6 +191,11 @@ export function deploymentWireAuthOf(db: SwitchSql, input: DeploymentWireAuthFil
     where.push('vertical_slug = ?');
     params.push(filter.verticalSlug);
   }
+  if (filter.deploymentRef !== undefined) {
+    where.push('deployment_ref = ?');
+    params.push(filter.deploymentRef);
+  }
+  if (filter.perDeployment) where.push("json_extract(record, '$.perDeployment') IS NOT NULL");
   if (filter.cursor) {
     where.push(desc ? 'deployment_ref < ?' : 'deployment_ref > ?');
     params.push(filter.cursor);
@@ -235,6 +252,16 @@ export interface WireWalkAudit {
    * problem, never a key.
    */
   readonly refused?: string;
+  /**
+   * The state the pass gave the scripts it gave lists to (RFC wire-signing follow-on 7): `dual`, or
+   * `signed-only` once the control plane's down-channel setting asked for it and the flip's gate held
+   * when the pass began. The newest applied pass that names it is what an upload follows, so an upload
+   * gives `signed-only` only after a person's walk admitted it. Absent on a pass refused before it
+   * walked, and on a row written before the flip existed: both read as `dual`.
+   */
+  readonly downChannel?: 'dual' | 'signed-only';
+  /** Why the pass gave `dual` when the setting asked for `signed-only`: fixed sentences, never a key. */
+  readonly downChannelHeld?: readonly string[];
 }
 
 /** Forget a vertical's records, with the vertical. */

@@ -54,6 +54,25 @@ import {
   type ConnectLinkFilter,
   type ConnectLinkMint,
 } from './directory-tenant-connect-links.js';
+import {
+  runConnectionOp,
+  runConnectionRead,
+  type ConnectionOp,
+  type ConnectionOpResult,
+  type ConnectionRead,
+} from './directory-tenant-connections.js';
+import { clearScopeReceiptIn, runScopeOp, runScopeRead, type ScopeOp, type ScopeOpResult, type ScopeRead } from './directory-tenant-scopes.js';
+import { runHostnameOp, runHostnameRead, type HostnameOp, type HostnameOpResult, type HostnameRead } from './directory-tenant-hostnames.js';
+import { runLifecycleOp, type LifecycleOp, type LifecycleOpResult } from './directory-tenant-lifecycle.js';
+import { runSwitchOp, runSwitchRead, type SwitchOp, type SwitchOpResult, type SwitchRead, type SwitchReadResult } from './directory-tenant-switches.js';
+import { runRecordOp, runRecordRead, type RecordOp, type RecordOpResult, type RecordRead, type RecordReadResult } from './directory-tenant-records.js';
+import { runCopyOp, runCopyRead, type CopyOp, type CopyOpResult, type CopyRead } from './directory-tenant-copies.js';
+import { runEnvironmentOpFor, runEnvironmentRead, type EnvironmentOp, type EnvironmentOpResult, type EnvironmentRead, type EnvironmentReadResult } from './directory-tenant-environments.js';
+import { runLedgerOp, runLedgerRead, type LedgerOp, type LedgerOpResult, type LedgerRead, type LedgerReadResult } from './directory-tenant-ledgers.js';
+import { readTenantRowIn, runPeerRead, runTenantRowOp, type PeerRead, type PeerReadResult, type TenantRowOp, type TenantRowOpResult } from './directory-tenant-row.js';
+import { runStorageOp, runStorageRead, type StorageOp, type StorageOpResult, type StorageRead, type StorageReadResult } from './directory-tenant-storage.js';
+import type { HostnameRow, ScopeRow } from './control-plane-do.js';
+import type { CarriedWrite } from './directory-cutover.js';
 
 export const TENANT_TUPLES = '_substrat_tenant_tuples';
 export const MEMBERSHIP_FENCES = '_substrat_membership_fences';
@@ -81,6 +100,8 @@ export interface TupleStore {
   orgKnown(tenantId: string, orgId: string): boolean;
   /** A key the unit wrote (the object records it owed to the directory). */
   touched?(table: string, key: readonly string[]): void;
+  /** A write only the directory makes, beside the unit's rows (the object carries it with the owed write). */
+  carry?(write: CarriedWrite): void;
 }
 
 // -- reads ------------------------------------------------------------------
@@ -249,7 +270,7 @@ export function applyMembershipIn(
 
 /**
  * One unit of a cut-over family (tuples and fences, then orgs, then entitlements, then identity links,
- * then connect links), as the directory hands it to a cut-over
+ * then connect links, then a connection's record, credential, keys and state, then its grants, then a scope, then a hostname binding), as the directory hands it to a cut-over
  * tenant's object (`tupleFirst`). Whatever the directory alone holds is decided there first and handed
  * in: whether an org exists while orgs are still the directory's (`orgKnown`; an org is never removed
  * from a live tenant, so the answer cannot go stale; null once orgs are the object's, which then reads
@@ -276,7 +297,32 @@ export type TupleOp =
   | { kind: 'mintConnectLink'; row: ConnectLinkMint; audit: TupleAdminEntry }
   | { kind: 'revokeConnectLink'; key: ConnectLinkKeyRow; audit: TupleAdminEntry }
   | { kind: 'consumeConnectLink'; input: ConnectLinkConsumeInput; now: string; audit: TupleAdminEntry }
-  | { kind: 'restoreConnectLink'; key: ConnectLinkKeyRow; now: string; audit: TupleAdminEntry };
+  | { kind: 'restoreConnectLink'; key: ConnectLinkKeyRow; now: string; audit: TupleAdminEntry }
+  // The seventh family: a connection's record, sealed credential, sealing keys and connector state
+  // (`directory-tenant-connections.ts`), judged in the object; the eighth, its grants, the same way.
+  | { kind: 'connection'; op: ConnectionOp }
+  // The ninth family: a scope's row (`directory-tenant-scopes.ts`), judged in the object; what the
+  // directory alone holds was judged in its exclusive step, and what it alone writes rides as `carry`.
+  | { kind: 'scope'; op: ScopeOp }
+  // The tenth family: a hostname binding (`directory-tenant-hostnames.ts`); whether the name is free was
+  // judged in the directory's exclusive step, and the object records the registry claim with the row.
+  | { kind: 'hostname'; op: HostnameOp }
+  // The eleventh family: a lifecycle write (`directory-tenant-lifecycle.ts`).
+  | { kind: 'lifecycle'; op: LifecycleOp }
+  // The twelfth family: a store, a subject's key, a support session (`directory-tenant-records.ts`).
+  | { kind: 'record'; op: RecordOp }
+  // The thirteenth family: a kill switch's record, an owed erasure (`directory-tenant-switches.ts`).
+  | { kind: 'switch'; op: SwitchOp }
+  // The fourteenth family: an entry of a scope's script copies (`directory-tenant-copies.ts`).
+  | { kind: 'copy'; op: CopyOp }
+  // The fifteenth family: an app's named environment (`directory-tenant-environments.ts`).
+  | { kind: 'environment'; op: EnvironmentOp }
+  // The sixteenth family: the tenant's failures, runs, usage, markup and findings (`directory-tenant-ledgers.ts`).
+  | { kind: 'ledger'; op: LedgerOp }
+  // The seventeenth family: what its scopes take up, and the objects they are in (`directory-tenant-storage.ts`).
+  | { kind: 'storage'; op: StorageOp }
+  // The eighteenth family: the tenant's own row and its apps' bindings (`directory-tenant-row.ts`).
+  | { kind: 'tenantRow'; op: TenantRowOp };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
@@ -284,7 +330,8 @@ export type TupleOp =
  * created or the slug's conflict (refusals cross the hop as data, so their code survives it),
  * `grantEntitlement` its before/after, `revokeEntitlement` the row it removed, `linkIdentity` whether it
  * linked or the binding's conflict, `unlinkIdentity` whether it removed anything, a connect-link move
- * the link it moved (`null` for none; a revocation with whether it changed it), a consume its outcome.
+ * the link it moved (`null` for none; a revocation with whether it changed it), a consume its outcome,
+ * a connection unit its `connection` answer (`ConnectionOpResult`).
  */
 export type TupleOpResult =
   | Record<string, never>
@@ -300,7 +347,18 @@ export type TupleOpResult =
   | { unlinked: boolean }
   | { connectLink: ConnectLink | null }
   | { connectLinkMove: { link: ConnectLink; changed: boolean } | null }
-  | { consumed: ConnectLinkConsume };
+  | { consumed: ConnectLinkConsume }
+  | ConnectionOpResult
+  | ScopeOpResult
+  | HostnameOpResult
+  | LifecycleOpResult
+  | RecordOpResult
+  | SwitchOpResult
+  | CopyOpResult
+  | EnvironmentOpResult
+  | LedgerOpResult
+  | StorageOpResult
+  | TenantRowOpResult;
 
 /** A connect-link unit names its tenant in its key: one of another tenant's is not this object's to run. */
 function sameTenant(tenantId: string, named: string): void {
@@ -383,6 +441,38 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
     case 'restoreConnectLink':
       sameTenant(tenantId, op.key.tenantId);
       return { connectLink: restoreConnectLinkIn(store, op.key, op.now, op.audit) ?? null };
+    case 'scope': {
+      const carry = store.carry;
+      if (!carry) throw new Error('a scope unit runs only where its carried writes are kept');
+      return runScopeOp({ sql: store.sql, admin: (entry) => store.admin(entry), carry, touched: store.touched }, tenantId, op.op);
+    }
+    case 'hostname':
+      return runHostnameOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'lifecycle': {
+      const carry = store.carry;
+      if (!carry) throw new Error('a lifecycle unit runs only where its carried writes are kept');
+      return runLifecycleOp({ sql: store.sql, admin: (entry) => store.admin(entry), carry, touched: store.touched }, tenantId, op.op);
+    }
+    case 'record':
+      return runRecordOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'switch': {
+      const own = { sql: store.sql, admin: (entry: TupleAdminEntry) => store.admin(entry), touched: store.touched };
+      return runSwitchOp(own, tenantId, op.op, (scopeId) => clearScopeReceiptIn(own, scopeId));
+    }
+    case 'copy':
+      return runCopyOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'environment':
+      return runEnvironmentOpFor({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'ledger':
+      return runLedgerOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'storage':
+      return runStorageOp({ sql: store.sql, touched: store.touched }, tenantId, op.op);
+    case 'tenantRow':
+      return runTenantRowOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'connection':
+      return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op, (subject, relation, object, expiresAt) =>
+        writeTenantTupleIn(store, tenantId, subject, relation, object, expiresAt),
+      );
     default:
       // An op this build does not know (a newer directory against an older object) writes nothing.
       throw new Error(`unknown tuple op ${(op as { kind: string }).kind}`);
@@ -402,7 +492,18 @@ export type TupleRead =
   | { kind: 'identity'; provider: string; externalId: string }
   | { kind: 'identities' }
   | { kind: 'connectLink'; key: ConnectLinkKeyRow }
-  | { kind: 'connectLinks'; filter: ConnectLinkFilter; now: string };
+  | { kind: 'connectLinks'; filter: ConnectLinkFilter; now: string }
+  | { kind: 'connectionRead'; q: ConnectionRead }
+  | { kind: 'scopeRead'; q: ScopeRead }
+  | { kind: 'hostnameRead'; q: HostnameRead }
+  | { kind: 'recordRead'; q: RecordRead }
+  | { kind: 'switchRead'; q: SwitchRead }
+  | { kind: 'copyRead'; q: CopyRead }
+  | { kind: 'environmentRead'; q: EnvironmentRead }
+  | { kind: 'ledgerRead'; q: LedgerRead }
+  | { kind: 'storageRead'; q: StorageRead }
+  | { kind: 'tenantRow' }
+  | { kind: 'peerRead'; q: PeerRead };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -420,6 +521,19 @@ export function runTupleRead(
   | ConnectLink
   | ConnectLink[]
   | { principal: string; scopeId: string | null }
+  | ReturnType<typeof runConnectionRead>
+  | ScopeRow
+  | ScopeRow[]
+  | HostnameRow[]
+  | HostnameRow
+  | RecordReadResult
+  | SwitchReadResult
+  | ReturnType<typeof runCopyRead>
+  | EnvironmentReadResult
+  | LedgerReadResult
+  | StorageReadResult
+  | ReturnType<typeof readTenantRowIn>
+  | PeerReadResult
   | boolean
   | null {
   switch (q.kind) {
@@ -451,5 +565,27 @@ export function runTupleRead(
     case 'connectLinks':
       sameTenant(tenantId, q.filter.tenantId);
       return listConnectLinksIn(sql, q.filter, q.now);
+    case 'connectionRead':
+      return runConnectionRead(sql, tenantId, q.q);
+    case 'scopeRead':
+      return runScopeRead(sql, tenantId, q.q);
+    case 'hostnameRead':
+      return runHostnameRead(sql, tenantId, q.q);
+    case 'recordRead':
+      return runRecordRead(sql, tenantId, q.q);
+    case 'switchRead':
+      return runSwitchRead(sql, tenantId, q.q);
+    case 'copyRead':
+      return runCopyRead(sql, tenantId, q.q);
+    case 'environmentRead':
+      return runEnvironmentRead(sql, tenantId, q.q);
+    case 'ledgerRead':
+      return runLedgerRead(sql, tenantId, q.q);
+    case 'storageRead':
+      return runStorageRead(sql, tenantId, q.q);
+    case 'tenantRow':
+      return readTenantRowIn(sql, tenantId);
+    case 'peerRead':
+      return runPeerRead(sql, kernelSql, tenantId, q.q);
   }
 }

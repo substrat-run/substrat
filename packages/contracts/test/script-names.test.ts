@@ -170,7 +170,7 @@ describe('scope-store script names (RFC scope-stores §10.7, L20)', () => {
     // A vertical's store script is `substrat-store-<driver>-<encoded slug>`. The canary's encoded slug
     // would be `-canary`: no slug decodes to it, and the builder refuses it outright.
     expect(verticalSlug.safeParse(SCOPE_STORE_CANARY).success).toBe(false);
-    expect(() => scopeStoreScriptName(SCOPE_STORE_CANARY, 'graph')).toThrow(/vertical slug/);
+    expect(() => scopeStoreScriptName(SCOPE_STORE_CANARY, 'graph')).toThrow(/app slug/);
     for (const driver of DRIVERS) {
       for (const vertical of VERTICALS) expect(scopeStoreScriptName(vertical, driver)).not.toBe(scopeStoreCanaryScriptName(driver));
     }
@@ -197,7 +197,7 @@ describe('scope-store script names (RFC scope-stores §10.7, L20)', () => {
       expect(() => scopeStoreScriptName('acme/crm', driver), driver).toThrow(/driver id/);
     }
     for (const vertical of ['Acme/crm', 'acme_crm', 'a/b/c', '/crm', 'acme/', '']) {
-      expect(() => scopeStoreScriptName(vertical, 'graph'), vertical).toThrow(/vertical slug/);
+      expect(() => scopeStoreScriptName(vertical, 'graph'), vertical).toThrow(/app slug/);
     }
   });
 

@@ -350,7 +350,7 @@ export async function provisionScope(opts: {
     // and an operator here for a locked-out owner must not read it as one.
     console.log(`✓ reconciled scope ${opts.scopeId} — what its version declares (schedule, peer and connection grants) is seated.`);
     console.log(
-      '\n⚠ the owner was NOT re-sourced: this vertical keeps no owner of record, so no owner was\n' +
+      '\n⚠ the owner was NOT re-sourced: this app keeps no owner of record, so no owner was\n' +
         '  re-granted and a locked-out owner is NOT repaired by this command. Role definitions,\n' +
         '  entitlements and identity links were left as they were.',
     );
@@ -364,7 +364,7 @@ export async function provisionScope(opts: {
   if (body.storeError) {
     console.log(
       `\n⚠ declared store(s) could NOT be minted for this tenant:\n  ${body.storeError}\n` +
-        '  The vertical will still throw at first use. `substrat scope status` keeps reporting\n' +
+        '  The app will still throw at first use. `substrat scope status` keeps reporting\n' +
         '  the gap; re-run this command once the cause above is fixed.',
     );
   }
@@ -392,7 +392,7 @@ export async function scopeStatus(opts: {
   const health = await client.getScopeHealth(opts.tenantId, opts.scopeId).catch(() => null);
   console.log(`scope     ${opts.scopeId}`);
   console.log(`name      ${record.name} (${record.slug})`);
-  console.log(`vertical  ${record.vertical ?? '—'}`);
+  console.log(`app       ${record.vertical ?? '—'}`);
   console.log(`status    ${record.status}`);
   console.log(`version   ${record.verticalVersionId ?? '— (static binding)'}`);
   console.log(`serving   ${record.servingRef ?? '— (per-version dispatch)'}`);
@@ -417,7 +417,7 @@ export async function scopeStatus(opts: {
     console.log(
       `\n⚠ ${missing.length} declared store(s) were never minted for this tenant: ` +
         `${missing.map((m) => `${m.binding} (${m.kind})`).join(', ')}\n` +
-        '  The vertical will throw at first use. Run `substrat scope provision` to mint and bind them.',
+        '  The app will throw at first use. Run `substrat scope provision` to mint and bind them.',
     );
   }
   if (record.status === 'provisioning') {
@@ -565,7 +565,7 @@ export async function explainRebind(opts: {
       '',
       'migration changes:',
       ...(read.migrationsWithheld
-        ? ['the migration digests differ; the SQL is shown only to the owner of both verticals']
+        ? ['the migration digests differ; the SQL is shown only to the owner of both apps']
         : formatMigrationDiff(read.migrations, !read.digestsMatch)
       ).map((l) => `  ${l}`),
       '',

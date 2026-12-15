@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { instant, scopeId, tenantId } from './ids.js';
 import { credentialBinding } from './credential-binding.js';
+import type { RecordedConnector } from './dev-recording.js';
 
 /**
  * The integrations hub's connection store (#101, design/connections.md §3).
@@ -29,7 +30,7 @@ export const connectionProvider = z
   .max(64)
   .regex(
     /^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)?$/,
-    'provider is a lowercase slug, or `<namespace>.<name>` for a vertical-defined one',
+    'provider is a lowercase slug, or `<namespace>.<name>` for a namespaced one',
   );
 
 export const connectionStatus = z.enum([
@@ -163,6 +164,11 @@ export interface OpenConnection {
   provider: string;
   secret: ConnectionSecret;
   expiresAt: string | null;
+  /**
+   * Set when the connection belongs to a named environment whose connector calls are answered from its
+   * recordings (D-93 Q4): no request made with this credential may be sent.
+   */
+  recorded?: RecordedConnector;
 }
 
 /**

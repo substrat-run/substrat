@@ -3,7 +3,7 @@
 ## Emitted events
 
 All ten events have `schemaVersion: 1`. Import `NotificationsEvents` from
-`@substrat-run/engine-notifications` for a vertical's consumers.
+`@substrat-run/engine-notifications` for an app's consumers.
 
 | Event | What it reports |
 |---|---|
@@ -34,6 +34,6 @@ pseudonymous and use that principal as `subjectId`; `topic-recorded` names nobod
 | `email.refused` | `refused` |
 | `email.dead-lettered` | `dead_lettered` |
 
-The engine correlates outcomes with the platform send request. Your vertical consumes
-its own domain events and calls `notify`; the notifications engine itself consumes
+The module correlates outcomes with the platform send request. Your app consumes
+its own domain events and calls `notify`; the notifications module itself consumes
 only these three email outcomes.

@@ -9,7 +9,9 @@
  *     orders of;
  *   - a second newcomer gets a record of their own, and cannot bill or read the first one's;
  *   - a stranger with no verified address is let in as nobody: `/api/me` is 401, and the
- *     storefront serves them as its anonymous visitor.
+ *     storefront serves them as its anonymous visitor;
+ *   - an install that sets its `SIGN_UP` setting to `closed` lets no newcomer in, and lets them in
+ *     again once it is `open`.
  */
 import { SELF, env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -130,5 +132,21 @@ describe('the storefront lets a stranger sign up as a shopper (#3378)', () => {
     expect((await as('sub-okand', '/api/me', undefined, { verified: false })).status).toBe(401);
     expect((await as('sub-okand', '/api/catalog', undefined, { verified: false })).status).toBe(200);
     expect((await as('sub-okand', '/api/carts', {}, { verified: false })).status).toBe(403);
+  });
+});
+
+describe('an install closes its own sign-up (#3378)', () => {
+  it('admits no newcomer while its SIGN_UP setting is closed, and admits them once it is open again', async () => {
+    vi.stubGlobal('fetch', async () => new Response('not found', { status: 404 }));
+    const signUp = (value: string) => platform('/internal/configure', { tenantId: i.t, scopeId: i.s, entries: [{ key: 'SIGN_UP', value }] });
+
+    expect((await signUp('closed')).status).toBe(200);
+    expect((await as('sub-stangd', '/api/me')).status).toBe(401);
+    // The owner is still the owner, and the storefront still serves the visitor.
+    expect(await expectJson(as('sub-astrid', '/api/me'))).toMatchObject({ principal: owner });
+    expect((await as(null, '/api/catalog')).status).toBe(200);
+
+    expect((await signUp('open')).status).toBe(200);
+    expect(await expectJson(as('sub-stangd', '/api/me'))).toMatchObject({ role: 'customer' });
   });
 });

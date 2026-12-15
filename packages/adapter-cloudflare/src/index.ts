@@ -15,6 +15,7 @@
  */
 export { CloudflareScopeHost } from './host.js';
 export type {
+  BrokerRetirementVerdict,
   CloudflareScopeHostOptions,
   ConnectorDelegation,
   EventDrainDelegation,
@@ -28,6 +29,7 @@ export type {
   LifecycleRetryOwner,
 } from './host.js';
 export { defineScopeDO, defineScopeFacet } from './scope-do.js';
+export type { ScopePersonProfiles } from './scope-do.js';
 // Track B (#3466): the scope supervisor and its facet, switched — only an entry generated with
 // `substrat.entry.scopes: "supervised"` exports them, and no deployed vertical declares it.
 export {
@@ -50,6 +52,22 @@ export {
   LIVE_RESUME_HEADER,
   SUPERVISOR_MARKER_TABLE,
 } from './scope-facets.js';
+// Track B: an existing scope moved into a facet and back, behind switches set in no environment.
+export {
+  copyAndSeal,
+  checksAgree,
+  classMoveTarget,
+  FacetMoveError,
+  SCOPE_FACET_MOVE_SWITCH,
+  SCOPE_SUPERVISED_BINDING,
+  type CopyAndSealAnswer,
+  type CopyAndSealInput,
+  type FacetMoveCheck,
+  type FacetMoveRegistration,
+  type FacetMoveSide,
+  type ScopeClass,
+  type ScopeClassRecord,
+} from './scope-facet-move.js';
 // Track B (#3466): the delivery broker as a facet behind its supervisor, switched — nothing exports
 // them from a deployed script, and the uploader supplies the broker as an object.
 export {
@@ -57,20 +75,26 @@ export {
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,
+  BROKER_FACET_KEY,
   BROKER_FACET_MODULE,
   DEFAULT_BROKER_PREARM_MS,
+  brokerCarriedBy,
   type BrokerFacetCode,
   type DeliveryBrokerSupervisorEnv,
   type DeliveryBrokerSupervisorOptions,
 } from './delivery-broker-supervisor-do.js';
-export { defineDeliveryBrokerFacet, definePlatformDeliveryBrokerFacet } from './delivery-broker-facet.js';
+export { defineDeliveryBrokerFacet, definePlatformDeliveryBrokerFacet, handleTelemetrySink } from './delivery-broker-facet.js';
 export {
   assertBrokerNotSupervised,
+  BROKER_CARRIED,
+  BROKER_CARRIED_KEY,
+  brokerCarriedOf,
   holdsBrokerData,
   brokerRpcMethods,
   BrokerFacetFenced,
   BrokerSupervisedFenced,
   type BrokerAsk,
+  type BrokerCarried,
   type BrokerFacetEnv,
   type BrokerPlatformHandle,
   type BrokerScopeRead,
@@ -95,6 +119,15 @@ export { ControlPlaneDO } from './control-plane-do.js';
 // #3466: the directory behind its written RPC surface. Opt-in: a script serves it under the name
 // `ControlPlaneDO` only if it chooses to.
 export { ListedControlPlaneDO } from './control-plane-object.js';
+// #3476, owner decision 2026-12-08: a supervised scope's exit to the platform's egress gate, which a
+// script exports when its supervisor's `SUBSTRAT_FACET_EGRESS` is `gate`. Off in every environment.
+export {
+  FacetEgressEntrypoint,
+  FACET_EGRESS_ENTRYPOINT,
+  FACET_EGRESS_GATE,
+  type FacetEgressEnv,
+  type FacetEgressProps,
+} from './facet-egress.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {
@@ -102,6 +135,7 @@ export {
   TenantDirectoryDO,
   REGISTRY_OBJECT_NAME,
   durableDirectoryObjects,
+  durableRegistryReads,
   registryStub,
   tenantDirectoryNameOf,
   tenantDirectoryStub,
@@ -137,16 +171,16 @@ export {
 } from './connection-sweep-do.js';
 export {
   defineTenantDueWorkDO,
+  reconcileOwnedByTenant,
   scopeCopyOwnedByTenant,
-  scopeCopyOwnerTenants,
-  scopeCopyProbeOf,
-  scopeCopySelectorSeen,
   tenantDueWorkName,
+  type ReconcileOwnerEnv,
   type ScopeCopyOwnerEnv,
   type TenantDueCheck,
   type TenantDueItem,
   type TenantDueKind,
   type TenantDueRecheck,
+  type TenantDueRow,
   type TenantDueWorkDo,
 } from './tenant-due-work-do.js';
 // K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.
@@ -219,10 +253,14 @@ export {
   lakeShipAnswerOf,
   definePlatformDeliveryBrokerDO,
   registerPlatformDeliveryBroker,
+  platformBrokerRelay,
+  type PlatformBrokerRelayHost,
   type PlatformBrokerEnv,
   type PlatformBrokerFactory,
   type ScopeDeliveryRpc,
 } from './delivery-broker-platform.js';
+// #3491: the sending broker's end of the relay's hosted transport.
+export { supervisorRelayRouter, type SupervisorRelayBinding } from './supervisor-relay-router.js';
 export type {
   ScopeSweeperDo,
   ScopeSweeperDoConfig,
@@ -257,6 +295,7 @@ export {
   type RouteReadModelKey,
   type RouteSourceFields,
 } from './route-read-model-publisher.js';
+export { loginTeamsKvKey, readLoginTeams, type LoginTeamsEntry } from './login-teams-read-model.js';
 export type { RouteResolver } from './route-resolver.js';
 export type { ControlPlaneReader, DoCheckerDeps } from './checker.js';
 export { cloudflareClientContext, cloudflareGeo, cloudflareRoutedGeo } from './client-context.js';
@@ -268,3 +307,5 @@ export {
   connectorCallDataPoint,
 } from './connector-calls.js';
 export type { AnalyticsEngineDatasetLike } from './connector-calls.js';
+
+export { signV4 } from './directory-object-export.js';

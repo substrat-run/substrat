@@ -26,7 +26,7 @@ const shared = vi.hoisted(() => ({
   scopesOpened: [] as string[],
 }));
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},
@@ -719,6 +719,76 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
     expect(JSON.parse(text)).toMatchObject({ wouldCostUsd: '4', apps: [{ vertical: 'acme/crm', wouldCostUsd: '4' }] });
     expect(text).not.toMatch(/"costUsd"|"markup/);
     expect(urls.map((u) => `${u.pathname}${u.search}`)).toEqual([`/api/tenants/${t.tenant}/platform-usage?days=7`]);
+  });
+
+  it("reads the month's allowance for an owner or admin only, forwards the month, and passes a switched-off plane's 501 on", async () => {
+    const t = await team('sub-owner');
+    await join_(t, 'sub-member', 'member');
+    await join_(t, 'sub-admin', 'admin');
+    const prices = { rowsWritten: '6', rowsRead: '0', storage: '0', requests: '0', cpu: '0', doRequests: '0', duration: '0' };
+    const urls: URL[] = [];
+    let switchedOn = true;
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/api/tenant-tokens') return Response.json({ token: 'test-token' }, { status: 201 });
+      urls.push(u);
+      if (!switchedOn) return Response.json({ type: 'about:blank', title: 'Not Implemented', status: 501, detail: 'off' }, { status: 501, headers: { 'content-type': 'application/problem+json' } });
+      return Response.json({
+        month: '2026-12', readAt: '2026-12-09T10:00:00.000Z', allowanceUsd: '5', usedUsd: '7.3', remainingUsd: '0', overUsd: '2.3', lowerBound: true,
+        platform: { usedUsd: '6', liveUsd: '6', previewUsd: '0', closedDays: 8, readDays: 7, through: '2026-12-07', state: 'partial', byDimension: prices, truncated: false, costUsd: '3' },
+        models: { usedUsd: '1.3', calls: 1, unpriced: 0, zeroRatedCalls: 0, until: '2026-12-09T10:00:00.000Z', listUsd: '1' },
+      });
+    });
+    env.CONTROL_PLANE_SVC = { fetch };
+    expect((await req('GET', inTeam(t, '/billing/allowance?month=2026-12'), { sub: 'sub-member' })).status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+    const res = await req('GET', inTeam(t, '/billing/allowance?month=2026-12'), { sub: 'sub-admin' });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const text = await res.text();
+    expect(JSON.parse(text)).toMatchObject({ usedUsd: '7.3', overUsd: '2.3', platform: { usedUsd: '6', through: '2026-12-07' }, models: { usedUsd: '1.3' } });
+    expect(text).not.toMatch(/"costUsd"|"listUsd"/);
+    expect(urls.map((u) => `${u.pathname}${u.search}`)).toEqual([`/api/tenants/${t.tenant}/billing/allowance?month=2026-12`]);
+    switchedOn = false;
+    expect((await req('GET', inTeam(t, '/billing/allowance?month=2026-11'), { sub: 'sub-owner' })).status).toBe(501);
+  });
+
+  it("opens the card pages for an owner or admin only, sending the person back to this dashboard alone (D-88)", async () => {
+    const t = await team('sub-owner');
+    await join_(t, 'sub-member', 'member');
+    await join_(t, 'sub-admin', 'admin');
+    const asked: { path: string; body: unknown }[] = [];
+    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/api/tenant-tokens') return Response.json({ token: 'test-token' }, { status: 201 });
+      asked.push({ path: u.pathname, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (u.pathname.endsWith('/billing/card/refresh')) return Response.json({ saved: true, hasCard: true });
+      if (u.pathname.endsWith('/billing/card/portal')) return Response.json({ url: 'https://billing.example.com/p/session/test_1' });
+      if (init?.method === 'POST') return Response.json({ url: 'https://checkout.example.com/c/pay/cs_test_1', live: false, connectionId: 'internal' });
+      return Response.json({ hasCard: false });
+    });
+    env.CONTROL_PLANE_SVC = { fetch };
+    const back = { returnPath: '/acme-team/billing' };
+    expect((await req('POST', inTeam(t, '/billing/card'), { sub: 'sub-member', body: back })).status).toBe(403);
+    expect((await req('GET', inTeam(t, '/billing/card'), { sub: 'sub-member' })).status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+    // A path on another origin is refused before the plane is asked.
+    for (const returnPath of ['//evil.example/x', 'https://evil.example/x', '/\\evil.example']) {
+      expect((await req('POST', inTeam(t, '/billing/card'), { sub: 'sub-admin', body: { returnPath } })).status).toBe(400);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+
+    expect(await (await req('GET', inTeam(t, '/billing/card'), { sub: 'sub-admin' })).json()).toEqual({ hasCard: false });
+    const added = await req('POST', inTeam(t, '/billing/card'), { sub: 'sub-owner', body: back });
+    expect([added.status, await added.json()]).toEqual([200, { url: 'https://checkout.example.com/c/pay/cs_test_1', live: false }]);
+    expect(await (await req('POST', inTeam(t, '/billing/card/portal'), { sub: 'sub-admin', body: back })).json()).toEqual({ url: 'https://billing.example.com/p/session/test_1' });
+    expect(await (await req('POST', inTeam(t, '/billing/card/refresh'), { sub: 'sub-admin' })).json()).toEqual({ saved: true, hasCard: true });
+    const plane = `/api/tenants/${t.tenant}/billing/card`;
+    expect(asked).toEqual([
+      { path: plane, body: null },
+      { path: plane, body: { successUrl: 'http://localhost/acme-team/billing?card=saved', cancelUrl: 'http://localhost/acme-team/billing' } },
+      { path: `${plane}/portal`, body: { returnUrl: 'http://localhost/acme-team/billing' } },
+      { path: `${plane}/refresh`, body: {} },
+    ]);
   });
 
   it('refuses a foreign team metered-usage read before opening its scope or plane', async () => {

@@ -1,5 +1,493 @@
 # @substrat-run/kernel
 
+## 0.267.0
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
+## 0.266.0
+
+### Minor Changes
+
+- c721713: List the newest and channel versions per app with a total and the latest Git repository. Use `substrat dashboard deployments --versions all` for full history or pass a recent version count.
+
+### Patch Changes
+
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/contracts@0.260.0
+
+## 0.265.0
+
+### Minor Changes
+
+- cd1a6f4: `HostAdmin.endImpersonation` takes the session's tenant (K-68): named, the hosted directory reads the session where that tenant's records are kept, and a session of another tenant is unknown. The dev connector paths name their connection's tenant on a bind, a sweep and a dispatch's recorded calls.
+- a60d8bf: A copy of another app's entity hears of every loss (K-75, #4511): a module's `withheld` handler is told of each withheld event of a type it imports, and every page of a list that declares `position: true` carries each row's newest number (`rowSequences`, `rowSequencesOf`).
+
+### Patch Changes
+
+- 2969d4f: The events lake always carries each event's trace id, and a trace read always looks for a trace's events there: the setting that turned it on while the lake's stream was recreated is gone.
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/contracts@0.259.0
+
+## 0.264.0
+
+### Minor Changes
+
+- a5f5d90: The signal socket's session (`ReadSignalSession`) moves into the kernel, so every host that opens a signal socket answers a page the same way; `readSignalsContractSuite` holds a host to it. No change to what a page hears.
+- 96b2ad3: Signals for reads on the node host: `new SqliteScopeHost({ readSignals: true })` watches its own connections and answers `watchReads` with a socket for the runtime to attach. Off by default; one process only. The read-signals suite's fixture says whether its host reads grants from outside (`grantsOutside`).
+
+### Patch Changes
+
+- 1d8617a: `substrat serve` fulfils `provision-child`: the child scope is provisioned under the dev node, kept across restarts and drained; the rules it shares with the control plane's drain move to `@substrat-run/contracts`.
+
+  A child's id is reserved for its parent and slug before the entry is asked, the child types the home type declares are judged before anything is written (`childTypeRefusal`, shared with the kernel), and a child is recorded before its request settles `done`.
+
+- Updated dependencies [1d8617a]
+  - @substrat-run/contracts@0.258.0
+
+## 0.263.0
+
+### Minor Changes
+
+- 6589d68: An operation can declare `waits: { job }` (D-90): its route waits for the process it starts and answers 200 with its result and the run's final status, or 202 with the run's status address `GET /api/runs/{runId}`, which the person who started it, or one holding the job's start key on the entity it holds, reads.
+- 3e69f72: A scope whose whole batch of events the lake refused now ships the events behind them, and an event too large for one request is refused and counted instead of stopping its scope. The refused events stay in the outbox, unstamped. `readUndrainedEvents` takes an optional `offset` and says where it started.
+- 22d1df9: The scope object can say whether a watched read still holds: it notes which tables each write could change, records what each read used and marks it `full`, `partly` or `poll`, and runs a read as the person to compare it with the answer the page holds. Nothing uses it yet; the socket that will comes next (#4361).
+- 882e9e1: A page may open a signal socket at `GET /api/reads` and name the reads it shows; the scope object tells it which one to ask for again after a commit, and how far it may trust the socket for each (#4361 row 6). Behind `SUBSTRAT_READ_SIGNALS`, off unless set to `on`; with it off the socket answers `501` and the page polls as before. A refused read in a batch now carries a token.
+- 7671d2c: kernel: the orphan-attachment phase takes an `owner` that is handed the window's scopes in place of the pass's visit, and exports that visit (`visitOrphanAttachmentScope`) for the owner's alarm. adapter-cloudflare: a tenant's due-work object takes an `orphans` row.
+- 4ec7854: A pass of read signals runs a derived `get` or `list` once for everyone watching it with the same input, and each person's declared check alone, where no guard is declared (#4361 row 7). The kernel exports `sharedReadChecksOf`.
+- 6114b0b: The control plane's `VERTICAL_READ_SIGNALS` (`all`, or exact app IDs) makes the uploader bind `SUBSTRAT_READ_SIGNALS=on` on the named apps' scripts, so their scopes open the signal socket. Unset binds nothing (#4361 row 6). The kernel exports the binding's name and value.
+
+### Patch Changes
+
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [49ab03a]
+  - @substrat-run/contracts@0.257.0
+
+## 0.262.0
+
+### Minor Changes
+
+- aeb700e: A call made for a person no longer seats roles in the app it reaches: the roles the calling install's answer maps to hold for that one call, under its delegated ceiling, and each install's answer is kept for that install's calls alone. Only the person's own sign-in seats roles (D-96).
+- dc3b321: An app serving a call made for a person may ask the install that made the call who that person is: the call reaches that install's `@substrat/identity.person@1` questions alone, holding that offer's permissions for the one call, with nothing seated (D-96).
+- 244f40a: D-94: a person an app lets build for a scope confirms the install of a plugin built for it (`studioInstallFor`, `ControlPlaneClient.studioInstall`). The app is asked again on every call. The confirmation names the digests of the version's install review and of the promote review over the version it replaces, and the entitlement keys the plugin needs that the tenant does not hold, and anything else answers the review again. It adds the plugin's own name and none of those: an install that needs one the tenant lacks is refused until the workspace's owner adds it. The own name counts as one of them when an engine, or another app the tenant can install or runs, goes by it (`ownNameEntitlement`). A plugin the tenant suspended or archived is refused until the tenant turns it on or installs it again. Each step is a request to the control plane's own route as the tenant holding the scope, and each install is written to that tenant's admin log first (`confirmStudioInstall`).
+
+### Patch Changes
+
+- Updated dependencies [dc3b321]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+  - @substrat-run/contracts@0.256.0
+
+## 0.261.0
+
+### Minor Changes
+
+- 59da625: A schedule with a fixed cadence can run from its scope's own alarm instead of the scope sweeper's pass. Off by default.
+- 75c84cd: D-84 as D-94 amends it: a peer binding made for a contract may name a child scope of the target app, while the child's parent is a live install, and a peer call then reaches that child. A call by name and a binding made for no contract never do. `contractBindingPlan` offers a child scope as a host to a plugin alone, and archiving a parent is refused while an install is bound to one of its children. A plugin that takes its people from an app is refused a child scope of that app as its host, since the app answers for its people in its home scope only. The dashboard's install form offers the home scope alone, so adding a child scope changes no install.
+- 38662bd: A promote that changes the database of a private app copies every install before the new code is served, and is refused with nothing changed when a copy fails. `substrat promote … --without-copy` (`acknowledge.withoutCopy`) releases it without one, and is recorded. The copy is a backup the platform deletes after 30 days; `promoteVersion` takes `judgeOnly` (K-79).
+- 7e21262: An event another app receives says where it stands in its entity's own stream: `event.sequence` has its number, and the number of the last event before it that the receiver was due, so a copy of the entity can tell a loss from an event it never subscribed to. An app that offers an entity keys its events on it, so they arrive in order (K-75). `RelayRouter.subscribers` answers each app with the types it imports.
+- b2e6275: A named environment holds a scrubbed recording of a connector's calls, one per provider (D-93): `substrat environment connector-recording <name> <provider> <file>`, `HostAdmin.setEnvironmentConnectorRecording`, `PUT`/`DELETE /verticals/:slug/environments/:name/connector-recordings/:provider`. Production holds none. What answers from one is a separate choice.
+- b2e6275: A named environment's connector calls can be answered from its recordings instead of the provider (D-93): `substrat environment effects <name> recorded-connections`. Nothing is sent, and a request with no recorded answer is refused. Off until the control plane switches it on.
+- d34a5e0: A row that does not fit a column of the lake's stream stays in the outbox and is counted, and the rows around it ship. The stream dropped it without an error, and it was then marked as shipped. A lake sink may answer `refused`: the rows it left out of the batch.
+- 2929c27: A tenant whose directory is cut over keeps its failures, runs, usage, markup, findings, storage windows and object ids first in its own object (K-68). Off until `DIRECTORY_CUTOVER` is on.
+- 3b74595: A paged list may declare `position: true`: its first page also says where the scope's event stream stood, so another app can start a copy from the list and read the events on from there (K-75).
+- 975c855: An app that owns its people can take a call another app makes for one of them (D-96). `workerDoor` takes `delegations`, and `substrat entry` writes it for an app whose modules delegate to another app on the `peer` channel; that app must be in `substrat.calls` and admitted in `peers`. The person is who the receiving app's own directory knows, and the call can only read: `getScope`'s `delegation.readOnly` makes both hosts refuse and roll back an operation that changed a row.
+- 2224604: D-96: a peer call may name the scope it means (`scopeId` on `peerClient(...).invoke` and `door.peerAs`): an install of the target app in the caller's tenant, or a child scope under one. It reaches that scope or is refused with `not_found`, never another one. A caller bound to one install may name that install and the scopes under it.
+- b18c31a: An operation that only reads can say `query: true`, as one served by `GET` already does by its method. Behind a router switch that is off by default, another app's synchronous call made as that app may reach only such an operation, and a write in another app is queued (D-90).
+- 47e9645: An install that no version ask reaches (no receipt yet, or one that left something open) can be reconciled from its tenant's alarm instead of the scheduled pass. Off by default.
+- 7b57e9a: A tenant whose directory is cut over keeps its kill-switch records, its owed erasures, its ledger of script copies and its named environments first in its own object (K-68). Off until `DIRECTORY_CUTOVER` is on.
+
+### Patch Changes
+
+- c383787: One tenant's directory object can be restored from its export into a fresh object, under a new epoch. Staff list a tenant's exports and load one through the control plane's directory-split routes. The restore is audited first, as the new `restoreDirectoryObject` admin action, and never brings back the key of an erased person. The backfill fills a restored or rewound tenant again.
+- Updated dependencies [38662bd]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [b2e6275]
+- Updated dependencies [3b74595]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [2eedf53]
+  - @substrat-run/contracts@0.255.0
+
+## 0.260.0
+
+### Minor Changes
+
+- f633fe3: Many declared reads in one request: `ScopeStub.readTogether`, and `POST /api/reads` for an app that mounts its operations with `reads: true`. The request's log line names each read and how it ended.
+- 5e7e2de: An install binds its app's contract uses as its last step, with the person's choice of host or install where several fit, and an install whose binding would be refused is refused before anything is made. The binding route answers an install that uses no contract without reading the team's other installs, and exports its answer type and the binding decision. Where the app also takes its people from the app its contracts bind to, the two choices are one (`oneInstallChoice`): either answers the other, and two installs of that app are refused before anything is made.
+
+  A peer binding is one row per app, whichever of a workspace app's two names it carries. Every write names it by the new kernel rule `peerBindingName` (the name the caller's running version declares in `calls`, else the registered one); `resolvePeerInstance`, the router's peer read and `peerBinding` find it under either name (`peerBindingFor`), so an install bound under the registered name is the one a call by the bare name reaches; and `setPeerBinding` takes a row the caller holds for the app under its other name along (`peerBindingWrite`). `peerBinding` answers the row's own name. A name that already means another app, by a row or by a live app registered as exactly it, is never taken for this one, unless a person picks by that name. `setPeerBinding` refuses a child scope as a target, as every call does, and no contract binding offers one.
+
+- 80065ec: A contract binding now admits the install it binds. The directory records the contracts a binding was made for on its peer-binding row (`contracts`, read back by `peerBinding`), and `HostAdmin.contractBindingsTo` reads the live bindings to an install. Every reconcile and provision carries that list, an empty one included, and the install's deployment converges its bound markers on it (`applyContractBindings`): a marker for each listed install, every other tombstoned, each bound contract's offered keys seated for the calling app. `/internal/provision` and `/internal/reconcile` take `contractBindings` and answer what they did. The contract-bindings route writes the contracts onto a row already held to the same install, and it and a move on the peers panel reconcile the installs they touch at once, answering `seated` per binding. An install's receipt keeps the list its reconcile delivered (`Scope.boundShapes.contracts`, compared with the new `HostAdmin.contractBindingTargets`), so the sweep reconciles one whose bindings moved while it could not be told. `setPeerBinding` with an empty `contracts` records none, and picking an install on the peers panel binds the contracts the app uses and that install offers. `peerGrantsStatus` counts a bound contract's keys. The retire guard and the push check read the install a row names and the contracts it carries. A use is bound to one install: picking another app's install on the panel takes the contracts it offers off the row that held them, and `contract-bindings` refuses (`binding_held`) a contract another install already holds. `setPeerBinding` takes `keepHeld`, which refuses (`conflict`) to move a row that names another install, in the write's own transaction; the contract-bindings route passes it, so two binds at once keep the first.
+- b5437b5: The cost ledger records both Durable Objects of a scope in an app that runs both scope classes, so a scope served from a facet is billed for all it uses. The app names both at `/internal/scope-object-id`, `VerticalClient.scopeObjectId` is now `scopeObjectIds`, and a scope recorded before its app ran the second class is asked again once the bill shows an object of it that belongs to nobody. Nothing changes for an app with one scope class.
+- 964b962: `directoryLakeWindowStart` gives each directory data set its window: 35 days, and the current and previous month for meter days. The idle report holds its judgement back on a day whose request rows have left the directory.
+- 99644ce: Every event carries its place in its entity's own stream: `entitySeq`, the count of the entity's events up to and including it, on the envelope and in `readHistory` and `readScopeHistory`. It counts every event about the entity, so a jump means a missing event only to a reader that receives all of them. It is kept through an erasure and a prune. Events written before this release have none.
+- 38d1f87: A named environment holds secret settings of its own (D-83, #3530). A setting the version it serves declares secret is given with `substrat environment set <name> <KEY>`, which asks for the value without echo or reads it from stdin, or on the environment's Settings tab. It is sealed before it is stored, listed by name only and never shown again, and delivered to the environment at once and on every serve; production's secrets are never carried. `KEY=value` is refused for a secret key and stores nothing. `HostAdmin.setEnvironmentSecret` and `openEnvironmentSecrets` are new, `setEnvironmentSetting` answers `hadSecret`, and an environment lists `secrets`. One new directory table, `environment_secrets`, empty until a secret is set.
+- 79ac887: An event edge always runs between the two apps' home scopes (K-64, #3625). Where a tenant has several live installs of an app, the earliest one sends and receives its events, as it already answers a peer call. Before, such an edge was refused as ambiguous and delivered nothing. An edge still waits while the home scope is suspended and several other installs are active. The options `homeScopeEnds` and `eventEdgeHomeScope` and the control plane's `EVENT_EDGE_HOME_SCOPE` are gone.
+- 21ae836: Opening a connection's scope or attachments, its sealing keys, a rotation and a revoke can name the connection's tenant, and the platform's callers do. The hosted directory refuses a call that names another tenant (K-68).
+- 415223a: `recordConnectionUse` takes the connection's tenant as an optional last argument, as the connector-state calls do, and the platform's pass hands each connector sweeper the tenant of the connection it sweeps (`of`). A vertical connector's calls and every sweep name it (K-68).
+- 1159002: `HostAdmin.connectionTenant` answers whose connection a provider's callback or a mail address belongs to. The hosted directory can answer it from its registry (`DIRECTORY_CONNECTION_LOOKUP`, off by default).
+- 54e7cb4: D-88's serving ceiling, off unless `BILLING_SERVING_CEILING=on`: when a team with no card on file writes usage, its month is checked against the ceiling (`BILLING_SERVING_CEILING_USD`, default 50), at most once per 15 minutes. Past 80% a warning notice is recorded once a month, and at the ceiling every tenant its payer pays for is held until the month turns and a stop notice is recorded; each notice goes to the control plane's `servingNotify` option, which the control plane wires to the dashboard's new `BillingNotices` entrypoint (a service binding, `BILLING_NOTICES`). The dashboard mails the team's active owners from its own roster, so no owner address enters the control plane; without the binding a notice is recorded and logged as unsent. A card, a staff clear (`POST /tenants/:tenantId/billing/serving-hold/clear`) or the month's turn ends the hold. Billing shows the ceiling and the hold, and the cost rollup takes an `onRecorded` hook.
+- a0a232a: D-94: each studio admission is written to the admin log of the tenant holding the scope (`admitStudioBuilder`, admin action `admitStudioBuilder`), naming the scope, the app, the version that answered and the login's issuer and subject; the directory lake keeps only the app and the version. An app's `allowed` answer is returned only once its row is written.
+
+### Patch Changes
+
+- 676c789: The event lake receives every event. An event that no person emitted (a schedule, a connection, a capability, another app or the platform) carried its actor in a form the lake's table does not take, and was left out while its outbox row was marked as shipped.
+- 973c160: A request that stays pending under the delivery broker (a provider asking to wait, a person who has not answered) is tried again by the platform until it settles, and no longer pauses the app's other requests.
+- 34680c0: A process may hold the entity it addresses for up to 14 days; the cap was 7.
+- ca86112: A store connection's delete check goes on where the last pass stopped, its position is saved along the way, and a sweep row says when the pass's time or size limit ran out instead of "did not land".
+- 1aec389: Resending a message the delivery broker gave up on also ends the receiver's pause, so it goes at once instead of waiting up to ten minutes.
+- 9c1ea2b: What a job's or a process's step writes, and what undoes it, carries the trace id of the call that started the run.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [a325431]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [8c78b04]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [ce2b854]
+- Updated dependencies [c334e0d]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [00060eb]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+  - @substrat-run/contracts@0.254.0
+
+## 0.259.0
+
+### Minor Changes
+
+- 6791e31: An event edge can reach the app's home scope where a tenant has several live installs, as a peer call already does (K-64, #3625), behind a setting that is off by default: `homeScopeEnds` on the cross-app sweep options (read by the sweep, the router kick and the edge health read) and `eventEdgeHomeScope` on both hosts (read by the replay lever). The control plane sets both from `EVENT_EDGE_HOME_SCOPE=on`. A second install is then told that its edge's events reach the home scope. Off, an end with several installs stays ambiguous and its edge runs nothing, as before.
+- eb0693a: The connector-state calls take the connection's tenant as an optional last argument (`ConnectionOfTenant`); the hosted directory refuses a call naming a tenant the connection does not belong to, and the control plane's connector paths name it where they hold the connection.
+- 3c42929: A scope with more domain events than one scheduled pass ships no longer falls behind: the pass hands the rest to that scope's drain object, which ships batch after batch until it has caught up, and the pass's log line says how far behind a scope is. Kernel: `PlatformSweepOptions.eventDrainBacklog`, and `backlogRunning` and `behindSince` on the event-drain report.
+- 16bd071: D-88's serving hold: `HostAdmin.setServingHold` holds every tenant a team's payer pays for until a given instant, and a tenant provisioned under a held team is held too. A held tenant's routes answer 503 with `Retry-After` at the hold's end, and its peer calls are refused. Nothing sets a hold yet.
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+
+## 0.258.0
+
+### Minor Changes
+
+- d6cd8c2: Where a child scope's type accepts `app`, the app reaches the child's store as itself (K-64, #2995): `getChildScopeStore` with `actor: { kind: 'app', moduleId }` spends a proof that module's system door minted in the child with `ctx.storeProof`, checked against the module's own `system:` grants there. The proof is recorded as the app through that module (`appStoreProofMinter`), a name no person's id can take: no person's door spends it, and a direct `getScopeStore` refuses it. Such a call carries no person's token. A child type that does not accept `app` refuses it, as for operations.
+- 95ead02: A module manifest can declare the contracts it `offers`, each with the operations serving it and the keys they check (`offersDeclaredBy` reads them off the model). `PERMISSIONS.md` renders them in an "Offered to bound installs" section. Both scope hosts' peer doors admit an install a tenant bound for an offered contract (a `bound:<contract>` marker naming that install, `boundMarker`) to that contract's operations alone, and the checker lets it hold only the keys of the contracts a live marker binds it for on that scope (`boundOfferedKeys`). Nothing seats a marker yet. The bump classifier reads that section, so a changed offer is a flagged minor rather than an unread section judged major.
+- 6c06d47: `drainScopeEvents` takes `brokerOverdueBefore` and answers `overdue`: the held events the backstop's own hold would have shipped (K-74, #3473).
+
+### Patch Changes
+
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [5b27b96]
+  - @substrat-run/contracts@0.252.0
+
+## 0.257.0
+
+### Minor Changes
+
+- f44afc9: A child scope type may declare `accepts: ['app']`, and then host code of its parent calls it as the app itself (`getChildScope` with `actor: { kind: 'app', moduleId }`), through that module's system door in the child (K-64, #2995). Off unless declared; the child's store door still takes a person only. The public `getSystemScope` and `getSystemAttachments` refuse a child its type keeps behind the parent, as `getScope` does, so the system door is no way round the declaration; schedules, job passes and relayed calls still run in every child.
+- 22ca6c0: K-68: the staff team list and a hostname's claim are read from the directory registry — a summary row per tenant that the tenant objects will project into it (nothing projects yet, so the list stays empty and `GET /tenants` stays the staff list), and `GET /directory-registry/tenants` and `GET /directory-registry/hostnames/:hostname`, staff only and each on the access log (`listRegistryTenants`, `readHostnameClaim`).
+- cb9640e: A call from another app reaches the app's home scope when the tenant runs several installs of it, where it was refused as ambiguous (K-64, #3625); a child scope is never the instance a call or a binding reaches. A resolution that chose the home scope says how many installs it chose among (`among`). The people binding, event edges and their replay lever keep needing exactly one install.
+
+### Patch Changes
+
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [cb9640e]
+  - @substrat-run/contracts@0.251.0
+
+## 0.256.0
+
+### Minor Changes
+
+- 08d3799: K-70: a read-only census of the directory lake. `HostAdmin.directoryLakeCensus` reads the keys of the rows a prune of a data set to its window would delete, with the prune's verdict, and `GET /directory-lake/census` names each one the lake does not hold.
+- 2896605: A broker-live scope whose intent caps are lifted (B18, K-74) refuses at nothing: the 256-row and 4 MiB ceiling, and the reserve a routed connector delivery left for the module's own intents, are removed now that the drain reads pending intents in pages (#4183). Removed from the kernel: `MAX_PENDING_BROKER_LIVE_REQUESTS`, `MAX_PENDING_BROKER_LIVE_BYTES`, `BROKER_LIVE_MODULE_RESERVE_ROWS`, `BROKER_LIVE_MODULE_RESERVE_BYTES`, `PENDING_INTENT_LOAD_SQL`, `pendingIntentLoadOf`, `PendingIntentLoad`, `brokerLiveRoomRefusal`, `brokerLiveRoutedRoomRefusal` and `assertBrokerLiveRoom`. Every other scope refuses as before.
+- 91b625f: A staff admission of a version may carry the digest of the install review it was made on (`POST /verticals/:slug/versions/:id/admit` with `{ review: { digest } }`). The admission's admin-log row records it, and the control plane refuses one whose digest the version's stored rows no longer give (`install_review_stale`). An admission without one is judged as before.
+- f6146e5: A manager can list the tenants it provisioned (`GET /tenants/:tenantId/managed-tenants`), behind the `managedTenantList` option (off by default; `MANAGED_TENANT_LIST=on` in the control plane). `HostAdmin.listTenants` takes a `provisionedByTenant` filter.
+
+### Patch Changes
+
+- 7307a8e: K-70: the access log is windowed on its lake copy (owner decision 2026-12-08, #3481). `prunableDirectoryDatasets` admits it without a history-read switch (`DIRECTORY_LAKE_WINDOWED_ON_COPY`); the admin log is still never pruned on its projected copy. `DIRECTORY_LAKE_PRUNE` stays off.
+- 5c65b13: `POST /sign-in-records/adopt` records, for an app's scopes with no sign-in record, the sign-in each instance already holds (K-67): read from the instance, dry unless `apply: true`, nothing delivered.
+  `HostAdmin.beginScopeSignIn` takes `{ unrecorded: true }`: the hold is refused, and nothing cleared, while the scope has a record.
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+  - @substrat-run/contracts@0.250.0
+
+## 0.255.0
+
+### Minor Changes
+
+- 129bd24: K-67: a preview's sign-in record follows the version it serves, so an older push's delivery records nothing (#4134), and a subject erasure that names no sign-in finds the person's own: the issuer the directory records and each login the app binds to them (`/internal/people/logins`, `HostAdmin.scopeSignIn`, `personLogins`).
+- e077e27: The broker's lake receiver can ship a scope's events from the app's own script, sealed and stamped through the platform's sealer, where the uploader bound the outbox stream and the sealer (K-74). The Pipelines event sink moves into the kernel; control-plane-api re-exports it.
+  The writer splits a batch into seal calls under both of the sealer's bounds, `LAKE_SEALER_MAX_ITEMS` and `LAKE_SEALER_MAX_CHARS` (now in contracts), so a backlog of large payloads is not refused as one call.
+- 598be9e: The platform drain reads a scope's pending intents in bounded pages (#4183): `ScopeHost.listPlatformRequestPage`, `readPendingPlatformRequestPage`, a paged answer on the vertical's pending route, and `VerticalClient.listPlatformRequestPage`, which reads an older deployment's whole list as one page.
+  A row's stored bytes (`PLATFORM_REQUEST_ROW_BYTES_SQL`, which the page bound and the broker-live budget share) now count every column, its id, status, attempts and instants included, since a restored row carries them as stored.
+- 54e9ba1: `payerOf` and `payerSql` say which tenant pays for a tenant: the root of its provisioning chain (D-80). `provision-tenant` refuses a provisioner already `PAYER_ANCESTORS_MAX` (3) levels deep.
+- fafebb0: One pending platform intent by id (`ScopeHost.getPendingPlatformRequest`, `readPendingPlatformRequest`, `id=` on the vertical's pending route, `VerticalClient.getPendingPlatformRequest`). The connect doors read the request they redeem this way instead of the scope's whole pending list; an older deployment's whole list is searched as before.
+- 85d9a95: A live scope can owe its events to its app's relay (K-74): `HandOffOptions.relay`, stored as `live+relay` or `live+lake+relay`, so each event is owed the relay subscription beside the recorder and the lake. The control plane tells a scope so on its wake answer (`brokerRelay`) behind `DELIVERY_BROKER_RELAY`, off by default, and only while `SUPERVISOR_RELAY_SERVICE` is set.
+
+### Patch Changes
+
+- Updated dependencies [3d0fd7a]
+- Updated dependencies [7849297]
+- Updated dependencies [1ac9295]
+- Updated dependencies [3a30ce0]
+- Updated dependencies [677cd85]
+- Updated dependencies [129bd24]
+- Updated dependencies [67748af]
+- Updated dependencies [0e7930c]
+- Updated dependencies [e077e27]
+- Updated dependencies [598be9e]
+- Updated dependencies [9ec8648]
+- Updated dependencies [252161a]
+- Updated dependencies [e6ec6c9]
+  - @substrat-run/contracts@0.249.0
+
+## 0.254.0
+
+### Patch Changes
+
+- e10c654: The platform's delivery broker relays over the relay's hosted transport where the uploader binds it (`SUBSTRAT_BROKER_RELAY`), through `supervisorRelayRouter`, with its scope ends on the app's own host; unbound, it relays nothing, as before. A relay router's `subscribers` is now told the sending scope.
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/contracts@0.248.0
+
+## 0.253.0
+
+### Minor Changes
+
+- 2b7a4dc: A named environment has settings of its own (D-83, #3530). A person gives it a value for a setting the version it serves declares, neither a secret nor a model choice, with `substrat environment set <name> KEY=value` (`PUT /verticals/:slug/environments/:name/settings/:key`, `DELETE` or `substrat environment unset` to stop delivering it; `HostAdmin.setEnvironmentSetting`, audited with the key and never the value). It is delivered to the environment's scope at once and again on every serve, after what the app carries from production (`previewCarry`), so its own value wins, and production never sees it. `substrat environment ls` lists the keys. New in contracts: `setEnvironmentSettingBody`, `ENVIRONMENT_SETTINGS_MAX`, `ENVIRONMENT_SETTING_VALUE_MAX` and `settings` on an environment; in the kernel: `setEnvironmentSettingIn` and `APP_ENVIRONMENT_SETTINGS_COLUMNS`.
+
+### Patch Changes
+
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [5b670f6]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+  - @substrat-run/contracts@0.247.0
+
+## 0.252.1
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
+## 0.252.0
+
+### Minor Changes
+
+- 353ad2b: The pending-intent caps can give way for a broker-live app (B18, K-74), behind a switch that is off by default. New in the kernel: `intentCapsLifted`, `INTENT_CAPS_BINDING`, `INTENT_CAPS_BROKER`, `MAX_PENDING_BROKER_LIVE_REQUESTS`, `MAX_PENDING_BROKER_LIVE_BYTES`, `PENDING_INTENT_LOAD_SQL`, `pendingIntentLoadOf`, `brokerLiveRoomRefusal` and `assertBrokerLiveRoom`.
+  A scope told `live` for production's broker under `SUBSTRAT_INTENT_CAPS=broker` refuses at 256 pending rows of any kind or 4 MiB of their stored bytes, not at `MAX_PENDING_PLATFORM_REQUESTS` or `MAX_PENDING_CONNECTOR_DISPATCHES`. That ceiling keeps the drain's unpaged read within one Durable Object RPC. Shadow, off and named environments keep the 32.
+  4 MiB stored is at most 24 MiB once the vertical's pending route serializes it as JSON, which leaves room for the serialized string and the control plane's buffered body in one Worker.
+  A routed connector delivery on such a scope stops short of a reserve kept for the module's own intents (`BROKER_LIVE_MODULE_RESERVE_ROWS`, `BROKER_LIVE_MODULE_RESERVE_BYTES`, `brokerLiveRoutedRoomRefusal`), so a connector backlog still never refuses `ctx.requestPlatform`.
+  New in contracts: `MAX_PLATFORM_REQUEST_KIND_BYTES` (256). `ctx.requestPlatform` refuses a longer `kind`, in UTF-8 bytes, in every scope, as a parse failure.
+  The pure host's switch is `intentCaps: 'broker'`. `assertPlatformRequestRoom` takes an optional ceiling.
+  The broker shadow suite holds 33 intents admitted when live and refused in shadow or a named environment.
+  The uploader binds the switch for the apps `intentCapsBrokerApps` selects, never for the issuer-mail app.
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+
+## 0.251.0
+
+### Minor Changes
+
+- 88eafb3: A pasted connection credential is typed into a form the platform owns, so the app never holds it (#3374 decision (b), the write-only door, #3476). An operation calls `requestConnectCredential(ctx, { provider, fields })` from `@substrat-run/kernel` after its own check, and its worker sends the browser to `connectCredentialUrl` (re-exported from `@substrat-run/vertical-host`). The control plane's form probes and seals what the person types with the upsert relay's own core and answers with `connection.credential-stored` or `connection.credential-refused`. It runs behind a switch that is off by default (`CONNECT_CREDENTIAL_FORM=on`); off, the form stores nothing and each request is refused with its event. `openConnectCredentialForm`, `submitConnectCredentialForm` and `connectCredentialDrainHandler` are the control-plane-api half. vertical-host's `upsertConnection` deprecation note names the replacement.
+- 8d25208: D-85: a container pass is priced at Cloudflare's list price for what its instance holds, times the markup in force (100 % by default, 0 % for a preview); `containerPassCostOf` and `containerPassPriceOf` replace the placeholder `CONTAINER_PASS_RATES`. A subject erasure that ends a pass's run now closes and announces its record (`job.pass-ended`, `lost`), and a scope copy closes the records it carried without announcing them. Behind settings that are off, the control plane serves a tenant's priced passes from the lake (`GET /tenants/:tenantId/container-passes`) and a preview create restores a reaped pass-box application (#4107).
+- f650b58: Calls as the person between a team's apps, over MCP (#3360, one-model §5.6). A delegation grant may name the person's own keys (`permissions: 'own'`, `OWN_KEYS`) instead of a key list: the call may do whatever the person holds in the host, and a tool with no single leading key stays refused to it on the MCP endpoint, as to every delegation. The form reaches the MCP channel only; a peer call carries a key list. New, behind the issuer's `MCP_PERSON_EXCHANGE` setting (off by default) and the dev issuer's `personExchange` option: an app trades a person's bearer at its own MCP endpoint for a five-minute token to another app's MCP endpoint, where that app delegates to it on both the `mcp` and the `peer` channel. The token carries the MCP client the person was using, so the host holds the call to that client's policy (`AuthSubject.client`) and its history names it (`delegationStamp.client`). Kernel: `ScopeDelegation` gains `ownKeys` and `client`.
+- 9ea4990: The router can confirm a store call's proof with the scope it routes to before it signs the call (B5): `confirmStoreProof` in the kernel, `storeProofConfirmLocal` on both scope hosts, `/internal/store-proof-confirm` in vertical-host, the path admitted for the router's signature, and the router's `STORE_PROOF_CONFIRM` setting, off by default. The egress worker passes the dispatch's deployment to the router with each store call.
+
+### Patch Changes
+
+- a397e9c: An install's release notice no longer calls a move back to an older release an update. When `prod` rolls back under a serving script, `installReleaseNoticeOf` names no `update`, where it used to say the older version had been applied.
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+  - @substrat-run/contracts@0.244.0
+
+## 0.250.0
+
+### Minor Changes
+
+- feaa989: The directory records the sign-in each app instance was delivered, and the router verifies a person's token on a store call against it (K-67, #3567). Each delivery of `substrat:auth` (the configure route, a managed tenant's provision, a preview's login) records its issuer and the app's own client, never the secret, on the scope's row (`HostAdmin.recordScopeSignIn`, optional and audited, implemented by the Cloudflare host; a reap clears it). The record rides the resolved route (`RouteTarget.signIn`, and `sign_in` on a KV route entry, present only when one is recorded) to the router, which hands it to egress with the dispatch, and egress passes it back as the store call's caller. It replaces the router's own per-app setting, which is removed. Off by default: the control plane records only with `SCOPE_SIGN_IN_RECORD` set to `on` (off, a delivery of `substrat:auth` clears any record instead), nothing is backfilled, and until an instance's next delivery a store call naming a person is refused, as before. With it on, one delivery at a time holds the scope until its record (`HostAdmin.beginScopeSignIn` and `abandonScopeSignIn`, optional, over a new directory table `scope_sign_in_holds`, at most a minute): another delivery is refused with a 409 problem document meanwhile, a delivery that changes the record clears it as it begins, a held delivery is aborted after 45 s (`configureInstance` takes an optional `deadlineMs`), and for ten minutes after a hold left unreleased every delivery records null, so the directory never records an older sign-in over a newer one. New in contracts: `scopeSignIn` and the `recordScopeSignIn` admin action. The pure SQLite directory carries the two new columns and records nothing.
+
+### Patch Changes
+
+- Updated dependencies [64e5134]
+- Updated dependencies [feaa989]
+- Updated dependencies [9b11546]
+  - @substrat-run/contracts@0.243.0
+
+## 0.249.0
+
+### Minor Changes
+
+- e14e07d: A container pass's record goes to the lake (D-85, K-70), behind the pass-record switch that is off by default (`SUBSTRAT_PASS_RECORDS=on`, `passRecords` on the pure host). Each close of a pass record is announced in its own transaction by a kernel-authored `job.pass-ended` event (`jobPassEndedPayload`, frozen at schemaVersion 1: the pass, its run, app and version, runtime and instance type, start, end, duration, outcome and egress per host). The claim that takes a vanished pass's run over closes its record as `lost` at its last stamp in its transaction. The platform's pass box counts each request its container sends out on the open record, by host (`_substrat_job_pass_egress`, at most 100 hosts a pass, the rest under `*`), through the scope host's new `recordContainerPassEgress`. The kernel exports `closeJobPass`, `loseVanishedJobPasses` and `recordJobPassEgress`, which both adapters' job stores run.
+- 211a6f6: A process run that ends `done` keeps the ledger rows that name a person, and its end writes each step, approval and compensation to the outbox as `job.step-recorded` (who acted, never a step's memo; at most 32 per end, then a count of the rest), classified with the person it names, and under the trace of the call that started the run, which `ctx.jobs.start` now records on it.
+- 913465f: Process v1, behind a switch that is off by default (`processResume`, `SUBSTRAT_PROCESS_RESUME=on`): a process checks the entity it holds on resume and fails when a write its hold admitted changed it; it then undoes its steps, except an undo that could replace that write, which is left as needs action while the others run. A process that holds nothing fails once its deadline (its start plus `holdMs`) passes, and undoes its steps.
+
+### Patch Changes
+
+- 0dbdf1d: The kernel's, the contracts' and both adapters' refusals and errors say app instead of vertical and module where they said engine (D-75). A value stored or matched elsewhere keeps its words: the auto-admission note (`auto-admitted: private vertical`), which the staff gate compares with what a version stored, and a log line an operator searches for.
+- f76a56d: A process hold counts only the writes an operation keeps, so a write a rolled-back `ctx.atomic` undid neither refuses the operation nor marks the process changed. Under the resume switch, a step of a process that holds nothing is refused in its own transaction once the deadline has passed, and a parked run waits for a recorded deadline only while the switch is on.
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [f676c00]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+  - @substrat-run/contracts@0.242.0
+
+## 0.248.0
+
+### Minor Changes
+
+- ee5c6c5: A mailed connect link is asked for by writing (K-58 step 6, #3374 decision (b)). An operation calls `requestConnectLink(ctx, { provider, to, subject, message })` from `@substrat-run/kernel` after its own check, and the platform mints the link and mails it through its own sender, so the link's URL never reaches the app; it answers with `connect-link.sent` (the link's id and expiry) or `connect-link.send-refused`. The control plane runs it behind a switch that is off by default (`CONNECT_LINK_SEND=on`); off, each request is refused with its event. `mintConnectLinkUrl` and `connectLinkUrlOf` are the mint core the relay and the new handler (`connectLinkSendHandler`) share. vertical-host's `mintConnectLink` and `listConnectLinks` deprecation notes name the replacement.
+- 56ec35d: D-85: a scope can record each container pass (what it ran on, from when to when, how it ended), read back with `jobPasses`, behind a switch that is off by default (`passRecords`, `SUBSTRAT_PASS_RECORDS=on`), and a pass is priced from a dated rate whose figures are a placeholder of 0 (`containerPassPriceOf`).
+- 9a7a916: A directory object (the registry and each tenant's) can export itself (D-78). With the control plane's export switch on, each object counts its own changes, a write arms its alarm, and the alarm writes the object's tables (not the lake's data sets) to the directory backup bucket once it changed, at most once a day by default, and to a copy outside the account where an S3-compatible destination is configured. An object in a jurisdiction is not exported until a destination for it is configured. Off by default; off, an object is unchanged. The kernel exports `DIRECTORY_LAKE_DATASETS`, the tables each lake data set reads.
+- 14c8946: A directory object (the registry and each tenant's) can be restored to a point in time (D-78). Staff read an object's bookmarks and rewind it through the control plane's directory-split routes. The rewind is audited first (the new `rewindDirectoryObject` admin action), and without `force` it is held to a bookmark the object recorded within 24 hours and refused for a tenant cut over. Its answer carries the bookmark that undoes it. With the control plane's bookmark switch on, each object records a bookmark before its own schema changes; off by default.
+- eaebbfa: A named environment can be paired with an environment of another name of a target app (D-83, #3530). A person pairs it per target app with `substrat environment pair <name> <app> <env>` (`PUT /verticals/:slug/environments/:name/peer-pairs/:target`, `DELETE` to pair it by name again; `HostAdmin.setEnvironmentPeerPair`, audited), and every peer resolution then reaches that environment in place of the one of its own name. It is never production at either end and never falls back to the same-named environment. Off by default: a pairing can be made only on a control plane with `ENVIRONMENT_PAIRED_PEER_CALLS` set to `on` (`environmentPeerPairs`), and taking one away is never refused. New in contracts: `setEnvironmentPeerPairBody`, `PEER_PAIRS_PER_ENVIRONMENT_MAX`, and `peerPairs` on an environment; in the kernel: `setEnvironmentPeerPairIn`, `environmentPeerPairIn`, `APP_ENVIRONMENT_PEER_PAIRS_COLUMNS`.
+- 647fe27: A named environment whose target app has no environment of its name can be answered from recorded calls (D-83, #3530). A person gives the environment a scrubbed recording of that app's answers with `substrat environment record <name> <app> <file>` (`PUT /verticals/:slug/environments/:name/peer-recordings/:target`, `DELETE` to take it away; `HostAdmin.setEnvironmentPeerRecording`, audited without the recording; the directory scrubs what it is given whatever its `scrubbed` mark says, `scrubbedPeerRecordingOf` in the kernel). The router answers a call whose operation and input match a recorded entry exactly and dispatches nothing (a recorded input keeps each redacted value as a digest of the original, so two inputs that differed never share an answer); a call the recording does not hold, or one made for a person, is refused, and production is never called in its place. Off by default: the router answers from a recording only with `ENVIRONMENT_RECORDED_PEER_CALLS` set to `on`, and until then such a call is refused as before. New in contracts: `peerRecording`, `scrubPeerRecording`, `answerFromPeerRecording` (both now async), `scrubJsonValue`, `digestScrubJsonValue`, and `peerRecordings` on an environment.
+- fa4b20b: A scope type may name the role its owner is seated in (`ownerRole` on a scope type declaration, one of the type's own roles). Provisioning and the owner hand-over seat that role on a scope of the type, and `ownerRoleKey` stays the role for a type that names none. The registry carries it only when declared, so no permission digest moves; the permission diff, `PERMISSIONS.md` and the bump classifier show a change to it.
+- 0f46b43: The flip to `signed-only` (K-58, RFC wire-signing follow-on 7), behind the control plane's `WIRE_DOWN_CHANNEL`, off by default: a fleet walk gives `signed-only` only while the cutover counts are clean and the lists hold standby keys, an upload follows the walk, and each script needs a bundle whose scope host keeps nonces (`nonceStore` on the capability record). The readiness report reads the counts, and its `signed-only` gate is no longer advisory.
+
+### Patch Changes
+
+- e26800e: Re-check the approval key on a process's held entity when the approved operation runs. A revoked approval key stops the process and uses its existing compensation path.
+- Updated dependencies [ee5c6c5]
+- Updated dependencies [56ec35d]
+- Updated dependencies [14c8946]
+- Updated dependencies [ae00aed]
+- Updated dependencies [eaebbfa]
+- Updated dependencies [647fe27]
+- Updated dependencies [fa4b20b]
+- Updated dependencies [a960fd0]
+- Updated dependencies [0f46b43]
+  - @substrat-run/contracts@0.241.0
+
+## 0.247.0
+
+### Minor Changes
+
+- a61976d: Entity holds complete (Track C): a process declares `holds` for entities beyond the one it addresses and `admits` for the writes its lifecycle allows while it waits (`admittedIn`), and an operation addressing a held entity is refused when it changes rows without emitting.
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+  - @substrat-run/contracts@0.240.0
+
+## 0.246.0
+
+### Minor Changes
+
+- 902ac00: An outside connector's release can be uploaded, approved by a person and revoked on its exact bytes (#2614, outside-connectors.md §2). Contracts carry the release manifest and upload shape (`outsideConnectorManifest`, `outsideConnectorReleaseUpload`) and three admin actions; hosts write each step as one admin-log row (`HostAdmin.recordOutsideConnectorRelease`). The control plane names a release by the digest it takes of the bytes it received (`bundleDigestOf`, as a listed version is admitted, #3612), keeps the bytes content-addressed and hashes them again on every read, and reads a release's live approval back from the admin log on every ask, refusing when the log cannot be read. The routes answer 501 unless the control plane is given a store for the bytes (`outsideConnectorReleases`). Nothing runs a release yet.
+- 1fd6619: Module code reads the platform's profile copy of a person (K-63) with `ctx.personProfile(principal)`, read-only and scoped to the operation's own scope, through a reader each host is handed (`personProfiles` on `SqliteScopeHost` and `defineScopeDO`); the generated entry wires it to the tenant's identity directory. The profile answer also carries the person's address, kept in the same copy and removed by the same erasure.
+- 4b6ae3d: Processes: a step another person approves (`approvals`, `ctx.jobs.approve`, `pass.approval(name)`, run through the approver's door), compensations run as the app on the starter's behalf when a process fails for good (`pass.step(name, fn, retry, { compensate })`), and "needs action" for a step not safe to repeat (`repeatSafe: false`, `ctx.jobs.resolve`). A waiting process parks without spending an attempt (`JobDriveReport.waiting`). A process pass now ends `done`, waits, or fails: it no longer commits a cursor part-way, and it cannot be detached.
+- f23ca92: A scope-store call can be made for the signed-in person (K-67). Host code passes the person's access token as `onBehalf` (`getScopeStore`'s options, or `door.storeCall`); the router verifies it against the issuer the platform records for the app, signs a pseudonymous person on the store envelope's version 2 and strips the token, or refuses with `substrat.person_refused`. No issuer is recorded for any app by default, so a call with a token is refused and every other call is made as the app, as before. A host with no router in front of its store refuses a token, and a direct binding hands the driver the actor `app`. `@substrat-run/contracts/store-actor` adds `storePersonActor` and `storeSessionActorVerdict`, the rule a driver ties a session to its actor by.
+- 9c141a5: The rest of the lifecycle heal and the storage gauge can run from a tenant's own alarm (K-69, #3540). With a lifecycle retry owner, a hold its deployment has not acknowledged is handed to the owner, due now, like every other delivery the heal finds, so the heal delivers nothing itself. The storage-gauge phase takes an `owner`: it selects the scopes due as before and hands them over instead of reading them, and `takeScopeStorageReading` reads and records one scope exactly as the phase does. The tenant due-work object gains a `gauge` kind. Both stay off until the control plane's switches are set.
+- 01b36d3: Every event records the W3C trace id of the call that emitted it: a `trace_id` column on the outbox, stamped by both scope hosts from `InvokeOptions.traceId` or the request now running, lifted onto the drained event as `traceId`. The events lake writes it once its stream is recreated with the new schema and the control plane's `LAKE_EVENTS_TRACE_ID` is on (off by default). The control plane names the delivery broker's Analytics Engine dataset in each environment.
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [f23ca92]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+
+## 0.245.0
+
+### Minor Changes
+
+- 713e5a1: kernel: `runPlatformSweep` takes `servedElsewhere`, verticals whose scopes no phase of the pass reaches (#1343 phase 2).
+  adapter-sqlite: a comment on builtin re-registration no longer names the dashboard's retired catalog bootstrap.
+  contract-tests: the same comment, in the registry suite.
+  control-plane: the scheduled pass steps over a dashboard scope, whose object no script it reaches serves.
+  dashboard: the catalog writes nothing to a directory; `CATALOG` is merged into the registry rows at read.
+- e3a6b75: A listed app's named environment serves a newer major from a fresh script of its own, as production does: its data moves there once and the script it left keeps a rollback snapshot, and is deleted at a later serve once that snapshot has expired. A private app's environment still serves every version on its one script.
+- 3cfd5e1: The receiving app's broker applies the delivery policy each relayed import declares: a relayed event goes into its store under a subscription per import (attempts, backoff, order per key and dead letter), an undeclared one under the platform's policy, and the uploader writes each version's imports as `SUBSTRAT_BROKER_IMPORTS`. A relayed event carries its ordering key.
+- 443e50b: Process v0 (Track C): a declared job with `process: { holdMs }` records who started it, holds the entity its `holdFor` operation addresses, and runs each step as that person, re-checked before every step.
+- 79bc39d: The person contract gains a profile question (K-63): a dependent's door asks the master what a person it let in is called, keeps the name as the platform's profile copy beside their login rows, and removes it when the master erases the person, counting it on the erasure's receipt (`profiles`). Declared with `substrat.entry.people.profile`.
+- b5b3fdf: A version's capability record can hold the SHA-256 digests of per-deployment values for its legacy checks (`perDeployment`, Q10, #3374 decision (c)), minted with `mintDeploymentCredential` and digested with `deploymentCredentialDigest` from `@substrat-run/contracts/wire-auth`. The control plane accepts such a value on its up-call routes only for a scope the holding script serves. The fleet walk carries the digests and refuses to withdraw the lists of a script that holds them, and the readiness report stops naming that script's up-calls. A capability-record read takes `deploymentRef`, and `perDeployment: true` for only the records holding values. A person delivers the values with the staff re-wrap, `POST /verticals/:slug/rewrap`: a dry run by default, and applying it needs `versionRewrap: 'on'`. It serves a never-rebuilt version again in place with values minted for its serving script (`VerticalBundle.ownLegacyValues`, which the WfP uploader puts under its `legacyCredentialNames`). The readiness report's standing per-deployment blocker is gone, since each script is now named by its own up-calls.
+- edebe33: A version can carry a retirement date (`VerticalVersion.retiresAt`) for a version that holds back the retirement of the platform's shared credentials (#3374 decision (c), K-58 step 7). Staff set it with `HostAdmin.setVersionRetirement`, or `POST /verticals/:slug/versions/:id/retirement` while the control plane's `versionRetirement` is `on` (off by default). It must be at least 90 days out, it is never moved earlier, and each change is audited. The date is shown on the owner's version list and in the release notice of every install that runs the version (`retirement`). Nothing happens at the date.
+
+### Patch Changes
+
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [edebe33]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/contracts@0.238.0
+
+## 0.244.0
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
 ## 0.243.0
 
 ### Patch Changes

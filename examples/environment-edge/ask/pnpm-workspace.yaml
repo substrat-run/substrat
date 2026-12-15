@@ -1,0 +1,2 @@
+# Makes this directory its own root, so a push from inside this repo packs this app and not the repo.
+packages: []

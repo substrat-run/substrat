@@ -1,7 +1,7 @@
 # Dashboard
 
 *"Vercel, but for Substrat."* The **tenant-facing self-service surface** — where a customer's
-admin runs **their own** org. Sign up, get a tenant; provision apps (vertical instances) into it;
+admin runs **their own** org. Sign up, get a tenant; install apps into it;
 manage members, domains, connections, and the plan. Seeing only their own tenant, gated by
 customer sign-up, not staff SSO.
 
@@ -9,29 +9,29 @@ It is the counterpart to the [Console](/platform/console): the Console is the op
 office (all tenants, run the platform); the Dashboard is the customer's home (one tenant, run my
 org). Same platform, opposite audience and blast radius.
 
-## The bet: the Dashboard is itself a Substrat vertical
+## The bet: the Dashboard is itself a Substrat app
 
-The load-bearing decision is that the Dashboard is **built as a Substrat vertical** — the platform,
+The load-bearing decision is that the Dashboard is **built as a Substrat app** — the platform,
 dogfooded on itself — which is what makes the hard part (authorization) fall out of the kernel
 instead of being re-invented. The Vercel analogy maps almost one-to-one:
 
 | Vercel | Substrat |
 |---|---|
 | Team / account | **Tenant** |
-| Project | **Vertical instance** — "Acme HR" is a Meridian instance |
-| Deployment / version | a registered **vertical version** bound to a scope |
+| Project | **App instance** — "Acme HR" is a Meridian instance |
+| Deployment / version | a registered **app version** bound to a scope |
 | Environment | **Scope** — a tenant holds several |
 | Team members | **principals + role assignments** |
 | Domains | **hostname bindings** |
 | Integrations | **connections** (Scrive, Fortnox) |
 | "New Project from a template" | **create instance** (catalog → provision) |
 | Preview deployment | **[preview](/guide/environments-and-previews)** — a version bound to a scope with data, at its own URL |
-| Preview / staging *environment* | a **pinned preview + custom domain** — there is no `staging` channel, [only `prod`](/concepts/deploying#the-one-channel-prod) |
+| Preview / staging *environment* | a **[named environment](/guide/environments-and-previews#named-environments)**: a pinned preview with a name, serving its own version — there is no `staging` channel, [only `prod`](/concepts/deploying#the-one-channel-prod) |
 
 Concretely: a customer *is* a tenant; sign-up bootstraps that tenant, one **dashboard scope** (the
 customer's home), and the signer as its **owner**. A customer's apps are **scopes** in that same
 tenant. The dashboard scope's own operations are the account actions — every self-service affordance
-in the UI is a real vertical operation whose first line is a permission check. They fall into a
+in the UI is a real app operation whose first line is a permission check. They fall into a
 handful of groups:
 
 - **App lifecycle** — `provision-app`, `mark-app-active`, `mark-app-failed`, `list-apps`,
@@ -78,10 +78,10 @@ redirect to the team-level page, already narrowed to that app.
 
 ### Overview
 
-Real fields from the app row: the vertical, the **running version** (the version the app's scope is
+Real fields from the app row: which app it is, the **running version** (the version the app's scope is
 actually pinned to — what the router serves, not a hardcoded label), status, created-by, scope id,
 and a live activity timeline read from the app's own audit trail. A **Production** card lists one
-public URL per surface the vertical fronts (K-26), each with a copy button and a *Visit*. Beside it
+public URL per surface the app fronts (K-26), each with a copy button and a *Visit*. Beside it
 an **API card** surfaces the app's OpenAPI document (`/openapi.json`) and an *API docs* link into the
 app's [Scalar](https://scalar.com) reference — which rides the app's own session, so you sign in to
 the app first.
@@ -89,7 +89,7 @@ the app first.
 #### Owner seat {#owner-seat}
 
 Next to them sits the **Owner seat** card: whether anyone has signed in to claim this instance,
-read live from the app's own identity directory (the platform relays it through the vertical's
+read live from the app's own identity directory (the platform relays it through the app's
 `/internal/owner-seat` route). Provisioning mints the seat **empty** — the platform knows the
 principal it minted, not the login the tenant's issuer will emit — and for **15 minutes after
 provision** the first person to sign in at the app's address becomes the owner. That is the
@@ -99,23 +99,31 @@ is **unclaimed** — window open or closed — **Get claim link** mints a short-
 link, shown once with a copy button and stored nowhere on the platform: open it yourself, or send
 it to the person who should own the instance. Minting again retires the earlier link (the card
 names the outstanding one's expiry). A **claimed** seat shows its owner and offers no link — the
-vertical refuses to mint one for a seat that is no longer pending. An app whose vertical keeps no
+app refuses to mint one for a seat that is no longer pending. An app that keeps no
 owner seat says that instead of a state. An app that takes its people from another app of the
 team (a plugin, [Identity](/concepts/identity)) has no seat of its own either: the card names the
-app its people come from and offers no link, since its door would refuse one. The rule itself — the window, the claim, why a re-provision never re-opens a claimed
-seat — is on the [vertical-auth reference](/reference/vertical-auth); the two hooks a vertical
+app its people come from and offers no link, since its door would refuse one. Installing such an
+app binds it to the team's install of that app, as the install's last step (**Bind where its
+people come from**), so it keeps asking that install even after a second one is added. When the
+team has several, the install form asks which one (**People from**), and so does a resume of an
+install that stopped part-way; a binding already made is kept whatever is chosen. When the team
+has none, or the choice is left for later, the step says so and the app installs unbound: install
+the app its people come from, or choose one under the app's peers. The rule itself — the window, the claim, why a re-provision never re-opens a claimed
+seat — is on the [vertical-auth reference](/reference/vertical-auth); the two hooks an app
 wires to answer the card are in [Deploying](/guide/deploying#ship-it-substrat-push).
 
 ### Data
 
-Everything that is this scope's data, in four sections — **Tables · Schema · Previews · Export &
-import** — each keeping its own URL (`data/previews` …) the way Settings does.
+Everything that is this scope's data, in six sections — **Tables · Schema · Previews · Export &
+import · Personal data · Delivery** — each keeping its own URL (`data/previews` …) the way Settings
+does. Under a named environment, Tables and Delivery read that environment's scope, and the other
+sections say they are about production.
 
-**Tables** is a read-only browser of the app's **own** database: the vertical's tables on one side
+**Tables** is a read-only browser of the app's **own** database: the app's tables on one side
 (with the `_substrat_*` spine grouped apart), a paged view of the selected table on the other, and a
 collapsible **SQL console** for the one read-only `SELECT` the table browser can't express. Read-only
 is enforced below the seam — raw writes would bypass the event log and forge invariants — and every
-read is audited. Both read the app's data **as stored, personal data included**: the vertical's own
+read is audited. Both read the app's data **as stored, personal data included**: the app's own
 rows and the payloads of events classed as personal, which the Observability **Events** explorer
 withholds from its payload groupings. That is deliberate. They are the owning team's own query
 tools, and the same personal data sits in the domain tables anyway. Every table read and every
@@ -134,21 +142,46 @@ after the platform forks a safety preview first. Import is for a team **owner or
 (`dashboard:restore-app-data`): a restore replaces the app's data and its permission state, so a
 member, who otherwise runs the team's apps, sees Export only and is refused with a 403.
 
+**Personal data** answers a data subject's access request (GDPR Art. 15, *what do you hold about
+me*), for a team **owner or admin** (`dashboard:subject-access`). The form takes the person's id, a
+one-line reference (not their name or address) and an identity confirmation, and hands back a JSON
+package and a self-contained HTML page with no script in it. It reads through the same plan an
+erasure uses: every event keyed to the person, then the rows of each entity whose
+[`erasure`](/concepts/model#erasure) names them. Every other person in it is pseudonymized with a
+salt fresh to the package, and the package says what it is missing: an entity with
+`erasure: { mode: 'custom' }` is named as not reached, since only its hook can reach it, and
+recipients read `not-available` rather than an empty list. A scope with a platform
+[store](/concepts/scope-stores) is refused with a `501`, and a subject too large for one package
+(fifty pages of a thousand items) with a `413`, never a truncated package. Each request is an
+admin-log row carrying counts, the reference and the confirmation, never content, and names the
+member who ran it.
+
+**Delivery** shows what the app's delivery broker owes and what it gave up on. The broker is off by
+default and switched on per tenant by the platform, so for most apps this section says the app does
+not deliver through the broker yet and points at Observability › Flow. Where it is on, the queue
+lists each receiver's pending, retrying and dead counts, the oldest pending message, and whether
+the receiver is paused or slowed, then each pending delivery with the reason it waits. An owner or
+admin can **resume** a paused receiver (its next send is still a single probe) and **send now** a
+message waiting on its backoff. Below it, **Dead letter** lists the messages the broker gave up on,
+kept for 14 days: **Show message** opens one with the receiver's error, and **Resend** and
+**Discard** each confirm first and move only a dead delivery, so a repeat moves nothing. A resend also
+ends the receiver's pause, so the message does not wait it out; the next send is still one probe.
+
 ### Deployments
 
-For a customer who *builds* a vertical (not just instantiates one from the catalog), the
+For a customer who *builds* an app (not just instantiates one from the catalog), the
 **Deployments** tab is the builder-facing mirror of the staff [console](/platform/console)'s
-Verticals view — narrowed to the verticals **this workspace owns** (the ones it
-[pushed with the CLI](/guide/deploying)). Per vertical: each version's admission state, and whether
+Apps view — narrowed to the apps **this workspace owns** (the ones it
+[pushed with the CLI](/guide/deploying)). Per app: each version's admission state, and whether
 **`prod`** — the one channel ([dev/staging retired](/concepts/deploying#the-one-channel-prod)) —
 points at it. "Running" is the version this app's scope is pinned to (what the router dispatches on),
-not the vertical's prod channel — they diverge when prod moves after install. A builder self-serves
-`prod` promotion right here for an **owned, private** vertical; a **listed** vertical's prod promotion
+not the app's prod channel — they diverge when prod moves after install. A builder self-serves
+`prod` promotion right here for an **owned, private** app; a **listed** app's prod promotion
 is a platform decision (the marketplace gate). A non-production environment is not a second channel to
 promote — it is a [preview](#previews-environments) below. Every read and promotion is checked to be
-one of the caller's own verticals — the dashboard's shared-plane credential can't be turned into a
+one of the caller's own apps — the dashboard's shared-plane credential can't be turned into a
 lever on another tenant's deployment. Beside promotion, a **Bind version** action pins *this* scope to
-any admitted version of its vertical — the per-scope catch-up (and the primitive behind a canary or a
+any admitted version of its app — the per-scope catch-up (and the primitive behind a canary or a
 test environment); it carries the same *Snapshot data first* safety copy as an update.
 
 When prod points somewhere other than where this app is pinned, **Update to latest** rebinds it. Two
@@ -163,7 +196,7 @@ older, restore a preview instead.
 ### Previews & environments {#previews-environments}
 
 There are two preview surfaces, because a preview does two jobs — a **data** test copy of one install,
-and a **non-production environment** for a vertical you build.
+and a **non-production environment** for an app you build.
 
 **Per-app previews** (an install's **Data → Previews** section) are [test copies](/concepts/snapshots)
 of *that app's* data. **Create preview** forks the app's entire database into an independent copy with a
@@ -176,20 +209,26 @@ before a data import. Authorization is the same key that manages apps (`dashboar
 checked in-scope before any platform effect; the fork itself runs inside the app's own deployment, so
 [no app data crosses to the platform](/concepts/snapshots#where-the-data-goes-and-doesn-t).
 
-**Builder environments** (on the **Deployments** side, for a vertical you *push*) are the same
+**Builder environments** (on the **Deployments** side, for an app you *push*) are the same
 primitive turned outward: a preview is a version bound to a scope with data, at its own URL, and it is
 how you run every non-production environment now that [there is only a `prod`
-channel](/concepts/deploying#the-one-channel-prod). From here a builder can, for a vertical they own
+channel](/concepts/deploying#the-one-channel-prod). From here a builder can, for an app they own
 (private **or** listed — publishing widens who may *install*, not who may preview their own code):
 
-- **Create a preview** of any pushed version — a fork of prod, or an `--empty` clean room for a
-  vertical with no prod scope yet. The [PR-preview CI](/guide/deploying#deploy-from-ci) creates and
-  updates these automatically; the list mirrors what the [`substrat preview`](/reference/cli#preview)
-  CLI shows.
+- **Create a preview** of any pushed version — a fork of prod, or an `--empty` clean room for an
+  app with no prod scope yet. The [PR-preview CI](/guide/deploying#deploy-from-ci) creates and
+  updates these for a pull request that asks for one (the `preview` label, or the **Build preview**
+  link it comments), or for every pull request when the workflow says `previews: 'every-pr'`; the
+  list mirrors what the [`substrat preview`](/reference/cli#preview) CLI shows.
 - **Pin a preview** (no expiry) and **attach a custom domain** to it — turning it into a long-lived
-  **test environment** at a stable address like `crm-test.ahero.se`. The domain binds to the scope
-  (Settings → Domains works on a preview scope too), and a merge-to-main job rebinds that scope to the
-  head of `main` so the environment always runs the latest code.
+  **test environment** at a stable address like `test.app.example.com`. The domain binds to the scope
+  (Settings → Domains works on a preview scope too), and a merge-to-main job serves the head of
+  `main` on it so the environment always runs the latest code.
+- **Switch environments.** A pinned preview named an environment (`substrat environment add`)
+  appears after Production in the app's environment switcher, with the version it serves, its
+  tables, its delivery broker's dead letters and its logs. The selected environment stays in the
+  URL across the tabs, every existing link still opens Production, and a section that only reads
+  Production says so.
 
 The full workflow — sticky-per-PR + per-build URLs, the pinned test environment, canary rollout, and
 the release candidate — is [Environments & previews](/guide/environments-and-previews).
@@ -201,26 +240,35 @@ its own URL (`settings/environment` …) so deep links survive:
 
 - **General** — rename the app, read its kind, and the danger zone (deleting an app takes it offline and
   deletes its data, along with every snapshot and test environment copied from it; a backup is taken
-  first where the platform has a backup store, and the audit history is retained). It also carries the **Identity** card: the
+  first where the platform has a backup store, and the audit history is retained; where that backup would not
+  hold all the data, the data is kept, and the dashboard says why and whom to ask). It also carries the **Identity** card: the
   `substrat:auth` choice made at install (which issuer the app trusts), readable and editable after
   the fact — the client secret is write-only.
 - **Environment** — the former *Env* tab. Not a free-form key/value editor, but a form **generated
-  from the vertical's declared [`envSpec`](/concepts/modules#declared-environment-envspec)**: each
+  from the app's declared [`envSpec`](/concepts/modules#declared-environment-envspec)**: each
   field carries the manifest's label, description, placeholder, and `required`/`secret` flags. The
   spec is read from the **registry** (where `registerVertical` stored it), so a pushed builder
-  vertical gets a config form exactly like a builtin, without the dashboard bundling its code. Values
+  app gets a config form exactly like a builtin, without the dashboard bundling its code. Values
   are per app; secret values are **write-only** — masked, never returned by the API, left blank to
-  keep. Delivery follows the app's shape: a hosted vertical reads its per-tenant config at runtime
+  keep. Delivery follows the app's shape: a hosted app reads its per-tenant config at runtime
   rather than through per-app worker secrets.
 - **Domains** — custom-hostname binding (K-26 multi-surface). One scope can front several surfaces,
-  and the hostname decides which surface the vertical serves. A **platform** hostname is minted from
+  and the hostname decides which surface the app serves. A **platform** hostname is minted from
   the app's label and is live immediately (it rides the wildcard cert); a **custom** domain lands
   `pending` and walks DNS validation + certificate issuance, going live only when `active`. The
   default hostname can't be removed here — deleting the app retires it. Backed by
   `dashboard/bind-app-hostname` / `unbind-app-hostname`.
-- **Integrations** — third-party **connections** (Scrive, Fortnox), begun with
-  `dashboard/begin-connection` and its signed OAuth handshake.
-- **Permissions** — the **declared** permission surface of the version this app runs — keys,
+- **Integrations** — third-party **[connections](/connectors/)** the app uses, begun with
+  `dashboard/begin-connection` and its signed handshake, and the connectors the app itself
+  declares. Where an app takes payments, *Use for checkouts* chooses which connected account its
+  checkouts go through. The app's [mail-in address](/connectors/mail-in) is here too, with its
+  counts: an owner or admin can get one, replace it, turn it off and set who may send.
+- **Members** — who works in this installed app: invite, move between its roles, and remove. Every
+  change is bounded in the app by what the signed-in person holds there, so a teammate who holds
+  nothing in it sees the list and changes nothing. The owner of record moves by handing the
+  [owner seat](#owner-seat) over, not here.
+- **Permissions** — a **Send email** switch (whether the app may send transactional mail through
+  Substrat, for every installation of it, set by the team that owns the app), then the **declared** permission surface of the version this app runs — keys,
   roles, and entity-grant shapes — read live from the manifest registry, plus the
   version-to-version diff when an update is available. It only displays: approving a widened role
   is the [permission-diff checkpoint](/concepts/permissions), and it happens when you press
@@ -238,8 +286,7 @@ its own URL (`settings/environment` …) so deep links survive:
 ## Billing: what the team has used {#billing}
 
 **Billing** in the left menu shows what the team has used over its last **30 closed UTC days**
-(today is not included). It meters usage and does not charge for it: the page says nothing here
-is charged yet, and carries no prices or payments. It is for a team **owner or admin**; anyone else
+(today is not included), at the platform's price. Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged. It is for a team **owner or admin**; anyone else
 sees "Ask a team owner or admin to view usage", as does a caller the platform refuses.
 
 At the top, a summary of four figures: **Requests** (estimated from sampled router datapoints,
@@ -314,7 +361,7 @@ The state machine shows observed time in each state, but has no declared per-sta
 target or target comparison. A single static wall-clock number would misstate the existing
 service-level targets: they vary by desk and priority, can count business hours, and pause
 while a conversation is snoozed. Add an optional state target to the lifecycle contract only
-when a vertical needs a static wall-clock dwell target and names what to compare against it
+when an app needs a static wall-clock dwell target and names what to compare against it
 (for example, completed stays' p90 or each instance still in the state).
 
 An edge shows counts by operation and actor kind, but no p95 operation duration. The outbox

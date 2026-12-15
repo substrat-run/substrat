@@ -33,7 +33,7 @@ export const routeKvKey = (hostname: string): string => `${PREFIX}h/${hostname}`
 /** The KV key of a vertical's serving policy. A slug may itself hold a `/` (`<tenant>/<slug>`). */
 export const servingPolicyKvKey = (slug: string): string => `${PREFIX}v/${slug}`;
 
-/** The four facts a peer-call answer is keyed by, as the router has them from the dispatch. */
+/** The facts a peer-call answer is keyed by: the caller's, as the router has them from the dispatch, and what the call names. */
 export interface PeerCallKey {
   tenantId: string;
   callerScopeId: string;
@@ -41,15 +41,18 @@ export interface PeerCallKey {
   callerVertical: string;
   /** The target as the call names it. */
   vertical: string;
+  /** D-96: the scope the call names; absent for a call that names none. */
+  scopeId?: string;
 }
 
 /**
- * `<tenant>/<caller scope>/<caller vertical>/<target>`. A vertical may hold a `/` (`<tenant>/<slug>`),
+ * `<tenant>/<caller scope>/<caller vertical>/<target>`, and `/<scope>` after it for a call that names
+ * one (D-96), which is another answer than the same call without it. A vertical may hold a `/` (`<tenant>/<slug>`),
  * so the two names are percent-encoded; ids never need it. The tenant comes first, so every answer
  * of one tenant is one key range: what the publisher's triggers re-dirty when the tenant changes.
  */
 export const peerCallKeyPart = (k: PeerCallKey): string =>
-  `${k.tenantId}/${k.callerScopeId}/${encodeURIComponent(k.callerVertical)}/${encodeURIComponent(k.vertical)}`;
+  `${k.tenantId}/${k.callerScopeId}/${encodeURIComponent(k.callerVertical)}/${encodeURIComponent(k.vertical)}${k.scopeId === undefined ? '' : `/${k.scopeId}`}`;
 /** The KV key of one peer-call answer (#3395 follow-up). */
 export const peerCallKvKey = (k: PeerCallKey): string => `${PREFIX}c/${peerCallKeyPart(k)}`;
 
@@ -58,6 +61,12 @@ export interface PolicyFields {
   outbound_json: string | null;
   calls_json: string | null;
   scope_stores_json: string | null;
+  /**
+   * D-86: the version's public read as JSON text. Present only when the version declares one, so an
+   * entry for a version without one (and every entry published before the field) is the same JSON it
+   * always was, and nothing republishes for it. Absent reads as none.
+   */
+  public_read_json?: string;
 }
 
 /** `v/<slug>`: what the vertical's stable serving script runs. */
@@ -74,6 +83,10 @@ export interface ServingPolicyEntry extends PolicyFields {
   earlier?: ({ serving_ref: string } & PolicyFields)[];
 }
 
+/** A policy's public read, as the member it rides in (D-86): left out when there is none. */
+export const publicReadOf = (p: { public_read_json?: string | null }): { public_read_json?: string } =>
+  typeof p.public_read_json === 'string' ? { public_read_json: p.public_read_json } : {};
+
 /**
  * The policy a dispatch to `ref` runs under, from its vertical's serving policy (K-65): the current
  * major's on its own script, an earlier major's on that major's script, and on any other script
@@ -81,11 +94,12 @@ export interface ServingPolicyEntry extends PolicyFields {
  */
 export function servingPolicyFor(serving: ServingPolicyEntry, ref: string): PolicyFields {
   if (ref === serving.serving_ref) {
-    return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: serving.scope_stores_json };
+    return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: serving.scope_stores_json, ...publicReadOf(serving) };
   }
   const earlier = serving.earlier?.find((m) => m.serving_ref === ref);
-  if (earlier) return { outbound_json: earlier.outbound_json, calls_json: earlier.calls_json, scope_stores_json: earlier.scope_stores_json };
-  return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: null };
+  if (earlier) return { outbound_json: earlier.outbound_json, calls_json: earlier.calls_json, scope_stores_json: earlier.scope_stores_json, ...publicReadOf(earlier) };
+  // A fork kept on its copy's script runs the current version, as its outbound hosts say (D-86).
+  return { outbound_json: serving.outbound_json, calls_json: serving.calls_json, scope_stores_json: null, ...publicReadOf(serving) };
 }
 
 /**
@@ -112,6 +126,18 @@ export interface RouteEntry {
   region: string | null;
   primary: boolean;
   scope_hostnames: string[];
+  /**
+   * K-67: the sign-in recorded for the scope, which a person's token on a store call is verified
+   * against. Present only when one is recorded, so a route with none publishes the entry it always
+   * did, and an entry published before the field reads as none.
+   */
+  sign_in?: { issuer: string; client_id: string };
+  /**
+   * D-88: when the tenant's serving hold lapses. Present only while one is written, so a route that
+   * is not held publishes the entry it always did, and an entry published before the field reads as
+   * none.
+   */
+  held_until?: string;
   /**
    * Where the dispatch goes and whose policy it runs under:
    * - `serving`: the scope's data lives in a stable serving script (`scopes.serving_ref`). The
@@ -142,6 +168,10 @@ export interface PeerCallEntry {
   peer: true;
   /** The directory's slug for the caller's tenant (#2252). */
   caller_tenant_slug: string | null;
+  /** D-88: when the tenant's serving hold lapses. Present only while one is written, as a route's `held_until`. */
+  caller_held_until?: string;
+  /** D-96: the registry says one owner holds the caller's app and the target's. Present only when it does. */
+  one_owner?: true;
   target: {
     scope_id: string;
     tenant_id: string;
@@ -180,7 +210,7 @@ export function assembleRouteRow(
     }
   } else if (d.kind === 'version') {
     deployment_ref = d.ref;
-    policy = { outbound_json: d.outbound_json, calls_json: d.calls_json, scope_stores_json: d.scope_stores_json };
+    policy = { outbound_json: d.outbound_json, calls_json: d.calls_json, scope_stores_json: d.scope_stores_json, ...publicReadOf(d) };
   } else {
     deployment_ref = null;
     policy = NULL_POLICY;
@@ -195,6 +225,9 @@ export function assembleRouteRow(
     ...policy,
     primary: route.primary,
     scope_hostnames: route.scope_hostnames,
+    sign_in_issuer: route.sign_in?.issuer ?? null,
+    sign_in_client_id: route.sign_in?.client_id ?? null,
+    serving_held_until: route.held_until ?? null,
   };
 }
 
@@ -217,9 +250,14 @@ export function assemblePeerCallRow(
     policy = { outbound_json: d.outbound_json, calls_json: d.calls_json };
   }
   return {
-    caller: { state: 'ok', status: 'active', tenantSlug: entry.caller_tenant_slug },
+    caller: {
+      state: 'ok', status: 'active', tenantSlug: entry.caller_tenant_slug,
+      ...(entry.caller_held_until ? { heldUntil: entry.caller_held_until } : {}),
+    },
     outcome: 'resolved',
     count: 0,
+    // Only `true` widens a person's call: any other value in an entry is no answer.
+    ...(entry.one_owner === true ? { oneOwner: true as const } : {}),
     target: {
       scope_id: entry.target.scope_id,
       tenant_id: entry.target.tenant_id,

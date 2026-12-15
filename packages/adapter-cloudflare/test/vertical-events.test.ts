@@ -548,7 +548,7 @@ describe('a producer deployment that predates the cross-vertical routes (#1705 P
   for (const era of ['routes-predate', 'host-predates'] as const) {
     it(`${era} consumer: import-state and import-events answer 501, naming the redeploy`, async () => {
       const old = deployment(env.BOARD_SCOPE, boardImportMod, BOARD_OWNER, era);
-      const said = era === 'routes-predate' ? /predates cross-vertical events/ : /cannot import events.*redeploy it/;
+      const said = era === 'routes-predate' ? /predates cross-app events/ : /cannot import events.*redeploy it/;
       const batch = {
         source: { vertical: CRM_VERTICAL, scopeId: p },
         after: null,
@@ -572,7 +572,7 @@ describe('a producer deployment that predates the cross-vertical routes (#1705 P
     // is true, because the route never ran. Never a move reported as made.
     it(`${era} consumer: import-cursor answers 501, and the watermark holds`, async () => {
       const old = deployment(env.BOARD_SCOPE, boardImportMod, BOARD_OWNER, era);
-      const said = era === 'routes-predate' ? /predates cross-vertical events/ : /cannot move an import watermark.*redeploy it/;
+      const said = era === 'routes-predate' ? /predates cross-app events/ : /cannot move an import watermark.*redeploy it/;
       const before = (await board.client.importState({ tenantId: t, scopeId: c })).cursors;
       const e = (await old.client
         .importCursorMove({
@@ -831,6 +831,56 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     await windowOver(stub);
     await runDurableObjectAlarm(stub);
     expect(await askedFor(s)).toEqual([`asked:${s}=events,intents`, `asked:${s}=events`]);
+  });
+
+  it.each(['leaves work', 'throws'])('K-74: a pass that %s is come back for by the object itself, later each time, until nothing is left', async (how) => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_ALARM, t, s);
+    const note = (l: string) => (env.KICK_LOG.get(env.KICK_LOG.idFromName('log')) as unknown as { record(l: string): Promise<void> }).record(l);
+    const later = () => runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ later?: { at: number; returns: number } }>('state'))?.later);
+    const reach = (n: number) => vi.waitFor(async () => expect(await passesFor(s)).toHaveLength(n));
+    if (how === 'throws') await note(`throws:${s}`);
+    await (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['waiting']);
+    await runDurableObjectAlarm(stub);
+    await reach(1);
+    const first = (await later())!;
+    expect(first.returns).toBe(0);
+    // The window's end runs nothing: it arms the alarm for the return.
+    await windowOver(stub);
+    await runDurableObjectAlarm(stub);
+    expect(await passesFor(s)).toHaveLength(1);
+    expect((await storageOf(stub)).alarm).toBe(first.at);
+    // Nor does another kick bring it forward or start it over: its pass runs, and the return stays.
+    await (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['waiting']);
+    await runDurableObjectAlarm(stub);
+    await reach(2);
+    expect(await later()).toEqual(first);
+
+    const returnNow = async () => {
+      await runInDurableObject(stub, async (_i, state) => {
+        const now = (await state.storage.get<{ later: { at: number } }>('state'))!;
+        await state.storage.put('state', { ...now, lastStartedAt: 0, later: { ...now.later, at: Date.now() - 1 } });
+      });
+      await runDurableObjectAlarm(stub);
+    };
+    const before = Date.now();
+    await returnNow();
+    const second = (await later())!;
+    expect(second.returns).toBe(1);
+    expect(second.at).toBeGreaterThanOrEqual(before + 900_000);
+
+    // A kick for other work does not hold up a return that is due: one pass does both.
+    await (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['events']);
+    await returnNow();
+    expect((await later())!.returns).toBe(2);
+
+    await note(`settled:${s}`);
+    await returnNow();
+    expect(await askedFor(s)).toEqual(['waiting', 'waiting', 'waiting', 'events,waiting', 'waiting'].map((w) => `asked:${s}=${w}`));
+    await windowOver(stub);
+    await runDurableObjectAlarm(stub);
+    expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
   });
 
   it('two producers do not coalesce with each other', async () => {
@@ -1323,7 +1373,7 @@ describe('the operator’s capability revoke reaches the deployment serving the 
     const refused = await old.admin.revokeCapability(staff, t, s, link.id).catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(ControlPlaneError);
     expect((refused as ControlPlaneError).status).toBe(501);
-    expect(String((refused as Error).message)).toMatch(/redeploy the vertical/);
+    expect(String((refused as Error).message)).toMatch(/redeploy the app/);
     expect(await phasesOf(link.id)).toEqual(['intent', 'refused']);
     expect(await exchange(s, link.secret)).toMatchObject({ kind: 'session' });
   });

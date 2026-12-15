@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, platformActorId, SOCIAL_RELAY_SELF_PATH, tenantId, WIRE_UP_CALLS } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, PLATFORM_PASSES_MODULE, platformActorId, SOCIAL_RELAY_SELF_PATH, tenantId, WIRE_UP_CALLS } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import {
   WIRE_AUDIENCE_VAR,
@@ -12,9 +12,10 @@ import {
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
+  WIRE_ENVELOPE_MIN_VAR,
   wireStateOf,
 } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, WIRE_NONCE_TABLE_NAMES } from '@substrat-run/kernel';
 import {
   createWfpUploader,
   deploymentRefFor,
@@ -22,7 +23,7 @@ import {
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
 } from '../src/index.js';
-import { wireKeysRolloutOf, wireSettingsRefusal, wireUpCallsOf, wireUploadFor, type WireUploadSettings } from '../src/wire-upload.js';
+import { wireKeysRolloutOf, wireSettingsRefusal, wireUpCallsOf, wireUploadFor, WIRE_UPLOAD_WARNINGS, type WireUploadSettings } from '../src/wire-upload.js';
 import { withPlatformEntry } from '../src/platform-entry.js';
 import { heldManifest } from './held-manifest.js';
 
@@ -48,8 +49,8 @@ describe('wireKeysRolloutOf: the rollout setting’s one reading', () => {
   });
 
   it.each([
-    ['a second vertical', 'canary:todo,meridian', /one vertical/],
-    ['two separated by a space', 'canary:todo meridian', /one vertical/],
+    ['a second vertical', 'canary:todo,meridian', /one app/],
+    ['two separated by a space', 'canary:todo meridian', /one app/],
     ['no vertical', 'canary:', /registry slug/],
     ['a name the registry never gives', 'canary:Todo', /registry slug/],
     ['an unknown word', 'on', /`off`, `canary:<vertical>` or `fleet`/],
@@ -201,6 +202,17 @@ describe('the uploader gives the deployments the rollout names their lists, audi
     }
   });
 
+  it('a push answers with a warning for a bundle older than the settings ask: its drain on the shared credential under the drain door, and no nonce store where the wire is live', async () => {
+    const tenant = await tenantOf('wire-old-bundle');
+    const older = "export default {}; fetch('/internal/drain-scope')";
+    const current = `export default {}; env.SUBSTRAT_SCOPE_PROMPTS.fetch('/internal/drain-scope'); claimWireNonceLocal; '${WIRE_NONCE_TABLE_NAMES[0]}'`;
+    const warningsOf = async (settings: WireUploadSettings | null, source: string) => ((await push(appWith(settings), tenant, source)) as { warnings?: string[] }).warnings;
+    expect(await warningsOf({ ...fleet(), scopePrompts: true }, older)).toEqual([WIRE_UPLOAD_WARNINGS.drainPrompt, WIRE_UPLOAD_WARNINGS.nonceStore]);
+    expect(await warningsOf({ ...fleet(), scopePrompts: true }, current)).toBeUndefined();
+    // Neither asked for: no door given, and no lists, so the wire is not live for the script.
+    expect(await warningsOf(null, older)).toBeUndefined();
+  });
+
   it('off, unset or left out: no upload carries anything, the bindings are the ones sent with no setting at all, and each records that it gave nothing', async () => {
     const sent: Record<string, unknown[]> = {};
     // Whole binding objects, the version's own id and the vertical's slug aside (#3316): the values
@@ -219,7 +231,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
       const records = await recordsOf(verticalSlug);
       for (const script of scripts) {
         expect(records[script]?.record, `${name} ${script}`).toEqual({
-          envelope: WIRE_ENVELOPE_VERSION, entrySkipped: null, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured', upCalls: [],
+          envelope: WIRE_ENVELOPE_VERSION, streamMarker: 1, mcpLineCaller: 1, entrySkipped: null, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured', upCalls: [],
         });
       }
     }
@@ -307,7 +319,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
     expect(Object.keys(wireOf(deploymentRefFor(verticalSlug, id)))).toEqual([]);
     expect(Object.values(await recordsOf(verticalSlug)).map((r) => r.record.withheld)).toEqual(['rollout-refused']);
     expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
-      expect.objectContaining({ substrat: 'wire-upload', vertical: verticalSlug, withheld: 'rollout-refused', reason: 'a canary names one vertical' }),
+      expect.objectContaining({ substrat: 'wire-upload', vertical: verticalSlug, withheld: 'rollout-refused', reason: 'a canary names one app' }),
     );
   });
 
@@ -434,6 +446,18 @@ describe('wireUploadFor: every setting gives `dual` or nothing', () => {
       }
     }
   });
+
+  it('`WIRE_ENVELOPE_MIN` of exactly `2` adds the refusal of version 1 beside the lists, and only where lists are given', async () => {
+    const [r, p] = await Promise.all([generateScopeStoreKeyPair(), generateScopeStoreKeyPair()]);
+    const bundle = { entry: 'worker.js', modules: [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }] };
+    const lists = { routerKeys: r.publicKey, platformKeys: p.publicKey };
+    const minOf = async (settings: WireUploadSettings, vertical = 'todo') =>
+      (await wireUploadFor(settings, { vertical, deploymentRef: 'todo-serving', bundle })).bindings.find((b) => b.name === WIRE_ENVELOPE_MIN_VAR)?.text;
+    expect(await minOf({ rollout: 'fleet', ...lists, envelopeMin: ' 2 ' })).toBe('2');
+    for (const envelopeMin of [undefined, '', '1', 'on']) expect(await minOf({ rollout: 'fleet', ...lists, envelopeMin }), `${envelopeMin}`).toBeUndefined();
+    expect(await minOf({ rollout: 'canary:todo', ...lists, envelopeMin: '2' }, 'other')).toBeUndefined();
+    expect(await minOf({ rollout: 'off', ...lists, envelopeMin: '2' })).toBeUndefined();
+  });
 });
 
 describe('wireUpCallsOf: the up-calls a bundle can make with the shared credential, read from what is uploaded', () => {
@@ -445,6 +469,8 @@ describe('wireUpCallsOf: the up-calls a bundle can make with the shared credenti
     // A path matches whole: the bindings read is not the bind write, nor the list a connect link's mint.
     ['a path is matched whole, never as the prefix of a longer one', [js('worker.js', "f('/internal/connections/bindings'); f('/internal/connections/connect-links/list')")], ['synchronous-read']],
     ['a module that is not a script is not read', [js('worker.js', 'export default {}'), js('notes.txt', '/internal/drain-scope', 'text/plain'), js('data.bin', '/internal/mail-in/address', 'application/octet-stream')], []],
+    // D-85: the passes module publishes each pass's source as text, and a pass runs in a container that reaches only its door.
+    ['the container passes module is not read, though its passes carry the contracts’ paths', [js('worker.js', 'export default {}'), js(PLATFORM_PASSES_MODULE, "export const jobs = { t: { source: \"f('/internal/drain-scope'); f('/internal/email/send')\" } }")], []],
   ])('%s', (_, modules, expected) => {
     expect(wireUpCallsOf(modules)).toEqual(expected);
   });
@@ -453,6 +479,10 @@ describe('wireUpCallsOf: the up-calls a bundle can make with the shared credenti
     const bundle = { entry: 'worker.js', modules: [js('worker.js', 'export default {}')] };
     expect(wireUpCallsOf(withPlatformEntry(bundle).modules)).toEqual([]);
     expect(wireUpCallsOf(withPlatformEntry({ ...bundle, supplySweeper: true }).modules)).toEqual(['drain-prompt']);
+    // #3374: given the drain door, the supplied sweeper asks over it. A vertical's own kernel from before the door still calls up.
+    expect(wireUpCallsOf(withPlatformEntry({ ...bundle, supplySweeper: true }).modules, true)).toEqual([]);
+    const older = { entry: 'worker.js', modules: [js('worker.js', "export default {}; fetch('/internal/drain-scope')")] };
+    expect(wireUpCallsOf(withPlatformEntry({ ...older, supplySweeper: true }).modules, true)).toEqual(['drain-prompt']);
   });
 
   it('the self-heal path is the social relay’s own constant', () => {

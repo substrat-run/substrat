@@ -7,10 +7,10 @@ documentation and is honest about what it cost. Tenant one is Substrat itself �
 
 ## Overview
 
-ticket0 is the demo with a **public surface**. Every other vertical begins at a login; this one
+ticket0 is the demo with a **public surface**. Every other app begins at a login; this one
 begins with a stranger in a chat bubble on somebody else's page. It proves:
 
-- **An unauthenticated surface on a vertical, without a hole in it.** Four widget routes —
+- **An unauthenticated surface on an app, without a hole in it.** Four widget routes —
   open a session, post a message, read the thread, and *Talk to a human*
   (`POST /sessions/:sessionId/handoff`, which records the request and tells the desk in one
   transaction) — run with no principal. A visitor is confined
@@ -46,7 +46,7 @@ begins with a stranger in a chat bubble on somebody else's page. It proves:
   (its owner, or a curator for a shared one) can restore it or delete it for good, and after
   that the desk deletes it. While it is in the trash it is gone from the library, the picker
   and every send, and it keeps its title, so a new reply cannot take that title until the old
-  one is restored or deleted. A reply's title and body never ride an event. Like every vertical-owned table,
+  one is restored or deleted. A reply's title and body never ride an event. Like every app-owned table,
   though, the stored reply is outside subject erasure until the module hook that would reach
   it exists ([#2068](https://github.com/substrat-run/substrat/issues/2068)). So a canned
   answer uses placeholders, not a customer's details.
@@ -59,7 +59,7 @@ begins with a stranger in a chat bubble on somebody else's page. It proves:
 | | |
 |---|---|
 | **Package** | `@substrat-run/demo-ticket0` |
-| **Engines composed** | [`metering`](/engines/metering/) — the concept also names `invites`, but staff join through the platform's own identity invites, so no invites engine is composed |
+| **Published modules composed** | [`metering`](/engines/metering/) — the concept also names `invites`, but staff join through the platform's own identity invites, so no invites module is composed |
 | **Own tables** | `ticket0_conversations` · `ticket0_messages` · `ticket0_contacts` · `ticket0_conversation_tags` · `ticket0_csat` · `ticket0_ai_turns` · `ticket0_usage_rates` · `ticket0_kb_sources` · `ticket0_kb_articles` · `ticket0_saved_replies` · `ticket0_saved_reply_folders` · `ticket0_agent_profiles` · `ticket0_notifications` · `ticket0_desk_settings` · `ticket0_widget_sessions` · `ticket0_widget_openings` · `ticket0_signups` |
 | **Roles** | `desk-admin` · `agent` · `customer` — plus six service roles: `assistant`, `assistant-autonomous`, `relay` (email in and out), `widget`, `signup` (holds `signup:submit` alone — the public signup form and its confirm/unsubscribe tokens) and `ingest` (holds `kb:refresh` alone — the principal a docs refresh hook runs as); a customer reaches their own conversation through an entity-narrowed `conversation:read-own` |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/ticket0/PERMISSIONS.md) — 22 keys · 2 modules · 9 roles |

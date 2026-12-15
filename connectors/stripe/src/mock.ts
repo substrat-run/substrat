@@ -33,10 +33,14 @@ export interface StripeMockOptions {
   checkoutAllowed?: boolean;
   /** False: the key is a restricted key without Webhook Endpoints write. */
   webhooksAllowed?: boolean;
+  /** False: the key is a restricted key without Customers read, as a shop's is. */
+  customerReadable?: boolean;
   /** Answer the first N requests with 429. */
   rateLimitFirst?: number;
   /** The mock's clock, in ms; `Date.now` by default. */
   now?: () => number;
+  /** False: the account never saved its customer portal settings, so Stripe opens no portal. */
+  portalConfigured?: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -73,12 +77,24 @@ function decodeForm(body: string): Map<string, string> {
   return out;
 }
 
+/** A POST's `metadata[…]` pairs. */
+function metadataOf(form: Map<string, string>): Record<string, string> {
+  const metadata: Record<string, string> = {};
+  for (const [k, v] of form) {
+    const m = /^metadata\[(.+)\]$/.exec(k);
+    if (m) metadata[m[1]!] = v;
+  }
+  return metadata;
+}
+
 interface MockSession {
   id: string;
+  mode: 'payment' | 'setup';
+  customer: string | null;
   status: 'open' | 'complete' | 'expired';
   payment_status: 'paid' | 'unpaid' | 'no_payment_required';
-  amount_total: number;
-  currency: string;
+  amount_total: number | null;
+  currency: string | null;
   client_reference_id: string | null;
   customer_email: string | null;
   created: number;
@@ -88,12 +104,35 @@ interface MockSession {
   intent: { id: string; status: string; charge: { id: string; created: number } | null };
 }
 
+interface MockInvoice {
+  id: string;
+  customer: string;
+  status: string;
+  amountDue: number;
+  currency: string;
+  collection: string;
+  autoAdvance: boolean;
+  metadata: Record<string, string>;
+  items: string[];
+}
+
 export class StripeMock {
   private key: string;
   readonly accountId: string;
   readonly requests: string[] = [];
   readonly sessions = new Map<string, MockSession>();
+  readonly customers = new Map<string, { id: string; email: string | null; metadata: Record<string, string>; defaultPaymentMethod: string | null; deleted: boolean }>();
+  readonly paymentMethods = new Map<string, { id: string; customer: string | null; created: number; card: { brand: string; last4: string; exp_month: number; exp_year: number } }>();
   readonly events = new Map<string, Json>();
+  readonly invoiceItems = new Map<string, { id: string; customer: string; amount: number; currency: string; description: string | null; metadata: Record<string, string>; invoice: string | null }>();
+  readonly invoices = new Map<string, MockInvoice>();
+  /** Forget every idempotency key, as Stripe does a day after a key was first used. */
+  expireIdempotencyKeys(): void {
+    this.idempotency.clear();
+  }
+
+  /** The next this many invoice finalizations fail as a 500, as a Stripe outage would. */
+  failInvoiceFinalizes = 0;
   readonly endpoints: { id: string; url: string; secret: string; enabledEvents: string[]; apiVersion: string | null }[] = [];
   private readonly options: StripeMockOptions;
   private readonly idempotency = new Map<string, { body: string; answer: MockResponse }>();
@@ -214,6 +253,35 @@ export class StripeMock {
       const expands = query.split('&').filter((p) => p.startsWith('expand')).map((p) => decodeURIComponent(p.split('=')[1] ?? ''));
       return respond(200, this.render(session, expands.includes('payment_intent') && expands.includes('payment_intent.latest_charge')));
     }
+    m = /^\/v1\/customers\/([^/]+)$/.exec(path);
+    if (m) {
+      if (this.options.customerReadable === false) return this.forbidden('rak_customer_read');
+      const customer = this.customers.get(decodeURIComponent(m[1]!));
+      if (!customer) return stripeError(404, `No such customer: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+      return respond(200, this.renderCustomer(customer));
+    }
+    if (path === '/v1/payment_methods') {
+      const pairs = new Map(query.split('&').filter(Boolean).map((p) => { const at = p.indexOf('='); return [decodeURIComponent(p.slice(0, at)), decodeURIComponent(p.slice(at + 1))] as const; }));
+      const params = { get: (k: string) => pairs.get(k) ?? null };
+      if (params.get('type') !== 'card' || !params.get('customer')) return stripeError(400, 'the connector lists one customer’s cards');
+      const data = [...this.paymentMethods.values()]
+        .filter((pm) => pm.customer === params.get('customer'))
+        .sort((a, b) => b.created - a.created)
+        .map((pm) => ({ id: pm.id, object: 'payment_method', type: 'card', created: pm.created, customer: pm.customer, card: pm.card }));
+      return respond(200, { object: 'list', data, has_more: false });
+    }
+    m = /^\/v1\/invoices\/([^/]+)$/.exec(path);
+    if (m) {
+      const invoice = this.invoices.get(decodeURIComponent(m[1]!));
+      return invoice ? respond(200, this.renderInvoice(invoice)) : stripeError(404, `No such invoice: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+    }
+    m = /^\/v1\/invoices\/([^/]+)\/lines$/.exec(path);
+    if (m) {
+      const invoice = this.invoices.get(decodeURIComponent(m[1]!));
+      if (!invoice) return stripeError(404, `No such invoice: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+      const data = invoice.items.map((id) => this.invoiceItems.get(id)!).map((i) => ({ id: `il_${i.id}`, object: 'line_item', amount: i.amount, currency: i.currency, metadata: i.metadata }));
+      return respond(200, { object: 'list', data, has_more: false });
+    }
     m = /^\/v1\/events\/([^/]+)$/.exec(path);
     if (m) {
       const event = this.events.get(decodeURIComponent(m[1]!));
@@ -225,7 +293,8 @@ export class StripeMock {
   private post(path: string, form: Map<string, string>): MockResponse {
     if (path === '/v1/checkout/sessions') {
       if (this.options.checkoutAllowed === false) return this.forbidden('rak_checkout_session_write');
-      if (form.get('mode') !== 'payment') return stripeError(400, 'mode must be payment here');
+      if (form.get('mode') === 'setup') return this.setupSession(form);
+      if (form.get('mode') !== 'payment') return stripeError(400, 'mode must be payment or setup here');
       const currencies = new Set<string>();
       let total = 0;
       for (let i = 0; form.has(`line_items[${i}][quantity]`); i += 1) {
@@ -244,6 +313,8 @@ export class StripeMock {
       const id = this.next('cs');
       const session: MockSession = {
         id,
+        mode: 'payment',
+        customer: null,
         status: 'open',
         payment_status: total === 0 ? 'no_payment_required' : 'unpaid',
         amount_total: total,
@@ -268,6 +339,76 @@ export class StripeMock {
       this.emit('checkout.session.expired', session);
       return respond(200, this.render(session, false));
     }
+    if (path === '/v1/customers') {
+      const metadata = metadataOf(form);
+      const customer = { id: this.next('cus'), email: form.get('email') ?? null, metadata, defaultPaymentMethod: null, deleted: false };
+      this.customers.set(customer.id, customer);
+      return respond(200, this.renderCustomer(customer));
+    }
+    const mc = /^\/v1\/customers\/([^/]+)$/.exec(path);
+    if (mc) {
+      const customer = this.customers.get(decodeURIComponent(mc[1]!));
+      if (!customer || customer.deleted) return stripeError(404, `No such customer: '${mc[1]}'`, 'invalid_request_error', 'resource_missing');
+      const pm = form.get('invoice_settings[default_payment_method]');
+      if (pm !== undefined) {
+        if (this.paymentMethods.get(pm)?.customer !== customer.id) return stripeError(400, `The payment method ${pm} is not attached to customer ${customer.id}`);
+        customer.defaultPaymentMethod = pm;
+      }
+      return respond(200, this.renderCustomer(customer));
+    }
+    if (path === '/v1/invoiceitems') {
+      const customer = this.customers.get(form.get('customer') ?? '');
+      if (!customer || customer.deleted) return stripeError(400, `No such customer: '${form.get('customer')}'`);
+      const amount = Number(form.get('amount'));
+      if (!Number.isInteger(amount) || !form.get('currency')) return stripeError(400, 'amount and currency are required');
+      const on = form.get('invoice') ?? null;
+      const invoice = on === null ? null : this.invoices.get(on);
+      if (on !== null && (!invoice || invoice.customer !== customer.id)) return stripeError(400, `No such invoice: '${on}'`);
+      if (invoice && invoice.status !== 'draft') return stripeError(400, `You can only add invoice items to draft invoices; ${on} is ${invoice.status}`);
+      const item = { id: this.next('ii'), customer: customer.id, amount, currency: form.get('currency')!, description: form.get('description') ?? null, metadata: metadataOf(form), invoice: on };
+      this.invoiceItems.set(item.id, item);
+      if (invoice) {
+        invoice.items.push(item.id);
+        invoice.amountDue += amount;
+        invoice.currency = item.currency;
+      }
+      return respond(200, { id: item.id, object: 'invoiceitem', amount, currency: item.currency, customer: customer.id, invoice: on });
+    }
+    if (path === '/v1/invoices') {
+      const customer = this.customers.get(form.get('customer') ?? '');
+      if (!customer || customer.deleted) return stripeError(400, `No such customer: '${form.get('customer')}'`);
+      const pending = form.get('pending_invoice_items_behavior') === 'include' ? [...this.invoiceItems.values()].filter((i) => i.customer === customer.id && i.invoice === null) : [];
+      const id = this.next('in');
+      for (const i of pending) i.invoice = id;
+      const invoice: MockInvoice = {
+        id, customer: customer.id, status: 'draft', amountDue: pending.reduce((n, i) => n + i.amount, 0), currency: pending[0]?.currency ?? 'usd',
+        collection: form.get('collection_method') ?? 'charge_automatically', autoAdvance: form.get('auto_advance') === 'true', metadata: metadataOf(form), items: pending.map((i) => i.id),
+      };
+      this.invoices.set(id, invoice);
+      return respond(200, this.renderInvoice(invoice));
+    }
+    const mf = /^\/v1\/invoices\/([^/]+)\/finalize$/.exec(path);
+    if (mf) {
+      const invoice = this.invoices.get(decodeURIComponent(mf[1]!));
+      if (!invoice) return stripeError(404, `No such invoice: '${mf[1]}'`, 'invalid_request_error', 'resource_missing');
+      if (this.failInvoiceFinalizes > 0) {
+        this.failInvoiceFinalizes -= 1;
+        return stripeError(500, 'An unknown error occurred', 'api_error');
+      }
+      if (invoice.status !== 'draft') return stripeError(400, "This invoice is already finalized, you can't re-finalize a non-draft invoice.");
+      invoice.status = 'open';
+      if (form.has('auto_advance')) invoice.autoAdvance = form.get('auto_advance') === 'true';
+      return respond(200, this.renderInvoice(invoice));
+    }
+    if (path === '/v1/billing_portal/sessions') {
+      if (this.options.portalConfigured === false) {
+        return stripeError(400, 'No configuration provided and your test mode default configuration has not been created. Provide a configuration or create your default by saving your customer portal settings in test mode.');
+      }
+      const customer = this.customers.get(form.get('customer') ?? '');
+      if (!customer || customer.deleted) return stripeError(400, `No such customer: '${form.get('customer')}'`);
+      const id = this.next('bps');
+      return respond(200, { id, object: 'billing_portal.session', customer: customer.id, url: `https://billing.stripe.com/p/session/${id}`, return_url: form.get('return_url') ?? null });
+    }
     if (path === '/v1/webhook_endpoints') {
       if (this.options.webhooksAllowed === false) return this.forbidden('rak_webhook_write');
       const enabledEvents = [...form].filter(([k]) => k.startsWith('enabled_events[')).map(([, v]) => v);
@@ -278,16 +419,24 @@ export class StripeMock {
     return stripeError(404, `Unrecognized request URL (POST: ${path})`);
   }
 
+  private renderInvoice(invoice: MockInvoice): Json {
+    return { id: invoice.id, object: 'invoice', status: invoice.status, customer: invoice.customer, amount_due: invoice.amountDue, currency: invoice.currency, auto_advance: invoice.autoAdvance, livemode: this.secretKey.includes('_live_') };
+  }
+
   private render(session: MockSession, expanded: boolean): Json {
     const { intent, ...rest } = session;
     return {
       ...rest,
       object: 'checkout.session',
-      customer_details: session.status === 'complete' ? { email: session.customer_email ?? 'buyer@example.com' } : null,
+      customer_details: session.status === 'complete' && session.mode === 'payment' ? { email: session.customer_email ?? 'buyer@example.com' } : null,
       url: session.status === 'open' ? `https://checkout.stripe.com/c/pay/${session.id}` : null,
-      payment_intent: expanded
-        ? { id: intent.id, object: 'payment_intent', status: intent.status, latest_charge: intent.charge ? { id: intent.charge.id, object: 'charge', created: intent.charge.created, status: 'succeeded' } : null }
-        : intent.id,
+      ...(session.mode === 'setup'
+        ? { payment_intent: null, setup_intent: intent.id }
+        : {
+            payment_intent: expanded
+              ? { id: intent.id, object: 'payment_intent', status: intent.status, latest_charge: intent.charge ? { id: intent.charge.id, object: 'charge', created: intent.charge.created, status: 'succeeded' } : null }
+              : intent.id,
+          }),
     };
   }
 
@@ -339,6 +488,104 @@ export class StripeMock {
   forget(checkoutId: string): void {
     this.must(checkoutId);
     this.sessions.delete(checkoutId);
+  }
+
+  private setupSession(form: Map<string, string>): MockResponse {
+    const customer = this.customers.get(form.get('customer') ?? '');
+    if (!customer || customer.deleted) return stripeError(400, `No such customer: '${form.get('customer')}'`);
+    if (form.get('payment_method_types[0]') !== 'card') return stripeError(400, 'currency is required in setup mode unless payment_method_types is set');
+    if (form.has('line_items[0][quantity]')) return stripeError(400, 'line_items cannot be passed in setup mode');
+    const id = this.next('cs');
+    const session: MockSession = {
+      id,
+      mode: 'setup',
+      customer: customer.id,
+      status: 'open',
+      payment_status: 'no_payment_required',
+      amount_total: null,
+      currency: null,
+      client_reference_id: form.get('client_reference_id') ?? null,
+      customer_email: null,
+      created: this.seconds(),
+      expires_at: Number(form.get('expires_at') ?? this.seconds() + 86_400),
+      livemode: this.secretKey.includes('_live_'),
+      metadata: metadataOf(form),
+      intent: { id: this.next('seti'), status: 'requires_payment_method', charge: null },
+    };
+    this.sessions.set(id, session);
+    return respond(200, this.render(session, false));
+  }
+
+  private renderCustomer(customer: { id: string; email: string | null; metadata: Record<string, string>; defaultPaymentMethod: string | null; deleted: boolean }): Json {
+    if (customer.deleted) return { id: customer.id, object: 'customer', deleted: true };
+    return {
+      id: customer.id,
+      object: 'customer',
+      email: customer.email,
+      livemode: this.secretKey.includes('_live_'),
+      metadata: customer.metadata,
+      invoice_settings: { default_payment_method: customer.defaultPaymentMethod },
+    };
+  }
+
+  private emitObject(type: string, object: Json, previous?: Json): Json {
+    const event = {
+      id: this.next('evt'),
+      object: 'event',
+      type,
+      created: this.seconds(),
+      livemode: this.secretKey.includes('_live_'),
+      data: { object, ...(previous ? { previous_attributes: previous } : {}) },
+    };
+    this.events.set(event.id, event);
+    return event;
+  }
+
+  /**
+   * The person saves a card on a setup page: the card is attached to the session's customer, the
+   * session completes, and Stripe sends both events. The default is left as it was, as Stripe does.
+   */
+  saveCard(checkoutId: string, card: { brand?: string; last4?: string; exp_month?: number; exp_year?: number } = {}): { completed: Json; attached: Json; paymentMethodId: string } {
+    const session = this.must(checkoutId);
+    if (session.mode !== 'setup' || !session.customer) throw new Error(`${checkoutId} is not a setup session`);
+    const pm = {
+      id: this.next('pm'),
+      customer: session.customer,
+      created: this.seconds(),
+      card: { brand: card.brand ?? 'visa', last4: card.last4 ?? '4242', exp_month: card.exp_month ?? 12, exp_year: card.exp_year ?? 2030 },
+    };
+    this.paymentMethods.set(pm.id, pm);
+    session.status = 'complete';
+    const attached = this.emitObject('payment_method.attached', { id: pm.id, object: 'payment_method', type: 'card', created: pm.created, customer: pm.customer, card: pm.card });
+    return { completed: this.emit('checkout.session.completed', session), attached, paymentMethodId: pm.id };
+  }
+
+  /** Someone edits a customer (the account's own Dashboard or integration): Stripe sends `customer.updated`. */
+  updateCustomer(customerId: string, fields: { email?: string } = {}): Json {
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new Error(`no customer ${customerId}`);
+    if (fields.email !== undefined) customer.email = fields.email;
+    return this.emitObject('customer.updated', this.renderCustomer(customer));
+  }
+
+  /** The person makes `paymentMethodId` the default in the portal: Stripe sends `customer.updated`. */
+  chooseDefault(paymentMethodId: string): Json {
+    const pm = this.paymentMethods.get(paymentMethodId);
+    if (!pm?.customer) throw new Error(`${paymentMethodId} is not attached`);
+    const customer = this.customers.get(pm.customer)!;
+    customer.defaultPaymentMethod = pm.id;
+    return this.emitObject('customer.updated', this.renderCustomer(customer));
+  }
+
+  /** The person removes a card in the portal: it is detached, and the customer's default goes with it. */
+  removeCard(paymentMethodId: string): Json {
+    const pm = this.paymentMethods.get(paymentMethodId);
+    if (!pm?.customer) throw new Error(`${paymentMethodId} is not attached`);
+    const customer = this.customers.get(pm.customer)!;
+    if (customer.defaultPaymentMethod === pm.id) customer.defaultPaymentMethod = null;
+    const was = pm.customer;
+    pm.customer = null;
+    return this.emitObject('payment_method.detached', { id: pm.id, object: 'payment_method', type: 'card', created: pm.created, customer: null, card: pm.card }, { customer: was });
   }
 
   /** What Stripe would POST to the one registered endpoint for `event`: the body and its signature header. */

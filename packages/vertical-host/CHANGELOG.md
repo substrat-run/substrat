@@ -1,5 +1,482 @@
 # @substrat-run/vertical-host
 
+## 0.267.0
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/kernel@0.267.0
+
+## 0.266.0
+
+### Patch Changes
+
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+
+## 0.265.0
+
+### Minor Changes
+
+- a60d8bf: A copy of another app's entity hears of every loss (K-75, #4511): a module's `withheld` handler is told of each withheld event of a type it imports, and every page of a list that declares `position: true` carries each row's newest number (`rowSequences`, `rowSequencesOf`).
+- 0cc25c6: An MCP tool call to an operation declared to wait waits for the process it starts, as its route does, and answers `{ outcome: 'done', result, run }` or `{ outcome: 'accepted', handle, result }`. Beside such tools the endpoint lists `run_status`, which reads a run by that handle.
+- e43f657: A call made for a person between two apps one owner holds may write in the app that owns its people (D-96): the directory reads both apps' owners from the registry, the peer read model carries the answer, the router marks such a call (`PEER_CALL_OWNER_HEADER`), and `workerDoor({ delegations })` holds the call to reads only without that mark.
+
+### Patch Changes
+
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/contracts@0.259.0
+
+## 0.264.0
+
+### Minor Changes
+
+- 6b4d98f: `serveNode(app, options)` from `@substrat-run/vertical-host/node` serves an app from node and completes the signal socket's upgrade on `GET /api/reads`; `readSignalsOn(process.env)` reads `SUBSTRAT_READ_SIGNALS`. Off by default; one process only.
+- 142f702: Open sign-up can be narrowed to whom an app's own operation admits (`substrat.entry.signUp.admits`, #4578): the door runs it as the newcomer before the record, and a refusal admits nobody. The CLI refuses a model-emit that would drop it.
+
+### Patch Changes
+
+- 72e41d4: A vertical's service accounts are minted and seated only in the roles the scope's type has, so a scope whose type lacks one of them now provisions and reconciles instead of failing every time. A host answers the question with `scopeTypeHasRole`.
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [1d8617a]
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/contracts@0.258.0
+
+## 0.263.0
+
+### Minor Changes
+
+- 6589d68: An operation can declare `waits: { job }` (D-90): its route waits for the process it starts and answers 200 with its result and the run's final status, or 202 with the run's status address `GET /api/runs/{runId}`, which the person who started it, or one holding the job's start key on the entity it holds, reads.
+- 882e9e1: A page may open a signal socket at `GET /api/reads` and name the reads it shows; the scope object tells it which one to ask for again after a commit, and how far it may trust the socket for each (#4361 row 6). Behind `SUBSTRAT_READ_SIGNALS`, off unless set to `on`; with it off the socket answers `501` and the page polls as before. A refused read in a batch now carries a token.
+
+### Patch Changes
+
+- 3e69f72: A scope whose whole batch of events the lake refused now ships the events behind them, and an event too large for one request is refused and counted instead of stopping its scope. The refused events stay in the outbox, unstamped. `readUndrainedEvents` takes an optional `offset` and says where it started.
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [882e9e1]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [49ab03a]
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/kernel@0.263.0
+
+## 0.262.0
+
+### Minor Changes
+
+- aeb700e: A call made for a person no longer seats roles in the app it reaches: the roles the calling install's answer maps to hold for that one call, under its delegated ceiling, and each install's answer is kept for that install's calls alone. Only the person's own sign-in seats roles (D-96).
+- dc3b321: An app serving a call made for a person may ask the install that made the call who that person is: the call reaches that install's `@substrat/identity.person@1` questions alone, holding that offer's permissions for the one call, with nothing seated (D-96).
+
+### Patch Changes
+
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+  - @substrat-run/kernel@0.262.0
+  - @substrat-run/vertical-auth@0.49.0
+  - @substrat-run/contracts@0.256.0
+
+## 0.261.0
+
+### Minor Changes
+
+- b2e6275: A named environment's connector calls can be answered from its recordings instead of the provider (D-93): `substrat environment effects <name> recorded-connections`. Nothing is sent, and a request with no recorded answer is refused. Off until the control plane switches it on.
+- 3b74595: A paged list may declare `position: true`: its first page also says where the scope's event stream stood, so another app can start a copy from the list and read the events on from there (K-75).
+- 975c855: An app that owns its people can take a call another app makes for one of them (D-96). `workerDoor` takes `delegations`, and `substrat entry` writes it for an app whose modules delegate to another app on the `peer` channel; that app must be in `substrat.calls` and admitted in `peers`. The person is who the receiving app's own directory knows, and the call can only read: `getScope`'s `delegation.readOnly` makes both hosts refuse and roll back an operation that changed a row.
+- 2224604: D-96: a peer call may name the scope it means (`scopeId` on `peerClient(...).invoke` and `door.peerAs`): an install of the target app in the caller's tenant, or a child scope under one. It reaches that scope or is refused with `not_found`, never another one. A caller bound to one install may name that install and the scopes under it.
+- b18c31a: An operation that only reads can say `query: true`, as one served by `GET` already does by its method. Behind a router switch that is off by default, another app's synchronous call made as that app may reach only such an operation, and a write in another app is queued (D-90).
+
+### Patch Changes
+
+- dedb9ef: Storing a connection of its own on a named environment now reaches the environment's scope. An app that keeps an owner record has none for an environment, so the delivery was refused and the scope kept sealing to production's key. An install without an owner record is refused as before. Update the app's packages and push the environment again to receive it.
+- Updated dependencies [59da625]
+- Updated dependencies [75c84cd]
+- Updated dependencies [38662bd]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [b2e6275]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [2eedf53]
+- Updated dependencies [7b57e9a]
+  - @substrat-run/kernel@0.261.0
+  - @substrat-run/contracts@0.255.0
+
+## 0.260.0
+
+### Minor Changes
+
+- f633fe3: Many declared reads in one request: `ScopeStub.readTogether`, and `POST /api/reads` for an app that mounts its operations with `reads: true`. The request's log line names each read and how it ended.
+- a325431: A connector field that declares `injectAs` is never handed to the app's code, in any call, a typed credential's trial included. A field without it still is, and the install review says that the app sees it. `injectsConnectionCalls` is accepted and has no effect. `callConnectionFor` no longer takes the role, and `connectCredentialDrainHandler` takes the host and the actor, so a credential that was stored is never reported to the app as refused.
+- 80065ec: A contract binding now admits the install it binds. The directory records the contracts a binding was made for on its peer-binding row (`contracts`, read back by `peerBinding`), and `HostAdmin.contractBindingsTo` reads the live bindings to an install. Every reconcile and provision carries that list, an empty one included, and the install's deployment converges its bound markers on it (`applyContractBindings`): a marker for each listed install, every other tombstoned, each bound contract's offered keys seated for the calling app. `/internal/provision` and `/internal/reconcile` take `contractBindings` and answer what they did. The contract-bindings route writes the contracts onto a row already held to the same install, and it and a move on the peers panel reconcile the installs they touch at once, answering `seated` per binding. An install's receipt keeps the list its reconcile delivered (`Scope.boundShapes.contracts`, compared with the new `HostAdmin.contractBindingTargets`), so the sweep reconciles one whose bindings moved while it could not be told. `setPeerBinding` with an empty `contracts` records none, and picking an install on the peers panel binds the contracts the app uses and that install offers. `peerGrantsStatus` counts a bound contract's keys. The retire guard and the push check read the install a row names and the contracts it carries. A use is bound to one install: picking another app's install on the panel takes the contracts it offers off the row that held them, and `contract-bindings` refuses (`binding_held`) a contract another install already holds. `setPeerBinding` takes `keepHeld`, which refuses (`conflict`) to move a row that names another install, in the write's own transaction; the contract-bindings route passes it, so two binds at once keep the first.
+- b5437b5: The cost ledger records both Durable Objects of a scope in an app that runs both scope classes, so a scope served from a facet is billed for all it uses. The app names both at `/internal/scope-object-id`, `VerticalClient.scopeObjectId` is now `scopeObjectIds`, and a scope recorded before its app ran the second class is asked again once the bill shows an object of it that belongs to nobody. Nothing changes for an app with one scope class.
+
+### Patch Changes
+
+- 8c78b04: - `substrat dev` and `substrat serve` refuse a call to a host `substrat.outbound` does not declare, as the platform does; `--any-outbound` sends it for that run.
+  - `contracts` exports `undeclaredOutboundRefusal` and `EGRESS_HEADER`, the refusal a local run answers with.
+  - The local connector hold answers with the shared refusal; nothing changes in what it says.
+- 21ae836: Opening a connection's scope or attachments, its sealing keys, a rotation and a revoke can name the connection's tenant, and the platform's callers do. The hosted directory refuses a call that names another tenant (K-68).
+- ee65aed: The router always asks the scope a store call names whether the call's proof is live, and always admits an active child of the dispatched scope (K-64, #2996, #2995). Its settings `STORE_PROOF_CONFIRM` and `CHILD_STORE_CALLS` are gone, and with them `STORE_PROOF_CONFIRM_SETTING` and `storeProofConfirmOn` in `@substrat-run/contracts`. An app built on a `@substrat-run/vertical-host` older than 0.251.0 cannot answer the ask, so its store calls are refused until it is pushed again.
+- a6510fd: An app's own connector that declares `sweepConnection` is now called once per connection on every sweep, whoever runs it, where that used to need each connection swept from its own alarm. `VerticalConnectorDeps.connectionSweep` is gone. An install on an earlier major, and a connection a named environment owns, are still swept one binding at a time through their own version.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [f633fe3]
+- Updated dependencies [a325431]
+- Updated dependencies [5e7e2de]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [8c78b04]
+- Updated dependencies [964b962]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [ce2b854]
+- Updated dependencies [21ae836]
+- Updated dependencies [415223a]
+- Updated dependencies [676c789]
+- Updated dependencies [c334e0d]
+- Updated dependencies [973c160]
+- Updated dependencies [34680c0]
+- Updated dependencies [ca86112]
+- Updated dependencies [1159002]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [1aec389]
+- Updated dependencies [00060eb]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [9c1ea2b]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/kernel@0.260.0
+
+## 0.259.0
+
+### Minor Changes
+
+- be34991: A connector that declares `injectsConnectionCalls` holds no credential in its probe or its whole-connection sweep either: the platform injects it for the one connection the call is made for.
+- 49ca6ab: `workerDoor` reaches a child scope: `door.child(c, childScopeId)` is the signed-in person's stub on a child of the routed scope, and `door.storeCall` takes `child` to mint and call in that child (#2995, K-64).
+- e326f84: `@substrat/studio.builder@1` (D-94): an app says whether a person signed in at its issuer may build in the studio for a scope. An app offers the contract in its model; the offer's keys are seated for the offering module's system principal, and only for a contract the platform calls (`PLATFORM_CALLED_CONTRACTS`). The deployment answers the platform at `/internal/platform-contract` (`answerPlatformContractLocal` on both hosts); the control plane asks at `/internal/builder/studio-builder` (`ControlPlaneClient.studioBuilder`), and the studio keeps an answer at most 300 seconds. All behind `STUDIO_TENANT_SIGN_IN`, set in no environment.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [3c42929]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/kernel@0.259.0
+
+## 0.258.0
+
+### Patch Changes
+
+- b423028: Resending or discarding a broker dead letter works on a hosted app: the door calls the broker's method on its stub (K-74, #3474).
+- bc9631f: The relay door (`/internal/broker-relay`) reaches the delivery broker the platform supplies, as the other broker doors do, instead of answering 404 (K-74).
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [6c06d47]
+- Updated dependencies [5b27b96]
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/contracts@0.252.0
+
+## 0.257.0
+
+### Patch Changes
+
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [cb9640e]
+  - @substrat-run/contracts@0.251.0
+  - @substrat-run/kernel@0.257.0
+
+## 0.256.0
+
+### Patch Changes
+
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [7307a8e]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+- Updated dependencies [f6146e5]
+- Updated dependencies [5c65b13]
+  - @substrat-run/contracts@0.250.0
+  - @substrat-run/kernel@0.256.0
+
+## 0.255.0
+
+### Minor Changes
+
+- 129bd24: K-67: a preview's sign-in record follows the version it serves, so an older push's delivery records nothing (#4134), and a subject erasure that names no sign-in finds the person's own: the issuer the directory records and each login the app binds to them (`/internal/people/logins`, `HostAdmin.scopeSignIn`, `personLogins`).
+- 598be9e: The platform drain reads a scope's pending intents in bounded pages (#4183): `ScopeHost.listPlatformRequestPage`, `readPendingPlatformRequestPage`, a paged answer on the vertical's pending route, and `VerticalClient.listPlatformRequestPage`, which reads an older deployment's whole list as one page.
+  A row's stored bytes (`PLATFORM_REQUEST_ROW_BYTES_SQL`, which the page bound and the broker-live budget share) now count every column, its id, status, attempts and instants included, since a restored row carries them as stored.
+- fafebb0: One pending platform intent by id (`ScopeHost.getPendingPlatformRequest`, `readPendingPlatformRequest`, `id=` on the vertical's pending route, `VerticalClient.getPendingPlatformRequest`). The connect doors read the request they redeem this way instead of the scope's whole pending list; an older deployment's whole list is searched as before.
+
+### Patch Changes
+
+- Updated dependencies [3d0fd7a]
+- Updated dependencies [7849297]
+- Updated dependencies [1ac9295]
+- Updated dependencies [3a30ce0]
+- Updated dependencies [677cd85]
+- Updated dependencies [129bd24]
+- Updated dependencies [67748af]
+- Updated dependencies [0e7930c]
+- Updated dependencies [e077e27]
+- Updated dependencies [598be9e]
+- Updated dependencies [54e9ba1]
+- Updated dependencies [fafebb0]
+- Updated dependencies [85d9a95]
+- Updated dependencies [9ec8648]
+- Updated dependencies [252161a]
+- Updated dependencies [e6ec6c9]
+  - @substrat-run/contracts@0.249.0
+  - @substrat-run/kernel@0.255.0
+  - @substrat-run/vertical-auth@0.48.0
+
+## 0.254.0
+
+### Patch Changes
+
+- Updated dependencies [e10c654]
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/kernel@0.254.0
+  - @substrat-run/contracts@0.248.0
+
+## 0.253.0
+
+### Patch Changes
+
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [5b670f6]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+
+## 0.252.1
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
+## 0.252.0
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+  - @substrat-run/kernel@0.252.0
+
+## 0.251.0
+
+### Minor Changes
+
+- 88eafb3: A pasted connection credential is typed into a form the platform owns, so the app never holds it (#3374 decision (b), the write-only door, #3476). An operation calls `requestConnectCredential(ctx, { provider, fields })` from `@substrat-run/kernel` after its own check, and its worker sends the browser to `connectCredentialUrl` (re-exported from `@substrat-run/vertical-host`). The control plane's form probes and seals what the person types with the upsert relay's own core and answers with `connection.credential-stored` or `connection.credential-refused`. It runs behind a switch that is off by default (`CONNECT_CREDENTIAL_FORM=on`); off, the form stores nothing and each request is refused with its event. `openConnectCredentialForm`, `submitConnectCredentialForm` and `connectCredentialDrainHandler` are the control-plane-api half. vertical-host's `upsertConnection` deprecation note names the replacement.
+- 4cf9780: A master's `/api/mcp` can list `apps_search` and `apps_call` for the person's other apps, called over the internal MCP line with a token made for each app as the person (`mcp.apps`, off unless given); `personToken` in `@substrat-run/vertical-auth/delegate` makes that token.
+- f650b58: Calls as the person between a team's apps, over MCP (#3360, one-model §5.6). A delegation grant may name the person's own keys (`permissions: 'own'`, `OWN_KEYS`) instead of a key list: the call may do whatever the person holds in the host, and a tool with no single leading key stays refused to it on the MCP endpoint, as to every delegation. The form reaches the MCP channel only; a peer call carries a key list. New, behind the issuer's `MCP_PERSON_EXCHANGE` setting (off by default) and the dev issuer's `personExchange` option: an app trades a person's bearer at its own MCP endpoint for a five-minute token to another app's MCP endpoint, where that app delegates to it on both the `mcp` and the `peer` channel. The token carries the MCP client the person was using, so the host holds the call to that client's policy (`AuthSubject.client`) and its history names it (`delegationStamp.client`). Kernel: `ScopeDelegation` gains `ownKeys` and `client`.
+- 9ea4990: The router can confirm a store call's proof with the scope it routes to before it signs the call (B5): `confirmStoreProof` in the kernel, `storeProofConfirmLocal` on both scope hosts, `/internal/store-proof-confirm` in vertical-host, the path admitted for the router's signature, and the router's `STORE_PROOF_CONFIRM` setting, off by default. The egress worker passes the dispatch's deployment to the router with each store call.
+
+### Patch Changes
+
+- ec0b09a: A manifest's `delegations` may give an acting app the person's own keys, `permissions: 'own'` (#3360), in place of a key list. It names `mcp`. Every module naming one actor declares the same form, and `own` beside a list is refused. The registry carries it to `substrat push`, the push boundary and the dashboard's delivery, which hands it to the team auth-server as the grant form #3360 added. `PERMISSIONS.md` renders it, the promote diff itemises a move onto it as a widening (`ownKeys`, `listed`), and the bump classifier ranks that move minor and flagged, and a move off it major. The peer door (vertical-host's worker door, the dev issuer's people) takes a declaration of either form and caps nothing by `own`, which never reaches it.
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [4cf9780]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+  - @substrat-run/vertical-auth@0.47.0
+
+## 0.250.0
+
+### Minor Changes
+
+- 9b11546: K-67, off by default: a generated entry's store call from a route of the app's own can be the signed-in person's without route code asking. `workerDoor` takes `storeCalls(env)`, which decides who a `door.storeCall` naming no `onBehalf` is for (`'person'` obtains the session's token as `onBehalf: 'session'` does, and keeps sessions' refresh tokens), and `onBehalf: 'app'` makes the app's call regardless. `renderEntry` (and `substrat entry`) writes it for an app declaring scope stores and routes, read from `SUBSTRAT_STORE_CALL_PERSON`, which the uploader binds only for the apps the control plane's `VERTICAL_STORE_CALL_PERSON` names (exact app IDs, none by default, never fleet-wide). `oidcRpAuthProvider` takes `keepRefreshTokens: false`: with a refresh store, nothing new is asked for or kept and logout still deletes a kept row; `sessionToken` answers `reauth` for a session that keeps no refresh token before it asks the issuer anything.
+
+### Patch Changes
+
+- Updated dependencies [64e5134]
+- Updated dependencies [feaa989]
+- Updated dependencies [9b11546]
+  - @substrat-run/contracts@0.243.0
+  - @substrat-run/kernel@0.250.0
+  - @substrat-run/vertical-auth@0.46.0
+
+## 0.249.0
+
+### Patch Changes
+
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [f676c00]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+- Updated dependencies [913465f]
+- Updated dependencies [f76a56d]
+  - @substrat-run/contracts@0.242.0
+  - @substrat-run/kernel@0.249.0
+
+## 0.248.0
+
+### Minor Changes
+
+- ae00aed: A relay between two environments' brokers (D-83, #3530; K-74). Behind a router switch that is off by default (`ENVIRONMENT_BROKER_RELAY=on`), a named environment's broker relays to the broker of its pair, the environment the same rule as its peer call resolves, dispatched as no install, and the relay envelope names the pair's environment (`relayEnvelope.target.environment`, new and optional), which vertical-host's relay door hands to that environment's broker (`deliveryBroker(env, tenant, environment)`). Production's relays are unchanged and name no environment. A scope supervisor refuses a relay naming an environment. The router's dispatch decision gains `targetEnvironment`. Off, an environment's relay is refused as before.
+- fa4b20b: A scope type may name the role its owner is seated in (`ownerRole` on a scope type declaration, one of the type's own roles). Provisioning and the owner hand-over seat that role on a scope of the type, and `ownerRoleKey` stays the role for a type that names none. The registry carries it only when declared, so no permission digest moves; the permission diff, `PERMISSIONS.md` and the bump classifier show a change to it.
+- bdb5e58: `door.storeCall` takes `onBehalf: 'session'` (K-67): the door obtains the signed-in person's own live token itself, with the session's kept refresh token (`refreshTokens: true`), through vertical-auth's new `sessionToken`, before anything is minted.
+
+### Patch Changes
+
+- ee5c6c5: A mailed connect link is asked for by writing (K-58 step 6, #3374 decision (b)). An operation calls `requestConnectLink(ctx, { provider, to, subject, message })` from `@substrat-run/kernel` after its own check, and the platform mints the link and mails it through its own sender, so the link's URL never reaches the app; it answers with `connect-link.sent` (the link's id and expiry) or `connect-link.send-refused`. The control plane runs it behind a switch that is off by default (`CONNECT_LINK_SEND=on`); off, each request is refused with its event. `mintConnectLinkUrl` and `connectLinkUrlOf` are the mint core the relay and the new handler (`connectLinkSendHandler`) share. vertical-host's `mintConnectLink` and `listConnectLinks` deprecation notes name the replacement.
+- 031cf44: Refusals and log lines from the app host, the router and the egress hop say app instead of vertical, and a namespaced connector instead of a vertical-defined one (D-75).
+- Updated dependencies [ee5c6c5]
+- Updated dependencies [56ec35d]
+- Updated dependencies [9a7a916]
+- Updated dependencies [14c8946]
+- Updated dependencies [ae00aed]
+- Updated dependencies [eaebbfa]
+- Updated dependencies [647fe27]
+- Updated dependencies [e26800e]
+- Updated dependencies [fa4b20b]
+- Updated dependencies [bdb5e58]
+- Updated dependencies [a960fd0]
+- Updated dependencies [0f46b43]
+  - @substrat-run/contracts@0.241.0
+  - @substrat-run/kernel@0.248.0
+  - @substrat-run/vertical-auth@0.45.0
+
+## 0.247.0
+
+### Minor Changes
+
+- 46f1028: A vertical-defined connector can hold no credential on its scoped calls (Track D): `injectedConnector` in `@substrat-run/vertical-host/connectors` declares `credential: 'injected'`, and `bind`, `sweep` and `dispatch` get a context without `secret`. The declaration refuses one whose secret field lacks `injectAs`, and the platform sends those calls no secret (`callConnectionFor`). The probe and a whole-connection sweep keep the credential, since they serve no scope. Connectors defined as before are unchanged.
+- fe741d0: Each install can close an app's open sign-up for itself (#3378). `substrat.entry.signUp.setting` names a setting the provision module's `envSpec` declares, and not a secret. The door reads that install's resolved value and lets a newcomer in only when it is `open` or has no value. `closed`, or any other value, keeps them out, so a mistyped value never opens sign-up. With no `setting`, sign-up is open on every install, as before. `workerDoor`'s `signUp` takes `setting`. `renderEntry` renders it. `substrat entry` refuses a setting the `envSpec` does not declare, or declares secret, and refuses a pinned model-emit that does not render the setting.
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/kernel@0.247.0
+
+## 0.246.0
+
+### Minor Changes
+
+- f23ca92: A scope-store call can be made for the signed-in person (K-67). Host code passes the person's access token as `onBehalf` (`getScopeStore`'s options, or `door.storeCall`); the router verifies it against the issuer the platform records for the app, signs a pseudonymous person on the store envelope's version 2 and strips the token, or refuses with `substrat.person_refused`. No issuer is recorded for any app by default, so a call with a token is refused and every other call is made as the app, as before. A host with no router in front of its store refuses a token, and a direct binding hands the driver the actor `app`. `@substrat-run/contracts/store-actor` adds `storePersonActor` and `storeSessionActorVerdict`, the rule a driver ties a session to its actor by.
+
+### Patch Changes
+
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/vertical-auth@0.44.0
+
+## 0.245.0
+
+### Minor Changes
+
+- 79bc39d: The person contract gains a profile question (K-63): a dependent's door asks the master what a person it let in is called, keeps the name as the platform's profile copy beside their login rows, and removes it when the master erases the person, counting it on the erasure's receipt (`profiles`). Declared with `substrat.entry.people.profile`.
+- bfd7658: RFC wire-signing Q5: the streamed attachment upload is signed with a stream marker (`substrat-wire-stream/1:<length>:<sha256 of the metadata header>`) that the platform entry verifies without reading the body, and the control plane checks the stored sha256 against the one it hashed while sending, removing a mismatched attachment through the new `POST /internal/connector-attachment-discard` and recording an ops failure. `WIRE_UNSIGNED_ROUTES` is now empty, and the readiness report blocks `signed-only` on every script whose entry cannot verify a marker (`streamMarker` on the capability record).
+
+### Patch Changes
+
+- 679a1a1: A vertical-defined connector's failed answer carries its HTTP status and who refused; behind `VERTICAL_CONNECTOR_FAILURE_FACTS` (off by default) the control plane settles a routed event by that status, and never takes the vertical's word that the platform refused.
+- Updated dependencies [713e5a1]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [edebe33]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/kernel@0.245.0
+  - @substrat-run/contracts@0.238.0
+  - @substrat-run/vertical-auth@0.43.0
+
+## 0.244.0
+
+### Minor Changes
+
+- dbb7b4f: A supervised scope's supervisor can check a peer call's router-signed envelope itself before its facet runs it (`admitSignedPeer`), behind `SUBSTRAT_SUPERVISOR_SIGNED_PEER`, off by default: the peer door hands the envelope on beside the call (`verticalInvokeLocal`'s `signedPeer`), and the facet runs the signed operation and input.
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/kernel@0.244.0
+
 ## 0.243.0
 
 ### Minor Changes

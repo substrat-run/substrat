@@ -24,6 +24,7 @@ import {
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
   contractTestBareOps,
+  contractPersonProfiles,
   trashMod,
   dueMod,
   orderedSenderMod,
@@ -51,6 +52,7 @@ import {
   relaySenderMod,
   type RelayTestNetwork,
   STORE_PROOF_TEST_KEYS,
+  READ_SIGNALS_SUITE_LIMITS,
 } from '@substrat-run/contract-tests';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -58,8 +60,10 @@ import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
 import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
+import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
 import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
+import type { ReadSignalLimits } from '@substrat-run/kernel';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
@@ -72,8 +76,10 @@ import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
+// K-63: `ctx.personProfile` reads the contract suite's fixture copy, from inside the object.
 export const ScopeDO = defineScopeDO(contractTestModules, contractTestBareOps, {
   permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  personProfiles: (_env, at) => contractPersonProfiles(at),
 });
 
 /**
@@ -309,6 +315,21 @@ export const BrokenScopeDO = defineScopeDO([brokenMod], {});
 export const LiveScopeDO = defineScopeDO([liveMod], {});
 
 /**
+ * #4361 row 6: the contract-test scope with signals for reads switched on, a pass that waits 20 ms
+ * rather than 250 and two sockets a person rather than eight (`READ_SIGNALS_SUITE_LIMITS`), so a suite
+ * sees each without paying for the platform constant.
+ */
+function withSignals(Base: ScopeDOClass): ScopeDOClass {
+  return class extends Base {
+    constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+      super(ctx, { ...env, SUBSTRAT_READ_SIGNALS: 'on' });
+      (this as unknown as { readSignalLimits: ReadSignalLimits }).readSignalLimits = READ_SIGNALS_SUITE_LIMITS;
+    }
+  };
+}
+export const SignalsScopeDO = withSignals(ScopeDO);
+
+/**
  * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
  * listed-object suite holds requests, the alarm and the hibernatable sockets to the same answers.
  */
@@ -481,6 +502,67 @@ export const PurgeDueSweeperDO = defineScopeSweeperDO<PurgeDueEnv>({
 });
 
 /**
+ * K-69 (#3540): the same shape with `SUBSTRAT_CADENCE_DUE=alarm`, so the scope's alarm runs its ordinary
+ * schedules too. `scheduleMod`'s two are hourly, `dueMod`'s is due by event; cadence-due.test.ts.
+ */
+interface CadenceDueEnv {
+  CADENCE_DUE_SCOPE: DurableObjectNamespace;
+  CADENCE_DUE_SWEEPER: DurableObjectNamespace;
+}
+const CadenceDueBase = defineScopeDO([scheduleMod, dueMod], {});
+export class CadenceDueScopeDO extends CadenceDueBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & CadenceDueEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_PURGE_DUE: 'event',
+      SUBSTRAT_CADENCE_DUE: 'alarm',
+      SWEEPER: env.CADENCE_DUE_SWEEPER,
+      SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
+      SUBSTRAT_VERTICAL: 'acme',
+      SUBSTRAT_SCRIPT_KIND: 'live',
+    });
+  }
+}
+/**
+ * K-69: the executor `cadenceDueHost` registers on `sched.ticked`, which fails while `failures` is
+ * above zero and counts down, and records each event it delivered. Its state is the isolate's, so
+ * cadence-due.test.ts sets and reads it. A retry waits a minute, so nothing drains it until the test makes it due.
+ */
+export const CADENCE_EXECUTOR_TEST = Symbol.for('substrat.test.cadence-executor');
+export interface CadenceExecutorTestState {
+  failures: number;
+  delivered: string[];
+}
+const cadenceExecutorState = (): CadenceExecutorTestState => {
+  const slot = globalThis as unknown as Record<symbol, CadenceExecutorTestState | undefined>;
+  return (slot[CADENCE_EXECUTOR_TEST] ??= { failures: 0, delivered: [] });
+};
+export function cadenceDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+  host.registerModule(scheduleMod);
+  host.registerModule(dueMod);
+  host.registerExecutor('ticked-out', 'sched.ticked', (_admin, event) => {
+    const state = cadenceExecutorState();
+    if (state.failures > 0) {
+      state.failures -= 1;
+      throw new Error('the provider is down');
+    }
+    state.delivered.push(event.id);
+  }, { baseDelayMs: 60_000 });
+  return host;
+}
+const CadenceDueSweeperBase = defineScopeSweeperDO<CadenceDueEnv>({
+  intervalMs: 3_600_000,
+  host: (env) => cadenceDueHost(env.CADENCE_DUE_SCOPE),
+});
+/** The sweeper reads the switch from the script's env, as the platform binds it. */
+export class CadenceDueSweeperDO extends CadenceDueSweeperBase {
+  constructor(ctx: DurableObjectState, env: CadenceDueEnv) {
+    super(ctx, { ...env, SUBSTRAT_CADENCE_DUE: 'alarm' } as CadenceDueEnv);
+  }
+}
+
+/**
  * K-74: a delivery broker whose receiver records what it is given, and which refuses or fails on
  * request (delivery-broker.test.ts). Its state is the isolate's, so the suite reads what the object
  * was given. Every retry is due at once (a backoff of 0): the suite runs passes back to back.
@@ -613,7 +695,7 @@ const relayBrokerOf = (app: string) =>
       net.attach(RELAY_RECEIVER, (e) => relayBrokerStub(env.RELAY_RECEIVER_BROKER, RELAY_RECEIVER).acceptRelayed(e));
       net.attach(RELAY_UNBROKERED, null);
       // Every retry due at once: the suite runs passes back to back, on its own clock.
-      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } };
     },
   });
 const RelaySenderBrokerBase = relayBrokerOf(RELAY_SENDER);
@@ -670,7 +752,7 @@ const realRelayBrokerOf = (app: string) =>
       net.attach(RELAY_UNBROKERED, null);
       // The receiving app's host code takes a request and answers it later, as the suite does.
       net.useEnds(app, relayScopeEnds(relayAppHost(env, app).relayScopeDoors(app === RELAY_RECEIVER ? async () => {} : undefined)));
-      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 } };
+      return { ...net.seamsFor(app), retryMs: [0], policy: { backoff: { initialMs: 0 }, jitter: 0 }, importPolicy: { backoff: { initialMs: 0 }, jitter: 0 } };
     },
   });
 /** The broker of `app` in `net`'s tenant. */
@@ -910,9 +992,44 @@ export class ShadowDeliveryBrokerDO extends ShadowDeliveryBrokerBase {
     return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
   }
 }
+/**
+ * #3491: the platform's broker with the relay's hosted transport bound, as the uploader binds it
+ * (`SUBSTRAT_BROKER_RELAY`), over a stand-in for the router's `SupervisorRelayCalls` that records each
+ * call and answers what the suite says (`supervisorRelaySendTest().answer`). The relay's scope ends
+ * are the host over the shadow suite's scopes, with the module its scopes run.
+ */
+export const SUPERVISOR_RELAY_SEND_TEST = Symbol.for('substrat.test.supervisor-relay-send');
+export interface SupervisorRelaySendState {
+  calls: { method: 'relay' | 'subscribers'; sender: unknown; argument: unknown }[];
+  answer: (method: 'relay' | 'subscribers') => unknown;
+}
+export const supervisorRelaySendTest = (): SupervisorRelaySendState =>
+  ((globalThis as Record<symbol, SupervisorRelaySendState>)[SUPERVISOR_RELAY_SEND_TEST] ??= { calls: [], answer: () => undefined });
+const recordingRelayBinding: SupervisorRelayBinding = {
+  relay: async (sender, handoff) => {
+    supervisorRelaySendTest().calls.push({ method: 'relay', sender, argument: handoff });
+    return supervisorRelaySendTest().answer('relay');
+  },
+  subscribers: async (sender, query) => {
+    supervisorRelaySendTest().calls.push({ method: 'subscribers', sender, argument: query });
+    return supervisorRelaySendTest().answer('subscribers');
+  },
+};
+const RelayBoundBrokerBase = definePlatformDeliveryBrokerDO<ShadowBrokerEnv>({ relayHost: { modules: [orderedSenderMod] } });
+export class RelayBoundBrokerDO extends RelayBoundBrokerBase {
+  constructor(ctx: DurableObjectState, env: ShadowBrokerEnv) {
+    super(ctx, { ...env, SCOPE: env.SHADOW_BROKER_SCOPE, SUBSTRAT_BROKER_RELAY: recordingRelayBinding });
+  }
+  /** The suite drives each pass (`drive`). */
+  override async alarm(): Promise<void> {}
+  async drive(): Promise<DeliveryPass> {
+    return (this as unknown as { runPass(): Promise<DeliveryPass> }).runPass();
+  }
+}
 export class ShadowBrokerScopeDO extends BrokerScopeBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & { SHADOW_DELIVERY_BROKER: DurableObjectNamespace }) {
-    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP });
+    // B18: the intent-caps switch, for the suite's lifted and kept caps; on this class alone.
+    super(ctx, { ...env, SUBSTRAT_DELIVERY_BROKER: env.SHADOW_DELIVERY_BROKER, SUBSTRAT_VERTICAL: DELIVERY_BROKER_APP, SUBSTRAT_INTENT_CAPS: 'broker' });
   }
 }
 
@@ -1019,6 +1136,12 @@ export class BackfillControlPlaneDO extends ControlPlaneDO {
   }
   protected override directoryVerifyLimits() {
     return { pageRows: 2, pagesPerPass: 5, pauseMs: 0, intervalMs: 3_600_000 };
+  }
+}
+/** K-68 step 3e: the backfill directory above, with the registry deciding each flip (directory-cutover-authority.test.ts). */
+export class RegistryCutoverControlPlaneDO extends BackfillControlPlaneDO {
+  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
+    super(ctx, { ...env, DIRECTORY_CUTOVER_AUTHORITY: 'registry' });
   }
 }
 
@@ -1211,11 +1334,18 @@ export const KickSlowDO = defineKickCoalescerDO<KickEnv>({
 export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
   passesFromAlarm: true,
+  // K-74: a kick asking for `waiting` leaves work behind until the log says `settled:<scope>`.
+  later: { waitsMs: [300_000, 900_000], of: (wants) => (wants?.has('waiting') ? ['waiting'] : null) },
   run: async (env, producer, wants) => {
     const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
     await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
     await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
     const passes = (await log.lines()).filter((l) => l.startsWith('pass:') && l.endsWith(`:${producer.scopeId}`)).length;
+    if (wants?.has('waiting')) {
+      const lines = await log.lines();
+      if (lines.includes(`throws:${producer.scopeId}`) && passes === 1) throw new Error('the pass failed');
+      return lines.includes(`settled:${producer.scopeId}`) ? { later: false } : {};
+    }
     return { more: passes < 2 ? ['events'] : false };
   },
 });
@@ -1294,6 +1424,8 @@ export class ScopeStoreCounterDO extends DurableObject {
       return Response.json({ result: next });
     }
     if (operation === 'read') return Response.json({ result: current });
+    // K-67: the actor the host's direct binding handed it, as a store entry hands a verified one.
+    if (operation === 'actor') return Response.json({ result: request.headers.get('x-substrat-store-actor') });
     // Test lever: after it, this object's reserved answers are not JSON.
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS broken (x INTEGER)');
     if (operation === 'break-envelope') {

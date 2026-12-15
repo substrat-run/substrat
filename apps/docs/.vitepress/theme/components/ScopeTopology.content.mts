@@ -15,14 +15,16 @@
  * renders on the page and vanishes from llms.txt. Put it here.
  */
 
+import { type Edition, inEdition, wordsOf } from './words.mjs';
+
 export const aria =
-  'Vertical code reaches a scope host through the kernel API only. The host hands out ' +
+  'App code reaches a scope host through the kernel API only. The host hands out ' +
   'capability stubs for individual scopes, each with its own database and ACL and its own ' +
   'serialized executor. Every scope emits kernel-stamped events into one shared event spine.';
 
 export const vertical = {
   tag: 'your code',
-  title: 'Vertical',
+  title: 'App',
   sub: 'TypeScript · often AI-built',
 } as const;
 
@@ -66,9 +68,9 @@ export const caption =
  * page: those are prose the twin already carries verbatim, and saying them twice
  * is how two copies start disagreeing.
  */
-export function alt(): string {
-  return [
-    '**Diagram — the topology, adapter-neutral.** Vertical code reaches data one way, ' +
+export function alt(props: Record<string, string> = {}): string {
+  const text = [
+    '**Diagram — the topology, adapter-neutral.** App code reaches data one way, ' +
       'and every scope feeds one spine.',
     '',
     `1. **${vertical.title}** (${vertical.tag}, ${vertical.sub}) reaches the host by ` +
@@ -82,4 +84,13 @@ export function alt(): string {
     '',
     caption,
   ].join('\n');
+  return wordsOf(props) === 'edition' ? inEdition(text, EDITION) : text;
 }
+
+/** The words chapter 2 of the book printed this figure in (`words="edition"`). */
+export const EDITION: Edition = [
+  ['App', 'Vertical'],
+  ['App code reaches a scope host', 'Vertical code reaches a scope host'],
+  ['App code reaches data one way', 'Vertical code reaches data one way'],
+  ['**App** (your code', '**Vertical** (your code'],
+];

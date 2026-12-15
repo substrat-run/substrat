@@ -5,6 +5,7 @@ import { ConnectorRefusal, type ConnectorResponse, type FetchLike } from '@subst
 import {
   declareConnectorEvents,
   defineConnectors,
+  injectedConnector,
   runConnectorCall,
   type ConnectorCallDeps,
   type ConnectorDefinition,
@@ -126,10 +127,21 @@ describe('runConnectorCall', () => {
     const thrower = (e: Error) => def({ sweep: async (ctx) => { await ctx.state.put('cursor', 9); throw e; } });
     const refused = await harness(thrower(new ConnectorRefusal('gone'))).run(sweepReq());
     const failed = await harness(thrower(new Error('x'.repeat(900)))).run(sweepReq());
-    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [] });
+    expect(refused).toEqual({ ok: false, refused: true, error: 'gone', uses: [], origin: 'unknown' });
     expect(failed).toMatchObject({ ok: false, refused: false });
     expect(failed).not.toHaveProperty('state');
     expect((failed as { error: string }).error).toHaveLength(600);
+  });
+
+  // #3377: what the platform reads off a throw rides in the answer, so a routed event can settle by
+  // its status (the platform takes the vertical's word for nothing more).
+  it.each([
+    ["a provider's status", Object.assign(new Error('box answered 409'), { status: 409 }), { status: 409, origin: 'provider' }],
+    ['a typed refusal, with its code', Object.assign(new Error('permission denied: documents:land'), { name: 'PermissionDenied', status: 403 }), { status: 403, origin: 'platform', code: 'permission_denied' }],
+    ['a throw with no status', new Error('socket closed'), { origin: 'unknown' }],
+  ])('answers a failure carrying %s', async (_, thrown, facts) => {
+    const answer = await harness(def({ sweep: async () => { throw thrown; } })).run(sweepReq());
+    expect(answer).toEqual({ ok: false, refused: false, error: thrown.message, uses: [], ...facts });
   });
 
   it('returns the final value of every touched key on success, a delete as null', async () => {
@@ -182,6 +194,42 @@ describe('runConnectorCall', () => {
       expect.objectContaining({ ok: false, error: 'ECONNRESET', timedOut: false }),
       expect.objectContaining({ ok: false, error: `HTTP 503 from ${P}`, status: 503 }),
     ]);
+  });
+
+  it('D-93 Q4: answers the connector from the recording the call carries, sends nothing, and refuses what it has no answer for', async () => {
+    const sent: string[] = [];
+    let seen: unknown;
+    const { run } = harness(
+      def({
+        probe: async (ctx) => {
+          seen = ctx.connection;
+          const res = await ctx.fetch('https://docbox.example/me?token=hunter2');
+          const label = (await res.json()) as { name: string };
+          if (label.name === 'twice') await ctx.fetch('https://docbox.example/files', { method: 'POST' });
+          return { ok: true, accountLabel: label.name };
+        },
+      }),
+      async (url) => {
+        sent.push(url);
+        return { ok: true, status: 200 } as unknown as ConnectorResponse;
+      },
+    );
+    const answeredBy = (name: string) => ({
+      environment: 'sandbox',
+      recording: {
+        version: 1, scrubbed: true,
+        calls: [{
+          request: { method: 'GET', url: 'https://docbox.example/me?token=%3Credacted%3E', headers: {}, body: null },
+          response: { status: 200, headers: { 'content-type': 'application/json' }, body: { encoding: 'base64', data: btoa(JSON.stringify({ name })) } },
+        }],
+      },
+    });
+    const probe = (recorded: unknown) => run({ role: 'probe', provider: P, connection: { ...connection, recorded }, state: [] });
+    expect(await probe(answeredBy('Acme'))).toMatchObject({ ok: true, result: { accountLabel: 'Acme' }, uses: [{ ok: true, status: 200 }] });
+    expect(seen).not.toHaveProperty('recorded');
+    expect(await probe(answeredBy('twice'))).toMatchObject({ ok: false, refused: true, error: expect.stringContaining('has no recorded answer for a POST to docbox.example. ') });
+    expect(await probe({ environment: 'sandbox', recording: null })).toMatchObject({ ok: false, refused: true, error: expect.stringContaining(`holds no recording for ${P}`) });
+    expect(sent).toEqual([]);
   });
 
   it('D-81: refuses a secret on its way to a host its field does not name, and records the refusal as a use', async () => {
@@ -273,7 +321,7 @@ describe('runConnectorCall', () => {
   ])('refuses %s (#3377): a vertical-defined connector declares none', async (_what, call, words) => {
     const { run, calls } = harness(def());
     const answer = await run({ ...call, provider: P, connection, state: [] });
-    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a vertical-defined connector answers no ${words}`, uses: [] });
+    expect(answer).toEqual({ ok: false, refused: true, error: `${P}: a namespaced connector answers no ${words}`, uses: [], origin: 'unknown' });
     expect(calls).toEqual([]);
   });
 
@@ -284,6 +332,58 @@ describe('runConnectorCall', () => {
     const bare = harness(def());
     expect(await bare.run(bindReq({}))).toMatchObject({ ok: true, result: { options: {} } });
     expect(await bare.run(bindReq({ folder: '/in' }))).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/takes no binding options/) });
+  });
+});
+
+describe('injectedConnector (Track D, #3476)', () => {
+  const injectedFields = [{ key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] }, injectAs: { as: 'bearer' as const } }];
+
+  it('declares credential: injected, and hands no hook a secret whatever the call carried', async () => {
+    const seen: Record<string, string[]> = {};
+    const typed: Record<string, string>[] = [];
+    const c = injectedConnector({
+      label: 'docbox',
+      description: 'A document box.',
+      fields: [{ key: 'region', label: 'Region', secret: false }, ...injectedFields],
+      probeCandidate: async (values) => (typed.push({ ...values }), PROBED),
+      probe: async (ctx) => ((seen.probe = Object.keys(ctx)), PROBED),
+      sweep: async (ctx) => {
+        seen.sweep = Object.keys(ctx);
+        await ctx.land({ file: 'a.pdf' });
+        return { landed: 1 };
+      },
+      sweepConnection: async (ctx) => ((seen.sweepConnection = Object.keys(ctx)), { scopes: [] }),
+    });
+    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ credential: 'injected', sweeps: true, sweepsConnection: true });
+    const { run, calls } = harness(c);
+    expect(await run({ role: 'probe-candidate', provider: P, secret: { region: 'eu', password: 'p', stray: 'x' } })).toMatchObject({ ok: true });
+    expect(await run({ role: 'probe', provider: P, connection, state: [] })).toMatchObject({ ok: true });
+    expect(await run({ role: 'sweep-connection', provider: P, connection, bindings: [binding], state: [] })).toMatchObject({ ok: true });
+    expect(await run(sweepReq())).toMatchObject({ ok: true, result: { landed: 1 } });
+    expect(typed).toEqual([{ region: 'eu' }]);
+    for (const hook of ['probe', 'sweep', 'sweepConnection']) {
+      expect(seen[hook]).toContain('connection');
+      expect(seen[hook]).not.toContain('secret');
+    }
+    expect(calls).toEqual([['invoke', CONN, TENANT, SCOPE, 'docs/land', { file: 'a.pdf' }]]);
+  });
+
+  it('hands an ordinary connector the fields it does not have injected, and those alone (D-91)', async () => {
+    const seen: unknown[] = [];
+    const { run } = harness(
+      def({
+        fields: [...injectedFields, { key: 'signingKey', label: 'Signing key', secret: true, sentTo: { hosts: [] } }],
+        probe: async (ctx) => (seen.push(ctx.secret), PROBED),
+      }),
+    );
+    const carried = { ...connection, secret: { password: 'p', signingKey: 'k' } };
+    expect(await run({ role: 'probe', provider: P, connection: carried, state: [] })).toMatchObject({ ok: true });
+    expect(seen).toEqual([{ signingKey: 'k' }]);
+  });
+
+  it('refuses to declare a secret field that is not injected', () => {
+    const c = defineConnectors({ [P]: injectedConnector({ label: 'docbox', description: 'A document box.', fields, ...probes }) });
+    expect(() => c.declarations()).toThrow(/'password' declares no injectAs/);
   });
 });
 

@@ -1,7 +1,10 @@
 import {
+  JOB_PASS_ENDED,
   LAKE_LITERAL,
   LAKE_TEAM_WINDOW_DAYS,
   actor as actorSchema,
+  jobPassEndedPayload,
+  type JobPassEndedPayload,
   lakeEvent,
   type LakeEvent,
   type LakeEventsInput,
@@ -87,7 +90,7 @@ const COLUMNS = [
 /** A row the engine handed back for a tenant other than the one asked about. */
 export class LakeTenantMismatchError extends Error {
   constructor(readonly expected: TenantId) {
-    super(`lake gateway: the engine returned a row outside tenant ${expected}; the read is refused whole`);
+    super(`lake gateway: the query engine returned a row outside tenant ${expected}; the read is refused whole`);
     this.name = 'LakeTenantMismatchError';
   }
 }
@@ -210,6 +213,77 @@ export async function queryLakeEvents(
   return { events: page, nextCursor, consistency: 'eventual' };
 }
 
+/**
+ * D-85: one tenant's `job.pass-ended` events in a window, newest first, as SQL: the pass ledger's read.
+ * The same closed shape as `compileLakeEvents` (`tenant_id` the first conjunct, every value a checked
+ * literal, the `occurred_at` window bounding the scan, keyset on `id`), with one difference it states
+ * here: this read returns `payload`.
+ *
+ * Every other read leaves the payload out, because rows shipped before sealing hold a person's data
+ * in the clear. This one asks only for the kernel's own pass record, by its type and its class, and
+ * `job.pass-ended` is frozen at `piiClass: 'none'` with no field that names a person (ids, the job's
+ * declaration, the placement, times and public host names), so there is nothing in it an erasure
+ * would have had to reach. Both predicates are written here, never taken from a caller.
+ */
+export function compileContainerPasses(
+  tenantId: TenantId,
+  window: { since: string; until: string },
+  page: { limit: number; cursor?: string },
+): string {
+  const where = [
+    `tenant_id = ${literal(tenantId)}`,
+    `type = ${literal(JOB_PASS_ENDED)}`,
+    `pii_class = 'none'`,
+    `schema_version = 1`,
+    `occurred_at >= ${literal(window.since)}`,
+    `occurred_at < ${literal(window.until)}`,
+  ];
+  if (page.cursor !== undefined) where.push(`id < ${literal(page.cursor)}`);
+  return (
+    `SELECT id, tenant_id, scope_id, occurred_at, payload FROM ${LAKE_TABLE} ` +
+    `WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ${page.limit + 1}`
+  );
+}
+
+/** D-85: one pass as the lake holds it: the event's id, the scope that wrote it, and its payload. */
+export interface LakeContainerPass {
+  eventId: string;
+  scopeId: string;
+  pass: JobPassEndedPayload;
+}
+
+/**
+ * D-85: one page of `tenantId`'s container passes from the lake (`compileContainerPasses`). Throws
+ * `LakeTenantMismatchError`, returning nothing, if the engine answers with a row of another tenant,
+ * and throws on a payload that does not parse as the frozen `jobPassEndedPayload`: a pass the ledger
+ * cannot read must not drop out of it silently. Deduplicated by event id (the drain is at least once)
+ * and by pass, which one close announces once.
+ */
+export async function queryContainerPasses(
+  engine: LakeQueryEngine,
+  tenantId: TenantId,
+  window: { since: string; until: string },
+  page: { limit: number; cursor?: string },
+): Promise<{ passes: LakeContainerPass[]; nextCursor: string | null }> {
+  const rows = await engine.query(compileContainerPasses(tenantId, window, page));
+  if (rows.some((r) => r.tenant_id !== tenantId)) throw new LakeTenantMismatchError(tenantId);
+  const window_ = rows.slice(0, page.limit);
+  const more = rows.length > page.limit;
+  const seen = new Set<string>();
+  const passes: LakeContainerPass[] = [];
+  for (const row of window_) {
+    const raw = typeof row.payload === 'string' ? (JSON.parse(row.payload) as unknown) : row.payload;
+    const parsed = jobPassEndedPayload.safeParse(raw);
+    if (!parsed.success) throw new Error(`lake gateway: job.pass-ended ${String(row.id)} carries a payload that is not a pass record`);
+    if (seen.has(String(row.id)) || seen.has(`pass:${parsed.data.passId}`)) continue;
+    seen.add(String(row.id));
+    seen.add(`pass:${parsed.data.passId}`);
+    passes.push({ eventId: String(row.id), scopeId: String(row.scope_id), pass: parsed.data });
+  }
+  const last = window_[window_.length - 1];
+  return { passes, nextCursor: more && last ? String(last.id) : null };
+}
+
 /** #3628: most invocations one trace read asks the lake about, and most events it reads back. */
 export const LAKE_TRACE_INVOCATIONS_MAX = 50;
 export const LAKE_TRACE_EVENTS_MAX = 500;
@@ -236,6 +310,31 @@ export function compileLakeTraceEvents(
   return (
     `SELECT ${COLUMNS.join(', ')}, (impersonation IS NOT NULL) AS impersonated ` +
     `FROM ${LAKE_TABLE} WHERE ${where.join(' AND ')} ORDER BY id ASC LIMIT ${LAKE_TRACE_EVENTS_MAX + 1}`
+  );
+}
+
+/**
+ * Target architecture §11: a trace's events in one tenant, oldest first, as SQL, found by the
+ * `trace_id` each event carries rather than by the invocations log lines name. The same closed
+ * shape as `compileLakeTraceEvents`: `tenant_id` the first conjunct, the trace id a checked literal,
+ * the `occurred_at` window bounding the scan. Only against an events table that HAS the column,
+ * which is why the trace read asks it only when the host says so (`traceEvents: 'lake'`).
+ */
+export function compileLakeTraceIdEvents(
+  tenantId: TenantId,
+  traceId: string,
+  window: { since: string; until: string },
+  limit: number = LAKE_TRACE_EVENTS_MAX,
+): string {
+  const where = [
+    `tenant_id = ${literal(tenantId)}`,
+    `trace_id = ${literal(traceId)}`,
+    `occurred_at >= ${literal(window.since)}`,
+    `occurred_at < ${literal(window.until)}`,
+  ];
+  return (
+    `SELECT ${COLUMNS.join(', ')}, (impersonation IS NOT NULL) AS impersonated ` +
+    `FROM ${LAKE_TABLE} WHERE ${where.join(' AND ')} ORDER BY id ASC LIMIT ${Math.max(1, limit) + 1}`
   );
 }
 
@@ -283,14 +382,21 @@ export function compileLakeCausedEvents(
  * engine answers any query with another tenant's row. `more` says the lake held more than was
  * read: more invocations or causes than one query names, more events than the budget, or a chain
  * of causes longer than the rounds. `caused` counts the events reached only through `caused_by`.
+ *
+ * Target architecture §11: given `traceId`, the events carrying that trace id are read too (after
+ * the invocations' own, within the same budget), so a trace whose lines are gone or were never read
+ * still finds its events, and their causes are followed the same way. `byTrace` counts the events
+ * only that read found. An event recorded before the lake carried trace ids is found only through
+ * an invocation a line names.
  */
 export async function queryLakeTraceEvents(
   engine: LakeQueryEngine,
   tenantId: TenantId,
   invocationIds: readonly string[],
   window: { since: string; until: string },
-): Promise<{ events: LakeEvent[]; more: boolean; caused: number }> {
-  if (invocationIds.length === 0) return { events: [], more: false, caused: 0 };
+  opts: { traceId?: string } = {},
+): Promise<{ events: LakeEvent[]; more: boolean; caused: number; byTrace: number }> {
+  if (invocationIds.length === 0 && opts.traceId === undefined) return { events: [], more: false, caused: 0, byTrace: 0 };
   const seen = new Set<string>();
   const events: LakeEvent[] = [];
   /** Decode and keep a query's rows, after the tenant check over all of them; answer the new ones. */
@@ -306,9 +412,26 @@ export async function queryLakeTraceEvents(
     }
     return fresh;
   };
-  const first = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
-  let frontier = take(first, LAKE_TRACE_EVENTS_MAX);
-  let more = first.length > LAKE_TRACE_EVENTS_MAX || new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX;
+  let frontier: LakeEvent[] = [];
+  let more = new Set(invocationIds).size > LAKE_TRACE_INVOCATIONS_MAX;
+  if (invocationIds.length > 0) {
+    const first = await engine.query(compileLakeTraceEvents(tenantId, invocationIds, window));
+    frontier = take(first, LAKE_TRACE_EVENTS_MAX);
+    if (first.length > LAKE_TRACE_EVENTS_MAX) more = true;
+  }
+  let byTrace = 0;
+  if (opts.traceId !== undefined) {
+    const budget = LAKE_TRACE_EVENTS_MAX - events.length;
+    if (budget <= 0) {
+      more = true;
+    } else {
+      const rows = await engine.query(compileLakeTraceIdEvents(tenantId, opts.traceId, window, budget));
+      if (rows.length > budget) more = true;
+      const fresh = take(rows, budget);
+      byTrace = fresh.length;
+      frontier = [...frontier, ...fresh];
+    }
+  }
   let caused = 0;
   for (let round = 0; frontier.length > 0; round += 1) {
     const budget = LAKE_TRACE_EVENTS_MAX - events.length;
@@ -324,7 +447,7 @@ export async function queryLakeTraceEvents(
     frontier = take(rows, budget);
     caused += frontier.length;
   }
-  return { events, more, caused };
+  return { events, more, caused, byTrace };
 }
 
 /**
@@ -357,7 +480,7 @@ const DELIVERY_STEPS = ['retry', 'dead-letter', 'pause-start', 'pause-end'] as c
 /** A delivery event the engine handed back for a trace or app other than the ones asked about. */
 export class LakeDeliveryOutsideError extends Error {
   constructor() {
-    super('lake gateway: the engine returned a delivery event outside the trace or apps asked about; the read is refused whole');
+    super('lake gateway: the query engine returned a delivery event outside the trace or apps asked about; the read is refused whole');
     this.name = 'LakeDeliveryOutsideError';
   }
 }

@@ -34,7 +34,10 @@ import {
   MIRRORED_TABLES,
   mirrorKeyColumns,
   mirrorKeySql,
+  mirrorKeyTermSql,
+  mirrorKeyWhereSql,
   mirrorOwnerRowsSql,
+  mirrorCursorOf,
   mirrorRowDigest,
   mirrorTargetsSql,
   objectKindOfOwner,
@@ -48,6 +51,7 @@ import {
 } from './directory-mirror.js';
 import { readOwnerRows } from './directory-mirror-backfill.js';
 import { computeRouteReadModelEntry, routeEntryOfRead } from './route-read-model-publisher.js';
+import { publicReadOf } from './route-read-model.js';
 
 // ---------------------------------------------------------------------------
 // The object's half: digest its rows of one key range and compare.
@@ -77,15 +81,19 @@ export interface MirrorCompareResult {
 /** Rows of a range the object reads at most, so a range a restore left full of extras stays bounded. */
 export const MIRROR_COMPARE_MAX_ROWS = 1_000;
 
+/** Rows an object writes itself and the directory never sends: a restored object mints its own epoch (D-78). */
+const OBJECT_OWN_ROWS: Readonly<Record<string, string>> = { lifecycle_revisions: `t."subject" = 'directory:epoch'` };
+
 /** The object's half: its rows of the request's range, digested and compared. */
 export async function compareMirrorRange(sql: SqlStorage, req: MirrorCompareRequest): Promise<MirrorCompareResult> {
   const keys = mirrorKeyColumns(sql, req.table);
-  const keyExprs = keys.map((k) => (k === 'rowid' ? 't.rowid' : `t.${quoteIdent(k)}`));
+  const keyExprs = keys.map((k) => mirrorKeyTermSql(k, 't'));
   const tuple = `(${keyExprs.join(', ')})`;
   const marks = `(${keyExprs.map(() => '?').join(', ')})`;
-  const after = req.after === null ? null : (JSON.parse(req.after) as MirrorValue[]);
+  const after = mirrorCursorOf(req.after, keys);
   const upTo = req.upTo === null ? null : (JSON.parse(req.upTo) as MirrorValue[]);
-  const where = [after ? `${tuple} > ${marks}` : null, upTo ? `${tuple} <= ${marks}` : null].filter((w) => w !== null);
+  const own = OBJECT_OWN_ROWS[req.table];
+  const where = [after ? `${tuple} > ${marks}` : null, upTo ? `${tuple} <= ${marks}` : null, own ? `NOT (${own})` : null].filter((w) => w !== null);
   const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
   const found = sql
     .exec(
@@ -349,7 +357,13 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     return (this.sql.exec(`SELECT * FROM ${OWNERS} WHERE owner = ?`, owner).toArray()[0] as unknown as OwnerRow | undefined) ?? null;
   }
 
-  /** Whether 3c's backfill has filled this owner in its current run (null when the backfill was never on). */
+  /**
+   * Whether 3c's backfill has filled this owner in its current run (null when the backfill was never on).
+   * A tenant the run never reached, because it was created after the walk passed, is filled when it was
+   * created after every mirrored table was switched on: the dual-write captured each row it has, so no
+   * row of it predates the mirror and nothing is left to fill. Without this, a tenant created after a run
+   * finished could never be cut over until something started a new run.
+   */
   private filledByBackfill(owner: string): boolean | null {
     const has = this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'directory_mirror_fill'`).toArray().length > 0;
     if (!has) return null;
@@ -357,7 +371,17 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       `SELECT f.filled_at FROM directory_mirror_fill f JOIN directory_mirror_fill_run r ON r.id = 1 AND r.run = f.run WHERE f.owner = ?`,
       owner,
     ).toArray()[0] as { filled_at: string | null } | undefined;
-    return !!row && row.filled_at !== null;
+    if (row) return row.filled_at !== null;
+    return owner.startsWith(tenantPrefix) && this.createdAfterMirror(owner.slice(tenantPrefix.length));
+  }
+
+  /** The tenant's row was written after the last mirrored table was switched on (strictly: a write in the same millisecond may predate it). */
+  private createdAfterMirror(tenantId: string): boolean {
+    const at = this.sql.exec(
+      `SELECT t.created_at AS created, (SELECT MAX(since) FROM directory_mirror_tables) AS since FROM tenants t WHERE t.tenant_id = ?`,
+      tenantId,
+    ).toArray()[0] as { created: string | null; since: string | null } | undefined;
+    return !!at?.created && !!at.since && at.created > at.since;
   }
 
   /** The owner the next page is for: the one in progress, else the registry, else the next tenant. Null: the run is done. */
@@ -395,7 +419,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
   /** The directory's row of a key as it stands now, digested; null when it is gone or no longer this owner's. */
   private async currentDigest(table: string, owner: string, key: string): Promise<string | null> {
     const keys = this.keyColumns(table);
-    const where = keys.map((k) => (k === 'rowid' ? 't.rowid = ?' : `t.${quoteIdent(k)} IS ?`)).join(' AND ');
+    const where = mirrorKeyWhereSql(keys, 't');
     const rowid = keys[0] === 'rowid' ? ', t.rowid AS "__mirror_rowid"' : '';
     const found = this.sql
       .exec(`SELECT t.*${rowid} FROM ${quoteIdent(table)} t WHERE ${where} AND ? IN (${mirrorTargetsSql(table, 't').join(', ')})`, ...(JSON.parse(key) as MirrorValue[]), owner)
@@ -486,7 +510,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       const v = typeof id === 'string' ? versions.get(id) : undefined;
       // A bound version the registry does not hold reads as the directory's LEFT JOIN does: none.
       const version = v
-        ? { id: String(v['version_id']), deployment_ref: v['version_ref'] as string | null, outbound_json: v['outbound_json'] as string | null, calls_json: v['calls_json'] as string | null, scope_stores_json: v['scope_stores_json'] as string | null }
+        ? { id: String(v['version_id']), deployment_ref: v['version_ref'] as string | null, outbound_json: v['outbound_json'] as string | null, calls_json: v['calls_json'] as string | null, scope_stores_json: v['scope_stores_json'] as string | null, ...publicReadOf({ public_read_json: v['public_read_json'] as string | null }) }
         : null;
       if (JSON.stringify(routeEntryOfRead(read, version)) !== expected[i]) {
         out.differ += 1;
@@ -504,7 +528,8 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       let rows = this.sql.exec(`UPDATE ${OWNERS} SET ord = ?, after = ?, tally = ? WHERE owner = ? AND run = ?`, at.ord, at.after, JSON.stringify(tally), owner, run.run).rowsWritten;
       if (finished) {
         const result = { ...tally, verified: verified(tally) };
-        rows += this.sql.exec(`UPDATE ${OWNERS} SET checked_at = ?, result = ? WHERE owner = ?`, this.iso(), JSON.stringify(result), owner).rowsWritten;
+        // Not for a comparison begun before its object's storage was replaced (`forget`).
+        rows += this.sql.exec(`UPDATE ${OWNERS} SET checked_at = ?, result = ? WHERE owner = ? AND started_at <> ''`, this.iso(), JSON.stringify(result), owner).rowsWritten;
         rows += this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1`).rowsWritten;
       }
       return rows;
@@ -512,6 +537,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
   }
 
   async pass(): Promise<MirrorBackfillPass> {
+    const before = this.runRow()?.phase;
     const out: MirrorBackfillPass = {
       pages: 0, rows: 0, filled: 0, failed: 0, claims: false, more: false, nextAt: null, deferred: false, rowsWrittenDirectory: 0, rowsWrittenObjects: 0,
     };
@@ -556,6 +582,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       if (at.done) out.filled += 1;
     }
     const run = this.runRow();
+    if (run?.phase === 'done' && (out.pages > 0 || out.failed > 0 || before !== 'done')) this.logRun(run);
     if (run?.phase === 'done') {
       out.more = true;
       out.nextAt = this.nextRunAt(run);
@@ -564,6 +591,32 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       if (out.more) out.nextAt = this.now() + this.limits.pauseMs;
     }
     return out;
+  }
+
+  /**
+   * One line when a run ends, so its verdict can be read from the logs as well as from the staff report:
+   * counts, and the tables a difference was sampled in. No owner and no key: the report names those.
+   */
+  private logRun(run: RunRow): void {
+    // Only the owners this run compared: a row an earlier run left (a tenant restored away since) is the
+    // staff report's history, not this run's verdict.
+    const { tenants } = this.status();
+    const c = this.sql.exec(
+      `SELECT SUM(CASE WHEN json_extract(result, '$.verified') = 1 THEN 1 ELSE 0 END) AS ok,
+              SUM(CASE WHEN result IS NOT NULL AND json_extract(result, '$.verified') = 0 AND json_extract(result, '$.error') IS NULL THEN 1 ELSE 0 END) AS differing,
+              SUM(CASE WHEN json_extract(result, '$.error') IS NOT NULL THEN 1 ELSE 0 END) AS errored
+         FROM ${OWNERS} WHERE run = ?`,
+      run.run,
+    ).one() as { ok: number | null; differing: number | null; errored: number | null };
+    const [equal, differing, errored] = [Number(c.ok ?? 0), Number(c.differing ?? 0), Number(c.errored ?? 0)];
+    const samples = this.sql.exec(
+      `SELECT json_extract(s.value, '$.table') || ' ' || json_extract(s.value, '$.kind') AS at, COUNT(*) AS n
+         FROM ${OWNERS} o, json_each(o.result, '$.sample') s WHERE o.run = ? GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 20`,
+      run.run,
+    ).toArray() as { at: string; n: number }[];
+    console.log(JSON.stringify({
+      directoryVerify: 'run', run: run.run, tenants, verified: equal, differing, errored, samples: Object.fromEntries(samples.map((s) => [s.at, Number(s.n)])),
+    }));
   }
 
   status(): VerifyStatus {
@@ -605,6 +658,15 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     const run = this.runRow();
     const tables = run && row.run === run.run && run.current !== owner ? this.tablesOf(run, owner) : null;
     return { checkedAt: row.checked_at, result: JSON.parse(row.result) as NonNullable<VerifyOwner['result']>, tables };
+  }
+
+  /**
+   * An owner's object was replaced under it (D-78: a restore, a rewind): its last comparison says nothing
+   * about what the object now holds, so no flip may rest on it, and one in progress finishes without a
+   * result. The next run compares it again.
+   */
+  forget(owner: string): void {
+    this.sql.exec(`UPDATE ${OWNERS} SET checked_at = NULL, result = NULL, started_at = '' WHERE owner = ?`, owner);
   }
 
   /** A page of owners' reports in owner order after `after`, or the one `owner` names. */

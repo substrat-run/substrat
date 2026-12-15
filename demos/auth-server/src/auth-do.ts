@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from 'jose';
 import {
   ISSUER_MAIL_BROKER_BINDING,
+  type IssuerDeliveryModeState,
   SEND_EMAIL_KIND,
   PLATFORM_REQUEST_HEADER,
   TOKEN_EXCHANGE_GRANT_TYPE,
@@ -96,7 +97,7 @@ import {
   type RegisterClientFn,
 } from './preview-clients.js';
 import { ensureMachineClient, removeMachineClient } from './app-machine-clients.js';
-import { ensureManagedClient, removeManagedClient } from './managed-clients.js';
+import { ensureManagedClient, ensureStudioClient, pauseManagedClient, removeManagedClient, removeStudioClient } from './managed-clients.js';
 import type { ConfigEntry, InstanceMeta, IssuerState, PreviewClientOutcome, SessionSubject } from './do-contract.js';
 import type {
   EnsuredMachineClient,
@@ -104,6 +105,7 @@ import type {
   MachineClientEnsure,
   MachineClientRemove,
   ManagedClientEnsure,
+  ManagedClientPause,
   ManagedClientRemove,
   MintedPreviewClient,
   PreviewClientCheck,
@@ -111,7 +113,11 @@ import type {
   PreviewClientMint,
   PreviewClientRetire,
   RemovedMachineClient,
+  PausedManagedClient,
   RemovedManagedClient,
+  RemovedStudioClient,
+  StudioClientEnsure,
+  StudioClientRemove,
   RetiredPreviewClients,
 } from '@substrat-run/contracts';
 import { log, noteVersion } from './log.js';
@@ -452,6 +458,25 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return next?.liveAfter;
   }
 
+  /**
+   * K-74 (#3695): the delivery mode this issuer holds, read without telling it anything, for the
+   * platform's retirement readiness. Mail is acknowledged live only while the stored mode carries the
+   * live fence and both bindings it needs are still bound, as `learnDeliveryMode` judges them; a
+   * re-upload that dropped one is not live, whatever the last told mode left stored. `null` for a
+   * `(tenant, scope)` that is not this issuer's instance.
+   */
+  async deliveryModeState(tenantId: string, scopeId: string): Promise<IssuerDeliveryModeState | null> {
+    const owns = this.ownsScope(tenantId, scopeId);
+    if (owns === false) return null;
+    const mode = owns === null ? null : await this.handoffStorage().getMode();
+    const bound = !!this.env[ISSUER_MAIL_BROKER_BINDING] && !!this.env.SUBSTRAT_DELIVERY_BROKER;
+    return {
+      on: mode !== null,
+      ...(mode?.environment ? { environment: mode.environment } : {}),
+      issuerMailLive: mode?.liveAfter !== undefined && bound,
+    };
+  }
+
   /** Read just the state of this scope's mail, never the address, message or sign-in material. */
   async intentDeliveryState(tenantId: string, scopeId: string, id: string): Promise<IntentState> {
     if (this.ownsScope(tenantId, scopeId) !== true) return 'absent';
@@ -660,20 +685,46 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * A managed tenant's sign-in client (#3202, D-72, #3261, `managed-clients.ts`): ensure it, or
-   * remove it with its place and redirect record. Addressed and refused like the machine client.
+   * A managed tenant's sign-in client (#3202, D-72, #3261, `managed-clients.ts`): ensure it, pause
+   * it while its app is archived, or remove it with its place and redirect record. Addressed and refused like the machine client.
    */
   async ensureManagedClient(input: ManagedClientEnsure): Promise<PreviewClientOutcome<EnsuredManagedClient>> {
     return this.previewCall(input, () =>
-      ensureManagedClient(this.ctx.storage.sql, this.registerClient("the managed tenant's client"), input, (fn) =>
-        this.ctx.storage.transactionSync(fn),
+      ensureManagedClient(
+        this.ctx.storage.sql,
+        this.registerClient("the managed tenant's client"),
+        input,
+        (fn) => this.ctx.storage.transactionSync(fn),
+        Date.now(),
       ),
     );
+  }
+
+  async pauseManagedClient(input: ManagedClientPause): Promise<PreviewClientOutcome<PausedManagedClient>> {
+    return this.previewCall(input, () => this.ctx.storage.transactionSync(() => pauseManagedClient(this.ctx.storage.sql, input)));
   }
 
   async removeManagedClient(input: ManagedClientRemove): Promise<PreviewClientOutcome<RemovedManagedClient>> {
     return this.previewCall(input, () =>
       this.ctx.storage.transactionSync(() => removeManagedClient(this.ctx.storage.sql, input, Date.now())),
+    );
+  }
+
+  /**
+   * The studio's sign-in client for one tenant (D-94, `managed-clients.ts`): ensure it, or remove it.
+   * Addressed and refused like the managed tenant's client.
+   */
+  async ensureStudioClient(input: StudioClientEnsure): Promise<PreviewClientOutcome<EnsuredManagedClient>> {
+    return this.previewCall(input, () =>
+      ensureStudioClient(this.ctx.storage.sql, this.registerClient("the studio's client"), input, (fn) =>
+        this.ctx.storage.transactionSync(fn),
+      ),
+    );
+  }
+
+  async removeStudioClient(input: StudioClientRemove): Promise<PreviewClientOutcome<RemovedStudioClient>> {
+    return this.previewCall(input, () =>
+      this.ctx.storage.transactionSync(() => removeStudioClient(this.ctx.storage.sql, input)),
     );
   }
 
@@ -951,6 +1002,10 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       {
         sql: this.ctx.storage.sql,
         issuer,
+        // #3360: the person exchange, off unless this issuer's setting says `on`.
+        personExchange: this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on',
+        // The audience Better Auth adds for `openid`, read off the same context it mints from.
+        userinfoAudience: `${(await auth.$context).baseURL}/oauth2/userinfo`,
         nowSeconds: Math.floor(Date.now() / 1000),
         authenticate: (clientId, secret) =>
           authenticateClient(this.ctx.storage.sql, (r) => auth.handler(r), origin, clientId, secret),

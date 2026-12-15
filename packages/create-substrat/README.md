@@ -1,6 +1,6 @@
 # create-substrat
 
-Scaffold a [Substrat](https://substrat.net) vertical.
+Scaffold a [Substrat](https://substrat.net) app.
 
 ```sh
 npm create substrat <dir>
@@ -24,7 +24,7 @@ knows the rules and the build flow:
   including the `substrat` block that `substrat push` reads — so you never author wrangler
   config.
 
-The scaffolder writes the skeleton; **the agent writes the vertical**, guided by the playbook.
+The scaffolder writes the skeleton; **the agent writes the app**, guided by the playbook.
 
 ```sh
 cd <dir> && pnpm install

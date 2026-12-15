@@ -40,10 +40,15 @@ export const notesManifest = moduleManifest.parse({
   ...surface,
   ...manifestEntities(notesEntities, {}),
   lists: listsDeclaredBy(notesOperations, notesEntities),
-  // Todo may call here AS the person signed in to it, on a peer call (#3161): the notepad's keys
-  // only. The item-note keys stay out, because those operations rely on the door having asked
-  // Todo to vouch, and a delegated call does not pass that door (`spec/model.ts`).
-  delegations: [{ actor: 'todo', permissions: [NOTES_PERM.noteRead, NOTES_PERM.noteWrite], channels: ['peer'] }],
+  // Todo may call here AS the person signed in to it, on a peer call (#3161): the notepad's keys,
+  // and reading item notes. A delegated call does not pass the door that asks Todo to vouch, so the
+  // item-note read trusts Todo's own check instead, which is the same authority the vouch asks; Todo
+  // reads a list's notes only after the person's own read of that list succeeds there. Writing an
+  // item note stays out: it would record the person as author on whatever list id the caller named,
+  // with nobody asked (`spec/model.ts`).
+  delegations: [
+    { actor: 'todo', permissions: [NOTES_PERM.noteRead, NOTES_PERM.noteWrite, NOTES_PERM.itemNoteRead], channels: ['peer'] },
+  ],
   // ...and only while Todo is a peer here, switched on: such a call also passes Todo's peer
   // admission, so the operator's peer switch stops it. Allowlisted for nothing: Todo calls here
   // only for a person, never as itself.

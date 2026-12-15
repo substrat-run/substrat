@@ -10,6 +10,6 @@ import { handleBrokerRelay, type BrokerRelayOutcome, type Env } from './worker.j
  */
 export class BrokerRelayCalls extends WorkerEntrypoint<Env> {
   relay(caller: unknown, handoff: unknown): Promise<BrokerRelayOutcome> {
-    return handleBrokerRelay(this.env, caller, handoff, this.ctx);
+    return handleBrokerRelay(this.env, caller, handoff);
   }
 }

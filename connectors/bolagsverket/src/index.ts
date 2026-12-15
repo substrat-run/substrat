@@ -31,6 +31,7 @@ export {
 } from './dispatch.js';
 export { BolagsverketApi, type BolagsverketApiOptions } from './api.js';
 export {
+  BOLAGSVERKET_SCRIPT_ROLES,
   bolagsverketCallConfig,
   bolagsverketConfigOf,
   bolagsverketEgressHosts,
@@ -39,6 +40,7 @@ export {
   type BolagsverketCallDeps,
   type BolagsverketScopeDoor,
   type ScriptAnswer,
+  type ScriptCallAnswer,
 } from './remote.js';
 export {
   BOLAGSVERKET_ENVIRONMENTS,

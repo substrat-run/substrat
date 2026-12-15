@@ -57,6 +57,13 @@ export const connectionLandingBind = z.enum(['every-install', 'on-request']);
 export type ConnectionLandingBind = z.infer<typeof connectionLandingBind>;
 
 /**
+ * The `module/operation` name a connection lands through: what a declared landing, the binding it
+ * becomes, and a landing a call answers (#3377) all name, held to one rule so a name one admits the
+ * others do too.
+ */
+export const connectionLandingOperation = z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/, 'operation is `module/operation`');
+
+/**
  * One declared landing — "a `provider` connection of this tenant lands through `operation`,
  * holding `permission`" — as a module manifest's `connections` entry.
  *
@@ -74,7 +81,7 @@ export type ConnectionLandingBind = z.infer<typeof connectionLandingBind>;
 export const connectionLandingSpec = z
   .object({
     provider: connectionProvider,
-    operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/, 'operation is `module/operation`'),
+    operation: connectionLandingOperation,
     permission: permissionKey,
     options: connectionLandingOptions.optional(),
     bind: connectionLandingBind.optional(),

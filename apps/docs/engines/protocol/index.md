@@ -1,16 +1,16 @@
-# Protocol engine
+# Protocol module
 
 `@substrat-run/engine-protocol` — **protocols and checklists with the sign → immutable
 invariant**: self-inspections, installation protocols, service checklists, per-item condition
 reports. A protocol is the compliance artifact a field-service or workshop business must be
 able to produce, unaltered, years later.
 
-The engine owns only the invariants. Template **content** — which protocols exist, what
-sections and items they contain, which are mandatory when — is 100% vertical-owned. An
+The module owns only the invariants. Template **content** — which protocols exist, what
+sections and items they contain, which are mandatory when — is 100% app-owned. An
 instance binds to any `EntityRef` — a work order, a bike's condition report, or an
-employee's **onboarding checklist**, all three shipping in the demo verticals — and the
-engine never knows the vertical's vocabulary. (The HR vertical even signs onboarding as the
-*employee*, not a supervisor: same engine, the vertical's grant decides who signs.)
+employee's **onboarding checklist**, all three shipping in the demo apps — and the
+module never knows the app's vocabulary. (The HR app even signs onboarding as the
+*employee*, not a supervisor: same module, the app's grant decides who signs.)
 
 Both content kinds ship in [Meridian](/verticals/meridian#engines-composed): onboarding as a
 `checklist`, and the **anställningsavtal** as a `document` signed by an employer principal
@@ -26,7 +26,7 @@ and a new hire who has no account yet. It is the worked example for everything b
 | **Emits** | 9 events, `protocol.instantiated` → `protocol.voided` ([events](./events)) |
 | **Consumes** | nothing |
 | **Permissions** | 9 (`protocol:create` · `fill` · `bind` · `request-signature` · `record-signature` · `sign` · `countersign` · `read` · `void`) |
-| **Contributes** | the `protocol/all-signed` guard predicate — the only config-shaped surface in any engine |
+| **Contributes** | the `protocol/all-signed` guard predicate — the only config-shaped surface in any module |
 | **Status** | product seed (0.x) — the extraction proof |
 
 ## What it owns
@@ -49,15 +49,15 @@ Details: [Domain model & invariants](./model).
 ## What it will not do
 
 - **Template content** — sections, items, vocabulary, branschprotokoll packs are the
-  vertical's. The engine validates fills against the pinned template shape; it authors no
+  app's. The module validates fills against the pinned template shape; it authors no
   templates.
-- **Talk to external signature providers** — the engine emits a request and a connector
+- **Talk to external signature providers** — the module emits a request and a connector
   dispatches it; it imports no vendor SDK and makes no network call. The *inbound* half
   (ingress, and an authority seam letting a non-principal callback invoke an operation) is
-  built and lives outside this engine too — see
+  built and lives outside this module too — see
   [the connector seam](/connectors/#the-seam-a-connector-plugs-into).
 - **Render or reconcile a document** — a `document` instance holds a ref and a hash, never
-  bytes, and recomputing that hash from your own rows is your obligation, not the engine's.
+  bytes, and recomputing that hash from your own rows is your obligation, not the module's.
 - **Branching/conditional templates, scheduled instantiation, PDF rendering, a photo
   pipeline, offline sync, a template marketplace** — explicit v0 non-goals.
 
@@ -71,13 +71,13 @@ Details: [Domain model & invariants](./model).
 | A second party (customer at pickup) confirms the same content | There's no counterparty |
 | Parties sign **asynchronously**, via a provider, possibly without accounts | Everyone signs in-app, in session |
 | The signed thing is a **document you own** (an avtal), not a checklist | It is neither |
-| The checklist's *content* is yours and changes over time | You want the engine to ship the checklists — it won't |
+| The checklist's *content* is yours and changes over time | You want the module to ship the checklists — it won't |
 
 The clarifying question: **is the signature load-bearing?** If the value is in the answers,
 you want a form. If the value is in *who stood behind the answers, and that they haven't
-changed since* — that's this engine.
+changed since* — that's this module.
 
-This engine is the **extraction proof**: it was forced out of vertical code only when a
-*second* vertical (a bike shop's per-bike condition report) needed the same sign-immutability
-invariant in a different shape. Engines get extracted when a second consumer proves the line,
+This module is the **extraction proof**: it was forced out of app code only when a
+*second* app (a bike shop's per-bike condition report) needed the same sign-immutability
+invariant in a different shape. Modules get extracted when a second consumer proves the line,
 not when someone predicts one.

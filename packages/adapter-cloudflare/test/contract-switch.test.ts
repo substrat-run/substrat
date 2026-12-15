@@ -49,6 +49,8 @@ import {
   scheduleMod,
   jobRunContractSuite,
   jobStartContractSuite,
+  platformContractSuite,
+  processContractSuite,
   systemSwitchContractSuite,
   heldVersion,
 } from '@substrat-run/contract-tests';
@@ -340,7 +342,7 @@ describe('#1666 — the switch is moved in the serving deployment, and audited h
       const { host, node, calls, audit, position } = await tenantHeld();
       const e = await host.admin.revokeFromSystem(staff, { moduleId: SCHED, node, reason: 'r' }).then(() => null, (x: unknown) => x);
       expect(errorCodeOf(e)).toBe('precondition_failed');
-      expect(String((e as Error).message)).toMatch(/predates the kill switch's tenant-grant denial.*Redeploy the vertical/);
+      expect(String((e as Error).message)).toMatch(/predates the kill switch's tenant-grant denial.*Redeploy the app/);
       // No compensating ON: it could undo a newer call's switch.
       expect(calls.map((c) => [c.to, c.tenantHeld])).toEqual([['off', true]]);
       expect(await position()).toEqual(['off']);
@@ -4179,3 +4181,42 @@ jobStartContractSuite('adapter-cloudflare', async () => {
   });
   return { host, cleanup: async () => host.close() };
 });
+
+// D-94: a contract the platform calls, answered as the offering module with the keys its offer seated.
+platformContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// Track C process v0: a process job's run records its starter, holds the entity its operation
+// addresses, and runs each step as the starter, re-checked by the scope before the step.
+const scopesWithoutApprovalRpc = new Set<string>();
+processContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: {
+      idFromName: (name: string) => env.SCOPE.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = env.SCOPE.get(id);
+        if (!scopesWithoutApprovalRpc.has(id.toString())) return stub;
+        return new Proxy(stub, {
+          get(target, prop) {
+            if (prop === 'invokeApprovedProcess') {
+              return async () => { throw new Error('The RPC receiver does not implement "invokeApprovedProcess"'); };
+            }
+            const value = Reflect.get(target, prop);
+            return typeof value === 'function'
+              ? (...args: unknown[]) => (target[prop as keyof typeof target] as (...args: unknown[]) => unknown)(...args)
+              : value;
+          },
+        });
+      },
+    } as typeof env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+}, { simulateOldApprovalRpc: (scope) => { scopesWithoutApprovalRpc.add(env.SCOPE.idFromName(scope).toString()); } });

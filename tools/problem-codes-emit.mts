@@ -139,8 +139,8 @@ const GUIDANCE: Readonly<Record<string, Guidance>> = {
       'a `403` would confirm the feature exists. A client handles all of them the same way.',
     when: [
       'An id that names no record in this scope, or a record in the bin addressed by an operation that does not admit binned records.',
-      'An operation the vertical does not declare, or one the install is not entitled to.',
-      "A scope with no tenant record, on the control plane (`reason: scope_unrecorded`). A vertical's public edge answers a scope that is not serving with the router's own sentence instead, so a request that raced a suspension reads like one the router refused.",
+      'An operation the app does not declare, or one the install is not entitled to.',
+      "A scope with no tenant record, on the control plane (`reason: scope_unrecorded`). An app's public edge answers a scope that is not serving with the router's own sentence instead, so a request that raced a suspension reads like one the router refused.",
     ],
     action:
       'Do not retry. Check the id and the route. If the id came from a list, the record may have ' +
@@ -155,7 +155,7 @@ const GUIDANCE: Readonly<Record<string, Guidance>> = {
       'A lifecycle transition the declared machine does not allow from the current state (`reason: invalid_transition`).',
       'A uniqueness rule: a name, slug or hostname already taken.',
       'A tenant or scope that is not active, on the control plane (`reason: scope_not_active`).',
-      'An engine invariant, such as a record that is immutable once exported.',
+      "A published module's invariant, such as a record that is immutable once exported.",
     ],
     action:
       'Re-read the current state, then decide. The same request conflicts again unless something ' +
@@ -204,7 +204,7 @@ const GUIDANCE: Readonly<Record<string, Guidance>> = {
       'number of seconds to wait, also sent as the `Retry-After` header. The `RateLimit` header ' +
       'names the budget that refused.',
     when: [
-      'A request to a hosted vertical over the per-credential or per-client-address budget. The router counts it before the vertical runs.',
+      'A request to a hosted app over the per-credential or per-client-address budget. The router counts it before the app runs.',
       "A request to a node host that mounts `vertical-host`'s `rateLimit()`.",
       "A code review requested for a workspace whose reviews have reached today's spend limit (`reason: review_spend_limit_reached`). The window is the UTC day, and `retryAfter` counts to its end.",
     ],
@@ -234,7 +234,7 @@ const GUIDANCE: Readonly<Record<string, Guidance>> = {
       "reviewed may hold another tenant's data, so the sentence goes to the platform's log and " +
       'not to the caller. `requestId` is how the two are joined up again.',
     when: [
-      'A throw that declared no code, on a surface that answers one as its own fault: the control plane and the builder. A vertical answers an untyped throw as the caller\'s `400` in the `about:blank` form instead.',
+      'A throw that declared no code, on a surface that answers one as its own fault: the control plane and the builder. An app answers an untyped throw as the caller\'s `400` in the `about:blank` form instead.',
       'A throw that declared `internal` itself.',
     ],
     action:

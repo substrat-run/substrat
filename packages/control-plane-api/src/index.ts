@@ -3,8 +3,16 @@ export {
   tenantCredentialPin,
   CLI_MIN_VERSION_HEADER,
   CLI_LATEST_VERSION_HEADER,
+  servingCeilingOf,
 } from './api.js';
-export type { ControlPlaneApiOptions, ConnectionInspector, GithubChange, MailInTenantDoor } from './api.js';
+export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
+export {
+  SERVING_CEILING_USD_DEFAULT,
+  SERVING_CEILING_WARN_SHARE,
+  SERVING_CHECK_INTERVAL_MS,
+  type ServingCeilingCheck,
+  type ServingNotice,
+} from './serving-ceiling.js';
 export {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
@@ -33,6 +41,7 @@ export {
   relayConnectionSync,
   relayConnectionCheckout,
   relayConnectionUnbind,
+  removeConnectionBinding,
   SYNC_OPERATION_PREFIX,
   type ConnectionBindingRelayOptions,
   type ConnectionSyncRelayOptions,
@@ -57,6 +66,14 @@ export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './conne
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
 export { redeemConnectRequest, connectRequestDrainHandler, connectRequestExpiry } from './connect-request.js';
+export {
+  openConnectCredentialForm,
+  submitConnectCredentialForm,
+  connectCredentialDrainHandler,
+  connectCredentialExpiry,
+  CONNECT_CREDENTIAL_OFF,
+} from './connect-credential.js';
+export type { ConnectCredentialAnswer, ConnectCredentialDeps } from './connect-credential.js';
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes, drained from the scope that asked for them.
 export {
@@ -66,7 +83,25 @@ export {
   RELAY_INTENT_RETRY_MAX_MS,
 } from './relay-intents.js';
 export type { RelayWriteIntentDeps } from './relay-intents.js';
-export { relayConnectLinkMint, relayConnectLinkList, relayConnectLinkRevoke, connectLinkViewOf } from './connect-links.js';
+export {
+  relayConnectLinkMint,
+  relayConnectLinkList,
+  relayConnectLinkRevoke,
+  connectLinkViewOf,
+  mintConnectLinkUrl,
+  connectLinkUrlOf,
+} from './connect-links.js';
+export type { ConnectLinkMintInput } from './connect-links.js';
+// K-58 step 6 (#3374 (b)): a mailed connect link a vertical asks for by writing; the platform mints and mails it.
+export {
+  connectLinkSendHandler,
+  connectLinkMail,
+  CONNECT_LINK_SEND_OFF,
+  CONNECT_LINK_SEND_RETRY_BASE_MS,
+  CONNECT_LINK_SEND_RETRY_MAX_MS,
+  MAX_CONNECT_LINK_SEND_ATTEMPTS,
+} from './connect-link-intent.js';
+export type { ConnectLinkSendDeps } from './connect-link-intent.js';
 export {
   reconcileConnectionGrants,
   type ConnectionGrantReconcileDeps,
@@ -74,12 +109,15 @@ export {
 } from './connection-grants.js';
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
+export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
+export { reapedWorkspaceOf, scopeBuildRefusal } from './scope-build.js';
 export type {
   PlatformActorAuth,
   StaffIdentity,
   StaffSessionReader,
   StaffActorResolver,
   BuilderIdentity,
+  ScopeBuilderBound,
   BuilderAuth,
   TenantServiceIdentity,
   TenantServiceAuth,
@@ -93,11 +131,12 @@ export {
   AUDITED_CALL_DEADLINE_MS,
   COPY_MAX_BYTES,
   STREAMED_ATTACHMENT_UNVERIFIED,
+  StreamedUploadMismatch,
   isRouteMiss,
   isScopeNotHeld,
   notHeldIsBenign,
 } from './vertical-client.js';
-export { platformSignedFetch, type PlatformWireSettings } from './platform-wire.js';
+export { platformSignedFetch, type ClientScope, type PlatformWireSettings } from './platform-wire.js';
 export {
   advanceCopyJob,
   copyJobId,
@@ -175,13 +214,20 @@ export {
   type ProvisionChildInput,
   type ProvisionSiblingResult,
 } from './platform-drain.js';
+export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
+export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
+export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
+  pauseManagedSignIn,
   removeManagedSignIn,
   unlistManagedTenant,
   ManagedSignInIncomplete,
   type ManagedSignInDeps,
   type ManagedSignInOutcome,
 } from './managed-sign-in.js';
+export { studioSignInFor, STUDIO_SIGN_IN_ANCESTORS_MAX, type StudioSignIn, type StudioSignInDeps } from './studio-sign-in.js';
+export { studioInstallFor, type StudioInstallAnswer, type StudioInstallDeps } from './studio-install.js';
+export { studioBuilderAnswerFor, type StudioBuilderAnswer, type StudioBuilderDeps, type StudioBuilderRefusal } from './studio-builder.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
 export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
@@ -191,11 +237,22 @@ export {
   provisionReconcileHandler,
   reconcileOnWakeEnabled,
   reconcileWakeOnlyOf,
+  runOwnedReconcile,
+  RECONCILE_ALARM_ACTOR,
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
+  type InstallReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
 export { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
+export {
+  RECONCILE_WARMUP_BATCH,
+  RECONCILE_WARMUP_GAP_MS,
+  reconcileWarmupEnabled,
+  reconcileWarmupPlan,
+  type ReconcileWarmupPlan,
+  type ReconcileWarmupTarget,
+} from './reconcile-warmup.js';
 export {
   tenantDueEvidenceRange,
   TENANT_DUE_EVIDENCE_MAX_DAYS,
@@ -204,6 +261,7 @@ export {
   type TenantDueEvidenceReading,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
+export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';
 export {
   sendEmailHandler,
   sendFailureStatus,
@@ -211,6 +269,8 @@ export {
   MAX_EMAIL_SEND_ATTEMPTS,
   EMAIL_RETRY_BASE_MS,
   EMAIL_RETRY_MAX_MS,
+  EMAIL_QUOTA_WAIT_MS,
+  EMAIL_QUOTA_WAIT_ROOM,
   ENVIRONMENT_OWN_MAIL_UNWIRED,
   ENVIRONMENT_PLATFORM_MAIL_REFUSAL,
   type EmailSent,
@@ -245,6 +305,23 @@ export {
 export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
 export {
+  contractBindingTargets,
+  offeredHostsOf,
+  oneInstallChoice,
+  refusalText,
+  type ContractBindingAnswer,
+  type ContractBindingChoice,
+  type ContractBindingDecision,
+  type ContractBindingPlan,
+  type ContractBindingRefusal,
+  type ContractBindingTarget,
+  type InstallChoice,
+  type PeopleChoice,
+  type PlannedUse,
+  type UseCandidate,
+} from './contract-binding.js';
+export { installReviewOf, installReviewFactsOf, installReviewDigest, INSTALL_REVIEW_TAG, type InstallReview, type InstallReviewFacts } from './install-review.js';
+export {
   assertSandboxContract,
   deployManifest,
   deploymentRefFor,
@@ -255,6 +332,7 @@ export {
   upstreamStatusOf,
 } from './deploy.js';
 export type {
+  DeleteVerticalScriptFn,
   DeployVerticalFn,
   FetchVerticalAssetFn,
   FetchVerticalModulesFn,
@@ -280,7 +358,27 @@ export {
   bundleDigestOf,
   type BundleAdmissionOutcome,
 } from './bundle-digest.js';
-export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher } from './wfp.js';
+// #2614: an outside connector's release, stored and approved on the same digest.
+export {
+  OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
+  OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+  OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+  admitOutsideConnectorRelease,
+  approveOutsideConnectorRelease,
+  callOutsideConnector,
+  decodeOutsideConnectorRelease,
+  liveOutsideConnectorApproval,
+  outsideConnectorReleaseKey,
+  readOutsideConnectorRelease,
+  revokeOutsideConnectorRelease,
+  storeOutsideConnectorRelease,
+  type OutsideConnectorApproval,
+  type OutsideConnectorRelease,
+  type OutsideConnectorReleaseBytes,
+  type OutsideConnectorTransport,
+} from './outside-connectors.js';
+export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
   BROKER_DELIVERY_STREAM_SCHEMA_ID,
@@ -289,6 +387,10 @@ export {
   PIPELINE_STREAM_ID,
   type BrokerDeliveryLakeReadiness,
 } from './broker-delivery-lake.js';
+export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
+export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
+export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export type { AppSelection } from './app-selection.js';
 export {
   SNAPSHOT_STORE_JOBS_SETTING,
   snapshotStoreJobAdmission,
@@ -347,6 +449,7 @@ export {
   platformEntrySkipReason,
   platformSweeperDecision,
   platformBrokerDecision,
+  platformBrokerSweepHandOffDecision,
   PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
@@ -433,6 +536,7 @@ export type {
   RecentLogs,
   TenantMetricsBucket,
   ConnectorCallsBucket,
+  PublicReadRow,
   ScopeWorkDay,
   RequestFacetKey,
   RequestWhere,
@@ -459,6 +563,7 @@ export type {
 export {
   TENANT_SERIES_SCOPE_CAP,
   TENANT_METRICS_LIMIT,
+  PUBLIC_READ_ROWS_MAX,
   REQUEST_FACET_KEYS,
   LINE_FACET_KEYS,
   REQUEST_FACET_TOP,
@@ -507,8 +612,8 @@ export { tallyFieldCoverage, FIELD_COVERAGE_OPERATIONS_MAX } from './field-cover
 export type { FieldCoverageTally, FieldCoverageScope, OperationFieldCoverage, FieldCoverageCount } from './field-coverage-tally.js';
 // #1877: the aggregate seam under ObservabilityReader, and the store its cache keeps
 // closed blocks in (a Durable Object's SQL in production).
-export { cachedSource, memoryCubeStore, grainFor, blockMsFor, CLOSE_LAG_MS } from './aggregate-source.js';
-export type { AggregateSource, Cube, CubeQuery, CubeStore, StoredBlock, RequestCubeRow, PatternCubeRow } from './aggregate-source.js';
+export { cachedSource, memoryCubeStore, grainFor, blockMsFor, CLOSE_LAG_MS, EGRESS_CUBE_SHAPE } from './aggregate-source.js';
+export type { AggregateSource, Cube, CubeQuery, CubeStore, StoredBlock, RequestCubeRow, PatternCubeRow, EgressCubeRow } from './aggregate-source.js';
 export { aggregateReads } from './aggregate-reads.js';
 export { sqlCubeStore, CUBE_RETENTION_MS } from './cube-store-sql.js';
 export type { SqlExecLike } from './cube-store-sql.js';
@@ -536,19 +641,22 @@ export {
   // phase has been complete on both adapters and unreachable from any deployment.
   createR2EventSink,
   pruneAccessLogBatches,
+  pruneEndedScopeBackups,
   pruneScopeBackups,
 } from './r2-backups.js';
 // The same seam's Pipelines shape — kernel-design §5.3's Cloudflare row for event
 // transport. Which one a deployment binds is its choice; the drain never learns.
-export { createPipelinesEventSink } from './pipelines-sink.js';
+export { createPipelinesEventSink, type EventRowShape } from './pipelines-sink.js';
 export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
+  DIRECTORY_LAKE_WINDOWED_ON_COPY,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,
   readWholeAdminLog,
   type DirectoryLakeReads,
+  type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
 // #1334 — the lake's query engine seam, and its R2 SQL row. The gateway that scopes every
 // read to one tenant stays inside the API; a host only chooses the engine.
@@ -622,15 +730,22 @@ export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from 
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';
 export type { DevConnectorNode, DevConnectorPlatform, DevConnectorPlatformOptions, DevConnectorSweep } from './dev-connectors.js';
+// D-93 Q2: a platform connector in that run, against a recording or a mock.
+export type { DevPlatformBindTarget, DevPlatformConnector, DevPlatformConnectors, DevPlatformIo } from './dev-platform-connectors.js';
 
 // D-81 (#3640): the running versions whose connectors bind a secret to no host.
-export { unboundConnectorVersions, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
+export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
+
+// Track D (#3476): the resolver credential injection in the fence asks, opening the caller's own connection.
+export { resolveInjectedCredential, type CredentialResolverDeps } from './credential-resolver.js';
+export { CREDENTIAL_CANDIDATE_TTL_MS, openCredentialCandidate, sealCredentialCandidate, type CredentialCandidate } from './credential-candidate.js';
 
 // #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima's sweep-connection call, Fortnox's poll of one scope, Scrive's return path).
 export {
   connectionBindingDoor,
   connectionStateOf,
   deliveryConnectionOf,
+  firstPartyCheckout,
   firstPartyConnectionDoor,
   firstPartyPassReturnDoor,
   firstPartyReturnDoor,
@@ -653,12 +768,23 @@ export {
   type FirstPartyConnectorRegistration,
   type FirstPartyScopeBinding,
   type FirstPartyScopeSweep,
+  type FirstPartyAnsweredReturnIo,
+  type FirstPartyCarriedReturnIo,
+  type FirstPartyCheckoutAsk,
   type FirstPartyReturnIo,
   type FirstPartyReturnTarget,
   type FirstPartyScopeSweepIo,
   type FirstPartyScopeSweepDoor,
   type FirstPartyScopeSweeper,
 } from './first-party-connections.js';
+// #3377 (D-73): a first-party connector's state carried in the call and its writes applied, the state half of a hop.
+export {
+  CARRIED_STATE_LEASE_MS,
+  CARRIED_STATE_LEASE_PREFIX,
+  CarriedStateBusy,
+  withCarriedState,
+  type CarriedStateSelection,
+} from './carried-connector-state.js';
 export {
   mintedConnectionBook,
   mintedConnectionDoor,

@@ -22,7 +22,7 @@ Two reasons. Parsing is what would grow the kernel without bound: every format i
 parser, and every parser fix would be a kernel release. And parsers are the riskiest code in
 the feature. A zip reader is handed hostile input by design, and its inflate budget is a
 security boundary. Parsing untrusted files belongs at the edge, not beside the permission
-checker every vertical depends on.
+checker every app depends on.
 
 ## Use
 

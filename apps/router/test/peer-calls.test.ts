@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handlePeerCall, type Env } from '../src/worker.js';
+import { namedScopeRefusedMessage, SERVING_HELD_DETAIL } from '@substrat-run/contracts';
 
 /**
  * The router's peer entrypoint (#1706) — the hop that says WHO is calling.
@@ -36,11 +37,21 @@ interface DirectoryShape {
   targetScope?: string;
   /** D-83 (#3530 step 5): the named environment the caller is the scope of; absent for an install. */
   environment?: string;
+  /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
+  pair?: string;
+  /** D-88: the serving hold on the caller's tenant; absent = none, or a control plane predating it. */
+  heldUntil?: string;
+  /** D-83 (#3530): the recording the directory hands a router that asks for one. */
+  recorded?: unknown;
+  /** D-96 (#3436): answer `asks: 'person'`, as the directory does only for a call asked as serving. */
+  asks?: true;
+  /** D-96: the registry says one owner holds the caller's app and the target's. */
+  oneOwner?: true;
 }
 
 /** A control-plane namespace answering one `peerCallTarget`, recording what it was asked. */
 function directory(shape: DirectoryShape = {}) {
-  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string }[] = [];
+  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string; recorded?: boolean; scopeId?: string; serving?: string }[] = [];
   const outcome = shape.outcome ?? 'resolved';
   const ns = {
     idFromName: () => 'id',
@@ -50,14 +61,21 @@ function directory(shape: DirectoryShape = {}) {
         callerScopeId: string,
         callerVertical: string,
         vertical: string,
+        opts?: { recorded?: boolean; scopeId?: string; serving?: string },
       ) => {
-        asked.push({ tenantId, callerScopeId, callerVertical, vertical });
+        asked.push({
+          tenantId, callerScopeId, callerVertical, vertical,
+          ...(opts?.recorded ? { recorded: true } : {}), ...(opts?.scopeId ? { scopeId: opts.scopeId } : {}),
+          ...(opts?.serving ? { serving: opts.serving } : {}),
+        });
         return {
           caller: {
             state: shape.callerState ?? 'ok',
             status: shape.callerStatus ?? 'active',
             ...(shape.tenantSlug === undefined ? {} : { tenantSlug: shape.tenantSlug }),
             ...(shape.environment === undefined ? {} : { environment: shape.environment }),
+            ...(shape.pair === undefined ? {} : { pair: shape.pair }),
+            ...(shape.heldUntil === undefined ? {} : { heldUntil: shape.heldUntil }),
           },
           outcome,
           count: shape.count ?? 0,
@@ -72,6 +90,10 @@ function directory(shape: DirectoryShape = {}) {
                   calls_json: shape.targetCalls === undefined ? null : JSON.stringify(shape.targetCalls),
                 }
               : null,
+          // As the directory does: only to a router that asked.
+          ...(opts?.recorded === true && shape.recorded !== undefined ? { recorded: JSON.stringify(shape.recorded) } : {}),
+          ...(shape.asks ? { asks: 'person' } : {}),
+          ...(shape.oneOwner ? { oneOwner: true } : {}),
         };
       },
     }),
@@ -198,6 +220,34 @@ describe('the calling request’s trace reaches the target, continued (#3368)', 
     const sent = d.seen()[0]!.request!.headers.get('traceparent')!;
     expect(sent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(sent).not.toContain(TRACE);
+  });
+});
+
+describe('a synchronous call is held to queries behind PEER_CALLS_QUERY_ONLY (D-90)', () => {
+  const HELD = { PEER_CALLS_QUERY_ONLY: 'on' };
+  it.each([
+    ['on, a call made as the app', HELD, {}, undefined, 'query'],
+    ['unset', {}, {}, undefined, null],
+    ['any other value', { PEER_CALLS_QUERY_ONLY: 'true' }, {}, undefined, null],
+    ['on, a call that carries a person’s token', HELD, { onBehalf: { token: 't' } }, undefined, null],
+    ['on, a queued call the control plane places', HELD, {}, { queued: true }, null],
+  ])('%s', async (_name, env, over, context, mark) => {
+    const d = dispatch();
+    const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ...env }).invoke(caller(), request(over), context);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-hold')).toBe(mark);
+  });
+});
+
+describe('a call for a person between two apps of one owner is marked so, and no other (D-96)', () => {
+  it.each([
+    ['one owner, a person’s token', { oneOwner: true } as const, { onBehalf: { token: 't' } }, 'one'],
+    ['one owner, a call made as the app', { oneOwner: true } as const, {}, null],
+    ['not one owner, a person’s token', {}, { onBehalf: { token: 't' } }, null],
+  ])('%s', async (_name, shape, over, mark) => {
+    const d = dispatch();
+    expect(await entrypoint({ CONTROL_PLANE: directory(shape), DISPATCH: d as never }).invoke(caller(), request(over))).toMatchObject({ ok: true });
+    expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-owner')).toBe(mark);
   });
 });
 
@@ -395,6 +445,21 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect((outcome as { message: string }).message).toMatch(/suspended/);
   });
 
+  it("refuses a held team's call with the neutral unavailable answer, and serves once the hold lapses (D-88)", async () => {
+    const d = dispatch();
+    const held = await entrypoint({
+      CONTROL_PLANE: directory({ heldUntil: new Date(Date.now() + 3_600_000).toISOString() }),
+      DISPATCH: d as never,
+    }).invoke(caller(), request());
+    expect(held).toMatchObject({ ok: false, status: 503, message: SERVING_HELD_DETAIL });
+    expect(d.seen()).toHaveLength(0);
+    const lapsed = await entrypoint({
+      CONTROL_PLANE: directory({ heldUntil: '2000-01-01T00:00:00.000Z' }),
+      DISPATCH: d as never,
+    }).invoke(caller(), request());
+    expect(lapsed).toMatchObject({ ok: true });
+  });
+
   it('a named environment\'s call goes to its pair as a scope that is no install: no outbound effects (D-83)', async () => {
     const d = dispatch();
     const outcome = await entrypoint({ CONTROL_PLANE: directory({ environment: 'staging' }), DISPATCH: d as never })
@@ -415,6 +480,113 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect(message).toContain("has no environment 'qa'");
     expect(message).toContain('nothing but production calls production');
     expect(d.seen()).toHaveLength(0);
+  });
+
+  it('names the environment a person paired the caller with when the target app lacks it (D-83, #3530)', async () => {
+    const d = dispatch();
+    const outcome = await entrypoint({
+      CONTROL_PLANE: directory({ environment: 'qa', pair: 'staging', outcome: 'not-installed' }),
+      DISPATCH: d as never,
+    }).invoke(caller(), request());
+    expect(outcome).toMatchObject({ ok: false, status: 404 });
+    const message = (outcome as { message: string }).message;
+    expect(message).toContain("calling from its environment 'qa'");
+    expect(message).toContain("has no environment 'staging'");
+    expect(message).toContain('substrat environment pair');
+    expect(d.seen()).toHaveLength(0);
+  });
+
+  describe('an environment with no pair, answered from its recording (D-83, #3530)', () => {
+    const recording = {
+      version: 1, scrubbed: true,
+      calls: [{ operation: 'customer/list', input: { page: 1 }, result: { listed: 2 } }],
+    };
+    const unpaired = () => directory({ environment: 'qa', outcome: 'not-installed', recorded: recording });
+
+    it('stays refused while the router is not switched on, and the router does not ask for the recording', async () => {
+      const d = dispatch();
+      const cp = unpaired();
+      const outcome = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never }).invoke(caller(), request({ input: { page: 1 } }));
+      expect(outcome).toMatchObject({ ok: false, status: 404 });
+      expect((outcome as { message: string }).message).toContain("has no environment 'qa'");
+      expect(cp.asked()[0]).not.toHaveProperty('recorded');
+      expect(d.seen()).toHaveLength(0);
+    });
+
+    it('switched on, answers a recorded call from the recording and dispatches nothing; refuses one it does not hold, and one made for a person', async () => {
+      const d = dispatch();
+      const cp = unpaired();
+      const peer = entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never, ENVIRONMENT_RECORDED_PEER_CALLS: 'on' });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        expect(await peer.invoke(caller(), request({ input: { page: 1 } }))).toEqual({ ok: true, result: { listed: 2 } });
+        const missing = await peer.invoke(caller(), request({ input: { page: 2 } }));
+        expect(missing).toMatchObject({ ok: false, status: 404, code: 'not_found' });
+        expect((missing as { message: string }).message).toContain('holds no call');
+        const forPerson = await peer.invoke(caller(), request({ input: { page: 1 }, onBehalf: { token: 'tok-secret' } }));
+        expect(forPerson).toMatchObject({ ok: false, status: 403, code: 'forbidden' });
+        // One line per call, naming the outcome; never an input, a result or a token.
+        const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('peer-recorded'));
+        expect(lines.map((l) => JSON.parse(l).answered)).toEqual([true, false, false]);
+        expect(lines.join('')).not.toMatch(/listed|page|tok-secret/);
+      } finally {
+        log.mockRestore();
+      }
+      expect(cp.asked().every((a) => a.recorded === true)).toBe(true);
+      expect(d.seen()).toHaveLength(0);
+    });
+
+    it('switched on, a paired environment and production are dispatched as before', async () => {
+      const d = dispatch();
+      const env = { DISPATCH: d as never, ENVIRONMENT_RECORDED_PEER_CALLS: 'on' };
+      expect(await entrypoint({ ...env, CONTROL_PLANE: directory({ environment: 'staging' }) }).invoke(caller(), request())).toMatchObject({ ok: true });
+      expect(await entrypoint({ ...env, CONTROL_PLANE: directory() }).invoke(caller(), request())).toMatchObject({ ok: true });
+      expect(d.seen()).toHaveLength(2);
+    });
+  });
+
+  it('a call that names a scope is dispatched to it, or refused in one answer whatever the directory said (D-96)', async () => {
+    const d = dispatch();
+    const cp = directory();
+    const ok = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never }).invoke(caller(), request({ scopeId: TARGET_SCOPE }));
+    expect(ok).toMatchObject({ ok: true });
+    expect(cp.asked()[0]).toMatchObject({ scopeId: TARGET_SCOPE });
+    expect(d.seen()).toHaveLength(1);
+    // A directory from before `scopeId` answers the scope a call by name reaches: never dispatched.
+    const elsewhere = '01JZ0000000000000000000000';
+    for (const shape of [{}, { outcome: 'not-installed' }, { outcome: 'ambiguous', count: 2 }, { outcome: 'bound-unavailable' }, { environment: 'qa', outcome: 'not-installed' }] as const) {
+      const outcome = await entrypoint({ CONTROL_PLANE: directory(shape), DISPATCH: d as never }).invoke(caller(), request({ scopeId: elsewhere }));
+      expect(outcome).toEqual({ ok: false, status: 404, code: 'not_found', message: namedScopeRefusedMessage('acme/crm') });
+    }
+    expect(d.seen()).toHaveLength(1);
+  });
+
+  it('a call for a person makes its target serve the calling install, which that target may then ask who the person is (D-96)', async () => {
+    const d = dispatch();
+    await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never }).invoke(caller(), request({ onBehalf: { token: 't' } }));
+    await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never }).invoke(caller(), request());
+    const policies = d.seen().map((s) => (s.args as { OUTBOUND_POLICY: { serving?: unknown } }).OUTBOUND_POLICY.serving);
+    expect(policies).toEqual([{ vertical: 'acme/board-room', scopeId: CALLER_SCOPE }, undefined]);
+    // The dependent, serving that install, names it: asked as serving, and the target's door is told so.
+    const serving = { vertical: 'acme/crm', scopeId: TARGET_SCOPE };
+    const ask = async (over: Record<string, unknown>, scopeId: string | null = TARGET_SCOPE, name = 'acme/crm', req: Record<string, unknown> = {}) => {
+      const cp = directory({ asks: true });
+      const sent = dispatch();
+      await entrypoint({ CONTROL_PLANE: cp, DISPATCH: sent as never }).invoke(caller({ calls: [name], ...over }), request({ vertical: name, ...(scopeId === null ? {} : { scopeId }), ...req }));
+      // A field of the strict body, so a door from before it refuses the call whole; never inside `caller`.
+      const body = (await sent.seen()[0]!.request!.json()) as { asks?: string; caller: { asks?: string } };
+      expect(body.caller.asks).toBeUndefined();
+      return { serving: cp.asked()[0]!.serving, asks: body.asks };
+    };
+    expect(await ask({ serving })).toEqual({ serving: TARGET_SCOPE, asks: 'person' });
+    // A pinned app serves under `<tenant>/<slug>` and is named by its bare slug, as every peer name is.
+    expect(await ask({ serving }, TARGET_SCOPE, 'crm')).toEqual({ serving: TARGET_SCOPE, asks: 'person' });
+    // A call back to it for a person is an ordinary named call, never a person question.
+    expect(await ask({ serving }, TARGET_SCOPE, 'acme/crm', { onBehalf: { token: 't' } })).toEqual({ serving: undefined, asks: undefined });
+    // Not the install it serves, no scope named, or serving nothing: an ordinary call, whatever the row says.
+    for (const [over, scopeId] of [[{ serving: { ...serving, scopeId: '01JZ0000000000000000000000' } }, TARGET_SCOPE], [{ serving }, null], [{}, TARGET_SCOPE]] as const) {
+      expect(await ask(over, scopeId)).toEqual({ serving: undefined, asks: undefined });
+    }
   });
 
   it('refuses a target that is not installed in this tenant', async () => {

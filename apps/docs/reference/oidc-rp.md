@@ -8,7 +8,7 @@ nothing more — [authorization stays in the kernel](/concepts/permissions): rol
 tenancy are never this package's concern.
 
 It is the concrete form of the [identity seam](/concepts/identity#two-real-choices-made-differently)
-for the platform's own surfaces. The demo verticals are OIDC-only relying parties too, through
+for the platform's own surfaces. The demo apps are OIDC-only relying parties too, through
 [`@substrat-run/vertical-auth`](/reference/vertical-auth), against whatever issuer they are
 pointed at; none keeps a credential store, and `demos/auth-server` is the only workspace
 member that runs Better Auth — as an issuer. The platform apps share this one relying party
@@ -83,7 +83,7 @@ can sign in as any account the default issuer could. Treat its keys and its conf
 like the default issuer's.
 
 Identity is keyed the same way whichever issuer made the login, because the session does
-not record which one did. Anything keyed on `sub` (a Dashboard team, a vertical's owner
+not record which one did. Anything keyed on `sub` (a Dashboard team, an app's owner
 seat) sees the `sub` the issuer returns, so an alternate issuer that returns a different
 `sub` is a different login there. The Console and control plane's staff roster is keyed on
 a *verified address*, so the same address is the same staff member at both.
@@ -183,7 +183,7 @@ interrupt with a *Confirm logout* page — whether it does is the issuer's choic
 Auth's provider does, which is the bug #1361 fixed. The platform's auth server confirms on
 the person's behalf for a browser `GET` that names an enabled client, so its page appears
 only for a request with no `client_id` or a form POST. Two conditions live at the issuer and
-are the same for a vertical: RP-initiated logout enabled for the client, and the **exact**
+are the same for an app: RP-initiated logout enabled for the client, and the **exact**
 `post_logout_redirect_uri` the app will send on its allow-list. There are exactly two such
 values, both the app's origin plus a fixed path: `/` (or the `onSuccess` path) when the logout
 link carried no `returnTo`, and `/api/auth/logged-out` when it did. Register **both**. A

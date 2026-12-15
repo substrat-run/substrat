@@ -181,6 +181,22 @@ const bound = operationsFor(todoOperations)({
     return row;
   },
 
+  'todo/invited': async (ctx) => {
+    // Checks nothing by declaration: the newcomer asking holds no role yet. The issuer's word for the address (K-61), never one the caller typed. An invite to a binned list
+    // waits with the list, as `shareInvitedLists` lets it, so it lets nobody in meanwhile.
+    const email = ctx.verifiedEmail;
+    const invite =
+      email === null
+        ? undefined
+        : ctx.sql.query<{ id: string }>(
+            `SELECT i.id FROM todo_invites i JOIN todo_lists l ON l.id = i.list_id
+             WHERE i.email = ? COLLATE NOCASE AND l._substrat_trashed_at IS NULL LIMIT 1`,
+            [email],
+          )[0];
+    if (!invite) throw substratError('permission_denied', 'no invite here names this address');
+    return { invited: true as const };
+  },
+
   'todo/create-list': async (ctx, input) => {
     assertAllowed(await ctx.check(TODO_PERM.listCreate));
     // The person's own entity must exist: it is what their lists hang off, and
@@ -417,6 +433,13 @@ const bound = operationsFor(todoOperations)({
     return row;
   },
 
+  /** One item, read on the list it is on: what Notes asks, as the person, before it keeps a note on it (D-96). */
+  'todo/get-item': async (ctx, input) => {
+    const { item, list } = itemAndList(ctx, input.itemId);
+    assertAllowed(await ctx.check(TODO_PERM.listContribute, listRef(list.id)));
+    return item;
+  },
+
   /** Deleting is the owner's, which is what `list:manage` means here. */
   'todo/delete-item': async (ctx, input) => {
     const { list } = itemAndList(ctx, input.itemId);
@@ -620,6 +643,13 @@ const bound = operationsFor(todoOperations)({
     if (!member) return { person: null };
     const access = ctx.sql.query<{ id: string }>('SELECT id FROM todo_plugin_access WHERE id = ?', [member.id])[0];
     return { person: { id: member.id, status: 'active' as const, roles: access ? ['member'] : [] } };
+  },
+
+  /** The person contract's profile question: the name and address a member joined with, or nobody by that id. */
+  'todo/person-profile': async (ctx, input) => {
+    assertAllowed(await ctx.check(TODO_PERM.peopleResolve));
+    const member = ctx.sql.query<{ display_name: string; email: string }>('SELECT display_name, email FROM todo_owners WHERE id = ?', [input.id])[0];
+    return { profile: member ? { name: member.display_name, email: member.email } : null };
   },
 });
 

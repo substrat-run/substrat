@@ -31,6 +31,7 @@ describe('scopeTypesOf', () => {
         stores: null,
         children: [],
         accepts: ['direct'],
+        ownerRole: null,
         implicit: true,
       },
     ]);
@@ -38,9 +39,11 @@ describe('scopeTypesOf', () => {
 
   it('resolves a declaration with its defaults, home first', () => {
     expect(scopeTypesOf(surface([...TYPES].reverse()))).toEqual([
-      { name: 'home', modules: ['clinic'], roles: ['administrator', 'staff'], stores: [], children: ['record'], accepts: ['direct'], implicit: false },
-      { name: 'record', modules: ['record'], roles: ['clinician', 'patient'], stores: ['GRAPH'], children: [], accepts: ['direct', 'parent'], implicit: false },
+      { name: 'home', modules: ['clinic'], roles: ['administrator', 'staff'], stores: [], children: ['record'], accepts: ['direct'], ownerRole: null, implicit: false },
+      { name: 'record', modules: ['record'], roles: ['clinician', 'patient'], stores: ['GRAPH'], children: [], accepts: ['direct', 'parent'], ownerRole: null, implicit: false },
     ]);
+    // #3962: a declared owner role is carried as written.
+    expect(scopeTypesOf(surface([{ ...TYPES[0]!, ownerRole: 'administrator' }, TYPES[1]!]))[0]).toMatchObject({ ownerRole: 'administrator' });
   });
 });
 
@@ -52,20 +55,23 @@ describe('scopeTypeOffences', () => {
     ['a name that is not a slug', [home, { ...record, name: 'Record' }], /lowercase slug/],
     ['a name declared twice', [home, record, record], /'record' is declared twice/],
     ['a type running no module', [{ ...home, modules: ['clinic'] }, { ...record, modules: [] }], /runs no module/],
-    ['an undeclared module', [{ ...home, modules: ['clinic', 'billing'] }, record], /module 'billing', which this vertical does not declare/],
-    ['an undeclared role', [{ ...home, roles: ['staff', 'administrator', 'owner'] }, record], /role 'owner', which this vertical does not declare/],
+    ['an undeclared module', [{ ...home, modules: ['clinic', 'billing'] }, record], /module 'billing', which this app does not declare/],
+    ['an undeclared role', [{ ...home, roles: ['staff', 'administrator', 'owner'] }, record], /role 'owner', which this app does not declare/],
     ['a role holding a key no module of its type declares', [{ ...home, roles: ['staff', 'administrator', 'clinician'] }, record], /role 'clinician', whose keys 'record:read', 'record:write' no module/],
     ['a store not named by its binding', [home, { ...record, stores: ['graph'] }], /store 'graph'/],
     ['home named as a child', [{ ...home, children: ['record'] }, { ...record, children: ['home'] }], /names 'home' as a child/],
     ['an undeclared child type', [{ ...home, children: ['record', 'visit'] }, record], /child type 'visit', which is not declared/],
     ['a type that is no type\'s child', [{ ...home, children: [] }, record], /'record' is no type's child/],
     ['home reached through a parent', [{ ...home, accepts: ['parent'] }, record], /'home' accepts 'parent'/],
+    ['home reached by the app through a parent', [{ ...home, accepts: ['direct', 'app'] }, record], /'home' accepts 'app'/],
     ['a type reached by nothing', [home, { ...record, accepts: [] }], /accepts nothing/],
     ['a module in no type', [{ ...home, modules: ['clinic'] }, { ...record, modules: ['clinic'], roles: [] }], /module 'record' is in no scope type/],
     ['a role in no type', [home, { ...record, roles: ['clinician'] }], /role 'patient' is in no scope type/],
     ['a list naming one thing twice', [{ ...home, modules: ['clinic', 'clinic'] }, record], /lists module 'clinic' twice/],
     // #2995: children are one level deep, so a child type, its own kind included, holds none.
     ['a child type holding children', [home, { ...record, children: ['record'] }], /'record' is a child type and declares children of its own/],
+    // #3962: the owner is seated in a role the type holds, never one of another type's.
+    ['an owner role the type does not hold', [{ ...home, ownerRole: 'clinician' }, record], /seats its owner in role 'clinician', which it does not hold/],
   ])('refuses %s', (_, types, offence) => {
     expect(scopeTypeOffences(surface(types))).toContainEqual(expect.stringMatching(offence));
   });

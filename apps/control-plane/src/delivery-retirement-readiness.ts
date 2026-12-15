@@ -21,9 +21,11 @@
  *
  * Two parts of the fleet are never ready, and are answered as such rather than left out:
  *
- * - **The Auth Server's issuer mail** is reported as `unsupported` by this configuration-only read.
- *   A selected issuer can negotiate a live receiver on its pending read. This inventory does not
- *   inspect that acknowledgement or the service binding of the running deployment.
+ * - **The Auth Server's issuer mail** is `unsupported` unless the entry says both halves hold: the
+ *   control plane routes this issuer's mail to its broker (`mail.configured`, the drain's own
+ *   `issuerMail`), and the issuer acknowledged the live receiver (`mail.acknowledged`, read from its
+ *   `GET /internal/delivery-mode`, K-74). Then its intents are the broker's. This module reads
+ *   neither: the caller does, and an entry without `mail` is unsupported, as before.
  * - **The older fleet.** A version pushed before the broker decision (`platformBroker` absent) has no
  *   broker, so its scopes hand off nothing: the drain is its only path. A version recorded `false` has
  *   none from the platform either, for an older kernel or a broker of its own, and the record does not
@@ -54,7 +56,16 @@ export interface FleetScope {
 
 /** The Auth Server's issuer of one tenant: its mail journal, which no kernel scope holds. */
 export interface FleetIssuer {
-  issuer: { tenantId: string; app: string };
+  issuer: {
+    tenantId: string;
+    app: string;
+    /**
+     * K-74: the two halves of issuer mail on the broker, as read by the caller. `configured`: the
+     * control plane routes this issuer's mail to its broker. `acknowledged`: the issuer holds the live
+     * fence with both bindings bound. Absent: not read, which is unsupported.
+     */
+    mail?: { configured: boolean; acknowledged: boolean };
+  };
 }
 
 export type FleetEntry = FleetScope | FleetIssuer;
@@ -84,8 +95,10 @@ export type UnknownReason =
   | 'issuer-runs-no-scope';
 
 export type UnsupportedReason =
-  /** The issuer's broker records in shadow whatever the switch says; the drain sends its mail. */
-  'issuer-mail-shadow-only';
+  /** The control plane does not route this issuer's mail to its broker (or was not read): the drain sends its mail. */
+  | 'issuer-mail-shadow-only'
+  /** The control plane routes the issuer's mail to its broker, but the issuer has not acknowledged the live receiver. */
+  | 'issuer-mail-not-acknowledged';
 
 export type ConfiguredPath =
   | { path: 'broker' }
@@ -120,8 +133,13 @@ export function configuredPathsOf(
   shipsLakeFromDrainObject: boolean,
 ): EntryReadiness {
   if ('issuer' in entry) {
-    const { tenantId, app } = entry.issuer;
-    return { tenantId, app, environment: null, intents: { path: 'unsupported', why: 'issuer-mail-shadow-only' }, lake: { path: 'unknown', why: 'issuer-runs-no-scope' } };
+    const { tenantId, app, mail } = entry.issuer;
+    const intents: ConfiguredPath = !mail?.configured
+      ? { path: 'unsupported', why: 'issuer-mail-shadow-only' }
+      : mail.acknowledged
+        ? BROKER
+        : { path: 'unsupported', why: 'issuer-mail-not-acknowledged' };
+    return { tenantId, app, environment: null, intents, lake: { path: 'unknown', why: 'issuer-runs-no-scope' } };
   }
   const { scope, reach, platformBroker } = entry;
   const at = { tenantId: scope.tenantId, app: scope.vertical ?? null };

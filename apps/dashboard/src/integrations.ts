@@ -599,7 +599,7 @@ export async function upsertLocalConnection(
     created = true;
   } else {
     id = live[0]!.id;
-    await host.admin.updateConnectionSecret(actor, id, input.secret, undefined, { rotatedBy: input.createdBy });
+    await host.admin.updateConnectionSecret(actor, id, input.secret, undefined, { rotatedBy: input.createdBy, tenantId: input.tenantId });
     created = false;
   }
   for (const permission of input.spec.grants) {

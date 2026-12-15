@@ -1,4 +1,7 @@
 import {
+  ISSUER_DELIVERY_MODE_PATH,
+  issuerDeliveryModeState,
+  type IssuerDeliveryModeState,
   ISSUER_MAIL_BROKER_AFTER_HEADER,
   ISSUER_MAIL_BROKER_START,
   BROKER_DEAD_LETTERS_PATH,
@@ -19,9 +22,11 @@ import {
   personErasure,
   type PersonErasure,
   type PersonErasureRequest,
+  personLogins,
+  type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { DELIVERY_COMPARISON_PATH, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -34,6 +39,7 @@ import type {
   PermissionKey,
   PlatformActorId,
   PlatformRequestEntry,
+  PlatformRequestPage,
   PlatformRequestFilter,
   PlatformRequestId,
   PlatformRequestStatus,
@@ -45,8 +51,13 @@ import type {
   PreviewClientMint,
   PreviewClientRetire,
   ManagedClientEnsure,
+  ManagedClientPause,
   ManagedClientRemove,
+  RemovedStudioClient,
+  StudioClientEnsure,
+  StudioClientRemove,
   EnsuredManagedClient,
+  PausedManagedClient,
   RemovedManagedClient,
   PrincipalId,
   RetiredPreviewClients,
@@ -102,7 +113,10 @@ import {
   PREVIEW_CLIENT_PATH,
   MANAGED_CLIENT_PATH,
   ensuredManagedClient,
+  pausedManagedClient,
   removedManagedClient,
+  STUDIO_CLIENT_PATH,
+  removedStudioClient,
   attachmentRecord,
   projectedConnectionGrant,
   denialFilterParams,
@@ -170,8 +184,8 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
-import type { CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, ulid, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
+import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -223,7 +237,7 @@ function attachmentRecordOf(res: Response): AttachmentRecord {
   const raw = res.headers.get(CONNECTOR_ATTACHMENT_RECORD_HEADER);
   if (!raw) {
     throw new Error(
-      `connector-attachment-open: the vertical answered ${res.status} with no ` +
+      `connector-attachment-open: the app answered ${res.status} with no ` +
         `${CONNECTOR_ATTACHMENT_RECORD_HEADER} header — the bytes cannot be trusted without ` +
         `the record that witnesses them (#711)`,
     );
@@ -247,6 +261,49 @@ function attachmentIntegrity(record: AttachmentRecord, why: string, cause?: unkn
     `connector-attachment-open: attachment ${record.id} failed its integrity check: ${why} (#2514). ${tail}`,
     undefined,
     { code: 'internal', ...(cause !== undefined ? { cause } : {}) },
+  );
+}
+
+/**
+ * A streamed upload the deployment stored under a sha256 other than the bytes sent hash to (RFC
+ * wire-signing §3.6, Q5): the stream's envelope binds its size and metadata but not its bytes, so this
+ * is the check that does. `discarded` says whether the attachment was taken back out; when it was not
+ * (a deployment built before the discard route, or a discard that failed), it is still stored and a
+ * person removes it. The caller files it as an operational failure as well as failing the delivery.
+ */
+export class StreamedUploadMismatch extends ControlPlaneError {
+  constructor(
+    readonly attachmentId: string,
+    readonly discarded: boolean,
+    message: string,
+    cause?: unknown,
+  ) {
+    super(502, message, undefined, { code: 'internal', ...(cause !== undefined ? { cause } : {}) });
+    this.name = 'StreamedUploadMismatch';
+  }
+}
+
+/**
+ * The source of a streamed upload, read only as the request reads it and fed to `digest` on the way, so
+ * the bytes sent are hashed without being held or read ahead (RFC wire-signing §3.6, Q5).
+ */
+function hashedAsSent(source: SizedByteStream['stream'], digest: IncrementalSha256): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        if (!value) return;
+        await digest.update(value);
+        controller.enqueue(value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+    },
+    { highWaterMark: 0 },
   );
 }
 
@@ -359,6 +416,7 @@ const PREDATES = Symbol('predates');
 type RouteRule = { legacy501: boolean; lost: string };
 
 /** What a scaffolded worker's catch-all answers, 200, for a path it does not route (the template's `app.all('*')`). */
+// outward-words-allow: the value a scaffolded worker sends, matched as it is sent
 const scaffoldPointer = z.object({ service: z.literal('substrat vertical') });
 
 /** #1722's kept-copy and fenced-wipe verbs: a host without the method answers a 501. */
@@ -446,7 +504,7 @@ async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSign
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new ControlPlaneError(504, `the vertical did not answer ${verb} within ${ms / 1000} s; it may have stopped part-way`));
+      reject(new ControlPlaneError(504, `the app did not answer ${verb} within ${ms / 1000} s; it may have stopped part-way`));
     }, ms);
   });
   try {
@@ -475,6 +533,12 @@ export interface VerticalClientOptions {
    * and needed only where the runtime has none (Node).
    */
   attachmentStream?: DeadlineOptions & { timeoutMs?: number; sha256?: () => IncrementalSha256 };
+  /**
+   * Where the client's own wire line goes: a streamed upload whose stored bytes do not hash to the
+   * bytes sent writes one `wire-sign` line, `outcome: 'mismatch'` (RFC wire-signing §3.6, Q5).
+   * `console.log` unless a test injects one.
+   */
+  log?: (line: string) => void;
 }
 
 export interface ProvisionInstanceInput {
@@ -594,6 +658,13 @@ export interface ProvisionInstanceInput {
   tenantHeldPeers?: string[];
   /** #2045: each recorded-off subject's fence, by tuple subject. A vertical that predates it ignores it. */
   switchFences?: Record<string, string>;
+  /**
+   * App contracts step 5b: the directory's live contract bindings to this scope, an empty list
+   * included, gathered by the platform (`switchCarryFor`), never the caller's body. The deployment
+   * converges the scope's bound markers on it and seats each bound contract's offered keys. A
+   * deployment that predates the field strips it and answers no `contractBindings`.
+   */
+  contractBindings?: ContractBindingTo[];
 }
 
 export interface ConfigureInstanceInput {
@@ -633,10 +704,15 @@ export interface ProvisionedInstance {
    * Absent from a deployment that dropped the address, which then opened a first-sign-in window.
    */
   ownerAddressReserved?: true;
+  /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
+   *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
+  contractBindings?: { bound: number; unbound: number };
+  /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
+  seatedContracts?: string[];
 }
 
 /** The ack fields every provision response carries — everything else is `result` material. */
-const PROVISION_ACK_FIELDS = new Set(['tenantId', 'scopeId', 'owner', 'result', 'switchedOff', 'ownerAddressReserved']);
+const PROVISION_ACK_FIELDS = new Set(['tenantId', 'scopeId', 'owner', 'result', 'switchedOff', 'ownerAddressReserved', 'contractBindings']);
 
 /**
  * A deployment's report of what it switched off in the unit (#1742). Read only to audit
@@ -647,6 +723,18 @@ function switchedOffFrom(raw: unknown): { switchedOff?: SwitchedOffInUnit[] } {
   if (raw === undefined) return {};
   const parsed = switchedOffInUnit.array().safeParse(raw);
   return parsed.success ? { switchedOff: parsed.data } : {};
+}
+
+/** App contracts step 5b: what the deployment did with the delivered contract bindings, when it said. */
+function contractBindingsFrom(raw: unknown): { contractBindings?: { bound: number; unbound: number } } {
+  if (raw === undefined) return {};
+  const parsed = contractBindingsApplied.safeParse(raw);
+  return parsed.success ? { contractBindings: parsed.data } : {};
+}
+
+/** The contract bindings a provision or reconcile carried, as its receipt records them. */
+function deliveredContracts(sent: readonly ContractBindingTo[] | undefined): { seatedContracts?: string[] } {
+  return sent?.length ? { seatedContracts: seatedContractsOf(sent) } : {};
 }
 
 /** #2185: the reconcile's count of retirements left open, kept only when it is one (a whole number, 0 or more). */
@@ -728,6 +816,13 @@ export interface ReconcileInstanceInput {
    * built before the field ignores it and refuses too.
    */
   ownerless?: 'seat';
+  /**
+   * D-83: the scope is a named environment's, given connections of its own (`isOwnEnvironmentScope`).
+   * Beside `ownerless`, a vertical that keeps an owner of record and finds none for it seats it
+   * ownerless too, and either seat projects `connectionKeys`, answering `sealingKeys`. Never set for
+   * an install. A vertical built before the field strips it: 409 with a record kept, no keys without.
+   */
+  environment?: true;
   /** Of `switchedOff`, the modules held only by a tenant-level grant (#1823) — as at provision. */
   tenantHeld?: ModuleId[];
   /** #2029: the recorded-off peers, and those held only by a tenant grant — as at provision. */
@@ -742,6 +837,13 @@ export interface ReconcileInstanceInput {
    * name the version, and then nothing is reconciled. A vertical that predates it ignores it.
    */
   entityGrants?: EntityGrantShape[];
+  /**
+   * App contracts step 5b: the directory's live contract bindings to this scope, an empty list
+   * included, gathered by the platform (`switchCarryFor`), never the caller's body. The deployment
+   * converges the scope's bound markers on it and seats each bound contract's offered keys. A
+   * deployment that predates the field strips it and answers no `contractBindings`.
+   */
+  contractBindings?: ContractBindingTo[];
 }
 
 /**
@@ -790,6 +892,16 @@ export interface ReconciledInstance {
    * answer that does not parse: both read as unknown (`reconcileOutcomeOf`).
    */
   boundShapeTypes?: string[];
+  /**
+   * D-83: with `environment` and an ownerless seat, how many of `connectionKeys` the scope now holds.
+   * Absent from a full reconcile, which projects them, and from a deployment that predates the field.
+   */
+  sealingKeys?: number;
+  /** App contracts step 5b: with `contractBindings`, the bound markers the deployment wrote new and
+   *  tombstoned. Absent from a deployment that predates the field: its markers did not move. */
+  contractBindings?: { bound: number; unbound: number };
+  /** The contract bindings this call delivered (`seatedContractsOf`), for the receipt. Absent when none. */
+  seatedContracts?: string[];
 }
 
 export class VerticalClient {
@@ -823,21 +935,10 @@ export class VerticalClient {
     // body's only reader was `await res.json()` and everything beyond the ack died
     // with the response.
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    // #2993 part 3: a typed scope's provision is done only when the vertical fixed that type.
-    if (input.scopeType !== undefined && body['scopeType'] !== input.scopeType) {
-      throw new ControlPlaneError(
-        502,
-        `the vertical did not fix scope ${input.scopeId} as a '${input.scopeType}' scope (its answer named ` +
-          `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`,
-      );
-    }
-    // #2995: and a child's, only when the vertical fixed its parent: its doors judge the child by it.
-    if (input.childOf !== undefined && body['childOf'] !== input.childOf) {
-      throw new ControlPlaneError(
-        502,
-        `the vertical did not fix scope ${input.scopeId} as a child of ${input.childOf}; it predates child scopes — redeploy it`,
-      );
-    }
+    // #2993 part 3, #2995: a typed scope's provision is done only when the vertical fixed that type, and
+    // a child's only when it fixed the parent: its doors judge the child by it.
+    const shortfall = provisionAnswerShortfall(input, body);
+    if (shortfall) throw new ControlPlaneError(502, shortfall);
     const ack = { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner };
     const result = provisionResultFrom(body);
     return {
@@ -845,6 +946,8 @@ export class VerticalClient {
       ...(result ? { result } : {}),
       ...switchedOffFrom(body['switchedOff']),
       ...(body['ownerAddressReserved'] === true ? { ownerAddressReserved: true as const } : {}),
+      ...contractBindingsFrom(body['contractBindings']),
+      ...deliveredContracts(input.contractBindings),
     };
   }
 
@@ -855,9 +958,12 @@ export class VerticalClient {
    * hands it settings; the vertical owns what they mean. Idempotent upserts, so the
    * reconciliation sweep can re-run it. A vertical that has no live-config support
    * answers 501, which the caller may treat as "authored but not delivered".
+   *
+   * `deadlineMs` bounds the whole exchange and aborts it on expiry (504): a held sign-in delivery
+   * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
    */
-  async configureInstance(input: ConfigureInstanceInput): Promise<void> {
-    await this.postInternal<unknown>('/internal/configure', input, 'configure');
+  async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
+    await this.postInternal<unknown>('/internal/configure', input, 'configure', options.deadlineMs);
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */
@@ -905,7 +1011,7 @@ export class VerticalClient {
       );
     }
     const parsed = seededPersonas.safeParse(answer);
-    if (!parsed.success) throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape for scope ${body.scopeId}.`);
+    if (!parsed.success) throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape for scope ${body.scopeId}.`);
     return parsed.data.personas;
   }
 
@@ -919,11 +1025,12 @@ export class VerticalClient {
    * idempotent provision. Entitlements are re-gathered and re-delivered exactly as at provision.
    */
   async reconcileInstance(input: ReconcileInstanceInput): Promise<ReconciledInstance> {
-    const { switchedOff, retirementsLeftOpen, boundShapeTypes, ...ack } = await this.postInternal<
-      Omit<ReconciledInstance, 'switchedOff' | 'retirementsLeftOpen' | 'boundShapeTypes'> & {
+    const { switchedOff, retirementsLeftOpen, boundShapeTypes, contractBindings, ...ack } = await this.postInternal<
+      Omit<ReconciledInstance, 'switchedOff' | 'retirementsLeftOpen' | 'boundShapeTypes' | 'contractBindings'> & {
         switchedOff?: unknown;
         retirementsLeftOpen?: unknown;
         boundShapeTypes?: unknown;
+        contractBindings?: unknown;
       }
     >('/internal/reconcile', input, 'reconcile');
     return {
@@ -931,6 +1038,8 @@ export class VerticalClient {
       ...switchedOffFrom(switchedOff),
       ...retirementsLeftOpenFrom(retirementsLeftOpen),
       ...boundShapeTypesFrom(boundShapeTypes),
+      ...contractBindingsFrom(contractBindings),
+      ...deliveredContracts(input.contractBindings),
     };
   }
 
@@ -1033,8 +1142,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the capability revoke (#1686) — ` +
-        `redeploy the vertical, then retry. Nothing was revoked.`,
-      shape: `vertical answered ${verb} with an unexpected shape — ${lost}`,
+        `redeploy the app, then retry. Nothing was revoked.`,
+      shape: `app answered ${verb} with an unexpected shape — ${lost}`,
     };
     // Parsed before anything is sent: a malformed request is the caller's error, never a far-end one.
     const body = JSON.stringify(capabilityRevokeRequest.parse(input));
@@ -1160,6 +1269,65 @@ export class VerticalClient {
   }
 
   /**
+   * K-74 (#3695): the delivery mode an issuer holds, read without telling it anything — the pending
+   * read above is what tells it. Null from an issuer from before this read (404), which a caller
+   * treats as unacknowledged. A body that does not parse throws, as any unreadable answer does.
+   */
+  async issuerDeliveryMode(tenantId: TenantId, scopeId: ScopeId): Promise<IssuerDeliveryModeState | null> {
+    try {
+      const raw = await this.getInternal<unknown>(`${ISSUER_DELIVERY_MODE_PATH}?${new URLSearchParams({ tenantId, scopeId })}`);
+      return issuerDeliveryModeState.parse(raw);
+    } catch (err) {
+      // An issuer from before this read: its catch-all answers an `/internal/*` path it does not serve
+      // 501, or an older router 404. Either is unacknowledged; any other failure stays an error.
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * One pending intent by id, or null when none is pending under it: what a door after one request
+   * reads (the connect pages), so it never carries the scope's whole backlog. The deployment answers
+   * the whole list's shape with that request alone; one from before ignores `id` and answers the
+   * whole list, which is searched here instead.
+   */
+  async getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null> {
+    const q = new URLSearchParams({ tenantId, scopeId, id });
+    const answer = await this.getInternal<PlatformRequestEntry[]>(`/internal/platform-requests?${q}`);
+    if (!Array.isArray(answer)) throw new Error('the pending intent read did not answer a list');
+    return answer.find((e) => (e as { id?: unknown }).id === id) ?? null;
+  }
+
+  /**
+   * #4183: one bounded page of the pending read, oldest first, after `after` (the `next` of the page
+   * before, or null). A deployment from before pages ignores the ask and answers its whole list as
+   * a bare array, which is read as one page with no `next`, so the drain still drains it. `broker`
+   * rides the read as on {@link listPlatformRequests}.
+   */
+  async listPlatformRequestPage(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    after: string | null,
+    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+  ): Promise<PlatformRequestPage> {
+    const q = new URLSearchParams({
+      tenantId,
+      scopeId,
+      page: '1',
+      ...(after === null ? {} : { after }),
+      ...(broker ? { broker: broker.mode } : {}),
+      ...(broker?.environment ? { brokerEnvironment: broker.environment } : {}),
+    });
+    const answer = await this.getInternal<PlatformRequestEntry[] | PlatformRequestPage>(`/internal/platform-requests?${q}`);
+    if (Array.isArray(answer)) return { requests: answer, next: null, pending: answer.length };
+    if (!Array.isArray(answer?.requests) || !(answer.next === null || typeof answer.next === 'string') ||
+        typeof answer.pending !== 'number') {
+      throw new Error('the pending intents page did not have the shape of one');
+    }
+    return { requests: answer.requests, next: answer.next, pending: answer.pending };
+  }
+
+  /**
    * The scope's intent JOURNAL (#618) — every intent whatever became of it, newest first. Same
    * pull, different question: the read above feeds the drain and so returns only `pending`,
    * while a console asking "why did my connector fail?" needs the SETTLED rows, whose
@@ -1273,7 +1441,7 @@ export class VerticalClient {
    */
   private async connectorStreamAttachment(
     meta: Omit<Parameters<VerticalClient['connectorUploadAttachment']>[0], 'body'>,
-    body: SizedByteStream,
+    sized: SizedByteStream,
   ): Promise<AttachmentRecord> {
     const verb = 'connector-attachment-stream';
     const path = '/internal/connector-attachment-stream';
@@ -1287,9 +1455,15 @@ export class VerticalClient {
     // `content-type` is the plain octet-stream it is.
     // Counted without `size`, as the multipart route's `meta` is, so one name passes or fails alike.
     this.assertWithinAttachmentBounds(verb, connectorAttachmentMetaBytes(JSON.stringify(meta)), {
-      length: body.length,
+      length: sized.length,
       held: 'streamed',
     });
+    // The envelope binds this upload's size and metadata, never its bytes (RFC wire-signing §3.6, Q5),
+    // so the bytes are hashed as they are sent and held to the record the deployment answers with. A
+    // runtime with no running sha256 (Node; the control plane runs on workerd, which has one) sends
+    // them unhashed, as before the guard.
+    const digest = (this.options.attachmentStream?.sha256 ?? runtimeSha256())?.();
+    const body: SizedByteStream = digest ? { stream: hashedAsSent(sized.stream, digest), length: sized.length } : sized;
     const encodedMeta = encodeURIComponent(JSON.stringify({ ...meta, size: body.length }));
     const init = knownLengthInit({
       method: 'POST',
@@ -1312,7 +1486,56 @@ export class VerticalClient {
       }
       throw refused;
     }
-    return this.parseInternal<AttachmentRecord>(verb, path, res);
+    const record = await this.parseInternal<AttachmentRecord>(verb, path, res);
+    if (digest) {
+      const sent = await digest.hex();
+      if (sent !== record.sha256) throw await this.discardMismatchedUpload(meta, record, sent);
+    }
+    return record;
+  }
+
+  /**
+   * The streamed upload's guard, on a mismatch (RFC wire-signing §3.6, Q5): take the attachment back
+   * out, write the `wire-sign` `mismatch` line, and answer the {@link StreamedUploadMismatch} to throw.
+   * A deployment built before the discard route answers a route miss (or a host before it, a 501), so
+   * the attachment stays stored and the error says to re-push the deployment and remove it.
+   */
+  private async discardMismatchedUpload(
+    meta: Pick<Parameters<VerticalClient['connectorUploadAttachment']>[0], 'connectionId' | 'tenantId' | 'scopeId'>,
+    record: AttachmentRecord,
+    sent: string,
+  ): Promise<StreamedUploadMismatch> {
+    let discarded = false;
+    let outcome: string;
+    let cause: unknown;
+    try {
+      await this.postInternal<{ removed: boolean }>(
+        '/internal/connector-attachment-discard',
+        { connectionId: meta.connectionId, tenantId: meta.tenantId, scopeId: meta.scopeId, attachmentId: record.id },
+        'connector-attachment-discard',
+      );
+      discarded = true;
+      outcome = 'It was discarded.';
+    } catch (err) {
+      cause = err;
+      const old = err instanceof ControlPlaneError && (isRouteMiss(err) || err.status === 501);
+      outcome = old
+        ? `The deployment serving scope ${meta.scopeId} cannot discard it, so it is still stored: re-push the deployment, then remove attachment ${record.id}.`
+        : `Discarding it failed (${err instanceof Error ? err.message : String(err)}), so it may still be stored: remove attachment ${record.id}.`;
+    }
+    const log = this.options.log ?? ((line: string) => console.log(line));
+    try {
+      log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', outcome: 'mismatch', reason: 'stream-sha256', discarded }));
+    } catch {
+      // A counter is never what fails the delivery.
+    }
+    return new StreamedUploadMismatch(
+      record.id,
+      discarded,
+      `connector-attachment-stream: attachment ${record.id} failed its integrity check: the deployment stored ${record.size} bytes ` +
+        `under sha256 ${record.sha256}, and the bytes sent hash to ${sent} (RFC wire-signing §3.6). ${outcome}`,
+      cause,
+    );
   }
 
   /**
@@ -1476,7 +1699,7 @@ export class VerticalClient {
     const value = await this.postInternal<unknown>('/internal/connector-grants', input, 'connector-grants');
     // Parse at the boundary: an old deployment must fail, never look like an empty grant set.
     const parsed = z.array(projectedConnectionGrant).safeParse(value);
-    if (!parsed.success) throw new ControlPlaneError(502, 'vertical answered connector-grants with an unexpected shape');
+    if (!parsed.success) throw new ControlPlaneError(502, 'app answered connector-grants with an unexpected shape');
     return parsed.data;
   }
 
@@ -1497,7 +1720,7 @@ export class VerticalClient {
   async connectorRevoke(input: { connectionId: ConnectionId; scopeId: ScopeId; permission: PermissionKey }): Promise<boolean> {
     const value = await this.postInternal<unknown>('/internal/connector-revoke', input, 'connector-revoke');
     const parsed = z.object({ revoked: z.boolean() }).safeParse(value);
-    if (!parsed.success) throw new ControlPlaneError(502, 'vertical answered connector-revoke with an unexpected shape');
+    if (!parsed.success) throw new ControlPlaneError(502, 'app answered connector-revoke with an unexpected shape');
     return parsed.data.revoked;
   }
 
@@ -1525,13 +1748,13 @@ export class VerticalClient {
     if (res.status === 404) {
       throw new ControlPlaneError(
         501,
-        `the deployment serving scope ${input.scopeId} predates the lifecycle delivery (#1713) — redeploy the vertical`,
+        `the deployment serving scope ${input.scopeId} predates the lifecycle delivery (#1713) — redeploy the app`,
       );
     }
     if (!res.ok) throw await this.refusal(verb, res);
     const parsed = lifecycleDelivery.safeParse(await res.json().catch(() => null));
     if (!parsed.success) {
-      throw new ControlPlaneError(502, `vertical answered ${verb} for scope ${input.scopeId} with an unexpected shape`);
+      throw new ControlPlaneError(502, `app answered ${verb} for scope ${input.scopeId} with an unexpected shape`);
     }
     return parsed.data;
   }
@@ -1573,8 +1796,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the schedule switch (#1666) — ` +
-        `redeploy the vertical, then retry. Nothing was switched.`,
-      shape: `vertical answered ${verb} with an unexpected shape — ${lost}`,
+        `redeploy the app, then retry. Nothing was switched.`,
+      shape: `app answered ${verb} with an unexpected shape — ${lost}`,
     };
     // #2089: a switch call is audited intent-then-outcome, and the settle waits out this deadline.
     return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
@@ -1617,7 +1840,7 @@ export class VerticalClient {
     );
     if (answer === PREDATES) return false;
     if ((answer as { fenced?: unknown } | null)?.fenced === true) return true;
-    throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape — ${rule.lost}`);
+    throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape — ${rule.lost}`);
   }
 
   /**
@@ -1639,8 +1862,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the schedule switch's status read (#1674) — ` +
-        `redeploy the vertical, then retry.`,
-      shape: `vertical answered ${verb} with an unexpected shape for scope ${input.scopeId}.`,
+        `redeploy the app, then retry.`,
+      shape: `app answered ${verb} with an unexpected shape for scope ${input.scopeId}.`,
     };
     return this.parsedAnswer(verb, rule, systemScheduleEntry.array(), () =>
       this.options.fetch(`${base}/internal/system-grants?scopeId=${encodeURIComponent(input.scopeId)}`, {
@@ -1670,7 +1893,7 @@ export class VerticalClient {
     );
     if (answer === PREDATES) return 'predates';
     const parsed = roleStateWire.safeParse(answer);
-    if (!parsed.success) throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape for scope ${input.scopeId}.`);
+    if (!parsed.success) throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape for scope ${input.scopeId}.`);
     return parsed.data;
   }
 
@@ -1691,8 +1914,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the peer switch's status read (#1706) — ` +
-        `redeploy the vertical, then retry.`,
-      shape: `vertical answered ${verb} with an unexpected shape for scope ${input.scopeId}.`,
+        `redeploy the app, then retry.`,
+      shape: `app answered ${verb} with an unexpected shape for scope ${input.scopeId}.`,
     };
     return this.parsedAnswer(verb, rule, peerGrantsEntry.array(), () =>
       this.options.fetch(`${base}/internal/peer-grants?scopeId=${encodeURIComponent(input.scopeId)}`, {
@@ -1734,8 +1957,8 @@ export class VerticalClient {
       lost,
       predates:
         `the deployment serving scope ${input.scopeId} predates the peer kill switch (#1706) — ` +
-        `redeploy the vertical, then retry. Nothing was switched.`,
-      shape: `vertical answered ${verb} with an unexpected shape — ${lost}`,
+        `redeploy the app, then retry. Nothing was switched.`,
+      shape: `app answered ${verb} with an unexpected shape — ${lost}`,
     };
     // #2089: a switch call is audited intent-then-outcome, and the settle waits out this deadline.
     return withDeadline(verb, AUDITED_CALL_DEADLINE_MS, (signal) =>
@@ -1792,12 +2015,31 @@ export class VerticalClient {
     return this.previewClientCall('POST', MANAGED_CLIENT_PATH, input, ensuredManagedClient, 'managed-client ensure', input.scopeId, 'managed clients (#3261)');
   }
 
+  /** Pause the client while its app is archived, or resume it (D-94). */
+  async pauseManagedClient(input: ManagedClientPause): Promise<PausedManagedClient> {
+    return this.previewClientCall('PATCH', MANAGED_CLIENT_PATH, input, pausedManagedClient, 'managed-client pause', input.scopeId, 'paused clients (D-94)');
+  }
+
   async removeManagedClient(input: ManagedClientRemove): Promise<RemovedManagedClient> {
     return this.previewClientCall('DELETE', MANAGED_CLIENT_PATH, input, removedManagedClient, 'managed-client remove', input.scopeId, 'managed clients (#3261)');
   }
 
+  /**
+   * The STUDIO'S sign-in client for one tenant at the issuer its people sign in at (D-94,
+   * `@substrat-run/contracts`' `managed-client.ts`): ensure it (every answer carries a secret), or
+   * remove it. Addressed to the issuer's deployment under the same skew rule as the managed client's
+   * verbs: a deployment built before them is a 501 saying to redeploy the auth server.
+   */
+  async ensureStudioClient(input: StudioClientEnsure): Promise<EnsuredManagedClient> {
+    return this.previewClientCall('POST', STUDIO_CLIENT_PATH, input, ensuredManagedClient, 'studio-client ensure', input.scopeId, 'studio clients (D-94)');
+  }
+
+  async removeStudioClient(input: StudioClientRemove): Promise<RemovedStudioClient> {
+    return this.previewClientCall('DELETE', STUDIO_CLIENT_PATH, input, removedStudioClient, 'studio-client remove', input.scopeId, 'studio clients (D-94)');
+  }
+
   private async previewClientCall<T>(
-    method: 'POST' | 'DELETE',
+    method: 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
@@ -1993,6 +2235,50 @@ export class VerticalClient {
     return personErasure.parse(await this.postInternal<unknown>('/internal/people/erase', input, 'people-erase', AUDITED_CALL_DEADLINE_MS));
   }
 
+  /**
+   * K-67: the logins (`sub`s) this deployment's identity directory binds to a person in one scope,
+   * which an erasure turns into the store actors the router signed for them. Parsed, not trusted. A
+   * deployment pushed before the route existed answers 404, said as what it is and what fixes it.
+   */
+  async personLogins(input: PersonLoginsRequest): Promise<string[]> {
+    const answer = await this.postInternal<unknown>('/internal/people/logins', input, 'people-logins', AUDITED_CALL_DEADLINE_MS).catch((err: unknown) => {
+      if (err instanceof ControlPlaneError && err.status === 404) {
+        throw new ControlPlaneError(501, `scope ${input.scopeId}'s deployment predates reading a person's logins — push the app again and retry`);
+      }
+      throw err;
+    });
+    return personLogins.parse(answer).subs;
+  }
+
+  /**
+   * D-94: ask this deployment to answer a PLATFORM contract it offers (`@substrat/…`), in one scope.
+   * The door runs the operation the module's offer names for `member`, as that module's system
+   * principal, which holds the operation's keys because the offer seated them at provision. The
+   * platform is the caller, so nothing is bound. A deployment pushed before the door answers 404,
+   * said as what it is and what fixes it.
+   */
+  async answerPlatformContract(input: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    contract: string;
+    member: string;
+    operation: string;
+    input: unknown;
+  }): Promise<unknown> {
+    const answer = await this.postInternal<{ result: unknown }>(
+      '/internal/platform-contract',
+      input,
+      'platform-contract',
+      AUDITED_CALL_DEADLINE_MS,
+    ).catch((err: unknown) => {
+      if (err instanceof ControlPlaneError && err.status === 404) {
+        throw new ControlPlaneError(501, `scope ${input.scopeId}'s deployment predates answering a platform contract — push the app again and retry`);
+      }
+      throw err;
+    });
+    return answer.result;
+  }
+
   /** Scope-side erasure in this exact script; no key is destroyed by this verb. */
   async redactSubject(scopeId: ScopeId, subjectId: string): Promise<SubjectRedactionCounts> {
     const answer = await this.postInternal<SubjectRedactionCounts>('/internal/redact-subject', { scopeId, subjectId }, 'redact-subject');
@@ -2155,7 +2441,7 @@ export class VerticalClient {
       ));
     if (answer === PREDATES) return 'predates';
     const page = scopeDumpPage.safeParse(answer);
-    if (!page.success) throw new ControlPlaneError(502, 'export-page: the vertical answered something that is not a dump page');
+    if (!page.success) throw new ControlPlaneError(502, 'export-page: the app answered something that is not a dump page');
     return page.data;
   }
 
@@ -2199,7 +2485,7 @@ export class VerticalClient {
       this.routeAnswer('export-changes', FENCED, () => this.postRaw('/internal/export-changes', body, signal)));
     if (answer === PREDATES) return 'predates';
     const changes = scopeDumpChanges.safeParse(answer);
-    if (!changes.success) throw new ControlPlaneError(502, 'export-changes: the vertical answered something that is not a change batch');
+    if (!changes.success) throw new ControlPlaneError(502, 'export-changes: the app answered something that is not a change batch');
     return changes.data;
   }
 
@@ -2219,7 +2505,7 @@ export class VerticalClient {
       ));
     if (answer === PREDATES || scaffoldPointer.safeParse(answer).success) return 'predates';
     const estimate = scopeCopyEstimate.safeParse(answer);
-    if (!estimate.success) throw new ControlPlaneError(502, 'copy-estimate: the vertical answered something that is not an estimate');
+    if (!estimate.success) throw new ControlPlaneError(502, 'copy-estimate: the app answered something that is not an estimate');
     return estimate.data;
   }
 
@@ -2295,7 +2581,7 @@ export class VerticalClient {
     if (typeof wiped !== 'boolean') {
       throw new ControlPlaneError(
         502,
-        `vertical answered ${verb} with an unexpected shape — the copy of scope ${input.scopeId} may or may not be wiped`,
+        `app answered ${verb} with an unexpected shape — the copy of scope ${input.scopeId} may or may not be wiped`,
       );
     }
     return { wiped };
@@ -2318,7 +2604,7 @@ export class VerticalClient {
     const { loadStamp, revision } = (answer ?? {}) as { loadStamp?: unknown; revision?: unknown };
     const field = (v: unknown) => v === null || (typeof v === 'string' && v.length > 0);
     if (!field(loadStamp) || !field(revision)) {
-      throw new ControlPlaneError(502, `vertical answered ${verb} for scope ${scopeId} with an unexpected shape`);
+      throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
     return { loadStamp: loadStamp as string | null, revision: revision as string | null };
   }
@@ -2340,7 +2626,7 @@ export class VerticalClient {
     if (kept === null) return null;
     const k = kept as Partial<KeptCopy> | undefined;
     if (!k || typeof k.carriedTo !== 'string' || typeof k.keptAt !== 'string' || !(k.revision === null || typeof k.revision === 'string')) {
-      throw new ControlPlaneError(502, `vertical answered ${verb} for scope ${scopeId} with an unexpected shape`);
+      throw new ControlPlaneError(502, `app answered ${verb} for scope ${scopeId} with an unexpected shape`);
     }
     return {
       carriedTo: k.carriedTo,
@@ -2379,7 +2665,7 @@ export class VerticalClient {
     const a = answer as { released?: unknown; refused?: unknown } | null;
     if (a?.released === true) return { released: true };
     if (a?.refused === 'changed' || a?.refused === 'not-kept') return { refused: a.refused };
-    throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape — the marker may or may not be cleared`);
+    throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape — the marker may or may not be cleared`);
   }
 
   /** Discard the kept copy of a scope in this deployment (#1722), at the revision the operator read. */
@@ -2408,7 +2694,7 @@ export class VerticalClient {
     const a = answer as { discarded?: unknown; refused?: unknown } | null;
     if (a?.discarded === true) return { discarded: true };
     if (a?.refused === 'changed' || a?.refused === 'not-kept') return { refused: a.refused };
-    throw new ControlPlaneError(502, `vertical answered ${verb} with an unexpected shape — the copy may or may not be discarded`);
+    throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape — the copy may or may not be discarded`);
   }
 
   /**
@@ -2457,13 +2743,13 @@ export class VerticalClient {
     } catch (e) {
       throw new ControlPlaneError(
         502,
-        `reading the vertical's answer to ${subject} failed (${e instanceof Error ? e.message : String(e)}) — ${lost}`,
+        `reading the app's answer to ${subject} failed (${e instanceof Error ? e.message : String(e)}) — ${lost}`,
       );
     }
     try {
       return JSON.parse(text) as unknown;
     } catch {
-      throw new ControlPlaneError(502, `vertical answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`);
+      throw new ControlPlaneError(502, `app answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`);
     }
   }
 
@@ -2559,11 +2845,14 @@ export class VerticalClient {
    * Asks for what the read stepped over too (#1636, `withSkipped=1`), and takes either
    * answer: a vertical deployed before that parameter ignores it and sends the bare array,
    * which reads as a read that said nothing about skips — never as one that skipped none.
+   * The same holds for `offset` (#4479): a vertical that predates it reads from the start and
+   * echoes nothing, and the drain stops stepping rather than count the first rows twice.
    */
-  async undrainedEvents(scopeId: ScopeId, limit: number): Promise<UndrainedEvents> {
+  async undrainedEvents(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents> {
     const answer = await this.getInternal<DrainedEvent[] | UndrainedRead>(
       `/internal/undrained-events?scopeId=${encodeURIComponent(scopeId)}` +
-        `&limit=${encodeURIComponent(String(limit))}&withSkipped=1`,
+        `&limit=${encodeURIComponent(String(limit))}&withSkipped=1` +
+        (offset ? `&offset=${encodeURIComponent(String(offset))}` : ''),
     );
     return Array.isArray(answer) ? answer : undrainedEventsOf(answer);
   }
@@ -2622,7 +2911,7 @@ export class VerticalClient {
       // A 200 that does not carry the number is a wire-format disagreement, not a zero.
       // Reading it as one would report "nothing to reopen" for a scope nobody counted.
       if (typeof counted.redrainable !== 'number') {
-        throw new ControlPlaneError(502, `vertical answered redrain-count without a count for scope ${scopeId}`);
+        throw new ControlPlaneError(502, `app answered redrain-count without a count for scope ${scopeId}`);
       }
       return counted.redrainable;
     }
@@ -2680,16 +2969,17 @@ export class VerticalClient {
   }
 
   /**
-   * The Durable Object id this deployment derives for a scope (#3316), for the directory's
-   * scope-object ledger. A deployment built before the route answers 501 or 404, which throws; a
+   * The Durable Object ids this deployment derives for a scope (#3316), for the directory's
+   * scope-object ledger: one, or two in an app that runs both scope classes (#3466). A deployment built before the route answers 501 or 404, which throws; a
    * 200 without a 64-hex id is a wire disagreement and throws too, so no wrong id is recorded.
    */
-  async scopeObjectId(scopeId: ScopeId): Promise<string> {
-    const answer = await this.getInternal<{ objectId?: unknown }>(`/internal/scope-object-id?scopeId=${encodeURIComponent(scopeId)}`);
-    if (typeof answer.objectId !== 'string' || !/^[0-9a-f]{64}$/.test(answer.objectId)) {
-      throw new ControlPlaneError(502, `vertical answered scope-object-id without an object id for scope ${scopeId}`);
+  async scopeObjectIds(scopeId: ScopeId): Promise<string[]> {
+    const answer = await this.getInternal<{ objectId?: unknown; supervisedObjectId?: unknown }>(`/internal/scope-object-id?scopeId=${encodeURIComponent(scopeId)}`);
+    const ids = [answer.objectId, ...(answer.supervisedObjectId === undefined ? [] : [answer.supervisedObjectId])];
+    if (!ids.every((id): id is string => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id))) {
+      throw new ControlPlaneError(502, `app answered scope-object-id without an object id for scope ${scopeId}`);
     }
-    return answer.objectId;
+    return ids;
   }
 
   /**
@@ -2739,7 +3029,7 @@ export class VerticalClient {
   private async internalSize(route: 'database-size' | 'attachment-size', scopeId: ScopeId): Promise<number> {
     const answer = await this.getInternal<{ bytes?: unknown }>(`/internal/${route}?scopeId=${encodeURIComponent(scopeId)}`);
     if (typeof answer.bytes !== 'number' || !Number.isInteger(answer.bytes) || answer.bytes < 0) {
-      throw new ControlPlaneError(502, `vertical answered ${route} without a size for scope ${scopeId}`);
+      throw new ControlPlaneError(502, `app answered ${route} without a size for scope ${scopeId}`);
     }
     return answer.bytes;
   }
@@ -2763,7 +3053,7 @@ export class VerticalClient {
     const answer = await this.postInternal<unknown>('/internal/attachment-sweep', input, 'attachment-sweep');
     const parsed = orphanSweepReportWire.safeParse(answer);
     if (!parsed.success) {
-      throw new ControlPlaneError(502, `vertical answered attachment-sweep without a report for scope ${input.scopeId}`);
+      throw new ControlPlaneError(502, `app answered attachment-sweep without a report for scope ${input.scopeId}`);
     }
     const { fencedUntil, bucket, consumeFailed, ...rest } = parsed.data;
     return {
@@ -2821,7 +3111,7 @@ export class VerticalClient {
       // Already classified by the call itself (a streamed read's timeout, #2514): kept as it is.
       if (e instanceof ControlPlaneError) throw e;
       const detail = e instanceof Error ? e.message : String(e);
-      throw new ControlPlaneError(502, `vertical unreachable during ${verb}: ${detail}`);
+      throw new ControlPlaneError(502, `app unreachable during ${verb}: ${detail}`);
     }
   }
 
@@ -2854,8 +3144,8 @@ export class VerticalClient {
     return new ControlPlaneError(
       res.status,
       detail !== ''
-        ? `vertical refused ${verb} (${res.status}): ${detail}`
-        : `vertical refused ${verb}: ${res.status} ${res.statusText}`,
+        ? `app refused ${verb} (${res.status}): ${detail}`
+        : `app refused ${verb}: ${res.status} ${res.statusText}`,
       undefined,
       raw,
     );
@@ -2874,7 +3164,7 @@ export class VerticalClient {
       `${verb} (${path})`,
       res,
       'it may or may not have acted. If this deployment answers its app for /internal/*, it predates ' +
-        'this surface: redeploy the vertical (or, for a rebind, use abandonData).',
+        'this surface: redeploy the app (or, for a rebind, use abandonData).',
     )) as T;
   }
 
@@ -2977,9 +3267,9 @@ export class VerticalClient {
       legacy501: false,
       lost,
       predates:
-        `the deployment serving scope ${scopeId} predates cross-vertical events (#1705) — redeploy the vertical. ` +
+        `the deployment serving scope ${scopeId} predates cross-app events (#1705) — redeploy the app. ` +
         `Nothing was read or delivered; the edge's watermark holds.`,
-      shape: `vertical answered ${verb} with an unexpected shape for scope ${scopeId}` + (opts.write ? ` — ${lost}` : '.'),
+      shape: `app answered ${verb} with an unexpected shape for scope ${scopeId}` + (opts.write ? ` — ${lost}` : '.'),
     };
     return this.parsedAnswer(verb, rule, schema, () =>
       this.options.fetch(

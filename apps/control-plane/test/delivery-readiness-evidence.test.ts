@@ -90,6 +90,41 @@ describe('one report, judged on its own (#3473)', () => {
     expect(pairEvidenceOf(file(cases[3]![1])).limits.join()).toMatch(/does not verify the receiver binding/);
   });
 
+  // K-74: an issuer whose mail is configured to the broker and acknowledged by the issuer is judged by its mail receipts.
+  it('judges an acknowledged issuer by its send-email receipts, and needs one broker kick among them', () => {
+    const mail = (brokerKick: number) => kind({ kind: 'send-email', attribution: 'send-email', settled: brokerKick, brokerKick });
+    const issuer = (brokerKick: number) => report(
+      'substrat/auth-server',
+      { issuer: true, evidence: { kind: 'provision-reconcile', brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0 }, evidenceByKind: { window: 50, kinds: [mail(brokerKick)], omitted: [] } },
+      [scope({ configured: { environment: null, intents: broker, lake: { path: 'unknown', why: 'issuer-runs-no-scope' } }, evidence: null, evidenceByKind: { read: brokerKick, limited: false, kinds: [mail(brokerKick)] } })],
+    );
+    const kicked = pairEvidenceOf(file(issuer(2)));
+    expect([kicked.intents.verdict, kicked.limits.join()]).toEqual(['consistent', expect.stringMatching(/acknowledged the live mail receiver/)]);
+    expect(pairEvidenceOf(file(issuer(0))).intents).toMatchObject({ verdict: 'unproven', reasons: expect.arrayContaining(['no receipt attributes a broker kick']) });
+    // Install by install: a second install with no kick, or whose window was not read, is not proven
+    // by the first install's receipts.
+    const install = (scopeId: string, brokerKick: number | null) => scope({
+      scopeId,
+      configured: { environment: null, intents: broker, lake: { path: 'unknown', why: 'issuer-runs-no-scope' } },
+      evidence: null,
+      evidenceByKind: brokerKick === null ? null : { read: brokerKick, limited: false, kinds: [mail(brokerKick)] },
+    });
+    const two = (second: number | null) => ({
+      ...issuer(2),
+      scopes: [install('scope-1', 2), install('scope-2', second)],
+      coverage: { complete: true, scopesRead: 2, scopesListed: 2, configured: [], evidence: [] },
+    });
+    expect(pairEvidenceOf(file(two(1))).intents.verdict).toBe('consistent');
+    expect(pairEvidenceOf(file(two(0))).intents).toMatchObject({
+      verdict: 'unproven',
+      reasons: expect.arrayContaining(['scope scope-2: no send-email receipt in its window attributes a broker kick']),
+    });
+    expect(pairEvidenceOf(file(two(null))).intents).toMatchObject({
+      verdict: 'unproven',
+      reasons: expect.arrayContaining(['scope scope-2: its send-email window was not read']),
+    });
+  });
+
   it('reads every gap, cut, unknown and unattributed row as unproven, never as consistent', () => {
     const limited = { read: 50, brokerKick: 50, drain: 0, unattributed: 0, unreadable: 0, limited: true };
     const cases: [string, DeliveryReadiness, RegExp][] = [

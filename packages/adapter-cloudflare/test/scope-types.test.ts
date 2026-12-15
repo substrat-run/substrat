@@ -143,6 +143,27 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     expect(await hostFor().hasScopeRoleLocal(t, s, owner)).toBe(true);
   });
 
+  it("seats a type's declared owner role where the app's one owner role belongs to another type, and the hand-over asks the same (#3962)", async () => {
+    // The class's own declaration is the shared one; the host reads the owner role off its surface.
+    const owned = {
+      ...SCOPE_TYPE_PERMISSIONS,
+      scopeTypes: SCOPE_TYPE_PERMISSIONS.scopeTypes!.map((type) => (type.name === 'record' ? { ...type, ownerRole: SCOPE_TYPE_RECORD_ROLE } : type)),
+    };
+    const host = new CloudflareScopeHost({ scope: env.SCOPE_TYPES_SCOPE, permissions: owned });
+    for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+    const s = scopeId.parse(ulid());
+    const home = scopeId.parse(ulid());
+    const provisionOn = (id: ScopeId, scopeType: string) =>
+      host.provisionScopeLocal({ tenantId: t, scopeId: id, owner, roles: ownerRoles, ownerRoleKey: SCOPE_TYPE_CLINIC_ROLE, scopeType });
+    await expect(provisionOn(s, 'record')).resolves.toMatchObject({ scopeType: 'record' });
+    expect(await host.hasScopeRoleLocal(t, s, owner)).toBe(true);
+    await expect(host.ownerRoleOf(s, SCOPE_TYPE_CLINIC_ROLE)).resolves.toBe(SCOPE_TYPE_RECORD_ROLE);
+    // A type that names none keeps the app's one owner role.
+    await provisionOn(home, 'home');
+    expect(await host.hasScopeRoleLocal(t, home, owner)).toBe(true);
+    await expect(host.ownerRoleOf(home, SCOPE_TYPE_CLINIC_ROLE)).resolves.toBe(SCOPE_TYPE_CLINIC_ROLE);
+  });
+
   it('on a class that declares no types, provisions as before and refuses any type but home', async () => {
     const s = scopeId.parse(ulid());
     await expect(provision(s, 'record', { scope: env.SCOPE })).rejects.toMatchObject({ code: 'validation_failed' });

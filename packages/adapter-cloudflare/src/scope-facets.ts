@@ -18,7 +18,9 @@
  *   the default class would otherwise answer from the object's empty storage while the scope's rows
  *   sit in the facet, and a provision there would split one scope into two.
  */
+import type { ControlPlaneRpcMethod } from './control-plane-object.js';
 import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
+import type { ScopeWorkCount } from './scope-work.js';
 import type { WakeAnswer, WakeKick } from './scope-wake.js';
 
 /**
@@ -128,6 +130,66 @@ export interface SupervisedReply<T = unknown> {
   readonly wakeAt: number | null;
   /** The tenant the facet's scope was provisioned for, once it has been. */
   readonly tenant: string | null;
+  /** The call named a route a later rollback or move has touched this facet since: nothing ran. */
+  readonly moved?: true;
+  /**
+   * #4361 row 9 (RFC live-client §9): with signals for reads on, which writes the facet has seen, as
+   * `<start>:<count>`: an id drawn when the facet started, and every write since. The supervisor holds
+   * the signal sockets and runs a pass when this moved. Absent, or a call that failed, and a pass is
+   * due: a missing mark means unknown, never unchanged.
+   */
+  readonly writes?: string;
+}
+
+/** A signal socket the supervisor holds, as it hands it to the facet: its tag and the state kept with it. */
+export interface SupervisedReadsSocket {
+  readonly sid: string;
+  /** The socket's attachment (`SocketState` in `read-signals.ts`), as the facet last wrote it. */
+  readonly state: unknown;
+}
+
+/** What the facet decided for one signal socket: the state to keep, the frames to send, and a close. */
+export interface ReadsSocketTurn {
+  /** The state to keep with the socket, or null to leave it as it is. */
+  readonly state: unknown;
+  /** Frames to send, in order (`ScopeSignal`, as JSON). */
+  readonly frames: string[];
+  /** Close the socket after sending, with this code and reason. */
+  readonly close?: { readonly code: number; readonly reason: string };
+}
+
+/** The facet's answer to a signal socket's handshake: a refusal, or the state to keep with the new socket. */
+export type ReadsAdmission =
+  | {
+      readonly admitted: false;
+      readonly status: number;
+      readonly headers: [string, string][];
+      readonly body: string;
+    }
+  | {
+      readonly admitted: true;
+      readonly state: unknown;
+      /** How many signal sockets one person may hold on this scope. */
+      readonly perPerson: number;
+      /** The wait before a pass (`passEveryMs`, or longer after a costly pass). */
+      readonly passMs: number;
+    };
+
+/** The facet's answer to one message on a signal socket. */
+export interface ReadsMessageAnswer extends ReadsSocketTurn {
+  /** A pass is due. */
+  readonly pass: boolean;
+  readonly passMs: number;
+}
+
+/** The facet's answer to a pass over every signal socket the supervisor holds. */
+export interface ReadsPassAnswer {
+  readonly turns: Record<string, ReadsSocketTurn>;
+  /** The facet's write mark when the pass began (`SupervisedReply.writes`). */
+  readonly writes: string;
+  /** Some watch could not be decided: another pass is due. */
+  readonly again: boolean;
+  readonly passMs: number;
 }
 
 /**
@@ -143,10 +205,32 @@ export interface ScopePlatformSwitches {
   readonly deliveryHandoff?: string;
   /** `SUBSTRAT_PURGE_DUE` (#3540). */
   readonly purgeDue?: string;
+  /** `SUBSTRAT_CADENCE_DUE` (K-69, #3540). */
+  readonly cadenceDue?: string;
+  /** `SUBSTRAT_PASS_RECORDS` (D-85). */
+  readonly passRecords?: string;
+  /** `SUBSTRAT_PROCESS_RESUME` (process v1). */
+  readonly processResume?: string;
+  /** `SUBSTRAT_INTENT_CAPS` (B18). */
+  readonly intentCaps?: string;
+  /** #4361 row 9: `SUBSTRAT_READ_SIGNALS=on`, signals for reads, whose sockets the supervisor holds. */
+  readonly readSignals?: boolean;
   /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
   readonly sweeper: boolean;
-  /** `CONTROL_PLANE_URL` and `PLATFORM_SECRET` are both set: the scope may ask for its own drains (K-69). */
+  /** The scope may ask for its own drains (K-69): the drain door is bound (K-58), or both halves of the older ask are set. */
   readonly wake: boolean;
+  /**
+   * `CONTROL_PLANE` is bound: a permission check in a scope whose permission source is still the
+   * control plane reads the directory, through the supervisor (`ScopePlatformHandle.directory`),
+   * as the object reads it over RPC. Absent, the facet reads its local projection, as it always did.
+   */
+  readonly directory?: boolean;
+  /**
+   * `SUBSTRAT_SCOPE_WORK` is bound (#3316): the facet counts each invocation's rows as the object
+   * does, and hands each count to the supervisor (`ScopePlatformHandle.scopeWork`), which writes the
+   * point. Absent, nothing is counted, as for an object with no dataset.
+   */
+  readonly scopeWork?: boolean;
 }
 
 /**
@@ -159,11 +243,43 @@ export interface ScopePlatformSwitches {
 export interface ScopePlatformHandle {
   /** K-69: the scope's kick to the control plane (`kickControlPlane`), made by the supervisor. */
   kick(body: WakeKick, timeoutMs?: number): Promise<WakeAnswer | null>;
-  /** K-74: one call on this scope's own broker, `(tenant, app, environment)`. */
+  /**
+   * K-74: one call on this scope's own broker, `(tenant, app, environment)`. The environment is
+   * pinned too: only the one the control plane last confirmed in its answer to the supervisor's own
+   * kick, whatever the facet passes, and none until a kick has confirmed one (production's from the
+   * start only in a standalone script: one that hands off on every commit,
+   * `SUBSTRAT_DELIVERY_HANDOFF=always`, with no managed configuration, neither a control-plane origin
+   * nor the platform credential).
+   */
   broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown>;
   /** #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. */
   sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer>;
+  /**
+   * The scope's own read of the directory a permission check makes (`ControlPlaneReader`): one of
+   * `SCOPE_DIRECTORY_METHODS`, whose first argument is the tenant, pinned like every other request,
+   * so a facet reads its own tenant's tuples, roles and entitlements and no other's. The answer is
+   * the directory's own, unchanged.
+   */
+  directory(method: ScopeDirectoryMethod, args: unknown[]): Promise<unknown>;
+  /**
+   * #3316: one invocation's count of rows, as the facet's meter took it. The supervisor writes the
+   * point and stamps who ran it from its own pins and env (the tenant it pinned, the app, the scope
+   * and object, the release and the deployment kind); the facet names only the origin, the entry,
+   * the trigger and the counts, and a count of any other shape is refused.
+   */
+  scopeWork(count: ScopeWorkCount): Promise<void>;
 }
+
+/**
+ * The directory reads a scope's permission check makes; every one names the tenant first. Each is on
+ * the directory's written RPC surface (`CONTROL_PLANE_RPC_METHODS`, #3971), which the line below holds
+ * at compile time.
+ */
+export const SCOPE_DIRECTORY_METHODS = ['tenantTuples', 'getRole', 'listEntitlements'] as const;
+export type ScopeDirectoryMethod = (typeof SCOPE_DIRECTORY_METHODS)[number];
+void (null as unknown as OnDirectorySurface<Exclude<ScopeDirectoryMethod, ControlPlaneRpcMethod>>);
+/** Holds when `T` is `never`: a directory read not on the directory's written surface names itself. */
+type OnDirectorySurface<T extends never> = T;
 
 /** The broker methods a scope calls; the broker's staff reads are not among them. */
 export const SCOPE_BROKER_METHODS = ['marks', 'handOff', 'eraseSubject'] as const;
@@ -195,6 +311,9 @@ export const SUPERVISOR_OWNED = [
   'supervisedCall',
   'liveAdmit',
   'liveCatchUp',
+  'readsAdmit',
+  'readsMessage',
+  'readsPass',
 ] as const;
 
 export type SupervisorOwnedMethod = (typeof SUPERVISOR_OWNED)[number];
@@ -223,13 +342,13 @@ export const SCOPE_RPC_METHODS = [
   'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'redrainEvents', 'redrainCount', 'facetEvents',
   'entityHistory', 'eventCause', 'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow',
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
-  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'grantEntityShape',
+  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
-  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke',
+  'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess', 'invokeReadOnly', 'readTogether',
   'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
-  'storeProofRedeemReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
+  'storeProofRedeemReply', 'storeProofConfirmReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
   'systemAttachmentAuthorize', 'systemAttachmentAuthorizeReply', 'attachmentRemove', 'attachmentRemoveReply',
   'systemAttachmentRemove', 'systemAttachmentRemoveReply', 'systemAttachmentAddReply',
   'attachmentCheckWriteReply', 'attachmentSearch', 'attachmentTextSource', 'attachmentTextRecord',
@@ -247,12 +366,12 @@ export const SCOPE_RPC_METHODS = [
   'mintBecomeCapabilityBoundedFor', 'mintBindLinkBoundedFor', 'unbindEntityHolderBoundedFor',
   'becomeLinkStatesFor', 'revokeBecomeCapabilityFor', 'mintBecomeCapability',
   'mintBecomeCapabilityAndAuditIntent', 'revokeCapabilityAsPlatform', 'listCapabilities', 'runPurgeSweep',
-  'dueScheduleGate', 'scheduleLastRun', 'freshnessProbe', 'recordScheduleRun', 'jobRunStartOrJoin',
-  'jobRunById', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
-  'jobRunMiss', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
-  'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
+  'dueScheduleGate', 'scheduleLastRun', 'freshnessProbe', 'freshnessByAlarm', 'recordScheduleRun', 'jobRunStartOrJoin',
+  'jobRunById', 'processRunStatus', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
+  'jobRunMiss', 'processStepCheck', 'processResumeHere', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
+  'jobPassOpen', 'jobPassList', 'jobPassEgress', 'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
   'isCleanRoomCopy', 'lifecycle', 'setLifecycle', 'markCopy', 'claimWireNonce', 'clearCopyMark',
-  'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests',
+  'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById',
   'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
   'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery', 'enqueueSweepRuns',
   'executorDeadLetters', 'introspectTables', 'introspectTable', 'introspectTableReply', 'introspectQuery',
@@ -262,10 +381,85 @@ export const SCOPE_RPC_METHODS = [
   'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity',
+  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
+  'facetMoveState', 'claimScopeTransition', 'releaseScopeTransition',
 ] as const;
 
 export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
+
+/**
+ * #3466: where each listed method takes the tenant the platform's host resolved for the call, by
+ * argument position. On a scope with no pin yet, a directory read made inside such a call is answered
+ * for that tenant (the supervisor's per-call tenant), as an invocation's is. Every listed method
+ * with a `TenantId` parameter is here, except those whose tenant is what they judge
+ * (`SCOPE_TENANT_QUESTIONS`). A type check beside the scope class holds the table to the class both
+ * ways: each position is a `TenantId`, and no other listed method takes one. A tenant typed as a plain
+ * string is outside it, as the four that read or write only the scope's own rows do
+ * (`applyProjection`, `hasEffectiveRoleGrantFor`, `topUpEntityGrantShapes`, `resolveProjectedIdentity`).
+ */
+export const SCOPE_CALL_TENANT_ARG = {
+  admission: 0,
+  applyContractBindingsFor: 0,
+  applyDeliveryMode: 0,
+  assignScopeRoleBoundedFor: 0,
+  attachmentAdd: 2,
+  attachmentAddReply: 2,
+  attachmentAuthorize: 3,
+  attachmentAuthorizeReply: 3,
+  attachmentCheckWriteReply: 2,
+  attachmentList: 2,
+  attachmentListReply: 2,
+  attachmentRedeemUploadLinkReply: 2,
+  attachmentRemove: 2,
+  attachmentRemoveReply: 2,
+  attachmentSearch: 3,
+  becomeLinkStatesFor: 0,
+  canAssignFor: 0,
+  capabilityAttachmentList: 2,
+  capabilityAttachmentOpen: 2,
+  capabilityAttachmentRefuseWrite: 1,
+  capabilityAttachmentSearch: 3,
+  changeScopeRoleBoundedFor: 0,
+  downloadLinkResolveReply: 2,
+  dueScheduleGate: 1,
+  exchangeBecomeLinkById: 1,
+  exchangeCapability: 1,
+  exportedEventsRead: 1,
+  importApply: 1,
+  importPushed: 1,
+  invoke: 3,
+  invokeApprovedProcess: 3,
+  invokeReadOnly: 3,
+  mintBecomeCapabilityBoundedFor: 0,
+  mintBindLinkBoundedFor: 0,
+  orphanAttachmentsReply: 2,
+  orphanSweepLicenceReply: 3,
+  peerCovers: 0,
+  principalHoldings: 1,
+  processRunStatus: 1,
+  processStepCheck: 1,
+  readTogether: 1,
+  reservedRoleRefusalFor: 0,
+  revokeBecomeCapabilityFor: 0,
+  revokeScopeRolesBoundedFor: 0,
+  roleStateHere: 0,
+  runPurgeSweep: 1,
+  seatTuplesFor: 0,
+  settlePlatformRequestWithEvent: 0,
+  systemAttachmentAddReply: 2,
+  systemAttachmentAuthorize: 2,
+  systemAttachmentAuthorizeReply: 2,
+  systemAttachmentRemove: 2,
+  systemAttachmentRemoveReply: 2,
+  unbindEntityHolderBoundedFor: 0,
+  uploadLinkInspectReply: 1,
+} as const satisfies Partial<Record<ScopeRpcMethod, number>>;
+
+/**
+ * The listed methods whose tenant is what they judge, never the call's own tenant: whether this scope
+ * serves or seats it, and the tenant a lifecycle was delivered for, held against the scope's receipt.
+ */
+export const SCOPE_TENANT_QUESTIONS = ['servesTenant', 'seatsTenant', 'setLifecycle'] as const satisfies readonly ScopeRpcMethod[];
 
 /** `SCOPE_RPC_METHODS`, for a lookup. */
 export const SCOPE_RPC: ReadonlySet<string> = new Set(SCOPE_RPC_METHODS);

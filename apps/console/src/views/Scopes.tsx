@@ -19,6 +19,7 @@ import {
   statusTone,
 } from '../lib/fleet';
 import { boundHostnames } from '../lib/portal';
+import { retireScope } from '../lib/retire';
 import { walkAll } from '../lib/api';
 import type { Api } from '../lib/api';
 import { StaleScopes } from './StaleScopes';
@@ -294,21 +295,10 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
   }
   const pruneTargets = selectedRows.filter(isPrunable);
 
-  // Retire one dead scope, mirroring the platform's own order: release its names FIRST
-  // (so reap's bound-hostname guard is satisfied — a serving scope is never here anyway),
-  // then delete a fork outright, or archive-if-needed and reap a primary.
+  // Retire one dead scope, in `retireScope`'s order.
   async function pruneOne(s: Scope) {
-    for (const h of await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }))) {
-      await api.unbindHostname(h.hostname);
-    }
-    if (s.forkedFrom) {
-      await api.deleteScope(s.tenantId, s.id);
-      return;
-    }
-    if (effectiveStatus(s, tenants.get(s.tenantId)) !== 'archived') {
-      await api.archiveScope(s.tenantId, s.id);
-    }
-    await api.reapScope(s.tenantId, s.id);
+    const hostnames = (await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }))).map((h) => h.hostname);
+    await retireScope(api, s, { archived: effectiveStatus(s, tenants.get(s.tenantId)) === 'archived', hostnames });
   }
 
   // Fan the prune out sequentially — each step is its own audited action, and a mid-run
@@ -381,7 +371,7 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
           the fleet actually varies over. All client-side against the walked set. */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
         <Input
-          placeholder="Search name, slug, tenant, vertical, or id…"
+          placeholder="Search name, slug, tenant, app, or id…"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           style={{ width: 320 }}

@@ -10,6 +10,8 @@ tracking: []
 
 # D-66 — Projects use GitHub or Cloudflare Artifacts and the platform builds every release
 
+> **Owner decision 2026-12-08: the pipeline around the build ([#2950](https://github.com/substrat-run/substrat/issues/2950), [#2953](https://github.com/substrat-run/substrat/issues/2953)).** The team owner turns on building on push, as a dashboard setting stored with the project's repository link, and a build-only credential per tenant starts the build. An app that already has a hosted project is re-pointed to the repository it connected only on the owner's explicit action, never as a side effect of connecting it. What this decides is not built.
+
 **A tenant-owned project has one authoritative source repository, hosted in the tenant's
 GitHub or in Cloudflare Artifacts. Every release is built by the platform from an immutable
 source revision.** The builder, GitHub integration and CLI feed the same pipeline and keep

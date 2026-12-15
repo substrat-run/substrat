@@ -1,4 +1,4 @@
-import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import { connectorCallFailureOf, connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
 import type { FortnoxConnectionDoor, FortnoxConnectionState, FortnoxOpened } from './connection.js';
 import { fortnoxConsentWrite } from './consent.js';
@@ -62,8 +62,6 @@ export interface FortnoxCallDeps {
    * a pass of its own, as a poll on request is.
    */
   pass?: FortnoxSweepPass;
-  /** Throw what the connector threw instead of answering `ok: false`. */
-  rethrow?: boolean;
 }
 
 const ERROR_MAX = 600;
@@ -118,8 +116,7 @@ export async function runFortnoxCall(body: unknown, deps: FortnoxCallDeps): Prom
   try {
     return await runRole(req, options, deps);
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
   }
 }
 

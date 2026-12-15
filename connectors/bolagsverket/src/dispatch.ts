@@ -134,7 +134,7 @@ export async function dispatchBolagsverketLookup(
   const request = bolagsverketLookupRequested.parse(event.payload);
   if (ctx.scope.operation === null) {
     throw new Error(
-      `no Bolagsverket landing is bound to scope ${ctx.scope.scopeId} on connection ${ctx.connection.id}. The vertical declares ` +
+      `no Bolagsverket landing is bound to scope ${ctx.scope.scopeId} on connection ${ctx.connection.id}. The app declares ` +
         `connections: [{ provider: 'bolagsverket', operation, permission }] in its module, and the next ` +
         `connector pass grants and binds it.`,
     );

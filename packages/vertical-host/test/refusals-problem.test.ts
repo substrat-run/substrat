@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import {
+  PERSON_LOGINS_MAX,
   PLATFORM_SECRET_HEADER,
   PROBLEM_CONTENT_TYPE,
   PROBLEM_TYPE_BLANK,
@@ -61,6 +62,7 @@ const NOT_IMPLEMENTED: readonly (readonly [string, 'GET' | 'POST', Record<string
   ['/internal/wipe-carried', 'POST', { scopeId: s, expectLoadStamp: null, carriedTo: 'other', at }],
   ['/internal/redrain-count', 'POST', { scopeId: s, drainedBefore: at }],
   ['/internal/database-size', 'GET', {}],
+  ['/internal/store-proof-confirm', 'POST', { scopeId: s, proof: 'sbsp_' + 'A'.repeat(43), binding: 'GRAPH', operation: 'read' }],
   ['/internal/attachment-size', 'GET', {}],
   ['/internal/scope-object-id', 'GET', {}],
   ['/internal/attachment-sweep', 'POST', { ...ids, dryRun: true, copiesSettled: true, expectedVersionId: 'v1' }],
@@ -192,7 +194,7 @@ describe('/internal/people/erase', () => {
     const res = await call('/internal/people/erase', 'POST', { ...ids, principal });
     expect(res.status).toBe(501);
     expect(res.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
-    expect(await res.json()).toMatchObject({ detail: 'this vertical takes no people from another app' });
+    expect(await res.json()).toMatchObject({ detail: 'this app takes no people from another app' });
   });
 
   it("answers the door's counts on a dependent, for the scope and person the body names", async () => {
@@ -214,5 +216,32 @@ describe('/internal/people/erase', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ logins: 2, seats: 1 });
     expect(asked).toEqual([[ids, principal]]);
+  });
+});
+
+// K-67: the platform asks an app's door which logins a person signs in with, for an erasure.
+describe('/internal/people/logins', () => {
+  const principal = ulid();
+  const door = (loginsOf?: (env: Env, ref: unknown, p: unknown, limit: number) => Promise<string[]>) => {
+    const app = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface<Env>(app, {
+      platformSecret: (env: Env) => env.PLATFORM_SECRET,
+      hostFor: () => ({}) as unknown as VerticalScopeHost,
+      ...(loginsOf ? { loginsOf } : {}),
+    } as never);
+    return app.request('/internal/people/logins', { method: 'POST', headers, body: JSON.stringify({ ...ids, principal }) }, ENV);
+  };
+
+  it.each<[string, string[] | undefined, number, unknown]>([
+    ['no identity directory to read: a 501 problem', undefined, 501, { detail: 'this app keeps no identity directory the platform can read' }],
+    ['the logins bound to the person', ['sub-1', 'sub-2'], 200, { subs: ['sub-1', 'sub-2'] }],
+    ['more than an erasure finds: a 409 problem, never a list cut short', Array.from({ length: PERSON_LOGINS_MAX + 1 }, (_, i) => `sub-${i}`), 409, { status: 409 }],
+  ])('%s', async (_name, logins, status, body) => {
+    const asked: unknown[] = [];
+    const res = await door(logins ? async (_env, ref, p, limit) => (asked.push([ref, p, limit]), logins) : undefined);
+    expect(res.status).toBe(status);
+    if (status !== 200) expect(res.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
+    expect(await res.json()).toMatchObject(body as object);
+    if (logins) expect(asked).toEqual([[ids, principal, PERSON_LOGINS_MAX + 1]]);
   });
 });

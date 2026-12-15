@@ -1,7 +1,8 @@
 /**
  * The LOCAL relay mesh (K-74): every app served side by side on the pure host, each with its own
  * in-process broker relaying through the local relay router, and each subscribing app's declared
- * receiver policy applied as that app's own subscription (`relay.edges`). DEV AND TEST ONLY, on the
+ * receiver policy applied by its OWN broker, as on a hosted one: an event relayed to it is taken into
+ * its store under a subscription per import (`relay.imports`). DEV AND TEST ONLY, on the
  * terms of the router it composes (`local-relay-router.ts`): reached through
  * `@substrat-run/adapter-sqlite/vertical-broker`, constructed only by a harness. `substrat serve`
  * does not, since it runs each entry in workerd.
@@ -10,20 +11,18 @@
  * router's hosts are):
  * - its broker, relaying through `routerFor(app)` over that host's own scope ends
  *   (`relayScopeEnds(host.relayScopeDoors(actor, requests))`), plugged into the router;
- * - its edges: for every type the app EXPORTS (`registeredExportTypes`), each app the router answers
- *   as subscribing in `tenantId`, with the receiver policy it declares. An app no edge covers (none,
- *   once the mesh is built) goes by the relay under `options.relay.policy`.
+ * - its imports: what the app's registered modules import (`registeredImports`), each with the
+ *   receiver policy it declares, read once, as a hosted broker reads its deployed version's. The hop
+ *   between brokers goes under the relay's own policy (`options.relay.policy`) for every app.
  *
- * Edges are read once, when the mesh is built (`relay-edges.ts`'s limit): build it after the tenant's
- * instances are provisioned. A scope's commits reach its app's broker through the host's own
+ * A scope's commits reach its app's broker through the host's own
  * `deliveryBroker` option, which a harness points at `mesh.brokers[app]`; or the harness hands off.
  */
 import type { PlatformActorId } from '@substrat-run/contracts';
-import { relayScopeEnds, type RelayScopeDoors } from '@substrat-run/kernel';
+import { relayScopeEnds, type RelayImport, type RelayScopeDoors } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, type InProcessDeliveryBrokerOptions } from './delivery-broker.js';
 import type { SqliteScopeHost } from './index.js';
 import { createLocalRelayRouter, type LocalRelayRouter } from './local-relay-router.js';
-import type { RelayEdge } from './relay-edges.js';
 
 type RelayTerms = NonNullable<InProcessDeliveryBrokerOptions['relay']>;
 
@@ -34,16 +33,16 @@ export interface LocalRelayMeshOptions {
   requests?: Readonly<Record<string, RelayScopeDoors['requests']>>;
   /** What every broker is built with besides its relay: a clock, the timing, the jitter's draw. */
   broker?: Pick<InProcessDeliveryBrokerOptions, 'now' | 'timing' | 'random'>;
-  /** The relay's own terms on every broker: its retries, and its policy for an app no edge covers. */
-  relay?: Pick<RelayTerms, 'retryMs' | 'policy' | 'maxWaitMs' | 'retentionMs' | 'log'>;
+  /** The relay's own terms on every broker: its retries, the hop's policy, and the platform's policy for an import. */
+  relay?: Pick<RelayTerms, 'retryMs' | 'policy' | 'importPolicy' | 'maxWaitMs' | 'retentionMs' | 'log'>;
 }
 
 export interface LocalRelayMesh {
   readonly router: LocalRelayRouter;
   /** Each app's broker, by slug. */
   readonly brokers: Readonly<Record<string, InProcessDeliveryBroker>>;
-  /** Each app's edges as built: the subscribing apps of each type it exports, with their policies. */
-  readonly edges: Readonly<Record<string, readonly RelayEdge[]>>;
+  /** Each app's imports as its broker was given them, with the receiver policy each declares. */
+  readonly imports: Readonly<Record<string, readonly RelayImport[]>>;
   /** One delivery pass of every broker, in slug order. */
   deliverDue(): Promise<void>;
   close(): void;
@@ -51,20 +50,15 @@ export interface LocalRelayMesh {
 
 export async function localRelayMesh(
   hosts: Readonly<Record<string, SqliteScopeHost>>,
-  tenantId: string,
+  /** The tenant the harness serves. Kept for callers: an app's imports are its version's, in every tenant. */
+  _tenantId: string,
   options: LocalRelayMeshOptions,
 ): Promise<LocalRelayMesh> {
   const router = createLocalRelayRouter(hosts);
   const apps = Object.keys(hosts).sort();
-  const edges: Record<string, RelayEdge[]> = {};
+  const imports: Record<string, RelayImport[]> = {};
   for (const app of apps) {
-    const own: RelayEdge[] = [];
-    for (const type of [...hosts[app]!.registeredExportTypes()].sort()) {
-      for (const s of await router.routerFor(app).subscriptions({ tenantId, type })) {
-        own.push({ app: s.app, type, ...(s.delivery ? { delivery: s.delivery } : {}) });
-      }
-    }
-    edges[app] = own;
+    imports[app] = hosts[app]!.registeredImports().map((i) => ({ from: i.from, type: i.type, ...(i.delivery ? { delivery: i.delivery } : {}) }));
   }
   const brokers: Record<string, InProcessDeliveryBroker> = {};
   const close = () => {
@@ -78,7 +72,7 @@ export async function localRelayMesh(
           ...options.relay,
           router: router.routerFor(app),
           ...relayScopeEnds(hosts[app]!.relayScopeDoors(options.actor, options.requests?.[app])),
-          edges: edges[app]!,
+          imports: imports[app]!,
         },
       });
       brokers[app] = broker;
@@ -91,7 +85,7 @@ export async function localRelayMesh(
   return {
     router,
     brokers,
-    edges,
+    imports,
     deliverDue: async () => {
       for (const app of apps) await brokers[app]!.deliverDue();
     },

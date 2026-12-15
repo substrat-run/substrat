@@ -30,7 +30,7 @@ Status: **built** (v0.2 as designed)
 > **The issue proposes a mechanism this document rejects**, and the reason is worth
 > stating up front because the reporter reasoned carefully from the shipped packages
 > and still could not have seen it: sealing PII under the per-subject keys is not
-> available to a hosted vertical at any price, because those keys live on the far side
+> available to a hosted app at any price, because those keys live on the far side
 > of a boundary it may not cross. §2 derives that.
 >
 > What replaces it is **Option E** (§3.1): encrypt the contact in-scope to the
@@ -42,7 +42,7 @@ Status: **built** (v0.2 as designed)
 
 ## 0. Decisions
 
-**D-1** (no plaintext PII in the spine) and **D-3** (engine-owned contact row, cleared at
+**D-1** (no plaintext PII in the spine) and **D-3** (module-owned contact row, cleared at
 resolution) hold under every carrier considered.
 
 **The carrier is Option E** (§3.1): the contact is encrypted in-scope to the connection's
@@ -70,7 +70,7 @@ This was the first answer, and it does not work. It is kept because it looks obv
 right — the door it uses is real and already in production — and the reason it fails is
 not visible until you try it.
 
-The idea: the contact reaches the connector by invoking an operation in the vertical's own
+The idea: the contact reaches the connector by invoking an operation in the app's own
 deployment **as the connection**, gated by an ordinary `connection:<id>` permission
 grant: `ScopeHost.getConnectorScope(connectionId, scopeId)` → `stub.invoke(...)`.
 That door is built, hardened, and already used by this very connector — the return
@@ -111,18 +111,18 @@ because the connector never needs to ask the scope anything.
 ### D-3: `engine-protocol` owns the contact row, and clears it when the request resolves
 
 Storage is a new column set on `protocol_signature_requests` (migration `0004`), not a
-vertical side table: the engine already owns both other legs of the connector contract
+app side table: the module already owns both other legs of the connector contract
 (it emits the event the connector consumes, and it receives `protocol/record-signature`),
-so the resolution leg belongs beside them. A vertical-owned table would force the
-connector to know a vertical-specific operation name, which breaks connector
-genericity — the same argument that kept `se_bankid` out of the engine in ask 2.
+so the resolution leg belongs beside them. An app-owned table would force the
+connector to know an app-specific operation name, which breaks connector
+genericity — the same argument that kept `se_bankid` out of the module in ask 2.
 
 The row is cleared when the request leaves `pending` (signed, declined, expired,
 cancelled). A signatory's delivery address exists to start one signing flow; keeping it
 after the flow ends is retention nobody asked for, and clearing it bounds the exposure
 in §6 to the life of a pending request rather than the life of the scope.
 
-Under Option E this may tighten further: the engine could store only the ciphertext it
+Under Option E this may tighten further: the module could store only the ciphertext it
 emitted and hold no plaintext past the end of the operation, which would make the clear
 unnecessary rather than merely prompt. See §8 Q6.
 
@@ -213,8 +213,8 @@ would create the carrier problem this document exists to avoid.)
 the spine rows hold ciphertext, and have the connector open it at egress. Each step
 below is verified in the tree; together they close that option completely.
 
-1. **A personnummer must not be plaintext in a spine row.** The vertical's B6 and the
-   engine's own `signatory` doc both say so, and rule 3 means the vertical can neither
+1. **A personnummer must not be plaintext in a spine row.** The app's B6 and the
+   published module's own `signatory` doc both say so, and rule 3 means the app can neither
    write nor erase those rows. Redaction after an erasure request does not help: the
    plaintext was there for the whole retention window before it.
 
@@ -224,8 +224,8 @@ below is verified in the tree; together they close that option completely.
    [`adapter-cloudflare/src/host.ts:3958`](../../packages/adapter-cloudflare/src/host.ts#L3958)).
    K-37 calls that placement "the guarantee, not an implementation detail."
 
-3. **Module code in a hosted vertical cannot reach the directory.** A sandbox-clean
-   vertical runs `permission_source = 'local'` and reads from projected scope-local
+3. **Module code in a hosted app cannot reach the directory.** A sandbox-clean
+   app runs `permission_source = 'local'` and reads from projected scope-local
    storage ([`scope-do.ts:1931-1950`](../../packages/adapter-cloudflare/src/scope-do.ts#L1931-L1950)).
    The `CONTROL_PLANE` binding is not merely absent, it is **forbidden** (#302) — stated
    in the platform's own words at
@@ -245,13 +245,13 @@ Note what is *not* the blocker. K-37's stated reason — *"`ctx.emit` is synchro
 Web Crypto is not"* — rules out sealing **at** emit, but an operation is `async` and
 could have awaited a seal *before* emitting, leaving `emit`'s signature untouched and
 D-28 intact. That door is closed by (3) and (4), not by (5): the problem is not
-synchrony, it is that a hosted vertical is architecturally on the far side of the key
+synchrony, it is that a hosted app is architecturally on the far side of the key
 store. Anyone re-reading K-37 and reaching for "seal before emit instead" will find
 this the same way the reporter did, so it is recorded here.
 
 ∴ **The sealed carrier as #620 proposes it cannot be built**: it depends on the
-per-subject keys, and those are on the far side of a boundary a hosted vertical may not
-cross. Anything a hosted vertical emits *in plaintext* stays plaintext in the spine.
+per-subject keys, and those are on the far side of a boundary a hosted app may not
+cross. Anything a hosted app emits *in plaintext* stays plaintext in the spine.
 
 Note the exact width of that conclusion, because §3.1 turns on it. It forbids **plaintext
 PII on the event** — which is D-1, and D-1 is forced. It does **not** forbid encryption
@@ -272,7 +272,7 @@ subject, so destroying A's key blinds A and leaves B readable, and the row's own
 carrier had, and §2 is why we cannot have it. D-1 dissolves the problem instead: with
 no PII on the event, there is no subject to key and nothing to split.
 
-Worth recording for whoever revisits this: **the first engine to put direct PII on a
+Worth recording for whoever revisits this: **the first published module to put direct PII on a
 multi-party event will hit limit 1 for real.** Nothing in the repo emits
 `piiClass: 'direct'` today — only the enum, a negative contract test, and one test
 fixture — so that limit has never been load-bearing. It will be.
@@ -329,10 +329,10 @@ If erasure is refusable for a decade, does D-1's "the spine cannot erase it" sti
   row is the short-lived working copy that makes the signature possible; the durable,
   lawful record is the sealed PDF. Clearing the working copy and keeping the artifact is
   exactly the line the analysis draws between the defensible and the indefensible copy.
-- **§5 limit 1 is lighter than first written.** The vertical's erasure story for a
+- **§5 limit 1 is lighter than first written.** The app's erasure story for a
   signatory's personal number is mostly *refusal with documented grounds* — Article 17(3)
   plus the accounting and prescription periods — not a shredder it must build. Combined
-  with clear-at-resolution, the vertical's remaining obligation is a written interest
+  with clear-at-resolution, the app's remaining obligation is a written interest
   assessment under 3 kap. 10 § and a documented retention rule, which is materially less
   than #620's reporter was bracing for.
 
@@ -345,13 +345,13 @@ Not legal advice, and Substrat is not the controller: what belongs here is the
 |---|---|---|
 | A | Plaintext contact on the event, classed `direct` | **Rejected.** Violates (1); hits limit 1 at two parties |
 | B | Seal under the **per-subject directory keys** before/at emit | **Impossible.** §2 steps 2–4. This is #620's proposal |
-| C | Contact in the engine row, resolved at egress via the connection | **Rejected** (D-2) — deadlocks against the scope actor from dispatch |
-| D | Vertical builds its own Scrive egress on the harness effect seam | The fallback #620 threatens; puts a signing credential inside a vertical |
+| C | Contact in the module row, resolved at egress via the connection | **Rejected** (D-2) — deadlocks against the scope actor from dispatch |
+| D | App builds its own Scrive egress on the harness effect seam | The fallback #620 threatens; puts a signing credential inside an app |
 | E | Encrypt to the **connection's public key** in-scope; ciphertext rides the event | **Adopted** — see §3.1 |
 
 Option D is what happens if we ship nothing. It is worth being explicit that it is not
 absurd — it works — but it duplicates a connector we already operate and moves a
-provider credential into vertical code, which is the boundary connectors exist to hold.
+provider credential into app code, which is the boundary connectors exist to hold.
 
 ### 3.1 Option E — envelope encryption to the connector, and the crack it found in §2
 
@@ -371,7 +371,7 @@ guarantee. It is not true of a **public** key. So:
    already live — sealed under the host `SecretBox` in the directory
    ([`host.ts:3664`](../../packages/adapter-cloudflare/src/host.ts#L3664)).
 2. The **public** half is projected into the scope, on the established channel that
-   already carries entitlements and identity links into a CP-less vertical
+   already carries entitlements and identity links into a CP-less app
    ([`vertical-client.ts:78-90`](../../packages/control-plane-api/src/vertical-client.ts#L78-L90)).
    Projecting a public key leaks nothing.
 3. `requestSignatures` encrypts each party's contact to that public key with Web Crypto —
@@ -417,13 +417,13 @@ D-2's failure mode is recorded above rather than deleted: anyone reaching for
 
 ## 4. Surface sketch
 
-The **engine input** below is the chosen shape. The **delivery half** was drafted against
+The **published module input** below is the chosen shape. The **delivery half** was drafted against
 D-2 and is kept as the rejected alternative — under Option E the resolve operation and its
 connection grant are replaced by an encrypt-before-emit step and a decrypt at egress, and
 neither the new permission key nor the read-back exists. Read it for the deadlock
 argument, not as the plan.
 
-**Engine input** — additive, optional, behaviour-preserving:
+**Published module input** — additive, optional, behaviour-preserving:
 
 ```ts
 export const partyContact = z.object({
@@ -437,21 +437,21 @@ contact: partyContact.optional(),
 
 **No `personalNumber` field.** v0.1 carried one and made it a precondition of
 `authLevel: 'strong'`. Built as written, that would refuse exactly the flow #688
-unblocked — and refuse it one layer *earlier* than the connector used to, so a vertical
+unblocked — and refuse it one layer *earlier* than the connector used to, so an app
 that correctly holds no personnummer still could not use BankID. That was ask 2's
 original complaint, reintroduced by the fix for ask 1. The field is gone rather than
-merely optional: an optional PII field on an engine surface is a carrier that exists,
+merely optional: an optional PII field on a published module surface is a carrier that exists,
 and §5 limit 1 is easier to hold when there is nothing to hold.
 
 The precondition, corrected: **`strong` requires a delivery address, never a personal
 number** — which is not a rule about `strong` at all, because `basic` needs one just as
-much. A party the request cannot reach is refused in the engine, at the call site, with
+much. A party the request cannot reach is refused in the module, at the call site, with
 the reason. If some future provider genuinely needs a personal number from the relying
 party, that is a provider-specific refusal at egress in that connector, and it arrives
-with its own carrier argument; it is not an engine precondition and does not belong in
+with its own carrier argument; it is not a published module precondition and does not belong in
 this shape.
 
-**Engine read operation** — new permission key, new operation:
+**Published module read operation** — new permission key, new operation:
 
 ```
 protocol/resolve-party-contacts   perm: protocol:resolve-party-contact
@@ -475,7 +475,7 @@ but the caller differs by path, and that asymmetry is the open decision:
 - **Platform-run (hosted).** The drain calls `host.dispatchConnector` from the
   control plane ([`platform-drain.ts:582-618`](../../packages/control-plane-api/src/platform-drain.ts#L582-L618)),
   outside any scope actor. Resolving here and handing the result to the handler is
-  deadlock-free, and the CP already holds an authenticated channel into the vertical.
+  deadlock-free, and the CP already holds an authenticated channel into the app.
 - **Self-hosted / in-process.** The connector is dispatched inline after commit, inside
   the scope's dispatch — the deadlock case. Resolution has to happen before that, or the
   create leg has to move top-level the way `reconcile` did.
@@ -499,10 +499,10 @@ reached should be legible in a PR, and this makes it so.
 
 ## 5. What this does not solve — stated, not discovered
 
-1. **The contact is vertical-owned data, and platform erasure does not reach it.**
-   This is §13.1 **limit 2** applied honestly, not a defect introduced here: engine and
-   vertical tables are outside `shredSubject`. The engine's own clear-at-resolution
-   (D-3) bounds it; the rest is the vertical's, which #620's reporter already accepts
+1. **The contact is app-owned data, and platform erasure does not reach it.**
+   This is §13.1 **limit 2** applied honestly, not a defect introduced here: published module and
+   app tables are outside `shredSubject`. The module's own clear-at-resolution
+   (D-3) bounds it; the rest is the app's, which #620's reporter already accepts
    (*"with its own purpose and legal basis — our work, and small"*). Per §2.2 that
    remainder is smaller than it sounds: for a signed contract the answer to an erasure
    request is normally documented refusal under Article 17(3), not a shredder.
@@ -511,7 +511,7 @@ reached should be legible in a PR, and this makes it so.
    plaintext.** `sealDump` covers `_substrat_outbox` only, and deliberately
    ([`seal.ts:18-22`](../../packages/control-plane-api/src/seal.ts#L18-L22),
    [`:52`](../../packages/control-plane-api/src/seal.ts#L52)). Clearing at resolution
-   is what keeps this window short. Extending sealing to declared vertical columns is a
+   is what keeps this window short. Extending sealing to declared app columns is a
    real follow-up and is out of scope here.
 
 3. **The delivery address still reaches the provider**, which is the entire purpose. It
@@ -564,9 +564,9 @@ terms:
 - **Exactly one consumer exists** — `connector-scrive`. Nothing else in the repo reads
   `protocol.signatures-requested`, so the blast radius is one package.
 
-**Version skew is benign in both directions.** Old connector + new engine: the ciphertext
+**Version skew is benign in both directions.** Old connector + new published module: the ciphertext
 is stripped on parse and the connector behaves as it does today. New connector + old
-engine: no contact field arrives, so the connector must treat it as optional and proceed
+published module: no contact field arrives, so the connector must treat it as optional and proceed
 as it does today — which means the document starts and reaches nobody, at either auth
 level. Neither combination is worse than the status quo, which is that nothing works.
 
@@ -576,8 +576,8 @@ level. Neither combination is worse than the status quo, which is that nothing w
    schema change against that, and it is a human checkpoint for a reason.
 
 2. **A deploy-order dependency.** The connection's public key must be projected into the
-   scope *before* the engine tries to encrypt to it. Control plane first, vertical second.
-   The engine must fail closed and legibly when no key is present — never silently emit a
+   scope *before* the module tries to encrypt to it. Control plane first, app second.
+   The module must fail closed and legibly when no key is present — never silently emit a
    contactless request, which is exactly today's invisible failure wearing a new hat.
 
 3. **`piiClass` becomes data-dependent.** A contact-bearing event moves off `'none'` and
@@ -585,7 +585,7 @@ level. Neither combination is worse than the status quo, which is that nothing w
    previously skipped them. That is the intended behaviour, but it is a change in the
    erasure path's reach and should be verified, not assumed.
 
-4. **The real risk: success is the new behaviour.** Every signature request this vertical
+4. **The real risk: success is the new behaviour.** Every signature request this app
    has ever sent has failed. Shipping this does not modify a working path — it switches on
    one that has never once completed. The first green run puts real Swedish contracts in
    front of real signatories, and the connector's own source names the failure mode that
@@ -593,7 +593,7 @@ level. Neither combination is worse than the status quo, which is that nothing w
    real signatories."* The directory-held dispatch ledger guards against it and has never
    been exercised on a path that gets far enough to need it.
 
-**Rollout, therefore:** control plane and key projection first; engine and connector
+**Rollout, therefore:** control plane and key projection first; published module and connector
 landed together with the connector tolerant of an absent contact; the whole flow exercised
 end-to-end against the Scrive **testbed** before any production tenant; then one known
 contract with a known signatory, watched, before it is left to run.
@@ -618,12 +618,12 @@ contract with a known signatory, watched, before it is left to run.
    `engine-protocol` owns. Worth one look before building, since the shape is cheap to
    generalise now and awkward later.
 
-4. **Does `partyContact` belong on the engine at all, or should the engine store an
+4. **Does `partyContact` belong on the module at all, or should the module store an
    opaque blob it never interprets?** A contact column in `engine-protocol` changes the
-   engine's posture — it has held only opaque refs until now, deliberately. An opaque
-   `contact_blob` the connector parses keeps the engine ignorant but moves the schema
+   published module's posture — it has held only opaque refs until now, deliberately. An opaque
+   `contact_blob` the connector parses keeps the module ignorant but moves the schema
    contract into an untyped string. Recommendation: typed, because a provider-agnostic
-   engine choosing what "how to reach a party" means is exactly the `authLevel` argument
+   published module choosing what "how to reach a party" means is exactly the `authLevel` argument
    from ask 2, one level down. Dropping `personalNumber` (§4) makes this easier, not
    harder: the type is now small, provider-agnostic and free of direct PII.
 
@@ -632,11 +632,11 @@ contract with a known signatory, watched, before it is left to run.
    it, so this should be safe — but if a flow ever grows a re-send or reminder, clearing
    becomes wrong and the ciphertext on the event becomes the only copy.
 
-6. **What does the engine store once the contact is encrypted — plaintext, ciphertext, or
+6. **What does the module store once the contact is encrypted — plaintext, ciphertext, or
    both?** D-3 assumed a plaintext row read at egress, which was D-2's shape. Under E the
-   engine could keep only the ciphertext it emitted, and hold no plaintext at all after
+   published module could keep only the ciphertext it emitted, and hold no plaintext at all after
    the operation returns. That is strictly better for §5's limit 1 and probably the right
-   answer; it needs one pass to confirm nothing in the vertical's own screens needs to
+   answer; it needs one pass to confirm nothing in the app's own screens needs to
    redisplay a contact.
 
 ## 9. What was built — the answers §8 asked for
@@ -669,11 +669,11 @@ with at least one required.
 
 **Q5 — clear-at-resolution vs `recordSignature` ordering.** Moot, per Q6.
 
-**Q6 — what the engine stores.** **Ciphertext only.** Migration `0005-party-contact` adds
+**Q6 — what the module stores.** **Ciphertext only.** Migration `0005-party-contact` adds
 `contact_key_id` and `contact_ciphertext` and no plaintext column, so D-3's
 clear-at-resolution stops being a requirement rather than being implemented: there is
 nothing to clear that is not already unreadable. §5 limit 1 shrinks accordingly — the
-address a vertical passes in is unrecoverable from this engine's tables the moment the
+address an app passes in is unrecoverable from this module's tables the moment the
 operation returns.
 
 ### Two decisions §8 did not anticipate
@@ -693,22 +693,22 @@ happen, and the erasure path's reach is unchanged.
 **The second invariant grew a second half.** §4 said `strong` requires a delivery
 address. Building it surfaced a failure that a contact field alone does not close:
 `requestSignatures` resolves the issuer as *"the declared one, else the FIRST"*, which is
-total, so a one-party request never failed in the engine — it failed at the provider,
+total, so a one-party request never failed in the module — it failed at the provider,
 where that party had been made the **author**, and an author is never invited. Production
-reached that state without anyone choosing it. So the engine now refuses **a set with no
+reached that state without anyone choosing it. So the module now refuses **a set with no
 counterparty** as well as **an invited party with no address**, both before the instance
 freezes. `connectors/scrive/test/dispatch.test.ts` carried a test asserting the old
 behaviour with a note naming the day it would have to change deliberately; it now asserts
 the refusal.
 
 **Amended by #3087.** The first half is gone. #852 made the Scrive connector send the account
-as an author party of its own that does not sign, so no party the vertical names is the author
-and a one-party request is delivered to that party. The engine now accepts a single party, and
+as an author party of its own that does not sign, so no party the app names is the author
+and a one-party request is delivered to that party. The module now accepts a single party, and
 the second half covers every party, the primary included, since the primary is invited too.
 
 ### Consequences worth knowing
 
-- **A vertical that issues contracts must have connected the provider.** Sealing needs a
+- **An app that issues contracts must have connected the provider.** Sealing needs a
   live connection for the request's `method`, so a request made without one is refused at
   the operation instead of freezing an instance nothing will deliver. `demos/meridian`
   now connects Scrive on every instance for this reason.

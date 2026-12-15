@@ -21,7 +21,7 @@ The input is fine. The thing it addresses is in a state where this cannot happen
 - A lifecycle transition the declared machine does not allow from the current state (`reason: invalid_transition`).
 - A uniqueness rule: a name, slug or hostname already taken.
 - A tenant or scope that is not active, on the control plane (`reason: scope_not_active`).
-- An engine invariant, such as a record that is immutable once exported.
+- A published module's invariant, such as a record that is immutable once exported.
 
 ## What it carries
 

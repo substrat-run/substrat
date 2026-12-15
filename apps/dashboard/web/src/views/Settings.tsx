@@ -53,7 +53,7 @@ export function Settings({ org, teamId, slug, name, email, isTeamAdmin }: { org:
 
       {tab === 'entitlements' && (
         <>
-          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>The engines and verticals this team may install and run, as the platform granted them.</div>
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>The apps and published modules this team may install and run, as the platform granted them.</div>
           <Entitlements teamId={teamId} canRead={isTeamAdmin} />
         </>
       )}

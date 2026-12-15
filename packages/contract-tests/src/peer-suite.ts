@@ -35,7 +35,7 @@ import {
   type TenantId,
   type VerticalCaller,
 } from '@substrat-run/contracts';
-import { previewScopeSlug, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { previewScopeSlug, seatedContractsOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { expectAnswered, expectSettledUnknown, withEmptyOutcomeError, withRefusedOutcome, type AdminRowFault } from './switch-audit-fault.js';
 import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod } from './modules.js';
@@ -574,7 +574,8 @@ export function peerContractSuite(adapterName: string, makeFixture: () => Promis
 
 /**
  * `HostAdmin.resolveVerticalInstance` (#1706) — the directory's half, against both adapters: the
- * kernel's one rule (same tenant, primary, active, exactly one) over each adapter's own directory.
+ * kernel's one rule (same tenant, primary, active, parentless; of several, the home scope) over each
+ * adapter's own directory.
  */
 export function verticalResolutionContractSuite(
   adapterName: string,
@@ -626,8 +627,11 @@ export function verticalResolutionContractSuite(
       await scope(t, { kind: 'preview' });
       const source = await scope(u); // a fork's source, in the OTHER tenant so it does not count here
       await scope(t, { forkedFrom: source, forkedAt: new Date().toISOString() });
-      await scope(t, {}, false);
+      const pending = await scope(t, {}, false);
       expect((await host.admin.resolveVerticalInstance(t, slug)).outcome).toBe('not-installed');
+      // It would be the app's home scope in the tenant (the earliest live install, #3625), and is not
+      // what the cases below are about.
+      await host.admin.archiveScope(staff, t, pending);
     });
 
     it('twin: one primary, active scope resolves — and only in its own tenant', async () => {
@@ -655,14 +659,26 @@ export function verticalResolutionContractSuite(
     });
 
     let secondary: ScopeId;
-    it('two live instances are ambiguous — refused, never guessed', async () => {
+    it('of two live installs the home scope answers: the earlier made (#3625)', async () => {
       secondary = await scope(t);
+      await expect(host.admin.resolveVerticalInstance(t, slug)).resolves.toEqual({
+        outcome: 'resolved',
+        instance: { tenantId: t, scopeId: primary, vertical: slug },
+        among: 2,
+      });
+    });
+
+    it('a suspended home scope is not stood in for: two others are ambiguous — refused, never guessed', async () => {
+      const third = await scope(t);
+      await host.admin.suspendScope(staff, t, primary);
       await expect(host.admin.resolveVerticalInstance(t, slug)).resolves.toEqual({
         outcome: 'ambiguous',
         tenantId: t,
         vertical: slug,
         count: 2,
       });
+      await host.admin.unsuspendScope(staff, t, primary);
+      await host.admin.archiveScope(staff, t, third);
     });
 
     it('a caller chooses one of two targets; stale and foreign choices never redirect', async () => {
@@ -673,30 +689,63 @@ export function verticalResolutionContractSuite(
         await host.admin.activateScope(staff, t, id);
       }
       const read = () => host.admin.resolvePeerInstance(t, caller, slug);
-      expect((await read()).outcome).toBe('ambiguous');
-      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary)).resolves.toMatchObject({ changed: true });
-      await expect(read()).resolves.toEqual({ outcome: 'resolved', instance: { tenantId: t, scopeId: primary, vertical: slug } });
-      expect((await host.admin.resolvePeerInstance(t, secondCaller, slug)).outcome).toBe('ambiguous');
-      await host.admin.suspendScope(staff, t, primary);
+      const at = (scopeId: ScopeId) => ({ outcome: 'resolved', instance: { tenantId: t, scopeId, vertical: slug } });
+      // Unbound, of two live installs: the home scope, saying how many it was chosen among.
+      const home = { ...at(primary), among: 2 };
+      await expect(read()).resolves.toEqual(home);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
+      await expect(read()).resolves.toEqual(at(secondary));
+      await expect(host.admin.resolvePeerInstance(t, secondCaller, slug)).resolves.toEqual(home);
+      await host.admin.suspendScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
       // A remaining singleton is never silently substituted for an explicit choice.
-      expect(await host.admin.resolveVerticalInstance(t, slug)).toEqual({
-        outcome: 'resolved', instance: { tenantId: t, scopeId: secondary, vertical: slug },
-      });
-      await host.admin.unsuspendScope(staff, t, primary);
+      expect(await host.admin.resolveVerticalInstance(t, slug)).toEqual(at(primary));
+      await host.admin.unsuspendScope(staff, t, secondary);
       expect((await read()).outcome).toBe('resolved');
-      await host.admin.archiveScope(staff, t, primary);
+      await host.admin.archiveScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
-      await host.admin.unarchiveScope(staff, t, primary);
+      await host.admin.unarchiveScope(staff, t, secondary);
       expect((await read()).outcome).toBe('bound-unavailable');
-      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary)).resolves.toMatchObject({ changed: true });
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
       expect((await read()).outcome).toBe('resolved');
       const foreign = (await host.admin.resolveVerticalInstance(u, slug));
       if (foreign.outcome !== 'resolved') throw new Error('foreign fixture absent');
       await expect(host.admin.setPeerBinding(staff, t, caller, slug, foreign.instance.scopeId)).rejects.toThrow();
       expect((await read()).outcome).toBe('resolved');
       await host.admin.setPeerBinding(staff, t, caller, slug, null);
-      expect((await read()).outcome).toBe('ambiguous');
+      await expect(read()).resolves.toEqual(home);
+    });
+
+    // App contracts step 5b: what a receipt is compared with (`provisionReconcileTarget`), and what it says.
+    it('answers the contracts bound to an install, and a receipt keeps the list its reconcile delivered', async () => {
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: other });
+      await host.admin.activateScope(staff, t, caller);
+      const CONTRACT = '@acme/board.notes@1';
+      const boundTo = async () => (await host.admin.contractBindingTargets(staff)).find((x) => x.targetScopeId === primary)?.bindings ?? [];
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary);
+      expect(await boundTo()).toEqual([]);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary, [CONTRACT])).resolves.toMatchObject({ changed: true });
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary, [CONTRACT])).resolves.toMatchObject({ changed: false });
+      const bindings = await boundTo();
+      expect(bindings).toMatchObject([{ callerScopeId: caller, vertical: other, contracts: [CONTRACT] }]);
+      expect(await host.admin.contractBindingsTo(staff, t, primary)).toEqual(bindings);
+
+      const contracts = seatedContractsOf(bindings);
+      await host.admin.markScopeProvisioned(staff, t, primary, 'v1', { boundShapes: [], contracts });
+      expect((await host.admin.getScopeRecord(staff, t, primary))?.boundShapes).toEqual({ versionId: 'v1', types: [], contracts });
+
+      // A writer that may only make a binding never takes the row off another install; a person's move does.
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary, [CONTRACT], { keepHeld: true })).rejects.toMatchObject({ code: 'conflict' });
+      expect(await boundTo()).toEqual(bindings);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary, [CONTRACT], { keepHeld: true })).resolves.toMatchObject({ changed: false });
+
+      // An empty list is a choice the row keeps; none given leaves what it holds.
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary, []);
+      expect(await boundTo()).toEqual([]);
+      expect(await host.admin.peerBinding(staff, t, caller, slug)).toMatchObject({ targetScopeId: primary, invalidated: false });
+      await host.admin.markScopeProvisioned(staff, t, primary, null);
+      await host.admin.archiveScope(staff, t, caller);
     });
 
     // #2252: a push pinned to a tenant registers `<tenantSlug>/<slug>`, while `calls` and `peers`
@@ -743,6 +792,42 @@ export function verticalResolutionContractSuite(
         expect((await host.admin.resolvePeerInstance(p, caller, `${pSlug}/${bare('desk')}`)).outcome).toBe('not-installed');
       });
 
+      it('a binding is one row per app, read and written under either of the app\'s names', async () => {
+        const CONTRACT = '@acme/rack.parts@1';
+        const [name, pinnedName] = [bare('rack'), `${pSlug}/${bare('rack')}`];
+        const [first, second] = [await install(pinnedName), await install(pinnedName)];
+        const called = async (by: string) => {
+          const r = await host.admin.resolvePeerInstance(p, caller, by);
+          return r.outcome === 'resolved' ? r.instance.scopeId : r.outcome;
+        };
+        const rows = async () => (await host.admin.peerBindings(staff, p, caller)).filter((b) => b.vertical.endsWith(name)).map((b) => [b.vertical, b.targetScopeId]);
+        expect(await called(name)).toBe(first); // unbound: the home scope
+        // Written under either name, a call by either name reaches the bound install.
+        for (const [under, at] of [[pinnedName, second], [name, first], [pinnedName, second]] as const) {
+          await expect(host.admin.setPeerBinding(staff, p, caller, under, at)).resolves.toMatchObject({ changed: true });
+          expect(await rows()).toEqual([[under, at]]);
+          expect([await called(name), await called(pinnedName)]).toEqual([at, at]);
+          expect(await host.admin.peerBinding(staff, p, caller, under === name ? pinnedName : name)).toMatchObject({ vertical: under, targetScopeId: at });
+        }
+        // The same pick under the other name moves the row's name alone, and then nothing.
+        // Its contracts go with it (app contracts step 5).
+        await host.admin.setPeerBinding(staff, p, caller, pinnedName, second, [CONTRACT]);
+        await expect(host.admin.setPeerBinding(staff, p, caller, name, second)).resolves.toEqual({ changed: true, previous: second });
+        expect(await host.admin.contractBindingsTo(staff, p, second)).toMatchObject([{ callerScopeId: caller, contracts: [CONTRACT] }]);
+        await expect(host.admin.setPeerBinding(staff, p, caller, name, second)).resolves.toEqual({ changed: false, previous: second });
+        // An install that goes away leaves the choice standing, under either name.
+        await host.admin.archiveScope(staff, p, second);
+        expect([await called(name), await called(pinnedName)]).toEqual(['bound-unavailable', 'bound-unavailable']);
+        await expect(host.admin.setPeerBinding(staff, p, caller, pinnedName, null)).resolves.toEqual({ changed: true, previous: second });
+        expect([await rows(), await called(name)]).toEqual([[], first]);
+        // Another app installed under exactly the bare name is what that name means: the pinned app's row is not its.
+        await host.admin.setPeerBinding(staff, p, caller, pinnedName, first);
+        const exact = await install(name);
+        expect([await called(name), await called(pinnedName)]).toEqual([exact, first]);
+        await host.admin.setPeerBinding(staff, p, caller, name, exact);
+        expect(await rows()).toEqual([[pinnedName, first], [name, exact]].sort((a, b) => (a[0]! < b[0]! ? -1 : 1)));
+      });
+
       it('an exact install wins over the pinned one, rather than making the tenant ambiguous', async () => {
         const exact = await install(bare('board'));
         const pinned = await install(`${pSlug}/${bare('board')}`);
@@ -758,8 +843,8 @@ export function verticalResolutionContractSuite(
     });
 
     // D-83's second position (#3530 step 5): an edge between two apps is bound per environment.
-    // Production calls production; a named environment calls the same environment of the other app,
-    // or nothing. Two apps, each with an install and the named environments `staging` and `qa`.
+    // Production calls production; a named environment calls the same environment of the other app, or
+    // the one a person paired it with, or nothing. Two apps, each with an install and the named environments `staging` and `qa`.
     describe('an edge per environment (D-83)', () => {
       const e = tenantId.parse(ulid());
       const app = (name: string) => `env-${e.slice(-8).toLowerCase()}/${name}`;
@@ -793,7 +878,8 @@ export function verticalResolutionContractSuite(
           ends[`desk${key}`] = await environment(desk, name, ends.deskProd);
           ends[`crm${key}`] = await environment(crm, name, ends.crmProd);
         }
-      });
+        // Six scopes, one after another: 0.8 s each on a CI runner and up to 2.6 s on a slow one, past the default 10 s.
+      }, 45_000);
 
       it('production calls production, and each named environment calls its own pair', async () => {
         await expect(resolve(ends.deskProd)).resolves.toEqual(resolved(ends.crmProd));
@@ -807,6 +893,25 @@ export function verticalResolutionContractSuite(
         await expect(resolve(await environment(desk, 'demo', ends.deskProd))).resolves.toEqual(notInstalled);
         // A preview that is no environment calls nothing, though production would answer an install.
         await expect(resolve(await preview(desk, 'scratch', ends.deskProd))).resolves.toEqual(notInstalled);
+      });
+
+      it('an environment a person paired with another of the target app calls that one, and never the one of its name or production', async () => {
+        // desk's `uat` is paired with crm's `staging`; crm has a `uat` too, which it then no longer reaches.
+        const deskUat = await environment(desk, 'uat', ends.deskProd);
+        const crmUat = await environment(crm, 'uat', ends.crmProd);
+        const uat = { tenantId: e, vertical: desk, name: 'uat' };
+        await expect(resolve(deskUat)).resolves.toEqual(resolved(crmUat));
+        await expect(host.admin.setEnvironmentPeerPair(staff, uat, crm, 'prod')).rejects.toMatchObject({ code: 'validation_failed' });
+        expect(await host.admin.setEnvironmentPeerPair(staff, uat, crm, 'staging')).toEqual({ changed: true, before: null });
+        expect(await host.admin.setEnvironmentPeerPair(staff, uat, crm, 'staging')).toEqual({ changed: false, before: 'staging' });
+        await expect(resolve(deskUat)).resolves.toEqual(resolved(ends.crmStaging));
+        await expect(resolve(ends.deskStaging)).resolves.toEqual(resolved(ends.crmStaging));
+        // Paired with an environment crm does not have: no pair, and neither its own name's nor production.
+        expect(await host.admin.setEnvironmentPeerPair(staff, uat, crm, 'perf')).toEqual({ changed: true, before: 'staging' });
+        await expect(resolve(deskUat)).resolves.toEqual(notInstalled);
+        // Paired by name again.
+        expect(await host.admin.setEnvironmentPeerPair(staff, uat, crm, null)).toEqual({ changed: true, before: 'perf' });
+        await expect(resolve(deskUat)).resolves.toEqual(resolved(crmUat));
       });
 
       it('a pair that is not live answers nothing, and the pair comes back with it', async () => {

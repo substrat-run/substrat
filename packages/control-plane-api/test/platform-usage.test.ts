@@ -163,3 +163,47 @@ describe('/meters/platform-costs (#3316)', () => {
     expect(body.rates.find((r: { dimension: string }) => r.dimension === 'rows-written')).toEqual({ dimension: 'rows-written', usd: '1.00', per: 1_000_000, unit: 'rows written' });
   });
 });
+
+describe('the scheduled wakes, carved out of the rows (K-69, #3316)', () => {
+  type Read = NonNullable<NonNullable<Parameters<typeof createControlPlaneApi>[0]['observability']>['scopeWorkDays']>;
+  const work = (vertical: string, kind: string, trigger: string | null, fixedCadence: boolean, rowsWritten: number) =>
+    ({ day: READ, tenantId: A, vertical, kind, origin: 'schedule', trigger, fixedCadence, rowsWritten, rowsRead: 0, statements: 1 });
+  const usageWith = async (read: Read) => {
+    const withWork = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service), observability: { scopeWorkDays: read } as never });
+    const res = await withWork.request(`/tenants/${A}/platform-usage?${window}`, { headers: asTenant });
+    expect(res.status, await res.clone().text()).toBe(200);
+    return res.json();
+  };
+
+  it("moves each app's cadence rows to their own line at the rows' price, so the total stays the same", async () => {
+    const asked: Parameters<Read>[0][] = [];
+    const body = await usageWith(async (input) => {
+      asked.push(input);
+      // 0.5M of the live app's 2M rows; more than the preview's 3M, which carves the whole line; a due
+      // alarm's rows, which are no fixed cadence and stay.
+      return [work('acme/crm', 'live', 'cadence', true, 500_000.4), work('acme/crm', 'preview', null, true, 4_000_000), work('acme/crm', 'live', 'due', false, 900_000)];
+    });
+    expect(asked).toEqual([expect.objectContaining({ tenantId: A, scheduledOnly: true })]);
+    expect(body).toMatchObject({
+      scheduledWakesCounted: true,
+      wouldCostUsd: '8',
+      liveWouldCostUsd: '5',
+      previewWouldCostUsd: '3',
+      quantities: { rowsWritten: '1500000', scheduledWakes: '3500000' },
+    });
+    expect(body.days[0].wouldCostByDimension).toMatchObject({ rowsWritten: '3', scheduledWakes: '4', requests: '0.6', storage: '0.4' });
+    expect(body.days[0].byApp.map((a: { kind: string; wouldCostUsd: string; wouldCostByDimension: Record<string, string> }) => [a.kind, a.wouldCostUsd, a.wouldCostByDimension.rowsWritten, a.wouldCostByDimension.scheduledWakes])).toEqual([
+      ['live', '5', '3', '1'],
+      ['preview', '3', '0', '3'],
+    ]);
+  });
+
+  it('leaves every row in the rows lines when the cadence cannot be read', async () => {
+    const body = await usageWith(async () => {
+      throw new Error('analytics down');
+    });
+    expect(body).toMatchObject({ scheduledWakesCounted: false, wouldCostUsd: '8', quantities: { rowsWritten: '5000000' } });
+    expect(body.quantities).not.toHaveProperty('scheduledWakes');
+    expect(body.days[0].wouldCostByDimension).toMatchObject({ rowsWritten: '7' });
+  });
+});

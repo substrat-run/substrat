@@ -1,11 +1,11 @@
 # @substrat-run/dev-issuer
 
-A local **OpenID Connect provider** you sign into by picking a name — so a vertical needs no
+A local **OpenID Connect provider** you sign into by picking a name — so an app needs no
 dev-only auth branch.
 
-Point a vertical at it and the vertical is an ordinary relying party running the login its
+Point an app at it and the app is an ordinary relying party running the login its
 users will run. Point it at Auth0, Keycloak, the `auth-server` demo issuer or
-your own issuer instead, and nothing in the vertical changes but `OIDC_ISSUER`. That is the
+your own issuer instead, and nothing in the app changes but `OIDC_ISSUER`. That is the
 whole design: **dev and production differ by configuration, not by code path.**
 
 ```sh
@@ -25,12 +25,12 @@ The obvious way to move between users locally is a header the server believes:
 
 It is an **impersonation bypass** — a caller naming whoever they like — sitting inside the
 thing you deploy, one environment variable from being live. And it **forks the auth path**:
-the vertical grows a second way to resolve a caller, its SPA grows a second mode to talk to
+the app grows a second way to resolve a caller, its SPA grows a second mode to talk to
 it, and the login exercised all day in dev is one no deployment ever runs. The real login is
 then only ever tested in production, which is the same defect class as a route that exists in
 `server.ts` and 404s in `worker.ts`.
 
-Moving the picker *out* of the vertical and into an issuer removes both at once. The picker
+Moving the picker *out* of the app and into an issuer removes both at once. The picker
 still exists — it is just on the other side of a real OIDC redirect.
 
 ## What it is
@@ -70,7 +70,7 @@ that began it — and the platform's relying party always sends it.
 
 ## The personas file
 
-`--personas` names a module exporting `PERSONAS: DevPersona[]`. Point it at the vertical's own
+`--personas` names a module exporting `PERSONAS: DevPersona[]`. Point it at the app's own
 file, so the picker's cast and the identity links the seed writes are the same array and
 cannot drift:
 
@@ -93,15 +93,15 @@ Keep `sub` values stable and readable. They end up in a directory that outlives 
 someone reading `_substrat_identities` should be able to tell who `dev|greta` is.
 
 Note what is **not** in that file: no roles, no employee ids, no "which customer this person
-belongs to". Those are domain facts, and they belong to operations the vertical already has —
+belongs to". Those are domain facts, and they belong to operations the app already has —
 a `whoami`, a scope's own tables. A persona cast that carries them makes them true locally and
 guesswork everywhere else.
 
 ## The relying-party half
 
-`devLogin` is the other side, for a vertical's dev server. It performs the same two steps a
+`devLogin` is the other side, for an app's dev server. It performs the same two steps a
 hosted deployment does — verify the request against the issuer, then resolve the subject
-through the identity directory — written once rather than per vertical, since it is
+through the identity directory — written once rather than per app, since it is
 security-relevant glue:
 
 ```ts
@@ -116,11 +116,11 @@ const caller = await login.caller(req.headers);
 ```
 
 `caller()` accepts a session cookie or a bearer, so a browser and a curl script take the same
-path. It deliberately does **not** decide what "nobody" means: one vertical answers 401,
+path. It deliberately does **not** decide what "nobody" means: one app answers 401,
 another checks whether its owner seat is unclaimed and answers `needs-setup` instead. That is
 policy, so it returns `null`.
 
-`subject()` returns the issuer's answer *before* any directory lookup, for verticals whose
+`subject()` returns the issuer's answer *before* any directory lookup, for apps whose
 tenant is not the directory's to choose — a multi-venue app knows which tenant to ask about.
 
 ### Member invites

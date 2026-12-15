@@ -146,7 +146,7 @@ export function releaseWithinMajorRefusal(input: {
   if (!base || base.id === head.id) return null;
   const baseMajor = majorOf(base.version);
   const headMajor = majorOf(head.version);
-  const subject = `promoting ${head.version} over ${base.version} of listed vertical '${vertical}'`;
+  const subject = `promoting ${head.version} over ${base.version} of listed app '${vertical}'`;
   // Judged before anything is read or ranked: what the release changes does not matter, only which
   // major it goes to.
   if (baseMajor !== null && headMajor !== null && headMajor > baseMajor) {

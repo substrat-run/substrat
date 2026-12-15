@@ -6,7 +6,7 @@ import { platformActorId, principalId, scopeId, tenantId, type PrincipalId } fro
 import { ulid } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { MODULES, ROLES, provisionDashboard, type DashboardNode } from '../src/index.js';
-import { NODE_TTL_MS, PROVIDER, forgetLogin, forgetTenant, loginMemberships, newResolveMemo, resolveAccountNode, resolveNode, teamsOf, type ResolveMemo } from '../src/account.js';
+import { NODE_TTL_MS, PROVIDER, forgetLogin, forgetTenant, loginMemberships, newResolveMemo, resolveAccountNode, resolveAccountView, resolveNode, teamsOf, type ResolveMemo } from '../src/account.js';
 
 /**
  * The per-request account resolve. Every `/api/*` handler opens with it, so its cost is
@@ -184,5 +184,61 @@ describe('Dashboard account resolve', () => {
     const b = await makeTeam('pb', 'sam');
     const principals: PrincipalId[] = [(await resolve('sam', a.tenantId))!.principal, (await resolve('sam', b.tenantId))!.principal];
     expect(new Set(principals).size).toBe(2);
+  });
+
+  /**
+   * K-68: the switcher's list from what the directory published (`readLoginTeams` in the worker),
+   * which may be stale. A snapshot of the directory's answer stands in for the namespace.
+   */
+  describe('the published team list', () => {
+    const publish = async (sub: string) => {
+      const snapshot = await loginMemberships(host, staff, memo, sub);
+      return async () => snapshot;
+    };
+    const methods = async (actor: ReturnType<typeof platformActorId.parse>) =>
+      (await host.admin.accessLog(staff, { actor })).map((r) => r.method);
+
+    it('lands in a team without the cross-tenant read, confirmed by that tenant alone', async () => {
+      const a = await makeTeam('la', 'sam');
+      const b = await makeTeam('lb', 'sam');
+      const published = await publish('sam');
+      const asker = platformActorId.parse(ulid());
+      await resolveAccountView(host, asker, memo, 'sam', b.tenantId, published); // warm the role heal
+      const before = (await methods(asker)).length;
+
+      const view = await resolveAccountView(host, asker, memo, 'sam', b.tenantId, published);
+
+      expect(view).toEqual({ teams: [{ id: a.tenantId, name: 'la', slug: 'la' }, { id: b.tenantId, name: 'lb', slug: 'lb' }], node: b, linked: [a.tenantId, b.tenantId] });
+      expect((await methods(asker)).slice(before)).toEqual(['getTenant']);
+    });
+
+    it('never lands where the directory would refuse, however stale the list', async () => {
+      const gone = await makeTeam('gone', 'sam');
+      const suspended = await makeTeam('suspended', 'sam');
+      const live = await makeTeam('live', 'sam');
+      const theirs = await makeTeam('theirs', 'alex');
+      const published = await publish('sam');
+      await host.admin.unlinkIdentity(staff, gone.tenantId, gone.principal);
+      await host.admin.setTenantStatus(staff, suspended.tenantId, 'suspended');
+
+      for (const selected of [gone, suspended, theirs]) {
+        const view = await resolveAccountView(host, staff, memo, 'sam', selected.tenantId, published);
+        // The directory answered instead: its list and its landing, as without a published list.
+        expect(view.node).toEqual(live);
+        expect(view.teams.map((t) => t.id)).toEqual([live.tenantId]);
+      }
+    });
+
+    it('lands in a team the list does not hold yet, and adds it to the switcher', async () => {
+      const a = await makeTeam('older', 'sam');
+      const published = await publish('sam');
+      const created = await makeTeam('created', 'sam');
+
+      const view = await resolveAccountView(host, staff, memo, 'sam', created.tenantId, published);
+
+      expect(view.node).toEqual(created);
+      expect(view.teams.map((t) => t.id)).toEqual([a.tenantId, created.tenantId]);
+      expect(view.linked).toEqual([a.tenantId, created.tenantId]);
+    });
   });
 });

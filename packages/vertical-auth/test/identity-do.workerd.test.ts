@@ -38,8 +38,9 @@ const source = `
         });
       }
       if (path === '/forget') {
-        // K-63 (#3624): the master erased Björn. His two logins and his seat in scope-a go; his
-        // login in scope-b, and Ada's in scope-a, stay. A second call removes nothing.
+        // K-63 (#3624): the master erased Björn. His two logins, his seat and the platform's copy of
+        // his name and address in scope-a go; his login and name in scope-b, and Ada's in scope-a, stay. A second
+        // call removes nothing.
         const people = identityPeopleStore(env.IDENTITY.get(env.IDENTITY.idFromName('tenant-forget')));
         const bjorn = '01JZ0000000000000000BJ0RN0';
         const copy = (principal) => ({ principal, status: 'active', expiresAt: '2026-11-15T10:00:00.000Z' });
@@ -48,6 +49,8 @@ const source = `
         await people.saveLogin('scope-a', 'ada', copy('01JZ00000000000000000ADA00'));
         await people.saveLogin('scope-b', 'bjorn', copy(bjorn));
         await people.saveSeated('scope-a', bjorn, ['writer']);
+        await people.saveProfile('scope-a', bjorn, { name: 'Björn', email: 'bjorn@example.com' });
+        await people.saveProfile('scope-b', bjorn, { name: 'Björn', email: 'bjorn@example.com' });
         const before = await people.isErased('scope-a', bjorn);
         await people.markErased('scope-a', bjorn);
         await people.markErased('scope-a', bjorn);
@@ -56,8 +59,17 @@ const source = `
           erased: [before, await people.isErased('scope-a', bjorn), await people.isErased('scope-b', bjorn)],
           removed,
           again: await people.forget('scope-a', bjorn),
-          gone: [await people.login('scope-a', 'bjorn'), await people.login('scope-a', 'bjorn-work'), await people.seated('scope-a', bjorn)],
-          kept: [(await people.login('scope-a', 'ada'))?.principal, (await people.login('scope-b', 'bjorn'))?.principal],
+          gone: [
+            await people.login('scope-a', 'bjorn'),
+            await people.login('scope-a', 'bjorn-work'),
+            await people.seated('scope-a', bjorn),
+            await people.profile('scope-a', bjorn),
+          ],
+          kept: [
+            (await people.login('scope-a', 'ada'))?.principal,
+            (await people.login('scope-b', 'bjorn'))?.principal,
+            await people.profile('scope-b', bjorn),
+          ],
         });
       }
       if (path !== '/stores') return Response.json({ owner: await stub.getOwnerOfRecord('scope-a') });
@@ -138,9 +150,9 @@ it("forgets a person the master erased in one scope, over the stub, and nothing 
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await response.json()).toEqual({
     erased: [false, true, false],
-    removed: { logins: 2, seats: 1 },
-    again: { logins: 0, seats: 0 },
-    gone: [null, null, []],
-    kept: ['01JZ00000000000000000ADA00', '01JZ0000000000000000BJ0RN0'],
+    removed: { logins: 2, seats: 1, profiles: 1 },
+    again: { logins: 0, seats: 0, profiles: 0 },
+    gone: [null, null, [], null],
+    kept: ['01JZ00000000000000000ADA00', '01JZ0000000000000000BJ0RN0', { name: 'Björn', email: 'bjorn@example.com' }],
   });
 });

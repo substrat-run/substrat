@@ -1,5 +1,413 @@
 # @substrat-run/cli
 
+## 0.94.1
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
+## 0.94.0
+
+### Minor Changes
+
+- c721713: List the newest and channel versions per app with a total and the latest Git repository. Use `substrat dashboard deployments --versions all` for full history or pass a recent version count.
+
+### Patch Changes
+
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/contracts@0.260.0
+
+## 0.93.0
+
+### Minor Changes
+
+- 0c2a41d: `substrat serve` marks peer calls as the platform's router does: `--peer-query-only` (or `PEER_CALLS_QUERY_ONLY=on`) holds a call made as the calling app to declared queries (D-90), and an app serving a call made for a person asks the calling app about that person as a person question (D-96).
+
+### Patch Changes
+
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/contracts@0.259.0
+
+## 0.92.0
+
+### Minor Changes
+
+- 1d8617a: `substrat serve` fulfils `provision-child`: the child scope is provisioned under the dev node, kept across restarts and drained; the rules it shares with the control plane's drain move to `@substrat-run/contracts`.
+
+  A child's id is reserved for its parent and slug before the entry is asked, the child types the home type declares are judged before anything is written (`childTypeRefusal`, shared with the kernel), and a child is recorded before its request settles `done`.
+
+- 142f702: Open sign-up can be narrowed to whom an app's own operation admits (`substrat.entry.signUp.admits`, #4578): the door runs it as the newcomer before the record, and a refusal admits nobody. The CLI refuses a model-emit that would drop it.
+
+### Patch Changes
+
+- 971fe3e: `substrat serve` says plainly when the entry answers un-routed requests from a different node than `DEV_NODE_*`, instead of every request answering 503 after a configure that said 200.
+- Updated dependencies [1d8617a]
+  - @substrat-run/contracts@0.258.0
+
+## 0.91.0
+
+### Minor Changes
+
+- 7b1da1e: The platform's build re-emits a declared browser client from the release's source and refuses the release when it differs or is missing (D-95).
+- b6ef1ab: app-client: a page opens the signal socket when its scope offers one, asks again for a read its scope says changed, and leaves a read the scope watches fully off the interval. cli: `substrat serve` passes a WebSocket upgrade through to the vertical, and `SUBSTRAT_READ_SIGNALS=on` turns the signals on locally.
+- 68e95a6: The permission registry carries the contracts an app offers, so an offer gaining an operation or a key moves the permission digest and a promote asks before an app bound for the contract may do more. The promote diff, in the dashboard, the console and `substrat promote`, names each change.
+- 5fd620e: `substrat push` warns when package.json still writes `substrat.calls` or `substrat.people`, which the one dependency replaces (D-89), and prints the `substrat.dependencies` that replaces them. Both keep working.
+
+### Patch Changes
+
+- f700a10: R14: an app's pages call its own API through the generated client. A hand-written `fetch`, `WebSocket` or `EventSource` to `/api…` is refused in an app that declares `substrat.client` and a warning elsewhere; a reasoned `boundary-lint-allow R14` block opts a call out (D-95). `substrat push` reports the warning and pushes.
+- Updated dependencies [f700a10]
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [49ab03a]
+  - @substrat-run/boundary-lint@0.11.0
+  - @substrat-run/contracts@0.257.0
+
+## 0.90.1
+
+### Patch Changes
+
+- Updated dependencies [dc3b321]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+- Updated dependencies [028d439]
+  - @substrat-run/contracts@0.256.0
+  - @substrat-run/control-plane-client@0.19.0
+
+## 0.90.0
+
+### Minor Changes
+
+- 38662bd: A promote that changes the database of a private app copies every install before the new code is served, and is refused with nothing changed when a copy fails. `substrat promote … --without-copy` (`acknowledge.withoutCopy`) releases it without one, and is recorded. The copy is a backup the platform deletes after 30 days; `promoteVersion` takes `judgeOnly` (K-79).
+- b2e6275: A named environment holds a scrubbed recording of a connector's calls, one per provider (D-93): `substrat environment connector-recording <name> <provider> <file>`, `HostAdmin.setEnvironmentConnectorRecording`, `PUT`/`DELETE /verticals/:slug/environments/:name/connector-recordings/:provider`. Production holds none. What answers from one is a separate choice.
+- b2e6275: A named environment's connector calls can be answered from its recordings instead of the provider (D-93): `substrat environment effects <name> recorded-connections`. Nothing is sent, and a request with no recorded answer is refused. Off until the control plane switches it on.
+- 975c855: An app that owns its people can take a call another app makes for one of them (D-96). `workerDoor` takes `delegations`, and `substrat entry` writes it for an app whose modules delegate to another app on the `peer` channel; that app must be in `substrat.calls` and admitted in `peers`. The person is who the receiving app's own directory knows, and the call can only read: `getScope`'s `delegation.readOnly` makes both hosts refuse and roll back an operation that changed a row.
+- 2224604: D-96: a peer call may name the scope it means (`scopeId` on `peerClient(...).invoke` and `door.peerAs`): an install of the target app in the caller's tenant, or a child scope under one. It reaches that scope or is refused with `not_found`, never another one. A caller bound to one install may name that install and the scopes under it.
+
+### Patch Changes
+
+- 22a9c68: A contract may offer an entity other apps keep copies of: the list a copy starts from and the events that carry it on. An install whose use does not say that it handles a merge and an erasure is refused (K-75).
+- Updated dependencies [38662bd]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [b2e6275]
+- Updated dependencies [3b74595]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [2eedf53]
+  - @substrat-run/contracts@0.255.0
+  - @substrat-run/control-plane-client@0.18.0
+  - @substrat-run/model-view@0.14.0
+
+## 0.89.0
+
+### Minor Changes
+
+- cd15762: `substrat push` and `substrat preview create` no longer hold their request open while the platform builds: the platform accepts the build, and the push follows it to its version. A push that stops early loses nothing, since `substrat push --follow` picks the build up again. `SUBSTRAT_ASYNC_BUILD=0` waits as before.
+- 8c78b04: - `substrat dev` and `substrat serve` refuse a call to a host `substrat.outbound` does not declare, as the platform does; `--any-outbound` sends it for that run.
+  - `contracts` exports `undeclaredOutboundRefusal` and `EGRESS_HEADER`, the refusal a local run answers with.
+  - The local connector hold answers with the shared refusal; nothing changes in what it says.
+- 38d1f87: A named environment holds secret settings of its own (D-83, #3530). A setting the version it serves declares secret is given with `substrat environment set <name> <KEY>`, which asks for the value without echo or reads it from stdin, or on the environment's Settings tab. It is sealed before it is stored, listed by name only and never shown again, and delivered to the environment at once and on every serve; production's secrets are never carried. `KEY=value` is refused for a secret key and stores nothing. `HostAdmin.setEnvironmentSecret` and `openEnvironmentSecrets` are new, `setEnvironmentSetting` answers `hadSecret`, and an environment lists `secrets`. One new directory table, `environment_secrets`, empty until a secret is set.
+- b5437b5: `substrat.entry.scopes: "new-supervised"` runs both scope classes in one app: the scopes it has stay one object each, and a new one starts behind the platform's supervisor. The generated entry exports the second class, and `substrat push` and `substrat serve` bind it. A push still asks the control plane first, and none ships supervised scopes yet.
+- 7aad3ed: `DELETE /tenants/:t/connections/:id/bindings/:scope` and `substrat connection unbind` take one app off a shared connection, leaving the connection and its other apps.
+- e793a5b: `substrat serve --peer` binds the apps it serves by contract: an app that uses a contract is admitted by the served app that offers it, as a tenant's install is. `contractUseMisfits` says where an offer does not fit a use. `serve` also runs a served app's declared build in that app's own directory, so a peer with a build starts.
+
+### Patch Changes
+
+- 0e2dbbe: `boundary-lint` and `substrat push` let an app's own connector file (`substrat.connectors`) call the `fetch` its context hands it; the global `fetch` there, and any `fetch` in module code, are still refused
+- c334e0d: `model.json`, `openapi.json` and `asyncapi.json` write a nullable field one way whatever zod your lockfile resolves, and a release whose files carry the other spelling is no longer refused or counted as a breaking change. The first push of a new `npm create substrat` project works again.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [a325431]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [8c78b04]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [ce2b854]
+- Updated dependencies [c334e0d]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [00060eb]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/control-plane-client@0.17.0
+
+## 0.88.0
+
+### Minor Changes
+
+- a2f0da0: `substrat client [dir]` writes the typed browser client an app declares as `substrat.client`, rendered by the model-emit it pins; `--check` exits 1 when the file has drifted. `substrat surface` holds it too.
+
+### Patch Changes
+
+- Updated dependencies [be34991]
+- Updated dependencies [cc5ea32]
+- Updated dependencies [6ce4608]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/model-view@0.13.0
+  - @substrat-run/control-plane-client@0.16.0
+
+## 0.87.1
+
+### Patch Changes
+
+- b9b452c: `substrat serve` no longer now and then fails to start with `EADDRINUSE`: the port it picks for a worker is never one it serves on, a peer's, or the issuer's.
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/model-view@0.12.0
+  - @substrat-run/control-plane-client@0.15.0
+
+## 0.87.0
+
+### Minor Changes
+
+- 731145b: One login per control plane: `substrat login --cp <url>` adds or replaces only that environment's login, and the others stay, so you can be signed in to more than one at once. Every command uses the login and default workspace of the control plane it resolves to, and never sends one environment's credential to another. `substrat login --list` shows the stored environments (no tokens), `substrat login --use <url>` picks the one used without `--cp`, and `substrat logout [--cp <url>]` removes one. An existing `~/.substrat/config.json` is read as one environment and kept.
+
+### Patch Changes
+
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [cb9640e]
+  - @substrat-run/contracts@0.251.0
+
+## 0.86.3
+
+### Patch Changes
+
+- 7a8debb: contracts: `DEPLOY_CLIENT_HEADER`, `deployClientHeader` and `deployClientOf`, the label a deploy client names itself with (D-66).
+  cli: `substrat push` names itself and its version on the deploy request.
+  control-plane-api: the deploy route writes one `deploy-build` line per build, accepted or waited for, with the client that asked.
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+  - @substrat-run/contracts@0.250.0
+
+## 0.86.2
+
+### Patch Changes
+
+- Updated dependencies [3d0fd7a]
+- Updated dependencies [7849297]
+- Updated dependencies [1ac9295]
+- Updated dependencies [3a30ce0]
+- Updated dependencies [677cd85]
+- Updated dependencies [129bd24]
+- Updated dependencies [67748af]
+- Updated dependencies [0e7930c]
+- Updated dependencies [e077e27]
+- Updated dependencies [598be9e]
+- Updated dependencies [9ec8648]
+- Updated dependencies [252161a]
+- Updated dependencies [e6ec6c9]
+  - @substrat-run/contracts@0.249.0
+
+## 0.86.1
+
+### Patch Changes
+
+- 017322a: `--help` / `-h` anywhere on the command line prints that command's usage and exits, reading no credential and sending nothing: `substrat push --help` used to start a push.
+- Updated dependencies [2fd5b6f]
+  - @substrat-run/contracts@0.248.0
+
+## 0.86.0
+
+### Minor Changes
+
+- 2b7a4dc: A named environment has settings of its own (D-83, #3530). A person gives it a value for a setting the version it serves declares, neither a secret nor a model choice, with `substrat environment set <name> KEY=value` (`PUT /verticals/:slug/environments/:name/settings/:key`, `DELETE` or `substrat environment unset` to stop delivering it; `HostAdmin.setEnvironmentSetting`, audited with the key and never the value). It is delivered to the environment's scope at once and again on every serve, after what the app carries from production (`previewCarry`), so its own value wins, and production never sees it. `substrat environment ls` lists the keys. New in contracts: `setEnvironmentSettingBody`, `ENVIRONMENT_SETTINGS_MAX`, `ENVIRONMENT_SETTING_VALUE_MAX` and `settings` on an environment; in the kernel: `setEnvironmentSettingIn` and `APP_ENVIRONMENT_SETTINGS_COLUMNS`.
+- 5b670f6: A pushed source snapshot names the files the platform's builder already holds by their SHA-256 instead of carrying them (#4196). The builder's image keeps its own checkout by content and lists it at `GET /source-builds/held-files`, behind the builder's `SOURCE_HELD_FILES` switch, off by default; `substrat push` asks for a snapshot of 2 MiB or more and sends the rest inline, and sends every file inline to a platform that lists none or no longer holds one it named.
+- 3391b7f: `substrat push --follow <buildId>` picks up a build the platform accepted (`--async-build`) after the push that asked stopped following it, and follows it to its version without building or uploading again; a push that stops following names the command.
+
+### Patch Changes
+
+- af3f2f3: Production is only ever offered a release. A version with a semver prerelease part (`0.23.1-pr-1048.2` from a PR preview, `-test.<run>` from the test environment) is a preview or test build. The dashboard's "Waiting for production" card, an app's Deployments tab, the console's promote dialog, `substrat status` and `substrat promote --review-only` no longer offer one, or default to one, as the next production version. A promote still warns about a schema change from a prerelease it crosses. New in contracts: `isPrereleaseVersion`.
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [5b670f6]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+  - @substrat-run/contracts@0.247.0
+
+## 0.85.2
+
+### Patch Changes
+
+- d504f6a: A push's snapshot no longer passes through the control plane's memory. `substrat push` writes the snapshot as the request's last key and says so (`x-substrat-snapshot: last`). The control plane then reads and judges only the fields before it, and streams the rest on to the builder, refusing the request as it streams if it leaves that shape: a key twice, a key after the snapshot, anything after the closing brace, or more than `SOURCE_REQUEST_BYTES_MAX` bytes. The builder refuses a request whose fields differ from the ones the control plane judged. A push of about 35 MB failed with Cloudflare error 1102 because the control plane held its snapshot as text and parsed at once. A CLI that does not send the header is read whole, as before. `@substrat-run/contracts` adds `sourceBuildScalars`, `sameSourceBuildScalars`, the header constants, `SOURCE_REQUEST_BYTES_MAX` and the optional `SourceBuildService.buildStream`.
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
+## 0.85.1
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+
+## 0.85.0
+
+### Minor Changes
+
+- ec0b09a: A manifest's `delegations` may give an acting app the person's own keys, `permissions: 'own'` (#3360), in place of a key list. It names `mcp`. Every module naming one actor declares the same form, and `own` beside a list is refused. The registry carries it to `substrat push`, the push boundary and the dashboard's delivery, which hands it to the team auth-server as the grant form #3360 added. `PERMISSIONS.md` renders it, the promote diff itemises a move onto it as a widening (`ownKeys`, `listed`), and the bump classifier ranks that move minor and flagged, and a move off it major. The peer door (vertical-host's worker door, the dev issuer's people) takes a declaration of either form and caps nothing by `own`, which never reaches it.
+- 5b732ab: `substrat.dependencies`: one entry per other app an app depends on (`{ app, people? }`), which push folds into `calls` and `people` and records on the deploy manifest.
+
+### Patch Changes
+
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/model-view@0.11.0
+
+## 0.84.0
+
+### Minor Changes
+
+- 9b11546: K-67, off by default: a generated entry's store call from a route of the app's own can be the signed-in person's without route code asking. `workerDoor` takes `storeCalls(env)`, which decides who a `door.storeCall` naming no `onBehalf` is for (`'person'` obtains the session's token as `onBehalf: 'session'` does, and keeps sessions' refresh tokens), and `onBehalf: 'app'` makes the app's call regardless. `renderEntry` (and `substrat entry`) writes it for an app declaring scope stores and routes, read from `SUBSTRAT_STORE_CALL_PERSON`, which the uploader binds only for the apps the control plane's `VERTICAL_STORE_CALL_PERSON` names (exact app IDs, none by default, never fleet-wide). `oidcRpAuthProvider` takes `keepRefreshTokens: false`: with a refresh store, nothing new is asked for or kept and logout still deletes a kept row; `sessionToken` answers `reauth` for a session that keeps no refresh token before it asks the issuer anything.
+
+### Patch Changes
+
+- Updated dependencies [64e5134]
+- Updated dependencies [feaa989]
+- Updated dependencies [9b11546]
+  - @substrat-run/contracts@0.243.0
+
+## 0.83.0
+
+### Minor Changes
+
+- f676c00: D-86: an app's worker may declare a public read (`substrat.publicRead`: `true` or `{ maxBytes }`). The push carries it on the manifest, the route read lifts it beside the outbound hosts (`RouteTarget.publicRead`), and the router hands it to the egress worker, which admits a `GET` or `HEAD` to an undeclared public host as a public read only behind `PUBLIC_READ=on`, off in every environment.
+
+### Patch Changes
+
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [f676c00]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+  - @substrat-run/contracts@0.242.0
+
+## 0.82.0
+
+### Minor Changes
+
+- eaebbfa: A named environment can be paired with an environment of another name of a target app (D-83, #3530). A person pairs it per target app with `substrat environment pair <name> <app> <env>` (`PUT /verticals/:slug/environments/:name/peer-pairs/:target`, `DELETE` to pair it by name again; `HostAdmin.setEnvironmentPeerPair`, audited), and every peer resolution then reaches that environment in place of the one of its own name. It is never production at either end and never falls back to the same-named environment. Off by default: a pairing can be made only on a control plane with `ENVIRONMENT_PAIRED_PEER_CALLS` set to `on` (`environmentPeerPairs`), and taking one away is never refused. New in contracts: `setEnvironmentPeerPairBody`, `PEER_PAIRS_PER_ENVIRONMENT_MAX`, and `peerPairs` on an environment; in the kernel: `setEnvironmentPeerPairIn`, `environmentPeerPairIn`, `APP_ENVIRONMENT_PEER_PAIRS_COLUMNS`.
+- 647fe27: A named environment whose target app has no environment of its name can be answered from recorded calls (D-83, #3530). A person gives the environment a scrubbed recording of that app's answers with `substrat environment record <name> <app> <file>` (`PUT /verticals/:slug/environments/:name/peer-recordings/:target`, `DELETE` to take it away; `HostAdmin.setEnvironmentPeerRecording`, audited without the recording; the directory scrubs what it is given whatever its `scrubbed` mark says, `scrubbedPeerRecordingOf` in the kernel). The router answers a call whose operation and input match a recorded entry exactly and dispatches nothing (a recorded input keeps each redacted value as a digest of the original, so two inputs that differed never share an answer); a call the recording does not hold, or one made for a person, is refused, and production is never called in its place. Off by default: the router answers from a recording only with `ENVIRONMENT_RECORDED_PEER_CALLS` set to `on`, and until then such a call is refused as before. New in contracts: `peerRecording`, `scrubPeerRecording`, `answerFromPeerRecording` (both now async), `scrubJsonValue`, `digestScrubJsonValue`, and `peerRecordings` on an environment.
+
+### Patch Changes
+
+- Updated dependencies [ee5c6c5]
+- Updated dependencies [56ec35d]
+- Updated dependencies [14c8946]
+- Updated dependencies [ae00aed]
+- Updated dependencies [eaebbfa]
+- Updated dependencies [647fe27]
+- Updated dependencies [fa4b20b]
+- Updated dependencies [a960fd0]
+- Updated dependencies [0f46b43]
+  - @substrat-run/contracts@0.241.0
+  - @substrat-run/model-view@0.10.0
+
+## 0.81.0
+
+### Minor Changes
+
+- fe741d0: Each install can close an app's open sign-up for itself (#3378). `substrat.entry.signUp.setting` names a setting the provision module's `envSpec` declares, and not a secret. The door reads that install's resolved value and lets a newcomer in only when it is `open` or has no value. `closed`, or any other value, keeps them out, so a mistyped value never opens sign-up. With no `setting`, sign-up is open on every install, as before. `workerDoor`'s `signUp` takes `setting`. `renderEntry` renders it. `substrat entry` refuses a setting the `envSpec` does not declare, or declares secret, and refuses a pinned model-emit that does not render the setting.
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [059f0e6]
+  - @substrat-run/contracts@0.240.0
+
+## 0.80.1
+
+### Patch Changes
+
+- 6c28cd1: The CLI's help and messages, the scaffold's README, help and agent rules, and both npm READMEs say app where they said vertical, and published module where they said engine (D-75). Commands, flags and package names are unchanged.
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [f23ca92]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+
+## 0.80.0
+
+### Minor Changes
+
+- f7f9233: A local run can serve the delivery broker through the platform's supervisor: `substrat.entry.broker: "supervised"`, off by default and only beside `substrat.entry.scopes: "supervised"`, makes the generated entry export the broker's supervisor and `substrat serve` bind it with the packaged broker. Every push path refuses the opt-in. `brokerFacetCodeFrom` also reads a broker facet published from a Text module (`BROKER_FACET_KEY`).
+- f7f9233: A local `substrat serve` with a supervised broker sets its local-serve marker (`LOCAL_SERVE_MARKER_VAR`), and a scope supervisor holding the local platform credential reads it as a standalone script's evidence only with no control plane configured and the dev node pinned (`localServeStandalone`). Serve refuses a project that sets the marker itself.
+- 79bc39d: The person contract gains a profile question (K-63): a dependent's door asks the master what a person it let in is called, keeps the name as the platform's profile copy beside their login rows, and removes it when the master erases the person, counting it on the erasure's receipt (`profiles`). Declared with `substrat.entry.people.profile`.
+
+### Patch Changes
+
+- 1b03c43: `environment rm --delete-data` now also deletes the script the environment served from, once its preview is reaped, and only past one guard: an environment script's own name, no scope or copy still on it, and nothing stranded. A script the guard keeps is named with the reason (`scriptKept`).
+- e3a6b75: A listed app's named environment serves a newer major from a fresh script of its own, as production does: its data moves there once and the script it left keeps a rollback snapshot, and is deleted at a later serve once that snapshot has expired. A private app's environment still serves every version on its one script.
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [edebe33]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/contracts@0.238.0
+
+## 0.79.1
+
+### Patch Changes
+
+- Updated dependencies [df6a191]
+- Updated dependencies [dbb7b4f]
+  - @substrat-run/contracts@0.237.0
+
 ## 0.79.0
 
 ### Minor Changes

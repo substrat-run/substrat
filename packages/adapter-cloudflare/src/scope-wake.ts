@@ -1,5 +1,5 @@
 import { environmentName, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
+import type { ScopePrompt } from './scope-prompt.js';
 
 /**
  * A scope that has work for the platform wakes itself (K-69, no scheduled walk over tenants;
@@ -85,6 +85,11 @@ export interface WakeAnswer {
    * events handed off live are also owed the lake receiver. Taken only with `broker: 'live'`.
    */
   brokerLake?: true;
+  /**
+   * K-74: the scope's events go to its app's relay as well (`DELIVERY_BROKER_RELAY`), so its events
+   * handed off live are also owed the relay subscription. Taken only with `broker: 'live'`.
+   */
+  brokerRelay?: true;
 }
 
 /** The body a scope's kick carries — the router kick's, with `events` and its source. */
@@ -100,6 +105,11 @@ export interface WakeKick {
    * hand off to production's broker.
    */
   brokerEnvironments: true;
+  /**
+   * K-74: run what is pending now, held for no broker. A live tenant's young intents are its broker's
+   * to ask for, and a scope that has only just heard that it is live told no broker of the ones it holds.
+   */
+  broker?: true;
 }
 
 /** What a scope keeps between its wakes, in its own storage (`SCOPE_WAKE_KEY`). */
@@ -270,28 +280,22 @@ function settled(state: ScopeWakeState, now: number): ScopeWakeState | null {
 }
 
 /**
- * The kick, over the control plane's origin and the platform secret the upload injects into every
- * pushed vertical (`CONTROL_PLANE_URL`, `PLATFORM_SECRET`), as the scope sweeper's kick goes. Null
+ * The kick, over the ask the script can make (`scopePromptOf`), as the scope sweeper's kick goes. Null
  * when the call did not land or the answer was not a 2xx; an answer without `wake` (a control plane
  * that predates it) reads as `{}`, which `runWake` takes as the pass owning both phases.
  */
 export async function kickControlPlane(
-  platform: { controlPlaneUrl: string; secret: string },
+  ask: ScopePrompt,
   body: WakeKick,
   signal?: AbortSignal,
 ): Promise<WakeAnswer | null> {
-  const res = await fetch(new URL('/internal/drain-scope', platform.controlPlaneUrl), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: platform.secret },
-    body: JSON.stringify(body),
-    ...(signal ? { signal } : {}),
-  });
+  const res = await ask(body, signal);
   if (!res.ok) {
     await res.body?.cancel();
     return null;
   }
   const answer = (await res.json().catch(() => ({}))) as {
-    wake?: { platformRequests?: unknown; events?: unknown; broker?: unknown; brokerEnvironment?: unknown; brokerLake?: unknown };
+    wake?: { platformRequests?: unknown; events?: unknown; broker?: unknown; brokerEnvironment?: unknown; brokerLake?: unknown; brokerRelay?: unknown };
   };
   const ownerOf = (v: unknown): WakeOwner | undefined => (v === 'scope' || v === 'pass' ? v : undefined);
   const wake = answer.wake ?? {};
@@ -311,5 +315,7 @@ export async function kickControlPlane(
     ...(named?.success ? { brokerEnvironment: named.data } : {}),
     // A6: only a literal true, and only beside live: anything else leaves the lake to the drain.
     ...(broker === 'live' && wake.brokerLake === true ? { brokerLake: true as const } : {}),
+    // K-74: the same for the relay — anything but a literal true beside live owes it nothing.
+    ...(broker === 'live' && wake.brokerRelay === true ? { brokerRelay: true as const } : {}),
   };
 }

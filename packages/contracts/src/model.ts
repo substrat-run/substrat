@@ -33,6 +33,8 @@ import {
   type SubjectErasureDeclaration,
 } from './subject-erasure.js';
 import { permissionKey } from './ids.js';
+import { oneSchemaShape } from './schema-shape.js';
+import { emittedAppContractFields, pluginWithoutUse, type EmittedAppContracts } from './app-contracts.js';
 
 /**
  * One entity: the table it lives in, its field schema, and its place in the
@@ -373,7 +375,7 @@ export function primaryKeyOf(name: string, entity: EntityDef): readonly string[]
   throw new Error(
     `model: ${name} has no 'id' field and declares no \`primaryKey\` — a table without a ` +
       'primary key accepts duplicate rows. Declare the columns that identify a row, e.g. ' +
-      "`primaryKey: ['workorder_id']` for a side table keyed by an engine's id",
+      "`primaryKey: ['workorder_id']` for a side table keyed by a published module's id",
   );
 }
 
@@ -448,6 +450,15 @@ export interface EmittedModel {
    * hands — and an exception's reason — in the diff of this file.
    */
   readonly handlers?: Record<string, EmittedHandler>;
+  /**
+   * The contracts this app defines, offers and uses, and whether it is a plugin (app-contracts.md
+   * §3–§4, D-84, D-89), as `appContractsOf` renders them. Each is absent when the app declares
+   * none, so a model that declares no contract is unchanged by the fields' existence.
+   */
+  readonly contracts?: EmittedAppContracts['contracts'];
+  readonly offers?: EmittedAppContracts['offers'];
+  readonly uses?: EmittedAppContracts['uses'];
+  readonly plugin?: true;
 }
 
 /**
@@ -609,6 +620,10 @@ export const emittedModel = z.object({
   lifecycles: z.record(z.string(), emittedLifecycle).optional(),
   exports: z.record(z.string(), emittedExport).optional(),
   handlers: z.record(z.string(), emittedHandler).optional(),
+  ...emittedAppContractFields,
+}).superRefine((model, ctx) => {
+  const problem = pluginWithoutUse(model);
+  if (problem) ctx.addIssue({ code: 'custom', path: ['plugin'], message: problem });
 });
 
 /**
@@ -641,6 +656,12 @@ export function emitModel<T extends Record<string, EntityDef>>(
      * Read structurally; omitted when no operation says either.
      */
     readonly operations?: Readonly<Record<string, object>>;
+    /**
+     * The contracts the app defines, offers and uses, and its plugin marker, as
+     * `appContractsOf(operations, { … })` renders them (app-contracts.md §4). Placed at the top of
+     * the model as rendered; `appContractsOf` has already refused a malformed declaration.
+     */
+    readonly appContracts?: EmittedAppContracts;
   } = {},
 ): EmittedModel {
   if (options.version !== undefined && options.version.length === 0) {
@@ -651,10 +672,9 @@ export function emitModel<T extends Record<string, EntityDef>>(
   for (const name of Object.keys(entities).sort()) {
     const e = entities[name];
     if (!e) continue;
-    const { $schema: _drop, ...fields } = z.toJSONSchema(e.fields, { io: 'output', target: 'draft-2020-12' }) as Record<
-      string,
-      unknown
-    >;
+    const { $schema: _drop, ...fields } = oneSchemaShape(
+      z.toJSONSchema(e.fields, { io: 'output', target: 'draft-2020-12' }),
+    ) as Record<string, unknown>;
     out[name] = {
       table: e.table,
       fields,
@@ -699,6 +719,15 @@ export function emitModel<T extends Record<string, EntityDef>>(
     if (e.type in exports) throw new Error(`model: '${e.type}' is exported twice`);
     exports[e.type] = { schemaVersion: e.schemaVersion, readPermission: e.readPermission, payload: e.payload };
   }
+  // K-75: a copy in another app is kept by events, and only an exported type reaches one.
+  for (const [contract, offer] of Object.entries(options.appContracts?.offers ?? {})) {
+    for (const [member, entity] of Object.entries(offer.entities ?? {})) {
+      const kept = Object.values(entity.events).flat().map((e) => e.type).filter((type) => !(type in exports));
+      if (kept.length) {
+        throw new Error(`model: offers ${contract} ${member}, whose events ${kept.join(', ')} this app does not export, so no other app is sent them`);
+      }
+    }
+  }
   const handlers: Record<string, EmittedHandler> = {};
   for (const name of Object.keys(options.operations ?? {}).sort()) {
     const { derive, authored } = (options.operations?.[name] ?? {}) as { derive?: unknown; authored?: unknown };
@@ -712,6 +741,10 @@ export function emitModel<T extends Record<string, EntityDef>>(
     ...(lifecycles && Object.keys(lifecycles).length ? { lifecycles } : {}),
     ...(Object.keys(exports).length ? { exports } : {}),
     ...(Object.keys(handlers).length ? { handlers } : {}),
+    ...(options.appContracts?.contracts ? { contracts: options.appContracts.contracts } : {}),
+    ...(options.appContracts?.offers ? { offers: options.appContracts.offers } : {}),
+    ...(options.appContracts?.uses ? { uses: options.appContracts.uses } : {}),
+    ...(options.appContracts?.plugin ? { plugin: true as const } : {}),
   };
 }
 

@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CliConfig } from '../src/config.js';
 import { LOGIN_HOW_TO_SET, loginWorkspace } from '../src/login.js';
 
 /**
@@ -36,10 +35,12 @@ interface Run {
   stderr: string;
   opened: { cmd: string; args: string[] }[];
   fetched: string[];
-  config: CliConfig | null;
+  /** The file as written: the current environment's login at the top level, every one under `environments`. */
+  config: Record<string, unknown> | null;
 }
 
-function login(args: string[], tenants: (typeof tenantA)[], existing?: CliConfig): Run {
+/** `existing` is a file as a CLI from before environments wrote it: one login, at the top level. */
+function login(args: string[], tenants: (typeof tenantA)[], existing?: Record<string, string>): Run {
   if (existing) {
     mkdirSync(join(home, '.substrat'), { recursive: true });
     writeFileSync(join(home, '.substrat', 'config.json'), JSON.stringify(existing));
@@ -84,7 +85,7 @@ function login(args: string[], tenants: (typeof tenantA)[], existing?: CliConfig
     stderr: result.stderr,
     opened: lines('OPENED ').map((l) => JSON.parse(l) as { cmd: string; args: string[] }),
     fetched: lines('FETCHED '),
-    config: existsSync(configPath) ? (JSON.parse(readFileSync(configPath, 'utf8')) as CliConfig) : null,
+    config: existsSync(configPath) ? (JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>) : null,
   };
 }
 
@@ -118,6 +119,7 @@ describe('substrat login without a TTY', () => {
     expect(r.status, out(r)).not.toBe(0);
     expect(r.fetched).toContain('https://cp.example/api/auth/cli/token');
     expect(r.config).toMatchObject({ controlPlaneUrl: 'https://cp.example/api', bearerToken: 'session-token' });
+    expect(r.config).toMatchObject({ current: 'https://cp.example', environments: { 'https://cp.example': { bearerToken: 'session-token' } } });
     expect(r.config).not.toHaveProperty('defaultTenant');
     expect(r.stderr).toMatch(/error: 'nope' is not one of your workspaces/);
     expect(r.stderr).toContain('tenant-a, tenant-b');

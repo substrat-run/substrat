@@ -3,11 +3,10 @@
  *
  * A dispatched worker runs untrusted and cannot read `request.cf`, so the edge's own idea of
  * where a request comes from never reaches a hosted vertical. The router can read it, and it
- * already strips every inbound `x-substrat-*` header before it sets its own: a header under that
- * prefix is the router's word, in the same way `x-substrat-tenant` is. So the router asserts a
- * small geo set under the prefix, and a vertical reads it beside the node it already trusts
- * (`readRoutedGeo` in `@substrat-run/vertical-host`, which applies the router-secret check
- * `readRoutedNode` applies).
+ * already strips every inbound `x-substrat-*` header before it sets its own. So the router asserts
+ * a small geo set under the prefix, and a vertical reads it beside the node (`readRoutedGeo` in
+ * `@substrat-run/vertical-host`, which applies the router-secret check `readRoutedNode` applies).
+ * Unlike `x-substrat-tenant`, no envelope signs it (below), so it is never more than a hint.
  *
  * Coarse on purpose: a country, a region code and a continent. No city, no coordinates, no postal
  * code, no network: nothing that narrows a person below a region. A vertical that needs more
@@ -21,6 +20,12 @@
  *   - `x-substrat-geo-region`: ISO 3166-2, the country and its subdivision (`SE-AB`, `US-TX`).
  *     Only asserted beside a country.
  *   - `x-substrat-geo-continent`: one of `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`.
+ *
+ * No envelope signs them. They are listed as carrying no authority (RFC wire-signing §5, contracts'
+ * `WIRE_UNSIGNED_HEADERS`): the edge's estimate of a network address is something the client moves
+ * with a VPN, so nothing may hang on it that a client could not have chosen. When the envelope alone
+ * admits a route, the platform's entry hands each one on only when its value is a code exactly as
+ * the router writes it, and drops it otherwise.
  *
  * A value the edge did not know is a header not sent, and reads as `null`. The same normaliser
  * judges what the router writes and what a reader reads, so a value that would not be written is

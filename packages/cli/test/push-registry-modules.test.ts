@@ -20,6 +20,14 @@ describe.runIf(built)('push carries its loaded module permission declarations (#
   });
 });
 
+describe.runIf(built)("push carries the person's own keys as the form they are (#3360)", () => {
+  it('sends `own` on the module and the registry row, never spread into a list', () => {
+    const manifest = pushed(vertical([{ id: 'helpdesk', delegations: [{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] }] }]));
+    expect(manifest.modules?.[0]?.delegations).toEqual([{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] }]);
+    expect(manifest.registry.delegations).toEqual([{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'], declaredBy: ['helpdesk'] }]);
+  });
+});
+
 describe.runIf(built)('push carries each module\'s connection landings (#2732)', () => {
   it('sends the mode beside the registry row, so the control plane can hold one to the other', () => {
     const manifest = pushed(vertical([{

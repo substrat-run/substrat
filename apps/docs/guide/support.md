@@ -6,7 +6,7 @@ description: Ask the Substrat documentation a question — a ticket0 support des
 # Ask the docs
 
 The bubble in the corner is a [ticket0](https://github.com/substrat-run/substrat/tree/main/demos/ticket0)
-support desk — a demo vertical running on Substrat, whose knowledge base is this
+support desk — a demo app running on Substrat, whose knowledge base is this
 site's own `llms-full.txt`. Ask it something the documentation answers and it cites the
 section; ask it something the documentation does not, and it hands the conversation to
 a person instead of guessing.

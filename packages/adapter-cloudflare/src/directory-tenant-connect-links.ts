@@ -7,9 +7,9 @@
  * completes each move's admin row from what it changed, and names the key it wrote, so a mint, a
  * revocation, a consume and a restore are judged the same wherever they land.
  *
- * Every read and write is keyed by the tenant, so none of them needs another tenant's rows. The rest
- * of a connection (its record, sealed credential, sealing keys, connector state and grants) is not
- * here: it is still read and decided in the directory for every tenant.
+ * Every read and write is keyed by the tenant, so none of them needs another tenant's rows. A
+ * connection's record, sealed credential, sealing keys and connector state are the seventh family
+ * (`directory-tenant-connections.ts`); its grants are still read and decided in the directory.
  */
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 import {

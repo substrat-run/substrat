@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { moneyOf } from '@substrat-run/contracts';
-import { parseSie4, sieAmount, sieDate, splitSieLine, decodeSie } from '../src/sie4.js';
+import { CP437_HIGH, DECODE_BLOCK_BYTES, parseSie4, sieAmount, sieDate, sieReader, splitSieLine, decodeSie, decodeSieStream, type SieVoucher } from '../src/sie4.js';
 import { financialYearFor, summarizeLedger } from '../src/aggregate.js';
 import { SIE_FIXTURE } from './fixture.js';
 import { pc8Bytes } from '../src/mock.js';
@@ -131,6 +131,11 @@ describe('parseSie4', () => {
     // business meaning in a format reader.
     expect(a12.transactions[0]!.amount).toBe('-50000.00');
     expect(a12.transactions[1]!.amount).toBe('50000.00');
+  });
+
+  it('ends a voucher at its brace, at the next #VER and at the end of the file, and keeps its rows', () => {
+    const rows = parseSie4('#VER A 1 20260101\n{\n#TRANS 1 {} 1\n}\n#TRANS 9 {} 9\n#VER A 2 20260102\n{\n#TRANS 2 {} 2\n#VER A 3 20260103\n{\n#TRANS 3 {} 3').vouchers;
+    expect(rows.map((v) => [v.number, v.transactions.map((t) => t.account)])).toEqual([['1', ['1']], ['2', ['2']], ['3', ['3']]]);
   });
 
   it('ignores #IB / #UB / #RES — including them double-counts every figure', () => {
@@ -284,6 +289,59 @@ describe('decodeSie', () => {
   it('accepts a file that declares no #FORMAT at all, as PC8', () => {
     const bytes = pc8(...[...'#FLAGGA 0\n#SIETYP 4\n'].map((c) => c.charCodeAt(0)), 0x94);
     expect(decodeSie(bytes)).toContain('ö');
+  });
+
+  it('decodes every byte value the same on both sides of a block edge, and in a short or empty file', () => {
+    const one = (b: number) => (b < 0x80 ? String.fromCharCode(b) : CP437_HIGH[b - 0x80]);
+    const all = Uint8Array.from({ length: 256 }, (_, b) => b);
+    // Two blocks and a bit: byte `b` is the last of one block, the first of the next, and the file's last.
+    for (const b of all) {
+      const bytes = new Uint8Array(2 * DECODE_BLOCK_BYTES + 1).fill(0x41);
+      for (const at of [DECODE_BLOCK_BYTES - 1, DECODE_BLOCK_BYTES, 2 * DECODE_BLOCK_BYTES]) bytes[at] = b;
+      const text = decodeSie(bytes);
+      const fill = 'A'.repeat(DECODE_BLOCK_BYTES - 1);
+      expect(text === `${fill}${one(b)}${one(b)}${fill}${one(b)}`, `byte ${b}`).toBe(true);
+    }
+    expect(decodeSie(all)).toBe(Array.from(all, one).join(''));
+    expect(decodeSie(new Uint8Array(0))).toBe('');
+  });
+});
+
+describe('a file that arrives in pieces (#4189)', () => {
+  async function* cut(bytes: Uint8Array, size: number) {
+    for (let at = 0; at < bytes.length; at += size) yield bytes.slice(at, at + size);
+  }
+
+  // Through a line, a quoted text, a brace, and either side of the 512 bytes the charset is read from.
+  it.each([1, 7, 511, 512, 513, 100_000])('reads the same in pieces of %i bytes', async (size) => {
+    const bytes = pc8Bytes(SIE_FIXTURE);
+    const vouchers: SieVoucher[] = [];
+    const reader = sieReader((voucher) => vouchers.push(voucher));
+    let text = '';
+    for await (const piece of decodeSieStream(cut(bytes, size))) {
+      text += piece;
+      reader.push(piece);
+    }
+    expect(text).toBe(decodeSie(bytes));
+    expect({ ...reader.end(), vouchers }).toEqual(parseSie4(text));
+  });
+
+  it('refuses another charset before it hands on any text, however the header is cut', async () => {
+    const read: string[] = [];
+    await expect(async () => {
+      for await (const piece of decodeSieStream(cut(pc8Bytes('#FORMAT UTF8\n' + 'x'.repeat(2_000)), 5))) read.push(piece);
+    }).rejects.toThrow(/UTF8 is not supported/);
+    expect(read).toEqual([]);
+  });
+
+  it('reads a file shorter than the header it looks in, and an empty one', async () => {
+    const all = async (text: string) => {
+      let out = '';
+      for await (const piece of decodeSieStream(cut(pc8Bytes(text), 3))) out += piece;
+      return out;
+    };
+    expect(await all('#KONTO 1 "ö"')).toBe('#KONTO 1 "ö"');
+    expect(await all('')).toBe('');
   });
 });
 

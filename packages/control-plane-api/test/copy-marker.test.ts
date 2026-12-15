@@ -327,7 +327,7 @@ describe('marking copies as copies, in their own storage (#2005)', () => {
         try {
           const res = await app.request(`/tenants/${t}/scopes/${s}/${action}`, { method: 'POST', headers: asStaff });
           expect(res.status).toBe(503);
-          expect(((await res.json()) as { error: string }).error).toMatch(/could not be marked.*redeploy the vertical/);
+          expect(((await res.json()) as { error: string }).error).toMatch(/could not be marked.*redeploy the app/);
           expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe(expected);
           const failures = await host.admin.listOpsFailures(staff, { scopeId: s });
           expect(failures).toEqual([

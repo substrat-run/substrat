@@ -17,7 +17,8 @@
  * refused for a reason, or a disagreement between the two on who the request is for. One that
  * an envelope alone proves is served as the envelope says. One that neither proves goes on as it
  * came, and the vertical's own checks refuse it as they do now. A fault of the version's own (a
- * key list that will not load, no nonce store) is counted and handed on the same way. In
+ * key list that will not load, no nonce store) is counted and handed on the same way. A nonce store
+ * that exists and fails is counted, and the request served only by a valid legacy credential. In
  * `signed-only` the envelope alone decides, and every refusal is the same answer.
  *
  * Every judged request writes one `{ substrat: 'wire' }` line (contracts'
@@ -29,6 +30,15 @@
  * `dual` beside a valid legacy credential as well as alone, and the host reads them from there
  * (`wireVerifiedCallerOf`). A version 1 envelope, the legacy credential alone, a refused envelope and
  * `legacy-only` record nothing, so a check that needs the caller or the actor refuses those calls.
+ * With `SUBSTRAT_WIRE_ENVELOPE_MIN` set to `2`, a validly signed version 1 envelope is refused as
+ * `version`: in `dual` a valid legacy credential beside it still serves the request, as every refusal
+ * there does, and in `signed-only` it is answered with the one refusal.
+ *
+ * **A streamed call (RFC §3.6, Q5).** On a route contracts' `WIRE_STREAM_CALLS` names, the body is the
+ * file, sent as it is read, and the envelope carries a stream marker instead of its digest. The gate
+ * never reads that body: it hands the verifier the request's `content-length` and the metadata header
+ * the marker binds, and the request goes on with its stream untouched. When the envelope alone admits
+ * such a call, the bound header is handed on beside the proven identity, since the signature covers it.
  */
 import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
@@ -38,13 +48,16 @@ import {
   verifyWireEnvelope,
   WIRE_AUDIENCE_VAR,
   WIRE_ENVELOPE_HEADER,
+  WIRE_ENVELOPE_MIN_VAR,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
   wireEndpoint,
+  wireEnvelopeMinOf,
   wireReplayOf,
   wireRequestBinding,
   wireStateOf,
+  wireStreamCallOf,
   wireUnsignedHeadersOf,
   wireVerificationKeys,
   type WireClaims,
@@ -97,8 +110,14 @@ export interface WireGateOptions<Env> {
   readonly log?: (line: string) => void;
 }
 
-/** RFC §4: a claim that has not settled in this long is the store's failure, answered as one. */
-export const WIRE_CLAIM_TIMEOUT_MS = 1000;
+/**
+ * RFC §4: a claim that has not settled in this long is the store's failure, answered as one. Only a
+ * platform call that changes state claims, never a person's request, so the wait is paid by the
+ * platform alone. Five seconds, not one: a scope object busy with its own work (the drain after a
+ * paused store resumes, a connector pass writing into it) missed a second twice in a row, the
+ * control plane's resend included.
+ */
+export const WIRE_CLAIM_TIMEOUT_MS = 5000;
 
 /**
  * The module-worker shape the gate wraps: the stamp's output, a plain object whose other handlers
@@ -324,12 +343,16 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // The store is reached only at the claim: by then the verifier has held the signed scope to the
     // pin, so `pinned` is the scope the verified envelope names, never only the unverified one's.
     const keepsNonces = call && wireReplayOf(method, pathname) === 'nonce';
+    // A streamed call's body is never read: what the marker binds is read off the request instead.
+    const streamCall = call ? wireStreamCallOf(method, pathname) : undefined;
     const pinned = keepsNonces ? (claimed?.scopeId ?? undefined) : undefined;
     const reach = options.nonceCache;
     // The tenant beside the pinned scope: the envelope names both or neither, and the seam is asked
     // only once the verifier has held the signed bytes to the decoded ones.
     const store =
       pinned !== undefined && reach ? claimedThrough(() => reach(env, pinned, claimed?.tenantId ?? null), timeoutMs) : undefined;
+    // Version 1 refused only when the deployment's setting says so (K-66); absent, both are admitted.
+    const minVersion = wireEnvelopeMinOf(e[WIRE_ENVELOPE_MIN_VAR]);
     const expected: WireExpectation = call
       ? {
           iss: issuer,
@@ -337,11 +360,14 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
           aud,
           method,
           target,
-          body: readBody,
+          ...(streamCall
+            ? { stream: { contentLength: request.headers.get('content-length'), header: request.headers.get(streamCall.header) } }
+            : { body: readBody }),
           replay: store ?? 'none',
           scopeId: store ? pinned : undefined,
+          minVersion,
         }
-      : { iss: 'router', kind: 'route', aud, method, target };
+      : { iss: 'router', kind: 'route', aud, method, target, minVersion };
 
     let reason: WireRefusalReason | null = null;
     /** The seam answered, at the claim, that this version has no store. */
@@ -365,8 +391,16 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         // header the verifier decoded) are the verified ones, and the fault is the static one below.
         claims = claimed;
         noStore = true;
+      } else if (state === 'dual' && legacy.credential === 'valid' && error instanceof GateFault && error.fault === 'nonce-store') {
+        // A store that exists and failed (a scope object still starting, or at its cap), asked only at
+        // the claim, so the envelope passed every other check. `dual` would have served this valid
+        // legacy credential with no envelope beside it, so it does here: the fault is counted, which
+        // keeps the version from `signed-only`, and the unproven claims reach the vertical nowhere.
+        line('fault', 'valid', { fault: 'nonce-store', ...servedAs(legacy.identity ?? claimed ?? null) });
+        return serve(downstream, env, ctx);
       } else {
-        // A store that exists and fails is the platform's failure in every state.
+        // The same failure with no valid legacy credential, or in `signed-only`, and any other throw
+        // of the verifier in every state: the platform's failure, answered.
         return faulted(error instanceof GateFault ? error.fault : 'verifier', legacy.credential);
       }
     }
@@ -374,7 +408,26 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // them in: a static fault, reached only now, as a claim is always the last check. One that
     // names no scope has no store in any version (RFC §4), so it is counted apart, as `unscoped`.
     if (claims && keepsNonces && noStore) {
-      return staticFault(claims.scopeId == null ? 'unscoped' : 'no-nonce-store', servedAs(legacy.identity ?? claims));
+      const fault: WireFault = claims.scopeId == null ? 'unscoped' : 'no-nonce-store';
+      // K-58 step 7: in `dual`, beside no valid legacy credential, the envelope proved every part of
+      // this call but its nonce. A script holding values of its own (the withdrawal) has nothing else
+      // to be reached on, and a record can say a bundle keeps nonces when its host is never registered
+      // (an app with no kernel scope host). So it is handed on as a proven call is, with the script's
+      // own value, and counted as the fault it still is. No weaker than `dual` already is: a valid
+      // shared value beside no envelope is served with no nonce spent either. `signed-only` answers it.
+      if (state === 'dual' && legacy.credential !== 'valid') {
+        let proven: Request;
+        try {
+          const bound = streamCall ? request.headers.get(streamCall.header) : null;
+          proven = provenAs(downstream, claims, env, options, streamCall && bound !== null ? [[streamCall.header, bound]] : []);
+        } catch {
+          return faulted('verifier', legacy.credential);
+        }
+        line('fault', legacy.credential, { fault, ...servedAs(claims) });
+        recordWireVerifiedCaller(proven, claims);
+        return serve(proven, env, ctx);
+      }
+      return staticFault(fault, servedAs(legacy.identity ?? claims));
     }
 
     // Two valid credentials naming different requests: a router defect to count in every state (Q9),
@@ -399,7 +452,9 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // `signed-only`: the vertical is handed the identity the envelope proved, and no other.
     let proven: Request;
     try {
-      proven = provenAs(downstream, claims, env, options);
+      // The header a verified stream marker binds is the platform's word too, so it goes on with the rest.
+      const bound = streamCall ? request.headers.get(streamCall.header) : null;
+      proven = provenAs(downstream, claims, env, options, streamCall && bound !== null ? [[streamCall.header, bound]] : []);
     } catch {
       return faulted('verifier', legacy.credential);
     }
@@ -426,12 +481,20 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
  * any letter case and however often it was sent, so no header the envelope did not sign reaches
  * the vertical as the platform's word. The one exception is the headers listed as carrying no
  * authority (RFC §5, contracts' `WIRE_UNSIGNED_HEADERS`): each is handed on, on its own kind of
- * request, when its value passes its reader's own check, and dropped otherwise.
+ * request, when its value passes its reader's own check, and dropped otherwise. `bound` is what the
+ * envelope signed besides: on a streamed call, the metadata header its marker binds.
  */
-function provenAs<Env>(request: Request, claims: WireClaims, env: Env, options: WireGateOptions<Env>): Request {
+function provenAs<Env>(
+  request: Request,
+  claims: WireClaims,
+  env: Env,
+  options: WireGateOptions<Env>,
+  bound: readonly (readonly [name: string, value: string])[] = [],
+): Request {
   const headers = new Headers(request.headers);
   for (const name of [...headers.keys()]) if (name.startsWith(ASSERTED_PREFIX)) headers.delete(name);
   for (const [name, value] of wireUnsignedHeadersOf(claims.kind, request.headers)) headers.set(name, value);
+  for (const [name, value] of bound) headers.set(name, value);
   const put = (name: string, value: string | null | undefined) => {
     if (value) headers.set(name, value);
   };

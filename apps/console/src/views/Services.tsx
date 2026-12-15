@@ -307,8 +307,8 @@ export function Services({
 
         <Card
           title="Deploys"
-          description="Verticals whose promote hasn't finished landing"
-          actions={<Button size="sm" variant="ghost" onClick={onOpenVerticals}>View verticals →</Button>}
+          description="Apps whose promote hasn't finished landing"
+          actions={<Button size="sm" variant="ghost" onClick={onOpenVerticals}>View apps →</Button>}
         >
           <TileBody
             tile={stuck}

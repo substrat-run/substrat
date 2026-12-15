@@ -5,18 +5,18 @@ Stockholm): customers bring bikes in, mechanics repair them, the shop prices and
 
 ## Overview
 
-Handlebar is the **engine-reuse proof**. It began as the *v2 skin* — the **same engines as the
-first field-service demo (Callout, since removed), under different vocabulary** — so "two verticals
-on shared engines" was demonstrated rather than claimed. The vertical owns only vocabulary, extra fields, its price
-list, roles, and screens; nothing in any engine's state machine is touched.
+Handlebar is the **module-reuse proof**. It began as the *v2 skin* — the **same published modules as the
+first field-service demo (Callout, since removed), under different vocabulary** — so "two apps
+on shared published modules" was demonstrated rather than claimed. The app owns only vocabulary, extra fields, its price
+list, roles, and screens; nothing in any published module's state machine is touched.
 
 A repair *is* a [work order](/engines/workorder/): `reparation`, on a `cykel`
 (`facility`), worked by a `mekaniker` (`assigned_to`), priced and invoiced through the same
-[invoicing](/engines/invoicing/) path the field-service demo used. The interesting part is the third engine.
+[invoicing](/engines/invoicing/) path the field-service demo used. The interesting part is the third published module.
 
-### It forced the protocol engine out
+### It forced the protocol module out
 
-Handlebar is the vertical that made [`protocol`](/engines/protocol/) an engine. Its
+Handlebar is the app that made [`protocol`](/engines/protocol/) a published module. Its
 `tillståndsrapport` — a per-bike condition report — needed the same **sign → immutable** invariant
 the field-service demo's checklists had, but in a *different shape*:
 
@@ -25,23 +25,23 @@ the field-service demo's checklists had, but in a *different shape*:
 - fills are **append-only**;
 - filling and signing are **different roles** (the mechanic fills; the workshop lead signs).
 
-A second shape of the same invariant is exactly what proves an invariant belongs in an engine and
-not in one vertical's code. So it was extracted — and Handlebar keeps only the template's
+A second shape of the same invariant is exactly what proves an invariant belongs in a published module and
+not in one app's code. So it was extracted — and Handlebar keeps only the template's
 vocabulary; every invariant (sign-freeze, counter-sign on frozen content, append-only responses,
 verifiable hash) lives in `@substrat-run/engine-protocol`.
 
 That extraction also lets Handlebar lean on **manifest-declared** mechanisms where the
 field-service demo used code: a declared guard `protocol/all-signed` (`countersigned: true`) sits `before`
-`bike-shop/close-repair`, and the vertical `withdraws` the engine's own `workorder/close` so the
+`bike-shop/close-repair`, and the app `withdraws` the published module's own `workorder/close` so the
 *only* door to `closed` is the guarded operation. The field-service demo composed the equivalent
-guard as conditional vertical glue; Handlebar declares it. Two poles of the same seam.
+guard as conditional app glue; Handlebar declares it. Two poles of the same seam.
 
 ## At a glance
 
 | | |
 |---|---|
 | **Package** | `@substrat-run/demo-handlebar` |
-| **Engines composed** | [`workorder`](/engines/workorder/) · [`invoicing`](/engines/invoicing/) · [`protocol`](/engines/protocol/) |
+| **Published modules composed** | [`workorder`](/engines/workorder/) · [`invoicing`](/engines/invoicing/) · [`protocol`](/engines/protocol/) |
 | **Own tables** | `bike_shop_customers` · `bike_shop_bikes` · `bike_shop_price_list` |
 | **Roles** | `workshop-admin` (15 keys) · `mechanic` (4: `protocol:fill`/`read`, `workorder:read`/`report`) — portal customers hold no role, only entity-narrowed `protocol:countersign`/`read` + `workorder:read` per customer |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/handlebar/PERMISSIONS.md) — 19 keys, 4 modules, 2 roles |

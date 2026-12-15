@@ -115,8 +115,8 @@ interface AuthAdapter {
 ```
 
 The server tries its mounted adapters in order; the first to recognise the request wins,
-and the resolved principal is handed to `getScope`. Which adapters a vertical mounts is the
-vertical's decision, and the two shapes in the repo make it differently:
+and the resolved principal is handed to `getScope`. Which adapters an app mounts is the
+app's decision, and the two shapes in the repo make it differently:
 
 ```text
 # most verticals — one provider, picked in code
@@ -127,14 +127,14 @@ authProviderFor(env)  →  oidcRpAuthProvider({ issuer, clientId, … })
 oidcRpAuthProvider(…), then the public adapter, last
 ```
 
-An OIDC-only vertical has no auth switch at all: the relying party from
+An OIDC-only app has no auth switch at all: the relying party from
 [`@substrat-run/vertical-auth`](/reference/vertical-auth) is its *only* way to resolve a
 caller, and the thing that varies is `OIDC_ISSUER` — a configuration value, not a code path.
 
-**"Log in with …" belongs at the issuer, not in the vertical.** An issuer can federate
+**"Log in with …" belongs at the issuer, not in the app.** An issuer can federate
 upstream identity itself (Microsoft, Google, BankID, enterprise SSO — see
 [the issuers](#the-issuers-bring-your-own-or-use-ours) below), so those buttons become
-issuer configuration while the vertical keeps exactly one adapter against the *same*
+issuer configuration while the app keeps exactly one adapter against the *same*
 `resolveIdentity`. The kernel is untouched either way: doing the seam neutrally is what
 buys the choice.
 
@@ -149,8 +149,8 @@ The neutral seam is not hypothetical — the codebase exercises both ends of it 
   across every platform surface — including the `substrat login` CLI, which brokers the same
   flow. This is the "log in with SSO" corner, chosen because platform staff and tenant admins
   are one identity population the platform runs itself.
-- **Every demo vertical is OIDC-only** — none runs a credential store. Login, sign-up,
-  password and reset all live at an OIDC issuer, and the vertical does exactly one thing
+- **Every demo app is OIDC-only** — none runs a credential store. Login, sign-up,
+  password and reset all live at an OIDC issuer, and the app does exactly one thing
   with the result: bind the authenticated `sub` to a scope principal — hosted, in its
   per-tenant `IdentityDO` through the owner-claim and invite flows
   ([`@substrat-run/vertical-auth`](/reference/vertical-auth)); locally, through the host's
@@ -167,7 +167,7 @@ the [auth server](#the-auth-server-a-full-oidc-provider-you-can-run) below.
 
 ## The issuers: bring your own, or use ours
 
-A vertical is a relying party, so **any OIDC server works** — Okta, Entra, Keycloak,
+An app is a relying party, so **any OIDC server works** — Okta, Entra, Keycloak,
 or one you run. Pointing a deployment at it is a change of `OIDC_ISSUER` (or of the
 delivered `substrat:auth` connection), never a code change. Two issuers ship with the
 platform so you never have to bring one just to start:
@@ -176,12 +176,12 @@ platform so you never have to bring one just to start:
 
 [`@substrat-run/dev-issuer`](/reference/dev-issuer) is what every demo's `pnpm dev`
 starts: a **real** OIDC provider — discovery, JWKS, Authorization Code + PKCE, a signed
-ID token — whose only shortcuts are that `/authorize` lists the vertical's personas
+ID token — whose only shortcuts are that `/authorize` lists the app's personas
 instead of asking for a password, and that it registers no clients and checks no client
 secret (loopback-only, never deployed, so there is nothing to compare against). The
-protocol the vertical runs is unchanged: the dev login *is* the production round-trip,
+protocol the app runs is unchanged: the dev login *is* the production round-trip,
 and a script impersonates someone at the issuer (`POST {issuer}/dev/token {"sub": …}`),
-never inside the vertical.
+never inside the app.
 
 ### The auth server (a full OIDC provider you can run)
 
@@ -276,7 +276,7 @@ for my users to log in" has a stock answer; it stops being special the moment yo
 - **Your places.** Every signed-in account, administrator or not, has a **Your account**
   page on the issuer that lists the apps it is a member of, across every team whose apps
   sign in here, each with a link into it. No app can answer "where else am I": a login is a
-  different principal in every scope, and no vertical sees another tenant. So the issuer
+  different principal in every scope, and no app sees another tenant. So the issuer
   keeps the list, keyed on the `sub` it minted, and shows it only to the account it belongs
   to. It never names a tenant the account is not in, and it has no parameter through which
   one account could ask about another. Which apps are places, and under what name and
@@ -296,24 +296,26 @@ for my users to log in" has a stock answer; it stops being special the moment yo
 ### Bearer tokens: whose token it is
 
 A browser signs in once and holds a session cookie. An API client or an [MCP client](/concepts/mcp)
-presents the issuer's token as `Authorization: Bearer` instead, and the vertical verifies its
+presents the issuer's token as `Authorization: Bearer` instead, and the app verifies its
 signature and issuer. What else it checks depends on whose issuer it is.
 
 - **One of your team's auth servers.** Every app on the team signs in there, and so can any client
-  that registers itself. So a token that verifies says who signed it, not which app it is for. A
-  vertical bound to a team auth server accepts only its **own** tokens: its own `id_token` (`aud` is
+  that registers itself. So a token that verifies says who signed it, not which app it is for. An
+  app bound to a team auth server accepts only its **own** tokens: its own `id_token` (`aud` is
   its client id), a token issued to its client (`azp` or `client_id` is its client id), or an access
   token for its own MCP endpoint (`aud` is `https://<host>/api/mcp`, whichever client requested it).
-  Another app's `id_token`, or a token minted for another vertical's MCP endpoint, is a `401`, even
+  Another app's `id_token`, or a token minted for another app's MCP endpoint, is a `401`, even
   when the app's own client is the one it was issued to. A token carrying `act` (another app acting
   for the user) is a `401` too, unless the app has opted in to [delegated
   calls](/concepts/mcp#a-call-made-for-a-user-by-another-app), and the token exchange's
-  intermediate assertion is a `401` on every issuer. A plugin also takes one on a peer call from
-  the app it takes its people from, and nowhere else ([below](#calling-a-plugin-as-the-person)). The
+  intermediate assertion is a `401` on every issuer. An app also takes one on a peer call: a plugin
+  from the app it takes its people from ([below](#calling-a-plugin-as-the-person)), an app that owns
+  its people from an app it delegates to
+  ([below](#taking-a-call-for-a-person-in-the-app-that-owns-them)), and nowhere else. The
   dashboard tells the app its issuer is shared (the `substrat:auth:shared-issuer` delivery) at
   install and on every Identity change. Apps installed earlier are told the next time anyone on the
   team opens the Apps list.
-- **An issuer you configured by hand** (Supabase, Auth0, Keycloak, …). It is yours, so the vertical
+- **An issuer you configured by hand** (Supabase, Auth0, Keycloak, …). It is yours, so the app
   keeps checking what it always checked: the signature and the issuer. To hold bearers to one
   audience, set the connection's **audience**, for example `authenticated` for a Supabase access
   token or your API identifier at Auth0. A set audience always wins, on either kind of issuer.
@@ -340,7 +342,7 @@ real, enforced permissions.
 The [Kallkälla Kaffe](https://github.com/substrat-run/substrat/tree/main/demos/shop) shop
 signs people in through the [dev issuer](#the-dev-issuer-local) — `pnpm dev` starts it, and
 `/authorize` lists the cast below — plus a browse-only anonymous fallback. Picking a persona
-lets you *feel* the permission model; there are no passwords, because the vertical holds no
+lets you *feel* the permission model; there are no passwords, because the app holds no
 credentials.
 
 | Sign in as | Role | Sees |
@@ -379,9 +381,9 @@ and a delegated token, because none of those is the person proving the address.
 
 ## People owned by another app
 
-A vertical normally owns who is in its scope. A **plugin** of another app does not: the other app
+An app normally owns who is in its scope. A **plugin** of another app does not: the other app
 decides who exists and what they hold, and the plugin asks it. Both run in the same tenant, on the
-same issuer, as separate verticals with separate databases.
+same issuer, as separate apps with separate databases.
 
 The question and its answer are the person contract, `identity.person@1`, in
 `@substrat-run/contracts`. The app that owns the people implements one operation with those shapes
@@ -391,6 +393,7 @@ and names the plugin as a [peer](/concepts/cross-vertical) for it:
 // the app that owns the people
 'workspace/resolve-person': {
   summary: 'Who a login is here, for a plugin',
+  query: true,                  // it only reads, so another app may call it directly
   permission: 'people:resolve',
   input: personResolveInput,    // { issuer, sub, verifiedEmail }
   output: personResolveOutput,  // { person: { id, status, roles } | null }
@@ -423,6 +426,10 @@ A plugin declares where its people come from in its `package.json`, and may shor
 }
 ```
 
+The same declaration can be one dependency on the other app, which `substrat push` reads as both
+fields above: `"dependencies": [{ "app": "todo", "people": { "ttlSeconds": 60 } }]`. Written in both
+places, the two must agree.
+
 `ttlSeconds` may be shorter than 300 and never longer: `substrat push` refuses a declaration above
 it, and refuses a `master` that `calls` does not name. The declaration is what the platform reads;
 the door does not read it at run time. The time an answer is actually kept is the door's own
@@ -438,6 +445,17 @@ login and seat rows, the roles seated for them and their logins' links. The eras
 names each plugin and what it removed. A plugin that does not answer is named `outstanding`, never
 erased, and the platform asks it again until it answers. The `people` declaration is what the
 platform reads to find a plugin, so a hosted plugin must declare it.
+
+**Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
+may answer a second question, what a person is called (`personProfileInput` →
+`personProfileOutput`): a name, and the address it holds for them. The plugin's door asks it about
+each person it lets in and keeps the answer outside the plugin's tables, in the tenant's identity
+directory, and the erasure above removes it with the rest. The plugin's operations read it with
+`ctx.personProfile(principal)`, which answers the copy kept for that person in the operation's own
+scope, or `null`. There is no way to write it. Show it when you show the person; do not copy it into
+your own tables, because that copy is one no erasure reaches. The generated entry wires the read
+when the plugin declares `substrat.entry.people.profile`; a dev server on the node host hands its
+people store's read to `new SqliteScopeHost({ personProfiles })`.
 
 | The other app answers | The plugin |
 |---|---|
@@ -465,7 +483,7 @@ Each side wires one thing more:
 - **The plugin declares who may act for its people, and with which of its keys**, in its manifest:
 
   ```ts
-  delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write'], channels: ['peer'] }],
+  delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write', 'item-note:read'], channels: ['peer'] }],
   ```
 
   `PERMISSIONS.md` renders it, so letting another app act for people is in the reviewed permission
@@ -484,15 +502,19 @@ Each side wires one thing more:
 
 What a call made this way can do:
 
-- **It runs as the person.** `ctx.principal` is them, their roles in the plugin decide every check,
-  and rows and events are theirs.
+- **It runs as the person.** `ctx.principal` is them, the roles the calling install's answer maps
+  to decide every check together with any their own sign-in at the plugin seated, and rows and
+  events are theirs. Those mapped roles hold for this one call and are seated nowhere.
 - **The plugin's keys are a ceiling, never a grant.** A key the delegation does not list is refused
   even when the person holds it; a key the person lacks stays refused whatever the delegation lists.
-  Keep out any operation that relies on the door having checked something first: Notes' item notes
-  trust the door to have asked Todo whether the person may see the item, and a call made for a
-  person does not pass that door, so they have keys of their own that Notes does not delegate.
-- **The person is let in as their own sign-in would be.** Their kept answer must be fresh, or the
-  other app asked again, and `active`. So the bound is unchanged: a member whose plugin access is
+  Keep out any operation that relies on the door having checked something first, unless the
+  calling app asks that question itself: Notes' item notes trust the door to have asked Todo
+  whether the person may see the item, and a call made for a person does not pass that door. So
+  they have keys of their own. Notes delegates the read, because Todo is who the door would ask and
+  its routes ask it, as the person, before they answer; it keeps the write, which would record the
+  person as author on whatever list the caller named.
+- **The person is let in on the calling install's answer.** The plugin keeps each install's answer
+  for that install's calls alone. It must be fresh, or that install asked again, and `active`. So the bound is unchanged: a member whose plugin access is
   taken away is refused within five minutes. The token the call carries lives five minutes too.
 - **It is not a peer call with a person attached.** It does not pass the plugin's peer door, and
   holds none of the keys the calling app holds there as a peer.
@@ -508,6 +530,37 @@ with no session behind it. How long it can act for someone who did:
 - **Signing out at the auth server alone does not.** The refresh token outlives that session, and
   the calling app's own session still acts for them there anyway.
 
-Nothing proves the person is behind each request. Nothing yet records in the plugin which app made a
-call. Its history shows the person.
+Nothing proves the person is behind each request. The history names both: the person who acted, and
+the app that acted for them.
+
+### Taking a call for a person in the app that owns them
+
+A plugin, or any other app of the tenant, can call the app that owns the people as the person signed
+in to it. The calling side is the same as above (`refreshTokens` and `door.peerAs`). The owning app
+declares three things, and an app that declares none of them refuses every such call:
+
+- **Who may call for a person, and with which keys**: an entry in its manifest's `delegations` for the
+  calling app, with `channels: ['peer']`.
+- **The calling app as a peer**, in `peers`. Switching that peer off stops these calls too.
+- **The calling app in `substrat.calls`**. The door asks it which sign-in client it is, so that a token
+  minted for another app is not taken from it.
+
+The generated entry then hands the door the declared delegations. A hand-written worker passes them
+itself: `workerDoor({ delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []) })`. On a node
+dev server, `devOwnerDelegated({ login, delegations, directory, provider, node })` from
+`@substrat-run/dev-issuer` answers the local broker's `delegated` hook the same way, held to reads.
+`demos/notes` asks Todo this way before it shows or keeps a note on a Todo item.
+
+Two things differ from a call to a plugin:
+
+- **The owning app's own directory says who the person is.** Someone who never signed in to it is
+  refused. The call creates no account, and takes no owner seat that is still open.
+- **The call only reads, unless one owner holds both apps.** An operation that changes a row or
+  emits an event is refused (`forbidden`) and rolled back, whatever keys were delegated. To write,
+  the calling app acts as itself, as a peer. The exception is
+  [D-96](https://github.com/substrat-run/substrat/blob/main/docs/decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md)'s:
+  when the registry says one team owns both apps, the router tells the door so, and the call may
+  write within the delegated keys. Neither app can say it for itself. An app the platform owns, or
+  one registered before apps had owners, is one owner with no other app. A door built before this
+  holds every such call to reads.
 

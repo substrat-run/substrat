@@ -130,7 +130,12 @@ export async function storeScriptAsUploaded(dir, options) {
       doClasses: [],
       bindings: [],
     },
-    { className: options.className, script: options.script, callerPublicKeys: options.callerPublicKeys, platformPublicKeys: options.platformPublicKeys },
+    {
+      className: options.className,
+      script: options.script,
+      callerPublicKeys: options.callerPublicKeys,
+      platformPublicKeys: options.platformPublicKeys,
+    },
   );
   for (const module of uploaded.modules) writeFileSync(join(cacheDir, module.name), module.content);
   const text = Object.fromEntries(

@@ -146,7 +146,7 @@ export function PeersCard({
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
           <Badge status="warning">Redeploy needed</Badge>
           <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-tertiary)', lineHeight: '18px' }}>
-            This scope's deployment predates the peer switch (#1706). Redeploy the vertical,
+            This scope's deployment predates the peer switch (#1706). Redeploy the app,
             then retry — nothing here can be read or moved until then.
           </p>
         </div>

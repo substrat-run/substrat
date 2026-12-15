@@ -9,10 +9,10 @@ import {
   type DomainEvent,
   type Instant,
 } from '@substrat-run/contracts';
-import type { ConnectionContext, ConnectorOptions, FetchLike, OpenedAttachmentStream } from '@substrat-run/kernel';
+import type { ConnectionContext, ConnectorOptions, FetchLike } from '@substrat-run/kernel';
 import { ConnectorRefusal, connectorUploadBody, deadlineFetch } from '@substrat-run/kernel';
 import { ScriveApi, ScriveApiError, ScriveFileTooLargeError, SCRIVE_TESTBED, scriveSecret, type ScriveApiConnection, type ScriveDocument, type ScriveParty } from './api.js';
-import type { ScriveDeliveryContext, ScriveInspection, ScriveReturnContext, ScriveReturnDoor, ScriveReturnTarget } from './connection.js';
+import type { ScriveBoundDocument, ScriveDeliveryContext, ScriveInspection, ScriveReturnContext, ScriveReturnDoor, ScriveReturnTarget } from './connection.js';
 import { renderPdf, representableInWinAnsi } from './pdf.js';
 
 // Web-standard everywhere this runs (Node, Workers); declared locally so the
@@ -29,6 +29,7 @@ export { ScriveMock, type ScriveMockOptions } from './mock.js';
 export { renderPdf } from './pdf.js';
 export type {
   ScriveAttachmentDoor,
+  ScriveBoundDocument,
   ScriveDeliveryContext,
   ScriveInspection,
   ScriveReturnContext,
@@ -37,7 +38,16 @@ export type {
   ScriveScopeDoor,
 } from './connection.js';
 export type { ScriveApiConnection } from './api.js';
-export { runScriveCall, scriveCallConfig, type ScriveCallAnswer, type ScriveCallDelivery, type ScriveCallDeps, type ScriveCallLanding, scriveReturnCalls } from './call.js';
+export {
+  runScriveCall,
+  scriveCallConfig,
+  type ScriveCallAnswer,
+  type ScriveCallAttachmentBytes,
+  type ScriveCallDelivery,
+  type ScriveCallDeps,
+  type ScriveCallLanding,
+  scriveReturnCalls,
+} from './call.js';
 
 /**
  * The Scrive connector — the OUTBOUND half of external signing.
@@ -556,6 +566,44 @@ function scriveAuthMethod(
 const signingWithdrawn = z.object({ instanceId: z.string().min(1) });
 
 /**
+ * What one Scrive call carries of its connection's state when the platform carries it in the call
+ * rather than handing the ledger beside it (#3377, D-73: control-plane-api's `withCarriedState`). Run in
+ * the platform's process before the call, so it reads nothing but the call.
+ *
+ * - **A dispatch** (a request sent, or withdrawn) carries its signing instance's ledger row and its
+ *   withdrawal mark, and writes those (and the retired row kept under the first). It names the
+ *   instance as its lease, so a withdrawal never runs while its document is being sent: the late
+ *   mark the live ledger is re-read for cannot appear mid-call. A payload naming no instance carries
+ *   nothing and writes nothing; the call fails on the payload as it always did.
+ * - **A reconcile** carries the one row it reads, writes it, and takes the same lease, so a
+ *   withdrawal's settle and a reconcile's recording never write over each other.
+ * - **An activity read** carries every dispatch row and writes nothing, each row without its callback
+ *   token, which a read has no use for.
+ */
+export function scriveCallState(call: { role: string; event?: { payload: unknown }; record?: string }): {
+  keys?: string[];
+  prefix?: string;
+  lease?: string;
+  project?(key: string, value: unknown): unknown;
+} {
+  if (call.role === 'activity') {
+    return {
+      prefix: DISPATCH_PREFIX,
+      project: (_key, value) => {
+        if (typeof value !== 'object' || value === null) return value;
+        const { webhookToken: _token, ...row } = value as Record<string, unknown>;
+        return row;
+      },
+    };
+  }
+  const payload = call.role === 'dispatch' ? signingWithdrawn.safeParse(call.event?.payload) : undefined;
+  const instanceId = call.role === 'reconcile' ? call.record : payload?.success ? payload.data.instanceId : undefined;
+  if (!instanceId) return {};
+  const key = dispatchKey(instanceId);
+  return call.role === 'reconcile' ? { keys: [key], lease: key } : { keys: [key, withdrawnKey(instanceId)], lease: key };
+}
+
+/**
  * Build the handler. Register it with `registerScriveConnector`, which registers it once per
  * event it answers: `protocol.signatures-requested` sends a document, and `protocol.voided` /
  * `protocol.signatures-cancelled` cancel it (#3127). One handler for all three, because a host
@@ -588,30 +636,9 @@ function scriveDispatch(options: ScriveConnectorOptions): ScriveHandler {
 
   return async (ctx, event: DomainEvent) => {
     const payload = signaturesRequested.parse(event.payload);
-    if (payload.method !== 'scrive') return; // not ours; delivered, not effected
-
-    // Idempotency (#101 gap 3). Delivery is at-least-once, so a redelivery must
-    // not create a SECOND Scrive document — duplicate legal paperwork sent to
-    // real signatories. The connector cannot record "done" in the scope, because
-    // it runs INSIDE the scope's dispatch and re-entering the scope actor
-    // deadlocks (verified). So the dispatch ledger lives in the directory, as this
-    // connection's state, which `ctx.state` reaches without touching the scope.
-    const key = dispatchKey(payload.instanceId);
-    const prior = (await ctx.state.get(key)) as
-      | ScriveDispatchState
-      | undefined;
-    if (prior && !prior.withdrawn) return; // already dispatched — do nothing, idempotently
-    // A withdrawn row is settled, not a reason to drop a NEW request set on the same
-    // instance (#3127): after `cancelSignatureRequests` the vertical asks again, and that
-    // request goes out as a new document. The withdrawn request itself, redelivered, does not.
-    if (prior && sameRequestSet(prior, payload.parties)) return;
-    // Withdrawn before any document went out (#3127): this delivery is the retry of a request
-    // the vertical has since voided or cancelled, and sending it now would invite parties to
-    // sign something the instance already let go of.
-    const withdrawnMark = (await ctx.state.get(withdrawnKey(payload.instanceId))) as
-      | ScriveWithdrawnMark
-      | undefined;
-    if (markWithdraws(withdrawnMark, event.occurredAt)) return;
+    const sends = await willSend(ctx.state, payload, event.occurredAt);
+    if (!sends) return;
+    const { key, prior } = sends;
 
     // Resolve every party's authentication method BEFORE the first call (#620).
     // It no longer refuses anything (#687), so nothing here can orphan a draft —
@@ -714,14 +741,14 @@ function scriveDispatch(options: ScriveConnectorOptions): ScriveHandler {
     // that do not match their record) aborts `setfile` before its closing boundary,
     // so Scrive is never handed a file from them; the draft `createDocument` made is
     // discarded (below), and no `start` or ledger row follows.
-    let bound: OpenedAttachmentStream | null = null;
+    let bound: ScriveBoundDocument | null = null;
     if (payload.documentAttachmentId) {
       bound = await ctx.openAttachmentStream(payload.documentAttachmentId);
       if (!bound) {
         throw new Error(
           `instance ${payload.instanceId} was frozen bound to attachment ` +
             `${payload.documentAttachmentId}, which this scope no longer holds — refusing to ` +
-            `send an attestation sheet in place of the document the vertical bound`,
+            `send an attestation sheet in place of the document the app bound`,
         );
       }
     }
@@ -904,6 +931,65 @@ function scriveDispatch(options: ScriveConnectorOptions): ScriveHandler {
         at: lateMark!.voidedAt ?? lateMark!.cancelledAt!,
       });
     }
+  };
+}
+
+/**
+ * Whether a `protocol.signatures-requested` delivery sends a document, read off the ledger alone: the
+ * dispatch's own first question, and the one {@link scriveDeliveryOpens} asks before the platform opens
+ * anything for it, so a delivery that sends nothing reads no sealed cell (D-5). `null` when it sends
+ * nothing; the row's key and the withdrawn row it replaces otherwise.
+ */
+async function willSend(
+  ledger: Pick<ConnectionContext['state'], 'get'>,
+  payload: z.infer<typeof signaturesRequested>,
+  occurredAt: string,
+): Promise<{ key: string; prior: ScriveDispatchState | undefined } | null> {
+  if (payload.method !== 'scrive') return null; // not ours; delivered, not effected
+
+  // Idempotency (#101 gap 3). Delivery is at-least-once, so a redelivery must
+  // not create a SECOND Scrive document — duplicate legal paperwork sent to
+  // real signatories. The connector cannot record "done" in the scope, because
+  // it runs INSIDE the scope's dispatch and re-entering the scope actor
+  // deadlocks (verified). So the dispatch ledger lives in the directory, as this
+  // connection's state, which `ctx.state` reaches without touching the scope.
+  const key = dispatchKey(payload.instanceId);
+  const prior = (await ledger.get(key)) as ScriveDispatchState | undefined;
+  if (prior && !prior.withdrawn) return null; // already dispatched — do nothing, idempotently
+  // A withdrawn row is settled, not a reason to drop a NEW request set on the same
+  // instance (#3127): after `cancelSignatureRequests` the vertical asks again, and that
+  // request goes out as a new document. The withdrawn request itself, redelivered, does not.
+  if (prior && sameRequestSet(prior, payload.parties)) return null;
+  // Withdrawn before any document went out (#3127): this delivery is the retry of a request
+  // the vertical has since voided or cancelled, and sending it now would invite parties to
+  // sign something the instance already let go of.
+  const withdrawnMark = (await ledger.get(withdrawnKey(payload.instanceId))) as ScriveWithdrawnMark | undefined;
+  if (markWithdraws(withdrawnMark, occurredAt)) return null;
+  return { key, prior };
+}
+
+/**
+ * What the platform opens for one Scrive delivery when the call carries it rather than handing the
+ * delivery's doors beside it (#3377, D-73): the sealed contacts the dispatch reads, and the attachment
+ * it sends. Run in the platform's process before the call, reading the same ledger the call is handed.
+ *
+ * Only for a delivery that sends a document: a redelivery, a withdrawn request or another method's
+ * event names nothing, so no sealed cell is opened for a dispatch that would never read it. A cell is
+ * read once, at first dispatch (`docs/architecture/signature-contact-carrier.md`, D-5), and a cell whose
+ * key has since been destroyed must leave a redelivery a no-op rather than a failure. A payload this
+ * connector cannot read names nothing; the call fails on it as it always did.
+ */
+export async function scriveDeliveryOpens(
+  event: { type: string; occurredAt: string; payload: unknown },
+  ledger: Pick<ConnectionContext['state'], 'get'>,
+): Promise<{ cells: { keyId: string; ciphertext: string }[]; attachments: string[] }> {
+  const none = { cells: [], attachments: [] };
+  if (event.type !== 'protocol.signatures-requested') return none;
+  const parsed = signaturesRequested.safeParse(event.payload);
+  if (!parsed.success || !(await willSend(ledger, parsed.data, event.occurredAt))) return none;
+  return {
+    cells: parsed.data.parties.flatMap((p) => (p.contact ? [{ keyId: p.contact.keyId, ciphertext: p.contact.ciphertext }] : [])),
+    attachments: parsed.data.documentAttachmentId ? [parsed.data.documentAttachmentId] : [],
   };
 }
 
@@ -1770,7 +1856,7 @@ export async function scriveConnectionActivity(
         {
           label: 'Document sent',
           value: state.documentAttachmentId
-            ? 'the vertical’s own document'
+            ? 'the app’s own document'
             : 'attestation sheet (no document was bound)',
         },
         ...(state.withdrawn

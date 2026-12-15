@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { scopeId, tenantId, verticalSlug } from './ids.js';
+import { credentialCandidateToken } from './credential-injection.js';
 import { outboundHost } from './deploy.js';
 import { CONNECTOR_SCRIPT_PREFIX } from './script-names.js';
 
@@ -20,6 +21,12 @@ export const connectorCallTarget = z
     /** `null` for a connection-level call (probe, probe-candidate). */
     scopeId: scopeId.nullable(),
     hosts: z.array(outboundHost).max(32),
+    /**
+     * #3476: on a `probe-candidate` whose connector has a field injected (`injectAs`), the typed
+     * credential sealed by the control plane. The router puts it on the dispatch's egress policy and
+     * never in the request, so the app cannot read it, and it opens only in the control plane.
+     */
+    candidate: credentialCandidateToken.optional(),
   })
   .strict();
 export type ConnectorCallTarget = z.infer<typeof connectorCallTarget>;
@@ -45,3 +52,11 @@ export const connectorScriptCallTarget = z
   })
   .strict();
 export type ConnectorScriptCallTarget = z.infer<typeof connectorScriptCallTarget>;
+
+/**
+ * Where the router asks a first-party connector script what its version declares (B16,
+ * `CONNECTOR_DESCRIBE_PATH`): the script alone. No tenant is metered and no host is admitted, since
+ * the question carries no credential and the script calls nothing to answer it.
+ */
+export const connectorScriptDescribeTarget = connectorScriptCallTarget.pick({ script: true }).strict();
+export type ConnectorScriptDescribeTarget = z.infer<typeof connectorScriptDescribeTarget>;

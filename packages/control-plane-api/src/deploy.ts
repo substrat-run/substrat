@@ -3,6 +3,8 @@ import {
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
   scopeStoreScriptName,
+  RELAY_IMPORTS_BINDING,
+  relayImportsText,
   SERVED_OUTBOUND_BINDING,
   servedOutboundText,
   STORE_DRIVERS,
@@ -46,7 +48,7 @@ import {
 // The manifest schema itself lives in @substrat-run/contracts (deploy.ts there) so the
 // CLI validates the exact shape this server parses — re-exported here so hosts keep
 // importing it from the transport package.
-export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDelegationProblems, pushedLandingProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, pushedScopeTypeProblems, storedDeployManifest } from '@substrat-run/contracts';
+export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDependencyProblems, pushedDelegationProblems, pushedLandingProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, pushedScopeTypeProblems, storedDeployManifest } from '@substrat-run/contracts';
 export type { DeclaredBinding, DeployManifest } from '@substrat-run/contracts';
 
 /**
@@ -93,6 +95,11 @@ export interface VerticalBundle {
   /** Carry the platform's delivery broker (K-74, A5) — the push's recorded decision (`platformBroker`). */
   supplyBroker?: boolean;
   /**
+   * The version's declared `substrat.calls` (#1706), from its validated manifest: the props of the
+   * broker relay's binding (#3491), which hold a request it relays to them. Absent is none.
+   */
+  calls?: readonly string[];
+  /**
    * Carry the platform's pass box (D-85, #3752): `platformPassesDecision` read from the bundle, or kept
    * on a serving script that already has the class. The uploader then declares the box's container
    * and makes sure its container application exists.
@@ -109,6 +116,12 @@ export interface VerticalBundle {
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller
    *  that knows no version (a test fake) still deploys, and the script stamps NULL. */
   versionId?: string;
+  /**
+   * Q10 (#3374 decision (c)): values minted for this script alone, uploaded in place of the two shared
+   * legacy credentials the uploader injects into every script (`legacyCredentialNames`). Only the staff
+   * re-wrap sets them, and the upload's capability record keeps their digests, never them.
+   */
+  ownLegacyValues?: { readonly router: string; readonly platform: string };
   /** Static files served from the edge, with the routing config that decides how paths
    *  resolve against them (#340). Absent ⇒ the script serves no static assets.
    *  `recoverContent` is the re-serve's escape hatch (#578): the runtime's asset store
@@ -189,6 +202,15 @@ export type FetchVerticalModulesFn = (
 ) => Promise<VerticalBundle['modules']>;
 
 /**
+ * Delete one script from the namespace, with every Durable Object class it defines and their
+ * storage (D-83, #3530). Host-injected like `DeployVerticalFn`. `deleted: false` when the namespace
+ * holds no such script, so a retry after a delete that landed answers the same. The caller is the
+ * guard: this deletes whatever it is named, so it is reached only through
+ * `environmentScriptDeleteRefusal`.
+ */
+export type DeleteVerticalScriptFn = (scriptName: string) => Promise<{ deleted: boolean }>;
+
+/**
  * Download one static file's bytes back from a script already in the namespace — the
  * asset twin of {@link FetchVerticalModulesFn} (#578). The archive script is the bundle
  * store for assets exactly as it is for modules: the push uploaded the bytes to it, and
@@ -208,9 +230,9 @@ export type FetchVerticalAssetFn = (
  */
 const NAMED_REFUSALS: Record<string, string> = {
   service:
-    'a vertical is one serving script; it reaches the platform through the router (K-27), never a service binding',
+    'an app is one serving script; it reaches the platform through the router (K-27), never a service binding',
   dispatch_namespace:
-    "the platform's Workers-for-Platforms dispatch fabric is never a vertical's to bind",
+    "the platform's Workers-for-Platforms dispatch fabric is never an app's to bind",
 };
 
 /**
@@ -317,6 +339,21 @@ export function servedOutboundBindings(
 }
 
 /**
+ * The platform binding that tells a deployed version's delivery broker which events it imports and
+ * the receiver policy it declares for each (K-74, the receiver's half; contracts'
+ * `RELAY_IMPORTS_BINDING`), from that version's VALIDATED manifest, so it is fixed per version.
+ * `plain_text`, like `SUBSTRAT_VERSION_ID`, and so not in an in-place upload's `keep_bindings`: every
+ * serve replaces it with the served version's, or drops it. None for a version that imports nothing,
+ * whose imports cannot be read, or whose list does not fit a var (`relayImportsText`): its broker then
+ * takes every relayed event under the platform's policy. Nothing reads it until a broker is given a
+ * relay, which no deployment is yet.
+ */
+export function relayImportsBindings(manifest: object | null | undefined): { type: 'plain_text'; name: string; text: string }[] {
+  const text = relayImportsText(manifest === null || manifest === undefined ? null : JSON.stringify(manifest));
+  return text === undefined ? [] : [{ type: 'plain_text', name: RELAY_IMPORTS_BINDING, text }];
+}
+
+/**
  * The two plain-text platform bindings a scope object stamps its row counts with (#3316): the
  * vertical's slug and which script this is — `live` for the serving upload, `preview` for a
  * version's own script, where a preview's fork lands. `plain_text`, like `SUBSTRAT_VERSION_ID`, so
@@ -379,7 +416,7 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     // The directory binding is refused by NAME, whatever type it claims, because the whole
     // point of masquerading would be to slip the type check.
     if (b.name === 'CONTROL_PLANE') {
-      refuse("'CONTROL_PLANE' is the platform's directory, not a vertical's");
+      refuse("'CONTROL_PLANE' is the platform's directory, not an app's");
     }
     // The platform's own injected names (#1242): a vertical that could declare
     // `SUBSTRAT_VERSION_ID` itself would collide with the injected binding — a
@@ -390,7 +427,7 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     // The consent rounds' key lives on the control plane and the dashboard only. A vertical
     // declaring a binding of that name is refused, so no script ever carries one.
     if (b.name === CONNECT_STATE_KEY_NAME) {
-      refuse(`'${CONNECT_STATE_KEY_NAME}' is a platform key, never a vertical's binding`);
+      refuse(`'${CONNECT_STATE_KEY_NAME}' is a platform key, never an app's binding`);
     }
     if (b.name.startsWith(PLATFORM_BINDING_PREFIX)) {
       refuse(`the '${PLATFORM_BINDING_PREFIX}' binding namespace is the platform's — these names are injected at deploy, never declared`);
@@ -404,10 +441,10 @@ export function assertSandboxContract(m: DeployManifest, drivers: readonly Store
     // bundle didn't declare.
     if (b.type === 'durable_object_namespace') {
       if (b.script_name) {
-        refuse(`cross-script DO binding (script '${b.script_name}') — a vertical may bind only its OWN DO classes`);
+        refuse(`cross-script DO binding (script '${b.script_name}') — an app may bind only its OWN DO classes`);
       }
       if (b.class_name && !own.has(b.class_name)) {
-        refuse(`DO class '${b.class_name}' is not one of the vertical's own classes [${m.doClasses.join(', ') || 'none'}]`);
+        refuse(`DO class '${b.class_name}' is not one of the app's own classes [${m.doClasses.join(', ') || 'none'}]`);
       }
     }
   }
@@ -472,6 +509,12 @@ export function majorServingRefFor(slug: string, major: number): string {
 export function environmentServingRefFor(slug: string, id: string): string {
   if (!/^[0-9a-hjkmnp-tv-z]{26}$/i.test(id)) throw new Error(`not a ulid: ${id}`);
   return `${verticalScriptStem(slug)}_e${id.toLowerCase()}`;
+}
+
+/** Whether `ref` has the shape `environmentServingRefFor` mints for `slug`: an environment's own script. */
+export function isEnvironmentServingRef(slug: string, ref: string): boolean {
+  const prefix = `${verticalScriptStem(slug)}_e`;
+  return ref.startsWith(prefix) && /^[0-9a-hjkmnp-tv-z]{26}$/.test(ref.slice(prefix.length));
 }
 
 /** Serving-script migration tags are `v1`, `v2`, … — bumped only when a version adds

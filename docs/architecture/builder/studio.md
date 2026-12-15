@@ -1,10 +1,10 @@
 ---
 status: built
 layer: plan
-description: Chat to vertical, hosted. Its nine proposals landed as D-48..D-56.
+description: Chat to app, hosted. Its nine proposals landed as D-48..D-56.
 ---
 
-# The builder studio — chat → vertical, hosted
+# The builder studio — chat → app, hosted
 
 > **Target architecture — this document describes today's shape.** The target changes what a
 > generator writes and what a release is checked against: typed TypeScript, a generated entry, and
@@ -20,7 +20,7 @@ substrat.net or the dashboard. Its nine proposed decisions landed as D-48…D-56
 · **Depends on:**
 [generated-verticals.md](../../strategy/generated-verticals.md) (the channel, the debug scope, the CI gate,
 and every gotcha that decides whether this is legitimate),
-[builder-plane.md](./plane.md) (tenant-owned verticals, builder authz, self-serve
+[builder-plane.md](./plane.md) (tenant-owned apps, builder authz, self-serve
 promote), [self-serve-deploy.md](../self-serve-deploy.md) (the push seam, admission, the
 declared surface), [control-plane.md](../control-plane.md) (tenant/scope provisioning).
 
@@ -59,11 +59,11 @@ absent from substrat.net, the dashboard nav, and the marketing surface. Everythi
 describes the full shape because the PoC should not be architecturally disposable — but the
 *scope* is this section, and where the two disagree, this section wins.
 
-**Why this framing is not a dodge of §6.** generated-verticals §6.1 offers three ways to make the
+**Why this framing is not a dodge of §6.** generated-apps §6.1 offers three ways to make the
 permission-diff gate mean something; the first is *"Substrat staff review every promotion —
 meaningful, and does not scale, which may be correct early."* **An internal PoC is that option,
 selected by construction.** The reviewer is competent because the reviewer is us. So the PoC does
-not defer the blocker; it adopts the one answer that is defensible at n=1 staff-operated verticals.
+not defer the blocker; it adopts the one answer that is defensible at n=1 staff-operated apps.
 The moment this is offered to anyone outside the staff roster is the moment §6 must be answered
 properly, and that transition should require a decision, not a deploy.
 
@@ -73,7 +73,7 @@ merely reproduces it for people who already have it has no reason to exist. The 
 learning is the one that maps onto the eventual product:
 
 > Can a **domain expert who is not an engineer** — the operator, the person who actually knows
-> förvaltning or the workshop — drive a session to a vertical that passes the tier-1 gates (§9.1)
+> förvaltning or the workshop — drive a session to an app that passes the tier-1 gates (§9.1)
 > and that staff can then read and admit?
 
 That is the internal workflow *and* the product hypothesis, and it inverts §6 usefully: the
@@ -83,7 +83,7 @@ and a chat pane.
 
 **Secondary purpose, not to be undersold:** the PoC is how §9.3's acceptance ledger and §9.6's
 `evals/` get built at all. Both are needed before any customer channel could open, both are useful
-to the existing vertical work independently, and neither will ever be prioritised as standalone
+to the existing app work independently, and neither will ever be prioritised as standalone
 infrastructure.
 
 **In scope:** the container and workspace (§3, §4), the generator and chat (§5), Monaco, the
@@ -123,7 +123,7 @@ design input instead of a defect.
 
 ### 2.1 Whose code is this?
 
-**The customer's.** The studio is a tool that helps them build their vertical — the alternative
+**The customer's.** The studio is a tool that helps them build their app — the alternative
 they have today is pointing their own LLM at the same problem with worse guardrails. We are not
 the author, and framing the studio as "we generate apps for you" gets several things wrong at
 once. Stating it plainly here because four decisions fall out of it:
@@ -148,7 +148,7 @@ once. Stating it plainly here because four decisions fall out of it:
    approval trivial and then pointing at the click is exactly the failure mode with extra
    ceremony. Authorship sits with them; the enforcement claim stays ours.
 
-The AGPL point in §10 is the mirror image: their code, our engines, so the commercial licence and
+The AGPL point in §10 is the mirror image: their code, our published modules, so the commercial licence and
 escrow story are part of what they are buying rather than paperwork bolted on later.
 
 ## 3. The workspace contract
@@ -192,7 +192,7 @@ reason it matters, not the mechanism that enforces it.
 | Mode | What runs | Container runtime |
 |---|---|---|
 | **A. Local-native** | `LocalWorkspace` over a real checkout; studio Worker under `wrangler dev` with the container binding unused | **none** |
-| **B. Local container emulation** | `wrangler dev` with the Sandbox binding; image built and run locally | Docker-compatible engine |
+| **B. Local container emulation** | `wrangler dev` with the Sandbox binding; image built and run locally | Docker-compatible container runtime |
 | **C. Deployed** | Cloudflare Containers | n/a (Cloudflare's) |
 
 **Mode A is the default and needs no Docker, Podman, or anything else** — `exec` is
@@ -203,7 +203,7 @@ where the studio is developed day to day, and it is also how §9.6's `evals/` mu
 suite that requires a container runtime is an eval suite that gets run once a quarter.
 
 **Mode B is only for working on the container path itself** — the Dockerfile, `exec` plumbing, the
-preview proxy. `wrangler dev` needs *a Docker-compatible CLI and engine*, not Docker specifically:
+preview proxy. `wrangler dev` needs *a Docker-compatible CLI and container runtime*, not Docker specifically:
 Docker Desktop and Colima are both named in Cloudflare's docs, and `DOCKER_HOST` points Wrangler at
 a non-standard socket when auto-detection fails. So an engineer who never touches §4 never installs
 one.
@@ -296,8 +296,8 @@ regenerate-per-keystroke loop. Debouncing is a design input.
 A tenant-owned project has one authoritative Git repository, in Cloudflare Artifacts or
 in the tenant's connected GitHub account ([D-66](../../decisions/D-066-projects-use-github-or-artifacts-and-the-platform-builds-every-release.md)).
 The builder, CLI and GitHub source builds share that project identity. The builder's
-project menu lists source projects, including CLI-created verticals, and can associate
-an existing tenant-owned vertical with a connected GitHub repository.
+project menu lists source projects, including CLI-created apps, and can associate
+an existing tenant-owned app with a connected GitHub repository.
 
 The container is disposable. Source workspaces live outside the platform checkout, so
 each repository installs its own dependencies and lockfile. The host runs its checkers
@@ -343,7 +343,7 @@ branch. A revision build fetches the requested commit from the project's reposit
 Each release build gets a fresh Sandbox container. Git access finishes before project
 installation or build scripts execute. These run as an unprivileged user without platform
 credentials or write access to the image's toolchain. Installation uses a frozen lockfile;
-workspace dependencies build before the vertical's release assembly. Before that assembly
+workspace dependencies build before the app's release assembly. Before that assembly
 adds anything of the platform's, the build re-emits each of `model.json`, `openapi.json` and
 `PERMISSIONS.md` the source declares and compares it with the committed blob; one that differs
 refuses the release with the file and its first differing line named, and so does one the
@@ -451,7 +451,7 @@ no error is raised, which in a build loop reads as *"the agent said it created t
 didn't"*), large `max_tokens` streamed, and the stable skill prefix cached (§5.4).
 
 **"Any LLM" is an architectural guarantee, not a capability claim.** Writing a correct Substrat
-vertical is a hard agentic coding task, and weaker or local models will simply fail the tier-1
+app is a hard agentic coding task, and weaker or local models will simply fail the tier-1
 gates (§9.1). That is the right outcome and it is *self-reporting*: `evals/` (§9.6) is what tells
 us which models actually pass, which turns pluggability from a claim into a measurement. Expect a
 short viable list and publish it.
@@ -497,7 +497,7 @@ in-browser IDE does **not** address this — showing a non-technical reviewer mo
 evaluate is decoration, not review.
 
 **The second constraint** (§6.2 there): regeneration versus append-only migrations. **Scope v1 to
-first-ship** — generate, debug, ship once; subsequent edits take the normal vertical path. The
+first-ship** — generate, debug, ship once; subsequent edits take the normal app path. The
 promotion boundary is exactly where migrations freeze, and that is a clean rule worth stating in
 the product. Promising regeneration forever is a research project.
 
@@ -635,20 +635,20 @@ They are also, today, **invisible to anything but a terminal**. The studio's job
 plumbing, not invention: run them every turn and render their diffs as `needs-review` events
 (§5.2). That is most of the regression story already paid for.
 
-### 9.2 Tier 2 — invariants the vertical does not need to test
+### 9.2 Tier 2 — invariants the app does not need to test
 
 The three-layer rule means state machines that cannot skip states, append-only entries,
-immutable-after-export, every-mutation-emits, every-operation-checks are **engine** properties,
+immutable-after-export, every-mutation-emits, every-operation-checks are **published module** properties,
 verified once in `packages/contract-tests` (`scope-host-suite`, `permission-suite`,
-`schedule-suite`) and inherited by every vertical composing them.
+`schedule-suite`) and inherited by every app composing them.
 
 This is the structural advantage over a general prompt-to-app tool and it is worth stating
-plainly: **the surface a generated vertical's own tests must cover is only its vocabulary,
+plainly: **the surface a generated app's own tests must cover is only its vocabulary,
 pricing, roles, and composition** — not the correctness of the workflow substrate. A Lovable-class
 tool has to test everything because nothing underneath it is guaranteed. We do not, because
 master-plan D-2 (runtime enforcement over conventions) already paid for it.
 
-Generated tests that re-assert engine invariants are noise; the generator should be told not to
+Generated tests that re-assert published module invariants are noise; the generator should be told not to
 write them.
 
 ### 9.3 Tier 3 — the acceptance ledger (the oracle the *user* authored)
@@ -686,9 +686,9 @@ with no memory of having written the code, given only `spec/concept.md`, the led
 asked to find where they disagree. Different oracle, adversarial framing, one extra call. It
 catches direction errors that a self-consistent implementation-plus-test will not.
 
-### 9.5 The update path for a *live* vertical
+### 9.5 The update path for a *live* app
 
-Everything above tests against a seeded fake world. For a vertical with real users, the strongest
+Everything above tests against a seeded fake world. For an app with real users, the strongest
 regression test is running the candidate against **a copy of their actual data** — and that
 primitive is already designed in [preview-and-snapshots](../preview-and-snapshots.md): `exportScope`
 forks a scope, `bindScopeVersion` pairs the fork with the new version, and the router resolves the
@@ -704,7 +704,7 @@ answer *and* this, not this alone.
 
 The most under-appreciated point in this document. **The skills are the product.** Every edit to
 `new-vertical/SKILL.md`, every model change, every `effort` adjustment, every prompt-cache
-restructure changes what every future vertical looks like — and today there is no way to tell
+restructure changes what every future app looks like — and today there is no way to tell
 whether such a change made things better or worse.
 
 So: `evals/` holding N frozen concept documents, each with expected structural properties (gates
@@ -723,32 +723,32 @@ Shipped with the mechanism, per the D-45 rule:
 - **`boundary-lint` is not a sandbox.** It is static analysis and generated code can ignore it at
   runtime. Correct as an admission gate, never as the runtime guard.
 - **The debug container is disposable, not a security boundary.** That is sufficient *here* only
-  because nothing inside it is worth protecting (generated-verticals §3.2). It still wants egress
+  because nothing inside it is worth protecting (generated-apps §3.2). It still wants egress
   control and no real secrets in the image.
 - **Mode A has no isolation at all** (§3.1). The container is a disposability boundary in the
   hosted path and simply absent locally — an agent driving unattended turns with shell access to a
   developer's machine. A scratch clone and a path allowlist are mitigations, not a sandbox, and the
   doc should not imply otherwise.
 - **Preview URLs are public by default** (§4.3) until we gate them.
-- **Licensing.** The engines are AGPL and a generated vertical bundles them. If the build container
-  is Anthropic-hosted (Managed Agents) *and* runs the engines to test, that is the same AGPL
-  surface generated-verticals §7 wants kept in-house — and §9's ledger means tests genuinely do run
-  the engines, so this is not hypothetical. Keep the debug scope ours; let a hosted agent
-  container write code and push, not run engines. The Agent SDK option avoids the question entirely.
-- **Facets are deferred, not rejected.** generated-verticals §3 prefers DO facets (ms boot, parity
+- **Licensing.** The published modules are AGPL and a generated app bundles them. If the build container
+  is Anthropic-hosted (Managed Agents) *and* runs the published modules to test, that is the same AGPL
+  surface generated-apps §7 wants kept in-house — and §9's ledger means tests genuinely do run
+  the published modules, so this is not hypothetical. Keep the debug scope ours; let a hosted agent
+  container write code and push, not run published modules. The Agent SDK option avoids the question entirely.
+- **Facets are deferred, not rejected.** generated-apps §3 prefers DO facets (ms boot, parity
   by identity). A facet is a scope, not a dev server — it cannot serve Vite with HMR and it needs
   esbuild in the loop. The container does both, so facets become an optimisation for the scope
   runtime once boot time or density hurts, not a v1 fork.
 - **§6.3 is unresolved and this document does not resolve it.** A successful channel means N
-  deployments for N generated apps, and master-plan §5.5's one-deployment-per-vertical topology
+  deployments for N generated apps, and master-plan §5.5's one-deployment-per-app topology
   does not survive its own success. Building the container loop first buys operating experience
   before that call; it must not be allowed to make the call by accident.
 - **A green suite is not a correct app.** §9.4's tier is self-graded; §9.3's ledger only covers what
   a user thought to accept. Neither proves absence of the failure mode master-plan §2 names — a
   misconfigured permission that nobody thought to write a case for. The tier-1 gates and the human
   diff are still what catch that class, which is why §6 does not get easier as the ledger grows.
-- **Nobody has committed to maintaining generated code.** Engine surfaces evolve additively, but N
-  generated verticals each pin engine versions and none has a maintainer. If the generator wrote
+- **Nobody has committed to maintaining generated code.** Published module surfaces evolve additively, but N
+  generated apps each pin published module versions and none has a maintainer. If the generator wrote
   it, does the generator upgrade it — and who verifies the upgrade? §9.3's ledger is the only
   artifact that would make an automated upgrade checkable, which is an argument for building it
   early even though the update path is out of v1 scope. This is §6.3's cousin and it is unanswered.
@@ -770,14 +770,14 @@ Shipped with the mechanism, per the D-45 rule:
    regressions reported in the user's words (§9.3). This is what makes a *multi-turn* session
    safe, and it is the artifact with value independent of whether the studio ever ships.
 4. **The real test: a domain expert drives it** (§1.1). Not a demo — one of our own operator
-   verticals, built by the person who knows the domain, reviewed and admitted by staff. This phase
+   apps, built by the person who knows the domain, reviewed and admitted by staff. This phase
    produces a written answer to the §1.1 question and a recommendation, not a feature.
 
    — *PoC ends here. Everything below requires a decision, not a sprint.* —
 
 5. **Repo + push + public previews.** Repo creation through the GitHub App (today we only
    *import*), the wildcard route and preview auth (§4.3), one-click CI, then builder-plane §4's
-   self-serve private-vertical path end to end.
+   self-serve private-app path end to end.
 6. **The gate.** Whichever §6 answer was chosen, rendered off `needs-review`.
 
 Every PoC phase is independently reversible and leaves something behind even if the studio is
@@ -788,7 +788,7 @@ if a phase leaves nothing behind when cancelled, it is scoped wrong.
 ## 12. Open questions
 
 - **What would graduate this from PoC?** §1.1 names the question the PoC answers, but not the bar.
-  A domain expert reaching a staff-admittable vertical *once* is an anecdote; some number of times,
+  A domain expert reaching a staff-admittable app *once* is an anecdote; some number of times,
   against some class of domain, is evidence. Set the bar before phase 4, or the PoC will be judged
   on enthusiasm.
 - **Where does it live?** A separate `apps/builder` Worker behind the staff roster keeps container
@@ -798,14 +798,14 @@ if a phase leaves nothing behind when cancelled, it is scoped wrong.
   and the coupling is permanent.
 - **§6's three options** — which one, *if* it graduates. Product decision; blocks phase 6. The PoC
   runs on option 1 by construction and should report on whether option 2 looks reachable.
-- **Who maintains a generated vertical as the engines move?** (§10, last limit.) Platform-driven
+- **Who maintains a generated app as the published modules move?** (§10, last limit.) Platform-driven
   regeneration verified by the ledger, pinned-forever-and-bit-rot, or a paid maintenance tier —
   each implies a different business, so this is not only an engineering question.
 - **Does the ledger survive a rewrite?** If turn 40 restructures the module, ledger cases written
   against turn 6's operation names break as *tests*, not as *behaviour*. Cases probably need to
   bind to the spec's vocabulary rather than to function signatures; unproven.
 - **Exit.** A customer's business runs on generated code. The repo being theirs is most of the
-  answer and is why git is the source of truth (§2), but the engines are AGPL + commercial and the
+  answer and is why git is the source of truth (§2), but the published modules are AGPL + commercial and the
   studio should say so at signup rather than at churn.
 - **Repo ownership.** Does the studio create a repo in the customer's GitHub org (App needs
   `administration: write`), or in a platform org with a transfer path? Affects offboarding (K-21:
@@ -829,7 +829,7 @@ provenance; the log is authoritative.
   §6 answer at that scale.** No marketing surface, no dashboard entry, staff roster only; the
   competent-reviewer problem is solved by construction because every user is staff. Rationale: the
   local loop already serves engineers, so the only hypothesis worth testing is whether a
-  *non-engineer domain expert* can reach a staff-admittable vertical — which is simultaneously the
+  *non-engineer domain expert* can reach a staff-admittable app — which is simultaneously the
   internal workflow and the product question, testable against our own operator work rather than a
   paying customer. Offering it outside the staff roster is a separate decision that re-opens §6,
   not a deploy.
@@ -857,16 +857,16 @@ provenance; the log is authoritative.
   golden-file gates that already exist (`lint:permissions`, `lint:api`, boundary-lint, migration
   replay) and the user's own accepted behaviours. This is also what makes the *chat* interface
   load-bearing rather than cosmetic: a terminal loop discards the acceptance signal, and the
-  ledger is the only artifact that could later make an automated engine-upgrade checkable.
+  ledger is the only artifact that could later make an automated module-upgrade checkable.
 - **D-51 — The generator itself is regression-tested against frozen concept fixtures (`evals/`).**
   Any change to the skills, the model, the effort level or the harness runs N stored concepts and
   compares structural outcomes. Rationale: the skills are the product, so a prompt edit is a
   fleet-wide behaviour change with no reviewable diff — this is what `packages/contract-tests` is
-  for adapters, applied to the thing that writes every future vertical.
+  for adapters, applied to the thing that writes every future app.
 - **Historical D-52 proposal (recorded as D-53), superseded by D-66.** GitHub and
   Cloudflare Artifacts are the source backends; R2 Git bundles and existing builder projects
   have no preservation requirement. See §4.5–4.6 for the implementation.
-- **D-53 — The generated vertical is the customer's code; the studio is a tool, not the author.**
+- **D-53 — The generated app is the customer's code; the studio is a tool, not the author.**
   Export is available from day one rather than at offboarding, we hold the repo as custodian by
   arrangement (D-52), the model provider is a disclosed subprocessor the tenant may constrain, and
   ownership is never offered as an answer to §6. Rationale: the honest description of the product
@@ -880,11 +880,11 @@ provenance; the log is authoritative.
   access ("read `demos/callout/…`"), a deploy CLI, and curl — all unreachable or denied in the
   project-rooted sandbox — and they duplicate the system prompt's module rules, so every turn
   billed the same rules twice and pointed the model at files it cannot read. The distilled pair
-  carries the engine coverage map + concept template (interview phase) and inline code shapes
+  carries the module coverage map + concept template (interview phase) and inline code shapes
   replacing the unreachable reference files (build phase), at roughly a third of the size.
   Consequence accepted: a second document to keep in sync when platform surfaces change — the
   studio's files say so in their header, and `evals/` (D-51) is the mechanism that catches a
-  drifted skill producing a vertical that no longer passes the gates.
+  drifted skill producing an app that no longer passes the gates.
 - **D-55 — Which skills ride a turn is decided by a phase ladder derived from workspace facts,
   and prefix content changes only at phase boundaries.** Three phases — interview (no
   `spec/concept.md`), scaffold (no `src/module.ts` yet), iterate — gate a skill manifest
@@ -923,7 +923,7 @@ Supersedes "multi-tenant studio sessions" in §1's out-of-scope list. The studio
 
 Follow-ups this creates: per-team metering scopes (retiring the fixed studio node,
 src/metering.ts), the plan entitlement + a `builder:use` dashboard role key, and eager
-vertical registration so a project surfaces in the dashboard's Deployments view.
+app registration so a project surfaces in the dashboard's Deployments view.
 
 ## 15. Addendum — the studio entitlement (2026-08-15)
 

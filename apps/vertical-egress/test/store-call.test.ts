@@ -14,12 +14,13 @@ function storeCall(
   invoke: NonNullable<Env['STORE_CALLS']>['invoke'],
   call: object = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read' },
   headers: Record<string, string> = {},
+  policy: Partial<NonNullable<Env['OUTBOUND_POLICY']>> = {},
 ): Promise<Response> {
   const env: Env = {
     ROUTER: { fetch: async () => new Response('routed') } as unknown as Fetcher,
     PLATFORM_BASE_DOMAINS: 'substrat.run',
     PLATFORM_CP_URL: 'https://console.substrat.net',
-    OUTBOUND_POLICY: { slug: 'docs', tenant: '01JTESTATTACHTENANT000000A', hosts: [], scope: SCOPE },
+    OUTBOUND_POLICY: { slug: 'docs', tenant: '01JTESTATTACHTENANT000000A', hosts: [], scope: SCOPE, ...policy },
     STORE_CALLS: { invoke },
   };
   return worker.fetch(
@@ -58,6 +59,14 @@ describe('a store call through egress', () => {
       const older = await storeCall(async () => ({ ok: false, status, message: 'm', ...(sent ? { code: sent } : {}) }));
       expect(await older.json()).toEqual({ error: { code, status, body: 'm' } });
     }
+  });
+
+  it("passes the router the dispatch's deployment, for the ask whether the proof is live (B5), and null for a router that sets none", async () => {
+    const seen: unknown[] = [];
+    const invoke = async (caller: unknown) => (seen.push((caller as { deploymentRef?: unknown }).deploymentRef), { ok: true as const, status: 200, body: { result: 1 } });
+    await storeCall(invoke, undefined, {}, { deploymentRef: 'docs-01jversion' });
+    await storeCall(invoke);
+    expect(seen).toEqual(['docs-01jversion', null]);
   });
 
   it('refuses a reserved operation itself, with its rule code, before the router', async () => {

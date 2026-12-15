@@ -45,6 +45,7 @@ import { Page } from '../components/layout';
 import { OverlayChips } from '../components/OverlayChips';
 import { AppFilter, PageHead } from '../components/ObsControls';
 import { AppSchedules } from './AppSchedules';
+import { PublicReadsCard } from './PublicReadsCard';
 
 /**
  * Pulse (#1767): every app on one clock. The design's one-clock card — each row a name,
@@ -453,6 +454,8 @@ export function Pulse({
           <Lines oneApp={oneApp} pills={pills} pushes={pushes} window={window} migrations={(shown.overlays?.markers ?? []).filter((m) => m.kind === 'migration')} brush={brush} />
         </div>
       </div>
+
+      <PublicReadsCard teamId={teamId} hours={hours} window={requestWindow} nonce={nonce} />
 
       {oneApp && !!overlays?.incompleteSources?.length && <Footnote>Partial change history: {overlays.incompleteSources.join(', ')}. Older records may be omitted.</Footnote>}
       {oneApp && overlayError && <Footnote>Change overlays are unavailable. Traffic is still shown.</Footnote>}

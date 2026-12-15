@@ -1,15 +1,15 @@
 ---
-description: "Calling the invites engine from your own operations, delivering the invitation yourself — the engine sends nothing — and a worked example of the join flow, with what not to do."
+description: "Calling the invites module from your own operations, delivering the invitation yourself — the module sends nothing — and a worked example of the join flow, with what not to do."
 ---
 
 # Invites: composing & extending
 
-## From a vertical
+## From an app
 
-The engine exports its entity registry as `invitesEntities`; pass it to your
+The module exports its entity registry as `invitesEntities`; pass it to your
 `defineOperations(entities, PERMISSIONS, [invitesEntities])` so an operation that narrows
-to, or emits about, an invitation names the engine's entity rather than retyping it (see
-[Composing engines](/concepts/model#composing-engines)).
+to, or emits about, an invitation names the module's entity rather than retyping it (see
+[Composing modules](/concepts/model#composing-engines)).
 
 Call the exported in-scope functions inside your own operation, in the same
 transaction, having checked your own permission first:
@@ -28,12 +28,12 @@ const inviteColleagueOp: OperationHandler<{ email: string }, { id: string }> =
   };
 ```
 
-The engine never decides who may invite, what a role means, or how the invitation
-reaches the recipient. Those are the vertical's.
+The module never decides who may invite, what a role means, or how the invitation
+reaches the recipient. Those are the app's.
 
 ## Delivering the invitation
 
-The engine records that an invitation exists; it does not send email. That is
+The module records that an invitation exists; it does not send email. That is
 deliberate — delivery is an effect on the outside world, so it belongs in a connector,
 not in module code (which cannot reach the network at all).
 
@@ -43,21 +43,21 @@ which keeps the address out of the spine.
 
 ## A worked example
 
-The shape a vertical takes around it: compose `sendInvite` inside your own
+The shape an app takes around it: compose `sendInvite` inside your own
 `<vertical>/invite-<person>` operation, keep the invitee's name and party ref in your own
 table keyed by the invitation id, and create your membership row from a consumer on
-`invites.accepted`. No demo in the repo composes this engine today — the racket-club demo
-that did was removed — so the engine's own suite (`engines/invites/test/`) is the working
+`invites.accepted`. No demo in the repo composes this module today — the racket-club demo
+that did was removed — so the module's own suite (`engines/invites/test/`) is the working
 reference for each call.
 
 ## Extending it
 
-**Extra states** belong in your vertical as substates, not as forks of the machine.
-The engine's four states are about *whether the offer stands*; anything about your
+**Extra states** belong in your app as substates, not as forks of the machine.
+The module's four states are about *whether the offer stands*; anything about your
 onboarding flow is yours.
 
 **Extra data** on an invitation goes in your own table keyed by the invitation id. The
-engine's table is private, as every module's is.
+module's table is private, as every module's is.
 
 ## What not to do
 

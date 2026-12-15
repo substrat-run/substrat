@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   entityRef,
   objectRef,
+  offerSpec,
   peerSpec,
   permissionKey,
   principalId,
@@ -10,10 +11,11 @@ import {
   type CheckSubject,
   type Coverage,
   type Decision,
+  type EntityRef,
   type Node,
   type PermissionKey,
 } from '@substrat-run/contracts';
-import { boundToPeerDeclarations, collectPeers, ulid, type PeerDeclarations, type PermissionChecker } from '../src/index.js';
+import { boundToPeerDeclarations, collectOffers, collectPeers, ulid, type PeerDeclarations, type PermissionChecker } from '../src/index.js';
 import type { GrantedEntitiesPage } from '../src/grant-scoped-read.js';
 import * as kernelIndex from '../src/index.js';
 import { createTupleEvaluator, grantedEntitiesForContext, type PermissionTupleRow, type ScopeTupleReader } from '../src/permission-eval.js';
@@ -167,6 +169,30 @@ describe('#2263 boundToPeerDeclarations', () => {
     }
   });
 
+  it('a person question (D-96) holds the person offer’s keys for its call, from no tuple, and enumerates nothing', async () => {
+    const asks: CheckSubject = { kind: 'vertical', id: VERTICALS[1]!, scope: peerScope, asks: 'person' };
+    // Every key held as tuples, so anything the inner checker answered would show.
+    const inner = scripted(new Map([[refOf(asks), new Set<string>(KEYS)]]));
+    const [READ, WRITE] = [KEYS[0]!, KEYS[1]!];
+    const bounded = boundToPeerDeclarations(inner, () => new Map(), undefined, () => new Set([READ]));
+    expect(await bounded.check(asks, READ, node)).toEqual({
+      allowed: true,
+      proof: [{ subject: objectRef.parse(`vertical:${asks.id}`), relation: 'asks-person', object: objectRef.parse(`scope:${node.scopeId}`) }],
+    });
+    expect(await bounded.check(asks, WRITE, node)).toEqual({ allowed: false, checked: WRITE, node });
+    expect(await bounded.covers(asks, [READ, WRITE], node)).toEqual({ covered: false, missing: [WRITE] });
+    expect(await bounded.holdings!(asks, node)).toEqual({ permissions: [READ], roles: [], granted: [], narrowed: [] });
+    expect(await bounded.grantedEntities!(asks, READ, node, 'note', async () => true)).toEqual({ kind: 'ids', ids: [], nextCursor: null });
+    // Nor through the context's read, whose node-wide check would otherwise answer `all`.
+    const runCheck = (p: PermissionKey, e?: EntityRef) => bounded.check(asks, p, node, e);
+    expect(await grantedEntitiesForContext(bounded, asks, READ, node, 'note', undefined, runCheck, undefined, true)).toEqual({ kind: 'ids', ids: [], nextCursor: null });
+    expect(inner.calls).toEqual([]);
+    // No offer to read, or one that throws: nothing.
+    for (const keys of [undefined, () => { throw new Error('unreadable'); }]) {
+      expect((await boundToPeerDeclarations(inner, () => new Map(), undefined, keys).check(asks, READ, node)).allowed).toBe(false);
+    }
+  });
+
   it('keeps an absent optional method absent, so a caller still sees an incomplete checker', () => {
     const bare: PermissionChecker = { check: async (_s, p, n) => ({ allowed: false, checked: p, node: n }), covers: async () => ({ covered: true, missing: [] }) };
     const bounded = boundToPeerDeclarations(bare, () => new Map());
@@ -203,6 +229,31 @@ describe('#2263 boundToPeerDeclarations', () => {
     // A key declared again is held again, through the tuple the inner checker still holds.
     running = collectPeers([{ peers: [peerSpec.parse({ vertical: peer.id, operations: [], permissions: ['a:read', 'a:write'] })] }]);
     expect((await bounded.check(peer, WRITE, node)).allowed).toBe(true);
+  });
+
+  it('app contracts step 5: a bound install holds the keys its live markers open on that scope, and nothing once unbound', async () => {
+    const bound: CheckSubject = { kind: 'vertical', id: 'acme/notes', scope: peerScope };
+    const READ = permissionKey.parse('a:read');
+    // What the scope's markers bind this install for, read per check as the adapters read their tuples.
+    let opened: ReadonlySet<string> = new Set(['a:read']);
+    const asked: unknown[] = [];
+    const inner = scripted(new Map([[refOf(bound), new Set<string>(['a:read', 'a:write'])]]));
+    const bounded = boundToPeerDeclarations(inner, () => new Map(), (caller, at) => {
+      asked.push([caller, at.scopeId]);
+      return opened;
+    });
+    expect((await bounded.check(bound, READ, node)).allowed).toBe(true);
+    expect(asked).toEqual([[{ vertical: 'acme/notes', scope: peerScope }, node.scopeId]]);
+    // Held only what a binding opens, whatever else the tuples say.
+    expect((await bounded.check(bound, permissionKey.parse('a:write'), node)).allowed).toBe(false);
+    // Unbound (the marker tombstoned) or the offer narrowed: the seated tuple is inert.
+    opened = new Set();
+    expect((await bounded.check(bound, READ, node)).allowed).toBe(false);
+    // A reader that throws holds nothing beyond the peer declaration.
+    const throwing = boundToPeerDeclarations(inner, () => new Map(), () => {
+      throw new Error('unreadable');
+    });
+    expect((await throwing.check(bound, READ, node)).allowed).toBe(false);
   });
 
   it('a covers answer keeps the order the keys were asked in', async () => {

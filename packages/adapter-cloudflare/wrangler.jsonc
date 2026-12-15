@@ -6,7 +6,15 @@
   // (control-plane-api/src/wfp.ts); here it is a var so version-stamp.test.ts can
   // assert every emitted outbox row carries it. Env is script-wide, so the
   // NULL-when-unconfigured half lives in adapter-sqlite's twin test instead.
-  "vars": { "SUBSTRAT_VERSION_ID": "01JTESTVRSN0000000000000AA" },
+  // D-85: the pass-record switch, on for the container-pass contract suite (contract-data.test.ts).
+  // Only a container-placed pass opens a record, so no other suite meets it.
+  // Process v1: the resume switch, on for the process contract suite (contract-switch.test.ts), whose
+  // fixture is the only one that declares a process; adapter-sqlite's runs it on the same way.
+  "vars": {
+    "SUBSTRAT_VERSION_ID": "01JTESTVRSN0000000000000AA",
+    "SUBSTRAT_PASS_RECORDS": "on",
+    "SUBSTRAT_PROCESS_RESUME": "on"
+  },
   // #2498: a real R2 bucket, so a streamed upload meets R2's own known-length rule —
   // attachment-stream.test.ts. Every other suite fakes the bucket at its interface.
   "r2_buckets": [{ "binding": "STREAM_BUCKET", "bucket_name": "substrat-stream-test" }],
@@ -50,6 +58,8 @@
       { "name": "LIVE_SCOPE", "class_name": "LiveScopeDO" },
       // #3466: the same class behind its listed RPC surface.
       { "name": "LISTED_LIVE_SCOPE", "class_name": "ListedLiveScopeDO" },
+      // #4361 row 6: the contract-test scope with signals for reads on — read-signals.test.ts.
+      { "name": "SIGNALS_SCOPE", "class_name": "SignalsScopeDO" },
       // #2055: a scope class whose one module's consumer can be held mid-handler.
       { "name": "CAUSED_BY_SCOPE", "class_name": "CausedByScopeDO" },
       // #1705: the cross-vertical suite's two deployments, one class per vertical, over a
@@ -115,6 +125,9 @@
       // #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts.
       { "name": "PURGE_DUE_SCOPE", "class_name": "PurgeDueScopeDO" },
       { "name": "PURGE_DUE_SWEEPER", "class_name": "PurgeDueSweeperDO" },
+      // K-69: scopes whose ordinary schedules run from their own alarm too — cadence-due.test.ts.
+      { "name": "CADENCE_DUE_SCOPE", "class_name": "CadenceDueScopeDO" },
+      { "name": "CADENCE_DUE_SWEEPER", "class_name": "CadenceDueSweeperDO" },
       // #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts.
       { "name": "SCOPE_TYPES_SCOPE", "class_name": "ScopeTypesScopeDO" },
       // K-74: scopes that hand off to a delivery broker, the brokers, and scopes with none bound —
@@ -144,6 +157,7 @@
       // the supplied class, forwarding to the broker `defineScopeDO` registered, and its scopes.
       { "name": "SHADOW_BROKER_SCOPE", "class_name": "ShadowBrokerScopeDO" },
       { "name": "SHADOW_DELIVERY_BROKER", "class_name": "ShadowDeliveryBrokerDO" },
+      { "name": "RELAY_BOUND_BROKER", "class_name": "RelayBoundBrokerDO" },
       { "name": "SUPPLIED_BROKER_SCOPE", "class_name": "SuppliedBrokerScopeDO" },
       { "name": "SUPPLIED_DELIVERY_BROKER", "class_name": "SuppliedDeliveryBrokerDO" },
       // #3704: scopes whose version the test moves, handing off to the shadow broker above.
@@ -161,7 +175,9 @@
       // K-68 step 3b: the directory with the dual-write on — directory-mirror.test.ts.
       { "name": "MIRROR_CONTROL_PLANE", "class_name": "MirrorControlPlaneDO" },
       // K-68 step 3c: the directory with the dual-write and its backfill on — directory-backfill.test.ts.
-      { "name": "BACKFILL_CONTROL_PLANE", "class_name": "BackfillControlPlaneDO" }
+      { "name": "BACKFILL_CONTROL_PLANE", "class_name": "BackfillControlPlaneDO" },
+      // K-68 step 3e: the same, with the registry deciding each flip — directory-cutover-authority.test.ts.
+      { "name": "REGISTRY_CUTOVER_CONTROL_PLANE", "class_name": "RegistryCutoverControlPlaneDO" }
     ]
   },
   "migrations": [
@@ -349,6 +365,22 @@
     {
       "tag": "v45",
       "new_sqlite_classes": ["ListedControlPlaneDO"]
+    },
+    {
+      "tag": "v46",
+      "new_sqlite_classes": ["RegistryCutoverControlPlaneDO"]
+    },
+    {
+      "tag": "v47",
+      "new_sqlite_classes": ["RelayBoundBrokerDO"]
+    },
+    {
+      "tag": "v48",
+      "new_sqlite_classes": ["CadenceDueScopeDO", "CadenceDueSweeperDO"]
+    },
+    {
+      "tag": "v49",
+      "new_sqlite_classes": ["SignalsScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

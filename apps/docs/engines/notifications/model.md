@@ -54,6 +54,6 @@ intents. The delivery ledger contains no address or rendered message.
   the platform's send-intent id, and show a `reason` only for a skipped delivery (muted, no
   address, held for a digest, or set aside as unreadable). The platform's outcome code on a refused or dead-lettered send is
   left to whoever reads the whole log.
-- **An address never rides an event.** It lives on the engine's recipient row, which a subject
+- **An address never rides an event.** It lives on the module's recipient row, which a subject
   erasure deletes. The same erasure cancels a send that is still held.
 

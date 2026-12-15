@@ -142,7 +142,7 @@ type AdminRow = Awaited<ReturnType<HostAdmin['auditLog']>>[number];
  * The first row, newest first, that `match` accepts, reading at most `max` rows of `action`, and
  * stopping early once `stop` says the rest are too old. A log that cannot be read refuses (503).
  */
-async function newestAdminRow<T>(input: {
+export async function newestAdminRow<T>(input: {
   admin: HostAdmin;
   actor: PlatformActorId;
   action: AdminRow['action'] | AdminRow['action'][];
@@ -705,13 +705,6 @@ export interface StoreDriverRolloutDeps {
   perRequest?: number;
   /** For a test: fewer verticals walked per request than {@link ROLLOUT_WALKS_PER_REQUEST}. */
   perRequestWalks?: number;
-  /**
-   * The first-rollout attestation gate (approval RFC §5 step 5). `'enforce'`: a driver's first
-   * rollout, while no release of it has reached good, is refused until a person has attested, under
-   * this registration, that the deploy registering it has finished
-   * ({@link findStoreDriverDeployAttestation}). Absent ⇒ not judged (the default).
-   */
-  deployAttestation?: 'enforce';
   /** For a test: fewer audit rows read than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
   attestationScan?: number;
 }
@@ -764,12 +757,12 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
   const driver = registration.driver;
   const holder = ulid();
   if (!(await admin.holdStoreDriver(actor, { driver, holder, mode: 'exclusive', ttlMs: ROLLOUT_HOLD_TTL_MS }))) {
-    throw new ControlPlaneError(409, `driver '${driver}' is being rolled out or a vertical declaring it is being pushed; try again shortly`);
+    throw new ControlPlaneError(409, `driver '${driver}' is being rolled out or an app declaring it is being pushed; try again shortly`);
   }
   try {
-    // Written on every rollout's audit rows, whether or not the gate is on, so turning it on later
-    // can tell which registration the current release was moved under. Taken after the hold, so
-    // nothing comes between a request and its claim on the driver.
+    // Written on every rollout's and rollback's audit rows, so the attestation gate can tell which
+    // registration the current release was moved under. Taken after the hold, so nothing comes
+    // between a request and its claim on the driver.
     const registrationDigest = await storeDriverRegistrationDigest(registration);
     if (!(await admin.getStoreDriverRelease(actor, driver, sha256))) {
       throw new ControlPlaneError(404, `release ${sha256} of '${driver}' is not stored`);
@@ -780,9 +773,12 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
       throw new ControlPlaneError(422, `release ${sha256} of '${driver}' has no live approval; a person approves it first`);
     }
     const { current, rollouts } = await admin.storeDriverState(actor, driver);
-    // Judged under the hold, so a rollout another request made good before it is seen. A rollback
-    // is not judged: it is the way back, and an owner question (approval RFC §5 step 5).
-    if (deps.deployAttestation === 'enforce' && deps.action === 'rollout') {
+    // The first-rollout attestation gate (approval RFC §5 step 5), on every control plane: a driver's
+    // first rollout, and one after a deploy changed its registration, waits for a person's attestation
+    // (`storeDriverDeployVerdict`). Judged under the hold, so a rollout another request made good
+    // before it is seen. A rollback is not judged, by the owner's decision of 2026-12-06: it is the way
+    // back, revoking the approval is what stops a release, and its audit rows record the digest.
+    if (deps.action === 'rollout') {
       await assertStoreDriverDeployAttested({
         admin,
         actor,
@@ -856,7 +852,7 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
         seq: row.seq,
         holder,
         state: 'paused',
-        detail: `this request walked ${reached.length} and moved ${moved.length}; ${remaining} vertical(s) not walked yet: post the same ${deps.action} again`,
+        detail: `this request walked ${reached.length} and moved ${moved.length}; ${remaining} app(s) not walked yet: post the same ${deps.action} again`,
         walked: reached,
         registrationDigest,
       });
@@ -871,8 +867,8 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
 /** The verticals an attempt reached, for a refusal: earlier requests' count, then this one's names. */
 const reachedText = (before: number, reached: readonly StoreDriverRolloutTarget[]) => {
   const names = reached.map((t) => t.vertical).join(', ');
-  if (before === 0) return names || 'no vertical';
-  return `${before} vertical(s) earlier requests of this attempt walked${names ? ` and ${names}` : ''}`;
+  if (before === 0) return names || 'no app';
+  return `${before} app(s) earlier requests of this attempt walked${names ? ` and ${names}` : ''}`;
 };
 
 /**
@@ -891,7 +887,7 @@ async function restore(
 ): Promise<{ state: 'failed' | 'diverged'; text: string }> {
   const from = row.fromSha256;
   const all = reachedText(before, reached);
-  if (before + reached.length === 0) return { state: 'failed', text: 'No vertical moved.' };
+  if (before + reached.length === 0) return { state: 'failed', text: 'No app moved.' };
   if (from === null) {
     return { state: 'diverged', text: `There is no earlier release to return to; ${all} may run ${deps.sha256}.` };
   }
@@ -913,7 +909,7 @@ async function restore(
   if (before + reached.length > max) {
     return {
       state: 'diverged',
-      text: `The attempt reached ${before + reached.length} verticals, more than one request returns (${max}), so none was returned and they may run ${deps.sha256}: post a rollback, which converges every script on ${from} over as many requests as it takes.`,
+      text: `The attempt reached ${before + reached.length} apps, more than one request returns (${max}), so none was returned and they may run ${deps.sha256}: post a rollback, which converges every script on ${from} over as many requests as it takes.`,
     };
   }
   const earlier = before === 0 ? [] : (await deps.admin.storeDriverRolloutWalked(deps.actor, { driver: row.driver, seq: row.seq, limit: max })).verticals;

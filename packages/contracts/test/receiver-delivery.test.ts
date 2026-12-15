@@ -20,7 +20,7 @@ describe('a subscription’s receiver policy (K-74)', () => {
     const delivery = { attempts: 3, backoff: { initialMs: 5_000, multiplier: 2, maxMs: 60_000 }, jitter: 0, ordered: true };
     expect(moduleManifest.parse(manifest([imported(delivery)])).events.consumes[0]!.delivery).toEqual(delivery);
     expect(() => moduleManifest.parse(manifest([{ type: 'crm.a', schemaVersion: 1, delivery: { attempts: 3 } }]))).toThrow(
-      /consumes in its own scope — only a subscription to another vertical \(`from`\)/,
+      /consumes in its own scope — only a subscription to another app \(`from`\)/,
     );
   });
 

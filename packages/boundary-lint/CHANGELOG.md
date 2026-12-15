@@ -1,5 +1,23 @@
 # @substrat-run/boundary-lint
 
+## 0.11.0
+
+### Minor Changes
+
+- f700a10: R14: an app's pages call its own API through the generated client. A hand-written `fetch`, `WebSocket` or `EventSource` to `/api…` is refused in an app that declares `substrat.client` and a warning elsewhere; a reasoned `boundary-lint-allow R14` block opts a call out (D-95). `substrat push` reports the warning and pushes.
+
+## 0.10.5
+
+### Patch Changes
+
+- 0e2dbbe: `boundary-lint` and `substrat push` let an app's own connector file (`substrat.connectors`) call the `fetch` its context hands it; the global `fetch` there, and any `fetch` in module code, are still refused
+
+## 0.10.4
+
+### Patch Changes
+
+- 415e795: What a builder's tools write and say uses app and published module instead of vertical and engine (D-75): the `PERMISSIONS.md` text and the generated entry's and client's comments, `model-emit`'s refusals, `boundary-lint`'s rule messages, and the bump classifier's labels. The classifier reads a `PERMISSIONS.md` written in the earlier words as the same surface, so regenerating one ranks as prose only.
+
 ## 0.10.3
 
 ### Patch Changes

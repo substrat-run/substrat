@@ -22,7 +22,8 @@ const LENGTH = /^\d{1,15}$/;
 /** `bytes <first>-<last>/<complete-length or *>`, RFC 9110 §14.4. */
 const CONTENT_RANGE = /^bytes\s+(\d{1,15})-(\d{1,15})\/(?:\d{1,15}|\*)$/i;
 
-const lengthOf = (value: string | null): number | null => (value !== null && LENGTH.test(value.trim()) ? Number(value.trim()) : null);
+/** A `Content-Length` value as a number of bytes, or `null` when it is not one the router can read. */
+export const lengthOf = (value: string | null): number | null => (value !== null && LENGTH.test(value.trim()) ? Number(value.trim()) : null);
 
 /**
  * The size of `response`, answered to `request`.

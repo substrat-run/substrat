@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCfObservabilityReader } from '../src/cf-observability.js';
 import { readFieldCoverage } from '../src/field-coverage-read.js';
+import { wireCutoverTally } from '../src/wire-down-channel.js';
 
 // The real read, watched: what the field-coverage read hands its tally.
 vi.mock('../src/field-coverage-read.js', async (importOriginal) => {
@@ -433,5 +434,154 @@ describe('a page is as full as it would be without the wire line', () => {
       expect(queries).toHaveLength(2);
       expect(queries[1]!.timeframe.to).toBe(now - 5_000 + 1);
     });
+  });
+});
+
+describe('the per-deployment counts (K-58, #3373): the entry’s wire lines by script beside the router’s dispatches to it', () => {
+  type Leaf = { key: string; operation: string; value: unknown };
+  type Filter = Leaf | { kind: 'group'; filterCombination: string; filters: Filter[] };
+  const leaves = (filters: Filter[]): Leaf[] => filters.flatMap((f) => ('kind' in f ? leaves(f.filters) : [f]));
+
+  it('asks for the scripts named alone, trusts only the router’s own lines, and answers a row per script', async () => {
+    const bodies: Array<{ parameters: { filters: Filter[]; groupBys: Array<{ value: string }> } }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        const body = JSON.parse(init.body) as (typeof bodies)[number];
+        bodies.push(body);
+        const isWire = leaves(body.parameters.filters).some((l) => l.key === 'substrat' && l.value === 'wire');
+        const by = body.parameters.groupBys[0]!.value;
+        const data = (isWire ? [['acme-a', 7]] : [['acme-a', 7], ['acme-b', 3]]).map(([value, n]) => ({ value: n, groups: [{ key: by, value }] }));
+        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series: [{ time: '2026-10-01T00:00:00.000Z', data }] }] } }), { status: 200 });
+      }),
+    );
+    const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 't' });
+    const answer = await reader.wireDeploymentCounts!({ since: '2026-10-01T00:00:00.000Z', until: '2026-10-08T00:00:00.000Z', deploymentRefs: ['acme-a', 'acme-b', 'acme-c'] });
+    expect(answer).toEqual({
+      since: '2026-10-01T00:00:00.000Z',
+      until: '2026-10-08T00:00:00.000Z',
+      rows: [
+        { deploymentRef: 'acme-a', routed: 7, judged: 7 },
+        { deploymentRef: 'acme-b', routed: 3, judged: 0 },
+        { deploymentRef: 'acme-c', routed: 0, judged: 0 },
+      ],
+      sampled: false,
+      complete: true,
+    });
+    expect(bodies).toHaveLength(2);
+    const isWire = (b: (typeof bodies)[number]) => leaves(b.parameters.filters).some((l) => l.key === 'substrat' && l.value === 'wire');
+    const [wire, router] = [bodies.find(isWire), bodies.find((b) => !isWire(b))];
+    // The entry's lines, by the script that wrote them, for the scripts named.
+    expect(wire!.parameters.groupBys).toEqual([{ type: 'string', value: '$metadata.service' }]);
+    expect(leaves(wire!.parameters.filters).filter((l) => l.key === '$metadata.service').map((l) => l.value)).toEqual(['acme-a', 'acme-b', 'acme-c']);
+    // The router's request lines, from its own scripts only, by the deployment they name.
+    expect(router!.parameters.groupBys).toEqual([{ type: 'string', value: 'deploymentRef' }]);
+    const r = leaves(router!.parameters.filters);
+    expect(r.filter((l) => l.key === '$metadata.service').map((l) => l.value)).toEqual(['substrat-router', 'substrat-router-test']);
+    expect(r.filter((l) => l.key === 'deploymentRef').map((l) => l.value)).toEqual(['acme-a', 'acme-b', 'acme-c']);
+    expect(r).toContainEqual(expect.objectContaining({ key: 'router', value: 'request' }));
+  });
+});
+
+describe('the cutover counts (RFC wire-signing §8): every line is counted, whatever its null fields', () => {
+  /** A week of `wire` lines as two scripts' entries write them: an accepted line carries no reason and no fault. */
+  const LINES = [
+    ...Array.from({ length: 5 }, () => ({ outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid' })),
+    ...Array.from({ length: 3 }, () => ({ outcome: 'legacy-accepted', reason: 'missing', fault: null, legacy: 'valid' })),
+    ...Array.from({ length: 2 }, () => ({ outcome: 'refused', reason: 'missing', fault: null, legacy: 'absent' })),
+    { outcome: 'refused', reason: 'signature', fault: null, legacy: 'invalid' },
+    { outcome: 'fault', reason: null, fault: 'no-nonce-store', legacy: 'valid' },
+  ].map((line) => ({ '$metadata.service': 'acme-a', versionId: 'v1', ...line }));
+  LINES.push(...Array.from({ length: 4 }, () => ({ '$metadata.service': 'acme-b', versionId: 'v2', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid' })));
+
+  // Production read no line of any kind in a week its entries wrote thousands, grouped by all four
+  // fields: a group-by over a field that is null on a line leaves the line out. Both behaviours a
+  // backend may have are held, so the count does not rest on which one Cloudflare's is.
+  it.each([
+    ['leaves out a line whose group-by field is null', true],
+    ['answers a null field as a group of its own', false],
+  ])('a backend that %s: the same tally', async (_, dropsNull) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        const keys = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }> } }).parameters.groupBys.map((g) => g.value);
+        const groups = new Map<string, { groups: Array<{ key: string; value: string | null }>; value: number }>();
+        for (const line of LINES) {
+          const values = keys.map((key) => ({ key, value: (line as Record<string, string | null>)[key] ?? null }));
+          if (dropsNull && values.some((v) => v.value === null)) continue;
+          const id = JSON.stringify(values);
+          groups.set(id, { groups: values, value: (groups.get(id)?.value ?? 0) + 1 });
+        }
+        const series = [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }];
+        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series }] } }), { status: 200 });
+      }),
+    );
+    const counts = await createCfObservabilityReader({ accountId: 'acct', apiToken: 't' }).wireCounts!({
+      since: '2026-12-02T00:00:00.000Z',
+      until: '2026-12-09T00:00:00.000Z',
+    });
+    expect(wireCutoverTally(counts.rows.filter((r) => r.deploymentRef === 'acme-b' && r.versionId === 'v2'))).toMatchObject({ signedAccepted: 4, refused: 0, fault: 0 });
+    expect(wireCutoverTally(counts.rows.filter((r) => r.deploymentRef === 'acme-a' && r.versionId === 'v1'))).toEqual({ signedAccepted: 5, legacyAccepted: 3, dualMismatch: 0, fault: 1, refused: 4, noise: 2, unknown: 0 });
+    expect(counts).toMatchObject({ sampled: false, complete: true });
+  });
+});
+
+describe('the up-call counts (K-58 step 7, W3): per script and path, and what named no script', () => {
+  const service = 'substrat-control-plane';
+  const call = (deploymentRef: string | null, path: string, extra: Record<string, string> = {}) => ({
+    substrat: 'up-call',
+    admitted: 'credential',
+    origin: 'public',
+    '$metadata.service': service,
+    deploymentRef,
+    path,
+    ...extra,
+  });
+  const LINES = [
+    ...Array.from({ length: 3 }, () => call('dep-a', '/internal/drain-scope')),
+    call('dep-a', '/internal/email/send'),
+    call('dep-b', '/internal/drain-scope'),
+    // Named no serving script: counted fleet-wide, never on a page.
+    call(null, '/internal/drain-scope'),
+    call(null, '/internal/connections/upsert'),
+    // Not on the credential from an app: the platform's own kick, Q10's value, an app's own log line.
+    call(null, '/internal/drain-scope', { origin: 'binding' }),
+    call('dep-a', '/internal/drain-scope', { admitted: 'per-deployment' }),
+    call('dep-a', '/internal/drain-scope', { '$metadata.service': 'some-app-script' }),
+  ];
+  type Filter = { key: string; value: string } | { kind: 'group'; filterCombination: 'or' | 'and'; filters: Filter[] };
+  const matches = (line: Record<string, unknown>, f: Filter): boolean =>
+    'kind' in f ? (f.filterCombination === 'or' ? f.filters.some((g) => matches(line, g)) : f.filters.every((g) => matches(line, g))) : line[f.key] === f.value;
+
+  it.each([
+    ['leaves out a line whose group-by field is null', true],
+    ['answers a null field as a group of its own', false],
+  ])('a backend that %s: the same counts', async (_, dropsNull) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        const { groupBys, filters } = (JSON.parse(init.body) as { parameters: { groupBys: Array<{ value: string }>; filters: Filter[] } }).parameters;
+        const groups = new Map<string, { groups: Array<{ key: string; value: string | null }>; value: number }>();
+        for (const line of LINES) {
+          if (!filters.every((f) => matches(line, f))) continue;
+          const values = groupBys.map(({ value: key }) => ({ key, value: (line as Record<string, string | null>)[key] ?? null }));
+          if (dropsNull && values.some((v) => v.value === null)) continue;
+          const id = JSON.stringify(values);
+          groups.set(id, { groups: values, value: (groups.get(id)?.value ?? 0) + 1 });
+        }
+        const series = [{ time: '2026-12-02T00:00:00.000Z', data: [...groups.values()] }];
+        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series }] } }), { status: 200 });
+      }),
+    );
+    const counts = await createCfObservabilityReader({ accountId: 'acct', apiToken: 't' }).wireUpCallCounts!({
+      since: '2026-12-02T00:00:00.000Z',
+      until: '2026-12-09T00:00:00.000Z',
+      deploymentRefs: ['dep-a'],
+    });
+    expect([...counts.rows].sort((x, y) => x.path.localeCompare(y.path))).toEqual([
+      { deploymentRef: 'dep-a', path: '/internal/drain-scope', count: 3 },
+      { deploymentRef: 'dep-a', path: '/internal/email/send', count: 1 },
+    ]);
+    expect(counts).toMatchObject({ unattributed: 2, sampled: false, complete: true });
   });
 });

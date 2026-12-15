@@ -12,18 +12,20 @@ import { apiCatalogFrom, buildOpenApiDocument } from '@substrat-run/contracts';
 import { todoOperations } from '../spec/model.js';
 import { todoManifest } from './manifest.js';
 
-// `todo/resolve-person` and `todo/vouch-access` declare no `http`: a plugin reaches them through
-// the peer door, and no route here answers them. Left in, the document would describe a path
-// nothing serves.
-const { 'todo/resolve-person': _person, 'todo/vouch-access': _vouch, ...served } = todoOperations;
+// `todo/resolve-person`, `todo/person-profile` and `todo/vouch-access` declare no `http`: a plugin
+// reaches them through the peer door, and no route here answers them. Left in, the document would
+// describe a path nothing serves.
+const { 'todo/resolve-person': _person, 'todo/person-profile': _profile, 'todo/vouch-access': _vouch, ...served } = todoOperations;
 
 export const API = apiCatalogFrom(served, {
   'todo/join': { tag: 'Account' },
   'todo/my-lists': { tag: 'Lists', description: 'A proof walk: lists you own or were shared, never a filter.' },
   'todo/create-list': { tag: 'Lists' },
+  'todo/get-list': { tag: 'Lists' },
   'todo/rename-list': { tag: 'Lists' },
   'todo/delete-list': { tag: 'Lists' },
   'todo/list-items': { tag: 'Items' },
+  'todo/get-item': { tag: 'Items' },
   'todo/search-list-items': {
     tag: 'Items',
     description: 'Ranked and capped, not paged — narrow the term rather than paging a relevance order.',

@@ -15,6 +15,10 @@ import { card, Eyebrow, MonoTag, Pill } from '../components/ui';
  * - A newer major, which may change what the app does in ways its own major does not. The app stays
  *   where it is until the team moves it; the button is that move, and the date is when its own major
  *   stops being served (what happens then is not decided, so the card does not say).
+ * - The date the version the app runs is retired (#3374 decision (c)): staff set it because that
+ *   version still holds back the retirement of the platform's shared credentials (K-58 step 7). The
+ *   publisher sees the same date on its version list. Shown, never mailed; what happens at the date
+ *   is not decided, so the card does not say.
  */
 export function ReleaseNoticeCard({
   notice,
@@ -27,8 +31,8 @@ export function ReleaseNoticeCard({
   moving: boolean;
   onMove: (major: number) => void;
 }) {
-  if (!notice || (!notice.update && !notice.newerMajor)) return null;
-  const { update, newerMajor, running } = notice;
+  if (!notice || (!notice.update && !notice.newerMajor && !notice.retirement)) return null;
+  const { update, newerMajor, running, retirement } = notice;
   const ownMajor = running?.major;
   const text = { fontSize: 12.5, color: 'var(--text-tertiary)' } as const;
   const row = { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } as const;
@@ -66,6 +70,17 @@ export function ReleaseNoticeCard({
               {moving ? 'Moving…' : `Move to major ${newerMajor.major}`}
             </Button>
           )}
+        </div>
+      )}
+      {retirement && (
+        <div style={row}>
+          <Eyebrow>Retiring</Eyebrow>
+          <MonoTag>{retirement.version}</MonoTag>
+          <Pill kind="danger">{shortDate(retirement.retiresAt)}</Pill>
+          <span style={text}>
+            The platform stops serving this version on {shortDate(retirement.retiresAt)}. Its publisher has been shown the same
+            date.
+          </span>
         </div>
       )}
     </div>

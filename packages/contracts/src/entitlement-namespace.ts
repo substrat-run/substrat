@@ -29,8 +29,17 @@ export const ENGINE_ENTITLEMENT_KEYS: readonly string[] = [
   'assistant',
 ];
 
-/** Keys only staff or the platform grant: the dashboard's own SKU, the builder studio's, and the hosted review runner's. */
-export const PLATFORM_ENTITLEMENT_KEYS: readonly string[] = ['dashboard', 'builder', 'review'];
+/**
+ * A team's card on file (D-88, #3186): the one fact the platform's billing app tells the control plane,
+ * whose change gate is its only reader. Platform-granted, so no app can declare it.
+ */
+export const PAYMENT_METHOD_ENTITLEMENT = 'payment-method';
+
+/**
+ * Keys only staff or the platform grant: the dashboard's own SKU, the builder studio's, the hosted
+ * review runner's, and a team's card on file.
+ */
+export const PLATFORM_ENTITLEMENT_KEYS: readonly string[] = ['dashboard', 'builder', 'review', PAYMENT_METHOD_ENTITLEMENT];
 
 /** The key-legal tail of a possibly workspace-prefixed registry slug (`<tenant>/name` → `name`). */
 export const bareSlug = (slug: string): string => slug.split('/').pop() || slug;
@@ -48,6 +57,17 @@ export function grantableEntitlements(slug: string, declared: readonly string[],
 }
 
 /**
+ * The key spelled by `slug`'s own name while it means that app alone, else `undefined` (D-94). An app
+ * is named by whoever makes it, so a name an engine or another app already goes by is theirs, and so
+ * is their key. `others` is the slug of every app to tell it from; `slug` itself may be among them.
+ */
+export function ownNameEntitlement(slug: string, others: readonly string[]): string | undefined {
+  const name = bareSlug(slug);
+  if (!declarableEntitlementKey(slug, name) || ENGINE_ENTITLEMENT_KEYS.includes(name)) return undefined;
+  return others.some((other) => other !== slug && bareSlug(other) === name) ? undefined : name;
+}
+
+/**
  * The refusal for a push declaring a key its vertical may not, or `undefined`. A fixed sentence:
  * it echoes the key the pusher wrote and names the pusher's own vertical, nothing else.
  */
@@ -59,8 +79,8 @@ export function entitlementNamespaceRefusal(
   const key = keys.find((k) => !declarableEntitlementKey(slug, k, otherVerticalSlugs));
   if (key === undefined) return undefined;
   return (
-    `entitlement '${key}' is not declarable by '${bareSlug(slug)}': a vertical declares its own key ` +
-    `'${bareSlug(slug)}' and the published engine keys, a tenant-provisioner also any SKU that is not another vertical's slug, ` +
+    `entitlement '${key}' is not declarable by '${bareSlug(slug)}': an app declares its own key ` +
+    `'${bareSlug(slug)}' and the published modules' keys, a tenant-provisioner also any SKU that is not another app's slug, ` +
     `and a platform-granted key is never declared`
   );
 }

@@ -79,7 +79,7 @@ describe('pushedScopeTypeProblems', () => {
     const manifest = manifestOf(TYPES);
     // A registry from another source than the modules: the record type names a module the push does not carry.
     expect(pushedScopeTypeProblems({ ...manifest, modules: manifest.modules.filter((m) => m.id !== 'record') })).toEqual(
-      expect.arrayContaining([expect.stringContaining("names module 'record', which this vertical does not declare")]),
+      expect.arrayContaining([expect.stringContaining("names module 'record', which this app does not declare")]),
     );
     expect(pushedScopeTypeProblems({ ...manifest, modules: undefined })).toEqual([
       'the registry declares scope types, but the manifest carries no modules to check them against',
@@ -98,6 +98,16 @@ describe('the permission diff, made per type', () => {
     expect(unitemisedRegistryChanges(registryOf(TYPES), registryOf(wider), diff)).toEqual([]);
     // Declaring types for the first time lists every type as new.
     expect(diffRegistries(registryOf(), registryOf(TYPES)).scopeTypeChanges.map((t) => [t.name, t.isNew])).toEqual([['home', true], ['record', true]]);
+  });
+
+  it('itemises an owner role per type moving, and keeps the registry of a type that names none as it was (#3962)', () => {
+    expect(registryOf(TYPES).scopeTypes!.some((t) => 'ownerRole' in t)).toBe(false);
+    const owned: ScopeTypeDeclaration[] = [{ ...TYPES[0]!, ownerRole: 'patient' }, TYPES[1]!];
+    expect(registryOf(owned).scopeTypes!.find((t) => t.name === 'record')).toMatchObject({ ownerRole: 'patient' });
+    const diff = diffRegistries(registryOf(TYPES), registryOf(owned));
+    expect(diff.scopeTypeChanges).toMatchObject([{ name: 'record', ownerRole: { from: null, to: 'patient' } }]);
+    expect(scopeTypeNote(diff.scopeTypeChanges[0]!)).toBe("scope type 'record': seats its owner in patient (was the app's owner role)");
+    expect(unitemisedRegistryChanges(registryOf(TYPES), registryOf(owned), diff)).toEqual([]);
   });
 
   it('names the types whose scopes run a migration, and nothing for a vertical without types', () => {

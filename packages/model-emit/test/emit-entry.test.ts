@@ -28,7 +28,7 @@ describe('renderEntry', () => {
     const order = [
       "app.use(\n  '*',\n  invocationLog<Env>({",
       'door.mount(app);',
-      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules } });',
+      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules }, reads: true });',
       'mountPlatformSurface<Env>(app, {',
       "app.all('/internal/*'",
       "app.all('*'",
@@ -64,7 +64,7 @@ describe('renderEntry', () => {
     expect(out).toContain("  join: (scope, who) => scope.invoke('shop/join', { displayName: who.display }),");
     expect(out).toContain('  world: WORLD,\n  attachments: true,\n});');
     expect(out).toContain(
-      'mountOperations(app, { ...shopOperations, ...engineRoutes, ...extraOperations }, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules } });',
+      'mountOperations(app, { ...shopOperations, ...engineRoutes, ...extraOperations }, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules }, reads: true });',
     );
   });
 
@@ -82,7 +82,7 @@ describe('renderEntry', () => {
     const order = [
       'door.mount(app);',
       'mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });',
-      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules } });',
+      'mountOperations(app, todoOperations, stub, { docs: { modules: permissions.modules }, reads: true });',
       "app.all('/internal/*'",
       "app.all('*'",
     ].map((s) => out.indexOf(s));
@@ -97,7 +97,7 @@ describe('renderEntry', () => {
     expect(out).toContain("import { DOOR } from './door.js';");
     expect(out).toContain('export interface Env {');
     expect(out).toContain(
-      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens' | 'signUp'>;",
+      "export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'delegations' | 'refreshTokens' | 'signUp'>;",
     );
     // First in the literal: an option the entry writes after it wins, so the module adds and replaces nothing.
     expect(out).toContain('const door = workerDoor<Env>({\n  ...(DOOR satisfies EntryDoor),\n  directory: ');
@@ -136,9 +136,32 @@ describe('renderEntry', () => {
       ].join('\n'),
     );
     // A dependent owns no people, so its door module can name no invite or member verb: a compile error.
-    expect(out).toContain("| 'people' | 'refreshTokens' | 'signUp' | 'invites' | 'inviteLinks' | 'members'>;");
+    expect(out).toContain("| 'people' | 'delegations' | 'refreshTokens' | 'signUp' | 'invites' | 'inviteLinks' | 'members'>;");
     // No ttl declared is the door's ceiling, not a number written here.
     expect(renderEntry({ ...BASE, people: { master: 'todo', resolve: 'todo/resolve-person' } })).not.toContain('ttlSeconds');
+  });
+
+  it('hands an app that owns its people the delegations its modules declare (D-96)', () => {
+    expect(renderEntry(BASE)).not.toContain('delegations');
+    const out = renderEntry({ ...BASE, delegations: true });
+    expect(out).toContain('  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),\n});');
+    expect(() => renderEntry({ ...BASE, delegations: true, people: { master: 'todo', resolve: 'todo/resolve-person' } })).toThrow(/delegations:/);
+  });
+
+  it('asks the profile question where declared, and hands the scope class the read of its copy (K-63)', () => {
+    const people = { master: 'todo', resolve: 'todo/resolve-person' };
+    expect(renderEntry({ ...BASE, people })).toContain('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    const out = renderEntry({ ...BASE, people: { ...people, profile: 'todo/person-profile' } });
+    expect(out).toContain("    profileOperation: 'todo/person-profile',\n");
+    expect(out).toContain(
+      [
+        'export const ScopeDO = defineScopeDO(MODULES, {}, {',
+        '  permissions,',
+        "  // `ctx.personProfile` reads the platform's profile copy from the tenant's identity directory (K-63).",
+        '  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),',
+        '});',
+      ].join('\n'),
+    );
   });
 
   it("keeps a master's sessions' refresh tokens, so a route can call another app as the person (#3161)", () => {
@@ -147,12 +170,34 @@ describe('renderEntry', () => {
     expect(out).not.toContain('people:');
   });
 
+  it("lets the platform's switch say who a route's store call is for, only for an app with a store and routes (K-67)", () => {
+    expect(renderEntry({ ...BASE, routes: './routes.js' })).not.toMatch(/storeCalls|SUBSTRAT_STORE_CALL_PERSON/);
+    const out = renderEntry({ ...BASE, routes: './routes.js', door: './door.js', storeCalls: true });
+    expect(out).toContain("  storeCalls: (env) => (env.SUBSTRAT_STORE_CALL_PERSON === 'on' ? 'person' : 'app'),\n});");
+    expect(out).toContain('  SUBSTRAT_STORE_CALL_PERSON?: string;\n}');
+    // The entry's to write: a door module setting it is a compile error.
+    expect(out).toContain("| 'refreshTokens' | 'signUp' | 'storeCalls'>;");
+    expect(() => renderEntry({ ...BASE, storeCalls: true })).toThrow(/declares no routes/);
+  });
+
   it('opens sign-up only where declared, with the role and the record operation it names (#3378)', () => {
     expect(renderEntry(BASE)).not.toContain('signUp:');
     expect(renderEntry({ ...BASE, signUp: { role: 'member', record: 'todo/sign-up' } })).toContain(
       "  signUp: { role: 'member', record: (scope) => scope.invoke('todo/sign-up') },\n});",
     );
     expect(renderEntry({ ...BASE, signUp: { role: 'member' } })).toContain("  signUp: { role: 'member' },\n});");
+  });
+
+  it('opens sign-up only to whom the admits operation lets in, when declared (#4578)', () => {
+    expect(renderEntry({ ...BASE, signUp: { role: 'member', admits: 'todo/invited' } })).toContain(
+      "  // Open only to whom todo/invited admits: its refusal lets nobody in (#4578).\n  signUp: { role: 'member', admits: (scope) => scope.invoke('todo/invited') },\n});",
+    );
+  });
+
+  it("names the setting each install opens or closes sign-up with, when declared (#3378)", () => {
+    expect(renderEntry({ ...BASE, envSpec: true, signUp: { role: 'member', setting: 'SIGN_UP' } })).toContain(
+      "  // Each install opens or closes it with its SIGN_UP setting: `open` (or no value) or `closed`.\n  signUp: { role: 'member', setting: 'SIGN_UP' },\n});",
+    );
   });
 
   it('serves the scopes through the supervisor when declared, and changes nothing else (#3466)', () => {
@@ -170,12 +215,27 @@ describe('renderEntry', () => {
     expect(object).not.toMatch(/supervisor|SCOPE_LOADER|SCOPE_FACET/i);
   });
 
+  it('runs both scope classes when only new scopes are supervised, the object form as it was (#3466)', () => {
+    const object = renderEntry(BASE);
+    const out = renderEntry({ ...BASE, supervisor: { app: 'todo', newScopesOnly: true } });
+    const scopeClass = (s: string) => s.match(/^export const ScopeDO = [^]*?;$/m)?.[0];
+    expect(scopeClass(out)).toBe(scopeClass(object));
+    expect(out).toContain("export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'todo' });");
+    expect(out).toContain('  SCOPE_SUPERVISED: DurableObjectNamespace;\n');
+    expect(out).toMatch(/ supervisedScope: env\.SCOPE_SUPERVISED,\n +newScopes: 'supervised',\n/);
+    // `scopes: "supervised"` has one class, so its host is told of no other.
+    expect(renderEntry({ ...BASE, supervisor: { app: 'todo' } })).not.toMatch(/SupervisedScopeDO|SCOPE_SUPERVISED|newScopes/);
+  });
+
   it.each<[string, Partial<EntryConfig>, RegExp]>([
     ['a join beside people', { join: 'notes/join', people: { master: 'todo', resolve: 'todo/resolve-person' } }, /owns none, so it declares no join/],
     ["a sign-up giving the owner seat's role", { signUp: { role: 'admin' } }, /owner seat's role/],
     ['a sign-up beside people', { signUp: { role: 'member' }, people: { master: 'todo', resolve: 'todo/resolve-person' } }, /opens no sign-up/],
+    ['a sign-up setting that is not a setting key', { envSpec: true, signUp: { role: 'member', setting: 'sign-up' } }, /"sign-up" is not a setting key/],
+    ['a sign-up setting with no envSpec', { signUp: { role: 'member', setting: 'SIGN_UP' } }, /exports none/],
     ['a sign-up record that is not an operation', { signUp: { role: 'member', record: 'sign-up' } }, /signUp: "sign-up" is not an operation name/],
-    ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not a vertical slug/],
+    ['a sign-up admits that is not an operation', { signUp: { role: 'member', admits: 'invited' } }, /signUp: "invited" is not an operation name/],
+    ['a master that is not a slug', { people: { master: 'Todo', resolve: 'todo/resolve-person' } }, /people: "Todo" is not an app slug/],
     ['a resolve that is not an operation', { people: { master: 'todo', resolve: 'resolve-person' } }, /is not an operation name/],
     ['a ttl above the K-63 ceiling', { people: { master: 'todo', resolve: 'todo/resolve-person', ttlSeconds: 301 } }, /ttlSeconds 301 .* 0 to 300/],
     ['an operations bag named rolesFromMaster', { operations: [{ from: './a.js', names: ['rolesFromMaster'] }] }, /"rolesFromMaster" is a name/],
@@ -192,8 +252,15 @@ describe('renderEntry', () => {
     ['no owner role', { ownerRole: '' }, /ownerRole: name the role/],
     ['a blank services record', { services: ' ' }, /services: name the key/],
     ['an operations bag named SERVICE_ROLES', { operations: [{ from: './a.js', names: ['SERVICE_ROLES'] }] }, /"SERVICE_ROLES" is a name/],
-    ['a supervisor app that is not a slug', { supervisor: { app: 'To Do' } }, /supervisor: "To Do" is not a vertical slug/],
+    ['a supervisor app that is not a slug', { supervisor: { app: 'To Do' } }, /supervisor: "To Do" is not an app slug/],
+    [
+      'a profile question in a supervised scope',
+      { supervisor: { app: 'notes' }, people: { master: 'todo', resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
+      /a supervised scope cannot read the profile copy/,
+    ],
     ['an operations bag named scopeFacetCodeFrom', { operations: [{ from: './a.js', names: ['scopeFacetCodeFrom'] }] }, /"scopeFacetCodeFrom" is a name/],
+    ['an operations bag named SupervisedScopeDO', { operations: [{ from: './a.js', names: ['SupervisedScopeDO'] }] }, /"SupervisedScopeDO" is a name/],
+    ['an operations bag named DeliveryBrokerDO', { operations: [{ from: './a.js', names: ['DeliveryBrokerDO'] }] }, /"DeliveryBrokerDO" is a name/],
   ])('refuses %s', (_case, patch, message) => {
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(EntryEmitError);
     expect(() => renderEntry({ ...BASE, ...patch })).toThrow(message);
@@ -208,7 +275,7 @@ describe('renderScopeFacet', () => {
         "import { defineScopeFacet } from '@substrat-run/adapter-cloudflare';",
         "import { MODULES, permissions } from '../src/provision.js';",
         '',
-        "/** The scope class over this vertical's modules, built for a facet: what the supervisor loads. */",
+        "/** The scope class over this app's modules, built for a facet: what the supervisor loads. */",
         'export const ScopeFacet = defineScopeFacet(MODULES, {}, { permissions });',
         '',
       ].join('\n'),

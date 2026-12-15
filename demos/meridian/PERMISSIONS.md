@@ -22,7 +22,7 @@
 | `payroll:export` | Generate the variable-pay export and mark expenses exported (payroll operator) | `@substrat-run/demo-meridian` |
 | `project:manage` | Manage the projects time books against (HR admin) | `@substrat-run/demo-meridian` |
 | `protocol:attach` | Attach a document to a protocol instance — the sealed signed PDF a signing connector lands on completion, or a human-uploaded document (the attachmentTargets write gate) | `@substrat-run/engine-protocol` |
-| `protocol:bind` | Bind vertical-owned document content (ref + hash) to an open document protocol | `@substrat-run/engine-protocol` |
+| `protocol:bind` | Bind app-owned document content (ref + hash) to an open document protocol | `@substrat-run/engine-protocol` |
 | `protocol:countersign` | Counter-sign an already-signed protocol — a second signature on the same frozen content (customer at pickup) | `@substrat-run/engine-protocol` |
 | `protocol:create` | Define protocol templates and start protocol instances on entities | `@substrat-run/engine-protocol` |
 | `protocol:fill` | Record responses on an open checklist protocol (append-only) | `@substrat-run/engine-protocol` |
@@ -34,7 +34,7 @@
 | `time:read` | Read time entries and utilization | `@substrat-run/demo-meridian` |
 | `time:report` | Log worked hours to a project (employees, narrowed to their own record) | `@substrat-run/demo-meridian` |
 
-## 2. Roles — as defined by this vertical's provisioning code
+## 2. Roles — as defined by this app's provisioning code
 
 Identical in every tenant. Per-tenant customisation is a runtime concern.
 
@@ -93,8 +93,8 @@ schedule can do exactly this and no more.
 ## 6. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
-proof walk lists this module's keys only; a composed engine's key it reaches is declared by
-the engine. "Checked in code, not declared" is an operation whose handler makes its own check
+proof walk lists this module's keys only; a composed module's key it reaches is declared by
+the module. "Checked in code, not declared" is an operation whose handler makes its own check
 with nothing declared, so no artifact can name its key. Who holds a key is §3 and the grant
 shapes.
 

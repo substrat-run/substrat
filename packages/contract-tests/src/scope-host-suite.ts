@@ -45,6 +45,7 @@ import {
   type ScopeDump,
   SWEEP_RUNS_KIND,
   PROVISION_RECONCILE_KIND,
+  MAX_PLATFORM_REQUEST_KIND_BYTES,
   SCOPE_TABLE_PAGE_MAX,
   type ScopeId,
   type TenantId,
@@ -55,6 +56,9 @@ import {
   type ScopeTimelineEntry,
   lakeSealedPayload,
   type DrainedEvent,
+  type OutsideConnectorManifest,
+  type OutsideConnectorReleaseAudit,
+  MAIL_IN_PROVIDER,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -640,6 +644,19 @@ export function scopeHostContractSuite(
       );
     });
 
+    it('refuses a kind longer than MAX_PLATFORM_REQUEST_KIND_BYTES UTF-8 bytes before the insert (B18)', async () => {
+      const stub = await host.getScope(alice, t1, s1);
+      const before = (await stub.invoke<PlatformRequestRow[]>('platform/read-requests')).length;
+      // Bytes, not characters: 'é' is two, so 128 of them fill the bound and 129 pass it.
+      const atBound = 'é'.repeat(MAX_PLATFORM_REQUEST_KIND_BYTES / 2);
+      await expect(stub.invoke<string>('platform/request', { kind: atBound, payload: {} })).resolves.toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+      await expect(stub.invoke('platform/request', { kind: `${atBound}é`, payload: {} })).rejects.toThrow(
+        new RegExp(`kind is at most ${MAX_PLATFORM_REQUEST_KIND_BYTES} UTF-8 bytes`),
+      );
+      const after = await stub.invoke<PlatformRequestRow[]>('platform/read-requests');
+      expect(after.length).toBe(before + 1);
+    });
+
     it('rolls back a platform intent with its operation when the handler throws (K-4)', async () => {
       const stub = await host.getScope(alice, t1, s1);
       const before = (await stub.invoke<PlatformRequestRow[]>('platform/read-requests')).length;
@@ -682,11 +699,21 @@ export function scopeHostContractSuite(
       expect(mine.kind).toBe('provision-sibling');
       expect(mine.status).toBe('pending');
       expect(mine.payload).toEqual({ slug: 'padel' }); // JSON parsed back to the contract shape
+      // #4183: the drain's paged read answers the same rows (in insertion order, which two ids minted
+      // in one millisecond need not share), with the scope's count.
+      const page = await host.listPlatformRequestPage(t1, s1, null);
+      expect(page).toEqual({ requests: expect.arrayContaining(pending), next: null, pending: pending.length });
+      expect(page.requests).toHaveLength(pending.length);
+      // One request by id, as a connect door reads it; an id nothing is pending under is null.
+      expect(await host.getPendingPlatformRequest(t1, s1, id)).toEqual(mine);
+      expect(await host.getPendingPlatformRequest(t1, s1, ulid())).toBeNull();
 
       await host.settlePlatformRequest(t1, s1, mine.id, { status: 'done', result: { scopeId: 'NEWSITE' } });
 
-      // A settled intent drops out of the pending list…
+      // A settled intent drops out of the pending list, on every read…
       expect((whole(await host.listPlatformRequests(t1, s1))).some((r) => r.id === id)).toBe(false);
+      expect((await host.listPlatformRequestPage(t1, s1, null)).requests.some((r) => r.id === id)).toBe(false);
+      expect(await host.getPendingPlatformRequest(t1, s1, id)).toBeNull();
       // …and the row now reads done with its handler result recorded.
       const rows = await stub.invoke<PlatformRequestRow[]>('platform/read-requests');
       const settled = rows.find((r) => r.id === id)!;
@@ -1989,6 +2016,11 @@ export function scopeHostContractSuite(
           // A larger budget reaches past it.
           const wider = await host.admin.readUndrainedEvents(staff, t1, s, 2);
           expect(wider.map((e) => e.id)).toEqual([event.id]);
+          // So does a read started past them (#4479), which says where it started.
+          const stepped = await host.admin.readUndrainedEvents(staff, t1, s, 1, { offset: 10 });
+          expect(stepped.map((e) => e.id)).toEqual([event.id]);
+          expect(stepped.offset).toBe(10);
+          expect(stepped.skipped).toBeUndefined();
         });
       });
     });
@@ -6316,6 +6348,18 @@ export function scopeHostContractSuite(
         expect(await host.admin.openConnection(t2, 'callout', 'scrive')).toBeUndefined();
       });
 
+      it('names the tenant of a connection id or a minted mail tag, revoked or not, and nobody’s as null (K-68)', async () => {
+        const [address, tag, code] = [connectionId.parse(ulid()), `docs-${ulid().toLowerCase()}`, `5566-${ulid()}`];
+        await host.admin.createConnection(staff, { id: address, tenantId: t2, vertical: 'callout', provider: MAIL_IN_PROVIDER, label: tag, externalAccountRef: tag, secret: { address: tag } });
+        await host.admin.revokeConnection(staff, address);
+        expect(await host.admin.connectionTenant({ connectionId: address })).toBe(t2);
+        expect(await host.admin.connectionTenant({ mailAddress: tag })).toBe(t2);
+        // Another provider's account is not an address, whoever holds it.
+        await host.admin.createConnection(staff, { id: connectionId.parse(ulid()), tenantId: t2, vertical: 'callout', provider: 'fortnox', label: 'F', externalAccountRef: code, secret: { token: 'x' } });
+        expect(await host.admin.connectionTenant({ mailAddress: code })).toBeNull();
+        expect(await host.admin.connectionTenant({ connectionId: connectionId.parse(ulid()) })).toBeNull();
+      });
+
       // -- multi-account providers (the Vercel git-namespace shape) ------------
       //
       // Live-uniqueness is per (tenant, vertical, provider, ACCOUNT): a tenant
@@ -7686,7 +7730,8 @@ export function scopeHostContractSuite(
         id: serving, verticalSlug: slug, version: '2.0.0',
         manifestDigest: 'm2', permissionDigest: 'p2', migrationDigest: 'g2',
         deploymentRef: 'serving-script',
-        manifestJson: JSON.stringify({ outbound: ['api.serving.example', '*.cdn.example'] }),
+        // D-86: the public read rides with the outbound hosts, from the same version.
+        manifestJson: JSON.stringify({ outbound: ['api.serving.example', '*.cdn.example'], publicRead: { maxBytes: 2048 } }),
       });
       await host.admin.setVerticalServing(staff, slug, {
         ref: 'serving-script', versionId: serving, doClasses: [], migrationTag: 'g1',
@@ -7702,10 +7747,10 @@ export function scopeHostContractSuite(
         hostname: 'egress-install.example.com', tenantId: t1, scopeId: install, surface: 'app', region: null, canonical: true,
       });
       await host.admin.setHostnameStatus(staff, 'egress-install.example.com', 'active');
-      expect((await host.admin.resolveHostname('egress-install.example.com'))?.outboundHosts).toEqual([
-        'api.serving.example',
-        '*.cdn.example',
-      ]);
+      expect(await host.admin.resolveHostname('egress-install.example.com')).toMatchObject({
+        outboundHosts: ['api.serving.example', '*.cdn.example'],
+        publicRead: { maxBytes: 2048 },
+      });
 
       // The preview runs the bound version's own script, so it gets that version's list.
       const preview = scopeId.parse(ulid());
@@ -7719,9 +7764,10 @@ export function scopeHostContractSuite(
         hostname: 'egress-preview.example.com', tenantId: t1, scopeId: preview, surface: 'app', region: null, canonical: true,
       });
       await host.admin.setHostnameStatus(staff, 'egress-preview.example.com', 'active');
-      expect((await host.admin.resolveHostname('egress-preview.example.com'))?.outboundHosts).toEqual([
-        'api.bound.example',
-      ]);
+      expect(await host.admin.resolveHostname('egress-preview.example.com')).toMatchObject({
+        outboundHosts: ['api.bound.example'],
+        publicRead: null,
+      });
     });
 
     it('resolves outboundHosts = null for a version pushed before the declaration existed (#303)', async () => {
@@ -8212,7 +8258,7 @@ export function scopeHostContractSuite(
       const at = (slug: string) => host.admin.listVerticals(staff).then((vs) => vs.find((v) => v.slug === slug));
       // A builtin first registered UNLISTED (bundled but not yet deployable, or a row
       // predating the `listed` column) must become listed when the seed says so —
-      // `ensureCatalog` re-registers each boot, and for builtins `listed` is seed metadata.
+      // A builtin seed re-registers, and for builtins `listed` is seed metadata.
       await host.admin.registerVertical(staff, { slug: 'seeded', name: 'Seeded', source: 'builtin' });
       expect((await at('seeded'))?.listed).toBe(false);
 
@@ -8565,6 +8611,22 @@ export function scopeHostContractSuite(
         expect(await prodOf(slug)).toBe(a);
         await host.admin.promoteVersion(staff, slug, 'prod', c, { migrationChange: true, review: shown });
         expect(await prodOf(slug)).toBe(c);
+      });
+
+      it('`judgeOnly` refuses what the promote would refuse, and otherwise moves and records nothing (K-79)', async () => {
+        const { slug, put, a } = await fresh();
+        const c = await put('pA', 'gC', [MIGRATION({ c: 'gone' })]);
+        const judged = (ack?: Parameters<typeof host.admin.promoteVersion>[4]) => host.admin.promoteVersion(staff, slug, 'prod', c, ack, { judgeOnly: true });
+        await expect(judged()).rejects.toThrow(/acknowledge it explicitly/);
+        const ack = { migrationChange: true, withoutCopy: true, review: await reviewOf(slug, c) };
+        await judged(ack);
+        expect(await prodOf(slug)).toBe(a);
+        const recorded = async () => (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(c));
+        expect(await recorded()).toEqual([]);
+        // The promote itself is judged again, and records what it was given.
+        await host.admin.promoteVersion(staff, slug, 'prod', c, ack);
+        expect(await prodOf(slug)).toBe(c);
+        expect((await recorded()).map((e) => (e.after as { acknowledged?: unknown }).acknowledged)).toEqual([ack]);
       });
 
       it('a permission change needs a bound review', async () => {
@@ -10662,6 +10724,27 @@ export function scopeHostContractSuite(
       expect(rows.every((r) => r.invocation_id === null)).toBe(true);
     });
 
+    it('stamps every event of one call with the trace it carried, and the drain lifts it (§11)', async () => {
+      // The key a trace is followed by into the lake. Read through the drain, so the column, the
+      // stamp and the decode are all on the path: on the hosted adapter the trace crosses into the
+      // object only as carried, since the request's async context does not.
+      const sTrace = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: sTrace, vertical: 'flow-vertical' });
+      await host.admin.activateScope(staff, t1, sTrace);
+      const stub = await host.getScope(alice, t1, sTrace);
+      const first = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const second = 'a'.repeat(32);
+      await stub.invoke('flow/produce', undefined, { invocationId: ulid(), traceId: first });
+      // A second call carries its own: the first's is cleared with the call, not inherited.
+      await stub.invoke('flow/produce', undefined, { invocationId: ulid(), traceId: second });
+      // A value that is not a trace id is recorded as none, never as the text it was.
+      await stub.invoke('flow/produce', undefined, { invocationId: ulid(), traceId: 'not-a-trace' });
+
+      const drained = await host.admin.readUndrainedEvents(staff, t1, sTrace, 200);
+      // Each call's own event and its consumer's, in order.
+      expect(drained.map((e) => e.traceId ?? null)).toEqual([first, first, second, second, null, null]);
+    });
+
     it('walks a real chain back to the operation that started it (#1237)', async () => {
       // The end-to-end half. `walkEventCause`'s own suite pins the five terminals over
       // a hand-built table; this proves the wiring — that a chain produced by an actual
@@ -12184,6 +12267,29 @@ export function scopeHostContractSuite(
 
     // -- the daily request rollup (#2501) ----------------------------------------
 
+    // -- outside connector releases (#2614) ------------------------------------------
+
+    describe('an outside connector release audit (#2614)', () => {
+      it('writes each step as its own action, the row being the record the control plane reads back', async () => {
+        const digest = ulid().toLowerCase().padEnd(64, '0');
+        const manifest = {
+          provider: 'docbox', packageName: '@acme/docbox-connector', packageVersion: '1.2.0', protocolMajor: 1, entry: 'index.js',
+          roles: ['probe', 'sweep'] as ('probe' | 'sweep')[], grants: [], outbound: ['api.docbox.example'], credentialFields: [],
+        } as OutsideConnectorManifest;
+        const steps: OutsideConnectorReleaseAudit[] = [
+          { action: 'upload', provider: 'docbox', digest, manifest, sourceReferences: [] },
+          { action: 'revoke', provider: 'docbox', digest, approvalId: 'A1', reason: 'withdrawn', emergency: true },
+        ];
+        for (const step of steps) await host.admin.recordOutsideConnectorRelease!(staff, step);
+        for (const [action, step] of [['uploadOutsideConnectorRelease', steps[0]], ['revokeOutsideConnectorRelease', steps[1]]] as const) {
+          const rows = (await host.admin.auditLog(staff, { action })).filter((r) => (r.after as { digest?: string }).digest === digest);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]!.actor).toBe(staff);
+          expect(rows[0]!.after).toEqual(step);
+        }
+      });
+    });
+
     // -- the capability record (RFC wire-signing §7, Q8) ---------------------------
 
     describe('the capability record (RFC wire-signing §7, Q8)', () => {
@@ -13327,6 +13433,22 @@ export function scopeHostContractSuite(
       };
       const createdAtOf = async (slug: string) => (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)!.createdAt;
 
+      it('a registration for one scope is refused on an app not recorded as built for it, which keeps what it declared (D-94)', async () => {
+        const owner = await newOwner();
+        const [store, other] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+        const [own, built] = [newSlug(), newSlug()];
+        const board = { name: 'Board', source: 'cli' as const, ownerTenant: owner };
+        await host.admin.registerVertical(staff, { ...board, slug: own, provides: ['kept'] });
+        await host.admin.registerVertical(staff, { ...board, slug: built, builtForScope: store });
+        await host.admin.registerVertical(staff, { ...board, slug: built, builtForScope: store });
+        for (const slug of [own, built]) {
+          await expect(host.admin.registerVertical(staff, { ...board, slug, builtForScope: other })).rejects.toThrow(/was not built for scope/);
+        }
+        const rows = await host.admin.listVerticals(staff);
+        expect(rows.find((v) => v.slug === own)).toMatchObject({ provides: ['kept'] });
+        expect(rows.find((v) => v.slug === built)?.builtForScope).toBe(store);
+      });
+
       it('opens a period with the registration and closes it with the delete; a slug registered again opens a new one', async () => {
         const [first, second] = [await newOwner(), await newOwner()];
         const slug = newSlug();
@@ -13702,6 +13824,34 @@ export function scopeHostContractSuite(
         host.admin.listVersions(staff, 'callout', p),
       );
       // (A vertical has exactly one channel since #509, so there is no channel list to page.)
+    });
+
+    it('narrows the tenant registry to the tenants one manager provisioned, still paged (D-80)', async () => {
+      const manager = tenantId.parse(ulid());
+      const [a, b] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
+      await host.admin.createTenant(staff, { id: manager, slug: `mgr-${manager.slice(-6).toLowerCase()}`, name: 'Manager' });
+      for (const [id, n] of [[a, 'a'], [b, 'b']] as const) {
+        await host.admin.createTenant(staff, { id, slug: `managed-${n}-${id.slice(-6).toLowerCase()}`, name: n, provisionedByTenant: manager });
+      }
+      const mine = await host.admin.listTenants(staff, { provisionedByTenant: manager });
+      const ids = [a, b].sort();
+      expect(mine.map((t) => t.id)).toEqual(ids);
+      expect(await host.admin.listTenants(staff, { provisionedByTenant: manager, limit: 1, cursor: ids[0] })).toEqual([mine[1]]);
+      expect(await host.admin.listTenants(staff, { provisionedByTenant: a })).toEqual([]);
+    });
+
+    it("orders a fleet's payers by when the serving ceiling last checked them (D-88)", async () => {
+      const [long, short, never, managed] = Array.from({ length: 4 }, () => tenantId.parse(ulid())) as [TenantId, TenantId, TenantId, TenantId];
+      for (const [id, parent] of [[long, null], [short, null], [never, null], [managed, long]] as const) {
+        await host.admin.createTenant(staff, { id, slug: `due-${id.toLowerCase()}`, name: 'due', provisionedByTenant: parent });
+      }
+      const at = (hour: number) => `2026-12-01T0${hour}:00:00.000Z`;
+      // The managed tenant's claim stamps its payer, which is asked for through it alone.
+      await host.admin.claimServingCheck!(staff, managed, at(1), at(0));
+      await host.admin.claimServingCheck!(staff, short, at(2), at(0));
+      const due = (notBefore: string) => host.admin.servingPayersDue!(staff, [short, managed, never, tenantId.parse(ulid())], notBefore);
+      expect(await due(at(3))).toEqual([never, long, short]);
+      expect(await due(at(1))).toEqual([never, long]);
     });
 
     it('walks a list to completion by cursor, visiting every row exactly once', async () => {

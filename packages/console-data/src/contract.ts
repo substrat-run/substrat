@@ -122,7 +122,7 @@ export function contractWorld(): ContractWorld {
       '| --- | --- | --- |',
       '| `task:create` | Create tasks | `tasks` |',
       '',
-      '## 2. Roles — as defined by this vertical',
+      '## 2. Roles — as defined by this app',
       '',
       '| Role | Permissions |',
       '| --- | --- |',

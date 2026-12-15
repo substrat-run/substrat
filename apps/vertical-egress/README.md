@@ -33,6 +33,28 @@ Two decisions per subrequest, by **destination hostname**:
   whose body names the host and says what to declare (`package.json substrat.outbound`).
   A version pushed by a pre-#303 CLI carries no list (`hosts: null`) and passes through
   unenforced until its next push.
+- **A public read** (D-86), only with `PUBLIC_READ=on`, which no environment sets: a version that
+  declares `substrat.publicRead` (`true` or `{ maxBytes }`, carried on `OUTBOUND_POLICY`) may
+  also `GET` or `HEAD`, with no body, a public host by name that its list does not declare
+  (contracts' `publicReadRefusal`). `authorization`, `proxy-authorization` and `cookie` are
+  dropped from the request and `set-cookie` from the response, the body is cut off at the
+  declared maximum and the read at the platform's time limit, and the worker follows a redirect
+  itself, each hop judged by the same rule and admitted against the budget, at most five
+  (`PUBLIC_READ_MAX_REDIRECTS`). Metered as `public-read` (or `capped`) with the bytes as the one double.
+  Each (tenant, app) has a daily budget, one `PublicReadBudget` Durable Object per pair holding
+  today's reads and bytes (`PUBLIC_READ_DAILY_REQUESTS`, `PUBLIC_READ_DAILY_BYTES`, else the
+  platform's defaults): past it a public read is refused with a 429 and `retry-after` to UTC
+  midnight, metered as `budget`. A read reserves its maximum when it is admitted and gives back
+  what it did not carry when it ends, so reads running at once cannot pass the bytes together.
+  With no budget bound, or one that cannot be reached, every public read is refused, metered as
+  `unbudgeted`, never as `budget`: a failure is not a spent budget.
+- **A container pass's public reads** (D-86, owner decision 2026-12-09) are counted against the
+  same budget through the `PassPublicReads` entrypoint (`src/pass-public-reads.ts`, exported from
+  `src/index.ts`, the main module). The uploader binds it to a script that carries the pass box
+  as `SUBSTRAT_PUBLIC_READS`, the app in the binding's props, only where the control plane names
+  this worker's service (`PASS_PUBLIC_READS_SERVICE`); the box calls `admit` before each hop and
+  `settle` once it is done. The app comes from the props alone, the tenant and scope from the
+  box's run. Not behind `PUBLIC_READ`, and nothing is metered here: the box writes the line.
 
 Every verdict — `platform`, `allowed`, `unenforced`, `refused` — writes one Analytics
 Engine datapoint (`substrat_egress`: index = vertical slug, blobs = [hostname, verdict,

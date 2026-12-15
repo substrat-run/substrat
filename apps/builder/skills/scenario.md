@@ -38,7 +38,7 @@ A row the test reads is a local type, so write into it every field the test read
 `type Item = { id: string; text: string }` and then `item.added_by` fails typecheck, in a file
 the build may not edit, and the build stops there.
 
-`src/` does not exist yet, so take their shape from the reference vertical
+`src/` does not exist yet, so take their shape from the reference app
 (`read_reference` on `template` `src/seed.ts` and `test/scenario.test.ts`) instead of guessing
 it — the scaffold copies the same file, so the names you import are the names it
 will export.
@@ -77,8 +77,8 @@ whether the suite is worth anything:
   the actor on every invoke, and `usr-admin-001` fails deep inside the first
   mutation with an error pointing nowhere near the cause.
 
-Do not re-test engine invariants — state machines and append-only are verified
-in the engines and inherited.
+Do not re-test a published module's invariants — state machines and append-only
+are verified in the module and inherited.
 
 ## What you cannot know yet, and what to do about it
 

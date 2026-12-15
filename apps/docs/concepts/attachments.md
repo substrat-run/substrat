@@ -6,7 +6,7 @@ description: "Attachments: files hung on an entity, gated by its own permissions
 
 An attachment is a file hung on one entity. The metadata fact lives in the scope's own database,
 in `_substrat_attachments`, written in the same transaction as an `attachment.added` event. The
-bytes go to the tenant's blob store and never through `invoke`. A vertical opts an entity type in
+bytes go to the tenant's blob store and never through `invoke`. An app opts an entity type in
 with `attachmentTargets` in its manifest:
 
 ```ts
@@ -22,7 +22,7 @@ entity**, so an entity-narrowed grant resolves exactly as it does for `ctx.check
 
 The attachment surface is on the host, not on `ctx`: `host.attachments(principal, tenantId,
 scopeId)` returns `upload`, `list`, `open`, `openStream`, `remove` and `search`. **The platform ships no
-upload route.** A vertical mounts its own, calls `upload` with the bytes, and decides what the
+upload route.** An app mounts its own, calls `upload` with the bytes, and decides what the
 platform does not: the size cap, which file types it accepts, any scanning. The kernel itself
 checks the write key and records the file. For a link share's read-only door, see
 [Permissions](./permissions.md#files-through-a-link).
@@ -57,7 +57,7 @@ The row and the event are written first, then the bytes are deleted from the blo
 schedule kill switch refuses the remove, as it refuses the module's other work.
 
 A schedule's operation decides which files are due. It cannot delete them itself: an operation
-holds `ctx`, not the host, so the call is made from host code. On a deployed vertical that host
+holds `ctx`, not the host, so the call is made from host code. On a deployed app that host
 code is a resumable job. Its pass has `pass.attachments()`, the same `open` and `remove` as the
 module, beside `pass.scope()`, so the job asks the module what is due and removes it, one step
 per file:
@@ -139,7 +139,7 @@ app.get('/api/recordings/:id', async (c) => {
 ```
 
 That leaves one gap. An [MCP](./mcp.md) client calling an operation has no cookie and often no
-bearer for the vertical's own route, and a file of any real size cannot go through a tool call
+bearer for the app's own route, and a file of any real size cannot go through a tool call
 as base64. Upload links close it.
 
 ## Bounds on what an upload names
@@ -205,7 +205,7 @@ Every attachment row carries a sha256, because both spines declare it `NOT NULL`
 requires it. A record without a valid one is refused before a byte is read, never handed on as
 verified.
 
-On a hosted vertical, a connector the platform runs reads the file from your deployment over the
+On a hosted app, a connector the platform runs reads the file from your deployment over the
 platform's own link, and the stream is held to the same rules there. Each check runs again on the
 platform's side: the size, the digest, and the held-back last chunk. The link's time is bounded the
 way a connection's `fetch` is. Start reading within 30 seconds of opening the stream: the call's
@@ -325,7 +325,7 @@ attachmentTargets: [
 
 Declaring `uploadLinks` is the opt-in. A target without it refuses a mint. `maxBytes` is required
 and held under 25 MiB. `contentTypes` is an allowlist of media types or families. A mint may only
-narrow the size, and the declaration appears in the vertical's `PERMISSIONS.md` under *Upload
+narrow the size, and the declaration appears in the app's `PERMISSIONS.md` under *Upload
 links*, so widening it is a reviewed diff.
 
 **A family never admits an active type.** `image/*` admits PNG, JPEG and the rest, but not
@@ -485,7 +485,7 @@ curl --upload-file signed-contract.pdf -H "Idempotency-Key: $KEY" \
   keep `ttlSeconds` short, and revoke a link whose entity is locked after it was minted. It also
   does not check that the entity exists, which is true of an ordinary upload too.
 - **The platform does not scan.** The type check is the allowlist, the active-type rule for
-  families, and the four sniffed formats. Anything stronger is the vertical's, in a consumer of
+  families, and the four sniffed formats. Anything stronger is the app's, in a consumer of
   `attachment.added`.
 
 ### Find the file afterwards
@@ -510,7 +510,7 @@ so module code cannot forge or suppress them.
   alone. What contains the cost: a link lives ten minutes by default and an hour at most, it is
   single-use, and `invocationLog` writes the secret segment, and any path segment that starts with
   `sbup_`, as `[redacted]`. A log the *runtime*
-  keeps of full request URLs (Workers Logs, a proxy in front of the vertical) can still hold an
+  keeps of full request URLs (Workers Logs, a proxy in front of the app) can still hold an
   unused link until it expires. Do not keep such a log for longer than the link lives.
 - **CORS.** The route sends no CORS headers and removes the ones an outer layer set. A blanket
   `app.use('*', cors())` therefore cannot make the answer readable by a page that learned a
@@ -521,7 +521,7 @@ so module code cannot forge or suppress them.
   or the link. Do not forward the blob store's own `ETag` (for an object store, a hash of the
   content) in a wrapper of your own.
 - **Version.** `ctx.attachments` and the `uploadLinks` manifest key exist from the platform
-  release that introduced upload links; a vertical that uses them needs that version or newer.
+  release that introduced upload links; an app that uses them needs that version or newer.
 
 ## Download links
 

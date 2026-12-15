@@ -11,10 +11,14 @@
  * omission.
  */
 import {
+  IDENTITY_PERSON_CONTRACT,
+  appContractsOf,
   defineEntities,
   defineOperations,
   emitModel,
   entityStateOutput,
+  personProfileInput,
+  personProfileOutput,
   personResolveInput,
   personResolveOutput,
   z,
@@ -220,6 +224,26 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
     },
   },
 
+  /**
+   * Whether an invite here names the caller's verified address: what open sign-up asks before it lets
+   * a newcomer in (#4578). Todo's sign-up is open only to the people its own invites name, so the mail
+   * `todo/invite` sends ("sign in with this address") is true, and nobody else can let themselves in.
+   * A refusal is answered by the door as not admitted. No `http`: the door is the only caller.
+   */
+  'todo/invited': {
+    summary: 'Whether an invite here names your address',
+    narrows: {
+      reason:
+        'Asked of a newcomer who holds nothing yet, before sign-up seats a role, so a refusal writes ' +
+        'nothing (#4578). The issuer-verified address is the authority, and the answer says only ' +
+        'whether an open invite names that address: nothing of the list, the invite or anyone else.',
+      checks: [],
+      unchecked: true,
+    },
+    query: true,
+    output: z.object({ invited: z.literal(true) }),
+  },
+
   'todo/create-list': {
     summary: 'Create a list',
     permission: 'list:create',
@@ -258,6 +282,37 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
     // A short page can still carry a continuation at the scan budget.
     paged: { over: { entity: 'list', sortable: ['created_at', 'name'] } },
     http: { method: 'GET', path: '/lists' },
+  },
+
+  /**
+   * One list, if the caller reaches it: the same key the list's items are read under, checked on
+   * that list, so a list nobody shared with the caller, one in the bin and an id that is nothing
+   * are refused alike. Kernel-composed, and it reads the one row: no page and no count. What Todo's
+   * routes to the Notes plugin ask before they read a list's notes (`src/notes-plugin-routes.ts`).
+   */
+  'todo/get-list': {
+    summary: 'One list you own or have been shared',
+    derive: 'get',
+    permission: { key: 'list:contribute', entity: 'list', idFrom: 'listId' },
+    input: z.object({ listId: z.string() }),
+    output: todoEntities.list.fields,
+    http: { method: 'GET', path: '/lists/{listId}' },
+  },
+
+  /**
+   * One item, if the caller reaches the list it is on: the list's key, checked on that list, as
+   * ticking it off is. What Notes asks, as the person, before it keeps a note on an item (D-96): the
+   * list the item is on. Reads only. `GET /items/search` is a static segment, so the two do not
+   * collide (#785).
+   */
+  'todo/get-item': {
+    summary: 'One item on a list you own or have been shared',
+    // The id is not in the input: the check is on the LIST this item sits on.
+    permission: { key: 'list:contribute', entity: 'list', resolved: 'the list the item is on' },
+    query: true,
+    input: z.object({ itemId: z.string() }),
+    output: todoEntities.item.fields,
+    http: { method: 'GET', path: '/items/{itemId}' },
   },
 
   'todo/rename-list': {
@@ -704,8 +759,26 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   'todo/resolve-person': {
     summary: 'Who a login is here, for a plugin of this workspace',
     permission: 'people:resolve',
+    query: true,
     input: personResolveInput,
     output: personResolveOutput,
+  },
+
+  /**
+   * The person contract's second question: what this app calls a person it answered for, and the
+   * address they joined with, asked by the plugin's door right after `resolve-person`. The platform
+   * keeps the answer, never the plugin's own tables, and erases it when this app erases the person
+   * (K-63). Held under the same key as the first question, by the same peers, so a plugin that may
+   * ask who a login is may ask their name and address.
+   *
+   * No `http`, like `resolve-person`: the peer door is the only way in.
+   */
+  'todo/person-profile': {
+    summary: 'What a person is called here, for a plugin of this workspace',
+    permission: 'people:resolve',
+    query: true,
+    input: personProfileInput,
+    output: personProfileOutput,
   },
 
   /**
@@ -720,6 +793,7 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   'todo/vouch-access': {
     summary: 'Whether a person may see a list or an item, for a plugin of this workspace',
     permission: 'people:vouch',
+    query: true,
     input: z.object({
       principal: z.string().min(1),
       listId: z.string().min(1).optional(),
@@ -729,4 +803,22 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   },
 });
 
-export const todoModel = emitModel(todoEntities, { operations: todoOperations });
+/**
+ * Todo's own contract, for a plugin that keeps something about its lists: who may see one.
+ */
+export const TODO_LISTS_CONTRACT = '@todo/lists@1';
+
+/**
+ * The contracts this app offers (app-contracts §6): the person contract, and one of its own,
+ * together served by the three operations above. An install of a plugin that uses one is bound to
+ * one install of this app, and that binding, not a `peers` entry, is what admits the plugin to it
+ * (`offersDeclaredBy` in `src/manifest.ts`).
+ */
+export const todoContracts = appContractsOf(todoOperations, {
+  offers: {
+    [IDENTITY_PERSON_CONTRACT]: { operations: { resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
+    [TODO_LISTS_CONTRACT]: { operations: { vouch: 'todo/vouch-access' } },
+  },
+});
+
+export const todoModel = emitModel(todoEntities, { operations: todoOperations, appContracts: todoContracts });

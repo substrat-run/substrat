@@ -94,7 +94,8 @@ export function formatStatus(s: VerticalStatus): string[] {
   }
   lines.push('');
   if (s.waiting === null) {
-    lines.push('waiting: nothing — prod serves the newest admitted version');
+    // No claim about what prod serves: an admitted prerelease may sit above it, and prod may be unset.
+    lines.push('waiting: no admitted release waiting');
   } else {
     lines.push(
       `waiting: ${s.waiting.version} (${s.waiting.versionId}) is admitted and not promoted`,

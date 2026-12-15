@@ -31,7 +31,7 @@ const keyOf = (vertical: string | null) => vertical ?? 'unresolved';
  * is a workspace id nobody reads; one the catalog no longer lists keeps its bare slug.
  */
 export function verticalLabel(names: VerticalNames, vertical: string | null): string {
-  if (vertical === null) return 'Unresolved vertical';
+  if (vertical === null) return 'Unresolved app';
   return names.get(vertical) ?? vertical.slice(vertical.lastIndexOf('/') + 1);
 }
 

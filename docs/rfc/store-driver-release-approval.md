@@ -16,8 +16,8 @@ description: "A store driver's release runs once a person approves its uploaded 
 is the amendment to D-63 (step 1). Steps 2 to 4 of §5 are on `main`, and step 5 registers
 `graph` under [D-67](../decisions/D-067-the-graph-driver-is-admitted-under-a-reviewed-release-isolation-lift.md).
 The *(proposed)* marks below were written before those steps and now name built surfaces. The
-first-rollout attestation gate of step 5 is built behind a switch that is off, so the first rollout
-still waits by hand until it is turned on. Written against `origin/main` at
+first-rollout attestation gate of step 5 is built and holds on every control plane, with no switch.
+Written against `origin/main` at
 `3f7cd82f8`, checked again at `71751ace1`.
 
 ---
@@ -390,23 +390,22 @@ this plan would be revisited.
 5. **Register, approve, roll out.** A driver is registered as id plus basis, in a CLI release too,
    because the push check is compiled in; for `graph` this waits for the lifting record (Q5).
    Approvals can be written once that deploy serves. The **first rollout after it** is refused
-   until a person attests that the deploy has finished *(built behind a switch that is off: with
-   `deployAttestation: 'enforce'` a driver's first rollout, while no release of it has reached
-   good, is refused (409) until the admin log holds a person's `store-driver rebuild
+   until a person attests that the deploy has finished *(built, on every control plane: a driver's
+   first rollout, while no release of it has reached good, is refused (409) until the admin log holds a person's `store-driver rebuild
    --deploy-finished` made on a control plane holding the same registration, matched by the digest
    of its driver and isolation basis that the attestation now records. The route is served only by
    a control plane that registers the driver, so "no deploy is rolling out" said there means the
-   registering deploy has finished. Until the switch is on, the first approval and rollout wait by
-   hand)*: during the overlap the older version answers 403 "is not registered", which fails closed
+   registering deploy has finished)*: during the overlap the older version answers 403 "is not registered", which fails closed
    but fails pushes it serves. Later deploys do not re-arm the gate unless they change which
-   releases a version admits *(built behind the same switch: every rollout's and rollback's audit
+   releases a version admits *(built: every rollout's and rollback's audit
    rows record the registration digest they were moved under, and a rollout is judged again when
    the newest rollout that ended good was moved under another digest, or cannot be found among the
    newest rows; it then needs an attestation written after that rollout, so one from an earlier
    time under the same basis does not count again. A rollback is not judged, and does not stand in
    for an attestation. The staff status read reports the verdict the gate acts on, from the same
-   function, as `deployAttestation`. Whether a basis change should hold a rollback too is an owner
-   question)*.
+   function, as `deployAttestation`. A basis change holds no rollback, by the owner's decision of
+   2026-12-06: revoking the approval is what stops a release, and a rollback's audit rows record
+   the digest it was moved under)*.
 
 **Hazards for the runbook.**
 

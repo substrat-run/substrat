@@ -539,6 +539,18 @@ export function subjectsOf(sql: RegistrySql, scopeId: string, limit: number): st
 }
 
 /**
+ * The subjects bound to one principal in this scope, at most `limit`, read and never removed (K-67):
+ * the logins a person signs in with here, which an erasure turns into the store actor the router
+ * signed for each, at the issuer the platform records for the scope. Rides the `identity_by_principal`
+ * index, so it is a range read, never a scan.
+ */
+export function loginsOfPrincipal(sql: RegistrySql, scopeId: string, principal: string, limit: number): string[] {
+  return [...sql.exec('SELECT sub FROM identity WHERE scope_id = ? AND principal = ? ORDER BY sub LIMIT ?', scopeId, principal, limit)].map(
+    (r) => r.sub as string,
+  );
+}
+
+/**
  * The principal a claim link for this scope binds — the pending owner — or null when the seat is
  * not pending (already claimed, or never provisioned here) and there is nothing to mint for. What
  * a mint reads before it asks the scope for a `become` capability naming that principal (#1686).

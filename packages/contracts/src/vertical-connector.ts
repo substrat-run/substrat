@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionActivitySource, connectionId, connectionProvider } from './connections.js';
-import { connectionLandingOptions } from './connection-landing.js';
+import { connectionLandingOperation, connectionLandingOptions } from './connection-landing.js';
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
+import { recordedConnector } from './dev-recording.js';
+import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
-import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
+import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
 /**
  * Vertical-defined connectors (docs/architecture/vertical-connectors.md): the vocabulary a
@@ -26,7 +28,7 @@ export function isVerticalConnectorProvider(provider: string): boolean {
 
 export const verticalConnectorProvider = connectionProvider.refine(
   isVerticalConnectorProvider,
-  'a vertical-defined provider is <namespace>.<name>',
+  'a namespaced provider is <namespace>.<name>',
 );
 
 /**
@@ -38,6 +40,14 @@ export const verticalConnectorProvider = connectionProvider.refine(
  * methods and path prefixes. Optional in the schema, so a version pushed before it still parses;
  * a push refuses a secret field without one (`pushedConnectorProblems`), and the `fetch` the
  * connector is handed refuses a request elsewhere that carries the value.
+ *
+ * `injectAs` (broker RFC §8.3, Track D, #3476) says how the platform adds the field's value to a
+ * request when app code names it by reference (`x-substrat-credential`) instead of holding it: as a
+ * bearer token, or alone in one named header, and takes it from the connector's code on every call
+ * (D-91). Absent: the field is never injected, and the code is handed it. Only a secret
+ * field that names at least one host may declare it (`credentialBindingProblems` refuses it at push
+ * otherwise, a field sent nowhere included), so where an injected value may go is always the field's
+ * own `sentTo`.
  */
 export const verticalConnectorField = z
   .object({
@@ -47,9 +57,19 @@ export const verticalConnectorField = z
     placeholder: z.string().max(120).optional(),
     optional: z.literal(true).optional(),
     sentTo: credentialBinding.optional(),
+    injectAs: credentialInjectionScheme.optional(),
   })
   .strict();
 export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
+
+/**
+ * How a field's value is injected, or `null` when it is not: a field that is not secret, names no
+ * host or is bound to none (`hosts: []`), or declares no `injectAs` is never injected, whatever a
+ * version stored before the push check holds.
+ */
+export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | null {
+  return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs ? field.injectAs : null;
+}
 
 /**
  * The static half of one `defineConnectors` entry (§5.1), as the push manifest carries it.
@@ -60,6 +80,13 @@ export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
  * manifest without it reads as it did before the field existed, and it implies `sweeps`. `dispatches` is true exactly when `events` routes something:
  * a routed event with no handler would fail every delivery, and a handler nothing routes to is
  * dead code the declaration should not advertise.
+ *
+ * A secret field with `injectAs` is never handed to the connector's code, in any call (D-91;
+ * {@link credentialForCode}): the code names it by reference and the platform injects it. A field
+ * without it is handed over as always, and the install review says so ({@link credentialsTheAppSees}).
+ * `credential: 'injected'` (broker RFC §8.5, Track D, #3476; D-64) adds that the code holds no credential
+ * at all, so every secret field must declare `injectAs`. `injectsConnectionCalls` is accepted for a
+ * version that declared it while the rule was opt-in per role, and changes nothing.
  */
 export const verticalConnectorDeclaration = z
   .object({
@@ -83,9 +110,25 @@ export const verticalConnectorDeclaration = z
     sweepsConnection: z.literal(true).optional(),
     binds: z.boolean(),
     dispatches: z.boolean(),
+    credential: z.literal('injected').optional(),
+    injectsConnectionCalls: z.literal(true).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
+    if (d.credential === 'injected') {
+      for (const [i, f] of d.fields.entries()) {
+        if (f.secret && !f.injectAs) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['fields', i, 'injectAs'],
+            message: `a connector whose code holds no credential injects every secret field, and '${f.key}' declares no injectAs`,
+          });
+        }
+      }
+    }
+    if (d.injectsConnectionCalls && d.credential !== 'injected') {
+      ctx.addIssue({ code: 'custom', path: ['injectsConnectionCalls'], message: "a connector whose connection-level calls hold no credential holds none on its scoped calls either (credential: 'injected')" });
+    }
     if (d.sweepsConnection && !d.sweeps) {
       ctx.addIssue({ code: 'custom', path: ['sweepsConnection'], message: 'a connector that sweeps a whole connection also sweeps one binding (sweeps: true)' });
     }
@@ -176,6 +219,76 @@ export type ConnectorCallState = z.infer<typeof connectorCallState>;
 export const connectorCallStateWrites = stateEntries('connector state writes');
 export type ConnectorCallStateWrites = z.infer<typeof connectorCallStateWrites>;
 
+/**
+ * #3377 (D-73): the connector's compare-and-swap writes as a call carries them out. Each writes `value`
+ * (`null` deletes) only while the row still holds `expected`, the value the call was carried; `null` or
+ * absent means no live row. Each lands on its own, and one that lost (the row moved since the call was
+ * carried) is dropped, as a swap that lost in process is. So a connector answers one only where losing
+ * it is safe, because whoever moved the row read at least what this call did.
+ *
+ * Applied only to a call that carried its state (control-plane-api's `withCarriedState`), and only over
+ * the rows it carried. Every other caller applies none: it reads them as lost, never as plain writes.
+ */
+export const connectorCallStateSwaps = z
+  .array(z.object({ key: z.string().min(1).max(200), expected: z.unknown(), value: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_STATE_MAX_KEYS, { message: `connector state swaps carry at most ${CONNECTOR_CALL_STATE_MAX_KEYS} keys` })
+  .superRefine((entries, ctx) => {
+    if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: 'connector state swaps name a key twice' });
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector state swaps are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallStateSwaps = z.infer<typeof connectorCallStateSwaps>;
+
+/** Landings one `reconcile` answer may carry (`connectorCallLandings`). */
+export const CONNECTOR_CALL_MAX_LANDINGS = 16;
+
+/**
+ * #3377 (D-73, Stripe first): what a `reconcile` call answers it lands, when it was handed no door into
+ * its scope. Each is one invocation of `operation` with `input`, made by the platform after the call, as
+ * the connection, in the call's one scope, in order. So a reconcile that crosses a hop lands what an
+ * in-process one invoked through its scope door, and its connection's grants decide what it may land,
+ * exactly as they decide what the door admits. A landing must be safe to repeat: one that fails stops
+ * the rest, nothing the answer writes is applied, and the record is reconciled again.
+ *
+ * Applied only to a call that carried its state and was handed no scope door (control-plane-api's
+ * `withCarriedState`, with a landing). A `reconcile` or `checkout` caller that applies none refuses an
+ * answer that carries one, since a landing dropped is a payment outcome lost; no other role answers one.
+ */
+export const connectorCallLandings = z
+  // The binding's own rule, uncapped as it is: what a landing names is what a binding admitted. The
+  // answer's bytes are bounded below.
+  .array(z.object({ operation: connectionLandingOperation, input: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_MAX_LANDINGS, { message: `a reconcile answers at most ${CONNECTOR_CALL_MAX_LANDINGS} landings` })
+  .superRefine((entries, ctx) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector landings are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallLandings = z.infer<typeof connectorCallLandings>;
+
+/**
+ * #3377 (D-73): rows a call's landings hold to. Each names a row the call carried and the value it was
+ * carried (`expected`, `null` for none). The platform reads each live just before it lands anything, and
+ * one that no longer holds stops the call: nothing lands and nothing is written, and the record is
+ * reconciled again. So what a landing was decided against (Stripe: the binding naming the operation it
+ * lands through) cannot have moved while the provider was read. Compare only: a hold writes nothing.
+ * Over carried rows only, applied with the call's landings.
+ */
+export const connectorCallStateHolds = z
+  .array(z.object({ key: z.string().min(1).max(200), expected: z.unknown() }).strict())
+  .max(CONNECTOR_CALL_MAX_LANDINGS, { message: `a call holds at most ${CONNECTOR_CALL_MAX_LANDINGS} rows` })
+  .superRefine((entries, ctx) => {
+    if (new Set(entries.map((e) => e.key)).size !== entries.length) ctx.addIssue({ code: 'custom', message: 'connector state holds name a key twice' });
+    const bytes = new TextEncoder().encode(JSON.stringify(entries)).byteLength;
+    if (bytes > CONNECTOR_CALL_STATE_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `connector state holds are ${bytes} bytes serialised; at most ${CONNECTOR_CALL_STATE_MAX_BYTES}` });
+    }
+  });
+export type ConnectorCallStateHolds = z.infer<typeof connectorCallStateHolds>;
+
 const useTiming = {
   durationMs: z.number().nonnegative().optional(),
   status: z.number().int().optional(),
@@ -193,7 +306,7 @@ export type ConnectionUseOutcomeWire = z.infer<typeof connectionUseOutcome>;
 export const verticalConnectorBinding = z
   .object({
     scopeId,
-    operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/, 'operation is `module/operation`'),
+    operation: connectionLandingOperation,
     permission: permissionKey,
     /** The options the connector sees: what its `bind` hook normalised them to. */
     options: connectionLandingOptions,
@@ -218,7 +331,7 @@ export const firstPartyConnectorProvider = connectionProvider.refine(
   'a first-party provider is a plain slug, with no dot',
 );
 
-const connectorCallConnectionOf = <P extends z.ZodType<string, string>>(provider: P) =>
+const connectorCallConnectionOf = <P extends z.ZodType<string, string>, E extends z.ZodRawShape>(provider: P, extra: E) =>
   z
     .object({
       id: connectionId,
@@ -228,12 +341,56 @@ const connectorCallConnectionOf = <P extends z.ZodType<string, string>>(provider
       externalAccountRef: z.string().nullable(),
       expiresAt: instant.nullable(),
       secret: z.record(z.string(), z.string()),
+      ...extra,
     })
     .strict();
 
+/**
+ * D-93 Q4: what a vertical's call carries beside its connection when the connection is a named
+ * environment's whose calls are answered from a recording (`recorded-connections`): the recording, which
+ * the vertical's host answers the connector's requests from, sending none. Strict, so a host built before
+ * it refuses the call before the connector runs. A first-party call carries none: the platform serves
+ * those itself.
+ */
+const recordedConnectionExtra = { recorded: recordedConnector.optional() };
+
 /** The connection a call is made for, with its opened credential. Never anything else's. */
-export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider);
+export const connectorCallConnection = connectorCallConnectionOf(verticalConnectorProvider, recordedConnectionExtra);
 export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
+
+/**
+ * The part of a credential the connector's code is handed, on every call: every field but those the
+ * version declares `injectAs` for (D-91), which the platform adds at its exit and app code never reads.
+ * Where a version injects any, a key it does not declare is left out too, since nothing says it is not
+ * the injected secret under an earlier name.
+ */
+export function credentialForCode(
+  declaration: { readonly fields: readonly Pick<VerticalConnectorField, 'key' | 'injectAs'>[] },
+  values: Readonly<Record<string, string>>,
+): Record<string, string> {
+  if (!injectsAnyField(declaration)) return { ...values };
+  const handed = new Set(declaration.fields.filter((f) => !f.injectAs).map((f) => f.key));
+  return Object.fromEntries(Object.entries(values).filter(([key]) => handed.has(key)));
+}
+
+/** Whether a version's code is kept from any of its connector's fields. */
+export function injectsAnyField(declaration: { readonly fields: readonly Pick<VerticalConnectorField, 'injectAs'>[] }): boolean {
+  return declaration.fields.some((f) => f.injectAs !== undefined);
+}
+
+/** The credentials a connector's app sees: its secret fields that are not injected. What an install review names. */
+export function credentialsTheAppSees<F extends Pick<VerticalConnectorField, 'secret' | 'injectAs'>>(declaration: { readonly fields: readonly F[] }): F[] {
+  return declaration.fields.filter((f) => f.secret && !f.injectAs);
+}
+
+/**
+ * The connection as one call carries it, its credential cut to what the running version's code is
+ * handed. Decided per call, from that call's own declaration, since one connection's bindings may run
+ * different versions.
+ */
+export function callConnectionFor(declaration: Pick<VerticalConnectorDeclaration, 'fields'>, opened: ConnectorCallConnection): ConnectorCallConnection {
+  return { ...opened, secret: credentialForCode(declaration, opened.secret) };
+}
 
 /**
  * An address a sent message names, optionally with a display name. The check is the email adapter's,
@@ -269,13 +426,14 @@ export type ConnectorSendMessage = z.infer<typeof connectorSendMessage>;
  * vertical's call (dotted provider, nothing else) and a first-party connector script's (plain slug,
  * and the deployment's configuration). One factory, so a role added to one is added to both.
  */
-function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z.ZodRawShape, S extends z.ZodRawShape, D extends z.ZodRawShape>(
+function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z.ZodRawShape, S extends z.ZodRawShape, D extends z.ZodRawShape, N extends z.ZodRawShape>(
   provider: P,
   probeExtra: C,
   sweepExtra: S,
   dispatchExtra: D,
+  connectionExtra: N,
 ) {
-  const connection = connectorCallConnectionOf(provider);
+  const connection = connectorCallConnectionOf(provider, connectionExtra);
   return z
     .discriminatedUnion('role', [
       z.object({ role: z.literal('probe-candidate'), provider, secret: z.record(z.string(), z.string()), ...probeExtra }).strict(),
@@ -380,18 +538,70 @@ function connectorCallRequestOf<P extends z.ZodType<string, string>, C extends z
         })
         .strict(),
     ])
-    .superRefine((parsed, ctx) => {
-      // Read structurally: the provider rule is generic here, which narrows nothing.
-      const req = parsed as { provider: string; connection?: { provider: string } };
-      if (req.connection && req.connection.provider !== req.provider) {
-        ctx.addIssue({ code: 'custom', path: ['connection', 'provider'], message: `the connection is for ${req.connection.provider}, not ${req.provider}` });
-      }
-    });
+    .superRefine(connectionIsForProvider);
+}
+
+/**
+ * A call's connection is for the provider the call names: a credential for one provider is never
+ * labelled and served as another's. A check on the union, so a union rebuilt from its members
+ * (`connectorScriptCallRequest`) applies it again.
+ */
+function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
+  // Read structurally: the provider rule is generic here, which narrows nothing.
+  const req = parsed as { provider: string; connection?: { provider: string } };
+  if (req.connection && req.connection.provider !== req.provider) {
+    ctx.addIssue({ code: 'custom', path: ['connection', 'provider'], message: `the connection is for ${req.connection.provider}, not ${req.provider}` });
+  }
 }
 
 /** The platform's call into a vertical's worker (§6.3), one per role. */
-export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {});
+export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra);
 export type ConnectorCallRequest = z.infer<typeof connectorCallRequest>;
+
+/** The sealed cells one first-party dispatch may carry opened (`connectorCallOpened`). */
+export const CONNECTOR_CALL_MAX_OPENED_CELLS = 256;
+/** The attachments one first-party dispatch may declare opened (`connectorCallOpened`). */
+export const CONNECTOR_CALL_MAX_OPENED_ATTACHMENTS = 8;
+
+/**
+ * #3377 (D-73): what the platform opened for one first-party dispatch, carried in the call rather than
+ * handed beside it as the delivery's doors. A sealed cell's private key never leaves the platform, so
+ * the platform opens each cell the connector names and the call carries its value beside the cell it
+ * came from (`keyId` and `ciphertext`, which the connector matches against the cell it reads). An
+ * attachment is opened by the platform too, as the delivery: the call declares each one (its id, the
+ * filename and content type of its record, and the length of its bytes), and the bytes travel with the
+ * call, in the order declared, never inside it. Optional on a first-party dispatch; a vertical's call
+ * carries none, since its connector is handed no sealed cell.
+ */
+export const connectorCallOpened = z
+  .object({
+    cells: z
+      .array(
+        z
+          .object({
+            keyId: z.string().min(1).max(200),
+            ciphertext: z.string().min(1).max(8_192),
+            value: z.string().max(4_096),
+          })
+          .strict(),
+      )
+      .max(CONNECTOR_CALL_MAX_OPENED_CELLS),
+    attachments: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(200),
+            filename: z.string().min(1).max(1024),
+            contentType: z.string().min(1).max(255),
+            length: z.number().int().nonnegative(),
+          })
+          .strict(),
+      )
+      .max(CONNECTOR_CALL_MAX_OPENED_ATTACHMENTS)
+      .refine((as) => new Set(as.map((a) => a.id)).size === as.length, { message: 'a call declares an attachment once' }),
+  })
+  .strict();
+export type ConnectorCallOpened = z.infer<typeof connectorCallOpened>;
 
 /** Keys a connector script's per-call configuration may carry. */
 export const CONNECTOR_SCRIPT_CONFIG_MAX_KEYS = 16;
@@ -408,6 +618,47 @@ export const connectorScriptConfig = z
     message: `a connector script's configuration carries at most ${CONNECTOR_SCRIPT_CONFIG_MAX_KEYS} keys`,
   });
 
+/** Bound fields one script call may carry a binding for. */
+export const CONNECTOR_SCRIPT_BINDING_MAX_FIELDS = 16;
+
+/**
+ * D-81 inside a connector's own script (owner decision 2026-12-08, B16): the credential binding the
+ * script ENFORCES on the call's `fetch`, by secret field, as the control plane's registration reads it
+ * for this deployment and this credential (`credentialHosts`). A request carrying a bound value
+ * somewhere its binding does not admit is refused before it is sent, and a redirect is judged hop by
+ * hop, exactly as the control plane's own guard enforces in process.
+ *
+ * Carried on a probe only where this environment enforces the provider's binding
+ * (`CREDENTIAL_BINDING_ENFORCE`) AND the deployed script has declared that it reads one
+ * ({@link connectorScriptDescription}). A script built before the field existed refuses a call carrying
+ * it (the contract is strict) before anything is sent, so a rollback between the declaration and the
+ * call leaves the credential nowhere but the script. A call that carries none is served as before.
+ */
+export const connectorScriptCredentialBinding = z
+  .record(z.string().min(1).max(64), credentialBinding)
+  .refine((b) => Object.keys(b).length <= CONNECTOR_SCRIPT_BINDING_MAX_FIELDS, {
+    message: `a connector script call carries a binding for at most ${CONNECTOR_SCRIPT_BINDING_MAX_FIELDS} fields`,
+  });
+export type ConnectorScriptCredentialBinding = z.infer<typeof connectorScriptCredentialBinding>;
+
+/**
+ * The door a first-party connector script answers what its version declares on (B16): a `GET`, which
+ * the router sends with no credential, no body and no egress host. A script built before the door
+ * existed answers 404 or 405, which declares nothing.
+ */
+export const CONNECTOR_DESCRIBE_PATH = '/internal/connector-describe';
+
+/**
+ * What a connector script's version declares, read before a credential is sent to it. `credentialBinding`:
+ * it enforces a {@link connectorScriptCredentialBinding} its probes carry. Not strict, so a later version
+ * may declare more and an older control plane still reads this.
+ */
+export const connectorScriptDescription = z.object({
+  provider: firstPartyConnectorProvider,
+  credentialBinding: z.boolean(),
+});
+export type ConnectorScriptDescription = z.infer<typeof connectorScriptDescription>;
+
 /**
  * The same call, made to a first-party connector deployed as its own platform script rather than
  * run inside the control plane (docs/rfc/connector-scripts.md). The response is
@@ -423,13 +674,46 @@ export const connectorScriptConfig = z
  * options are resolved against). Optional on each, so
  * a call that carries none parses as before. A vertical's call carries none: it has no deployment
  * configuration of its own.
+ *
+ * A dispatch may also carry what the platform opened for it (`opened`, #3377): see {@link connectorCallOpened}.
+ *
+ * A first-party call has one role a vertical's has not: `checkout` (#3377, Stripe first), see
+ * {@link connectorCheckoutCall}.
  */
-export const connectorScriptCallRequest = connectorCallRequestOf(
+const firstPartyCallRequest = connectorCallRequestOf(
   firstPartyConnectorProvider,
+  // B16: only a probe (and the `activity` read, which takes the probes' extras) is sent to a script.
+  { config: connectorScriptConfig.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
   { config: connectorScriptConfig.optional() },
-  { config: connectorScriptConfig.optional() },
-  { config: connectorScriptConfig.optional() },
+  { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
+  {},
 );
+
+/**
+ * #3377 (D-73, Stripe first): a checkout opened inside a vertical's request. The vertical asks the
+ * platform to open a payment for one of its records (`connectionCheckoutRequest`, through the relay);
+ * the platform opens the connection the install pays through and makes this call, carrying the
+ * credential, the scope the payment lands in and the request (`checkout`: the vertical's reference, the
+ * lines, the return addresses). The answer's `result` is `connectionCheckoutResult`. Scoped, like a
+ * `reconcile`: reopening a reference may land the outcome of the checkout it replaces in that scope.
+ * `state` is the connection's. A first-party role only: a vertical-defined connector opens no checkout.
+ */
+export const connectorCheckoutCall = z
+  .object({
+    role: z.literal('checkout'),
+    provider: firstPartyConnectorProvider,
+    connection: connectorCallConnectionOf(firstPartyConnectorProvider, {}),
+    scopeId,
+    checkout: connectionCheckoutRequest.omit({ tenantId: true, scopeId: true, provider: true }),
+    state: connectorCallState,
+    config: connectorScriptConfig.optional(),
+  })
+  .strict();
+
+// The members alone carry no union-level check: the provider rule is applied again, and reaches `checkout` too.
+export const connectorScriptCallRequest = z
+  .discriminatedUnion('role', [...firstPartyCallRequest.options, connectorCheckoutCall])
+  .superRefine(connectionIsForProvider);
 export type ConnectorScriptCallRequest = z.infer<typeof connectorScriptCallRequest>;
 
 const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
@@ -448,11 +732,17 @@ const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
  * - `code` — the taxonomy code of a `platform` refusal, so it can be said precisely.
  * - `permission` — the permission key a `platform` refusal names (a landing or a delivery door the
  *   vertical refused), so the drain need not recover it from the message.
+ * - `retryAfterSeconds` — how long the refuser asked to be left alone (a throttle's `Retry-After`),
+ *   so a caller that retries waits at least that long (the email relay, #2102). At most a day:
+ *   {@link connectorCallFailureOf} clamps a longer wait to it.
  *
  * All are optional and absent on an answer written before they existed, which the platform reads
  * as it always did: a failure with no status, attributed by no one. {@link connectorCallFailureOf}
  * reads them off a throw by the drain's own rules.
  */
+/** The longest wait a failed call may ask for: a day. */
+export const CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS = 86_400;
+
 export const connectorCallFailure = z
   .object({
     ok: z.literal(false),
@@ -463,6 +753,7 @@ export const connectorCallFailure = z
     origin: platformRequestFailureOrigin.optional(),
     code: errorCode.optional(),
     permission: permissionKey.optional(),
+    retryAfterSeconds: z.number().positive().max(CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS).optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {
@@ -476,7 +767,16 @@ export const connectorCallFailure = z
 export type ConnectorCallFailure = z.infer<typeof connectorCallFailure>;
 
 /** What {@link connectorCallFailureOf} reads off a throw: the failure's fields beside its message. */
-export type ConnectorCallFailureFacts = Pick<ConnectorCallFailure, 'status' | 'code' | 'permission'> & { origin: PlatformRequestFailureOrigin };
+export type ConnectorCallFailureFacts = Pick<ConnectorCallFailure, 'status' | 'code' | 'permission' | 'retryAfterSeconds'> & {
+  origin: PlatformRequestFailureOrigin;
+};
+
+/** The wait a throw asks for (`retryAfter`, seconds, as a sender sets it), clamped to a day; none when it asks for none. */
+function retryAfterFieldOf(e: unknown): Pick<ConnectorCallFailure, 'retryAfterSeconds'> {
+  const raw = (e as { retryAfter?: unknown } | null)?.retryAfter;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return {};
+  return { retryAfterSeconds: Math.min(raw, CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS) };
+}
 
 /** The permission key a throw carries as a field (`permission`, or a problem's `extensions.permission`). */
 function permissionFieldOf(e: unknown): ConnectorCallFailure['permission'] {
@@ -496,23 +796,35 @@ function permissionFieldOf(e: unknown): ConnectorCallFailure['permission'] {
  * anything else is `unknown`. Only an HTTP status (100–599) is carried: a transport failure's 0 was
  * never terminal either. A platform refusal also carries the permission key it names, when the
  * throw holds one as a field; one spelled only in its message is left for the drain to read there.
+ * Whoever refused, a throw's `retryAfter` (seconds) is carried as `retryAfterSeconds`.
  */
 export function connectorCallFailureOf(e: unknown): ConnectorCallFailureFacts {
   const raw = (e as { status?: unknown } | null)?.status;
   const status = typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
   const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {};
   const code: ErrorCode | undefined = errorCodeOf(e);
+  const wait = retryAfterFieldOf(e);
   const platform = code !== undefined || (e as { name?: unknown } | null)?.name === 'ControlPlaneError';
   if (platform) {
     const permission = permissionFieldOf(e);
-    return { ...http, origin: 'platform', ...(code !== undefined ? { code } : {}), ...(permission !== undefined ? { permission } : {}) };
+    return { ...http, origin: 'platform', ...(code !== undefined ? { code } : {}), ...(permission !== undefined ? { permission } : {}), ...wait };
   }
-  if (status !== undefined) return { ...http, origin: 'provider' };
-  return { origin: 'unknown' };
+  if (status !== undefined) return { ...http, origin: 'provider', ...wait };
+  return { origin: 'unknown', ...wait };
 }
 
 export const connectorCallResponse = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), result: z.unknown(), state: connectorCallStateWrites, uses }).strict(),
+  z
+    .object({
+      ok: z.literal(true),
+      result: z.unknown(),
+      state: connectorCallStateWrites,
+      swaps: connectorCallStateSwaps.optional(),
+      land: connectorCallLandings.optional(),
+      holds: connectorCallStateHolds.optional(),
+      uses,
+    })
+    .strict(),
   connectorCallFailure,
 ]);
 export type ConnectorCallResponse = z.infer<typeof connectorCallResponse>;

@@ -1,6 +1,7 @@
 import {
   DELEGATIONS_CONFIG_PREFIX,
   delegationGrants,
+  OWN_KEYS,
   scopeId as scopeIdSchema,
   type DelegationGrant,
   type ManifestDelegation,
@@ -112,7 +113,8 @@ export function delegationGrantsFor(input: {
     }
     grants.push({
       actor: scopeIdSchema.parse(actor),
-      permissions: [...d.permissions],
+      // #3360: the person's own keys are delivered as the form they are, never spread into a list.
+      permissions: d.permissions === OWN_KEYS ? OWN_KEYS : [...d.permissions],
       ...(d.channels ? { channels: [...d.channels] } : {}),
     });
   }

@@ -18,6 +18,8 @@ import {
 } from '../src/wire-settings.js';
 
 const SCRIPT = 'acme-crm';
+/** The script's identity as its upload names it: the vertical's slug (a serving script's version is `servedVersion`'s). */
+const ID = { vertical: 'acme/crm' };
 /** A value no output may carry: the fake answers it for the secret, which the real endpoint never would. */
 const SECRET_VALUE = 'sk_live_must_never_leave';
 
@@ -33,6 +35,7 @@ const asBindings = (w: typeof wanted): ScriptBinding[] => w.map((x) => ({ type: 
 const others = (version = 'V1'): ScriptBinding[] => [
   { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' },
   { type: 'plain_text', name: VERSION_ID_VAR, text: version },
+  { type: 'plain_text', name: 'SUBSTRAT_VERTICAL', text: ID.vertical },
   { type: 'plain_text', name: 'SUBSTRAT_MIGRATIONS_DIGEST', text: 'digest-1' },
   { type: 'd1', name: 'STORE_T1', id: 'd1-id' },
   { type: 'secret_text', name: 'PLATFORM_HELD', text: SECRET_VALUE },
@@ -67,7 +70,7 @@ function fakeApi(initial: ScriptBinding[], hooks: { beforeRead?: (n: number, sta
 describe('applyWireSettings', () => {
   it('writes nothing when the four already match: one read, no write', async () => {
     const fake = fakeApi([...others(), ...asBindings(wanted)]);
-    expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true })).toEqual({ outcome: 'unchanged' });
+    expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'unchanged' });
     expect(fake.calls.map((c) => c.kind)).toEqual(['read']);
   });
 
@@ -75,18 +78,18 @@ describe('applyWireSettings', () => {
     for (const start of [others(), [...others(), ...asBindings(wanted).map((b) => ({ ...b, text: 'old' }))]]) {
       const fake = fakeApi(start);
       const write = vi.spyOn(fake.api, 'write');
-      const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: false });
+      const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: false, identity: ID });
       expect(out).toEqual({ outcome: 'would-change', changes: [WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR] });
       expect(fake.calls.every((c) => c.kind === 'read')).toBe(true);
       expect(write).not.toHaveBeenCalled();
       // A withdrawal, dry, likewise.
-      expect((await applyWireSettings(fakeApi([...others(), ...asBindings(wanted)]).api, SCRIPT, [], { apply: false })).outcome).toBe('would-change');
+      expect((await applyWireSettings(fakeApi([...others(), ...asBindings(wanted)]).api, SCRIPT, [], { apply: false, identity: ID })).outcome).toBe('would-change');
     }
   });
 
   it('changes only the four: every other binding goes back as read, a secret rides keep_bindings and is never sent', async () => {
     const fake = fakeApi([...others(), ...asBindings(wanted).map((b) => ({ ...b, text: 'old' }))]);
-    const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true });
+    const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
     expect(out).toEqual({ outcome: 'updated', changes: [WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR, WIRE_STATE_VAR] });
     const writes = fake.calls.filter((c) => c.kind === 'write');
     expect(writes).toHaveLength(1);
@@ -101,7 +104,7 @@ describe('applyWireSettings', () => {
 
   it('withdraws the four when nothing is wanted, and touches nothing else', async () => {
     const fake = fakeApi([...others(), ...asBindings(wanted)]);
-    expect(await applyWireSettings(fake.api, SCRIPT, [], { apply: true })).toMatchObject({ outcome: 'updated' });
+    expect(await applyWireSettings(fake.api, SCRIPT, [], { apply: true, identity: ID })).toMatchObject({ outcome: 'updated' });
     expect(fake.state().filter((b) => b.name.startsWith('SUBSTRAT_WIRE_'))).toEqual([]);
     expect(new Set(fake.state().map((b) => JSON.stringify(b)))).toEqual(new Set(others().map((b) => JSON.stringify(b))));
     expect(wireSettingsChanges(fake.state(), [])).toEqual([]);
@@ -110,7 +113,7 @@ describe('applyWireSettings', () => {
   it('a binding added between the first read and the write is carried: the write starts again from the newer read', async () => {
     const added: ScriptBinding = { type: 'd1', name: 'STORE_T2', id: 'd1-new' };
     const fake = fakeApi(others(), { beforeRead: (n, state) => (n === 2 ? [...state, added] : state) });
-    expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true })).toMatchObject({ outcome: 'updated' });
+    expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'updated' });
     const body = fake.calls.find((c) => c.kind === 'write')!.body as { bindings: ScriptBinding[] };
     expect(body.bindings).toContainEqual(added);
     expect(fake.state()).toContainEqual(added);
@@ -120,7 +123,7 @@ describe('applyWireSettings', () => {
 
   it('a script that keeps changing between reads is left alone: `concurrent-change`, nothing written', async () => {
     const fake = fakeApi(others(), { beforeRead: (n, state) => [...state.filter((b) => b.name !== 'CHURN'), { type: 'plain_text', name: 'CHURN', text: String(n) }] });
-    expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true })).toEqual({ outcome: 'concurrent-change' });
+    expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'concurrent-change' });
     expect(fake.calls.filter((c) => c.kind === 'write')).toEqual([]);
     expect(fake.calls).toHaveLength(1 + CONCURRENT_RETRIES);
   });
@@ -128,19 +131,19 @@ describe('applyWireSettings', () => {
   it('a serving script that does not run the served version is not written: before, and caught after', async () => {
     // Before: the script runs another version than the directory serves (a promote under way).
     const moving = fakeApi(others('V2'));
-    expect(await applyWireSettings(moving.api, SCRIPT, wanted, { apply: true, servedVersion: 'V1' })).toEqual({ outcome: 'serve-in-flight', written: false });
+    expect(await applyWireSettings(moving.api, SCRIPT, wanted, { apply: true, identity: ID, servedVersion: 'V1' })).toEqual({ outcome: 'serve-in-flight', written: false });
     expect(moving.calls.filter((c) => c.kind === 'write')).toEqual([]);
     // Its positive twin: the served version, written.
-    expect((await applyWireSettings(fakeApi(others('V1')).api, SCRIPT, wanted, { apply: true, servedVersion: 'V1' })).outcome).toBe('updated');
+    expect((await applyWireSettings(fakeApi(others('V1')).api, SCRIPT, wanted, { apply: true, identity: ID, servedVersion: 'V1' })).outcome).toBe('updated');
     // After: the directory moved while it was written.
     const after = fakeApi(others('V1'));
-    expect(await applyWireSettings(after.api, SCRIPT, wanted, { apply: true, servedVersion: 'V1', servedVersionAfter: async () => 'V2' })).toEqual({
+    expect(await applyWireSettings(after.api, SCRIPT, wanted, { apply: true, identity: ID, servedVersion: 'V1', servedVersionAfter: async () => 'V2' })).toEqual({
       outcome: 'serve-in-flight',
       written: true,
     });
     // Moved between the two reads: caught before the write.
     const between = fakeApi(others('V1'), { beforeRead: (n, state) => (n === 2 ? [...others('V2')] : state) });
-    expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, servedVersion: 'V1' })).toEqual({ outcome: 'serve-in-flight', written: false });
+    expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, identity: ID, servedVersion: 'V1' })).toEqual({ outcome: 'serve-in-flight', written: false });
     expect(between.calls.filter((c) => c.kind === 'write')).toEqual([]);
   });
 
@@ -149,14 +152,40 @@ describe('applyWireSettings', () => {
     const fake = fakeApi(others(), {
       onWrite: (next) => next.filter((b) => b.name !== 'STORE_T1').map((b) => (b.name === WIRE_STATE_VAR ? { ...b, text: 'surprise-value' } : b)),
     });
-    const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true });
+    const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
     expect(out).toEqual({ outcome: 'verify', bindings: ['STORE_T1', WIRE_STATE_VAR].sort() });
     expect(JSON.stringify(out)).not.toMatch(/surprise-value|d1-id|digest-1|r1,r2/);
   });
 
+  it('a read that is not the script\'s own is `unidentified`: nothing is written, dry or applied', async () => {
+    const without = (...names: string[]) => others().filter((b) => !names.includes(b.name));
+    const cases: [string, ScriptBinding[], typeof ID & { versionId?: string }][] = [
+      // An empty list reads as a list: written from, it would leave the four and the secrets alone on the script.
+      ['empty', [], ID],
+      ['secrets only', others().filter((b) => b.type === 'secret_text'), ID],
+      ['neither identity setting', without('SUBSTRAT_VERTICAL', VERSION_ID_VAR), ID],
+      ['another vertical', others().map((b) => (b.name === 'SUBSTRAT_VERTICAL' ? { ...b, text: 'acme/other' } : b)), ID],
+      ['a version script naming another version', others('V2'), { ...ID, versionId: 'V1' }],
+    ];
+    for (const [name, start, identity] of cases) {
+      for (const apply of [false, true]) {
+        const fake = fakeApi(start);
+        expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply, identity }), name).toEqual({ outcome: 'unidentified' });
+        expect(fake.calls.filter((c) => c.kind === 'write'), name).toEqual([]);
+      }
+    }
+    // Stripped between the two reads: caught before the write.
+    const between = fakeApi(others(), { beforeRead: (n, state) => (n === 2 ? state.filter((b) => b.type === 'secret_text') : state) });
+    expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'unidentified' });
+    expect(between.calls.filter((c) => c.kind === 'write')).toEqual([]);
+    // One identity setting is enough (a script uploaded between #1242 and #3316 carries only its version).
+    const older = fakeApi(without('SUBSTRAT_VERTICAL'));
+    expect((await applyWireSettings(older.api, SCRIPT, wanted, { apply: true, identity: { ...ID, versionId: 'V1' } })).outcome).toBe('updated');
+  });
+
   it('a secret dropped by the write is a verify failure too, named, its value nowhere', async () => {
     const fake = fakeApi(others(), { onWrite: (next) => next.filter((b) => b.type !== 'secret_text') });
-    const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true });
+    const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
     expect(out).toEqual({ outcome: 'verify', bindings: ['PLATFORM_HELD'] });
     expect(JSON.stringify(out)).not.toContain(SECRET_VALUE);
   });

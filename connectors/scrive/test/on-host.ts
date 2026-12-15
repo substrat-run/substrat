@@ -56,11 +56,11 @@ export function onDelivery(handler: ScriveHandler, options?: { own: true }): Con
  * The return door as the control plane builds it (#3377): each row reconciled is one `reconcile` call of
  * the contract, opened through `inner` where the row says, with the ledger and the row's one scope's
  * doors handed beside it. `honourHeld` is the passive pass's in-process switch, which no platform caller
- * sets.
+ * sets. `carried` carries the row in the call instead, as `CONNECTOR_STATE_IN_CALL` does.
  */
 export function returnDoorOf(
   inner: Parameters<typeof firstPartyReturnDoor>[0],
-  options: { baseUrl: string; honourHeld?: boolean },
+  options: { baseUrl: string; honourHeld?: boolean; carried?: true },
 ): ScriveReturnDoor {
   return firstPartyReturnDoor<ScriveReconcileResult>(inner, 'scrive', scriveReturnCalls(options));
 }
@@ -86,7 +86,7 @@ export function reconcileOn(
   host: ScopeHost,
   id: string,
   instanceId: string,
-  options: { fetch: FetchLike; baseUrl: string; honourHeld?: boolean },
+  options: { fetch: FetchLike; baseUrl: string; honourHeld?: boolean; carried?: true },
 ) {
   const { fetch, ...rest } = options;
   return reconcileScriveDispatch(returnDoorOf(door(host, id, fetch), rest), instanceId);

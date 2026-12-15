@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-ticket0",
-  "version": "1.2.21",
+  "version": "1.2.46",
   "private": true,
   "description": "An AI-assisted support desk — chat widget, email relay, docs as knowledge base, tokens metered honestly",
   "license": "Apache-2.0",
@@ -22,7 +22,6 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.0",
     "@substrat-run/adapter-cloudflare": "workspace:^",
-    "@substrat-run/adapter-email": "workspace:^",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/attachment-extractors": "workspace:^",
     "@substrat-run/contracts": "workspace:^",
@@ -46,7 +45,7 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",
     "@vitest/ui": "catalog:",
-    "ai": "7.0.185",
+    "ai": "7.1.1",
     "better-sqlite3": "catalog:",
     "concurrently": "^9.0.0",
     "tsx": "^4.19.0",
@@ -96,7 +95,8 @@
       "entities": "ticket0Entities",
       "operations": "ticket0Operations",
       "out": "app/src/api.generated.ts",
-      "name": "Ticket0"
+      "name": "Ticket0",
+      "session": true
     },
     "entry": {
       "out": "src/worker.generated.ts",

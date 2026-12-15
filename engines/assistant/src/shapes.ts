@@ -36,7 +36,7 @@ export function utf8Length(s: string): number {
 const threadId = z.string().min(1).max(64);
 const runId = z.string().min(1).max(64);
 const callId = z.string().min(1).max(64);
-const deployedVersion = z.string().min(1).max(128);
+export const deployedVersion = z.string().min(1).max(128);
 
 /** One thread, projected. */
 export const thread = z.object({
@@ -161,3 +161,34 @@ export const claimExecutionInput = z.object({
 });
 export type ClaimExecutionInput = z.infer<typeof claimExecutionInput>;
 export const claimedExecution = z.object({ claimed: z.literal(true) });
+
+/**
+ * Claim an approved call's execution with what its request stored (the operation and the input the
+ * user approved), for a host that holds no copy of its own: the approved call's process (`process.ts`).
+ */
+export const claimApprovedInput = z.object({
+  threadId,
+  runId,
+  callId,
+  /** The deployed version the host runs it under: it must be the one the request was made under. */
+  version: deployedVersion,
+});
+export type ClaimApprovedInput = z.infer<typeof claimApprovedInput>;
+/** What to run, as the user approved it: the tool, its operation and its input. */
+export const claimedApproved = z.object({ tool: z.string(), operation: z.string(), input: z.unknown() });
+export type ClaimedApproved = z.infer<typeof claimedApproved>;
+
+/**
+ * The approved call's process (Track C, kernel `process.ts`): the job `resolveApproval` starts when a
+ * person approves a gated call, and the host's `assistantToolCallJob` runs (`process.ts`).
+ */
+export const APPROVED_CALL_JOB = 'assistant-tool-call';
+/**
+ * How long the process holds the entity the approved call addresses: long enough for a host to pick
+ * the run up, short enough that a host that never does frees it soon. Past it the run fails unrun.
+ */
+export const APPROVED_CALL_HOLD_MS = 15 * 60_000;
+
+/** The approved call's process: the thread and the call, ids only (broker RFC §5.5, steps read fresh). */
+export const approvedCallPayload = z.object({ threadId, callId });
+export type ApprovedCallPayload = z.infer<typeof approvedCallPayload>;

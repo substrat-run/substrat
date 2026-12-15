@@ -134,6 +134,48 @@ describe('POST /internal/builder/identity-tenants refusals', () => {
   });
 });
 
+describe('POST /internal/builder/studio-sign-in refusals (D-94)', () => {
+  const ask = (headers: Record<string, string>) =>
+    post('/internal/builder/studio-sign-in', { tenantId: ulid() }, { 'content-type': 'application/json', ...headers });
+
+  it('403 without the service token, and 501 with it while the setting names no studio', async () => {
+    await expectProblem(await ask({}), 403, 'service token required', 'forbidden');
+    await expectProblem(
+      await ask({ 'x-service-token': 'test-service-token' }),
+      501,
+      'STUDIO_TENANT_SIGN_IN is not set: the studio signs in no tenant at its own issuer',
+    );
+  });
+});
+
+describe('POST /internal/builder/studio-builder refusals (D-94)', () => {
+  const ask = (headers: Record<string, string>) =>
+    post('/internal/builder/studio-builder', { tenantId: ulid() }, { 'content-type': 'application/json', ...headers });
+
+  it('403 without the service token, and 501 with it while the setting names no studio', async () => {
+    await expectProblem(await ask({}), 403, 'service token required', 'forbidden');
+    await expectProblem(
+      await ask({ 'x-service-token': 'test-service-token' }),
+      501,
+      'STUDIO_TENANT_SIGN_IN is not set: the studio lets no tenant\u2019s people build',
+    );
+  });
+});
+
+describe('POST /internal/builder/studio-install refusals (D-94)', () => {
+  const ask = (headers: Record<string, string>) =>
+    post('/internal/builder/studio-install', { tenantId: ulid() }, { 'content-type': 'application/json', ...headers });
+
+  it('403 without the service token, and 501 with it while the setting names no studio', async () => {
+    await expectProblem(await ask({}), 403, 'service token required', 'forbidden');
+    await expectProblem(
+      await ask({ 'x-service-token': 'test-service-token' }),
+      501,
+      'STUDIO_TENANT_SIGN_IN is not set: the studio installs nothing for a tenant\u2019s people',
+    );
+  });
+});
+
 /**
  * The relay routes (#113 remainder, PR A): a refusal the route decided carries its code; one a
  * relay's error class threw is `about:blank` by its status, since those classes name no code
@@ -179,7 +221,7 @@ describe('the /internal relay routes answer problem documents', () => {
     await expectProblem(
       await relay('/internal/mail-in/address', { ...ids, action: 'get' }),
       403,
-      "a mail-in address needs a proven caller — call the relay from the vertical's worker, not from inside a Durable Object",
+      "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object",
       'forbidden',
     );
     const ok = await relay('/internal/drain-scope', { ...ids, platformRequests: false });

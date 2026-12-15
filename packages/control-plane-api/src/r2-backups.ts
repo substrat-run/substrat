@@ -44,7 +44,8 @@ interface R2BucketLike {
     },
   ): Promise<unknown>;
   get(key: string): Promise<{ text(): Promise<string> } | null>;
-  delete(key: string): Promise<void>;
+  /** R2 takes up to 1000 keys in one call. */
+  delete(key: string | string[]): Promise<void>;
   list(options?: {
     prefix?: string;
     cursor?: string;
@@ -84,6 +85,18 @@ function scopePrefix(tenantId: string, scopeId: string): string {
 }
 
 /**
+ * Where a copy born with an end is filed by that end (K-79): an empty object whose key says which copy
+ * ends when. Outside `scopes/`, so it is never listed as a copy, and sorted by its date, so the pass
+ * that deletes them reads the ended ones first and stops at the first that has not. A copy with no
+ * marker (one a person or a reap took) is never reached by that pass.
+ */
+const EXPIRY_PREFIX = 'scope-backup-expiry/';
+
+function expiryKey(expiresAt: string, tenantId: string, scopeId: string, capturedAt: string): string {
+  return `${EXPIRY_PREFIX}${expiresAt}/${tenantId}/${scopeId}/${capturedAt}`;
+}
+
+/**
  * A backup's manifest: the dump without its tables, where its entries are, and where each store's
  * pages are (D-69). `storeEntries` defaults to none, so a manifest written before it (#2839) reads as
  * before, its stores inline in `stores`.
@@ -119,8 +132,18 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
   const r2 = bucket as R2BucketLike;
 
   return {
-    begin({ vertical, header, written: before = {} }) {
+    begin({ vertical, header, written: before = {}, expiresAt }) {
       const { tenantId, scopeId, capturedAt } = header;
+      // K-79: the end is filed before the first entry, so no part of a copy that has one can outlive
+      // it, a copy cut off half-way included. A marker that cannot be written fails the entry.
+      let filed: Promise<unknown> | undefined;
+      const fileEnd = async (): Promise<void> => {
+        if (!expiresAt) return;
+        await (filed ??= r2.put(expiryKey(expiresAt, tenantId, scopeId, capturedAt), '').catch((e: unknown) => {
+          filed = undefined;
+          throw e;
+        }));
+      };
       /**
        * Per stage: what an earlier writer of this backup wrote (`held` entries, `heldBytes`), taken as
        * written, and each entry from there on as this writer puts it.
@@ -144,6 +167,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
       };
       return {
         async put(stageId, seq, entry) {
+          await fileEnd();
           const body = JSON.stringify(entry);
           await r2.put(entryKey(tenantId, scopeId, capturedAt, stageId, seq), body, {
             httpMetadata: { contentType: 'application/json' },
@@ -184,7 +208,8 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
           }
           const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries });
           size += byteLength(body);
-          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables };
+          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}) };
+          await fileEnd();
           await r2.put(backupKey(tenantId, scopeId, capturedAt), body, {
             httpMetadata: { contentType: 'application/json' },
             // Mirrored into custom metadata so `list` can answer without fetching every
@@ -196,6 +221,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
               tables: String(tables),
               size: String(size),
               ...(vertical ? { vertical } : {}),
+              ...(expiresAt ? { expiresAt } : {}),
             },
           });
           return backup;
@@ -227,6 +253,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
             capturedAt,
             size: meta.size ? Number(meta.size) : o.size,
             tables: meta.tables ? Number(meta.tables) : 0,
+            ...(meta.expiresAt ? { expiresAt: meta.expiresAt } : {}),
           });
         }
         cursor = page.truncated ? page.cursor : undefined;
@@ -753,6 +780,54 @@ export async function pruneScopeBackups(bucket: unknown, options: PruneOptions):
     pruned += 1;
   }
   return pruned;
+}
+
+/** How many ended copies one pass deletes (K-79). What is left is the next pass's, oldest end first. */
+const EXPIRED_COPIES_PER_PASS = 20;
+
+/**
+ * Delete the copies whose own end has passed (K-79): the safety copies a promote took, and nothing
+ * else. It reads only the ends filed under `scope-backup-expiry/`, so it runs on every pass at the
+ * cost of one list, and needs no window: the end was given to the copy when it was taken. A backup a
+ * person took and the copy a reap leaves have none, and stay (`pruneScopeBackups` is their rule).
+ *
+ * The manifest goes first, so a pass cut short leaves entries no backup names, never a backup missing
+ * its entries; the marker goes last, so the next pass finishes what this one left. A marker that
+ * cannot be read as one is kept, and named in the log.
+ */
+export async function pruneEndedScopeBackups(bucket: unknown, options: { now?: () => Date; limit?: number } = {}): Promise<number> {
+  const r2 = bucket as R2BucketLike;
+  const now = (options.now?.() ?? new Date()).getTime();
+  const limit = options.limit ?? EXPIRED_COPIES_PER_PASS;
+  const ended: { marker: string; manifest: string }[] = [];
+  let cursor: string | undefined;
+  walk: do {
+    const page = await r2.list({ prefix: EXPIRY_PREFIX, ...(cursor ? { cursor } : {}) });
+    for (const { key } of page.objects) {
+      const [expiresAt, tenantId, scopeId, capturedAt, ...rest] = key.slice(EXPIRY_PREFIX.length).split('/');
+      const at = Date.parse(expiresAt ?? '');
+      if (Number.isNaN(at) || !tenantId || !scopeId || !capturedAt || rest.length > 0) {
+        console.error('scope-backup-expiry: not a marker, kept', key);
+        continue;
+      }
+      if (at > now || ended.length >= limit) break walk;
+      ended.push({ marker: key, manifest: backupKey(tenantId, scopeId, capturedAt) });
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  for (const { marker, manifest } of ended) {
+    await r2.delete(manifest);
+    const entries = manifest.replace(/\.json$/, '/');
+    // Listed from the start each time: what was listed is gone before the next read.
+    for (;;) {
+      const page = await r2.list({ prefix: entries });
+      if (page.objects.length === 0) break;
+      await r2.delete(page.objects.map((o) => o.key));
+      if (!page.truncated) break;
+    }
+    await r2.delete(marker);
+  }
+  return ended.length;
 }
 
 /** Crockford base32, the ULID alphabet — no I, L, O, U. */

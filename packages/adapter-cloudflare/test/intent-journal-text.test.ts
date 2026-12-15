@@ -233,11 +233,11 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
     // reaches the next refusal: no deployment is bound in this file.
     const [own, ownScope] = [ulid(), ulid()];
     for (let pass = 0; pass < 2; pass++) {
-      expect((await provision(own, ownScope)).lastError).toBe("no deployment is bound for vertical 'managed-product'");
+      expect((await provision(own, ownScope)).lastError).toBe("no deployment is bound for app 'managed-product'");
     }
     const refused = {
       status: 'failed',
-      lastError: "the payload's tenant was not provisioned by this vertical's tenant",
+      lastError: "the payload's tenant was not provisioned by this app's tenant",
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
     };
     expect(await provision(stranger)).toMatchObject(refused);

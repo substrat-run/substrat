@@ -19,8 +19,8 @@ Nothing answers at that address: no such record, route, operation or scope. On a
 ## When it is returned
 
 - An id that names no record in this scope, or a record in the bin addressed by an operation that does not admit binned records.
-- An operation the vertical does not declare, or one the install is not entitled to.
-- A scope with no tenant record, on the control plane (`reason: scope_unrecorded`). A vertical's public edge answers a scope that is not serving with the router's own sentence instead, so a request that raced a suspension reads like one the router refused.
+- An operation the app does not declare, or one the install is not entitled to.
+- A scope with no tenant record, on the control plane (`reason: scope_unrecorded`). An app's public edge answers a scope that is not serving with the router's own sentence instead, so a request that raced a suspension reads like one the router refused.
 
 ## What it carries
 

@@ -74,7 +74,6 @@ export type RepairDetail = Awaited<ReturnType<HandlebarClient['workorderGet']>>;
 export type CustomerWithBikes =
   Awaited<ReturnType<HandlebarClient['listCustomers']>>['entries'][number];
 export type ProtocolDetail = Awaited<ReturnType<HandlebarClient['protocolGet']>>;
-export type CompletedRepair = Awaited<ReturnType<HandlebarClient['completeRepair']>>;
 
 /** A checklist row. `content` is a union — only the checklist arm has sections. */
 type ChecklistContent = Extract<ProtocolDetail['template']['content'], { kind: 'checklist' }>;

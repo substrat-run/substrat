@@ -14,10 +14,10 @@ import { PEER_CALL_DEPTH_MAX, peerCaller } from '@substrat-run/contracts';
 import { handlePeerCall, type Env } from '../src/worker.js';
 
 /**
- * #3395 follow-up: peer-call answers from the routing read model, behind `PEER_READ_MODEL`. What
- * must hold: off reads no KV whatever else is bound, a published answer is stale only within its
- * bound, `compare` serves the directory and asks it to publish, and the gates that read only the
- * dispatch parameters never read the read model.
+ * #3395 follow-up: peer-call answers from the routing read model. What must hold: the router reads
+ * it wherever `ROUTES` is bound and no KV when it is not, a published answer is stale only within its
+ * bound, the library's `compare` serves the directory and asks it to publish, and the gates that read
+ * only the dispatch parameters never read the read model.
  */
 
 const T = '01JZ0000000000000000TENANT';
@@ -105,24 +105,25 @@ describe('#3395 follow-up: the router reads peer-call answers from the read mode
     ]);
   });
 
-  it('the worker reads no KV unless PEER_READ_MODEL asks, whatever ROUTE_READ_MODEL says', async () => {
+  it('the worker reads the read model wherever ROUTES is bound, and no KV when it is not', async () => {
     const routes = kv({ [peerCallKvKey(key)]: entry, [servingPolicyKvKey('acme/crm')]: policy });
     const dispatch = { get: () => ({ fetch: async () => Response.json({ result: { ok: 1 } }) }) };
     const run = (over: Partial<Env>) => {
       const dir = directory();
-      const env = { PLATFORM_SECRET: 's', CONTROL_PLANE: dir, ROUTES: routes, ROUTE_READ_MODEL: 'on', DISPATCH: dispatch, ...over } as unknown as Env;
+      const env = { PLATFORM_SECRET: 's', CONTROL_PLANE: dir, DISPATCH: dispatch, ...over } as unknown as Env;
       return handlePeerCall(env, caller, { vertical: 'acme/crm', operation: 'customer/list' }).then((outcome) => ({ outcome, dir }));
     };
 
-    const off = await run({});
-    expect(off.outcome).toEqual({ ok: true, result: { ok: 1 } });
-    // Exactly the call a router before this change made: four arguments, no publish.
-    expect(off.dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { environments: true }]]);
+    const unbound = await run({});
+    expect(unbound.outcome).toEqual({ ok: true, result: { ok: 1 } });
+    // The directory alone: no publish, since no router here reads what it would publish.
+    expect(unbound.dir.asked).toEqual([[T, CALLER, 'acme/board-room', 'acme/crm', { environments: true }]]);
     expect(routes.get).not.toHaveBeenCalled();
 
-    const on = await run({ PEER_READ_MODEL: 'on' });
-    expect(on.outcome).toEqual({ ok: true, result: { ok: 1 } });
-    expect(on.dir.asked).toEqual([]);
+    // Bound, KV answers, even with a secret left set under a retired name (K-72, row #46).
+    const bound = await run({ ROUTES: routes, PEER_READ_MODEL: 'off' } as unknown as Partial<Env>);
+    expect(bound.outcome).toEqual({ ok: true, result: { ok: 1 } });
+    expect(bound.dir.asked).toEqual([]);
   });
 });
 
@@ -139,7 +140,7 @@ const resolved = (over: Partial<PeerCallTargetRowLike> = {}): PeerCallTargetRowL
   ...over,
 });
 
-describe('#3707: under PEER_READ_MODEL=on, each read says where its answer came from', () => {
+describe('#3707: under `on`, each read says where its answer came from', () => {
   const AT = Date.parse('2026-12-05T10:00:00.000Z');
 
   it('names the source, and why the directory was asked, one read per call', async () => {
@@ -173,32 +174,24 @@ describe('#3707: under PEER_READ_MODEL=on, each read says where its answer came 
     expect(reads.map((r) => r.source)).toEqual(['kv', 'memory']);
   });
 
-  it('off and compare log exactly what they logged before; on writes its line through the worker', async () => {
+  it('the worker writes one `on` line per read wherever ROUTES is bound, and none when it is not', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(AT);
     const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const dispatch = { get: () => ({ fetch: async () => Response.json({ result: { ok: 1 } }) }) };
       // The worker's memory is module-wide, so each run calls from its own scope: every key is fresh.
-      const run = async (mode: string | undefined, scopeId: string) => {
+      const run = async (bound: boolean, scopeId: string) => {
         logged.mockClear();
         const routes = kv({ [peerCallKvKey({ ...key, callerScopeId: scopeId })]: entry, [servingPolicyKvKey('acme/crm')]: policy });
-        const env = { PLATFORM_SECRET: 's', CONTROL_PLANE: directory(), ROUTES: routes, DISPATCH: dispatch, ...(mode ? { PEER_READ_MODEL: mode } : {}) } as unknown as Env;
+        const env = { PLATFORM_SECRET: 's', CONTROL_PLANE: directory(), DISPATCH: dispatch, ...(bound ? { ROUTES: routes } : {}) } as unknown as Env;
         await handlePeerCall(env, { ...caller, scopeId }, { vertical: 'acme/crm', operation: 'customer/list' });
         return logged.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('peer-read-model'));
       };
-      const [A, B, C, D] = ['01JZ0000000000000000CA11R3', '01JZ0000000000000000CA11R4', '01JZ0000000000000000CA11R5', '01JZ0000000000000000CA11R6'];
-      expect(await run(undefined, A)).toEqual([]);
-      expect(await run('off', B)).toEqual([]);
-      // The compare line, byte for byte as a router before #3707 wrote it.
-      expect(await run('compare', C)).toEqual([
-        `{"router":"peer-read-model","key":{"tenantId":"${T}","callerScopeId":"${C}","callerVertical":"acme/board-room","vertical":"acme/crm"},` +
-          '"outcome":"agree","path":"kv","at":"2026-12-05T10:00:00.000Z",' +
-          `"directory":{"outcome":"dispatch","tenantId":"${T}","scopeId":"${TARGET}","vertical":"acme/crm","callerTenantSlug":"acme","deploymentRef":"crm-serving","outboundHosts":["api.example"],"calls":[],"depth":1,"environment":null},` +
-          `"readModel":{"outcome":"dispatch","tenantId":"${T}","scopeId":"${TARGET}","vertical":"acme/crm","callerTenantSlug":"acme","deploymentRef":"crm-serving","outboundHosts":["api.example"],"calls":[],"depth":1,"environment":null}}`,
-      ]);
-      expect((await run('on', D)).map((l) => JSON.parse(l))).toEqual([
-        { router: 'peer-read-model', mode: 'on', key: { ...key, callerScopeId: D }, source: 'kv', outcome: 'dispatch', at: '2026-12-05T10:00:00.000Z' },
+      const [A, B] = ['01JZ0000000000000000CA11R3', '01JZ0000000000000000CA11R4'];
+      expect(await run(false, A)).toEqual([]);
+      expect((await run(true, B)).map((l) => JSON.parse(l))).toEqual([
+        { router: 'peer-read-model', mode: 'on', key: { ...key, callerScopeId: B }, source: 'kv', outcome: 'dispatch', at: '2026-12-05T10:00:00.000Z' },
       ]);
     } finally {
       logged.mockRestore();

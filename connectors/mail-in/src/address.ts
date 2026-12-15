@@ -347,7 +347,7 @@ async function receivingScope(book: MailInAddressBook, deps: MailInAddressDeps, 
     throw new MailInError('inbound mail is not configured on this deployment (MAIL_IN_DOMAIN unset on the control plane)', 503);
   }
   const rec = await book.scope(scopeId);
-  if (!rec?.vertical) throw new MailInError('scope has no vertical bound', 404);
+  if (!rec?.vertical) throw new MailInError('scope has no app bound', 404);
   // #2005: a preview or a fork causes no outbound effects, and an address would make one receive
   // mail meant for the tenant's real scope.
   if (!isPrimaryScope(rec)) throw new MailInError('a preview or a fork cannot have a mail-in address', 403);
@@ -361,7 +361,7 @@ async function receivingScope(book: MailInAddressBook, deps: MailInAddressDeps, 
   });
   if (!landing) {
     throw new MailInError(
-      `vertical '${rec.vertical}' declares no mail-in landing — add { provider: '${MAIL_IN_PROVIDER}', operation, permission } to its manifest's connections`,
+      `app '${rec.vertical}' declares no mail-in landing — add { provider: '${MAIL_IN_PROVIDER}', operation, permission } to its manifest's connections`,
       409,
     );
   }

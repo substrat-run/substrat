@@ -10,7 +10,8 @@ import type { ConnectionContext } from '@substrat-run/kernel';
  * and swap: a reference claimed by one request and published only while the claim still stands is
  * what keeps two payable sessions from being opened for one order. So its state carries `swap`
  * beside the kernel's three verbs, and every call that touches the ledger runs in the control
- * plane's process, against the live state, never a snapshot.
+ * plane's process, against the live state. The sweep's `reconcile` alone may instead be carried its
+ * rows (#3377), and answers its write as a compare-and-swap the platform applies (`stripeCallState`).
  */
 
 /** This connection's own state, with a compare-and-swap write. */

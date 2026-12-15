@@ -92,6 +92,22 @@ export {
 } from './broker-relay-scopes.js';
 export { moduleLogContractSuite } from './module-log-suite.js';
 export { verifiedEmailContractSuite } from './verified-email-suite.js';
+export {
+  personProfileContractSuite,
+  contractPersonProfiles,
+  PROFILED_PRINCIPAL,
+  MALFORMED_PROFILE_PRINCIPAL,
+} from './person-profile-suite.js';
+export { readTogetherContractSuite } from './read-together-suite.js';
+export { readTogetherMod } from './read-together-module.js';
+export {
+  readSignalsContractSuite,
+  READ_SIGNALS_SUITE_LIMITS,
+  type ReadSignalsFixture,
+  type ReadSignalsInside,
+  type ReadSignalsListener,
+  type ReadSignalsPage,
+} from './read-signals-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';
@@ -138,7 +154,7 @@ export { introspectionReadsContractSuite, introspectionReadsOf, introspectionRea
 export { findingsContractSuite } from './findings-suite.js';
 export { directoryCrossingContractSuite, type DirectoryCrossingFixture } from './directory-crossing-suite.js';
 export { scopeStoreContractSuite } from './scope-store-suite.js';
-export { storeProofContractSuite } from './store-proof-suite.js';
+export { storeProofContractSuite, type StoreProofFixture } from './store-proof-suite.js';
 export {
   SP_CALL,
   SP_OTHER,
@@ -156,6 +172,9 @@ export { scheduleEntitlementContractSuite } from './schedule-entitlement-suite.j
 export { schedulePlatformRequestsContractSuite } from './schedule-platform-requests-suite.js';
 export { jobRunContractSuite } from './job-run-suite.js';
 export { jobStartContractSuite } from './job-start-suite.js';
+export { platformContractSuite } from './platform-contract-suite.js';
+export { PLATFORM_CONTRACT_MODULE_ID, platformContractMod } from './platform-contract-module.js';
+export { processContractSuite } from './process-suite.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
 export { containerPassContractSuite } from './container-pass-suite.js';
 export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';
@@ -218,6 +237,7 @@ export {
   PEER_CALLER,
   PEER_LISTENER,
   PEER_BARE,
+  PEER_OFFERED_CONTRACT,
   scheduleMod,
   schedRequestMod,
   SCHED_REQUEST_KIND,

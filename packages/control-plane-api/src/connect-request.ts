@@ -69,7 +69,7 @@ export type ConnectRequestAnswer =
 /** The reads and the settle the page makes into the scope's deployment, the drain's own path. */
 export type ConnectRequestClient = Pick<
   VerticalClient,
-  'listPlatformRequests' | 'listPlatformRequestHistory' | 'settlePlatformRequest'
+  'getPendingPlatformRequest' | 'listPlatformRequestHistory' | 'settlePlatformRequest'
 >;
 
 export interface ConnectRequestRedeemDeps {
@@ -134,17 +134,18 @@ export async function redeemConnectRequest(
   const client = await deps.clientFor(rec);
   if (!client) return unavailable;
 
+  // The one request, never the scope's backlog: a broker-live scope's journal is not bounded.
   let pending;
   try {
-    pending = await client.listPlatformRequests(tenantId, scopeId);
+    pending = await client.getPendingPlatformRequest(tenantId, scopeId, r.data);
   } catch {
     return unavailable;
   }
   // Only a pending, decoded request of this kind, by this id, in THIS scope's own journal.
-  const request = pending.find(
-    (e): e is PlatformRequest =>
-      !isUndecodablePlatformRequest(e) && e.id === r.data && e.kind === CONNECT_PROVIDER_KIND && e.decodeError === undefined,
-  );
+  const request =
+    pending && !isUndecodablePlatformRequest(pending) && pending.id === r.data && pending.kind === CONNECT_PROVIDER_KIND && pending.decodeError === undefined
+      ? pending
+      : undefined;
   if (!request) return unknown;
 
   // Every refusal past this point spends the request: what it asked for will not change on a retry.

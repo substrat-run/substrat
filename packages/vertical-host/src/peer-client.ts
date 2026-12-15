@@ -9,6 +9,7 @@ import {
   TRACEPARENT_HEADER,
   substratError,
   type ErrorCode,
+  type ScopeId,
 } from '@substrat-run/contracts';
 
 /**
@@ -49,6 +50,13 @@ export interface PeerInvokeOptions {
    * `workerDoor`'s `peerAs` obtains one; nothing here reads or logs it.
    */
   onBehalf?: { token: string };
+  /**
+   * The scope the call means (D-96): an install of the target app in this tenant, or a child scope
+   * under one. The call reaches that scope or is refused (`not_found`), never another scope. An app
+   * bound to one install may name that install and the scopes under it. Without it the call reaches
+   * the install this app is bound to, or the tenant's one.
+   */
+  scopeId?: ScopeId;
 }
 
 export interface PeerClientOptions {
@@ -85,6 +93,7 @@ export function peerClient(vertical: string, options: PeerClientOptions = {}): P
         },
         body: JSON.stringify({
           vertical,
+          ...(invokeOptions?.scopeId === undefined ? {} : { scopeId: invokeOptions.scopeId }),
           operation,
           ...(input === undefined ? {} : { input }),
           ...(invokeOptions?.idempotencyKey === undefined

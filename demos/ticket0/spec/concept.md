@@ -914,3 +914,5 @@ stateDiagram-v2
   work is due, else every N min", with every N unchanged. The system principal, its keys
   (`conversation:assign`, `conversation:resolve`, `conversation:escalate`), every role and the
   derived saved-reply purge are unchanged.
+- 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
+  prose only. No operation, key or role changed.

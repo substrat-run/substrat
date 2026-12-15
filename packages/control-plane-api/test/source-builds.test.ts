@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { migrationDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { submittedSourceBytes } from '../src/source-builds.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 describe('platform source releases', () => {
@@ -19,6 +20,7 @@ describe('platform source releases', () => {
   const record = vi.fn<SourceBuildService['record']>();
   const changes = vi.fn<SourceBuildService['changes']>();
   const deploy = vi.fn(async () => {});
+  const pusher = { actor: staff };
   const revision = 'a'.repeat(40);
   let builderHeaders: Record<string, string>;
 
@@ -71,12 +73,19 @@ describe('platform source releases', () => {
   it('builds for the authenticated owner and publishes the resulting release through the existing admission path', async () => {
     const response = await push({ version: '1.0.0', revision });
     expect(response.status, await response.clone().text()).toBe(201);
-    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision }));
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision }), expect.any(String), undefined);
     expect(deploy).toHaveBeenCalledOnce();
     const result = await response.json();
     expect(result).toMatchObject({ verticalSlug: 'acme/demo', admission: 'admitted', revision, projectId: 'project-1', dataLoss: { status: 'passed' } });
     const stored = await host.admin.versionManifest(staff, 'acme/demo', result.id);
     expect(JSON.parse(stored!).build).toEqual({ id: 'build-1', projectId: 'project-1', revision, toolchain: 'pinned-toolchain' });
+  });
+
+  it('hands the build the body it received and no parsed snapshot, so a push holds its snapshot once', async () => {
+    const body = '{ "snapshot": { "files": [{ "path": "package.json", "base64": "e30=", "executable": false }] }, "version": "1.0.0" }';
+    const response = await app.request('/verticals/demo/deploy', { method: 'POST', headers: builderHeaders, body });
+    expect(response.status, await response.clone().text()).toBe(201);
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.0', snapshot: undefined }), body, undefined);
   });
 
   it('rejects old module uploads and malformed source before invoking a build', async () => {
@@ -99,7 +108,7 @@ describe('platform source releases', () => {
       body: JSON.stringify({ version: '1.0.0', revision, tenant }),
     });
     expect(response.status, await response.clone().text()).toBe(201);
-    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.anything());
+    expect(build).toHaveBeenCalledWith(tenant, 'acme/demo', expect.anything(), expect.any(String), undefined);
     expect((await response.json()).verticalSlug).toBe('acme/demo');
   });
 
@@ -116,6 +125,63 @@ describe('platform source releases', () => {
     const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
     await expect(service.build(tenant, 'acme/demo', input)).rejects.toThrow(/did not build the requested source revision/);
     expect(sent).toEqual([{ url: 'https://builder/internal/build', tenant, body: { slug: 'acme/demo', request: input } }]);
+  });
+
+  it('names the scope a build is for to the build service, and none for any other build (D-94)', async () => {
+    const sent: Array<string | null> = [];
+    const service = sourceBuildService({
+      async fetch(request) {
+        sent.push(request.headers.get(BUILT_FOR_SCOPE_HEADER));
+        return new Response(null, { status: 404 });
+      },
+    }, 'token');
+    const scalars = { version: '1.0.0', allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
+    const body = () => new Blob(['{}']).stream();
+    const scope = ulid();
+    await service.record(tenant, 'b1', scope);
+    await service.build(tenant, 'acme/demo', { ...scalars, revision }, undefined, scope).catch(() => undefined);
+    await service.buildStream!(tenant, 'acme/demo', scalars, body(), scope).catch(() => undefined);
+    await service.record(tenant, 'b1');
+    expect(sent).toEqual([scope, scope, scope, null]);
+  });
+
+  it('asks about and removes the workspace of the scope it is given, and fails on a builder that cannot yet (D-94)', async () => {
+    const sent: Array<[string, string, string | null]> = [];
+    let answer = 204;
+    const service = sourceBuildService({
+      async fetch(request) {
+        sent.push([request.method, request.url, request.headers.get(BUILT_FOR_SCOPE_HEADER)]);
+        return answer === 204 ? new Response(null, { status: 204 }) : Response.json({ detail: 'a turn is running' }, { status: answer });
+      },
+    }, 'token');
+    const scope = ulid();
+    const studio = service.scopeWorkspace!;
+    await studio.assertIdle(tenant, scope);
+    await studio.remove(tenant, scope);
+    expect(sent).toEqual([['GET', 'https://builder/internal/workspace', scope], ['DELETE', 'https://builder/internal/workspace', scope]]);
+    // A builder from before the route may hold the workspace: read as none, the reap would leave it for good.
+    answer = 404;
+    await expect(studio.assertIdle(tenant, scope)).rejects.toMatchObject({ status: 502 });
+    await expect(studio.remove(tenant, scope)).rejects.toMatchObject({ status: 502 });
+    answer = 409;
+    await expect(studio.remove(tenant, scope)).rejects.toMatchObject({ status: 409, message: 'a turn is running' });
+    await sourceBuildService(undefined, undefined).scopeWorkspace!.remove(tenant, scope);
+  });
+
+  it('forwards a received request as it came, inside the envelope, rather than serialising the parsed one again', async () => {
+    const bodies: string[] = [];
+    const service = sourceBuildService({
+      async fetch(request) {
+        bodies.push(await request.text());
+        const form = new FormData();
+        form.set('buildResult', JSON.stringify({ projectId: 'project-1', revision, dataLoss: { status: 'skipped', why: 'test' } }));
+        return new Response(form);
+      },
+    }, 'token');
+    const received = `{ "revision": "${revision}",  "version": "1.0.0" }`;
+    const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
+    await expect(service.build(tenant, 'acme/demo', input, received)).resolves.toMatchObject({ revision });
+    expect(bodies).toEqual([`{"slug":"acme/demo","request":${received}}`]);
   });
 
   it('answers 502 with a plain sentence when the build service drops the connection, and logs why', async () => {
@@ -167,7 +233,7 @@ describe('platform source releases', () => {
     const found = await read('b1', asStaff);
     expect(found.status).toBe(200);
     expect(await found.json()).toEqual(kept);
-    expect(record).toHaveBeenCalledWith(tenant, 'b1');
+    expect(record).toHaveBeenCalledWith(tenant, 'b1', undefined);
     expect((await read('b2', asStaff)).status).toBe(404);
     expect((await read('b1', builderHeaders)).status).toBe(403);
   });
@@ -188,14 +254,14 @@ describe('platform source releases', () => {
     const accepted = await submit({ version: '1.0.0', revision, tenant: 'acme' });
     expect(accepted.status, await accepted.clone().text()).toBe(202);
     expect(await accepted.json()).toEqual({ buildId: 'b1', tenantId: tenant, slug: 'acme/demo', record: `/builder-builds/${tenant}/b1` });
-    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.0' }));
+    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.0' }), pusher);
 
     // Submitted source is accepted the same way, and reaches the builder whole: it keeps the tree.
     const snapshot = { files: [{ path: 'package.json', base64: 'e30=' }], directory: '.' };
     const submitted = await submit({ version: '1.0.1', snapshot, tenant: 'acme' });
     expect(submitted.status, await submitted.clone().text()).toBe(202);
     expect(await submitted.json()).toMatchObject({ buildId: 'b2', slug: 'acme/demo' });
-    expect(accept).toHaveBeenLastCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.1', snapshot: { files: [{ path: 'package.json', base64: 'e30=', executable: false }], directory: '.' } }));
+    expect(accept).toHaveBeenLastCalledWith(tenant, 'acme/demo', expect.objectContaining({ version: '1.0.1', snapshot: { files: [{ path: 'package.json', base64: 'e30=', executable: false }], directory: '.' } }), pusher);
     // One file more is over the bound, counted across files: no waiting caller to build it for, so it is refused.
     const over = { files: [...snapshot.files, { path: 'a.json', base64: 'e30=' }], directory: '.' };
     const refused = await submit({ version: '1.0.1', snapshot: over, tenant: 'acme' });
@@ -228,7 +294,7 @@ describe('platform source releases', () => {
     expect(accepted.status, await accepted.clone().text()).toBe(202);
     expect(accepted.headers.get('preference-applied')).toBe('respond-async');
     expect(await accepted.json()).toEqual({ buildId: 'b1', slug: 'acme/demo', status: '/verticals/acme%2Fdemo/deploy/b1' });
-    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.1' }));
+    expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.1' }), { actor: await pushActorFor(tenant) });
     // A pin is judged before anything is accepted, as it is before a build.
     expect((await push({ version: '1.0.2', revision, tenant: 'other' }, asked)).status).toBe(403);
     // Staff acting for a workspace are told where to read it with the workspace named.
@@ -239,6 +305,27 @@ describe('platform source releases', () => {
     expect(deploy).not.toHaveBeenCalled();
     // Asked for nothing, it still builds while its caller waits.
     expect((await push({ version: '1.0.3', revision })).status).toBe(201);
+  });
+
+  it('writes one line per deploy build, accepted or waited for, naming the client that asked (D-66)', async () => {
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy,
+    });
+    const log = vi.spyOn(console, 'log');
+    const lines = () => log.mock.calls.map(([l]) => (typeof l === 'string' && l.startsWith('{') ? JSON.parse(l) : null)).filter((l) => l?.substrat === 'deploy-build');
+    try {
+      expect((await push({ version: '1.0.0', revision }, { ...builderHeaders, prefer: 'respond-async', 'x-substrat-deploy-client': 'cli/0.42.0' })).status).toBe(202);
+      // A CLI released before the header waits and names nobody.
+      expect((await push({ version: '1.0.1', revision })).status).toBe(201);
+      expect(lines()).toEqual([
+        { substrat: 'deploy-build', build: 'accepted', asked: true, client: 'cli', clientVersion: '0.42.0', vertical: 'acme/demo', tenantId: tenant },
+        { substrat: 'deploy-build', build: 'waited', asked: false, client: 'unnamed', clientVersion: null, vertical: 'acme/demo', tenantId: tenant },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('accepts submitted source up to the bound, and builds a larger snapshot while its caller waits', async () => {
@@ -291,7 +378,7 @@ describe('platform source releases', () => {
     const lost = await follow('lost');
     expect(lost.body).toEqual({ state: 'failed', buildId: 'lost', detail: 'the build stopped before it finished and was not started again (build lost)' });
     expect(JSON.stringify([done, lost])).not.toMatch(/secret-ish|runtime words/);
-    expect(record).toHaveBeenCalledWith(tenant, 'queued');
+    expect(record).toHaveBeenCalledWith(tenant, 'queued', undefined);
     // Another vertical's build, or none, reads as no build.
     expect((await follow('other')).status).toBe(404);
     expect((await follow('missing')).status).toBe(404);
@@ -305,8 +392,13 @@ describe('platform source releases', () => {
     const window = { tenantId: tenant, since: '2000-01-01T00:00:00Z', until: '2100-01-01T00:00:00Z', limit: 10 };
     const asStaff = { [DEV_ACTOR_HEADER]: staff };
     // The body the builder hands over: the release, its build result, and what the build was accepted for.
-    const handOver = async (opts: { buildId?: string; headers?: Record<string, string>; tenant?: string } = {}) => {
+    const handOver = async (opts: { buildId?: string; builtBy?: string; headers?: Record<string, string>; tenant?: string } = {}) => {
       const { form, ...result } = await build(tenant, 'acme/demo', { version: '1.0.0', revision } as never);
+      if (opts.builtBy) {
+        const manifest = JSON.parse(form.get('manifest') as string);
+        form.set('manifest', JSON.stringify({ ...manifest, build: { ...manifest.build, id: opts.builtBy } }));
+        result.usage = { ...result.usage!, buildId: opts.builtBy };
+      }
       form.set('buildResult', JSON.stringify(result));
       form.set('tenant', opts.tenant ?? tenant);
       form.set('requestedVersion', '1.0.0');
@@ -327,47 +419,79 @@ describe('platform source releases', () => {
     expect(deploy).toHaveBeenCalledOnce();
     expect(await host.admin.listTenantBuildUsage(staff, window)).toEqual([{ vertical: 'acme/demo', builds: 1, ms: 90_000 }]);
 
+    // A second build of the same label (a command run again) is told so, with nothing uploaded.
+    const rebuilt = await handOver({ buildId: 'build-2', builtBy: 'build-2' });
+    expect([rebuilt.status, await rebuilt.json()]).toEqual([409, expect.objectContaining({
+      code: 'conflict', detail: expect.stringContaining(`already published, by another build (version id ${published.id})`),
+    })]);
+    expect(deploy).toHaveBeenCalledOnce();
+
     expect((await handOver({ headers: { 'x-service-token': builderHeaders['x-service-token']! } })).status).toBe(403);
     expect((await handOver({ buildId: 'another-build' })).status).toBe(400);
     expect((await handOver({ tenant: 'nobody' })).status).toBe(404);
     expect(deploy).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['the builder', true],
+    ['a person on staff', false],
+  ])('a release handed over by %s is recorded as the pusher’s only when the service names them', async (_who, service) => {
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes }, deployVertical: deploy, ...(service ? { serviceActor: staff } : {}),
+    });
+    const pushedBy = platformActorId.parse(await pushActorFor(tenant));
+    const { form, ...result } = await build(tenant, 'acme/demo', { version: '1.0.0', revision } as never);
+    form.set('buildResult', JSON.stringify(result));
+    form.set('tenant', tenant);
+    const released = await app.request(`/verticals/${encodeURIComponent('acme/demo')}/builds/build-1/release`, {
+      method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, [PUSHED_BY_HEADER]: pushedBy }, body: form,
+    });
+    expect(released.status, await released.clone().text()).toBe(201);
+    const rows = await host.admin.auditLog(staff, { action: ['registerVertical', 'publishVersion'], limit: 10 });
+    expect(rows.map((r) => r.actor)).toEqual(service ? [pushedBy, pushedBy] : [staff, staff]);
+  });
+
   it('sends an accepted build to the builder once, and holds its answer to the contract (#2951)', async () => {
-    const sent: Array<{ url: string; tenant: string | null; body: unknown }> = [];
+    const sent: Array<{ url: string; tenant: string | null; scope?: string; pushedBy: string | null; body: unknown }> = [];
     const answering = (response: () => Response) => sourceBuildService({
       async fetch(request) {
-        sent.push({ url: request.url, tenant: request.headers.get('x-substrat-tenant'), body: await request.json() });
+        const scope = request.headers.get(BUILT_FOR_SCOPE_HEADER) ?? undefined;
+        sent.push({ url: request.url, tenant: request.headers.get('x-substrat-tenant'), ...(scope ? { scope } : {}), pushedBy: request.headers.get(PUSHED_BY_HEADER), body: await request.json() });
         return response();
       },
     }, 'token');
     const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
-    await expect(answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input)).resolves.toEqual({ buildId: 'b1' });
-    expect(sent).toEqual([{ url: 'https://builder/internal/builds', tenant, body: { slug: 'acme/demo', request: input } }]);
-    await expect(answering(() => Response.json({ detail: 'an accepted build pins a revision' }, { status: 400 })).accept!(tenant, 'acme/demo', input)).rejects.toThrow(/pins a revision/);
+    await expect(answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input, pusher)).resolves.toEqual({ buildId: 'b1' });
+    expect(sent).toEqual([{ url: 'https://builder/internal/builds', tenant, pushedBy: staff, body: { slug: 'acme/demo', request: input } }]);
+    // One for a scope (D-94) goes to a path a builder that would lose the scope does not have.
+    sent.length = 0;
+    await answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input, { ...pusher, builtForScope: 'scope-1' });
+    expect(sent.map((s) => [s.url, s.scope, s.pushedBy])).toEqual([['https://builder/internal/scope-builds', 'scope-1', staff]]);
+    await expect(answering(() => Response.json({ detail: 'an accepted build pins a revision' }, { status: 400 })).accept!(tenant, 'acme/demo', input, pusher)).rejects.toThrow(/pins a revision/);
     // A builder from before #2951 has no such route; one that answers 200 did not accept anything.
-    await expect(answering(() => new Response(null, { status: 404 })).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 404 });
-    await expect(answering(() => Response.json({ buildId: 'b1' })).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 502 });
-    await expect(answering(() => Response.json({}, { status: 202 })).accept!(tenant, 'acme/demo', input)).rejects.toThrow(/shape this control plane does not know/);
+    await expect(answering(() => new Response(null, { status: 404 })).accept!(tenant, 'acme/demo', input, pusher)).rejects.toMatchObject({ status: 404 });
+    await expect(answering(() => Response.json({ buildId: 'b1' })).accept!(tenant, 'acme/demo', input, pusher)).rejects.toMatchObject({ status: 502 });
+    await expect(answering(() => Response.json({}, { status: 202 })).accept!(tenant, 'acme/demo', input, pusher)).rejects.toThrow(/shape this control plane does not know/);
     // Submitted source goes whole in the request, and a builder's refusal to keep it is relayed as its own.
     const submitted = { ...input, revision: undefined, snapshot: { files: [{ path: 'package.json', base64: 'e30=', executable: false }], directory: '.' } };
     sent.length = 0;
-    await expect(answering(() => Response.json({ buildId: 'b2' }, { status: 202 })).accept!(tenant, 'acme/demo', submitted)).resolves.toEqual({ buildId: 'b2' });
+    await expect(answering(() => Response.json({ buildId: 'b2' }, { status: 202 })).accept!(tenant, 'acme/demo', submitted, pusher)).resolves.toEqual({ buildId: 'b2' });
     expect(sent[0]!.body).toEqual({ slug: 'acme/demo', request: JSON.parse(JSON.stringify(submitted)) });
-    await expect(answering(() => Response.json({ detail: 'the submitted source is too large to keep' }, { status: 413 })).accept!(tenant, 'acme/demo', submitted)).rejects.toMatchObject({ status: 413, message: expect.stringMatching(/too large to keep/) });
+    await expect(answering(() => Response.json({ detail: 'the submitted source is too large to keep' }, { status: 413 })).accept!(tenant, 'acme/demo', submitted, pusher)).rejects.toMatchObject({ status: 413, message: expect.stringMatching(/too large to keep/) });
   });
 
   it('keeps what stopped an accept for staff: a dropped connection, and the runtime text a builder sends beside its sentence (#2931)', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
     const dropped = sourceBuildService({ fetch: async () => { throw new Error('Network connection lost.'); } }, 'token');
-    await expect(dropped.accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({
+    await expect(dropped.accept!(tenant, 'acme/demo', input, pusher)).rejects.toMatchObject({
       status: 502, message: 'the build service connection failed before it answered', diagnostic: 'Network connection lost.',
     });
     const sentence = 'the build service stopped before it said whether it accepted the build (build b1)';
     const stopped = (status: number) => sourceBuildService({ fetch: async () => Response.json({ detail: sentence, diagnostic: 'Error: SQLITE_FULL' }, { status }) }, 'token');
     // Any 5xx is the control plane's 502, as an accept's failure always was.
-    await expect(stopped(500).accept!(tenant, 'acme/demo', input)).rejects.toMatchObject({ status: 502, message: sentence, diagnostic: 'Error: SQLITE_FULL' });
+    await expect(stopped(500).accept!(tenant, 'acme/demo', input, pusher)).rejects.toMatchObject({ status: 502, message: sentence, diagnostic: 'Error: SQLITE_FULL' });
     log.mockRestore();
   });
 
@@ -426,6 +550,28 @@ describe('platform source releases', () => {
     expect(none.headers.get('x-substrat-platform-features')?.split(',')).not.toContain('source-builder-toolchain');
     const garbled = sourceBuildService({ fetch: async () => Response.json({ cli: 1 }) }, 'token');
     await expect(garbled.toolchain!()).rejects.toThrow(/shape this control plane does not know/);
+  });
+
+  it('relays the files the builder holds, and a builder that lists none as a 404 (#4196)', async () => {
+    const read = (service: SourceBuildService) => createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret), sourceBuilds: service,
+    }).request('/source-builds/held-files', { headers: builderHeaders });
+    const held = { id: 'i1', files: ['a'.repeat(64)] };
+    const listed = await read(sourceBuildService({ fetch: async (input) => {
+      expect(new URL(input instanceof Request ? input.url : String(input)).pathname).toBe('/internal/held-files');
+      return Response.json(held);
+    } }, 'token'));
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual(held);
+    // Switched off or older: the builder answers 404; a service from before has no method at all.
+    expect((await read(sourceBuildService({ fetch: async () => new Response(null, { status: 404 }) }, 'token'))).status).toBe(404);
+    expect((await read({ build, projects, record, changes })).status).toBe(404);
+    const garbled = sourceBuildService({ fetch: async () => Response.json({ files: ['x'] }) }, 'token');
+    await expect(garbled.heldFiles!()).rejects.toThrow(/shape this control plane does not know/);
+    // A held file is not kept with an accepted build's snapshot, so the accept bound counts none of it.
+    expect(submittedSourceBytes({ version: '1', snapshot: { directory: '.', files: [
+      { path: 'package.json', base64: 'e30=', executable: false }, { path: 'big.ts', sha256: 'a'.repeat(64), executable: false },
+    ] } } as never)).toBe(4);
   });
 
   it('gives builders only their own project catalogue', async () => {

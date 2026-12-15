@@ -74,3 +74,24 @@ export function assertPlatformCall(
     throw new PlatformCallError('not a platform call');
   }
 }
+
+/**
+ * Q10 (RFC wire-signing, #3374 decision (c)): a value of the deployment's own, minted for one script
+ * in place of a shared legacy credential. 32 random bytes, base64url without padding, so it travels
+ * in a header as the shared value does. Web Crypto, the same in every runtime.
+ */
+export function mintDeploymentCredential(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let text = '';
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+/**
+ * The SHA-256 digest of a per-deployment value, lowercase hex: what the capability record keeps,
+ * and what the control plane compares a presented value against. Never the value itself.
+ */
+export async function deploymentCredentialDigest(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}

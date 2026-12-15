@@ -13,8 +13,15 @@
  *   changed (no directory path updates it), so the slug claim's id is fixed per tenant;
  * - a `tenants` row moving to `reaped` (or arriving reaped): release the slug, tombstone the id, so an
  *   id is never reused (§7.3);
- * - a `hostnames` row the object did not hold: a `hostname` claim, its id unique per binding;
+ * - a `hostnames` row the object did not hold: a `hostname` claim, its id unique per binding. One sent again to a
+ *   restored object takes over the claim its first crossing made (`claimIn`'s `decidedAt`);
  * - a `hostnames` row deleted: release that binding's claim.
+ * - a `_substrat_connections` row the object holds and has not claimed: a `connection` claim of its id,
+ *   and for an inbound mail address a `mail-address` claim of its minted tag. A provider's callback and
+ *   a delivered mail name only these, so the claim is how each finds its tenant. Both are kept while the
+ *   row is, revoked or not (an id and a tag are never reused), and released if the row is deleted. The
+ *   test is the missing crossing rather than the missing row, so an object filled before these claims
+ *   existed makes them at the connection's next write.
  *
  * A release is recorded in `directory_mirror_releases` beside the row that causes it, and dropped
  * only once the registry released it, or once nothing was claimed under its id (its crossing failed,
@@ -34,6 +41,7 @@
  * comparison reports it. The usual cause is a hostname moved between tenants whose release had not
  * reached the registry yet; the flush runs every release before any claim to make that rare.
  */
+import { MAIL_IN_PROVIDER } from '@substrat-run/contracts';
 import {
   crossingIn,
   openCrossingsIn,
@@ -73,6 +81,8 @@ export interface MirrorClaimWork {
 
 export const tenantIdCrossingOf = (tenantId: string): string => `mirror:tenant-id:${tenantId}`;
 export const tenantSlugCrossingOf = (tenantId: string): string => `mirror:tenant-slug:${tenantId}`;
+export const connectionCrossingOf = (connectionId: string): string => `mirror:connection:${connectionId}`;
+export const mailAddressCrossingOf = (connectionId: string): string => `mirror:mail-address:${connectionId}`;
 const hostnameCrossingOf = (hostname: string, version: number): string => `mirror:hostname:${hostname}:${version}`;
 
 type Row = Record<string, MirrorValue>;
@@ -89,7 +99,16 @@ function recordRelease(target: { sql: SqlStorage; kernelSql: SwitchSql; owner: s
 }
 
 /** The tables whose rows make claims, and so need the row before the change. */
-export const CLAIMING_TABLES: ReadonlySet<string> = new Set(['tenants', 'hostnames']);
+const CONNECTIONS = '_substrat_connections';
+export const CLAIMING_TABLES: ReadonlySet<string> = new Set(['tenants', 'hostnames', CONNECTIONS]);
+
+/**
+ * Whether a change an object wrote first may have left claim work to settle. A connection's row is
+ * written at every use (its health), and only its creation or removal claims: `held` says whether the
+ * directory's copy already had the row.
+ */
+export const leavesClaimWork = (change: MirrorChange, held: () => boolean): boolean =>
+  CLAIMING_TABLES.has(change.table) && (change.table !== CONNECTIONS || change.row === null || !held());
 
 /**
  * Record the claim work one applied change makes, inside the transaction that applied it. `before`
@@ -119,6 +138,27 @@ export function recordMirrorClaims(
     }
     return;
   }
+  if (change.table === CONNECTIONS) {
+    const id = String((JSON.parse(change.key) as unknown[])[0]);
+    const tag = after?.['provider'] === MAIL_IN_PROVIDER ? after['external_account_ref'] : null;
+    const claims = [
+      { crossingId: connectionCrossingOf(id), namespace: 'connection', key: id },
+      ...(typeof tag === 'string' && tag !== '' ? [{ crossingId: mailAddressCrossingOf(id), namespace: 'mail-address', key: tag } as const] : []),
+    ] as const;
+    if (after) {
+      for (const claim of claims) {
+        if (crossingIn(target.kernelSql, target.owner, claim.crossingId) !== null) continue;
+        record({ ...claim, kind: 'mirror-connection-create', holder: String(after['tenant_id']), scopeId: (after['owner_scope_id'] as string | null) ?? null, nowMs: target.nowMs });
+      }
+      return;
+    }
+    // The crossing names the key, so a removal releases what was claimed whether or not the row can still be read.
+    for (const crossingId of [connectionCrossingOf(id), mailAddressCrossingOf(id)]) {
+      const held = crossingIn(target.kernelSql, target.owner, crossingId);
+      if (held) recordRelease(target, { namespace: held.namespace, key: held.claimKey, claimId: crossingId, tombstone: false }, at);
+    }
+    return;
+  }
   if (change.table === 'hostnames') {
     if (after && !before) {
       const hostname = String(after['hostname']);
@@ -126,8 +166,10 @@ export function recordMirrorClaims(
         crossingId: hostnameCrossingOf(hostname, version), kind: 'mirror-hostname-bind', namespace: 'hostname', key: hostname,
         holder: String(after['tenant_id']), scopeId: (after['scope_id'] as string | null) ?? null, nowMs: target.nowMs,
       });
-    } else if (!after && before) {
-      const hostname = String(before['hostname']);
+    } else if (!after) {
+      // By the key, not the row: an object restored from an older export (D-78) may hold the claim's crossing
+      // and not yet the binding. A name released before is asked for once more, and nothing answers to its id.
+      const hostname = String((JSON.parse(change.key) as unknown[])[0]);
       const held = target.sql
         .exec(
           `SELECT crossing_id FROM _substrat_directory_crossings WHERE owner = ? AND namespace = 'hostname' AND claim_key = ?

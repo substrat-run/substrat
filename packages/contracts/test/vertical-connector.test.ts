@@ -7,6 +7,7 @@ import { substratError } from '../src/index.js';
 import {
   CONNECTOR_CALL_STATE_MAX_BYTES,
   CONNECTOR_CALL_STATE_MAX_KEYS,
+  CONNECTOR_CALL_MAX_LANDINGS,
   CONNECTOR_CONNECTION_SWEEP_MAX_LANDS,
   connectionProvider,
   connectorConnectionSweepResult,
@@ -21,7 +22,12 @@ import {
   connectorScriptCallTarget,
   connectorScriptName,
   connectorsOfManifestJson,
+  callConnectionFor,
+  credentialForCode,
+  credentialsTheAppSees,
+  connectorCallConnection,
   credentialBindingAdmits,
+  injectionSchemeOf,
   pushedConnectorProblems,
   pushedPermissionRegistry,
   verticalConnectorDeclaration,
@@ -177,6 +183,8 @@ describe('vertical-defined connectors', () => {
       ['a host outbound does not declare', [user, password({ hosts: ['evil.example'] })], ['api.docbox.example'], /field password → evil\.example: a credential host this version's outbound does not declare/],
       ['a wildcard only exact hosts cover', [password({ hosts: ['*.docbox.example'] })], ['api.docbox.example'], /→ \*\.docbox\.example: a credential host/],
       ['sentTo on a field that is not secret', [{ ...user, sentTo: { hosts: ['api.docbox.example'] } }, password({ hosts: ['api.docbox.example'] })], ['api.docbox.example'], /field user: sentTo is for a secret field/],
+      ['injectAs on a field that is not secret', [{ ...user, injectAs: { as: 'bearer' } }, password({ hosts: ['api.docbox.example'] })], ['api.docbox.example'], /field user: injectAs is for a secret field/],
+      ['injectAs on a secret field sent nowhere', [{ ...password({ hosts: [] }), injectAs: { as: 'bearer' } }], [], /field password: injectAs on a field sent nowhere/],
     ])('refuses %s', (_, fields, outbound, message) => {
       expect(judge(fields, outbound)).toEqual([expect.stringMatching(message)]);
     });
@@ -189,6 +197,40 @@ describe('vertical-defined connectors', () => {
       expect(decl.fields[1]!.sentTo).toEqual({ hosts: ['api.docbox.example'] });
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [password({ hosts: ['API.example'] })] }).success).toBe(false);
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [password({ hosts: ['a.example'], paths: ['/x?y'] })] }).success).toBe(false);
+    });
+
+    it('injects only a secret field that names its hosts and declares how (injectAs), never into a framing header', () => {
+      const bearer = { as: 'bearer' as const };
+      const decl = verticalConnectorDeclaration.parse({ ...DECL, fields: [user, { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'header', name: 'x-api-key' } }] });
+      expect(injectionSchemeOf(decl.fields[1]!)).toEqual({ as: 'header', name: 'x-api-key' });
+      expect(injectionSchemeOf({ secret: true, sentTo: { hosts: ['api.docbox.example'] } })).toBeNull();
+      // A version stored before the push check: no host, or not secret, is never injected.
+      expect(injectionSchemeOf({ secret: true, injectAs: bearer })).toBeNull();
+      expect(injectionSchemeOf({ secret: true, sentTo: { hosts: [] }, injectAs: bearer })).toBeNull();
+      expect(injectionSchemeOf({ secret: false, sentTo: { hosts: ['api.docbox.example'] }, injectAs: bearer })).toBeNull();
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, fields: [{ ...password({ hosts: ['a.example'] }), injectAs: { as: 'header', name: 'cookie' } }] }).success).toBe(false);
+    });
+
+    it('never hands code a field that declares injectAs, hands it every other, and names those it sees (D-91)', () => {
+      const injected = { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'bearer' } };
+      const seen = { key: 'signingKey', label: 'Signing key', secret: true, sentTo: { hosts: [] } };
+      const values = { user: 'u', password: 'hunter2', signingKey: 'k', undeclared: 'x' };
+      const mixed = verticalConnectorDeclaration.parse({ ...DECL, fields: [user, injected, seen] });
+      expect(credentialForCode(mixed, values)).toEqual({ user: 'u', signingKey: 'k' });
+      expect(credentialsTheAppSees(mixed).map((f) => f.key)).toEqual(['signingKey']);
+      const opened = connectorCallConnection.parse({ id: '01JZ00000000000000000000C7', tenantId: '01JZ00000000000000000000T1', vertical: 'acme', provider: 'acme.docbox', externalAccountRef: null, expiresAt: null, secret: values });
+      expect(callConnectionFor(mixed, opened)).toEqual({ ...opened, secret: { user: 'u', signingKey: 'k' } });
+      // A version that injects nothing is handed what it always was, a key it no longer declares included.
+      expect(credentialForCode({ fields: [password({ hosts: ['api.docbox.example'] })] }, values)).toEqual(values);
+    });
+
+    it("refuses a connector that says it holds no credential (credential: 'injected') and declares a field it would hold", () => {
+      const injected = { ...password({ hosts: ['api.docbox.example'] }), injectAs: { as: 'bearer' } };
+      expect(verticalConnectorDeclaration.parse({ ...DECL, credential: 'injected', fields: [user, injected] }).credential).toBe('injected');
+      const refused = verticalConnectorDeclaration.safeParse({ ...DECL, credential: 'injected', fields: [user, password({ hosts: ['api.docbox.example'] })] });
+      expect(refused.error?.issues[0]?.message).toMatch(/'password' declares no injectAs/);
+      // Accepted and without effect since the rule is per field, for a version that declared it.
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, credential: 'injected', injectsConnectionCalls: true, fields: [user, injected] }).success).toBe(true);
     });
 
     it.each([
@@ -293,6 +335,19 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
     expect(connectorCallRequest.safeParse({ ...vertical, config: {} }).success).toBe(false);
   });
 
+  it('takes a checkout (#3377) for a connection of the provider it names, as every other role', () => {
+    const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'shop', provider: 'stripe', externalAccountRef: null, expiresAt: null, secret: {} };
+    const ask = { reference: 'order-1', currency: 'SEK', lines: [{ name: 'Mug', quantity: 1, unitAmount: '10' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' };
+    const checkout = { role: 'checkout', provider: 'stripe', connection, scopeId: '01HZ0000000000000000000001', checkout: ask, state: [] };
+    expect(connectorScriptCallRequest.parse(checkout)).toMatchObject({ role: 'checkout', checkout: { reference: 'order-1' } });
+    const scrive = { ...connection, provider: 'scrive' };
+    for (const call of [checkout, { role: 'probe', provider: 'stripe', connection, state: [] }]) {
+      const parsed = connectorScriptCallRequest.safeParse({ ...call, connection: scrive });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues[0]).toMatchObject({ path: ['connection', 'provider'], message: 'the connection is for scrive, not stripe' });
+    }
+  });
+
   it('carries a per-call config on a whole-connection sweep (#3377), only on a first-party call', () => {
     const connection = { id: '01HZ0000000000000000000009', tenantId: '01HZ0000000000000000000000', vertical: 'todo', provider: 'planima', externalAccountRef: null, expiresAt: null, secret: {} };
     const binding = { scopeId: '01HZ0000000000000000000001', operation: 'maintenance/record-plan', permission: 'plan:record', options: {}, declared: {}, boundAt: '2026-06-01T00:00:00.000Z' };
@@ -384,6 +439,24 @@ describe('a failed call answer (#3377)', () => {
   });
 });
 
+describe('an answer that lands (#3377)', () => {
+  const ok = { ok: true, result: null, state: [], uses: [] };
+  const landing = { operation: 'shop/record-payment', input: { status: 'paid' } };
+
+  it('carries landings and the rows they hold, bounded in count, size and repeats', () => {
+    expect(connectorCallResponse.safeParse({ ...ok, land: [landing], holds: [{ key: 'stripe:binding:s1', expected: null }] }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...ok, land: Array.from({ length: CONNECTOR_CALL_MAX_LANDINGS + 1 }, () => landing) }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ ...landing, input: 'x'.repeat(CONNECTOR_CALL_STATE_MAX_BYTES) }] }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: '', input: null }] }).success).toBe(false);
+    // Named as a binding names it: any `module/operation` a binding admits, however long.
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: `shop/${'a'.repeat(300)}`, input: null }] }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: 'no-slash', input: null }] }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...ok, holds: [{ key: 'k', expected: 1 }, { key: 'k', expected: 2 }] }).success).toBe(false);
+    // A failed answer lands nothing.
+    expect(connectorCallResponse.safeParse({ ok: false, refused: false, error: 'failed', uses: [], land: [landing] }).success).toBe(false);
+  });
+});
+
 describe('connectorCallFailureOf: a throw read as the drain reads it (#3377)', () => {
   const providerError = Object.assign(new Error('Scrive answered 409'), { name: 'ScriveApiError', status: 409, code: 'invalid_invitation_delivery_info' });
   const verticalRefusal = Object.assign(new Error('permission denied: protocol:read'), { name: 'ControlPlaneError', status: 403 });
@@ -396,6 +469,9 @@ describe('connectorCallFailureOf: a throw read as the drain reads it (#3377)', (
     // The drain reads any numeric status as the provider's; 0 is no HTTP status, so none is carried.
     ['a transport failure carrying status 0, as the drain reads it', Object.assign(new Error('socket hang up'), { status: 0 }), { origin: 'provider' }],
     ['a thrown string', 'no', { origin: 'unknown' }],
+    // #2102: a throttle's wait rides with its status, and one past a day is clamped to the day.
+    ["a provider's throttle, with the wait it asked for", Object.assign(new Error('throttled'), { status: 429, retryAfter: 30 }), { status: 429, origin: 'provider', retryAfterSeconds: 30 }],
+    ['a wait of two days', Object.assign(new Error('throttled'), { status: 503, retryAfter: 172_800 }), { status: 503, origin: 'provider', retryAfterSeconds: 86_400 }],
   ])('reads %s', (_, thrown, facts) => {
     expect(connectorCallFailureOf(thrown)).toEqual(facts);
     // Spread into a failed answer, it is one the contract admits.

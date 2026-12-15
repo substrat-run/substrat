@@ -9,6 +9,7 @@ import {
 import { generateScopeStoreKeyPair, verifyScopeStoreCall } from '@substrat-run/contracts/scope-store-envelope';
 import { STORE_CALL_MAX_BYTES, scopeStoreBodyBytes } from '@substrat-run/contracts';
 import { handleStoreCall } from '../src/store-calls.js';
+import { confirming, DEPLOYMENT } from './confirming.js';
 
 const TENANT = tenantId.parse('01JTESTATTACHTENANT000000A');
 const SCOPE = scopeId.parse('01J00000000000000000000S01');
@@ -17,7 +18,7 @@ const vector = JSON.parse(
   readFileSync(fileURLToPath(new URL('../../../packages/contracts/test/vectors/scope-store-envelope.json', import.meta.url).href), 'utf8'),
 ) as { privateKeyPkcs8: string; publicKey: string };
 const KEY = vector.privateKeyPkcs8;
-/** #2996: a proof of the minted shape. The host's door spent it; the router checks only that it is there. */
+/** #2996: a proof of the minted shape, which `confirming`'s deployment says its door spent. */
 const PROOF = 'sbsp_' + 'A'.repeat(43);
 
 describe('handleStoreCall', () => {
@@ -30,18 +31,17 @@ describe('handleStoreCall', () => {
     // #2996 (K-64): after the scope and the binding, before anything is signed or dispatched.
     ['a call with no proof', { scopeId: SCOPE, binding: 'GRAPH', operation: 'read' }, 403, 'substrat.proof_required'],
   ])('refuses %s with its rule code (#2406)', async (_, request, status, code) => {
-    const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] };
+    const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], deploymentRef: DEPLOYMENT };
     const dispatch = { get: () => { throw new Error('not dispatched'); } };
-    expect(await handleStoreCall({ STORE_CALLER_KEY: KEY, DISPATCH: dispatch }, caller, request)).toMatchObject({ ok: false, status, code });
+    expect(await handleStoreCall({ STORE_CALLER_KEY: KEY, ...confirming(dispatch) }, caller, request)).toMatchObject({ ok: false, status, code });
   });
 
-  it.each([[undefined, 1], ['another-store-script', 1], [' substrat-store-graph-docs ', 2]] as const)('signs for the addressed script with %s selected and envelope v%s', async (selected, version) => {
+  it('signs envelope version 2 with the app actor for the addressed script', async () => {
     const seen: { script?: string; header?: string; signature?: string; name?: string; raw?: string } = {};
     const outcome = await handleStoreCall(
       {
         STORE_CALLER_KEY: KEY,
-        STORE_CALLER_ENVELOPE_V2_SCRIPT: selected,
-        DISPATCH: {
+        ...confirming({
           get: (scriptName) => ({
             fetch: async (request) => {
               seen.script = scriptName;
@@ -52,9 +52,9 @@ describe('handleStoreCall', () => {
               return Response.json({ result: 1 });
             },
           }),
-        },
+        }),
       },
-      { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] },
+      { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], deploymentRef: DEPLOYMENT },
       { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF },
     );
     expect(outcome).toMatchObject({ ok: true });
@@ -71,8 +71,7 @@ describe('handleStoreCall', () => {
       script: seen.script ?? '',
       nowSeconds: Math.floor(Date.now() / 1000),
     });
-    expect(verdict).toMatchObject({ ok: true, envelope: { v: version, aud: 'caller', script: 'substrat-store-graph-docs', name: seen.name, op: 'read' } });
-    expect(verdict.ok && verdict.envelope.actor).toBe(version === 2 ? 'app' : undefined);
+    expect(verdict).toMatchObject({ ok: true, envelope: { v: 2, aud: 'caller', script: 'substrat-store-graph-docs', name: seen.name, op: 'read', actor: 'app' } });
   });
 });
 
@@ -81,8 +80,8 @@ describe('handleStoreCall carries the calling request’s trace (#3368)', () => 
   const sentTrace = async (context?: unknown): Promise<string | null> => {
     let trace: string | null = null;
     await handleStoreCall(
-      { STORE_CALLER_KEY: KEY, DISPATCH: { get: () => ({ fetch: async (request) => ((trace = request.headers.get('traceparent')), Response.json({ result: 1 })) }) } },
-      { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] },
+      { STORE_CALLER_KEY: KEY, ...confirming({ get: () => ({ fetch: async (request) => ((trace = request.headers.get('traceparent')), Response.json({ result: 1 })) }) }) },
+      { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], deploymentRef: DEPLOYMENT },
       { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF },
       context,
     );
@@ -100,7 +99,7 @@ describe('handleStoreCall carries the calling request’s trace (#3368)', () => 
 });
 
 describe('handleStoreCall without a usable key (#2287)', () => {
-  const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] };
+  const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], deploymentRef: DEPLOYMENT };
   const dispatch = { get: () => { throw new Error('not dispatched'); } };
   const request = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF };
 
@@ -110,9 +109,9 @@ describe('handleStoreCall without a usable key (#2287)', () => {
     try {
       const pair = await generateScopeStoreKeyPair();
       const unavailable = { ok: false, status: 503, code: 'substrat.unavailable' };
-      expect(await handleStoreCall({ DISPATCH: dispatch }, caller, request)).toMatchObject(unavailable);
+      expect(await handleStoreCall(confirming(dispatch), caller, request)).toMatchObject(unavailable);
       // A raw public key pasted where the PKCS8 private key belongs.
-      expect(await handleStoreCall({ STORE_CALLER_KEY: pair.publicKey, DISPATCH: dispatch }, caller, request)).toMatchObject(unavailable);
+      expect(await handleStoreCall({ STORE_CALLER_KEY: pair.publicKey, ...confirming(dispatch) }, caller, request)).toMatchObject(unavailable);
       expect(warnings).toHaveLength(2);
       expect(warnings[0]).toMatch(/is not set/);
       expect(warnings[1]).toMatch(/set but unusable/);
@@ -124,9 +123,9 @@ describe('handleStoreCall without a usable key (#2287)', () => {
 });
 
 describe("handleStoreCall hands on the store's own answer", () => {
-  const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] };
+  const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], deploymentRef: DEPLOYMENT };
   const request = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF };
-  const answering = (answer: () => Response) => ({ STORE_CALLER_KEY: KEY, DISPATCH: { get: () => ({ fetch: async () => answer() }) } });
+  const answering = (answer: () => Response) => ({ STORE_CALLER_KEY: KEY, ...confirming({ get: () => ({ fetch: async () => answer() }) }) });
   const BAD_ENVELOPE = { ok: true, status: 502, body: { error: { code: 'substrat.bad_envelope', status: 502 } } };
   const warnings: string[] = [];
   beforeEach(() => {
@@ -178,7 +177,7 @@ describe("handleStoreCall hands on the store's own answer", () => {
   });
 
   it('answers 503 for a store it cannot reach, and logs no word of the error message', async () => {
-    const throwing = (error: unknown) => ({ STORE_CALLER_KEY: KEY, DISPATCH: { get: () => ({ fetch: () => Promise.reject(error) }) } });
+    const throwing = (error: unknown) => ({ STORE_CALLER_KEY: KEY, ...confirming({ get: () => ({ fetch: () => Promise.reject(error) }) }) });
     const traceback = new Error('Traceback (most recent call last): secret row s1');
     for (const error of [new Error('Worker not found.'), traceback, 'secret string']) {
       expect(await handleStoreCall(throwing(error), caller, request)).toMatchObject({ ok: false, status: 503, code: 'substrat.unavailable' });
@@ -192,7 +191,7 @@ describe("handleStoreCall hands on the store's own answer", () => {
 });
 
 describe('handleStoreCall and the limit on a store call body (#2811)', () => {
-  const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }] };
+  const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], deploymentRef: DEPLOYMENT };
   const objectName = scopeStoreObjectName(TENANT, 'docs', SCOPE, 'GRAPH');
   /** A request whose signed body is exactly `bytes` UTF-8 bytes (two-byte characters, one ASCII filler for an odd remainder). */
   const requestOf = (bytes: number) => {
@@ -206,7 +205,7 @@ describe('handleStoreCall and the limit on a store call body (#2811)', () => {
   };
   const recording = (sent: Request[], answer: () => Response = () => Response.json({ result: 1 })) => ({
     STORE_CALLER_KEY: KEY,
-    DISPATCH: { get: () => ({ fetch: async (request: Request) => { sent.push(request); return answer(); } }) },
+    ...confirming({ get: () => ({ fetch: async (request: Request) => { sent.push(request); return answer(); } }) }),
   });
 
   it('refuses a body one byte over with 413 before it signs or dispatches', async () => {
@@ -225,5 +224,80 @@ describe('handleStoreCall and the limit on a store call body (#2811)', () => {
     const sent: Request[] = [];
     expect(await handleStoreCall(recording(sent), caller, requestOf(STORE_CALL_MAX_BYTES))).toMatchObject({ ok: true, status: 200 });
     expect(scopeStoreBodyBytes(await sent[0]!.text())).toBe(STORE_CALL_MAX_BYTES);
+  });
+});
+
+describe('handleStoreCall asks the scope whether the proof is live (B5)', () => {
+  const caller = { vertical: 'docs', tenantId: TENANT, scopeId: SCOPE, stores: [{ binding: 'GRAPH', driver: 'graph' }], deploymentRef: DEPLOYMENT };
+  const request = { scopeId: SCOPE, binding: 'GRAPH', operation: 'read', proof: PROOF };
+  /** The deployment answers the ask with `confirm`; the store answers `{ result: 1 }`. Records who was reached. */
+  const world = (confirm: () => Response | Promise<Response>) => {
+    const reached: string[] = [];
+    const asks: { url: string; secret: string | null; body: unknown }[] = [];
+    const DISPATCH = {
+      get: (script: string) => ({
+        fetch: async (req: Request) => {
+          reached.push(script);
+          if (script !== DEPLOYMENT) return Response.json({ result: 1 });
+          asks.push({ url: req.url, secret: req.headers.get('x-substrat-platform'), body: await req.json() });
+          return confirm();
+        },
+      }),
+    };
+    return { reached, asks, env: { STORE_CALLER_KEY: KEY, PLATFORM_SECRET: 'platform-secret', DISPATCH } };
+  };
+
+  it('a confirmed proof reaches the store, the ask signed as the router for that deployment', async () => {
+    const w = world(() => Response.json({ confirmed: true }));
+    const signed: unknown[] = [];
+    const outcome = await handleStoreCall(
+      { ...w.env, signCall: async (unsigned, claims) => (signed.push(claims), unsigned()) },
+      caller,
+      request,
+    );
+    expect(outcome).toMatchObject({ ok: true, status: 200, body: { result: 1 } });
+    expect(w.reached).toEqual([DEPLOYMENT, 'substrat-store-graph-docs']);
+    expect(w.asks).toEqual([
+      { url: 'https://vertical/internal/store-proof-confirm', secret: 'platform-secret', body: { scopeId: SCOPE, proof: PROOF, binding: 'GRAPH', operation: 'read' } },
+    ]);
+    expect(signed).toEqual([{ aud: DEPLOYMENT, tenantId: TENANT, scopeId: SCOPE, vertical: 'docs' }]);
+  });
+
+  it('asks once more, signed afresh, when the deployment’s entry could not verify the ask', async () => {
+    const answers = [
+      () => Response.json({ status: 503, detail: 'this request could not be verified' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }),
+      () => Response.json({ confirmed: true }),
+    ];
+    const w = world(() => answers.shift()!());
+    let signed = 0;
+    expect(await handleStoreCall({ ...w.env, signCall: async (unsigned) => (signed++, unsigned()) }, caller, request)).toMatchObject({ ok: true });
+    expect(signed).toBe(2);
+  });
+
+  it('refuses a proof the scope does not confirm (made up, or already used), and nothing reaches the store', async () => {
+    const w = world(() => Response.json({ error: 'store call refused' }, { status: 403 }));
+    expect(await handleStoreCall(w.env, caller, request)).toMatchObject({ ok: false, status: 403, code: 'substrat.proof_required' });
+    expect(w.reached).toEqual([DEPLOYMENT]);
+  });
+
+  it.each([
+    ['a dispatch that names no deployment', { deploymentRef: null }, {}, () => Response.json({ confirmed: true })],
+    ['a router with no platform credential', {}, { PLATFORM_SECRET: undefined }, () => Response.json({ confirmed: true })],
+    ['a deployment that predates the ask', {}, {}, () => new Response('no', { status: 501 })],
+    ['a deployment that answers outside the shape', {}, {}, () => Response.json({ confirmed: 'yes' })],
+    ['a deployment that cannot be reached', {}, {}, () => Promise.reject(new Error('Worker not found.'))],
+  ])('fails closed on %s, sending nothing to the store', async (_, callerChange, envChange, confirm) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const w = world(confirm);
+      expect(await handleStoreCall({ ...w.env, ...envChange }, { ...caller, ...callerChange }, request)).toMatchObject({
+        ok: false,
+        status: 503,
+        code: 'substrat.unavailable',
+      });
+      expect(w.reached).not.toContain('substrat-store-graph-docs');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

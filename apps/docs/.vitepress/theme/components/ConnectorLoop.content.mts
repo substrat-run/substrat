@@ -13,7 +13,7 @@
 
 export const aria =
   'The Scope Durable Object delegates an outbox delivery up to the connector runtime in ' +
-  'the vertical worker, which opens the sealed credential and calls the provider with a ' +
+  'the app worker, which opens the sealed credential and calls the provider with a ' +
   'bound fetch. The provider’s callback returns to the worker, which reopens the scope ' +
   'through getConnectorScope with the connection as its subject.';
 
@@ -48,7 +48,7 @@ export const arrows = {
 export const caption =
   'A provider’s callback is not a person, so it cannot hold a principal. The connection ' +
   'itself is the subject: getConnectorScope opens a stub whose authority is that ' +
-  'connection’s own grants, narrowed by construction to one tenant and one vertical.';
+  'connection’s own grants, narrowed by construction to one tenant and one app.';
 
 export function alt(): string {
   return [

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/engine-assistant",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Substrat engine: the assistant's record — chat threads as an append-only event log, a single-writer run lease, and tool calls whose gated writes need an approval bound to the exact input",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -16,6 +16,10 @@
     "./files": {
       "types": "./dist/files.d.ts",
       "default": "./dist/files.js"
+    },
+    "./process": {
+      "types": "./dist/process.d.ts",
+      "default": "./dist/process.js"
     },
     ".": {
       "types": "./dist/index.d.ts",
@@ -46,7 +50,7 @@
   },
   "peerDependencies": {
     "@substrat-run/contracts": ">=0.213.0 <1.0.0",
-    "@substrat-run/kernel": ">=0.213.0 <1.0.0",
+    "@substrat-run/kernel": ">=0.245.0 <1.0.0",
     "zod": "^4.4.0"
   },
   "substrat": {

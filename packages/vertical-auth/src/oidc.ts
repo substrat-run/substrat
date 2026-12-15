@@ -227,7 +227,7 @@ function delegationOf(
   channel: ResolveOptions['delegated'],
   url: string | undefined,
   nowSeconds: number,
-): { actor: string; scope: string[] } | null {
+): NonNullable<AuthSubject['delegation']> | null {
   if (!channelsOfOption(delegation).includes('mcp')) return null;
   const actor = actorOf(payload, delegation);
   if (actor === null) return null;
@@ -241,8 +241,29 @@ function delegationOf(
     return null;
   }
 
-  const scope = boundedScopeOf(payload, delegation, nowSeconds);
-  return scope === null ? null : { actor, scope };
+  const keys = boundedScopeOf(payload, delegation, nowSeconds, 'own-keys-admitted');
+  if (keys === null) return null;
+  const client = carriedClientOf(payload);
+  if (client === false) return null;
+  return {
+    actor,
+    ...keys,
+    ...(client === undefined ? {} : { client }),
+  };
+}
+
+/**
+ * The MCP client the person was using at the actor, as the issuer carried it on a token from the
+ * person exchange (#3360): `substrat_delegation.client`. Undefined when the token carries none (an
+ * exchange of the host's own step, B), `false` when it carries one that is not a non-empty string,
+ * which no exchange here mints. Signed by the issuer, so it identifies; it never admits.
+ */
+function carriedClientOf(payload: JWTPayload): string | undefined | false {
+  const claim = payload['substrat_delegation'];
+  if (claim === null || typeof claim !== 'object' || Array.isArray(claim)) return undefined;
+  const client = (claim as Record<string, unknown>)['client'];
+  if (client === undefined) return undefined;
+  return typeof client === 'string' && client.length > 0 ? client : false;
 }
 
 /**
@@ -268,8 +289,9 @@ function peerDelegationOf(
   const actor = actorOf(payload, delegation);
   if (actor === null) return 'delegation-refused';
   if (singleAudience(payload) !== clientId) return 'token-not-for-app';
-  const scope = boundedScopeOf(payload, delegation, nowSeconds);
-  return scope === null ? 'delegation-refused' : { actor, scope };
+  // A key list only: the person's own keys reach an MCP endpoint, never the peer door (#3360).
+  const keys = boundedScopeOf(payload, delegation, nowSeconds, 'list-only');
+  return keys === null ? 'delegation-refused' : { actor, scope: keys.scope };
 }
 
 /**
@@ -301,13 +323,21 @@ function singleAudience(payload: JWTPayload): string | null {
 
 /**
  * A delegated token's scope, when it has one and a short life — null otherwise. `scope` is a
- * non-empty space-separated list (the grammar the exchange writes, RFC 6749 §3.3). `iat` and
+ * non-empty space-separated list (the grammar the exchange writes, RFC 6749 §3.3), or, where the
+ * channel admits it, the person's own keys (#3360): `substrat_delegation.keys` = `'own'` and no
+ * `scope` claim at all, answered as `{ scope: [], ownKeys: true }`. A token carrying both, or a
+ * `keys` value that is anything else, is refused. `iat` and
  * `exp` are both present, `exp − iat` is at most the bound (`maxLifetimeSeconds`, never above
  * the exchange's own lifetime), and `iat` is not later than `DELEGATED_TOKEN_CLOCK_SKEW_SECONDS`
  * ahead of this clock — so no delegated token stays usable past a few minutes from now.
  * `jwtVerify` has already refused a token whose `exp` has passed.
  */
-function boundedScopeOf(payload: JWTPayload, delegation: DelegationOption, nowSeconds: number): string[] | null {
+function boundedScopeOf(
+  payload: JWTPayload,
+  delegation: DelegationOption,
+  nowSeconds: number,
+  form: 'own-keys-admitted' | 'list-only',
+): { scope: string[]; ownKeys?: true } | null {
   const { exp, iat } = payload;
   if (typeof exp !== 'number' || typeof iat !== 'number') return null;
   const asked = delegation.maxLifetimeSeconds;
@@ -315,8 +345,15 @@ function boundedScopeOf(payload: JWTPayload, delegation: DelegationOption, nowSe
   // Written as "not within", so a bound that is not a number (NaN) admits nothing.
   if (!(bound > 0 && exp - iat <= bound)) return null;
   if (!(iat <= nowSeconds + DELEGATED_TOKEN_CLOCK_SKEW_SECONDS)) return null;
+  const claim = payload['substrat_delegation'];
+  const keys = claim !== null && typeof claim === 'object' && !Array.isArray(claim) ? (claim as Record<string, unknown>)['keys'] : undefined;
+  if (keys !== undefined) {
+    // `'own'` is `OWN_KEYS` in contracts, restated so this subpath keeps its small dependency set.
+    if (keys !== 'own' || payload['scope'] !== undefined || form !== 'own-keys-admitted') return null;
+    return { scope: [], ownKeys: true };
+  }
   const scope = typeof payload['scope'] === 'string' ? [...new Set(payload['scope'].split(' ').filter((s) => s.length > 0))] : [];
-  return scope.length === 0 ? null : scope;
+  return scope.length === 0 ? null : { scope };
 }
 
 /**
@@ -467,11 +504,12 @@ export function oidcAuthProvider(cfg: OidcConfig): AuthProvider & Required<Pick<
         if (!isOwnToken(payload, cfg.clientId, resources, cfg.resourceOf)) return refusedAt(stage, 'token-not-for-app');
       }
       // #3705: who holds the token, for an MCP endpoint's client policy. A delegation's client is its
-      // actor (`actorOf` required every authorized party to be it); a peer call is no MCP client.
+      // actor (`actorOf` required every authorized party to be it), unless the issuer carried the
+      // MCP client the person was using at the actor (#3360); a peer call is no MCP client.
       const client = onBehalf
         ? undefined
         : delegation
-          ? delegation.actor
+          ? (delegation.client ?? delegation.actor)
           : mcpClientOf(payload, headers, url, options?.delegated, cfg.resourceOf);
       const meta = payload as Record<string, unknown>;
       // `email_verified`, read exactly as `@substrat-run/oidc-rp` reads it on the

@@ -36,6 +36,7 @@ import {
   archiveScopeHandler,
   provisionTenantHandler,
   setEntitlementsHandler,
+  CarriedStateBusy,
   connectorDispatchHandler,
   modelUsageHandler,
   sweepRunsHandler,
@@ -182,6 +183,87 @@ describe('drainScopePlatformRequests — a backlog larger than the room (#3365)'
   });
 });
 
+/**
+ * #4183: a vertical that answers its pending intents a page of `size` at a time, as a paged
+ * deployment does: oldest first, with the scope's whole pending count on every page.
+ */
+function pagedVertical(rows: PlatformRequest[], size: number) {
+  const journal = new Map(rows.map((r) => [r.id, r]));
+  const pages: number[] = [];
+  const client = {
+    listPlatformRequests: async () => {
+      throw new Error('a paged drain never reads the whole list');
+    },
+    listPlatformRequestPage: async (_t: unknown, _s: unknown, after: string | null) => {
+      const pending = [...journal.values()].filter((r) => r.status === 'pending');
+      const from = after === null ? 0 : rows.findIndex((r) => r.id === after) + 1;
+      const rest = rows.slice(from).filter((r) => journal.get(r.id)!.status === 'pending');
+      const requests = rest.slice(0, size);
+      pages.push(requests.length);
+      return { requests, next: rest.length > size ? requests.at(-1)!.id : null, pending: pending.length };
+    },
+    settlePlatformRequest: async (_t: unknown, _s: unknown, id: string, o: { status: PlatformRequest['status'] }) => {
+      journal.set(id, { ...journal.get(id)!, status: o.status });
+    },
+  };
+  return { client, pages };
+}
+
+describe('drainScopePlatformRequests — the pending read in pages (#4183)', () => {
+  const ctx = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE };
+  const done: PlatformRequestHandler = async () => ({ status: 'done' });
+
+  it('drains a backlog larger than a page in one drain, and no read carries more than a page', async () => {
+    const v = pagedVertical(Array.from({ length: 5 }, () => intent('k')), 2);
+    expect(await drainScopePlatformRequests(v.client, ctx, { k: done })).toEqual({ drained: 5, done: 5, failed: 0, pending: 0 });
+    expect(v.pages).toEqual([2, 2, 1]);
+  });
+
+  it('stops at its deadline before reading a later page', async () => {
+    const v = pagedVertical(Array.from({ length: 5 }, () => intent('k')), 2);
+    let now = 1_000;
+    const slow: PlatformRequestHandler = async () => ((now += 600), { status: 'done' });
+    const report = await drainScopePlatformRequests(v.client, ctx, { k: slow }, { deadline: 2_000, now: () => new Date(now) });
+    expect(report).toEqual({ drained: 2, done: 2, failed: 0, pending: 0, more: true });
+    expect(v.pages).toEqual([2]);
+  });
+
+  it('ends a walk whose cursor does not advance, and stops at the page cap with more', async () => {
+    const rows = [intent('k'), intent('k')];
+    let reads = 0;
+    const stuck = {
+      listPlatformRequests: async () => [],
+      listPlatformRequestPage: async () => (reads++, { requests: rows, next: rows[1]!.id, pending: 9 }),
+      settlePlatformRequest: async () => {},
+    };
+    expect(await drainScopePlatformRequests(stuck, ctx, { k: done })).toMatchObject({ drained: 2 });
+    expect(reads).toBe(2);
+    const v = pagedVertical(Array.from({ length: 5 }, () => intent('k')), 1);
+    expect(await drainScopePlatformRequests(v.client, ctx, { k: done }, { maxPages: 2 })).toEqual({ drained: 2, done: 2, failed: 0, pending: 0, more: true });
+    expect(v.pages).toEqual([1, 1]);
+  });
+
+  it("judges a crowded scope by its whole pending count, not by one page's", async () => {
+    const young = new Date().toISOString() as PlatformRequest['requestedAt'];
+    const v = pagedVertical(Array.from({ length: PLATFORM_REQUEST_HOLD_CEILING }, () => intent('k', { requestedAt: young })), 2);
+    const report = await drainScopePlatformRequests(v.client, ctx, { k: done }, { holdFrom: '2000-01-01T00:00:00.000Z' });
+    // The first page is judged by the scope's 16 and run; its settles leave the scope below the
+    // ceiling, so the later pages are held as any uncrowded scope's are.
+    expect(report).toMatchObject({ drained: 2, crowded: 2, leftToScope: PLATFORM_REQUEST_HOLD_CEILING - 2 });
+  });
+
+  it('reads a deployment from before pages, which answers its whole list, as one last page', async () => {
+    const rows = [intent('k'), intent('k')];
+    const asked: string[] = [];
+    const client = new VerticalClient({
+      fetch: (async (input: RequestInfo) => (asked.push(String(input)), Response.json(rows))) as typeof fetch,
+      platformSecret: 'secret',
+    });
+    expect(await client.listPlatformRequestPage(ctx.tenantId, ctx.scopeId, null)).toEqual({ requests: rows, next: null, pending: 2 });
+    expect(asked[0]).toContain('page=1');
+  });
+});
+
 describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
   const ctx = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical: 'demo-vert', scope: INSTALL, lifecycle: LIVE };
 
@@ -306,6 +388,17 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
       expect(report).toMatchObject({ done: 2, leftToBroker: 1 });
     });
 
+    it('G: a retired hold leaves old and young to the broker, counting the old ones it would have run', async () => {
+      const young = intent('provision-sibling', { requestedAt: at(20) });
+      const older = intent('provision-sibling', { requestedAt: at(5) });
+      const { client, settled } = fakeTransport([older, young]);
+      const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': done }, {
+        holdFrom: hold, brokerHoldFrom: new Date(0).toISOString(), brokerOverdueBefore: at(10), scopeWokeAt: async () => null,
+      });
+      expect(settled).toEqual([]);
+      expect(report).toEqual({ drained: 0, done: 0, failed: 0, pending: 2, leftToBroker: 2, brokerOverdue: 1 });
+    });
+
     it('keeps the scope-wake hold for an intent older than the broker window', async () => {
       const young = intent('provision-sibling', { requestedAt: at(20) });
       const older = intent('provision-sibling', { requestedAt: at(5) });
@@ -350,12 +443,12 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
     const req = intent('provision-sibling');
     const { client, settled } = fakeTransport([req]);
     const boom: PlatformRequestHandler = async () => {
-      throw new Error('vertical unreachable');
+      throw new Error('app unreachable');
     };
     const report = await drainScopePlatformRequests(client, ctx, { 'provision-sibling': boom });
     expect(report.pending).toBe(1);
     expect(settled[0]!.status).toBe('pending');
-    expect(settled[0]!.lastError).toMatch(/vertical unreachable/);
+    expect(settled[0]!.lastError).toMatch(/app unreachable/);
   });
 
   it('the attempt ceiling (#570): a pending outcome at the ceiling settles failed + records an ops-failure', async () => {
@@ -366,7 +459,7 @@ describe('drainScopePlatformRequests — the kind→handler dispatcher', () => {
     const refusing: PlatformRequestHandler = async () => ({
       status: 'pending',
       result: { tenantId: 'T', scopeId: 'S' },
-      error: 'vertical refused provisioning (503): no tenant store attached',
+      error: 'app refused provisioning (503): no tenant store attached',
     });
 
     const report = await drainScopePlatformRequests(
@@ -481,7 +574,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
   describe("the refusal's settle is an ordinary settle", () => {
     const outage = (client: ReturnType<typeof fakeTransport>['client']) => {
       client.settlePlatformRequest = async () => {
-        throw new ControlPlaneError(503, 'vertical unreachable');
+        throw new ControlPlaneError(503, 'app unreachable');
       };
     };
 
@@ -491,7 +584,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
       outage(client);
       const { seen, handler } = recording();
       await expect(drainScopePlatformRequests(client, ctx, { 'provision-sibling': handler })).rejects.toThrow(
-        /vertical unreachable/,
+        /app unreachable/,
       );
       // Still refused: an outage on the way back does not turn into running the handler.
       expect(seen).toEqual([]);
@@ -503,7 +596,7 @@ describe('drainScopePlatformRequests — an undecodable row is refused, never ex
       outage(client);
       const { handler } = recording();
       await expect(drainScopePlatformRequests(client, ctx, { 'provision-sibling': handler })).rejects.toThrow(
-        /vertical unreachable/,
+        /app unreachable/,
       );
     });
 
@@ -698,7 +791,7 @@ describe('drainScopePlatformRequests — a row whose identity did not decode (#1
     const down = {
       ...client,
       settlePlatformRequest: async () => {
-        throw new ControlPlaneError(503, 'vertical unreachable');
+        throw new ControlPlaneError(503, 'app unreachable');
       },
     } as typeof client;
     await expect(drainScopePlatformRequests(down, ctx, everyKind().handlers)).rejects.toThrow();
@@ -904,6 +997,22 @@ describe('connectorDispatchHandler — executes a routed connector delivery (#57
     expect(report.pending).toBe(1);
     expect(settled[0]!.status).toBe('pending');
     expect(settled[0]!.lastError).toMatch(/no live 'scrive' connection/);
+  });
+
+  // #3377: a carried call that finds its rows' lease held (a reconcile of the same signing instance) sent
+  // nothing, so it spends no attempt, even the last one, which would settle a withdrawal failed.
+  it('defers a delivery whose carried state another call holds, settling nothing and counting no attempt', async () => {
+    const req = intent('connector:scrive', { attempts: MAX_PLATFORM_REQUEST_ATTEMPTS - 1, payload: { executorId: 'scrive', event: routedEvent() } });
+    const { client, settled } = fakeTransport([req]);
+    const { host } = recordingHost();
+    host.dispatchConnector = async () => {
+      throw new CarriedStateBusy("another call holds the state of 'scrive:dispatch:i1'");
+    };
+
+    const report = await drainScopePlatformRequests(client, ctx, { 'connector:scrive': connectorDispatchHandler({ host, connector }) });
+
+    expect(report).toEqual({ drained: 1, done: 0, failed: 0, pending: 1 });
+    expect(settled).toEqual([]);
   });
 
   // #618. The production case: three signature requests failed on a permanent 409 since
@@ -1370,6 +1479,28 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     expect(await host.admin.listHostnames(staff, { scopeId: scopeId.parse(newScope) })).toEqual([]);
   });
 
+  it('refuses a provisioner already PAYER_ANCESTORS_MAX levels deep, and lets one a level higher provision (D-80)', async () => {
+    // manager → l1 → l2 → l3: l3 has three ancestors, l2 two.
+    const chain = [managerTenant];
+    for (const name of ['l1', 'l2', 'l3']) {
+      const next = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: next, slug: `${name}-${next.slice(-6).toLowerCase()}`, name, provisionedByTenant: chain.at(-1)! });
+      chain.push(next);
+    }
+    const refusedTenant = ulid();
+    const refused = await provisionTenantHandler(deps())(
+      { ...ctx, tenantId: chain[3]! },
+      intent('provision-tenant', { payload: payloadFor(refusedTenant, ulid()) }),
+    );
+    expect(refused).toMatchObject({ status: 'failed', error: expect.stringContaining('at most 3 are allowed') });
+    expect(await host.admin.getTenant(staff, tenantId.parse(refusedTenant))).toBeUndefined();
+    const allowed = await provisionTenantHandler(deps())(
+      { ...ctx, tenantId: chain[2]! },
+      intent('provision-tenant', { payload: payloadFor(ulid(), ulid()) }),
+    );
+    expect(allowed).toMatchObject({ status: 'done' });
+  });
+
   it('binds the default hostname <tenant>-<vertical> and keeps that one name on a retry (#3202)', async () => {
     const p = payloadFor(ulid(), ulid());
     const req = intent('provision-tenant', { payload: p });
@@ -1546,7 +1677,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const outcome = await provisionTenantHandler(deps())(ctx, intent('provision-tenant', { payload: payloadFor(other, ulid()) }));
     expect(outcome).toEqual({
       status: 'failed',
-      error: "the payload's tenant was not provisioned by this vertical's tenant",
+      error: "the payload's tenant was not provisioned by this app's tenant",
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
     });
     expect(await host.admin.listEntitlements(staff, other)).toEqual([]);
@@ -1620,7 +1751,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
       intent('provision-tenant', { payload: outside }),
     );
     expect(refused.status).toBe('failed');
-    expect(refused.error).toMatch(/does not include the payload's vertical 'some-other-product'/);
+    expect(refused.error).toMatch(/does not include the payload's app 'some-other-product'/);
 
     // A declared target passes the bound end-to-end.
     const inside = payloadFor(ulid(), ulid());
@@ -1679,7 +1810,7 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     const payload = { ...payloadFor(ulid(), ulid()), tenant: { id: ulid(), slug: 'customer-2', name: 'Two' } };
     const outcome = await provisionTenantHandler(unbound)(ctx, intent('provision-tenant', { payload }));
     expect(outcome.status).toBe('failed');
-    expect(outcome.error).toMatch(/no deployment is bound for vertical 'managed-product'/);
+    expect(outcome.error).toMatch(/no deployment is bound for app 'managed-product'/);
   });
 
   it('adopts a still-provisioning scope onto the serving script between passes (#570)', async () => {
@@ -2142,7 +2273,7 @@ describe('setEntitlementsHandler — reconcile a managed tenant to a plan\'s tar
     );
     expect(outcome).toEqual({
       status: 'failed',
-      error: "the payload's tenant was not provisioned by this vertical's tenant",
+      error: "the payload's tenant was not provisioned by this app's tenant",
       failure: { origin: 'platform', code: 'permission_denied', permission: null },
     });
     // The reconcile's revoke side never ran: a 'flows' grant the other tenant held is still held.
@@ -2399,8 +2530,9 @@ describe('modelUsageHandler — meter 3, idempotent on the intent id (#1054)', (
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('records a well-formed line under the intent id, and a replay writes nothing twice', async () => {
-    const handler = modelUsageHandler({ host });
+  it("records a well-formed line under the intent id, and a replay writes nothing twice nor checks the team's ceiling again", async () => {
+    const checked: string[] = [];
+    const handler = modelUsageHandler({ host, afterUsage: async (tenant) => { checked.push(tenant); } });
     const req = intent('model-usage', { payload: line() });
     const first = await handler(ctx, req);
     expect(first.status).toBe('done');
@@ -2413,6 +2545,7 @@ describe('modelUsageHandler — meter 3, idempotent on the intent id (#1054)', (
     const listed = await host.admin.listModelUsage(staff, { tenantId: t });
     expect(listed).toHaveLength(1);
     expect(listed[0]!.requestId).toBe(req.id);
+    expect(checked).toEqual([t]);
   });
 
   // #3473: the readiness read attributes a model-usage receipt by this field alone. With no path in

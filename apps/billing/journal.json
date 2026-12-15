@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "version": "0001",
+      "slug": "add-billing_team_cards",
+      "sql": "CREATE TABLE billing_team_cards (\n  id TEXT PRIMARY KEY NOT NULL,\n  holder TEXT NOT NULL,\n  connection_id TEXT NOT NULL,\n  customer_id TEXT NOT NULL,\n  has_card INTEGER NOT NULL,\n  brand TEXT,\n  last4 TEXT,\n  exp_month INTEGER,\n  exp_year INTEGER,\n  live INTEGER NOT NULL,\n  observed_at TEXT NOT NULL,\n  reported_at TEXT NOT NULL,\n  UNIQUE (holder)\n);"
+    }
+  ]
+}

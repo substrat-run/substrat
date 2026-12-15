@@ -1,4 +1,5 @@
-import { scopeCopyOwnedByTenant, scopeCopyProbeOf, scopeCopySelectorSeen, tenantDueWorkName, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
+import { toRouteTarget } from './route-resolver.js';
+import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
@@ -7,21 +8,16 @@ import {
   membershipFencesTableExists,
   type MembershipChange,
   type MembershipChangeResult,
-  IMPERSONATION_COLUMNS,
   IMPERSONATION_DDL,
-  impersonationByIdQuery,
-  impersonationListQuery,
   impersonationRowValues,
   ISSUE_RETENTION_DAYS,
   telemetryRetentionStatements,
   FINDINGS_DDL,
   SCOPE_STORAGE_DDL,
-  forgetScopeStorage,
   retireScopeStorage,
+  storageRetentionHorizon,
   listScopeStorageAttemptRows,
   listScopeStorageRows,
-  listScopeAttachmentStorageRows,
-  listScopeStoreStorageRows,
   pruneScopeStorageRows,
   recordScopeStorageRows,
   readBoundedTenantStorageGauge,
@@ -45,6 +41,7 @@ import {
   pruneCostDayRows,
   recordCostDayRows,
   recordCostContainerRows,
+  attributeScopeObjectCost,
   recordScopeObjectRow,
   scopeObjectsDueRows,
   type CostDayFilter,
@@ -82,10 +79,12 @@ import {
   pruneDirectoryLakeWindow,
   type DirectoryLakePruneRefusal,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
+  type DirectoryLakeCensusPage,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -96,13 +95,13 @@ import {
   type MeterDayTakeResult,
   CONNECT_LINKS_DDL,
   type ConnectLinkKeyRow,
+  assertFindingPage,
+  assertFindingRuleExpiry,
   createFindingRule,
-  findingOfOpsFailure,
-  findingOfSweepRun,
+  FINDING_RETENTION_DAYS,
   pruneFindings,
   listFindingRules,
   listFindings,
-  observeFinding,
   revokeFindingRule,
   setFindingStatus,
   type FindingChange,
@@ -119,30 +118,31 @@ import {
   connectionsLiveIndexHasOwner,
   PEER_SWITCHES_DDL,
   PEER_BINDINGS_DDL,
+  contractBindingTargetsIn,
+  contractBindingsToIn,
+  type ContractBindingTo,
+  type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
-  claimEnvironmentServeIn,
-  defineEnvironmentIn,
+  ENVIRONMENT_SECRETS_DDL,
+  environmentSecretsIn,
+  type EnvironmentSecretRow,
+  type EnvironmentSettingWrite,
+  type SealedSecret,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
-  environmentPeerResolutionIn,
   environmentsOf,
   HOME_SCOPE_TYPE,
   homeScopeIn,
   secondHomeRefusal,
-  releaseEnvironmentServeIn,
-  removeEnvironmentIn,
-  setEnvironmentServingIn,
   environmentBindRefusalIn,
-  setEnvironmentEffectsIn,
+  environmentCheckpointRefusal,
+  environmentServedVersionIn,
+  checkpointSideIn,
+  scrubbedPeerRecordingOf,
   connectionReachIn,
+  environmentRecordedConnectorIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
-  DEPENDENT_ERASURE_HOLD_SQL,
-  DEPENDENT_ERASURE_OWE_SQL,
-  DEPENDENT_ERASURE_SETTLE_SQL,
-  nextDependentErasureAt,
-  clearSwitchOwed,
-  markSwitchOwed,
   scopeOwesSwitch,
   switchesOwedOf,
   SWITCH_KINDS,
@@ -150,12 +150,7 @@ import {
   OLDEST_WRAPPED_SECRET_SQL,
   SECRET_BOX_CANARY_DDL,
   SECRET_BOX_CANARY_ID,
-  forgetSwitchesOf,
   listSystemSwitchRecords,
-  recordSwitchedOff,
-  recordSwitchedOn,
-  recordWriteSuperseded,
-  restoreSwitchRecord,
   scopesSwitchedOffFor,
   switchRecordStatesOf,
   switchRecordsOf,
@@ -216,6 +211,8 @@ import {
   versionsAwaitDigest,
   deriveMigrationDigestsBatch,
   deriveVersionMigrationDigest,
+  deploymentPage,
+  versionSummary,
   writeVersionMigrations,
   type SystemSwitchRecordFilter,
   type SwitchKind,
@@ -233,12 +230,8 @@ import {
   DO_SQL_LIMITS,
   ulid,
   isPrimaryScopeRow,
-  samePeerVertical,
-  peerVerticalSpellings,
   type PeerTenant,
-  type VerticalInstanceCandidate,
   resolveVerticalInstanceFrom,
-  resolvePeerInstanceFrom,
   LEGACY_SCOPE_ROWS_BACKFILL,
   loadDirectoryDump,
   storesFencedRefusal,
@@ -282,17 +275,20 @@ import {
   installsReconciledOf,
   PROVISIONED_VERSIONS_SQL,
   provisionedVersionsParams,
+  REGISTRY_OWNER,
   tenantOwnerOf,
   type InstallsReconciled,
   type ServingPointer,
+  versionRetirementJudgement,
 } from '@substrat-run/kernel';
 import {
-  COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
-  SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams,
+  expiredScopeCopiesQuery, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS, SERVES_NOW_CONDITION, SERVES_NOW_PREDICATE, servesNowParams, type ExpectedServing, servesAsFrom, type ServedFrom,
+  copyMoveLiveParams,
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
+import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
-import { canonicalInstant, provisionedParent } from '@substrat-run/kernel';
+import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
   ROUTE_READ_MODEL_TABLE_GLOB,
@@ -301,19 +297,262 @@ import {
   uninstallRouteReadModel,
   type RouteKvWriter,
   type RouteReadModelFlush,
+  type RouteSourceRead,
   type RouteReadModelStatus,
 } from './route-read-model-publisher.js';
+import { readIdentityMemberships } from './login-teams-read-model.js';
 import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.js';
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
-import { durableMirrorSender } from './directory-objects.js';
+import { durableMirrorSender, durableRegistryReads } from './directory-objects.js';
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
 import { directoryVerifyFor, type DirectoryVerify, type VerifyLimits, type VerifyOwner, type VerifyStatus } from './directory-mirror-verify.js';
 // K-68 step 3e: a tenant's role definitions read from, and first written to, its own object (off by default).
-import { cutoverCoverageOf, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity } from './directory-cutover.js';
+import { scopeTenantIn, routeScopeIn, unrouteScopeIn, hostnameTenantIn, routeHostnameIn, unrouteHostnameIn } from './directory-cutover.js';
+import {
+  bindHostnameIn,
+  deleteHostnameIn,
+  HOSTNAMES,
+  hostnameRefusalError,
+  listHostnamesIn,
+  readHostnameIn,
+  setHostnameIssuanceIn,
+  setHostnameStatusIn,
+  type HostnameAdminEntry,
+  type HostnameBind,
+  type HostnameIssuance,
+  type HostnameListFilter,
+  type HostnameOp,
+  type HostnameOpResult,
+  type HostnameStore,
+  type RemovedHostname,
+} from './directory-tenant-hostnames.js';
+import {
+  bumpLifecycleRevisionIn,
+  forgetLifecycleDeliveriesIn,
+  forgetScopeLifecycleIn,
+  LIFECYCLE_DELIVERY_TABLES,
+  LIFECYCLE_REVISIONS,
+  recordLifecycleFailureIn,
+  recordLifecycleReceiptIn,
+  recordTenantAsksIn,
+  type LifecycleAdminEntry,
+  type LifecycleFailureCount,
+  type LifecycleOp,
+  type LifecycleOpResult,
+  type LifecycleStore,
+} from './directory-tenant-lifecycle.js';
+import {
+  clearSwitchOwedIn,
+  forgetSwitchesIn,
+  holdDependentErasuresIn,
+  recordDependentErasuresIn,
+  restoreSwitchRecordIn,
+  SWITCH_OWED,
+  writeSwitchIntentIn,
+  type SwitchAdminEntry,
+  type SwitchOp,
+  type SwitchOpResult,
+  type SwitchRead,
+  type SwitchStore,
+} from './directory-tenant-switches.js';
+import {
+  endImpersonationIn,
+  IMPERSONATIONS,
+  impersonationTenantOf,
+  insertSubjectKeyIn,
+  listImpersonationsIn,
+  listShreddedSubjectsIn,
+  listStoresIn,
+  putStoreIn,
+  readImpersonationIn,
+  readStoreIn,
+  readSubjectKeysIn,
+  SUBJECT_KEYS,
+  tombstoneSubjectKeyIn,
+  writeImpersonationIn,
+  type ImpersonationValues,
+  type RecordAdminEntry,
+  type RecordOp,
+  type RecordOpResult,
+  type RecordRead,
+  type RecordStore,
+  type StoreInsert,
+  type StoreKey,
+  type StoreListFilter,
+  type StoreRow,
+  type StoreTable,
+  type SubjectKeyInsert,
+  type SubjectKeyRow,
+  type SubjectShred,
+} from './directory-tenant-records.js';
+import {
+  backfillScopeCopyIn,
+  claimExpiredScopeCopiesIn,
+  confirmCopyMoveIn,
+  copyMoveLiveIn,
+  listScopeCopiesIn,
+  nextScopeCopyDueIn,
+  recordScopeCopyIn,
+  renewScopeCopyIn,
+  SCOPE_COPIES,
+  settleScopeCopyIn,
+  touchScopeCopyIn,
+  type CopyClaimInput,
+  type CopyOp,
+  type CopyOpResult,
+  type CopyRead,
+  type CopyRecorded,
+  type CopyStore,
+} from './directory-tenant-copies.js';
+import {
+  APP_ENVIRONMENTS,
+  environmentRefusalError,
+  runEnvironmentOp,
+  type EnvironmentAnswers,
+  type EnvironmentOp,
+  type EnvironmentOpResult,
+  type EnvironmentRead,
+  type PreviewServed,
+} from './directory-tenant-environments.js';
+import {
+  auditedFindings,
+  buildUsageIn,
+  daysBefore,
+  EXPIRING_LEDGERS,
+  FINDING_RULES,
+  FINDINGS,
+  insertMarkupIn,
+  insertOpsFailureRow,
+  listModelUsageIn,
+  listOpsFailuresIn,
+  upstreamReferencesIn,
+  expireOpsFailuresIn,
+  listSweepRunsIn,
+  markupRowsOf,
+  modelUsageMeterIn,
+  OPS_FAILURES,
+  recordBuildUsageIn,
+  recordModelUsageIn,
+  recordOpsFailureIn,
+  recordSweepRunIn,
+  type FindingRuleChange,
+  type FindingRuleCreated,
+  type LedgerAdminEntry,
+  type LedgerOp,
+  type LedgerOpResult,
+  type LedgerRead,
+  type LedgerStore,
+} from './directory-tenant-ledgers.js';
+import {
+  forgetScopeStorageIn,
+  SCOPE_STORAGE,
+  STORAGE_DAYS,
+  storageMeterRowsIn,
+  type StorageMeterRows,
+  type StorageOp,
+  type StorageOpResult,
+  type StorageRead,
+  type TenantStorageGauge,
+} from './directory-tenant-storage.js';
+import {
+  claimServingCheckIn,
+  invalidatePeerBindingsIn,
+  judgePeerBindingIn,
+  PEER_BINDINGS,
+  peerBindingOfIn,
+  peerBindingsIn,
+  peerCandidatesIn,
+  peerTenantIn,
+  resolvePeerInstanceIn,
+  TENANTS,
+  writePeerBindingIn,
+  writeServingHoldIn,
+  writeServingNoticeIn,
+  writeTenantNameIn,
+  writeTenantStatusIn,
+  type PeerBindingJudgment,
+  type PeerBindingSet,
+  type PeerBindingWrite,
+  type PeerRead,
+  type ServingCheck,
+  type TenantRowOp,
+  type TenantRowOpResult,
+} from './directory-tenant-row.js';
+import {
+  archiveScopeFamilyIn,
+  childScopeIdsIn,
+  claimScopeReapIn,
+  claimSubjectErasureIn,
+  clearScopeReceiptIn,
+  deleteScopeIn,
+  fenceScopeStoresIn,
+  keepAliveScopeIn,
+  keysetTail,
+  listScopesIn,
+  markScopeProvisionedIn,
+  moveScopeIn,
+  provisionScopeIn,
+  readScopeRecordIn,
+  SCOPES,
+  scopeMoveSetSql,
+  scopeRefusalError,
+  setMigrationStateIn,
+  setScopeExpiresAtIn,
+  setScopeSignInIn,
+  signInOfRow,
+  transitionScopeIn,
+  ownedOnWire,
+  type FamilyArchiveOutcome,
+  type ReapClaim,
+  type ScopeAdminEntry,
+  type ScopeMoveSet,
+  type ScopeOp,
+  type ScopeOpResult,
+  type ScopeRead,
+  type ScopeSignIn,
+  type ScopeStore,
+  type TransitionOutcome,
+  type OwnedBeside,
+} from './directory-tenant-scopes.js';
+import { connectionTenantIn, CUTOVER_RETRY_MS, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import {
+  CONNECTION_GRANTS,
+  CONNECTIONS,
+  getConnectorStateIn,
+  judgeGrantConnection,
+  listConnectionGrantsIn,
+  recordConnectionGrantIn,
+  revokeConnectionGrantIn,
+  scopeVerticalRefusal,
+  insertConnectionIn,
+  insertConnectionKeyIn,
+  listConnectionsIn,
+  listConnectorStateIn,
+  putConnectorStateFencedIn,
+  putConnectorStateIn,
+  mailAddressTenantIn,
+  readConnectionIn,
+  readConnectionKeysIn,
+  readLiveConnectionIn,
+  recordConnectionUseIn,
+  revokeConnectionIn,
+  swapConnectorStateIn,
+  tombstoneConnectionGrantsIn,
+  updateConnectionSecretIn,
+  type ConnectionAdminEntry,
+  type ConnectionFilter,
+  type ConnectionInsert,
+  type ConnectionKeyInsert,
+  type ConnectionKeyRow,
+  type ConnectionOp,
+  type ConnectionOpResult,
+  type ConnectionRead,
+  type LiveConnectionRow,
+} from './directory-tenant-connections.js';
 // K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
 import {
   applyMembershipIn,
@@ -367,7 +606,10 @@ import {
 } from './directory-tenant-connect-links.js';
 /** A cut-over unit's result that does not carry the answer its op asks for. */
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
-import { durableCutoverSender, registryStub, type DirectoryRegistryDO } from './directory-objects.js';
+import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
+// D-78: point-in-time restore of a directory object, the first recovery tool.
+import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput } from './directory-object-restore.js';
+import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
@@ -398,15 +640,19 @@ import type {
   AppEnvironment,
   EnvironmentServing,
   EnvironmentServeAcknowledgement,
+  EnvironmentServeChange,
   EnvironmentEffects,
+  ConnectorRecording,
+  RecordedConnector,
+  PeerRecording,
   ConnectionReach,
   TenantStatus,
   PeerInstanceResolution,
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import type { DependentErasure, OwedDependentErasure } from '@substrat-run/contracts';
-import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import type { DependentErasure, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
+import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -436,6 +682,16 @@ interface TupleRow {
   expires_at: string | null;
   revoked_at: string | null;
 }
+
+/** The tenants a payer's serving hold was set on (`setServingHold`). */
+export interface ServingHoldSet {
+  payer: string;
+  tenants: string[];
+}
+
+export type ServingCheckClaim = { payer: string } & ServingCheck;
+
+export type { PeerBindingSet } from './directory-tenant-row.js';
 
 interface TenantRow {
   tenant_id: string;
@@ -467,6 +723,17 @@ export interface ConnectionDoRow {
   revoked_at: string | null;
   owner_scope_id: string | null;
 }
+
+/** `grantToConnection`'s directory half, as the coordinator hands it in (#2526). */
+export type ConnectionGrantInput = {
+  connectionId: string;
+  tenantId: string;
+  permission: string;
+  scopeId: string | null;
+  expiresAt: string | null;
+  grantedBy: string;
+  grantedAt: string;
+};
 
 /** A connection grant as the DO records it (#592) — the gather source for delivery. */
 export interface ConnectionGrantDoRow {
@@ -515,6 +782,9 @@ export interface ScopeRow {
   archived_from_status?: string | null;
   /** #2993: added by `SCOPE_COLUMNS_ADDED`; the declared type, NULL for 'home'. */
   scope_type?: string | null;
+  /** K-67: added by `SCOPE_COLUMNS_ADDED`; the sign-in the instance was delivered, or null. */
+  sign_in_issuer?: string | null;
+  sign_in_client_id?: string | null;
   created_at: string;
 }
 
@@ -555,6 +825,13 @@ export interface RouteRow {
   calls_json: string | null;
   /** Scope stores declared on that same manifest (#2207). Null when the version has none. */
   scope_stores_json: string | null;
+  /** K-67: the sign-in recorded for the scope (`recordScopeSignIn`), both null when none is. */
+  sign_in_issuer: string | null;
+  sign_in_client_id: string | null;
+  /** D-88: when the tenant's serving hold lapses (`setServingHold`), null when it is not held. */
+  serving_held_until: string | null;
+  /** The public read the same version declares (D-86) as JSON text. Null when it declares none. */
+  public_read_json: string | null;
   /** Whether the scope is the real install (`isPrimaryScope`, #2005), decided HERE, where the
    *  kernel is — the router's routing entry deliberately depends on contracts alone. The
    *  egress worker holds a fork or a preview to no third-party egress on it. */
@@ -569,7 +846,10 @@ export interface RouteRow {
  * (#2005): the scope's hostname set is a correlated subquery on the hot path every request takes,
  * and it must stay a range read on `hostnames_scope`, never a scan.
  */
-export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region,
+const routeSql = (regional: boolean) => `SELECT ${regional ? `
+                CASE WHEN s.serving_ref IS NULL OR ae.serving_ref IS NOT NULL THEN vv.id
+                     WHEN s.serving_ref = vr.serving_ref OR ${ON_EARLIER_MAJOR_SQL} THEN sv.id
+                     ELSE NULL END AS release_id,` : ''} h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region,
                 COALESCE(s.serving_ref, vv.deployment_ref) AS deployment_ref,
                 -- #3530 step 4: a scope on its environment's own script (\`ae\`) runs the version it is
                 -- bound to, which is what that script was last served: its policy is that version's.
@@ -579,6 +859,10 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
                 CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                      THEN json_extract(sv.manifest_json, '$.calls')
                      ELSE json_extract(vv.manifest_json, '$.calls') END AS calls_json,
+                -- D-86: the public read of the version the scope's script runs, as \`outbound\` is.
+                CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
+                     THEN json_extract(sv.manifest_json, '$.publicRead')
+                     ELSE json_extract(vv.manifest_json, '$.publicRead') END AS public_read_json,
                 -- #2207: the stores of the version the scope's script runs. A scope pinned to a
                 -- script other than its vertical's current serving one (stamped at provision, a
                 -- fork kept on its copy's script) runs a version this row cannot name: NULL, so
@@ -590,6 +874,10 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
                      WHEN s.serving_ref = vr.serving_ref OR ${ON_EARLIER_MAJOR_SQL}
                      THEN json_extract(sv.manifest_json, '$.scopeStores')
                      ELSE NULL END AS scope_stores_json,
+                -- K-67: the sign-in the scope's instance was delivered, which a person's token is verified against.
+                s.sign_in_issuer, s.sign_in_client_id,
+                -- D-88: the tenant's own copy of its payer's serving hold (K-68: no other tenant's row).
+                t.serving_held_until,
                 s.kind, s.forked_from,
                 (SELECT json_group_array(sh.hostname) FROM (
                    -- INDEXED BY: unpinned, the planner reads hostnames_status — every active
@@ -607,7 +895,12 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
            LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
            ${ENVIRONMENT_SCRIPT_JOIN_SQL}
           WHERE h.hostname = ? AND h.status = 'active'
-            AND s.status = 'active' AND t.status = 'active'`;
+            AND s.status = 'active' AND t.status = 'active'${regional ? `
+            AND h.vertical_slug = s.vertical AND h.region IS NULL
+            AND (s.jurisdiction IS NULL OR s.jurisdiction = 'global')` : ''}`;
+
+export const READ_ROUTE_SQL = routeSql(false);
+const REGION_ROUTE_SQL = routeSql(true);
 
 // #1706: the peer-call read lives beside the read model that publishes from it (#3395).
 export type { PeerCallTargetRow, PeerCallerState, PeerCandidateRow } from './peer-call-target.js';
@@ -632,6 +925,8 @@ export interface VerticalRow {
   tenant_provisioner: number;
   /** Email-sender capability (0/1, #303) — staff grant; never touched by a re-push. */
   email_sender: number;
+  /** D-94: the scope a scope builder's push registered this app for; never changed. */
+  built_for_scope: string | null;
   /** The owner's Workers trace rates (0–1, #3358) — serving and preview scripts; NULL reads as 0. Never touched by a re-push. */
   trace_sampling: number | null;
   preview_trace_sampling: number | null;
@@ -666,6 +961,8 @@ export interface VersionRow {
   origin_json: string | null;
   /** #3612: the sha256 the control plane took of the module bytes; null before it took one. */
   bundle_digest?: string | null;
+  /** #3374 (c): the version's retirement date; null when none is set. */
+  retires_at?: string | null;
   created_at: string;
 }
 
@@ -915,30 +1212,15 @@ export interface AuditLogQuery {
 }
 
 /**
- * Fold keyset page params (contracts pagination.ts) into an in-progress WHERE
- * build and return the `ORDER BY … [LIMIT ?]` tail. The cursor is EXCLUSIVE —
- * strictly after it ascending, strictly before it descending — and an unset
- * limit stays unbounded: internal callers mean "everything", and a silent cap
- * would let them mistake a page for the whole set.
+ * A kernel `UPDATE scopes SET … WHERE …` statement's condition as a read of the row it would write, for a
+ * statement whose SET takes no parameter (K-68 step 3e: a cut-over tenant's claim judged here, on this
+ * copy, before the object writes the row). Refuses any other statement rather than misreading it.
  */
-function keysetTail(
-  where: string[],
-  params: (string | number)[],
-  key: string,
-  page: ListPage | undefined,
-  defaultOrder: 'asc' | 'desc' = 'asc',
-): string {
-  const order = (page?.order ?? defaultOrder) === 'desc' ? 'DESC' : 'ASC';
-  if (page?.cursor) {
-    where.push(order === 'DESC' ? `${key} < ?` : `${key} > ?`);
-    params.push(page.cursor);
-  }
-  let tail = ` ORDER BY ${key} ${order}`;
-  if (page?.limit !== undefined) {
-    tail += ' LIMIT ?';
-    params.push(assertRowLimit('limit', page.limit));
-  }
-  return tail;
+function scopeUpdateProbe(update: string): string {
+  const where = update.indexOf('WHERE');
+  const set = /^\s*UPDATE scopes SET ([^?]*?)\s+WHERE/.exec(update);
+  if (!set || where < 0) throw new Error('a scope probe reads an UPDATE scopes whose SET takes no parameter');
+  return `SELECT 1 FROM scopes ${update.slice(where)}`;
 }
 
 /** `directoryInventory`'s answer: counts only, never a row value (#1343). */
@@ -988,19 +1270,20 @@ export interface AdminEntryInput {
  * Keeping the copies and gating them, rather than moving the DDL into the kernel, is the
  * recorded answer to #969; `docs/architecture/kernel-design.md` §8 says why.
  */
-/** #1713: one hosted scope, its directory lifecycle, and what its deployment last acknowledged. */
-/**
- * #2016, Codex #2037 r2: the condition every delivery-bookkeeping write carries, in its own statement —
- * the scope (bound as the last parameter) still exists, is not reaped, and its tenant is not reaped.
- * A heal selects its targets, then writes its asks and its receipts after a network round trip; a
- * delete or a reap that commits in between has already forgotten the scope's rows
- * (`forgetLifecycleDeliveries`), and an unconditional write would bring them back as orphans.
- */
-const STILL_DELIVERED = `EXISTS (
-  SELECT 1 FROM scopes s JOIN tenants t ON t.tenant_id = s.tenant_id
-   WHERE s.scope_id = ? AND s.status <> 'reaped' AND t.status <> 'reaped'
-)`;
+/** Which scopes `lifecycleTargets` answers. */
+interface LifecycleTargetFilter {
+  tenantId?: string;
+  scopeId?: string;
+  drift?: boolean;
+  /** #2016: only the served scopes whose deployment has not answered that it holds a record of
+   *  the scope's tenant, whatever their kind, least recently asked first. */
+  unrecorded?: boolean;
+  /** K-69 (#3540): with `unrecorded`, only the scopes never asked or last asked at or before this instant. */
+  askedBefore?: string;
+  limit?: number;
+}
 
+/** #1713: one hosted scope, its directory lifecycle, and what its deployment last acknowledged. */
 export interface LifecycleTargetRow {
   tenant_id: string;
   scope_id: string;
@@ -1040,10 +1323,7 @@ export interface LifecycleTargetRow {
  */
 const LIFECYCLE_DEPLOYMENT = "COALESCE(s.serving_ref, vv.deployment_ref, '') || '|' || COALESCE(v.serving_version_id, '')";
 
-/** #3119: the heal's wait after the second failure in a row against the same receipt and deployment,
- *  doubling with each further one up to the cap. The first failure waits for nothing. */
-export const LIFECYCLE_RETRY_BASE_MS = 30 * 60 * 1000;
-export const LIFECYCLE_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
+export { LIFECYCLE_RETRY_BASE_MS, LIFECYCLE_RETRY_MAX_MS } from './directory-tenant-lifecycle.js';
 
 const DIRECTORY_DDL = `
   -- The ';' in this comment is a deliberate tripwire; the DDL must go through
@@ -1128,9 +1408,35 @@ const DIRECTORY_DDL = `
     PRIMARY KEY (tenant_id, scope_id, script_ref, move_id)
   );
   CREATE INDEX IF NOT EXISTS scope_script_copies_state ON scope_script_copies (state, scope_id);
+  -- K-67: one sign-in delivery at a time per scope (beginScopeSignIn). Held from before the
+  -- delivery until its record (recordScopeSignIn), at most SIGN_IN_HOLD_MS. A hold left past its
+  -- until unreleased (a delivery that failed or never recorded) opens a window, to taint_until
+  -- (SIGN_IN_TAINT_MS), in which every delivery is tainted and records null; a released row
+  -- (token '') stays only while that window is open.
+  CREATE TABLE IF NOT EXISTS scope_sign_in_holds (
+    scope_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    token TEXT NOT NULL,
+    until TEXT NOT NULL,
+    tainted INTEGER NOT NULL DEFAULT 0,
+    taint_until TEXT
+  );
+  -- #4134: a detached sign-in delivery in flight, one into a version's own deployment begun while the
+  -- scope served another (beginScopeSignIn). Until taint_until (SIGN_IN_HOLD_MS + SIGN_IN_TAINT_MS
+  -- from its begin), a delivery into that version the scope then serves records null, since the
+  -- detached one may land after it. Its record deletes the row; one abandoned keeps it to its window.
+  CREATE TABLE IF NOT EXISTS scope_sign_in_detached (
+    token TEXT PRIMARY KEY,
+    scope_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    taint_until TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS scope_sign_in_detached_scope ON scope_sign_in_detached (scope_id, version_id, taint_until);
   ${PEER_BINDINGS_DDL}
   -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
   ${APP_ENVIRONMENTS_DDL}
+  ${ENVIRONMENT_SECRETS_DDL}
   CREATE TABLE IF NOT EXISTS hostnames (
     hostname      TEXT PRIMARY KEY,
     tenant_id     TEXT NOT NULL,
@@ -1209,6 +1515,9 @@ const DIRECTORY_DDL = `
     -- Email-sender capability (#303). 1 = this vertical's scopes may relay transactional
     -- mail through the control plane. A staff grant, never set on insert or by a re-push.
     email_sender INTEGER NOT NULL DEFAULT 0,
+    -- D-94: the scope a person the app holding it let build pushed this app for (a plugin),
+    -- written at its registration by that push and never changed. NULL for every other app.
+    built_for_scope TEXT,
     -- The owner's Workers trace rates (#3358), 0–1, for the serving script and for each
     -- version's archive (preview) script, NULL read as 0. Read at upload, never set on insert or by a re-push.
     trace_sampling REAL,
@@ -1254,6 +1563,8 @@ const DIRECTORY_DDL = `
     migrations_extracted TEXT,
     -- #3612: the sha256 the control plane took of the module bytes it stored. NULL = pushed before.
     bundle_digest     TEXT,
+    -- #3374 (c): the date the version stops being served, set by staff (K-58 step 7). NULL = none.
+    retires_at        TEXT,
     created_at        TEXT NOT NULL,
     UNIQUE (vertical_slug, version)
   );
@@ -1727,6 +2038,10 @@ const SCOPE_COLUMNS_ADDED = [
   // #2993: the declared type a scope was provisioned as. Null on every row, which reads as 'home':
   // this host provisions no other type yet, and the pure directory writes 'home' as null too.
   'scope_type TEXT',
+  // K-67: the sign-in the scope's instance was last delivered (`recordScopeSignIn`). Null on every
+  // existing row, which records none: nothing is backfilled, a scope's next delivery records it.
+  'sign_in_issuer TEXT',
+  'sign_in_client_id TEXT',
 ] as const;
 
 /**
@@ -1781,12 +2096,36 @@ const BACKFILL_PAUSE_MS = 1000;
 export const ROUTE_PUBLISH_RETRY_MS = 10_000;
 /** The longest a failing #1764 backfill waits before it tries again. */
 const BACKFILL_BACKOFF_MAX_MS = 60 * 60 * 1000;
+/**
+ * K-67: how long one sign-in delivery holds its scope (`beginScopeSignIn`). Longer than a delivery
+ * with its retries takes; a hold past it is taken by the next delivery, which records null.
+ */
+export const SIGN_IN_HOLD_MS = 60_000;
+/**
+ * K-67: how long after a hold was left unreleased (`SIGN_IN_HOLD_MS` passed, or the delivery
+ * abandoned) every delivery records null: that delivery may still land at the instance. The sign-in
+ * delivery's own deadline (45 s) bounds the request; this bounds an instance that applies it late.
+ */
+export const SIGN_IN_TAINT_MS = 10 * 60_000;
+
+/** How long a hostname stays bound after its scope is archived: the quarter hour the scheduled pass took at most. */
+const ORPHAN_HOSTNAME_GRACE_MS = 15 * 60_000;
+/**
+ * #4134: the mark of a detached hold, the one `beginScopeSignIn` answers a delivery into a version the
+ * scope does not serve. It holds nobody back; its row (`scope_sign_in_detached`) only makes that version,
+ * once served, record null while the delivery may still land in it, and a move onto that version clears
+ * the sign-in recorded (`moveScopeRow`), so the router trusts none whether or not a later delivery records.
+ */
+const DETACHED_SIGN_IN_HOLD = 'detached:';
 
 /**
  * The actor a directory's own ops-failure rows carry: the directory DO acting for itself, with
  * no request behind it. A fixed ULID, as the sweeper's is.
  */
 export const DIRECTORY_ACTOR = '01JZ00000000000000000000DR';
+/** The cut-over tenants one retention pass asks to prune their own rows; the next pass finds the rest. */
+const PRUNE_TENANTS = 25;
+
 /** The operation a failing #1764 backfill is recorded under in `_substrat_ops_failures`. */
 export const BACKFILL_OPERATION = 'directory.version-migrations-backfill';
 
@@ -1806,6 +2145,7 @@ export function backfillBackoffMs(failures: number): number {
 export const REPLIED_METHODS = [
   'createTenant',
   'setTenantStatus',
+  'setServingHold',
   'markScopeStoresFenced',
   'reapTenant',
   'setTenantName',
@@ -1847,6 +2187,9 @@ export const REPLIED_METHODS = [
   'deleteVertical',
   'admitVersion',
   'rejectVersion',
+  // #3374 (c): refuses an unknown version with not_found, an earlier date with conflict, a sooner one
+  // with validation_failed. A new name, so a DO from before refuses it rather than writing nothing.
+  'setVersionRetirement',
   'setVerticalServing',
   // #2565: refuses a listed vertical's prod with forbidden (`unlistedOnly`) or conflict (an
   // auto-admitted version). A DO from before lists it not, so the current coordinator fails closed.
@@ -1917,6 +2260,14 @@ export const REPLIED_METHODS = [
   'claimEnvironmentServe',
   // #3530 step 6: an environment given connections of its own, with its admin row.
   'setEnvironmentEffectsAndAudit',
+  // D-83 (#3530): an environment's recording for an app with no pair, with its admin row.
+  'setEnvironmentPeerRecordingAndAudit',
+  // D-93 Q3: a connector recording an environment holds, with its admin row.
+  'setEnvironmentConnectorRecordingAndAudit',
+  'setEnvironmentPeerPairAndAudit',
+  // D-83 (#3530): an environment's own value for a declared setting, with its admin row.
+  'setEnvironmentSettingAndAudit',
+  'setEnvironmentSecretAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -1993,9 +2344,6 @@ function assertLoadableDirectoryDump(tables: readonly { name: string; ddl: strin
  */
 const DIRECTORY_READ_BATCH = 32;
 
-/** #3464: subject ids per `readSubjectKeys` statement, with one more bound parameter for the scope: under 100. */
-const SUBJECT_KEY_READ_CHUNK = 90;
-
 /** Where a directory dump page resumes (#2868). */
 interface DirectoryDumpCursor {
   copyId: string;
@@ -2029,6 +2377,13 @@ function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
   return c as DirectoryDumpCursor;
 }
 
+/**
+ * How long after the write an install's reconcile is due on its tenant's alarm (K-69): past the bind,
+ * provision or switch call that made it due, which writes its own receipt last, and past the wake of an
+ * install somebody is using, whose own ask settles it first.
+ */
+const RECONCILE_DUE_AFTER_MS = 2 * 60_000;
+
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
   /** The directory's store as the kernel's SQL handle — the switch record's helpers (#1674). */
@@ -2038,10 +2393,13 @@ export class ControlPlaneDO extends DurableObject {
 
   /** After the directory commits, the pass can recover a failed handoff. */
   private async handOverTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): Promise<void> {
-    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; REAP_OWNER?: string };
+    const env = this.env as ScopeCopyOwnerEnv & { TENANT_DUE_WORK?: DurableObjectNamespace; HOSTNAME_OWNER?: string };
     const ns = env.TENANT_DUE_WORK;
     if (!ns || items.length === 0) return;
-    if (items[0]!.kind !== 'copies' && env.REAP_OWNER !== 'tenant') return;
+    const { kind } = items[0]!;
+    // Each caller of copies and reconciles has asked its own owner rule; a hostname's is asked here. Reaps are
+    // the tenant's alarm's wherever the due-work object is bound (K-69, #3650): they have no switch any more.
+    if (kind === 'hostname' && env.HOSTNAME_OWNER !== 'tenant') return;
     try {
       const owner = ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo;
       await owner.ensure(tenantId, items);
@@ -2050,29 +2408,79 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
-  private async handOverScopeCopy(tenantId: string, scopeId: string, dueAt: number): Promise<void> {
-    const env = this.env as ScopeCopyOwnerEnv;
-    // #3540: while a copy selector names this tenant, one line per copy-ledger write that hands copies
-    // over (a recorded copy, a confirmed move from an eligible source, a settle to eligible: the only
-    // callers of this method) saying what this instance saw. Workers Logs stamps it with the script version; an instance still on an earlier
-    // version sees no selector and writes none, so its absence is the trace a lost handoff leaves.
-    const seen = scopeCopySelectorSeen(env, tenantId, scopeId);
-    if (seen.names) {
-      console.log(JSON.stringify({ scopeCopyHandoff: seen.via, tenantId, scopeId, probe: seen.probe, named: seen.named,
-        dueAt: new Date(dueAt).toISOString() }));
-    }
-    if (scopeCopyOwnedByTenant(env, tenantId)) {
+  private async handOverScopeCopy(tenantId: string, dueAt: number): Promise<void> {
+    if (scopeCopyOwnedByTenant(this.env as ScopeCopyOwnerEnv, tenantId)) {
       await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: tenantId, dueAt }]);
-      return;
     }
-    const probe = scopeCopyProbeOf(env);
-    if (probe?.tenantId === tenantId && probe.scopeId === scopeId) {
-      await this.handOverTenantDueWork(tenantId, [{ kind: 'copies', unit: probe.unit, dueAt }]);
-    }
+  }
+
+  /**
+   * K-69 (`RECONCILE_OWNER`): `result` once the write behind it has made an install's reconcile due on
+   * its tenant's alarm, where the write happened (`wrote`). In the same RPC, as the copy handoff is:
+   * a detached one can be lost once the caller's RPC ends. Switched off, `result` as it came.
+   *
+   * The alarm judges the install again with the reconcile's own rule, so a row armed for an install
+   * that is up to date by then reads one directory row and wakes nothing. `receipt` is a write that only
+   * records what a reconcile did: it arms when it leaves something owed, so a finished one arms nothing,
+   * and it leaves a standing back-off alone, where every other write is new work and ends it.
+   *
+   * A cut-over tenant's write committed in its own object, and this copy of the row may be behind it: the
+   * row then only says whose scope it is, and the alarm judges the rest.
+   */
+  private armingReconcile<T>(result: T | Promise<T>, scopeId: string, when: { wrote?: (result: T) => boolean; receipt?: boolean } = {}): T | Promise<T> {
+    if (!reconcileOwnedByTenant(this.env as ReconcileOwnerEnv)) return result;
+    const arm = async (settled: T): Promise<T> => {
+      if (when.wrote && !when.wrote(settled)) return settled;
+      const row = this.sql.exec<{ tenant_id: string; kind: string | null; forked_from: string | null; bound: number; open: number }>(
+        `SELECT tenant_id, kind, forked_from,
+                (status = 'active' AND vertical IS NOT NULL AND (vertical_version_id IS NOT NULL OR serving_ref IS NOT NULL)) AS bound,
+                (provisioned_version_id IS NULL OR retirements_finished_version_id IS NOT provisioned_version_id OR bound_shapes IS NULL) AS open
+           FROM scopes WHERE scope_id = ?`,
+        scopeId,
+      ).toArray()[0];
+      if (!row || !isPrimaryScopeRow(row)) return settled;
+      if (this.scopesCutOver(row.tenant_id) || (row.bound === 1 && (!when.receipt || row.open === 1))) {
+        await this.handOverTenantDueWork(row.tenant_id, [
+          { kind: 'reconcile', unit: scopeId, dueAt: Date.now() + RECONCILE_DUE_AFTER_MS, ...(when.receipt ? {} : { fresh: true }) },
+        ]);
+      }
+      return settled;
+    };
+    return result instanceof Promise ? result.then(arm) : arm(result);
+  }
+
+  /** `armingReconcile` for several installs (a null is none), one after the other. */
+  private armingReconciles<T>(result: T | Promise<T>, scopeIds: readonly (string | null)[], when: { wrote?: (result: T) => boolean } = {}): T | Promise<T> {
+    return [...new Set(scopeIds)].reduce<T | Promise<T>>((settled, id) => (id === null ? settled : this.armingReconcile(settled, id, when)), result);
+  }
+
+  /** The installs a caller's live contract bindings point at: each delivers another list once the caller is retired or returns. */
+  private contractTargetsOf(tenantId: string, callerScopeIds: readonly string[]): string[] {
+    return callerScopeIds.flatMap((caller) =>
+      this.sql.exec<{ target_scope_id: string }>(
+        'SELECT DISTINCT target_scope_id FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND contracts IS NOT NULL AND invalidated = 0', tenantId, caller,
+      ).toArray().map((r) => r.target_scope_id));
   }
 
   private armTenantDueWork(tenantId: string, items: readonly TenantDueItem[]): void {
     this.ctx.waitUntil(this.handOverTenantDueWork(tenantId, items));
+  }
+
+  /**
+   * K-69 (#3540): the hostnames still bound to scopes just archived, each due on the tenant's alarm,
+   * which unbinds it. A quarter hour on, as late as the pass would have, so a forced archive that
+   * unbinds them itself, or is undone at once, finds the alarm with nothing to do.
+   */
+  private armOrphanHostnames(tenantId: string, scopeIds: readonly string[]): void {
+    if (Reflect.get(this.env as object, 'HOSTNAME_OWNER') !== 'tenant') return;
+    const dueAt = Date.now() + ORPHAN_HOSTNAME_GRACE_MS;
+    this.ctx.waitUntil((async () => {
+      const bound: string[] = [];
+      for (const scopeId of scopeIds) {
+        for (const row of await this.listHostnames({ tenantId, scopeId })) bound.push(row.hostname);
+      }
+      await this.handOverTenantDueWork(tenantId, bound.map((unit) => ({ kind: 'hostname', unit, dueAt })));
+    })().catch((err: unknown) => console.error('directory could not arm orphan hostnames', { tenantId, err })));
   }
 
   private autoReapAt(setting: 'SCOPE_RETENTION_DAYS' | 'TENANT_RETENTION_DAYS', at: number): number | undefined {
@@ -2084,7 +2492,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   private armSnapshotReap(scopeId: string, expiresAt: string | null): void {
-    if (expiresAt === null || Reflect.get(this.env as object, 'REAP_OWNER') !== 'tenant') return;
+    if (expiresAt === null) return;
     const row = this.sql.exec<{ tenant_id: string }>(
       "SELECT tenant_id FROM scopes WHERE scope_id = ? AND (forked_from IS NOT NULL OR kind = 'preview')",
       scopeId,
@@ -2110,9 +2518,9 @@ export class ControlPlaneDO extends DurableObject {
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
     this.directoryVerify = directoryVerifyFor(env, this.directoryMirror, this.directoryVerifyLimits());
+    this.directoryCutoverStorage = { sql: this.sql, transaction: (fn) => ctx.storage.transactionSync(fn) };
     this.directoryCutover = directoryCutoverFor(env, durableCutoverSender(env), {
-      sql: this.sql,
-      transaction: (fn) => ctx.storage.transactionSync(fn),
+      ...this.directoryCutoverStorage,
       mirror: this.directoryMirror,
       verify: this.directoryVerify,
       recordAdmin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
@@ -2120,6 +2528,11 @@ export class ControlPlaneDO extends DurableObject {
       armRetry: async (at) => {
         const current = await ctx.storage.getAlarm();
         if (current === null || current > at) await ctx.storage.setAlarm(at);
+      },
+      // #4122: the alarm pass's rotation resumes where it stood after a restart.
+      rotation: {
+        get: <T>(key: string) => ctx.storage.get<T>(key),
+        put: <T>(key: string, value: T) => ctx.storage.put<T>(key, value),
       },
       ...this.directoryCutoverOptions(),
     });
@@ -2129,6 +2542,11 @@ export class ControlPlaneDO extends DurableObject {
       if (this.directoryMirror?.backfillWanted() || this.directoryCutover?.wanted()) {
         const current = await ctx.storage.getAlarm();
         const at = Date.now() + 1_000;
+        if (current === null || current > at) await ctx.storage.setAlarm(at);
+      } else if (this.directoryCutover?.readsWants()) {
+        // K-68 3e: the registry decides, and may hold a want nothing local knows of; one pass reads them.
+        const current = await ctx.storage.getAlarm();
+        const at = Date.now() + CUTOVER_RETRY_MS;
         if (current === null || current > at) await ctx.storage.setAlarm(at);
       }
     });
@@ -2174,6 +2592,44 @@ export class ControlPlaneDO extends DurableObject {
     return { ...this.directoryBackfill.status(), owners: this.directoryBackfill.owners(query) };
   }
 
+  /**
+   * K-68: the backfill of the staff team list. A page of the tenants whose objects the backfill has
+   * filled, each asked to project its summary into the registry if the registry has never had it
+   * (`requestSummary`): a tenant at rest since `DIRECTORY_TENANT_SUMMARY` was switched on enters the
+   * list without waiting for its next write. A staff pass run once and paged by `after` (the last
+   * owner of the previous page), never a schedule (K-69); an object not filled yet is not asked, since
+   * asking would create it, and the backfill's own fill arms it. Each object then sends from its own
+   * alarm, so the answer counts what was asked, not what arrived.
+   */
+  async requestTenantSummaries(query: { after?: string; limit?: number } = {}): Promise<
+    | { enabled: false; reason: string }
+    | { enabled: true; asked: number; outcomes: Record<DirectorySummaryRequestOutcome | 'failed', number>; unfilled: number; next: string | null }
+  > {
+    if (!this.directoryBackfill) return { enabled: false, reason: 'the directory backfill is off, so no tenant object is known to be filled' };
+    const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
+    if (!tenants || typeof Reflect.get(tenants, 'idFromName') !== 'function') return { enabled: false, reason: 'the split’s tenant objects are not bound' };
+    const page = this.directoryBackfill.owners({ ...(query.after ? { after: query.after } : {}), limit: Math.min(query.limit ?? 50, 100) });
+    const prefix = tenantOwnerOf('');
+    const outcomes: Record<DirectorySummaryRequestOutcome | 'failed', number> = { off: 0, 'not-projecting': 0, projected: 0, due: 0, failed: 0 };
+    let asked = 0;
+    let unfilled = 0;
+    const owed = page.filter((o) => o.owner.startsWith(prefix) && (o.filledAt !== null || (unfilled++, false)));
+    // A few at a time: each is one RPC to another object, and the page is bounded above.
+    for (let i = 0; i < owed.length; i += 10) {
+      await Promise.all(owed.slice(i, i + 10).map(async ({ owner }) => {
+        asked++;
+        try {
+          const { outcome } = await tenantDirectoryStub(tenants, owner.slice(prefix.length), 'global').requestSummary();
+          outcomes[outcome]++;
+        } catch (err) {
+          console.error('directory summary backfill: a tenant object could not be asked', owner, err);
+          outcomes.failed++;
+        }
+      }));
+    }
+    return { enabled: true, asked, outcomes, unfilled, next: page.length > 0 ? page[page.length - 1]!.owner : null };
+  }
+
   // -- K-68 step 3d: the comparison of the directory with the split's objects (directory-mirror-verify.ts) --
 
   /** Set where `DIRECTORY_VERIFY` is on beside the mirror; null otherwise. */
@@ -2199,6 +2655,8 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Set where `DIRECTORY_CUTOVER` is on, or a tenant is not off yet; null otherwise. */
   private readonly directoryCutover: DirectoryCutover | null;
+  /** The cut-over's storage and transaction, which the registry's rewind fences in when no cut-over is built (#4126). */
+  private readonly directoryCutoverStorage: { sql: SqlStorage; transaction: <T>(fn: () => T) => T };
 
   /** The cut-over's comparison age limit: the production default, other in a test directory. */
   protected directoryCutoverOptions(): { verifyMaxAgeMs?: number } {
@@ -2209,7 +2667,9 @@ export class ControlPlaneDO extends DurableObject {
    * Flip a tenant's directory reads (and first writes) of the cut-over tables to its own object, or
    * back. On is gated in code (`DirectoryCutover.refusal`): the dual-write on, the tenant's last
    * comparison clean, nothing in flight. Off drains every write the object made first into this
-   * directory before reads return here. Staff only (the worker's route).
+   * directory before reads return here. Staff only (the worker's route). With
+   * `DIRECTORY_CUTOVER_AUTHORITY=registry` the flip is asked of the registry first and adopted here,
+   * its refusal settled back in the registry (`DirectoryCutover.cutOver`).
    */
   async cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: CutoverRow } | { refused: string }> {
     if (!this.directoryCutover) return { refused: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };
@@ -2288,6 +2748,137 @@ export class ControlPlaneDO extends DurableObject {
     return tenantCutoverParityOf(tenantId, known, flag, record, coverage);
   }
 
+  // -- D-78: point-in-time restore of a directory object ----------------------------
+
+  /**
+   * The object a staff door names: `registry`, or a tenant's id (its object, addressed `global` as the
+   * split's other paths address it). Null with the reason where the split's objects are not bound or the
+   * tenant is not one this directory knows.
+   */
+  private directoryObjectOf(target: string):
+    | {
+        stub: {
+          bookmarks(): Promise<DirectoryObjectBookmarks>;
+          rewind(input: DirectoryObjectRewindInput, session?: string): Promise<DirectoryObjectRewound>;
+          rewindState(): Promise<{ session: string }>;
+          exports: TenantDirectoryDO['exports'];
+          restoreExport: TenantDirectoryDO['restoreExport'];
+        };
+        tenantId: string | null;
+      }
+    | { refused: string } {
+    const registry = Reflect.get(this.env as object, 'DIRECTORY_REGISTRY') as DurableObjectNamespace<DirectoryRegistryDO> | undefined;
+    const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
+    if (!registry || !tenants || typeof Reflect.get(registry, 'idFromName') !== 'function' || typeof Reflect.get(tenants, 'idFromName') !== 'function') {
+      return { refused: 'the split’s directory objects are not bound' };
+    }
+    if (target === 'registry') return { stub: registryStub(registry) as never, tenantId: null };
+    if (this.sql.exec('SELECT 1 FROM tenants WHERE tenant_id = ?', target).toArray().length === 0) return { refused: `unknown tenant ${target}` };
+    return { stub: tenantDirectoryStub(tenants, target, 'global') as never, tenantId: target };
+  }
+
+  /** Staff: the bookmarks a directory object recorded before its schema changes, and its storage's now. Reads only. */
+  async directoryObjectBookmarks(target: string): Promise<DirectoryObjectBookmarks | { refused: string }> {
+    const object = this.directoryObjectOf(target);
+    if ('refused' in object) return object;
+    return object.stub.bookmarks();
+  }
+
+  /**
+   * Staff: restore a directory object's whole storage to a point in time (D-78), on `rewindScope`'s rule
+   * (K-33). Audited FIRST, in this directory's admin log: a destructive rewind that fails half-way must
+   * still be on the record, so the row names the intent and the answer names the outcome. Without
+   * `force`, the target must be a bookmark the object recorded within 24 hours, and a tenant whose
+   * cut-over flag is not `off` is refused: its object holds writes the directory may not, and a rewind
+   * loses them. A refusal crosses the hop as data, as the cut-over's does.
+   */
+  async rewindDirectoryObject(target: string, input: DirectoryObjectRewindInput, actor: string): Promise<DirectoryObjectRewound | { refused: string }> {
+    const object = this.directoryObjectOf(target);
+    if ('refused' in object) return object;
+    if (object.tenantId !== null && !input.force) {
+      const flag = cutoverFlagIn(this.sql, object.tenantId);
+      if (flag && flag.state !== 'off') {
+        return { refused: `tenant ${object.tenantId} is cut over (${flag.state}): its object holds writes a rewind would lose; force if that loss is intended` };
+      }
+    }
+    this.recordAdmin({
+      id: ulid(), actor, action: 'rewindDirectoryObject', tenantId: object.tenantId, scopeId: null, vertical: null, before: null,
+      after: { object: object.tenantId === null ? 'registry' : 'tenant', bookmark: input.bookmark ?? null, at: input.at ?? null, force: input.force ?? false },
+      at: new Date().toISOString(),
+    });
+    // What the last comparison saw is not what the object will hold.
+    const owner = object.tenantId === null ? REGISTRY_OWNER : tenantOwnerOf(object.tenantId);
+    this.directoryVerify?.forget(owner);
+    try {
+      // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over is fenced BEFORE the
+      // registry can schedule the restore, and reconciles with the registry's view once it has landed.
+      const rewound = object.tenantId === null
+        ? await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage)
+        : await object.stub.rewind(input);
+      await this.refill(owner);
+      return rewound;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
+      throw err;
+    }
+  }
+
+  /** Staff: a tenant's exports in the account, newest first (D-78). Reads only. */
+  async directoryObjectExports(tenantId: string): Promise<{ exports: string[] } | { refused: string }> {
+    const object = this.tenantObjectOf(tenantId);
+    return 'refused' in object ? object : { exports: await object.stub.exports(tenantOwnerOf(tenantId), 'global', tenantId) };
+  }
+
+  /**
+   * Staff: load one of a tenant's exports into its directory object (D-78, `directory-object-restore.ts`).
+   * Audited FIRST, as a rewind is. A tenant whose cut-over flag is not `off` is refused with or without
+   * `force`: its object numbers the writes this directory applies, and a restore would lose the ones still
+   * owed. Its last comparison is forgotten before the object is asked and again after, so no flip rests
+   * on what the object held before. A refusal crosses the hop as data.
+   */
+  async restoreDirectoryObject(tenantId: string, input: DirectoryObjectRestoreInput, actor: string): Promise<DirectoryObjectRestored | { refused: string }> {
+    const object = this.tenantObjectOf(tenantId);
+    if ('refused' in object) return object;
+    const flag = cutoverFlagIn(this.sql, tenantId);
+    if (flag && flag.state !== 'off') return { refused: `tenant ${tenantId} is cut over (${flag.state}): flip it off first` };
+    const owner = tenantOwnerOf(tenantId);
+    this.directoryVerify?.forget(owner);
+    this.recordAdmin({
+      id: ulid(), actor, action: 'restoreDirectoryObject', tenantId, scopeId: null, vertical: null, before: null,
+      after: { object: 'tenant', key: input.key, force: input.force ?? false }, at: new Date().toISOString(),
+    });
+    try {
+      return await object.stub.restoreExport(owner, 'global', tenantId, { ...input, owedAbove: flag?.appliedSeq ?? 0, erased: erasedSubjectsIn(this.sql, tenantId) });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes(DIRECTORY_OBJECT_RESTORE_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_RESTORE_REFUSED) + DIRECTORY_OBJECT_RESTORE_REFUSED.length) };
+      throw err;
+    } finally {
+      this.directoryVerify?.forget(owner);
+      await this.refill(owner);
+    }
+  }
+
+  /**
+   * Have a restored or rewound object filled again, by the alarm's pass: nothing else may run one for hours.
+   * Not at once, since a rewound object restarts just after it answers, and would lose a page it took before.
+   */
+  private async refill(owner: string): Promise<void> {
+    this.directoryBackfill?.fillAgain(owner);
+    if (this.directoryMirror?.backfillWanted()) await this.armAlarmBy(Date.now() + 1_000);
+  }
+
+  private async armAlarmBy(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /** The object a restore names: a tenant's. The registry holds every tenant's keys, and its recovery is a rewind. */
+  private tenantObjectOf(tenantId: string): ReturnType<ControlPlaneDO['directoryObjectOf']> {
+    return tenantId === 'registry' ? { refused: 'an export restores a tenant’s object; the registry is rewound' } : this.directoryObjectOf(tenantId);
+  }
+
   // -- the routing read model (#3395) -------------------------------------------
 
   /** Set where a `ROUTES` KV namespace is bound; null otherwise, and the read model is off. */
@@ -2305,6 +2896,21 @@ export class ControlPlaneDO extends DurableObject {
   routeCallDepth = 0;
 
   /**
+   * K-68 step 3f: a route this directory's copy holds no active name for, read where its cut-over tenant's
+   * rows are, so the read model keeps a route whose tenant's copy was dropped rather than unpublish it.
+   * The tenant is the one this copy routes the name to (an owed bind), else the registry's live claim on
+   * it. `undefined` when no tenant is cut over, or the name's tenant is not: the copy's answer stands.
+   */
+  private async routeSourceElsewhere(hostname: string): Promise<RouteSourceRead | undefined> {
+    if (!this.directoryCutover?.anyCutOver()) return undefined;
+    const tenantId = hostnameTenantIn(this.sql, hostname) ?? (await durableRegistryReads(this.env)?.hostnameClaim(hostname))?.tenantId ?? null;
+    if (tenantId === null || !this.hostnamesCutOver(tenantId)) return undefined;
+    const sources = durableMirrorSender(this.env)?.routeSources;
+    if (!sources) return undefined;
+    return (await sources(tenantOwnerOf(tenantId), [hostname]))[0];
+  }
+
+  /**
    * On where a KV namespace is bound, off (triggers dropped, outbox emptied) where none is. A
    * directory that had no triggers before marks every key dirty, so switching on IS the backfill;
    * `publishRouteReadModel` is the operator's handle on the same thing.
@@ -2314,7 +2920,7 @@ export class ControlPlaneDO extends DurableObject {
       uninstallRouteReadModel(this.sql);
       return;
     }
-    const publisher = new RouteReadModelPublisher(this.sql, kv);
+    const publisher = new RouteReadModelPublisher(this.sql, kv, (hostname) => this.routeSourceElsewhere(hostname));
     this.ctx.storage.transactionSync(() => {
       if (publisher.install()) publisher.markAll();
     });
@@ -2811,6 +3417,12 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('scope_lifecycle_receipts', 'deployment TEXT');
     // #412 provenance: the manager tenant that provisioned this one (NULL = direct staff).
     this.addColumn('tenants', 'provisioned_by_tenant TEXT REFERENCES tenants(tenant_id)');
+    // D-88's serving ceiling: when the tenant's payer's hold lapses (NULL = serving). See setServingHold.
+    this.addColumn('tenants', 'serving_held_until TEXT');
+    // D-88's serving ceiling, on the payer only: when its check last ran (the 15-minute throttle) and
+    // the notice its owners were last sent ('YYYY-MM:warn' or 'YYYY-MM:stop', once a month each).
+    this.addColumn('tenants', 'serving_checked_at TEXT');
+    this.addColumn('tenants', 'serving_notice TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.addColumn('hostnames', 'custom_hostname_id TEXT');
     this.addColumn('hostnames', 'validation_records TEXT');
@@ -2871,6 +3483,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('verticals', 'tenant_provisioner INTEGER NOT NULL DEFAULT 0');
     // #303: the email-sender capability — a staff grant on the registry row.
     this.addColumn('verticals', 'email_sender INTEGER NOT NULL DEFAULT 0');
+    // D-94: the scope a scope builder's push registered the app for.
+    this.addColumn('verticals', 'built_for_scope TEXT');
     // #3358: the owner's Workers trace rates.
     this.addColumn('verticals', 'trace_sampling REAL');
     this.addColumn('verticals', 'preview_trace_sampling REAL');
@@ -2893,6 +3507,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('vertical_versions', 'migrations_extracted TEXT');
     // #3612: the sha256 the control plane took of the module bytes; NULL = pushed before.
     this.addColumn('vertical_versions', 'bundle_digest TEXT');
+    // #3374 (c): the version's retirement date; NULL = none set.
+    this.addColumn('vertical_versions', 'retires_at TEXT');
     // #33: the SKU flag learns to express a plan. All nullable — a legacy row
     // reads as a perpetual boolean flag, exactly its pre-widening semantics.
     this.addColumn('_substrat_entitlements', 'expires_at TEXT');
@@ -2911,6 +3527,23 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('app_environments', 'serve_claimed_until TEXT');
     // #3530 step 6: the environment's choice of outside effects (`APP_ENVIRONMENT_EFFECTS_COLUMNS`); NULL reads as `none`.
     this.addColumn('app_environments', 'effects TEXT');
+    // D-83 with K-65: the scripts a listed app's environment left for a newer major (`APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS`).
+    this.addColumn('app_environments', 'earlier_majors TEXT');
+    // D-83 (#3530): the recordings an environment's calls to an app with no pair are answered from
+    // (`APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS`); NULL reads as none.
+    this.addColumn('app_environments', 'peer_recordings TEXT');
+    // D-83 (#3530): the environment of each target app an environment is paired with in place of the one
+    // of its own name (`APP_ENVIRONMENT_PEER_PAIRS_COLUMNS`); NULL reads as paired by name.
+    this.addColumn('app_environments', 'peer_pairs TEXT');
+    // D-83 (#3530): the settings an environment holds of its own (`APP_ENVIRONMENT_SETTINGS_COLUMNS`); NULL
+    // reads as none.
+    this.addColumn('app_environments', 'settings TEXT');
+    // D-93 Q3: the connector recordings an environment holds (`APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS`);
+    // NULL reads as none.
+    this.addColumn('app_environments', 'connector_recordings TEXT');
+    // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or
+    // people binding.
+    this.addColumn('peer_bindings', 'contracts TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -3581,21 +4214,111 @@ export class ControlPlaneDO extends DurableObject {
     if (slugOwner) {
       throw substratError('conflict', `tenant slug '${slug}' is already taken (slugs are unique)`);
     }
+    // D-88: a tenant provisioned under a held team is held with it: it takes its payer's hold.
     this.writeAndAudit(() => this.sql.exec(
-      `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant)
-       VALUES (?, ?, ?, 'active', ?, ?)`,
+      `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until)
+       VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
       id,
       slug,
       name,
       createdAt,
       provisionedByTenant,
+      provisionedByTenant,
     ).rowsWritten > 0, audit && (() => ({ ...audit, after: this.readTenant(id) })));
     return this.readTenant(id) ?? null;
   }
 
+  // -- K-68 step 3e, the eighteenth family: the tenant's own row and its bindings (`directory-tenant-row.ts`) --
+  // A cut-over tenant's name, status, serving hold and peer bindings are judged here, on this copy brought
+  // level, and written in its own object first. Its creation stays here: the id and the slug are claims.
+
+  /** Whether the tenant's own row is its object's. */
+  private tenantRowCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, TENANTS) ?? false;
+  }
+
+  /** Inside `scopeStep`: a later judgement here needs the row this writes, so the copy is marked behind until it holds it. */
+  private tenantRowFirst<T extends TenantRowOpResult['row']>(tenantId: string, op: TenantRowOp): Promise<T> {
+    return this.directoryCutover!.scopeWrite<TenantRowOpResult>(tenantId, { kind: 'tenantRow', op }).then((r) => r.row as T);
+  }
+
+  private tenantRowRead(tenantId: string): Promise<(TenantRow & { serving_held_until: string | null }) | null> {
+    return this.directoryCutover!.tupleRead(tenantId, { kind: 'tenantRow' });
+  }
+
+  /** A read of this copy that joins the registry's rows, brought level first where an owed write left it behind. */
+  private whenLevel<T>(tenantId: string, read: () => T): T | Promise<T> {
+    return this.directoryCutover?.scopesBehind(tenantId) ? this.scopeStep(tenantId, async () => read()) : read();
+  }
+
+  /**
+   * K-68 step 3f: the tenant's own row as a judgment in a scope step reads it. Where the row is its object's
+   * (the eighteenth family) it is read there, so no judgment of a cut-over tenant needs this directory's copy
+   * of it, which 3f drops; else from this copy. Level either way: the step drained what the object owed.
+   */
+  private async tenantJudged(tenantId: string): Promise<Tenant | undefined> {
+    if (!this.tenantRowCutOver(tenantId)) return this.readTenant(tenantId);
+    const row = await this.tenantRowRead(tenantId);
+    return row ? this.mapTenant(row) : undefined;
+  }
+
+  /** K-68 step 3f: one tenant's scopes as a judgment in a scope step reads them: its object's where they are its object's, else this copy's. */
+  private async scopesJudged(tenantId: string, filter: { status?: string[] } = {}): Promise<ScopeRow[]> {
+    if (!this.scopesCutOver(tenantId)) return listScopesIn(this.sql, { ...filter, tenantId });
+    return this.scopeRead<ScopeRow[]>(tenantId, { kind: 'scopes', filter: { ...filter, tenantId } });
+  }
+
   /** Throw if absent; else UPDATE and return the previous status, which `audit`'s `before` records. */
-  setTenantStatus(tenantId: string, status: TenantStatus, audit?: AdminEntryInput): string {
-    const before = this.readTenant(tenantId);
+  setTenantStatus(tenantId: string, status: TenantStatus, audit?: AdminEntryInput): string | Promise<string> {
+    const armDeleting = (before: string, now: number): string => {
+      if (status === 'deleting') {
+        const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
+        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }]);
+      }
+      return before;
+    };
+    // Entering `deleting` stamps deleting_at, so the grace-window sweep can age tenants (§4.8); leaving it
+    // (an un-delete) clears it — the same shape transitionScope uses for archived_at.
+    const deletingAt = (now: number) => (status === 'deleting' ? new Date(now).toISOString() : null);
+    if (this.lifecycleCutOver(tenantId)) {
+      // K-68: counted in the tenant's object first, judged here in the same exclusive step; the row is written there too, or rides the write.
+      return this.scopeStep(tenantId, async () => {
+        // K-68 step 3f: judged on the rows its object holds, where they are its object's.
+        const held = await this.tenantJudged(tenantId);
+        const fenced = held?.status === 'deleting' && status !== 'deleting' && this.scopesCutOver(tenantId)
+          ? (await this.scopesJudged(tenantId)).find((s) => (s as ScopeRow & { stores_fenced_at?: string | null }).stores_fenced_at && s.status !== 'reaped') ?? null
+          : undefined;
+        const before = this.judgeTenantStatus(tenantId, status, held, fenced);
+        const now = Date.now();
+        await this.lifecycleFirst(tenantId, {
+          kind: 'tenantStatus', status, deletingAt: deletingAt(now), row: this.tenantRowCutOver(tenantId),
+          audit: audit ? ({ ...audit, before: { status: before } } as unknown as LifecycleAdminEntry) : null,
+        });
+        return armDeleting(before, now);
+      });
+    }
+    const before = this.judgeTenantStatus(tenantId, status);
+    const now = Date.now();
+    this.writeAndAudit(() => {
+      const moved = writeTenantStatusIn({ sql: this.sql }, tenantId, status, deletingAt(now));
+      bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${tenantId}`); // #1713, with the change it counts
+      return moved;
+    }, audit && { ...audit, before: { status: before } });
+    return armDeleting(before, now);
+  }
+
+  /**
+   * Whether the tenant may take `status` now: its status as it stands, or the refusal thrown. A cut-over
+   * tenant's step hands in its row and its first fenced scope as its object holds them (`held`, `fenced`;
+   * K-68 step 3f); otherwise both are read from this copy.
+   */
+  private judgeTenantStatus(
+    tenantId: string,
+    status: TenantStatus,
+    held: Tenant | undefined = this.readTenant(tenantId),
+    fenced?: { scope_id: string } | null,
+  ): string {
+    const before = held;
     if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
     // `reaped` is terminal and destroys data — unreachable here, only ever set by
     // reapTenant, so a plain status flip cannot forge a tombstone over live data
@@ -3606,37 +4329,18 @@ export class ControlPlaneDO extends DurableObject {
       );
     }
     if (before.status === 'deleting' && status !== 'deleting') {
-      const fenced = this.sql.exec(
-        "SELECT scope_id FROM scopes WHERE tenant_id = ? AND stores_fenced_at IS NOT NULL AND status <> 'reaped' LIMIT 1",
-        tenantId,
-      ).toArray()[0] as { scope_id: string } | undefined;
-      if (fenced) throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: ${storesFencedRefusal(fenced.scope_id)}`);
+      // K-68 step 3e: fenced on the scopes' stores fence, read from this copy unless the step handed it in.
+      let found = fenced;
+      if (found === undefined) {
+        this.refuseWhileScopesBehind(tenantId);
+        found = (this.sql.exec(
+          "SELECT scope_id FROM scopes WHERE tenant_id = ? AND stores_fenced_at IS NOT NULL AND status <> 'reaped' LIMIT 1",
+          tenantId,
+        ).toArray()[0] as { scope_id: string } | undefined) ?? null;
+      }
+      if (found) throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: ${storesFencedRefusal(found.scope_id)}`);
     }
     if (before.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and cannot change status`);
-    // Stamp/clear deleting_at so the grace-window sweep can age tenants (§4.8):
-    // entering `deleting` stamps, leaving it (an un-delete) clears — the same shape
-    // transitionScope uses for archived_at.
-    const now = Date.now();
-    this.writeAndAudit(() => {
-      const moved = (status === 'deleting'
-        ? this.sql.exec(
-          'UPDATE tenants SET status = ?, deleting_at = ? WHERE tenant_id = ?',
-          status,
-          new Date(now).toISOString(),
-          tenantId,
-        )
-        : this.sql.exec(
-          'UPDATE tenants SET status = ?, deleting_at = NULL WHERE tenant_id = ?',
-          status,
-          tenantId,
-        )).rowsWritten > 0;
-      this.bumpLifecycleRevision(`tenant:${tenantId}`); // #1713, with the change it counts
-      return moved;
-    }, audit && { ...audit, before: { status: before.status } });
-    if (status === 'deleting') {
-      const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
-      if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }]);
-    }
     return before.status;
   }
 
@@ -3647,8 +4351,23 @@ export class ControlPlaneDO extends DurableObject {
    * `deleting` tenant may be reaped — an illegal source fails closed. Returns the
    * previous status (for the audit before/after). Idempotent: set-to-empty DELETEs
    * plus the status flip converge on a re-run after a partial failure.
+   *
+   * A cut-over tenant is handed back first (K-68): its object's writes are drained into this copy, which is
+   * what the reap empties, and the dual-write carries the removals. One not drained yet is refused, and the
+   * next reap pass finds it handed back.
    */
-  reapTenant(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string {
+  reapTenant(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string | Promise<string> {
+    if (this.directoryCutover && this.directoryCutover.tablesOf(tenantId) !== null) {
+      this.judgeTenantReap(tenantId, deletingBy);
+      return this.directoryCutover.cutOver(tenantId, 'off', audit?.actor ?? DIRECTORY_ACTOR).then((row) => {
+        if (row.state !== 'off') throw substratError('conflict', `tenant ${tenantId} is still being handed back by its own directory object: reap it again`);
+        return this.reapTenantHere(tenantId, audit, deletingBy);
+      });
+    }
+    return this.reapTenantHere(tenantId, audit, deletingBy);
+  }
+
+  private judgeTenantReap(tenantId: string, deletingBy?: string): Tenant {
     const before = this.readTenant(tenantId);
     if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
     if (before.status !== 'deleting') {
@@ -3659,6 +4378,11 @@ export class ControlPlaneDO extends DurableObject {
     if (deletingBy !== undefined && (before.deletingAt === null || before.deletingAt > deletingBy)) {
       throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
     }
+    return before;
+  }
+
+  private reapTenantHere(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string {
+    const before = this.judgeTenantReap(tenantId, deletingBy);
     // KEPT as the tombstone: the `tenants` row itself and `_substrat_admin_log` (the
     // compliance witness — never swept). Scope rows were already reaped individually.
     // One unit with the flip and `audit`, whose `before` is the status read here.
@@ -3675,6 +4399,7 @@ export class ControlPlaneDO extends DurableObject {
         '_substrat_peer_switches', // #2029: the peer switch's record, per scope
         'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
         'app_environments', // D-83: the names over the tenant's pinned previews
+        'environment_secrets', // D-83: and the secrets those environments hold of their own
         '_substrat_switch_owed', // #2045: subjects owed a re-assert, per scope
         '_substrat_findings', // #1748: the tenant's findings
         '_substrat_finding_rules', // #1748: the tenant's suppress rules
@@ -3690,8 +4415,10 @@ export class ControlPlaneDO extends DurableObject {
         tenantId,
       ).rowsWritten > 0;
       // Its scopes were reaped one by one, each forgetting its own; any left over go here.
-      this.forgetLifecycleDeliveries('scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?)', tenantId);
-      this.bumpLifecycleRevision(`tenant:${tenantId}`); // #1713
+      for (const table of LIFECYCLE_DELIVERY_TABLES) {
+        this.sql.exec(`DELETE FROM ${table} WHERE scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?)`, tenantId);
+      }
+      bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${tenantId}`); // #1713
       return reaped;
     }, audit && { ...audit, before: { status: before.status } });
     return before.status;
@@ -3702,23 +4429,124 @@ export class ControlPlaneDO extends DurableObject {
    * to the name it already has writes nothing, `audit` included; otherwise `audit`'s `before` is
    * the name read here.
    */
-  setTenantName(tenantId: string, name: string, audit?: AdminEntryInput): string {
-    const before = this.readTenant(tenantId);
-    if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
-    this.writeAndAudit(
-      () => before.name !== name && this.sql.exec('UPDATE tenants SET name = ? WHERE tenant_id = ?', name, tenantId).rowsWritten > 0,
-      audit && { ...audit, before: { name: before.name } },
-    );
+  setTenantName(tenantId: string, name: string, audit?: AdminEntryInput): string | Promise<string> {
+    const held = (before: Tenant | undefined = this.readTenant(tenantId)): Tenant => {
+      if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+      return before;
+    };
+    const entry = (before: Tenant) => audit && { ...audit, before: { name: before.name } };
+    if (this.tenantRowCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async () => {
+        const before = held(await this.tenantJudged(tenantId));
+        if (before.name !== name) await this.tenantRowFirst(tenantId, { kind: 'name', name, audit: cutoverEntryOf(entry(before)) });
+        return before.name;
+      });
+    }
+    const before = held();
+    this.writeAndAudit(() => before.name !== name && writeTenantNameIn({ sql: this.sql }, tenantId, name), entry(before));
     return before.name;
   }
 
-  getTenant(tenantId: string): Tenant | undefined {
+  getTenant(tenantId: string): Tenant | undefined | Promise<Tenant | undefined> {
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => (r ? this.mapTenant(r) : undefined));
     return this.readTenant(tenantId);
   }
 
-  listTenants(page?: ListPage): Tenant[] {
+  /**
+   * D-88's serving ceiling (`HostAdmin.setServingHold`): one statement writes the hold onto every
+   * tenant the payer of `tenantId` pays for (`payerSql`, the one definition of who pays), the payer
+   * included, so each tenant's route reads only its own row. Writes nothing, and audits nothing,
+   * when every row already holds `until`. The route read model's trigger re-marks their hostnames.
+   */
+  setServingHold(tenantId: string, until: string | null, audit?: AdminEntryInput): ServingHoldSet | Promise<ServingHoldSet> {
+    if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+    const payer = (this.sql.exec(`SELECT ${payerSql('?')} AS payer`, tenantId).toArray()[0] as { payer: string }).payer;
+    const covered = `${payerSql('tenants.tenant_id')} = ?`;
+    const tenants = (this.sql.exec(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`, payer).toArray() as { tenant_id: string }[])
+      .map((r) => r.tenant_id);
+    // The row names the payer, whichever of its tenants the caller named.
+    const entry = () => audit && { ...audit, tenantId: payer, before: { until: this.heldUntilHere(payer) }, after: { until, tenants: tenants.length } };
+    if (tenants.some((t) => this.tenantRowCutOver(t))) return this.setServingHoldApart(payer, tenants, until, entry).then(() => ({ payer, tenants }));
+    this.writeAndAudit(
+      () => this.sql.exec(`UPDATE tenants SET serving_held_until = ? WHERE ${covered} AND serving_held_until IS NOT ?`, until, payer, until).rowsWritten > 0,
+      entry(),
+    );
+    return { payer, tenants };
+  }
+
+  private heldUntilHere(tenantId: string): string | null {
+    return (this.sql.exec('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { until: string | null } | undefined)?.until ?? null;
+  }
+
+  /**
+   * The same hold where one of the payer's tenants keeps its own row: a write for each, the payer's first and
+   * the admin row with it. A failure on the way throws, and the call made again sets the rest.
+   */
+  private async setServingHoldApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<void> {
+    for (const t of tenants) if (this.directoryCutover!.scopesBehind(t)) await this.scopeStep(t, async () => undefined);
+    const due = tenants.filter((t) => this.heldUntilHere(t) !== until);
+    if (due.length === 0) return;
+    const audit = entry();
+    for (const t of [payer, ...due.filter((d) => d !== payer)]) {
+      const row = t === payer ? audit : undefined;
+      if (this.tenantRowCutOver(t)) {
+        await this.scopeStep(t, () => this.tenantRowFirst(t, { kind: 'hold', until, audit: cutoverEntryOf(row) }));
+      } else {
+        this.writeAndAudit(() => (writeServingHoldIn({ sql: this.sql }, t, until), true), row);
+      }
+    }
+  }
+
+  /**
+   * D-88's serving ceiling check, its throttle (`HostAdmin.claimServingCheck`): one statement claims
+   * the payer's check unless it ran after `notBefore`. Bookkeeping, not audited.
+   */
+  claimServingCheck(tenantId: string, at: string, notBefore: string): ServingCheckClaim | null | Promise<ServingCheckClaim | null> {
+    if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+    const payer = (this.sql.exec(`SELECT ${payerSql('?')} AS payer`, tenantId).toArray()[0] as { payer: string }).payer;
+    const claim = (row: ServingCheck | null) => row && { payer, notice: row.notice, heldUntil: row.heldUntil };
+    if (this.tenantRowCutOver(payer)) {
+      return this.scopeStep(payer, () => this.tenantRowFirst<ServingCheck | null>(payer, { kind: 'check', at, notBefore })).then(claim);
+    }
+    return claim(claimServingCheckIn({ sql: this.sql }, payer, at, notBefore));
+  }
+
+  /**
+   * D-88's serving ceiling: the payers a check is due for, the longest unchecked first
+   * (`HostAdmin.servingPayersDue`). The ids are one JSON parameter, since a Durable Object binds 100 at
+   * most, and SQLite sorts a NULL, a payer never checked, before any date.
+   */
+  servingPayersDue(tenantIds: readonly string[], notBefore: string): string[] {
+    return (this.sql.exec(
+      `SELECT tenant_id FROM tenants
+        WHERE tenant_id IN (SELECT ${payerSql('asked.value')} FROM json_each(?) AS asked)
+          AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
+        ORDER BY serving_checked_at, tenant_id`,
+      JSON.stringify(tenantIds), notBefore,
+    ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
+  }
+
+  /** D-88: the notice a payer's owners are sent, and whether it changed (`HostAdmin.recordServingNotice`). */
+  recordServingNotice(payer: string, notice: string): boolean | Promise<boolean> {
+    if (this.tenantRowCutOver(payer)) return this.scopeStep(payer, () => this.tenantRowFirst<boolean>(payer, { kind: 'notice', notice }));
+    return writeServingNoticeIn({ sql: this.sql }, payer, notice);
+  }
+
+  /** The serving hold on a tenant's own row (`setServingHold`), or null. */
+  servingHoldOf(tenantId: string): string | null | Promise<string | null> {
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => r?.serving_held_until ?? null);
+    const row = this.sql.exec('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { until: string | null } | undefined;
+    return row?.until ?? null;
+  }
+
+  listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
+    // D-80: one manager's tenants only.
+    if (page?.provisionedByTenant) {
+      where.push('provisioned_by_tenant = ?');
+      params.push(page.provisionedByTenant);
+    }
     const tail = keysetTail(where, params, 'tenant_id', page);
     const sql =
       'SELECT * FROM tenants' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
@@ -3758,194 +4586,93 @@ export class ControlPlaneDO extends DurableObject {
   // coordinator's job — it holds the platform's Cloudflare credential, this DO
   // never has (the same split secretBox uses for keys).
 
-  getTenantStore(
-    tenantId: string,
-    vertical: string,
-    binding: string,
-  ): { kind: string; ref: string } | undefined {
-    return this.sql
-      .exec(
-        'SELECT kind, ref FROM tenant_stores WHERE tenant_id = ? AND vertical = ? AND binding = ?',
-        tenantId,
-        vertical,
-        binding,
-      )
-      .toArray()[0] as { kind: string; ref: string } | undefined;
+  getTenantStore(tenantId: string, vertical: string, binding: string) {
+    return this.readStore('tenant_stores', { tenantId, vertical, binding });
   }
 
   /**
-   * Record a minted store — FIRST WRITER WINS. The DO is the serialization point two
-   * concurrent provisions race through: `INSERT OR IGNORE` then read back, so both
-   * callers converge on one canonical row and the loser can tear its orphan mint down.
-   * Fails closed on an unknown/non-active tenant, exactly as provisionScope does.
+   * Record a minted store — FIRST WRITER WINS (`putStoreIn`): two concurrent provisions converge on one
+   * canonical row, and the loser can tear its orphan mint down. Fails closed on an unknown/non-active
+   * tenant, exactly as provisionScope does.
    */
-  putTenantStore(row: {
-    tenantId: string;
-    vertical: string;
-    binding: string;
-    kind: string;
-    ref: string;
-    createdAt: string;
-  }, audit?: AdminEntryInput): { kind: string; ref: string } {
-    let stored!: { kind: string; ref: string };
-    this.writeAndAudit(() => {
-      const tenantRow = this.sql
-      .exec('SELECT status FROM tenants WHERE tenant_id = ?', row.tenantId)
-      .toArray()[0] as { status: string } | undefined;
-    if (!tenantRow) {
-      throw substratError('not_found', `cannot provision tenant store under unknown tenant: ${row.tenantId}`);
-    }
-    if (tenantRow.status !== 'active') {
-      throw substratError('conflict',
-        `cannot provision tenant store under non-active tenant (status: ${tenantRow.status}): ${row.tenantId}`,
-      );
-    }
-      const inserted = this.sql.exec(
-      `INSERT OR IGNORE INTO tenant_stores (tenant_id, vertical, binding, kind, ref, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      row.tenantId,
-      row.vertical,
-      row.binding,
-      row.kind,
-      row.ref,
-      row.createdAt,
-      ).rowsWritten > 0;
-      const found = this.getTenantStore(row.tenantId, row.vertical, row.binding);
-      if (!found) throw new Error(`tenant store write did not land for tenant ${row.tenantId}`);
-      stored = found;
-      return inserted;
-    }, audit);
-    return stored;
+  putTenantStore(row: StoreInsert, audit?: AdminEntryInput): { kind: string; ref: string } | Promise<{ kind: string; ref: string }> {
+    return this.putStore('tenant_stores', 'tenant store', row, audit);
   }
 
-  listTenantStores(filter: { tenantId?: string; vertical?: string }): {
-    tenant_id: string;
-    vertical: string;
-    binding: string;
-    kind: string;
-    ref: string;
-    created_at: string;
-  }[] {
-    const where: string[] = [];
-    const params: string[] = [];
-    if (filter.tenantId) {
-      where.push('tenant_id = ?');
-      params.push(filter.tenantId);
-    }
-    if (filter.vertical) {
-      where.push('vertical = ?');
-      params.push(filter.vertical);
-    }
-    return this.sql
-      .exec(
-        'SELECT * FROM tenant_stores' +
-          (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-          ' ORDER BY tenant_id, vertical, binding',
-        ...params,
-      )
-      .toArray() as unknown as {
-      tenant_id: string;
-      vertical: string;
-      binding: string;
-      kind: string;
-      ref: string;
-      created_at: string;
-    }[];
+  listTenantStores(filter: StoreListFilter): StoreRow[] | Promise<StoreRow[]> {
+    return this.listStores('tenant_stores', filter);
   }
 
   // -- per-tenant blob stores (#473) ------------------------------------------
   // Ledger only, exactly like tenant_stores above: minting the actual bucket (a live
   // R2 create) is the coordinator's job — it holds the platform's credential.
 
-  getBlobStore(
-    tenantId: string,
-    vertical: string,
-    binding: string,
-  ): { kind: string; ref: string } | undefined {
-    return this.sql
-      .exec(
-        'SELECT kind, ref FROM blob_stores WHERE tenant_id = ? AND vertical = ? AND binding = ?',
-        tenantId,
-        vertical,
-        binding,
-      )
-      .toArray()[0] as { kind: string; ref: string } | undefined;
+  getBlobStore(tenantId: string, vertical: string, binding: string) {
+    return this.readStore('blob_stores', { tenantId, vertical, binding });
   }
 
-  /** Record a minted blob store — FIRST WRITER WINS, same race protocol as
-   *  putTenantStore: INSERT OR IGNORE then read back; the loser tears its orphan down. */
-  putBlobStore(row: {
-    tenantId: string;
-    vertical: string;
-    binding: string;
-    kind: string;
-    ref: string;
-    createdAt: string;
-  }, audit?: AdminEntryInput): { kind: string; ref: string } {
-    let stored!: { kind: string; ref: string };
-    this.writeAndAudit(() => {
-      const tenantRow = this.sql
-      .exec('SELECT status FROM tenants WHERE tenant_id = ?', row.tenantId)
-      .toArray()[0] as { status: string } | undefined;
-    if (!tenantRow) {
-      throw substratError('not_found', `cannot provision blob store under unknown tenant: ${row.tenantId}`);
-    }
-    if (tenantRow.status !== 'active') {
-      throw substratError('conflict',
-        `cannot provision blob store under non-active tenant (status: ${tenantRow.status}): ${row.tenantId}`,
-      );
-    }
-      const inserted = this.sql.exec(
-      `INSERT OR IGNORE INTO blob_stores (tenant_id, vertical, binding, kind, ref, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      row.tenantId,
-      row.vertical,
-      row.binding,
-      row.kind,
-      row.ref,
-      row.createdAt,
-      ).rowsWritten > 0;
-      const found = this.getBlobStore(row.tenantId, row.vertical, row.binding);
-      if (!found) throw new Error(`blob store write did not land for tenant ${row.tenantId}`);
-      stored = found;
-      return inserted;
-    }, audit);
-    return stored;
+  /** Record a minted blob store, as `putTenantStore` records a relational one. */
+  putBlobStore(row: StoreInsert, audit?: AdminEntryInput): { kind: string; ref: string } | Promise<{ kind: string; ref: string }> {
+    return this.putStore('blob_stores', 'blob store', row, audit);
   }
 
-  listBlobStores(filter: { tenantId?: string; vertical?: string }): {
-    tenant_id: string;
-    vertical: string;
-    binding: string;
-    kind: string;
-    ref: string;
-    created_at: string;
-  }[] {
-    const where: string[] = [];
-    const params: string[] = [];
-    if (filter.tenantId) {
-      where.push('tenant_id = ?');
-      params.push(filter.tenantId);
+  listBlobStores(filter: StoreListFilter): StoreRow[] | Promise<StoreRow[]> {
+    return this.listStores('blob_stores', filter);
+  }
+
+  // -- K-68 step 3e, the twelfth family: the tenant's own ledgers (`directory-tenant-records.ts`) ----
+  // Each row names its tenant, so a cut-over tenant's is read from and first written to its object with no
+  // route to keep. The fleet's lists (no tenant named) still read this copy, the fallback.
+
+  /** Whether `table`, of the twelfth family, is the tenant's object's. */
+  private recordsCutOver(tenantId: string, table: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, table) ?? false;
+  }
+
+  private recordFirst<T>(tenantId: string, op: RecordOp): Promise<T> {
+    return this.directoryCutover!.tupleWrite<RecordOpResult>(tenantId, { kind: 'record', op }).then((r) => r.record as T);
+  }
+
+  private recordRead<T>(tenantId: string, q: RecordRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'recordRead', q });
+  }
+
+  /** This directory as a `RecordStore`. */
+  private recordStore(): RecordStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
+  }
+
+  private readStore(table: StoreTable, key: StoreKey): { kind: string; ref: string } | undefined | Promise<{ kind: string; ref: string } | undefined> {
+    if (!this.recordsCutOver(key.tenantId, table)) return readStoreIn(this.sql, table, key);
+    return this.recordRead<{ kind: string; ref: string } | null>(key.tenantId, { kind: 'store', table, key }).then((r) => r ?? undefined);
+  }
+
+  private listStores(table: StoreTable, filter: StoreListFilter): StoreRow[] | Promise<StoreRow[]> {
+    if (filter.tenantId && this.recordsCutOver(filter.tenantId, table)) {
+      return this.recordRead<StoreRow[]>(filter.tenantId, { kind: 'stores', table, vertical: filter.vertical ?? null });
     }
-    if (filter.vertical) {
-      where.push('vertical = ?');
-      params.push(filter.vertical);
+    return listStoresIn(this.sql, table, filter);
+  }
+
+  private putStore(table: StoreTable, what: string, row: StoreInsert, audit?: AdminEntryInput): { kind: string; ref: string } | Promise<{ kind: string; ref: string }> {
+    const judge = (tenant: { status: string } | undefined = this.readTenant(row.tenantId)) => {
+      if (!tenant) throw substratError('not_found', `cannot provision ${what} under unknown tenant: ${row.tenantId}`);
+      if (tenant.status !== 'active') {
+        throw substratError('conflict', `cannot provision ${what} under non-active tenant (status: ${tenant.status}): ${row.tenantId}`);
+      }
+    };
+    const entry = (audit as unknown as RecordAdminEntry | undefined) ?? null;
+    if (this.recordsCutOver(row.tenantId, table)) {
+      // One step: the status judged here still holds when the object records the store.
+      return this.scopeStep(row.tenantId, async () => {
+        judge(await this.tenantJudged(row.tenantId));
+        return this.recordFirst<{ kind: string; ref: string }>(row.tenantId, { kind: 'store', table, row, audit: entry });
+      });
     }
-    return this.sql
-      .exec(
-        'SELECT * FROM blob_stores' +
-          (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-          ' ORDER BY tenant_id, vertical, binding',
-        ...params,
-      )
-      .toArray() as unknown as {
-      tenant_id: string;
-      vertical: string;
-      binding: string;
-      kind: string;
-      ref: string;
-      created_at: string;
-    }[];
+    return this.ctx.storage.transactionSync(() => {
+      judge();
+      return putStoreIn(this.recordStore(), table, row, entry);
+    });
   }
 
   // -- store-driver releases, rollouts and holds (D-63, #2300) ---------------------
@@ -4147,10 +4874,34 @@ export class ControlPlaneDO extends DurableObject {
       claimsHome?: boolean | 'sibling';
     },
     createdAt: string,
-  ): boolean {
-    const tenantRow = this.sql
-      .exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId)
-      .toArray()[0] as { status: string } | undefined;
+  ): boolean | Promise<boolean> {
+    // K-68 step 3e (the ninth family): a cut-over tenant's scope is judged and written first in its object.
+    if (this.scopesCutOver(tenantId)) return this.provisionScopeFirst(tenantId, scopeId, record, createdAt);
+    this.judgeProvisionTenant(tenantId);
+    // An id routed to a cut-over tenant whose fallback is still owed is that tenant's, as one this copy holds is.
+    if (this.scopeIdHeldElsewhere(tenantId, scopeId)) return false;
+    // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to re-run), so an existing
+    // scope short-circuits before the slug check: re-provisioning must not collide with itself.
+    const created = provisionScopeIn(this.scopeStore(), tenantId, scopeId, record, createdAt, this.inheritedServingRef(record));
+    if (created) this.armSnapshotReap(scopeId, record.expiresAt);
+    return created;
+  }
+
+  /**
+   * Whether scope id `scopeId` is another tenant's: this copy holds it under another tenant, or routes it to
+   * one whose provision is still owed (`scopeTenantIn`). A provision naming it writes nothing and answers
+   * `false`, as this directory always answered an id it already held. Written either way, the later
+   * fallback would find the row by its id and hand the scope to the other tenant.
+   */
+  private scopeIdHeldElsewhere(tenantId: string, scopeId: string): boolean {
+    if (!this.directoryCutover) return false;
+    const holder = scopeTenantIn(this.sql, scopeId);
+    return holder !== null && holder !== tenantId;
+  }
+
+  /** A scope is provisioned under an active tenant only: `held` is its row (this copy's, or for a cut-over tenant its object's). */
+  private judgeProvisionTenant(tenantId: string, held: { status: string } | undefined = this.readTenant(tenantId)): void {
+    const tenantRow = held;
     if (!tenantRow) {
       throw substratError('conflict', `cannot provision scope under unknown tenant: ${tenantId}`);
     }
@@ -4159,109 +4910,61 @@ export class ControlPlaneDO extends DurableObject {
         `cannot provision scope under non-active tenant (status: ${tenantRow.status}): ${tenantId}`,
       );
     }
-    // Idempotency is on the scope_id (§3.3: idempotent and journaled — safe to
-    // re-run), so an existing scope short-circuits before the slug check:
-    // re-provisioning must not collide with itself.
-    const existing = this.sql.exec('SELECT scope_type, parent_scope_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as
-      | { scope_type: string | null; parent_scope_id: string | null }
-      | undefined;
-    const existed = existing !== undefined;
-    // #2995: the link is fixed at the first provision; a re-provision restates it or names none.
-    const parentScopeId = provisionedParent(record.parentScopeId, existing ? existing.parent_scope_id : undefined, scopeId);
-    // #2993: a scope's type is fixed when it is provisioned. The host judged it against the row it
-    // read; judged again here, in the write's own unit, so a provision racing another with a
-    // different type cannot both succeed. Absent: a host with no declared types, as before.
-    if (existing && record.scopeType !== undefined && (existing.scope_type ?? null) !== record.scopeType) {
-      throw substratError(
-        'conflict',
-        `scope ${scopeId} is a '${existing.scope_type ?? 'home'}' scope, and a scope's type is fixed when it is ` +
-          `provisioned: it cannot become '${record.scopeType ?? 'home'}'`,
-      );
-    }
-    if (!existed && parentScopeId !== null) {
-      const parent = this.sql
-        .exec('SELECT tenant_id, status, parent_scope_id, forked_from FROM scopes WHERE scope_id = ?', parentScopeId)
-        .toArray()[0] as { tenant_id: string; status: string; parent_scope_id: string | null; forked_from: string | null } | undefined;
-      if (!parent || parent.tenant_id !== tenantId) {
-        throw substratError('not_found', `unknown parent scope for tenant: (${tenantId}, ${parentScopeId})`);
+  }
+
+  /**
+   * A scope born while its vertical serves in place (#286) is born ON the serving script — provisioning
+   * dispatches there — so its routing points there from row one: per-scope truth that later serves can't
+   * disturb. EXCEPTION (#527): a PREVIEW must NOT inherit the serving script. A preview forks into, and
+   * binds, a specific (usually not-yet-serving) version's per-version dispatch script, which is where
+   * `orchestratedPreview` restores its data. Inheriting `serving_ref` would make `readRoute`'s
+   * `COALESCE(s.serving_ref, vv.deployment_ref)` route the preview to the PROD serving script (prod code,
+   * and a fresh/empty DO in that script) instead of the version it just bound. Read here, where the
+   * vertical's row is, and handed to the unit that writes the scope.
+   */
+  private inheritedServingRef(record: { kind: string; vertical: string | null }): string | null {
+    const slug = record.kind === 'preview' ? null : record.vertical;
+    if (slug === null) return null;
+    const row = this.sql.exec('SELECT serving_ref FROM verticals WHERE slug = ?', slug).toArray()[0] as { serving_ref: string | null } | undefined;
+    return row?.serving_ref ?? null;
+  }
+
+  /**
+   * A cut-over tenant's provision: the tenant and the serving script judged here, the scope's id routed to
+   * the tenant (so a call naming it finds the object while the fallback is owed), then the scope judged and
+   * written in the object, in one exclusive step. A refusal removes the route if this call recorded it.
+   * One an earlier attempt recorded (its call failed before the object committed) goes too, once the
+   * drain after the refusal found nothing owed and this copy holds no scope by that id (#4122): the id
+   * names nothing, and kept, it would refuse every other tenant's provision of it (`scopeIdHeldElsewhere`).
+   */
+  private provisionScopeFirst(tenantId: string, scopeId: string, record: Parameters<ControlPlaneDO['provisionScope']>[2], createdAt: string): Promise<boolean> {
+    return this.scopeStep(tenantId, async () => {
+      this.judgeProvisionTenant(tenantId, await this.tenantJudged(tenantId));
+      // The object holds only this tenant's scopes, so an id another tenant holds is judged here.
+      if (this.scopeIdHeldElsewhere(tenantId, scopeId)) return false;
+      const servingRef = this.inheritedServingRef(record);
+      const routed = scopeTenantIn(this.sql, scopeId) === null && routeScopeIn(this.sql, scopeId, tenantId, new Date().toISOString());
+      let created: boolean;
+      try {
+        created = await this.scopeFirst<boolean>(tenantId, { kind: 'provision', scopeId, record, createdAt, servingRef });
+      } catch (err) {
+        if (isSubstratError(err) && (routed || this.abandonedScopeRoute(tenantId, scopeId))) unrouteScopeIn(this.sql, scopeId);
+        throw err;
       }
-      if (parent.status !== 'active') {
-        throw substratError('conflict', `scope ${parentScopeId} is ${parent.status}: a child is provisioned under an active scope only`);
-      }
-      if (parent.forked_from !== null) throw substratError('conflict', `scope ${parentScopeId} is a copy, and a copy holds no children`);
-      if (parent.parent_scope_id !== null) {
-        throw substratError('validation_failed', `scope ${parentScopeId} is a child itself, and children are one level deep`);
-      }
-    }
-    if (!existed) {
-      // An `archived` scope (a deleted app) has released its name — and `reaped` is past
-      // archived, so it too has released it — both excluded so the slug can be reclaimed.
-      const slugOwner = this.sql
-        .exec(
-          "SELECT scope_id FROM scopes WHERE tenant_id = ? AND slug = ? AND status NOT IN ('archived', 'reaped')",
-          tenantId,
-          record.slug,
-        )
-        .toArray()[0] as { scope_id: string } | undefined;
-      if (slugOwner) {
-        throw substratError('conflict',
-          `scope slug '${record.slug}' already taken under tenant ${tenantId} ` +
-            `by ${slugOwner.scope_id} (slugs are unique within a tenant)`,
-        );
-      }
-      // #3625 (K-64): one home scope per (tenant, app, environment): a second install is refused, and
-      // (#2993) a sibling of an app that declares scope types.
-      if (record.claimsHome) {
-        const secondHome = secondHomeRefusal(this.kernelSql, tenantId, scopeId, {
-          vertical: record.vertical,
-          type: record.scopeType ?? HOME_SCOPE_TYPE,
-          parentScopeId,
-          forkedFrom: record.forkedFrom,
-          kind: record.kind,
-          ...(record.claimsHome === 'sibling' ? { sibling: true, typed: true } : { install: true }),
-        });
-        if (secondHome) throw secondHome;
-      }
-      // A scope born while its vertical serves in place (#286) is born ON the serving
-      // script — provisioning dispatches there — so its routing points there from row
-      // one. Sub-selected at insert: per-scope truth that later serves can't disturb.
-      //
-      // EXCEPTION (#527): a PREVIEW must NOT inherit the serving script. A preview forks
-      // into — and binds — a specific (usually not-yet-serving) version's per-version
-      // dispatch script, which is where `orchestratedPreview` restores its data. Inheriting
-      // `serving_ref` would make `readRoute`'s `COALESCE(s.serving_ref, vv.deployment_ref)`
-      // route the preview to the PROD serving script (prod code, and a fresh/empty DO in
-      // that script) instead of the version it just bound — reporting success while serving
-      // someone else's build. A null slug matches no `verticals` row, so the scalar
-      // sub-select yields NULL and routing falls through to the bound version's ref.
-      const inheritServingSlug = record.kind === 'preview' ? null : record.vertical;
-      this.sql.exec(
-        `INSERT INTO scopes
-           (scope_id, tenant_id, parent_scope_id, scope_type, slug, kind, name, vertical,
-            storage_shape, jurisdiction, status, forked_from, forked_at, expires_at,
-            serving_ref, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?,
-                 (SELECT serving_ref FROM verticals WHERE slug = ?), ?)`,
-        scopeId,
-        tenantId,
-        parentScopeId,
-        // #2993: NULL for 'home', so a host with no declared types writes exactly the row it always did.
-        record.scopeType ?? null,
-        record.slug,
-        record.kind,
-        record.name,
-        record.vertical,
-        record.storageShape,
-        record.jurisdiction,
-        record.forkedFrom,
-        record.forkedAt,
-        record.expiresAt,
-        inheritServingSlug,
-        createdAt,
-      );
-      this.armSnapshotReap(scopeId, record.expiresAt);
-    }
-    return !existed;
+      if (created) this.armSnapshotReap(scopeId, record.expiresAt);
+      return created;
+    });
+  }
+
+  /**
+   * Whether scope id `scopeId`'s route to `tenantId` names no scope: the tenant's object owes this copy
+   * nothing (the drain that clears `scopesBehind` found nothing owed), and this copy holds no row by that id.
+   * Read inside the tenant's exclusive scope step, after a provision the object refused.
+   */
+  private abandonedScopeRoute(tenantId: string, scopeId: string): boolean {
+    if (this.directoryCutover!.scopesBehind(tenantId)) return false;
+    if (this.sql.exec('SELECT 1 FROM scopes WHERE scope_id = ?', scopeId).toArray().length > 0) return false;
+    return scopeTenantIn(this.sql, scopeId) === tenantId;
   }
 
   /**
@@ -4279,28 +4982,14 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     schemaVersion: string,
     failure: { version: string; error: string } | null,
-  ): void {
-    if (!failure) {
-      this.sql.exec(
-        `UPDATE scopes SET schema_version = ?, migration_failed_version = NULL,
-           migration_error = NULL, migration_attempts = 0, migration_last_attempt_at = NULL
-         WHERE scope_id = ?`,
-        schemaVersion,
-        scopeId,
-      );
-      return;
+    tenantId?: string,
+  ): void | Promise<void> {
+    const at = new Date().toISOString();
+    const cut = this.scopeCutOverTenant(scopeId, 'setMigrationState', tenantId);
+    if (cut !== null) {
+      return this.scopeStep(cut, () => this.scopeFirst<null>(cut, { kind: 'migrationState', scopeId, schemaVersion, failure, at })).then(() => undefined);
     }
-    this.sql.exec(
-      `UPDATE scopes SET schema_version = ?, migration_failed_version = ?,
-         migration_error = ?, migration_attempts = migration_attempts + 1,
-         migration_last_attempt_at = ?
-       WHERE scope_id = ?`,
-      schemaVersion,
-      failure.version,
-      failure.error,
-      new Date().toISOString(),
-      scopeId,
-    );
+    setMigrationStateIn(this.scopeStore(), scopeId, schemaVersion, failure, at);
   }
 
   listScopes(
@@ -4311,34 +5000,10 @@ export class ControlPlaneDO extends DurableObject {
       /** #2995: the children of this scope only. */
       parentScopeId?: string;
     } & ListPage,
-  ): ScopeRow[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (filter.tenantId) {
-      where.push('tenant_id = ?');
-      params.push(filter.tenantId);
-    }
-    if (filter.status) {
-      // An empty array means "no status is acceptable" — match nothing, rather
-      // than degenerating into an unfiltered read of the whole fleet.
-      if (filter.status.length === 0) return [];
-      // ONE bound JSON array, not a `?` per entry (#1776): a DO binds at most 100
-      // parameters, and nothing bounds this list's length (a status may repeat).
-      where.push('status IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(filter.status));
-    }
-    if (filter.vertical) {
-      where.push('vertical = ?');
-      params.push(filter.vertical);
-    }
-    if (filter.parentScopeId) {
-      where.push('parent_scope_id = ?');
-      params.push(filter.parentScopeId);
-    }
-    const tail = keysetTail(where, params, 'scope_id', filter);
-    const sql =
-      'SELECT * FROM scopes' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
-    return this.sql.exec(sql, ...params).toArray() as unknown as ScopeRow[];
+  ): ScopeRow[] | Promise<ScopeRow[]> {
+    // K-68 step 3e: one cut-over tenant's scopes are its object's; the fleet's are read here, the fallback.
+    if (filter.tenantId && this.scopesCutOver(filter.tenantId)) return this.scopeRead<ScopeRow[]>(filter.tenantId, { kind: 'scopes', filter });
+    return listScopesIn(this.sql, filter);
   }
 
   /**
@@ -4364,13 +5029,13 @@ export class ControlPlaneDO extends DurableObject {
     return installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray());
   }
 
-  /** Cross-checks the pair (K-3): a scope under a DIFFERENT tenant reads as absent. */
-  getScopeRecord(tenantId: string, scopeId: string): ScopeRow | undefined {
-    const row = this.sql
-      .exec('SELECT * FROM scopes WHERE scope_id = ?', scopeId)
-      .toArray()[0] as ScopeRow | undefined;
-    if (!row || row.tenant_id !== tenantId) return undefined;
-    return row;
+  /**
+   * Cross-checks the pair (K-3): a scope under a DIFFERENT tenant reads as absent. A cut-over tenant's
+   * from its object (3e); a decision in this object reads its own copy (`readScopeRecordIn`).
+   */
+  getScopeRecord(tenantId: string, scopeId: string): ScopeRow | undefined | Promise<ScopeRow | undefined> {
+    if (this.scopesCutOver(tenantId)) return this.scopeRead<ScopeRow | null>(tenantId, { kind: 'scope', scopeId }).then((r) => r ?? undefined);
+    return readScopeRecordIn(this.sql, tenantId, scopeId);
   }
 
   /**
@@ -4478,10 +5143,13 @@ export class ControlPlaneDO extends DurableObject {
     from: string[],
     to: ScopeStatus,
     action: string,
-  ): { status: string; vertical: string | null } {
+  ): { status: string; vertical: string | null } | Promise<{ status: string; vertical: string | null }> {
+    const settle = (outcome: TransitionOutcome) => {
+      if (!outcome.ok) throw new Error(outcome.message);
+      return { status: outcome.status, vertical: outcome.vertical };
+    };
     const outcome = this.transitionScopeOrRefusal(tenantId, scopeId, from, to, action);
-    if (!outcome.ok) throw new Error(outcome.message);
-    return { status: outcome.status, vertical: outcome.vertical };
+    return outcome instanceof Promise ? outcome.then(settle) : settle(outcome);
   }
 
   /**
@@ -4496,15 +5164,17 @@ export class ControlPlaneDO extends DurableObject {
     from: string[],
     to: ScopeStatus,
     action: string,
-  ):
-    | { ok: true; status: string; vertical: string | null }
-    | { ok: false; code: ErrorCode; message: string } {
-    const judged = this.judgeTransition(tenantId, scopeId, from, to, action);
-    if (!judged.ok) return judged;
+  ): TransitionOutcome | Promise<TransitionOutcome> {
+    const at = new Date().toISOString();
+    // K-69: an install that became active may have been bound before it was, or have slept through promotes.
+    const became = (outcome: TransitionOutcome | Promise<TransitionOutcome>) =>
+      this.armingReconciles(outcome, [to === 'active' ? scopeId : null, ...this.contractTargetsOf(tenantId, [scopeId])], { wrote: (o) => o.ok });
+    if (this.scopesCutOver(tenantId)) {
+      return became(this.scopeStep(tenantId, () => this.scopeFirst<TransitionOutcome>(tenantId, { kind: 'transition', scopeId, from, to, action, at, ...ownedOnWire(this.besideScope(tenantId)) })));
+    }
     // One transaction: the status and — on a reap — the scope's switch records (#1674).
     // Reaped is terminal, so a cleanup that failed after the flip could never be retried.
-    this.ctx.storage.transactionSync(() => this.applyTransition(tenantId, scopeId, judged.status, to));
-    return judged;
+    return became(this.ctx.storage.transactionSync(() => transitionScopeIn(this.scopeStore(), tenantId, scopeId, from, to, action, at)));
   }
 
   /**
@@ -4519,151 +5189,192 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     from: string[],
     action: string,
-  ):
-    | {
-        ok: true;
-        status: string;
-        vertical: string | null;
-        children: { scopeId: string; status: string; vertical: string | null }[];
-      }
-    | { ok: false; code: ErrorCode; message: string } {
-    const judged = this.judgeTransition(tenantId, scopeId, from, 'archived', action);
-    if (!judged.ok) return judged;
-    const children = (this.sql
-      .exec(
-        `SELECT scope_id, status, vertical FROM scopes WHERE tenant_id = ? AND parent_scope_id = ? AND status IN (${from.map(() => '?').join(', ')})
-          ORDER BY scope_id`,
-        tenantId,
-        scopeId,
-        ...from,
-      )
-      .toArray() as { scope_id: string; status: string; vertical: string | null }[]).map((c) => ({
-      scopeId: c.scope_id,
-      status: c.status,
-      vertical: c.vertical,
-    }));
-    this.ctx.storage.transactionSync(() => {
-      for (const child of children) this.applyTransition(tenantId, child.scopeId, child.status, 'archived');
-      this.applyTransition(tenantId, scopeId, judged.status, 'archived');
-    });
-    const dueAt = this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
-    if (dueAt !== undefined) {
-      this.armTenantDueWork(tenantId, [scopeId, ...children.map((child) => child.scopeId)]
-        .map((unit) => ({ kind: 'retention', unit, dueAt })));
+  ): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> {
+    const at = new Date().toISOString();
+    const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> => {
+      if (!outcome.ok) return outcome;
+      const archived = [scopeId, ...outcome.children.map((child) => child.scopeId)];
+      const dueAt = this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
+      if (dueAt !== undefined) this.armTenantDueWork(tenantId, archived.map((unit) => ({ kind: 'retention', unit, dueAt })));
+      this.armOrphanHostnames(tenantId, archived);
+      return this.armingReconciles<FamilyArchiveOutcome>(outcome, this.contractTargetsOf(tenantId, archived));
+    };
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () => this.scopeFirst<FamilyArchiveOutcome>(tenantId, { kind: 'archiveFamily', scopeId, from, action, at, ...ownedOnWire(this.besideScope(tenantId)) })).then(armArchived);
     }
-    return { ...judged, children };
+    return armArchived(this.ctx.storage.transactionSync(() => archiveScopeFamilyIn(this.scopeStore(), tenantId, scopeId, from, action, at)));
   }
 
   /**
    * #2995: the ids of `parentScopeId`'s children in `tenantId` whose status is one of `statuses`, oldest
    * first. What a coordinator reaps before their parent: a child does not outlive it.
    */
-  childScopeIds(tenantId: string, parentScopeId: string, statuses: string[]): string[] {
-    return (this.sql
-      .exec(
-        `SELECT scope_id FROM scopes WHERE tenant_id = ? AND parent_scope_id = ? AND status IN (${statuses.map(() => '?').join(', ')})
-          ORDER BY scope_id`,
-        tenantId,
-        parentScopeId,
-        ...statuses,
-      )
-      .toArray() as { scope_id: string }[]).map((r) => r.scope_id);
+  childScopeIds(tenantId: string, parentScopeId: string, statuses: string[]): string[] | Promise<string[]> {
+    if (this.scopesCutOver(tenantId)) return this.scopeRead<string[]>(tenantId, { kind: 'children', parentScopeId, statuses });
+    return childScopeIdsIn(this.sql, tenantId, parentScopeId, statuses);
   }
 
-  /** A transition's refusal, read in the same synchronous turn as the write that follows it. */
-  private judgeTransition(
-    tenantId: string,
-    scopeId: string,
-    from: string[],
-    to: ScopeStatus,
-    action: string,
-  ):
-    | { ok: true; status: string; vertical: string | null }
-    | { ok: false; code: ErrorCode; message: string } {
-    const row = this.sql
-      .exec('SELECT tenant_id, status, vertical, stores_fenced_at, parent_scope_id FROM scopes WHERE scope_id = ?', scopeId)
-      .toArray()[0] as
-      | { tenant_id: string; status: string; vertical: string | null; stores_fenced_at: string | null; parent_scope_id: string | null }
-      | undefined;
-    if (!row || row.tenant_id !== tenantId) {
-      return { ok: false, code: 'not_found', message: `unknown scope for tenant: (${tenantId}, ${scopeId})` };
-    }
-    if (to === 'active' && row.stores_fenced_at !== null) {
-      return { ok: false, code: 'conflict', message: storesFencedRefusal(scopeId) };
-    }
-    // #2995: a child does not outlive its parent. None comes back (an unarchive, an unsuspend or a late
-    // activation) while its parent is archived or reaped.
-    if (to === 'active' && row.parent_scope_id !== null) {
-      const parent = this.sql.exec('SELECT status FROM scopes WHERE scope_id = ?', row.parent_scope_id).toArray()[0] as
-        | { status: string }
-        | undefined;
-      if (!parent || parent.status === 'archived' || parent.status === 'reaped') {
-        return {
-          ok: false,
-          code: 'conflict',
-          message: `scope ${scopeId} is a child of ${row.parent_scope_id}, which is ${parent?.status ?? 'gone'}: a child does not outlive its parent`,
-        };
-      }
-    }
-    // #2995: nor is a parent reaped while a child of it is not. A hosted child's bytes live in its
-    // vertical's deployment, so the coordinator reaps each child first (`childScopeIds`); this is the fence.
+  /**
+   * What this directory writes beside a transition of a scope's row (`scopeTransitioned`, carried from a
+   * cut-over tenant's object): a peer binding to an archived or reaped scope invalidated; a reaped scope's
+   * switch records (#1674), lifecycle deliveries and storage window (#2515: its measured days are kept for
+   * the invoice); and the lifecycle revision (#1713), with the status it counts. `lifecycle`: the object
+   * counted it and forgot the deliveries itself (the eleventh family), and those rows ride its write; `switches`
+   * likewise for the switch records (the thirteenth), `storage` for the storage window (the seventeenth) and
+   * `peers` for the bindings (the eighteenth).
+   */
+  private scopeTransitionSides(tenantId: string, scopeId: string, to: ScopeStatus, own: OwnedBeside): void {
+    if (!own.peers && (to === 'archived' || to === 'reaped')) invalidatePeerBindingsIn({ sql: this.sql }, scopeId);
     if (to === 'reaped') {
-      const child = this.sql
-        .exec("SELECT scope_id FROM scopes WHERE tenant_id = ? AND parent_scope_id = ? AND status != 'reaped' LIMIT 1", tenantId, scopeId)
-        .toArray()[0] as { scope_id: string } | undefined;
-      if (child) {
-        return {
-          ok: false,
-          code: 'conflict',
-          message: `scope ${scopeId} holds child ${child.scope_id}, which is not reaped: a child is reaped before its parent`,
-        };
-      }
+      // K-67: a reaped scope signs nobody in, and its tombstone keeps no issuer.
+      this.sql.exec('UPDATE scopes SET sign_in_issuer = NULL, sign_in_client_id = NULL WHERE scope_id = ?', scopeId);
+      this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
+      this.sql.exec('DELETE FROM scope_sign_in_detached WHERE scope_id = ?', scopeId);
+      if (!own.switches) forgetSwitchesIn({ sql: this.sql }, scopeId);
+      if (!own.lifecycle) forgetLifecycleDeliveriesIn(this.lifecycleStore, scopeId);
+      if (!own.storage) retireScopeStorage(doRedactionSql(this.sql), scopeId);
     }
-    if (!from.includes(row.status)) {
-      return {
-        ok: false,
-        code: 'conflict',
-        message:
-          `illegal scope transition for ${action}: ${row.status} → ${to} ` +
-          `(allowed from: ${from.join('|')})`,
-      };
-    }
-    return { ok: true, status: row.status, vertical: row.vertical };
+    if (!own.lifecycle) bumpLifecycleRevisionIn(this.lifecycleStore, `scope:${scopeId}`);
   }
 
-  /** The writes of one judged transition. Called inside the caller's transaction. */
-  private applyTransition(tenantId: string, scopeId: string, previous: string, to: ScopeStatus): void {
-    // Stamp/clear archived_at so the reap sweep can age scopes. Entering `archived`
-    // records when; `unarchive` (→ active, a restore per §4.2) clears it so a later
-    // re-archive dates from the new event. `reaped` keeps it — it is terminal history.
-    // #1524: the status it left is recorded beside the stamp and cleared with it.
-    if (to === 'archived') {
-      this.sql.exec(
-        'UPDATE scopes SET status = ?, archived_at = ?, archived_from_status = ? WHERE scope_id = ?',
-        to,
-        new Date().toISOString(),
-        previous,
-        scopeId,
-      );
-    } else if (to === 'active') {
-      this.sql.exec(
-        'UPDATE scopes SET status = ?, archived_at = NULL, archived_from_status = NULL WHERE scope_id = ?',
-        to,
-        scopeId,
-      );
-    } else {
-      this.sql.exec('UPDATE scopes SET status = ? WHERE scope_id = ?', to, scopeId);
+  /** The families beside a scope's row that the tenant's object moves itself (`ScopeStore`). */
+  private besideScope(tenantId: string): OwnedBeside {
+    return {
+      ...(this.lifecycleCutOver(tenantId) ? { lifecycle: true as const } : {}),
+      ...(this.switchesCutOver(tenantId) ? { switches: true as const } : {}),
+      ...(this.storageCutOver(tenantId) ? { storage: true as const } : {}),
+      ...(this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS) ? { peers: true as const } : {}),
+    };
+  }
+
+  // -- K-68 step 3e, the ninth family: a cut-over tenant's scopes -------------------
+  // A tenant whose flip froze `scopes` in judges and writes its scopes first in its own object, with the
+  // same units (`directory-tenant-scopes.ts`), and reads one tenant's there. Each write is one exclusive
+  // step (`scopeStep`): what only this directory holds (the tenant's status, the vertical's serving
+  // script, the copy ledger, a named environment, an owed switch) is judged here first and handed in, and
+  // what only it writes beside the row rides the object's write to the fallback (`CarriedWrite`). Writes
+  // addressed by scope id alone are routed to the tenant by this directory's copy, or by the route a first
+  // provision recorded (`scopeTenantIn`).
+
+  /** Whether the tenant's scopes are read from, and first written to, its own object (the ninth family). */
+  private scopesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, SCOPES) ?? false;
+  }
+
+  /**
+   * The cut-over tenant scope `scopeId` is routed to, or null when its tenant's scopes are written here.
+   *
+   * K-68: a caller that names the scope's tenant (`named`) is held to it. A scope's tenant never changes,
+   * so a name that disagrees with the directory's copy is a caller's bug and is refused before anything is
+   * written, whichever store holds the scope. That is what lets 3f route by the name and drop the lookup;
+   * until then a call that names none is logged once per method in this instance.
+   */
+  private scopeCutOverTenant(scopeId: string, method: string, named: string | null | undefined): string | null {
+    this.holdScopeToTenant(scopeId, method, named);
+    if (!this.directoryCutover) return null;
+    // K-68 step 3f: a call naming a tenant whose scopes are its object's is routed by the name. The object
+    // answers only for a scope of its own tenant, so nothing here needs this copy's row of it.
+    if (named && this.scopesCutOver(named)) return named;
+    const tenantId = scopeTenantIn(this.sql, scopeId);
+    return tenantId !== null && this.scopesCutOver(tenantId) ? tenantId : null;
+  }
+
+  /** The check half of {@link scopeCutOverTenant}, for a scope's rows no tenant is cut over for yet. */
+  private holdScopeToTenant(scopeId: string, method: string, named: string | null | undefined): void {
+    if (named) {
+      const held = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0]?.tenant_id
+        ?? (this.directoryCutover ? scopeTenantIn(this.sql, scopeId) : null);
+      if (held !== null && held !== named) throw new Error(`scope ${scopeId} does not belong to tenant ${named}`);
+    } else if (!this.unnamedScopeCalls.has(method)) {
+      this.unnamedScopeCalls.add(method);
+      console.warn(JSON.stringify({ msg: 'directory: a scope call named no tenant', method }));
     }
-    if (to === 'archived' || to === 'reaped') {
-      this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE tenant_id = ? AND target_scope_id = ?', tenantId, scopeId);
-    }
-    if (to === 'reaped') {
-      forgetSwitchesOf(this.kernelSql, scopeId);
-      this.forgetLifecycleDeliveries('scope_id = ?', scopeId);
-      // #2515: its storage is gone, and its measured days are kept for the invoice (retention ends them).
-      retireScopeStorage(doRedactionSql(this.sql), scopeId);
-    }
-    this.bumpLifecycleRevision(`scope:${scopeId}`); // #1713, with the status it counts
+  }
+
+  /** The scope methods that were called naming no tenant in this instance (`holdScopeToTenant`). */
+  private readonly unnamedScopeCalls = new Set<string>();
+
+  /** This directory as a `ScopeStore`: its rows, its admin log, and what it writes beside a scope's row, at once. */
+  private scopeStore(): ScopeStore {
+    return {
+      sql: this.sql,
+      admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput),
+      carry: (write) => this.applyCarried(write),
+    };
+  }
+
+  /**
+   * One exclusive step of a cut-over tenant's scope write. A tenant whose object may hold a scope write
+   * this copy does not is drained first (`catchUpScopes`), so what the step reads here meets the object's
+   * row; every scope first write runs in one, which is what lets a drain that finds nothing owed clear it.
+   */
+  private scopeStep<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+    return this.exclusive(async () => {
+      await this.directoryCutover!.catchUpScopes(tenantId);
+      return fn();
+    });
+  }
+
+  /** A cut-over scope unit's answer (inside `scopeStep`); its refusal rethrown with its code. */
+  private scopeFirst<T>(tenantId: string, op: ScopeOp): Promise<T> {
+    return this.directoryCutover!.scopeWrite<TupleOpResult>(tenantId, { kind: 'scope', op }).then((r) => {
+      if (!r || !('scope' in r)) throw new Error(`tenant object did not run ${op.kind} for ${tenantId}: it predates the scope cut-over`);
+      const answer = (r as ScopeOpResult).scope;
+      if ('refused' in answer) throw scopeRefusalError(answer.refused);
+      return answer.value as T;
+    });
+  }
+
+  /** A cut-over tenant's scope read, answered by its object. */
+  private scopeRead<R>(tenantId: string, q: ScopeRead): Promise<R> {
+    return this.directoryCutover!.tupleRead<R>(tenantId, { kind: 'scopeRead', q });
+  }
+
+  /**
+   * A directory write fenced on a cut-over tenant's scope column (a copy ledger entry, an un-delete) is
+   * refused while its object may hold a scope write this copy does not: decided on that row, it could undo
+   * the object's decision. Retryable: the alarm drains it, as `catchUpScopes` does in an async caller.
+   */
+  private refuseWhileScopesBehind(tenantId: string): void {
+    if (!this.directoryCutover?.scopesBehind(tenantId)) return;
+    void this.directoryCutover.armDrain();
+    throw substratError('unavailable', `tenant ${tenantId}'s directory object holds scope writes not yet applied here; try again`);
+  }
+
+  // K-68 step 3e, the tenth family: a cut-over tenant's hostname bindings (`directory-tenant-hostnames.ts`).
+  // Each write runs in a scope step (`scopeStep`): the bind reads a scope, and its judgement of whether the
+  // name is free reads this copy, so both are brought level first. A write addressed by name alone is
+  // routed by the route an owed bind recorded, else by this copy (`hostnameTenantIn`).
+
+  /** Whether the tenant's hostname bindings are read from, and first written to, its own object. */
+  private hostnamesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, HOSTNAMES) ?? false;
+  }
+
+  /**
+   * The cut-over tenant `hostname` is bound in, or null when its binding is written here. K-68 step 3f: a
+   * name this copy neither holds nor routes is routed by the tenant the call names (`named`), where that
+   * tenant's bindings are its object's; the object answers only for a name of its own.
+   */
+  private hostnameCutOverTenant(hostname: string, named?: string | null): string | null {
+    if (!this.directoryCutover) return null;
+    const tenantId = hostnameTenantIn(this.sql, hostname) ?? (named && this.hostnamesCutOver(named) ? named : null);
+    return tenantId !== null && this.hostnamesCutOver(tenantId) ? tenantId : null;
+  }
+
+  /** This directory as a `HostnameStore`. */
+  private hostnameStore(): HostnameStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
+  }
+
+  /** A cut-over hostname unit's answer (inside `scopeStep`); its refusal rethrown with its code. */
+  private hostnameFirst<T>(tenantId: string, op: HostnameOp): Promise<T> {
+    return this.directoryCutover!.scopeWrite<TupleOpResult>(tenantId, { kind: 'hostname', op }).then((r) => {
+      if (!r || !('hostname' in r)) throw new Error(`tenant object did not run hostname ${op.kind} for ${tenantId}: it predates the hostname cut-over`);
+      const answer = (r as HostnameOpResult).hostname;
+      if ('refused' in answer) throw hostnameRefusalError(answer.refused);
+      return answer.value as T;
+    });
   }
 
   // -- roles (checker rule 1) -------------------------------------------------
@@ -4885,7 +5596,9 @@ export class ControlPlaneDO extends DurableObject {
   ): string[] | Promise<string[]> {
     if (this.tuplesCutOver(tenantId)) {
       return this.exclusive(async () => {
-        const off = scopesSwitchedOffFor(this.kernelSql, tenantId, moduleId);
+        const off = this.switchesCutOver(tenantId)
+          ? await this.switchRead<string[]>(tenantId, { kind: 'switchedOffFor', moduleId })
+          : scopesSwitchedOffFor(this.kernelSql, tenantId, moduleId);
         if (off.length > 0) return off;
         await this.directoryCutover!.tupleWrite(tenantId, {
           kind: 'write', subject: `system:${moduleId}`, relation, object: `tenant:${tenantId}`, expiresAt,
@@ -4908,9 +5621,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The admin read: the bare hostname row, for the bind/status/unbind paths. */
   readHostname(hostname: string): HostnameRow | undefined {
-    return this.sql
-      .exec('SELECT * FROM hostnames WHERE hostname = ?', hostname)
-      .toArray()[0] as unknown as HostnameRow | undefined;
+    return readHostnameIn(this.sql, hostname);
   }
 
   /**
@@ -4925,71 +5636,96 @@ export class ControlPlaneDO extends DurableObject {
    * cursor's producer), which keeps exact matching. A peer call's tenant-pinned spelling is
    * `resolvePeerInstance`'s and `peerCallTarget`'s (#2252).
    */
-  resolveVerticalInstance(tenantId: string, vertical: string): VerticalResolution {
+  resolveVerticalInstance(tenantId: string, vertical: string): VerticalResolution | Promise<VerticalResolution> {
+    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'vertical', vertical });
     const tenant: PeerTenant = { id: tenantId as TenantId, slug: null };
-    return resolveVerticalInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical);
+    return resolveVerticalInstanceFrom(peerCandidatesIn(this.sql, tenant, vertical), tenant, vertical);
   }
 
   /**
-   * Every scope of the tenant registered under a spelling of the peer name `vertical` in
-   * `tenant` (`peerVerticalSpellings`, #2252), for the kernel's resolvers to choose among.
+   * K-68 step 3f: whether a tenant's peer reads are its object's: its bindings (with its own row, the same
+   * family), the scopes they join and the environments a caller that is no install is answered per. Then
+   * none of them reads this directory's copy, which 3f drops.
    */
-  private peerCandidates(tenant: PeerTenant, vertical: string): VerticalInstanceCandidate[] {
-    const rows = this.sql.exec(
-      `SELECT scope_id, tenant_id, vertical, status, kind, forked_from FROM scopes
-       WHERE tenant_id = ? AND vertical IN (SELECT value FROM json_each(?))`,
-      tenant.id, JSON.stringify(peerVerticalSpellings(vertical, tenant.slug)),
-    ).toArray() as unknown as {
-      scope_id: string; tenant_id: string; vertical: string | null; status: string;
-      kind: string | null; forked_from: string | null;
-    }[];
-    return rows.map((r) => ({
-      id: r.scope_id as ScopeId,
-      tenantId: r.tenant_id as TenantId,
-      vertical: r.vertical,
-      status: r.status as ScopeStatus,
-      kind: r.kind ?? '',
-      forkedFrom: (r.forked_from as ScopeId | null) ?? null,
-    }));
+  private peersCutOver(tenantId: string): boolean {
+    return (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS) ?? false) && this.scopesCutOver(tenantId) && this.environmentsCutOver(tenantId);
   }
 
-  /** The tenant a peer call is read in: the directory's own slug for it (#2252). */
-  private peerTenant(tenantId: string): PeerTenant {
-    return { id: tenantId as TenantId, slug: this.readTenant(tenantId)?.slug ?? null };
+  /** A peer read, in a cut-over tenant's object (`runPeerRead`). */
+  private peerRead<T>(tenantId: string, q: PeerRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'peerRead', q });
   }
 
   /** Binding is read at call execution, so a queued invoke follows the current explicit choice. */
-  resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): PeerInstanceResolution {
-    const tenant = this.peerTenant(tenantId);
-    // D-83 (#3530 step 5): a caller that is not an install is answered per environment.
-    const perEnvironment = environmentPeerResolutionIn(this.kernelSql, tenant, callerScopeId, vertical);
-    if (perEnvironment) return perEnvironment;
-    const binding = this.peerBinding(tenantId, callerScopeId, vertical);
-    return resolvePeerInstanceFrom(this.peerCandidates(tenant, vertical), tenant, vertical, (binding?.target_scope_id as ScopeId | undefined) ?? null, binding?.invalidated === 1);
+  resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): PeerInstanceResolution | Promise<PeerInstanceResolution> {
+    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'resolve', callerScopeId, vertical });
+    return this.whenLevel(tenantId, () => resolvePeerInstanceIn(this.sql, this.kernelSql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical));
   }
 
+  /** The caller's row for the app `vertical` names, under whichever of the app's names it stands. */
   peerBinding(tenantId: string, callerScopeId: string, vertical: string) {
-    return this.sql.exec(
-      'SELECT target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-      tenantId, callerScopeId, vertical,
-    ).toArray()[0] as { target_scope_id: string; invalidated: number } | undefined;
+    if (this.peersCutOver(tenantId)) return this.peerRead<ReturnType<typeof peerBindingOfIn>>(tenantId, { kind: 'binding', callerScopeId, vertical });
+    return this.whenLevel(tenantId, () => peerBindingOfIn(this.sql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical));
   }
 
   peerBindings(tenantId: string, callerScopeId: string) {
-    return this.sql.exec(
-      'SELECT vertical, target_scope_id, invalidated FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? ORDER BY vertical',
-      tenantId, callerScopeId,
-    ).toArray() as { vertical: string; target_scope_id: string; invalidated: number }[];
+    if (this.peersCutOver(tenantId)) return this.peerRead<ReturnType<typeof peerBindingsIn>>(tenantId, { kind: 'bindings', callerScopeId });
+    return this.whenLevel(tenantId, () => peerBindingsIn(this.sql, tenantId, callerScopeId));
+  }
+
+  /** App contracts step 5: the live contract bindings pointing at a scope, which its provision seats. */
+  contractBindingsTo(tenantId: string, targetScopeId: string): ContractBindingTo[] | Promise<ContractBindingTo[]> {
+    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'contractsTo', targetScopeId });
+    return this.whenLevel(tenantId, () => contractBindingsToIn(this.kernelSql, tenantId, targetScopeId));
+  }
+
+  /** The same for every install that holds one: what the provision reconcile compares each receipt with. */
+  contractBindingTargets(): ContractBindingsOfTarget[] {
+    return contractBindingTargetsIn(this.kernelSql);
   }
 
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
-  homeScopeOf(tenantId: TenantId, vertical: string, environment?: string): ScopeId | null {
+  homeScopeOf(tenantId: TenantId, vertical: string, environment?: string): ScopeId | null | Promise<ScopeId | null> {
+    if (this.environmentsCutOver(tenantId)) return this.environmentRead(tenantId, { kind: 'homeScope', vertical, environment: environment ?? null });
     return homeScopeIn(this.kernelSql, tenantId, vertical, environment);
   }
 
   /** D-83 (#3530 step 3): the app's environments in the tenant, production first (kernel `environmentsOf`). */
-  listEnvironments(tenantId: TenantId, vertical: string): AppEnvironment[] {
+  listEnvironments(tenantId: TenantId, vertical: string): AppEnvironment[] | Promise<AppEnvironment[]> {
+    if (this.environmentsCutOver(tenantId)) return this.environmentRead(tenantId, { kind: 'environments', vertical });
     return environmentsOf(this.kernelSql, tenantId, vertical);
+  }
+
+  // -- K-68 step 3e, the fifteenth family: an app's named environments (`directory-tenant-environments.ts`) --
+
+  /** Whether the tenant's environments are read from, and first written to, its own object. */
+  private environmentsCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, APP_ENVIRONMENTS) ?? false;
+  }
+
+  private environmentRead<T>(tenantId: string, q: EnvironmentRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'environmentRead', q });
+  }
+
+  /**
+   * One environment write with its admin row, in one transaction: here, or first in a cut-over tenant's
+   * object, in a scope step, since the object's unit reads the app's scopes and this copy judges a bind on
+   * the environment. `op` is built inside the step, so what it reads here is level with the object.
+   */
+  private environmentWrite<K extends EnvironmentOp['kind']>(
+    tenantId: string, op: () => Extract<EnvironmentOp, { kind: K }>,
+    /** K-68 step 3f: the op as a cut-over tenant's is built, reading what it needs in its object; else `op`. */
+    inObject?: () => Promise<Extract<EnvironmentOp, { kind: K }>>,
+  ): EnvironmentAnswers[K] | Promise<EnvironmentAnswers[K]> {
+    if (this.environmentsCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async () => {
+        const { environment } = await this.directoryCutover!.scopeWrite<EnvironmentOpResult>(tenantId, { kind: 'environment', op: inObject ? await inObject() : op() });
+        if ('refused' in environment) throw environmentRefusalError(environment.refused);
+        return environment.answer as EnvironmentAnswers[K];
+      });
+    }
+    return this.ctx.storage.transactionSync(() =>
+      runEnvironmentOp({ sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) }, op()) as EnvironmentAnswers[K]);
   }
 
   /**
@@ -5001,23 +5737,13 @@ export class ControlPlaneDO extends DurableObject {
     input: { tenantId: TenantId; vertical: string; name: string },
     by: string,
     audit: AdminEntryInput,
-  ): { environment: AppEnvironment; created: boolean } {
-    let out: { environment: AppEnvironment; created: boolean; scopeId: string } | undefined;
-    this.writeAndAudit(() => {
-      out = defineEnvironmentIn(this.kernelSql, input, { at: new Date().toISOString(), by });
-      return out.created;
-    }, () => ({ ...audit, scopeId: out!.scopeId, after: { vertical: input.vertical, scopeId: out!.scopeId } }));
-    return { environment: out!.environment, created: out!.created };
+  ): EnvironmentAnswers['define'] | Promise<EnvironmentAnswers['define']> {
+    return this.environmentWrite<'define'>(input.tenantId, () => ({ kind: 'define', input, at: new Date().toISOString(), by, audit: entryOf(audit) }));
   }
 
   /** Take an environment's name off its preview, with its admin row; the preview stays. */
-  removeEnvironmentAndAudit(input: { tenantId: TenantId; vertical: string; name: string }, audit: AdminEntryInput): { removed: boolean } {
-    let out: { removed: boolean; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = removeEnvironmentIn(this.kernelSql, input);
-      return out.removed;
-    }, () => ({ ...audit, scopeId: out!.scopeId, before: { vertical: input.vertical, scopeId: out!.scopeId } }));
-    return { removed: out!.removed };
+  removeEnvironmentAndAudit(input: { tenantId: TenantId; vertical: string; name: string }, audit: AdminEntryInput): { removed: boolean } | Promise<{ removed: boolean }> {
+    return this.environmentWrite<'remove'>(input.tenantId, () => ({ kind: 'remove', input, audit: entryOf(audit) }));
   }
 
   /**
@@ -5033,41 +5759,36 @@ export class ControlPlaneDO extends DurableObject {
     claim?: string,
     /** #3638: what this serve acknowledges in this environment, judged and recorded here. */
     acknowledge?: EnvironmentServeAcknowledgement,
-  ): boolean {
-    let out: { moved: boolean; before: EnvironmentServing | null; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentServingIn(this.kernelSql, input, next, expected, claim, acknowledge);
-      return out.moved;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      before: out!.before ? { ref: out!.before.ref, versionId: out!.before.versionId } : null,
-      after: { vertical: input.vertical, scopeId: out!.scopeId, ref: next.ref, versionId: next.versionId, ...(acknowledge ? { acknowledged: acknowledge } : {}) },
-    }));
-    return out!.moved;
+    /** D-83 with K-65: a newer major's fresh script, and earlier majors whose scripts are gone. */
+    change?: EnvironmentServeChange,
+  ): boolean | Promise<boolean> {
+    const op = (served: string | null) => ({
+      kind: 'serving' as const, input, next, expected, claim: claim ?? null, acknowledge: acknowledge ?? null, change: change ?? null,
+      digests: [next.versionId, served].flatMap((id) => (id === null ? [] : checkpointSideIn(this.kernelSql, id) ?? [])),
+      audit: entryOf(audit),
+    });
+    return this.environmentWrite<'serving'>(
+      input.tenantId, () => op(environmentServedVersionIn(this.kernelSql, input)),
+      // K-68 step 3f: what the environment serves is its object's; a version's checkpoints are this directory's.
+      async () => op(await this.environmentRead<string | null>(input.tenantId, { kind: 'servedVersion', vertical: input.vertical, name: input.name })),
+    );
   }
 
   /**
    * #3530 step 4: take an environment's serve lease (kernel `claimEnvironmentServeIn`), so its serves
    * run one at a time. Unaudited: it moves nothing a reader sees, and the serve it guards is audited.
    */
-  claimEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string, leaseMs: number): boolean {
-    let held = false;
-    this.writeAndAudit(() => {
+  claimEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string, leaseMs: number): boolean | Promise<boolean> {
+    return this.environmentWrite<'claimServe'>(input.tenantId, () => {
       const now = Date.now();
-      held = claimEnvironmentServeIn(this.kernelSql, input, claim,
-        { now: new Date(now).toISOString(), until: new Date(now + leaseMs).toISOString() });
-      return held;
+      return { kind: 'claimServe', input, claim, now: new Date(now).toISOString(), until: new Date(now + leaseMs).toISOString() };
     });
-    return held;
   }
 
   /** #3530 step 4: give the lease back, if `claim` still holds it. */
-  releaseEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string): void {
-    this.writeAndAudit(() => {
-      releaseEnvironmentServeIn(this.kernelSql, input, claim);
-      return true;
-    });
+  releaseEnvironmentServe(input: { tenantId: TenantId; vertical: string; name: string }, claim: string): void | Promise<void> {
+    const released = this.environmentWrite<'releaseServe'>(input.tenantId, () => ({ kind: 'releaseServe', input, claim }));
+    if (released) return released.then(() => undefined);
   }
 
   /**
@@ -5078,58 +5799,115 @@ export class ControlPlaneDO extends DurableObject {
     input: { tenantId: TenantId; vertical: string; name: string },
     effects: EnvironmentEffects,
     audit: AdminEntryInput,
-  ): { changed: boolean; before: EnvironmentEffects } {
-    let out: { changed: boolean; before: EnvironmentEffects; scopeId: string | null } | undefined;
-    this.writeAndAudit(() => {
-      out = setEnvironmentEffectsIn(this.kernelSql, input, effects);
-      return out.changed;
-    }, () => ({
-      ...audit,
-      scopeId: out!.scopeId,
-      before: { effects: out!.before },
-      after: { vertical: input.vertical, scopeId: out!.scopeId, effects },
-    }));
-    return { changed: out!.changed, before: out!.before };
+  ): EnvironmentAnswers['effects'] | Promise<EnvironmentAnswers['effects']> {
+    return this.environmentWrite<'effects'>(input.tenantId, () => ({ kind: 'effects', input, effects, audit: entryOf(audit) }));
+  }
+
+  /**
+   * D-83 (#3530): give a named environment a recording for `target`, or take it away (kernel
+   * `setEnvironmentPeerRecordingIn`), with its admin row in the same transaction. No row when nothing
+   * changed. The row names the target and whether a recording is held, never the recording. The
+   * recording is scrubbed here, whatever its mark says (`scrubbedPeerRecordingOf`), before the transaction.
+   */
+  async setEnvironmentPeerRecordingAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    raw: PeerRecording | null,
+    audit: AdminEntryInput,
+  ): Promise<{ changed: boolean; had: boolean }> {
+    const recording = await scrubbedPeerRecordingOf(raw);
+    return this.environmentWrite<'peerRecording'>(input.tenantId, () => ({ kind: 'peerRecording', input, target, recording, audit: entryOf(audit) }));
+  }
+
+  /**
+   * D-93 Q3: give a named environment a recording of the connector `provider`, or take it away (kernel
+   * `setEnvironmentConnectorRecordingIn`, which scrubs it whatever its mark says), with its admin row in
+   * the same transaction. The row names the provider, never the recording. No row when nothing changed.
+   */
+  setEnvironmentConnectorRecordingAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    provider: string,
+    recording: ConnectorRecording | null,
+    audit: AdminEntryInput,
+  ): { changed: boolean; had: boolean } | Promise<{ changed: boolean; had: boolean }> {
+    return this.environmentWrite<'connectorRecording'>(input.tenantId, () => ({ kind: 'connectorRecording', input, provider, recording, audit: entryOf(audit) }));
+  }
+
+  /**
+   * D-83 (#3530): pair a named environment with `target`'s environment `pair`, or by name again (kernel
+   * `setEnvironmentPeerPairIn`), with its admin row in the same transaction. No row when nothing changed.
+   */
+  setEnvironmentPeerPairAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    target: string,
+    pair: string | null,
+    audit: AdminEntryInput,
+  ): EnvironmentAnswers['peerPair'] | Promise<EnvironmentAnswers['peerPair']> {
+    return this.environmentWrite<'peerPair'>(input.tenantId, () => ({ kind: 'peerPair', input, target, pair, audit: entryOf(audit) }));
+  }
+
+  /**
+   * D-83 (#3530): a named environment's own value for the setting `key`, or that taken away (kernel
+   * `setEnvironmentSettingIn`), with its admin row in the same transaction. The row names the key, never
+   * the value. No row when nothing changed.
+   */
+  setEnvironmentSettingAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    value: string | null,
+    audit: AdminEntryInput,
+  ): EnvironmentSettingWrite | Promise<EnvironmentSettingWrite> {
+    return this.environmentWrite<'setting'>(input.tenantId, () => ({ kind: 'setting', input, key, value, audit: entryOf(audit) }));
+  }
+
+  /**
+   * D-83 (#3530): a named environment's own SECRET for the setting `key` (kernel `setEnvironmentSecretIn`),
+   * sealed by the coordinator before it got here, with its admin row in the same transaction.
+   */
+  setEnvironmentSecretAndAudit(
+    input: { tenantId: TenantId; vertical: string; name: string },
+    key: string,
+    sealed: SealedSecret,
+    at: string,
+    audit: AdminEntryInput,
+  ): EnvironmentSettingWrite | Promise<EnvironmentSettingWrite> {
+    return this.environmentWrite<'secret'>(input.tenantId, () => ({ kind: 'secret', input, key, sealed, at, audit: entryOf(audit) }));
+  }
+
+  /** D-83 (#3530): a named environment's secrets, sealed as they are held; the coordinator opens them to deliver. */
+  environmentSecrets(input: { tenantId: TenantId; vertical: string; name: string }): EnvironmentSecretRow[] | Promise<EnvironmentSecretRow[]> {
+    if (this.environmentsCutOver(input.tenantId)) return this.environmentRead(input.tenantId, { kind: 'secrets', input });
+    return environmentSecretsIn(this.kernelSql, input);
   }
 
   /** #3530 step 6: which connections the scope's effects may go through (kernel `connectionReachIn`). */
-  connectionReach(tenantId: TenantId, scopeId: string): ConnectionReach {
+  connectionReach(tenantId: TenantId, scopeId: string): ConnectionReach | Promise<ConnectionReach> {
+    if (this.environmentsCutOver(tenantId)) return this.environmentRead(tenantId, { kind: 'reach', scopeId });
     return connectionReachIn(this.kernelSql, tenantId, scopeId);
   }
 
+  /** D-93 Q4: what answers the scope's own connections' calls to `provider` (kernel `environmentRecordedConnectorIn`). */
+  recordedConnector(tenantId: TenantId, scopeId: string, provider: string): RecordedConnector | null | Promise<RecordedConnector | null> {
+    if (this.environmentsCutOver(tenantId)) return this.environmentRead(tenantId, { kind: 'recorded', scopeId, provider });
+    return environmentRecordedConnectorIn(this.kernelSql, tenantId, scopeId, provider);
+  }
+
   /** Directory write and endpoint checks share this DO's serialized unit. */
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null) {
-    const caller = this.sql.exec(
-      'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?', callerScopeId,
-    ).toArray()[0] as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
-    if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
-      return { ok: false as const, code: 'not_found' as const, message: 'calling app is not a live primary scope in this tenant' };
+  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false): PeerBindingSet | Promise<PeerBindingSet> {
+    const judge = () => judgePeerBindingIn(this.sql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical, targetScopeId, contracts, keepHeld);
+    if (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS)) {
+      return this.scopeStep(tenantId, async () => {
+        // K-68 step 3f: judged on what the tenant's object holds, where its peer reads are its object's.
+        const { answer, write, rearm } = this.peersCutOver(tenantId)
+          ? await this.peerRead<PeerBindingJudgment>(tenantId, { kind: 'judge', callerScopeId, vertical, targetScopeId, contracts, keepHeld })
+          : judge();
+        if (write) await this.tenantRowFirst(tenantId, { kind: 'peer', write });
+        return rearm ? this.armingReconciles(answer, rearm) : answer;
+      });
     }
-    if (targetScopeId !== null) {
-      const target = this.sql.exec(
-        'SELECT tenant_id, vertical, status, kind, forked_from FROM scopes WHERE scope_id = ?', targetScopeId,
-      ).toArray()[0] as { tenant_id: string; vertical: string | null; status: string; kind: string | null; forked_from: string | null } | undefined;
-      if (!target || target.tenant_id !== tenantId || !samePeerVertical(target.vertical, vertical, this.peerTenant(tenantId).slug) || target.status !== 'active' || !isPrimaryScopeRow(target)) {
-        return { ok: false as const, code: 'not_found' as const, message: 'target is not a live primary instance of this vertical in this tenant' };
-      }
-    }
-    const before = this.peerBinding(tenantId, callerScopeId, vertical);
-    const previous = before?.target_scope_id ?? null;
-    if (previous === targetScopeId && before?.invalidated !== 1) return { ok: true as const, changed: false, previous };
-    if (targetScopeId === null) {
-      this.sql.exec(
-        'DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?',
-        tenantId, callerScopeId, vertical,
-      );
-    } else {
-      this.sql.exec(
-        `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id)
-         VALUES (?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
-         DO UPDATE SET target_scope_id = excluded.target_scope_id, invalidated = 0`,
-        tenantId, callerScopeId, vertical, targetScopeId,
-      );
-    }
-    return { ok: true as const, changed: true, previous };
+    const { answer, write, rearm } = judge();
+    if (write) writePeerBindingIn({ sql: this.sql }, tenantId, write);
+    return rearm ? this.armingReconciles(answer, rearm) : answer;
   }
 
   /**
@@ -5148,22 +5926,32 @@ export class ControlPlaneDO extends DurableObject {
    * `explain` (#3707) is `PEER_READ_MODEL=on`, the one router that logs why it asked: a residency-pinned
    * call's answer then says `pinned: true` (K-36), since it will never be published. Without it the
    * answer is the row it always was, so `off`'s and `compare`'s answers are unchanged.
+   *
+   * `recorded` (D-83, #3530) is a router switched to answer a named environment with no pair from its
+   * recording (`ENVIRONMENT_RECORDED_PEER_CALLS`): only it is handed the recording, on that answer alone.
+   *
+   * `scopeId` (D-96) is the scope the call names: the target is that scope, or the answer is
+   * `not-installed`. A directory from before ignores it, so the router checks the target it is given.
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean; explain?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       environments: opts?.environments === true,
+      recorded: opts?.recorded === true,
+      ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
+      ...(opts?.serving === undefined ? {} : { serving: opts.serving }),
     });
-    if (opts?.publish === true && this.routePublisher) {
+    // D-96: an answer for the install a caller serves belongs to that one call, so it is never published.
+    if (opts?.publish === true && opts.serving === undefined && this.routePublisher) {
       // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded.
       // This method's own return starts the flush (`kickRouteReadModelAfterEveryCall`).
       try {
-        this.routePublisher.requestPeerPublish({ tenantId, callerScopeId, callerVertical, vertical }, read);
+        this.routePublisher.requestPeerPublish({ tenantId, callerScopeId, callerVertical, vertical, ...(opts.scopeId === undefined ? {} : { scopeId: opts.scopeId }) }, read);
       } catch (err) {
         console.error('route read model: could not queue a peer-call miss for publishing', err);
       }
@@ -5179,9 +5967,19 @@ export class ControlPlaneDO extends DurableObject {
    * of the caller's tenant import `type` from the caller's app, each with the receiver policy its
    * running version declares (`readRelaySubscribers`). A read, in two SQL statements. The router asks
    * it only for a binding it admits, which no deployment is given yet (#3491).
+   *
+   * `environments` (D-83, #3530) is a router switched to relay between two environments' brokers
+   * (`ENVIRONMENT_BROKER_RELAY`): only it is answered for a named environment's caller, with the apps
+   * whose pair of that environment imports the type.
    */
-  relaySubscribers(tenantId: string, callerScopeId: string, callerVertical: string, type: string): RelaySubscribersRow {
-    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type);
+  relaySubscribers(
+    tenantId: string,
+    callerScopeId: string,
+    callerVertical: string,
+    type: string,
+    opts?: { environments?: boolean },
+  ): RelaySubscribersRow {
+    return readRelaySubscribers(this.sql, tenantId, callerScopeId, callerVertical, type, { environments: opts?.environments === true });
   }
 
   /**
@@ -5194,6 +5992,36 @@ export class ControlPlaneDO extends DurableObject {
    * unless it is published already. The answer is the same either way.
    */
   readRoute(hostname: string, opts?: { publish?: boolean }): RouteRow | undefined {
+    const row = this.routeRow(hostname, false);
+    if (!row) return undefined;
+    if (opts?.publish === true && this.routePublisher) {
+      // Optional: a fill that cannot be queued (storage full) must not fail a read that succeeded. The
+      // route stays unpublished, and the next miss asks again.
+      try {
+        this.routePublisher.requestPublish(hostname);
+        this.kickRouteReadModel();
+      } catch (err) {
+        console.error('route read model: could not queue a miss for publishing', hostname, err);
+      }
+    }
+    return row;
+  }
+
+  /** The release and policy must come from the same statement even during an in-place serve.
+   * Until fleet residency is verified, exclude pinned routes. The publisher intersects
+   * sibling names with the set of eligible routes before anything leaves the control plane. */
+  async readRegionRoute(hostname: string, tenantId: string): Promise<{ target: RouteTarget; release: string } | undefined> {
+    // A tenant object can have committed a suspension before the fallback copy
+    // caught up. Drain under the same exclusive step as the read when behind.
+    return this.whenLevel(tenantId, () => {
+      const row = this.routeRow(hostname, true);
+      if (row?.tenant_id !== tenantId || !row.release_id) return undefined;
+      const target = toRouteTarget(row);
+      return target?.primary && target.deploymentRef ? { target, release: row.release_id } : undefined;
+    });
+  }
+
+  private routeRow(hostname: string, regional: boolean) {
     // Join the scope's dispatch script, so the router resolves it in the same one
     // directory read (orchestration.md §5.4). A scope whose data lives in the stable
     // serving script (#286) routes THERE — per-scope truth, because rerouting a scope
@@ -5210,9 +6038,10 @@ export class ControlPlaneDO extends DurableObject {
     // back just the `outbound` array as JSON text, or NULL for a pre-#303 manifest —
     // which the egress worker treats as unenforced-but-metered.
     const row = this.sql
-      .exec(READ_ROUTE_SQL, hostname)
+      .exec(regional ? REGION_ROUTE_SQL : READ_ROUTE_SQL, hostname)
       .toArray()[0] as unknown as
       | (Omit<RouteRow, 'primary' | 'scope_hostnames'> & {
+          release_id?: string | null;
           kind: string;
           forked_from: string | null;
           scope_hostnames_json: string;
@@ -5222,16 +6051,6 @@ export class ControlPlaneDO extends DurableObject {
     // #2005: the predicate runs here, once, rather than travelling as two columns for the
     // router to re-derive — every reader of the directory answers it the same way.
     const { kind, forked_from, scope_hostnames_json, ...route } = row;
-    if (opts?.publish === true && this.routePublisher) {
-      // Optional: a fill that cannot be queued (storage full) must not fail a read that succeeded. The
-      // route stays unpublished, and the next miss asks again.
-      try {
-        this.routePublisher.requestPublish(hostname);
-        this.kickRouteReadModel();
-      } catch (err) {
-        console.error('route read model: could not queue a miss for publishing', hostname, err);
-      }
-    }
     return {
       ...route,
       primary: isPrimaryScopeRow({ kind, forked_from }),
@@ -5274,26 +6093,114 @@ export class ControlPlaneDO extends DurableObject {
    * the bind and its admin row, whose vertical is the scope's as read here. A name another live
    * scope holds is refused `conflict`, writing nothing; so is the demotion when the bind fails.
    */
-  bindHostnameInDirectory(h: {
-    hostname: string; tenantId: string; scopeId: string;
-    surface: string; region: string | null; canonical: boolean; createdAt: string;
-  }, audit: AdminEntryInput): void {
+  bindHostnameInDirectory(h: HostnameBind, audit: AdminEntryInput): void | Promise<void> {
+    // K-68 step 3e, the tenth family: a cut-over tenant's binding is written in its own object first. A
+    // name another cut-over tenant may hold (an owed bind's route, or this copy's row) is judged the same
+    // way whichever tenant binds it, once that tenant is brought level: on this copy alone, a bind here
+    // would take a name still owed to it, or replace its row here while its object kept the binding.
+    if (this.hostnamesCutOver(h.tenantId) || this.hostnameHeldElsewhereCutOver(h)) return this.bindHostnameFirst(h, audit);
     this.ctx.storage.transactionSync(() => {
-      const scope = this.getScopeRecord(h.tenantId, h.scopeId);
-      if (!scope) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
-      const existing = this.readHostname(h.hostname);
-      if (existing && existing.scope_id !== h.scopeId) {
-        // A hostname routes to exactly one place; silently rebinding would move another
-        // tenant's traffic. Exception: the holder is ARCHIVED or REAPED (a deleted app, storage
-        // since wiped) — it has released the name, so the rebind reclaims it.
-        const holder = this.getScopeRecord(existing.tenant_id, existing.scope_id);
-        if (holder?.status !== 'archived' && holder?.status !== 'reaped') {
-          throw substratError('conflict', `hostname '${h.hostname}' is already bound to another scope`);
-        }
+      if (!readScopeRecordIn(this.sql, h.tenantId, h.scopeId)) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
+      this.hostnameHolderToRelease(h);
+      bindHostnameIn(this.hostnameStore(), h, audit as unknown as HostnameAdminEntry);
+    });
+  }
+
+  /**
+   * Whether `hostname` is free for `h`'s scope, judged on this directory's copy: a hostname routes to exactly
+   * one place, and silently rebinding would move another tenant's traffic, so a name another live scope
+   * holds is refused `conflict`. Exception: the holder is ARCHIVED or REAPED (a deleted app, storage since
+   * wiped): it has released the name, so the rebind reclaims it. Answers the holder's row when it is another
+   * tenant's, which a cut-over bind removes there first; a holder in the same tenant is replaced by the bind.
+   */
+  private hostnameHolderToRelease(h: HostnameBind, judged?: { row: HostnameRow | null; holder: ScopeRow | undefined }): HostnameRow | null {
+    const existing = judged ? judged.row : this.readHostname(h.hostname);
+    if (!existing || existing.scope_id === h.scopeId) return null;
+    const holder = judged ? judged.holder : readScopeRecordIn(this.sql, existing.tenant_id, existing.scope_id);
+    if (holder?.status !== 'archived' && holder?.status !== 'reaped') {
+      throw substratError('conflict', `hostname '${h.hostname}' is already bound to another scope`);
+    }
+    return existing.tenant_id === h.tenantId ? null : existing;
+  }
+
+  /**
+   * K-68 step 3f: the name's row and its holder's scope, where they are held: this copy's row, else the binding
+   * tenant's own object where its bindings are cut over, else the object of the tenant the registry's claim
+   * names (a hostname is the registry's claim, the owner's 2026-12-10 answer), brought level first. The
+   * holder's scope is read where that tenant's scopes are. So a tenant whose copy is gone still holds its names.
+   */
+  private async hostnameRowJudged(h: HostnameBind): Promise<{ row: HostnameRow | null; holder: ScopeRow | undefined }> {
+    const inObject = (tenantId: string) => this.hostnamesCutOver(tenantId)
+      ? this.directoryCutover!.tupleRead<HostnameRow | null>(tenantId, { kind: 'hostnameRead', q: { kind: 'hostname', hostname: h.hostname } })
+      : Promise.resolve(null);
+    let row = this.readHostname(h.hostname) ?? await inObject(h.tenantId);
+    if (!row) {
+      const claim = await durableRegistryReads(this.env)?.hostnameClaim(h.hostname);
+      if (claim && claim.tenantId !== h.tenantId) {
+        await this.directoryCutover!.catchUpScopes(claim.tenantId);
+        row = await inObject(claim.tenantId);
       }
-      if (h.canonical) this.demoteCanonical(h.scopeId, h.surface);
-      this.upsertHostname({ ...h, verticalSlug: scope.vertical });
-      this.recordAdmin({ ...audit, vertical: scope.vertical });
+    }
+    if (!row || row.scope_id === h.scopeId) return { row: row ?? null, holder: undefined };
+    return { row, holder: await this.getScopeRecord(row.tenant_id, row.scope_id) };
+  }
+
+  /**
+   * Whether `h.hostname` may be held by a tenant other than `h`'s whose writes reach this copy late: one an
+   * owed bind routed it to, or this copy's holder, while that tenant's bindings are cut over or it is behind.
+   */
+  private hostnameHeldElsewhereCutOver(h: HostnameBind): boolean {
+    if (!this.directoryCutover) return false;
+    const routed = hostnameTenantIn(this.sql, h.hostname);
+    const held = this.readHostname(h.hostname)?.tenant_id ?? null;
+    return [routed, held].some((other) =>
+      other !== null && other !== h.tenantId && (this.hostnamesCutOver(other) || this.directoryCutover!.scopesBehind(other)));
+  }
+
+  /**
+   * A bind judged in one exclusive step. Every tenant that may hold the name is brought level first (the one
+   * an owed bind routed it to, then the copy's holder), so the judgement here meets what their objects hold.
+   * A name reclaimed from another tenant's released scope is removed there first (its object's, when that
+   * tenant's bindings are cut over: the release of its registry claim rides that write). A cut-over tenant's
+   * bind is then written in its object, the name routed to it before the object is asked and unrouted when
+   * it refuses; any other tenant's is written here, in the same step (its statements run with no await
+   * between them, so they commit together).
+   */
+  private bindHostnameFirst(h: HostnameBind, audit: AdminEntryInput): Promise<void> {
+    return this.scopeStep(h.tenantId, async () => {
+      const routed = hostnameTenantIn(this.sql, h.hostname);
+      if (routed !== null && routed !== h.tenantId) await this.directoryCutover!.catchUpScopes(routed);
+      const copy = this.readHostname(h.hostname);
+      if (copy && copy.tenant_id !== h.tenantId) await this.directoryCutover!.catchUpScopes(copy.tenant_id);
+      // The binding tenant's scope, as its object holds it where its scopes are cut over (3f), else this copy,
+      // level here (`scopeStep`): an unknown scope releases nothing.
+      if (!(await this.getScopeRecord(h.tenantId, h.scopeId))) throw substratError('not_found', `unknown scope ${h.scopeId} in tenant ${h.tenantId}`);
+      // K-68 step 3f: the holder found where its row is, so a copy that is gone hides no holder.
+      const release = this.hostnameHolderToRelease(h, await this.hostnameRowJudged(h));
+      if (release) {
+        const owner = { tenantId: release.tenant_id, scopeId: release.scope_id };
+        if (this.hostnamesCutOver(release.tenant_id)) {
+          await this.hostnameFirst(release.tenant_id, { kind: 'delete', hostname: h.hostname, owner, audit: null });
+          // Its fallback must have landed before the new binding is written here: the removal it owes
+          // names the row by hostname alone, so applied later it would remove the binding made below.
+          await this.directoryCutover!.catchUpScopes(release.tenant_id);
+          // And its release must have reached the registry before the new claim does, or the claim is refused.
+          await this.directoryCutover!.settleClaimsOf(release.tenant_id);
+        } else deleteHostnameIn(this.hostnameStore(), h.hostname, owner, null);
+      }
+      if (!this.hostnamesCutOver(h.tenantId)) {
+        bindHostnameIn(this.hostnameStore(), h, audit as unknown as HostnameAdminEntry);
+        return;
+      }
+      // The registry's own view, which a retry of a refused bind needs: this copy no longer names the old holder.
+      await this.directoryCutover!.settleReleaseOf(h.tenantId, h.hostname);
+      const recorded = routeHostnameIn(this.sql, h.hostname, h.tenantId, new Date().toISOString());
+      try {
+        await this.hostnameFirst<null>(h.tenantId, { kind: 'bind', bind: h, audit: audit as unknown as HostnameAdminEntry });
+      } catch (err) {
+        if (recorded && isSubstratError(err)) unrouteHostnameIn(this.sql, h.hostname);
+        throw err;
+      }
     });
   }
 
@@ -5304,11 +6211,11 @@ export class ControlPlaneDO extends DurableObject {
    * one unit. Answers whether it wrote. Without, as a coordinator from before #2526 calls it, the
    * bare update.
    */
-  setHostnameStatus(hostname: string, status: string, note: string | null, audit?: AdminEntryInput): boolean {
-    return this.auditedHostnameUpdate(hostname, (row) => row.status === status, () => this.sql.exec(
-      'UPDATE hostnames SET status = ?, status_note = ? WHERE hostname = ?',
-      status, note, hostname,
-    ).rowsWritten > 0, audit);
+  setHostnameStatus(hostname: string, status: string, note: string | null, audit?: AdminEntryInput): boolean | Promise<boolean> {
+    const entry = (audit ?? null) as unknown as HostnameAdminEntry | null;
+    const cut = this.hostnameCutOverTenant(hostname, audit?.tenantId);
+    if (cut !== null) return this.scopeStep(cut, () => this.hostnameFirst<boolean>(cut, { kind: 'status', hostname, status, note, audit: entry }));
+    return this.auditedHostnameUpdate(() => setHostnameStatusIn(this.hostnameStore(), hostname, status, note, entry), audit);
   }
 
   /**
@@ -5317,18 +6224,9 @@ export class ControlPlaneDO extends DurableObject {
    * nothing recorded when `unchanged` judges it so, else the write and the row, whose target and
    * `before` status are the row as read.
    */
-  private auditedHostnameUpdate(
-    hostname: string, unchanged: (row: HostnameRow) => boolean, write: () => boolean, audit?: AdminEntryInput,
-  ): boolean {
-    if (!audit) return write();
-    return this.ctx.storage.transactionSync(() => {
-      const row = this.readHostname(hostname);
-      if (!row) throw substratError('not_found', `unknown hostname '${hostname}'`);
-      if (unchanged(row)) return false; // idempotent, and a no-op is not audited
-      write();
-      this.recordAdmin({ ...audit, tenantId: row.tenant_id, scopeId: row.scope_id, before: { status: row.status } });
-      return true;
-    });
+  private auditedHostnameUpdate(update: () => boolean, audit?: AdminEntryInput): boolean {
+    if (!audit) return update();
+    return this.ctx.storage.transactionSync(update);
   }
 
   /**
@@ -5354,23 +6252,13 @@ export class ControlPlaneDO extends DurableObject {
       validationRecords: string | null;
     },
     audit?: AdminEntryInput,
-  ): boolean {
+  ): boolean | Promise<boolean> {
     // A poll that changes nothing is not an event, so the reconcile sweep does not flood the
-    // admin log with no-op rows every interval. No records are stored as NULL.
-    const unchanged = (row: HostnameRow) => row.status === fields.status &&
-      (row.validation_records ?? null) === fields.validationRecords &&
-      (fields.customHostnameId === undefined || fields.customHostnameId === row.custom_hostname_id);
-    return this.auditedHostnameUpdate(hostname, unchanged, () => (fields.customHostnameId !== undefined
-      ? this.sql.exec(
-        `UPDATE hostnames
-            SET status = ?, status_note = ?, custom_hostname_id = ?, validation_records = ?
-          WHERE hostname = ?`,
-        fields.status, fields.note, fields.customHostnameId, fields.validationRecords, hostname,
-      )
-      : this.sql.exec(
-        `UPDATE hostnames SET status = ?, status_note = ?, validation_records = ? WHERE hostname = ?`,
-        fields.status, fields.note, fields.validationRecords, hostname,
-      )).rowsWritten > 0, audit);
+    // admin log with no-op rows every interval (`setHostnameIssuanceIn`). No records are stored as NULL.
+    const entry = (audit ?? null) as unknown as HostnameAdminEntry | null;
+    const cut = this.hostnameCutOverTenant(hostname, audit?.tenantId);
+    if (cut !== null) return this.scopeStep(cut, () => this.hostnameFirst<boolean>(cut, { kind: 'issuance', hostname, fields, audit: entry }));
+    return this.auditedHostnameUpdate(() => setHostnameIssuanceIn(this.hostnameStore(), hostname, fields as HostnameIssuance, entry), audit);
   }
 
   /**
@@ -5383,15 +6271,16 @@ export class ControlPlaneDO extends DurableObject {
     hostname: string,
     owner?: { tenantId: string; scopeId: string },
     audit?: AdminEntryInput,
-  ): { tenant_id: string; scope_id: string; status: string } | null {
-    let removed: { tenant_id: string; scope_id: string; status: string } | null = null;
+  ): RemovedHostname | null | Promise<RemovedHostname | null> {
+    const cut = this.hostnameCutOverTenant(hostname, owner?.tenantId ?? audit?.tenantId);
+    if (cut !== null) {
+      return this.scopeStep(cut, () => this.hostnameFirst<RemovedHostname | null>(cut, {
+        kind: 'delete', hostname, owner: owner ?? null, audit: (audit ?? null) as unknown as HostnameAdminEntry | null,
+      }));
+    }
+    let removed: RemovedHostname | null = null;
     this.writeAndAudit(() => {
-      const rows = this.sql.exec(
-        `DELETE FROM hostnames WHERE hostname = ?${owner ? ' AND tenant_id = ? AND scope_id = ?' : ''}
-         RETURNING tenant_id, scope_id, status`,
-        hostname, ...(owner ? [owner.tenantId, owner.scopeId] : []),
-      ).toArray() as { tenant_id: string; scope_id: string; status: string }[];
-      removed = rows[0] ?? null;
+      removed = deleteHostnameIn(this.hostnameStore(), hostname, owner ?? null, null);
       return removed !== null;
     }, audit && (() => ({
       ...audit, tenantId: removed!.tenant_id, scopeId: removed!.scope_id, before: { hostname, status: removed!.status },
@@ -5399,20 +6288,12 @@ export class ControlPlaneDO extends DurableObject {
     return removed;
   }
 
-  listHostnames(
-    filter: { tenantId?: string; scopeId?: string; status?: string; verticalSlug?: string } & ListPage,
-  ): HostnameRow[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (filter.tenantId) { where.push('tenant_id = ?'); params.push(filter.tenantId); }
-    if (filter.scopeId) { where.push('scope_id = ?'); params.push(filter.scopeId); }
-    if (filter.status) { where.push('status = ?'); params.push(filter.status); }
-    if (filter.verticalSlug) { where.push('vertical_slug = ?'); params.push(filter.verticalSlug); }
-    const tail = keysetTail(where, params, 'hostname', filter);
-    let sql = 'SELECT * FROM hostnames';
-    if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
-    sql += tail;
-    return this.sql.exec(sql, ...params).toArray() as unknown as HostnameRow[];
+  listHostnames(filter: HostnameListFilter): HostnameRow[] | Promise<HostnameRow[]> {
+    // K-68 step 3e: one cut-over tenant's bindings are its object's; the fleet's list reads this copy.
+    if (filter.tenantId && this.hostnamesCutOver(filter.tenantId)) {
+      return this.directoryCutover!.tupleRead<HostnameRow[]>(filter.tenantId, { kind: 'hostnameRead', q: { kind: 'hostnames', filter } });
+    }
+    return listHostnamesIn(this.sql, filter);
   }
 
   // -- vertical + version registry (#31) --------------------------------------
@@ -5424,12 +6305,12 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   insertVertical(slug: string, name: string, source: string, ownerTenant: string | null, envSpec: string | null, installSpec: string | null, listed: number, createdAt: string,
-    audit?: AdminEntryInput): void {
+    audit?: AdminEntryInput, builtForScope?: string | null): void {
     // #2501: the slug's ownership period opens with its row, in the same transaction.
     this.writeAndAudit(() => {
       const changed = this.sql.exec(
-        'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        slug, name, source, ownerTenant, envSpec, installSpec, listed, createdAt,
+        'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        slug, name, source, ownerTenant, envSpec, installSpec, listed, builtForScope ?? null, createdAt,
       ).rowsWritten > 0;
       if (changed) openVerticalOwnerRow(doRedactionSql(this.sql), slug, ownerTenant, createdAt);
       return changed;
@@ -5502,7 +6383,7 @@ export class ControlPlaneDO extends DurableObject {
     let before: unknown = null;
     this.writeAndAudit(() => {
       const r = this.readVertical(slug);
-      if (!r) throw substratError('not_found', `unknown vertical '${slug}'`);
+      if (!r) throw substratError('not_found', `unknown app '${slug}'`);
       before = judge(r);
       return this.sql.exec(`UPDATE verticals SET ${set} WHERE slug = ?`, ...args, slug).rowsWritten > 0;
     }, audit && (() => ({ ...audit, before })));
@@ -5543,16 +6424,16 @@ export class ControlPlaneDO extends DurableObject {
     let before: unknown = null;
     this.writeAndAudit(() => {
       const existing = this.readVertical(slug);
-      if (!existing) throw substratError('not_found', `unknown vertical '${slug}'`);
+      if (!existing) throw substratError('not_found', `unknown app '${slug}'`);
       // An `archived` scope (a deleted app) still blocks — unarchive can bring it back — but the
       // refusal names reap/restore, because the app itself is already gone.
       const bound = this.countScopesForVertical(slug);
       if (bound.live > 0) {
-        throw substratError('conflict', `vertical '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
+        throw substratError('conflict', `app '${slug}' still backs ${bound.live} scope(s) — delete or rebind them first`);
       }
       if (bound.archived > 0) {
         throw substratError('conflict',
-          `vertical '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
+          `app '${slug}' still backs ${bound.archived} archived scope(s) — reap or restore them first`);
       }
       before = { slug, source: existing.source, ownerTenant: existing.owner_tenant };
       this.sql.exec('DELETE FROM vertical_channels WHERE vertical_slug = ?', slug);
@@ -5619,7 +6500,7 @@ export class ControlPlaneDO extends DurableObject {
     let admission = v.admission;
     this.writeAndAudit(() => {
       const owning = this.readVertical(v.verticalSlug);
-      if (!owning) throw substratError('not_found', `unknown vertical '${v.verticalSlug}'`);
+      if (!owning) throw substratError('not_found', `unknown app '${v.verticalSlug}'`);
       const selfAdmits = owning.owner_tenant !== null && !owning.listed;
       admission = selfAdmits ? 'admitted' : 'pending';
       this.sql.exec(
@@ -5670,7 +6551,7 @@ export class ControlPlaneDO extends DurableObject {
     let raced = false;
     this.writeAndAudit(() => {
       const r = this.readVertical(slug);
-      if (!r) throw substratError('not_found', `unknown vertical '${slug}'`);
+      if (!r) throw substratError('not_found', `unknown app '${slug}'`);
       before = r.serving_ref ? { ref: r.serving_ref, versionId: r.serving_version_id } : null;
       raced = expected !== undefined && !servesAsFrom(r, expected);
       if (raced) return false;
@@ -5715,7 +6596,7 @@ export class ControlPlaneDO extends DurableObject {
     let before: unknown = null;
     return this.writeAndAudit(() => {
       const r = this.readVertical(slug);
-      if (!r) throw substratError('not_found', `unknown vertical '${slug}'`);
+      if (!r) throw substratError('not_found', `unknown app '${slug}'`);
       const held = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
       before = held ? { ref: held.ref, versionId: held.versionId } : null;
       const earlier = releasedEarlierMajorJson({
@@ -5763,27 +6644,363 @@ export class ControlPlaneDO extends DurableObject {
    *  would cross the RPC boundary without its code. */
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number,
     confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntryInput): Promise<boolean> {
-    return this.moveScopeRow('serving_ref = ?', [servingRef], scopeId, { expectedErasureEpoch, confirmMove }, audit);
+    return this.moveScopeRow({ servingRef }, scopeId, { expectedErasureEpoch, confirmMove }, audit);
   }
 
   /** Move a fork's GC deadline forward, or pin it (`null`) — preview-and-snapshots.md §9. False
    *  when a reap has claimed the row (#3314): its deadline no longer decides anything. */
-  setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntryInput): boolean {
-    const written = this.writeAndAudit(() => this.sql.exec(
-      'UPDATE scopes SET expires_at = ? WHERE scope_id = ? AND reap_claimed_at IS NULL', expiresAt, scopeId,
-    ).rowsWritten > 0, audit);
-    if (written) this.armSnapshotReap(scopeId, expiresAt);
-    return written;
+  setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntryInput): boolean | Promise<boolean> {
+    const armed = (written: boolean): boolean => {
+      if (written) this.armSnapshotReap(scopeId, expiresAt);
+      return written;
+    };
+    const cut = this.scopeCutOverTenant(scopeId, 'setScopeExpiresAt', audit.tenantId);
+    if (cut !== null) {
+      return this.scopeStep(cut, () =>
+        this.scopeFirst<boolean>(cut, { kind: 'expiresAt', scopeId, expiresAt, audit: audit as unknown as ScopeAdminEntry }),
+      ).then(armed);
+    }
+    return armed(this.writeAndAudit(() => setScopeExpiresAtIn(this.scopeStore(), scopeId, expiresAt, null), audit));
   }
 
-  /** One atomic compare-and-set across the preview row and every entry of its copy move. */
+  /**
+   * K-67: record the sign-in a scope's instance was delivered, or clear it (`null`). False for a
+   * scope the tenant does not hold, or one reaped. The route read model's trigger re-publishes the
+   * scope's routes in the same write.
+   *
+   * With the hold `beginScopeSignIn` gave: judged, released and written in this one call, so no
+   * other delivery's record lands between. A hold another delivery took after this one's lapsed, one
+   * this delivery took tainted, or one past its time, records null: what the instance holds is then
+   * not known. A hold past its time also opens the taint window as it is released, as a takeover of
+   * it would have. Without
+   * a hold (recording off), the delivery may have replaced what a held one in flight delivered, so
+   * every hold of the scope is tainted, and that one records null too.
+   *
+   * #4134: with `versionId`, the delivery went into that version's own deployment. A scope bound to
+   * another version is not served by the instance it reached, so nothing is written and only the hold
+   * is released. A detached hold (`beginScopeSignIn` found the scope on another version) whose version
+   * the scope serves now records null, as a delivery without a hold does: it was rebound meanwhile, so
+   * which delivery the instance applied last is not known.
+   *
+   * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the row is written in its own object
+   * first (`setScopeSignInIn`, through `scopeFirst`), in one scope step with the hold's judgement here.
+   * The hold is settled only once the object has written: a write that fails lapses the hold instead
+   * (`abandonScopeSignIn`), so the next delivery opens a taint window and records null, since this one
+   * may have reached the instance. A write without a hold taints every hold first, before anything that
+   * can fail (the step's catch-up, the object's read), whatever comes of it: that delivery has already
+   * replaced what a held one in flight delivered.
+   */
+  recordScopeSignIn(
+    tenantId: string,
+    scopeId: string,
+    signIn: ScopeSignIn | null,
+    audit: AdminEntryInput,
+    heldAs?: string,
+    versionId?: string,
+  ): boolean | Promise<boolean> {
+    if (this.scopesCutOver(tenantId)) {
+      if (heldAs === undefined) this.taintSignInHolds(tenantId, scopeId);
+      return this.scopeStep(tenantId, async () => {
+        const served = await this.recordedSignInFirst(tenantId, scopeId);
+        const elsewhere = this.signInElsewhere(served, heldAs, versionId);
+        if (elsewhere !== undefined) return elsewhere;
+        const { hold, signIn: recorded } = undetached(heldAs, signIn);
+        const { next, settle } = this.signInRecordOf(tenantId, scopeId, recorded, hold, served?.versionId ?? null);
+        const before = served?.signIn;
+        if (before === undefined || sameSignIn(before, next)) {
+          settle();
+          return before !== undefined;
+        }
+        // Unheld: tainted once more, as the delivery's record is made, for a hold taken since the first.
+        if (hold === undefined) settle();
+        let written: boolean;
+        try {
+          written = await this.scopeFirst<boolean>(tenantId, {
+            kind: 'signIn', scopeId, signIn: next,
+            audit: { ...audit, before: { signIn: before }, after: { signIn: next } } as unknown as ScopeAdminEntry,
+          });
+        } catch (err) {
+          if (hold !== undefined) this.abandonScopeSignIn(tenantId, scopeId, hold);
+          throw err;
+        }
+        if (hold !== undefined) settle();
+        return written;
+      });
+    }
+    const served = this.recordedSignIn(tenantId, scopeId);
+    const elsewhere = this.signInElsewhere(served, heldAs, versionId);
+    if (elsewhere !== undefined) return elsewhere;
+    const { hold, signIn: recorded } = undetached(heldAs, signIn);
+    const { next, settle } = this.signInRecordOf(tenantId, scopeId, recorded, hold, served?.versionId ?? null);
+    const before = served?.signIn;
+    if (before === undefined) {
+      settle();
+      return false;
+    }
+    // Recording what is recorded writes nothing, and leaves no admin row.
+    if (sameSignIn(before, next)) {
+      settle();
+      return true;
+    }
+    return this.writeAndAudit(() => {
+      settle();
+      return this.writeSignIn(tenantId, scopeId, next);
+    }, { ...audit, before: { signIn: before }, after: { signIn: next } });
+  }
+
+  /**
+   * #4134: a delivery into `versionId`'s own deployment, recorded for a scope bound to another version:
+   * true, having written nothing and released only its own hold (a detached one has none to release).
+   * Undefined when the record is to be judged as before: no version named, the scope's own version, or
+   * no such scope.
+   */
+  private signInElsewhere(
+    served: { signIn: ScopeSignIn | null; versionId: string | null } | undefined,
+    hold: string | undefined,
+    versionId: string | undefined,
+  ): true | undefined {
+    // A detached delivery that records has finished delivering, so it can no longer land late: its row goes.
+    if (hold?.startsWith(DETACHED_SIGN_IN_HOLD)) this.sql.exec('DELETE FROM scope_sign_in_detached WHERE token = ?', hold);
+    if (versionId === undefined || served === undefined || served.versionId === versionId) return undefined;
+    if (hold !== undefined && !hold.startsWith(DETACHED_SIGN_IN_HOLD)) {
+      this.sql.exec('DELETE FROM scope_sign_in_holds WHERE token = ? AND (taint_until IS NULL OR taint_until <= ?)', hold, new Date().toISOString());
+      this.sql.exec("UPDATE scope_sign_in_holds SET token = '', until = ? WHERE token = ?", new Date().toISOString(), hold);
+    }
+    return true;
+  }
+
+  /**
+   * K-67: what a delivery under `hold` records (`signIn`, or null when the hold is not live and
+   * untainted), and the hold's settlement: released, or every hold tainted for a delivery made without one.
+   */
+  private signInRecordOf(
+    tenantId: string,
+    scopeId: string,
+    signIn: ScopeSignIn | null,
+    hold: string | undefined,
+    servedVersion: string | null,
+  ): { next: ScopeSignIn | null; settle: () => void } {
+    const now = new Date();
+    const at = now.toISOString();
+    const held = hold === undefined ? undefined : this.sql.exec('SELECT token, until, tainted FROM scope_sign_in_holds WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
+      .toArray()[0] as { token: string; until: string; tainted: number } | undefined;
+    // #4134: a detached delivery into the served version that may still land there makes it unknown which came last.
+    const next = (hold === undefined || (held?.token === hold && held.until > at && held.tainted === 0)) && !this.detachedInFlight(scopeId, servedVersion)
+      ? signIn
+      : null;
+    const settle = () => {
+      if (hold === undefined) {
+        this.taintSignInHolds(tenantId, scopeId);
+        return;
+      }
+      // Released past its time: the window opens, as a takeover would have opened it.
+      this.sql.exec(
+        `UPDATE scope_sign_in_holds SET token = '', until = ?, tainted = 1, taint_until = MAX(COALESCE(taint_until, ''), ?)
+          WHERE scope_id = ? AND token = ? AND until <= ?`,
+        at, new Date(now.getTime() + SIGN_IN_TAINT_MS).toISOString(), scopeId, hold, at,
+      );
+      // Released. Inside a taint window the row stays, released (`token` empty) and lapsed, so the
+      // deliveries after it record null until the window ends; otherwise it goes.
+      this.sql.exec("UPDATE scope_sign_in_holds SET token = '', until = ? WHERE scope_id = ? AND token = ? AND taint_until > ?", at, scopeId, hold, at);
+      this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ? AND token = ?', scopeId, hold);
+    };
+    return { next, settle };
+  }
+
+  /** K-67: a delivery made without a hold may have replaced what any held one delivered: every hold of the scope is tainted. */
+  private taintSignInHolds(tenantId: string, scopeId: string): void {
+    this.sql.exec('UPDATE scope_sign_in_holds SET tainted = 1 WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
+  }
+
+  /**
+   * K-67: hold the scope for one delivery of `signIn`, until its `recordScopeSignIn` or
+   * `SIGN_IN_HOLD_MS`. `busy` while another delivery's hold is live.
+   *
+   * A delivery that changes what is recorded clears the record first, in this call (audited), so a
+   * delivery whose record then fails leaves null rather than the sign-in it replaced.
+   *
+   * A hold left past its time without being released (a delivery abandoned, or one that never
+   * recorded) may still land at the instance. Taking it over opens a window of `SIGN_IN_TAINT_MS`
+   * in which every delivery is taken tainted and records null.
+   *
+   * #4134: a delivery into `versionId`'s own deployment, for a scope bound to another version, cannot
+   * change what the scope serves: it gets a detached hold, which clears nothing and holds nobody back.
+   * Its record writes nothing while the scope stays on another version, and records null if the scope
+   * was rebound to it meanwhile. Until it records, and for `SIGN_IN_TAINT_MS` after one abandoned or
+   * past its minute, every other delivery into that version the scope serves records null too: this
+   * one may land after it (`scope_sign_in_detached`).
+   *
+   * K-68 step 3e (#4133): for a tenant whose scopes are cut over, the record is cleared in its own
+   * object first, in one scope step with the hold's judgement here, and the hold is taken only once
+   * it is: a clear that fails takes no hold, and the delivery is not made.
+   *
+   * W5b: with `unrecorded`, the hold is taken only while the scope has no record, and `recorded`
+   * answered otherwise, having cleared nothing: an adoption of what an instance already holds never
+   * clears a record a delivery made after it looked.
+   */
+  beginScopeSignIn(
+    tenantId: string,
+    scopeId: string,
+    signIn: ScopeSignIn | null,
+    audit: AdminEntryInput,
+    versionId?: string,
+    unrecorded?: boolean,
+  ): SignInBegun | Promise<SignInBegun> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async (): Promise<SignInBegun> => {
+        const served = await this.recordedSignInFirst(tenantId, scopeId);
+        if (served === undefined) return { refused: 'not_found' };
+        if (unrecorded === true && served.signIn !== null) return { refused: 'recorded' };
+        if (versionId !== undefined && served.versionId !== versionId) return { hold: this.detachedSignInOf(tenantId, scopeId, versionId) };
+        const before = served.signIn;
+        const taken = this.signInHoldOf(tenantId, scopeId, served.versionId);
+        if ('refused' in taken) return taken;
+        if (before !== null && !sameSignIn(before, signIn)) {
+          await this.scopeFirst<boolean>(tenantId, {
+            kind: 'signIn', scopeId, signIn: null,
+            audit: { ...audit, before: { signIn: before }, after: { signIn: null } } as unknown as ScopeAdminEntry,
+          });
+        }
+        taken.take();
+        return { hold: taken.hold };
+      });
+    }
+    const served = this.recordedSignIn(tenantId, scopeId);
+    if (served === undefined) return { refused: 'not_found' };
+    if (unrecorded === true && served.signIn !== null) return { refused: 'recorded' };
+    if (versionId !== undefined && served.versionId !== versionId) return { hold: this.detachedSignInOf(tenantId, scopeId, versionId) };
+    const before = served.signIn;
+    const taken = this.signInHoldOf(tenantId, scopeId, served.versionId);
+    if ('refused' in taken) return taken;
+    if (before === null || sameSignIn(before, signIn)) {
+      taken.take();
+      return { hold: taken.hold };
+    }
+    this.writeAndAudit(() => {
+      taken.take();
+      return this.writeSignIn(tenantId, scopeId, null);
+    }, { ...audit, before: { signIn: before }, after: { signIn: null } });
+    return { hold: taken.hold };
+  }
+
+  /**
+   * K-67: a new hold on the scope's sign-in, and its write; `busy` while another delivery's hold is live.
+   * #4134: taken tainted while a detached delivery into `servedVersion` may still land there.
+   */
+  private signInHoldOf(tenantId: string, scopeId: string, servedVersion: string | null): { refused: 'busy' } | { hold: string; take: () => void } {
+    const now = new Date();
+    const at = now.toISOString();
+    const row = this.sql.exec('SELECT token, until, taint_until FROM scope_sign_in_holds WHERE scope_id = ?', scopeId)
+      .toArray()[0] as { token: string; until: string; taint_until: string | null } | undefined;
+    if (row && row.token !== '' && row.until > at) return { refused: 'busy' };
+    const opened = row && row.token !== '' ? new Date(now.getTime() + SIGN_IN_TAINT_MS).toISOString() : null;
+    const taintUntil = [opened, row?.taint_until ?? null].filter((t): t is string => t !== null).sort().at(-1) ?? null;
+    const hold = ulid();
+    const take = () => void this.sql.exec(
+      `INSERT INTO scope_sign_in_holds (scope_id, tenant_id, token, until, tainted, taint_until) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (scope_id) DO UPDATE SET tenant_id = excluded.tenant_id, token = excluded.token,
+           until = excluded.until, tainted = excluded.tainted, taint_until = excluded.taint_until`,
+      scopeId, tenantId, hold, new Date(now.getTime() + SIGN_IN_HOLD_MS).toISOString(),
+      (taintUntil !== null && taintUntil > at) || this.detachedInFlight(scopeId, servedVersion) ? 1 : 0, taintUntil,
+    );
+    return { hold, take };
+  }
+
+  /**
+   * K-67: a delivery under `hold` failed. The hold lapses now and its row stays, so the next
+   * delivery may start at once and, since this one may still land at the instance, opens a taint
+   * window.
+   */
+  abandonScopeSignIn(tenantId: string, scopeId: string, hold: string): void {
+    this.sql.exec('UPDATE scope_sign_in_holds SET until = ? WHERE scope_id = ? AND tenant_id = ? AND token = ?',
+      new Date(0).toISOString(), scopeId, tenantId, hold);
+    // #4134: an abandoned detached delivery may still land in its version: its row stands for the window from now.
+    this.sql.exec('UPDATE scope_sign_in_detached SET taint_until = MAX(taint_until, ?) WHERE token = ? AND scope_id = ? AND tenant_id = ?',
+      new Date(Date.now() + SIGN_IN_TAINT_MS).toISOString(), hold, scopeId, tenantId);
+  }
+
+  /**
+   * #4134: a detached hold for a delivery into `versionId`, which the scope does not serve: held back by
+   * nothing and holding nothing back, but recorded, so that version, once served, records null while this
+   * delivery may still land in it. Rows past their window go as a new one is written.
+   */
+  private detachedSignInOf(tenantId: string, scopeId: string, versionId: string): string {
+    const now = Date.now();
+    const token = `${DETACHED_SIGN_IN_HOLD}${ulid()}`;
+    this.sql.exec('DELETE FROM scope_sign_in_detached WHERE scope_id = ? AND taint_until <= ?', scopeId, new Date(now).toISOString());
+    this.sql.exec(
+      'INSERT INTO scope_sign_in_detached (token, scope_id, tenant_id, version_id, taint_until) VALUES (?, ?, ?, ?, ?)',
+      token, scopeId, tenantId, versionId, new Date(now + SIGN_IN_HOLD_MS + SIGN_IN_TAINT_MS).toISOString(),
+    );
+    return token;
+  }
+
+  /** #4134: whether a detached delivery into `versionId` may still land there. */
+  private detachedInFlight(scopeId: string, versionId: string | null): boolean {
+    if (versionId === null) return false;
+    return this.sql.exec('SELECT 1 FROM scope_sign_in_detached WHERE scope_id = ? AND version_id = ? AND taint_until > ? LIMIT 1',
+      scopeId, versionId, new Date().toISOString()).toArray().length > 0;
+  }
+
+  /**
+   * K-67: the sign-in recorded for a scope the tenant holds and has not reaped (null for none), with the
+   * version it is bound to (#4134); undefined for no such scope.
+   */
+  private recordedSignIn(tenantId: string, scopeId: string): RecordedSignIn | undefined {
+    const scope = this.sql.exec(
+      "SELECT sign_in_issuer, sign_in_client_id, vertical_version_id FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
+      scopeId, tenantId,
+    ).toArray()[0] as Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_client_id' | 'vertical_version_id'> | undefined;
+    return scope ? { signIn: signInOfRow(scope), versionId: scope.vertical_version_id } : undefined;
+  }
+
+  /** {@link recordedSignIn} for a cut-over tenant, read from its own object. */
+  private async recordedSignInFirst(tenantId: string, scopeId: string): Promise<RecordedSignIn | undefined> {
+    const row = await this.scopeRead<ScopeRow | null>(tenantId, { kind: 'scope', scopeId });
+    return row && row.status !== 'reaped' ? { signIn: signInOfRow(row), versionId: row.vertical_version_id } : undefined;
+  }
+
+  private writeSignIn(tenantId: string, scopeId: string, signIn: ScopeSignIn | null): boolean {
+    return setScopeSignInIn(this.scopeStore(), tenantId, scopeId, signIn, null);
+  }
+
+  /**
+   * One atomic compare-and-set across the preview row and every entry of its copy move. For a cut-over
+   * tenant, in one exclusive step: the move judged live here, on this directory's ledger, then the row's
+   * compare-and-set in the tenant's object.
+   */
   keepAlivePendingScopeCopy(tenantId: string, scopeId: string, moveId: string, status: string,
-    expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntryInput): boolean {
-    const written = this.writeAndAudit(() => this.sql.exec(PENDING_COPY_KEEP_ALIVE_SQL,
+    expectedExpiresAt: string | null, expiresAt: string | null, audit: AdminEntryInput): boolean | Promise<boolean> {
+    const now = new Date().toISOString();
+    const armed = (written: boolean): boolean => {
+      if (written) this.armSnapshotReap(scopeId, expiresAt);
+      return written;
+    };
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async () => {
+        const live = this.sql.exec(`SELECT 1 FROM scopes WHERE tenant_id = ? AND scope_id = ? ${COPY_MOVE_LIVE_PREDICATE}`,
+          tenantId, scopeId, ...copyMoveLiveParams({ moveId } as ScopeCopyMoveConfirmation, now)).toArray().length > 0;
+        if (!live) return false;
+        return this.scopeFirst<boolean>(tenantId, {
+          kind: 'keepAlive', scopeId, status, expectedExpiresAt, expiresAt, audit: audit as unknown as ScopeAdminEntry,
+        });
+      }).then(armed);
+    }
+    return armed(this.writeAndAudit(() => this.sql.exec(PENDING_COPY_KEEP_ALIVE_SQL,
       ...pendingCopyKeepAliveParams(expiresAt, tenantId, scopeId, status, expectedExpiresAt, moveId,
-        new Date().toISOString())).rowsWritten > 0, audit);
-    if (written) this.armSnapshotReap(scopeId, expiresAt);
-    return written;
+        now)).rowsWritten > 0, audit));
+  }
+
+  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null) {
+    return deploymentPage(this.kernelSql, owner, cursor, limit, (method, params, resultCount) =>
+      this.recordAccess({
+        id: ulid(), actor, method, tenantId: null, scopeId: null, params: JSON.stringify(params).slice(0, 500),
+        resultCount, onBehalfOf, at: new Date().toISOString(),
+      }));
+  }
+
+  versionSummary(verticalSlug: string): { versionsTotal: number; gitRepo: string | null } {
+    return versionSummary(this.kernelSql, verticalSlug);
   }
 
   async listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]> {
@@ -5797,7 +7014,7 @@ export class ControlPlaneDO extends DurableObject {
       this.sql
         .exec(
           `SELECT id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
-                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, created_at,
+                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, retires_at, created_at,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.outbound' END AS outbound_json,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json
              FROM vertical_versions WHERE ${where.join(' AND ')}${tail}`,
@@ -5825,17 +7042,19 @@ export class ControlPlaneDO extends DurableObject {
    * admitted one — except an AUTO-admitted version, which this upgrades to a manual vouch by
    * clearing the note (what the publish seam requires). A rejected one is refused.
    */
-  admitVersion(id: string, audit?: AdminEntryInput): void {
+  admitVersion(id: string, audit?: AdminEntryInput, review?: { digest: string }): void {
     let row: { before: unknown; after: unknown } = { before: null, after: null };
+    // #3613: the install review the admission was made on, beside the bundle digest.
+    const reviewed = review ? { review: { digest: review.digest } } : {};
     this.writeAndAudit(() => {
       const v = this.versionAdmission(id);
       if (v.admission === 'admitted') {
         if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
-        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest) } };
+        row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest), ...reviewed } };
       } else if (v.admission === 'rejected') {
         throw substratError('conflict', `version ${id} was rejected — publish a new one`);
       } else {
-        row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(id, v.bundle_digest) } };
+        row = { before: { admission: v.admission }, after: { admission: 'admitted', ...admittedBundleAudit(id, v.bundle_digest), ...reviewed } };
       }
       return this.sql.exec("UPDATE vertical_versions SET admission = 'admitted', admission_note = NULL WHERE id = ?", id)
         .rowsWritten > 0;
@@ -5853,6 +7072,23 @@ export class ControlPlaneDO extends DurableObject {
       return this.sql.exec("UPDATE vertical_versions SET admission = 'rejected', admission_note = ? WHERE id = ?", note, id)
         .rowsWritten > 0;
     }, audit && (() => ({ ...audit, before, after: { admission: 'rejected', note } })));
+  }
+
+  /**
+   * #3374 (c): set a version's retirement date, judged by `versionRetirementJudgement` on the row this
+   * unit reads. A version of another vertical is `not_found`; the same date again records nothing.
+   */
+  setVersionRetirement(verticalSlug: string, id: string, retiresAt: string, audit?: AdminEntryInput): void {
+    let row: { before: unknown; after: unknown } = { before: null, after: null };
+    this.writeAndAudit(() => {
+      const v = this.sql.exec('SELECT vertical_slug, retires_at FROM vertical_versions WHERE id = ?', id)
+        .toArray()[0] as { vertical_slug: string; retires_at: string | null } | undefined;
+      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for app '${verticalSlug}'`);
+      const at = versionRetirementJudgement(id, v.retires_at, retiresAt, Date.now());
+      if (at === null) return false;
+      row = { before: { retiresAt: v.retires_at }, after: { versionId: id, retiresAt: at } };
+      return this.sql.exec('UPDATE vertical_versions SET retires_at = ? WHERE id = ?', at, id).rowsWritten > 0;
+    }, audit && (() => ({ ...audit, ...row })));
   }
 
   private versionAdmission(id: string): { admission: string; admission_note: string | null; bundle_digest: string | null } {
@@ -5883,16 +7119,31 @@ export class ControlPlaneDO extends DurableObject {
     // #3638 (D-83): a bind of a named environment's preview is judged against what that environment
     // serves, in this write, so a push carried onto it before its first own-script serve is held to the
     // checkpoints too. Every bind is judged, whatever the caller sent: an older coordinator's sends none.
-    const judge = () => {
-      const tenant = this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined;
-      const refusal = tenant ? environmentBindRefusalIn(this.kernelSql, tenant.tenant_id, scopeId, versionId, environmentAcknowledge) : null;
+    const judge = (tenantId: string | undefined): void | Promise<void> => {
+      if (tenantId && this.scopesCutOver(tenantId) && this.environmentsCutOver(tenantId)) {
+        // K-68 step 3f: the environment the scope previews, and what it serves, are read in the tenant's object.
+        return this.environmentRead<PreviewServed | null>(tenantId, { kind: 'previewServed', scopeId }).then((preview) => {
+          const refusal = preview && this.environmentBindRefusalOf(preview, versionId, environmentAcknowledge);
+          if (refusal) throw refusal;
+        });
+      }
+      const refusal = tenantId ? environmentBindRefusalIn(this.kernelSql, tenantId, scopeId, versionId, environmentAcknowledge) : null;
       if (refusal) throw refusal;
     };
-    return servingRef === undefined
-      ? this.moveScopeRow('vertical_version_id = ?, vertical = ?', [versionId, verticalSlug], scopeId,
-        { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit, judge)
-      : this.moveScopeRow('vertical_version_id = ?, vertical = ?, serving_ref = ?', [versionId, verticalSlug, servingRef], scopeId,
-        { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit, judge);
+    return this.moveScopeRow(
+      servingRef === undefined ? { versionId, vertical: verticalSlug } : { versionId, vertical: verticalSlug, servingRef },
+      scopeId, { expectedVersionId, expectedErasureEpoch, confirmMove, expectedServing }, audit, judge,
+    );
+  }
+
+  /**
+   * `environmentBindRefusalIn`'s second half, on the preview its first half read in a cut-over tenant's
+   * object: a version's checkpoints are this directory's.
+   */
+  private environmentBindRefusalOf(preview: PreviewServed, versionId: string, acknowledge: EnvironmentServeAcknowledgement | undefined): Error | null {
+    const incoming = checkpointSideIn(this.kernelSql, versionId);
+    if (preview.served === null || incoming === null) return null;
+    return environmentCheckpointRefusal(preview.env.name, checkpointSideIn(this.kernelSql, preview.served), incoming, acknowledge);
   }
 
   /** #2347: whether a lineage's serving script still runs the version a rebind was judged against. */
@@ -5907,20 +7158,27 @@ export class ControlPlaneDO extends DurableObject {
    * the same transaction as the row. False when any condition failed and nothing was written.
    */
   private async moveScopeRow(
-    set: string, setArgs: (string | null)[], scopeId: string,
+    set: ScopeMoveSet, scopeId: string,
     cond: {
       expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation;
       expectedServing?: ExpectedServing;
     }, audit?: AdminEntryInput,
-    /** Judged first, in the write's own transaction: a throw refuses the move with nothing written. */
-    judge?: () => void,
+    /**
+     * Judged first, in the write's own transaction, with the scope's tenant: a throw refuses the move with nothing
+     * written. A promise only for a tenant whose scopes are cut over, which is judged in a scope step.
+     */
+    judge?: (tenantId: string | undefined) => void | Promise<void>,
   ): Promise<boolean> {
+    const cut = this.scopeCutOverTenant(scopeId, 'moveScopeRow', audit?.tenantId);
+    if (cut !== null) return this.armingReconcile(this.moveScopeRowFirst(cut, set, scopeId, cond, audit, judge), scopeId, { wrote: (moved) => moved });
     const now = new Date().toISOString();
+    const { sql: setSql, args: setArgs } = scopeMoveSetSql(set);
     let confirmedTenant: string | undefined;
     const written = this.writeAndAudit(() => {
-      judge?.();
+      const tenant = (this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { tenant_id: string } | undefined)?.tenant_id;
+      judge?.(tenant);
       const moved = this.sql.exec(
-        `UPDATE scopes SET ${set} WHERE scope_id = ?
+        `UPDATE scopes SET ${setSql} WHERE scope_id = ?
          ${cond.expectedVersionId === undefined ? '' : 'AND vertical_version_id IS ?'}
          ${cond.expectedErasureEpoch === undefined ? '' : 'AND COALESCE(erasure_epoch, 0) = ? AND reap_claimed_at IS NULL'}
          ${cond.confirmMove === undefined ? '' : COPY_MOVE_LIVE_PREDICATE}
@@ -5932,20 +7190,90 @@ export class ControlPlaneDO extends DurableObject {
         ...(cond.expectedServing === undefined ? [] : servesNowParams(cond.expectedServing)),
       );
       if (moved.rowsWritten === 0) return false;
+      if (set.versionId !== undefined && tenant !== undefined && this.detachedInFlight(scopeId, set.versionId)) {
+        // #4134: the version now served may still take a detached delivery's late write: trust no recorded sign-in.
+        const before = this.recordedSignIn(tenant, scopeId)?.signIn ?? null;
+        if (before !== null) {
+          this.writeSignIn(tenant, scopeId, null);
+          if (audit) this.recordAdmin(detachedClearAudit(audit, before));
+        }
+      }
       if (cond.confirmMove) {
-        const { tenant_id } = this.sql.exec('SELECT tenant_id FROM scopes WHERE scope_id = ?', scopeId).one() as { tenant_id: string };
-        this.sql.exec(COPY_MOVE_CONFIRM_SQL, ...copyMoveConfirmParams(cond.confirmMove, tenant_id, scopeId, now));
-        this.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenant_id, scopeId);
-        if (cond.confirmMove.source === 'eligible') confirmedTenant = tenant_id;
+        confirmCopyMoveIn(this.copyStore(), tenant!, scopeId, cond.confirmMove, now);
+        if (cond.confirmMove.source === 'eligible') confirmedTenant = tenant;
       }
       return true;
     }, audit);
     if (confirmedTenant !== undefined) {
       // Keep the copy handoff in this RPC. A detached handoff can be lost once the caller's
       // RPC ends, leaving the copy in the directory until the next reserve pass.
-      await this.handOverScopeCopy(confirmedTenant, scopeId, Date.parse(now));
+      await this.handOverScopeCopy(confirmedTenant, Date.parse(now));
     }
-    return written;
+    return this.armingReconcile(written, scopeId, { wrote: (moved) => moved });
+  }
+
+  /**
+   * A cut-over tenant's move, in one exclusive step: what this directory holds judged here (a named
+   * environment's checkpoints, the copy move's lease on this ledger, the lineage's serving script), then
+   * the row's compare-and-set in the tenant's object, which settles the copy move with it (or, flipped before
+   * its copies were cut over, leaves the confirmation riding its fallback).
+   */
+  private async moveScopeRowFirst(
+    tenantId: string, set: ScopeMoveSet, scopeId: string,
+    cond: { expectedVersionId?: string | null; expectedErasureEpoch?: number; confirmMove?: ScopeCopyMoveConfirmation; expectedServing?: ExpectedServing },
+    audit: AdminEntryInput | undefined, judge: ((tenantId: string | undefined) => void | Promise<void>) | undefined,
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    const moved = await this.scopeStep(tenantId, async () => {
+      await judge?.(tenantId);
+      // K-68 step 3f: each half where its rows are, never this directory's copy of the scope: the lineage's
+      // serving script on this directory's own `verticals`, the copy move's lease on the ledger that holds it.
+      // The scope itself is the object's compare-and-set's to find.
+      if (cond.expectedServing !== undefined && !this.servesNow(cond.expectedServing)) return false;
+      if (cond.confirmMove !== undefined) {
+        const live = this.copiesCutOver(tenantId)
+          ? await this.copyRead<boolean>(tenantId, { kind: 'moveLive', scopeId, moveId: cond.confirmMove.moveId, now })
+          : copyMoveLiveIn(this.sql, tenantId, scopeId, cond.confirmMove.moveId, now);
+        if (!live) return false;
+      }
+      // #4134: the version now served may still take a detached delivery's late write: the tenant's object
+      // clears the recorded sign-in with the move, in its compare-and-set's transaction, so a refused move clears nothing.
+      const clearSignIn = set.versionId !== undefined && this.detachedInFlight(scopeId, set.versionId)
+        ? { audit: (audit ? detachedClearEntry(audit) : null) as unknown as ScopeAdminEntry | null }
+        : undefined;
+      return this.scopeFirst<boolean>(tenantId, {
+        kind: 'move', scopeId, set, ...(clearSignIn === undefined ? {} : { clearSignIn }),
+        cond: {
+          ...(cond.expectedVersionId === undefined ? {} : { expectedVersionId: cond.expectedVersionId }),
+          ...(cond.expectedErasureEpoch === undefined ? {} : { expectedErasureEpoch: cond.expectedErasureEpoch }),
+        },
+        confirm: cond.confirmMove ? { move: cond.confirmMove, at: now, ...(this.copiesCutOver(tenantId) ? { copies: true as const } : {}) } : null,
+        audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
+      });
+    });
+    if (moved && cond.confirmMove?.source === 'eligible') await this.handOverScopeCopy(tenantId, Date.parse(now));
+    return moved;
+  }
+
+  // -- K-68 step 3e, the fourteenth family: the ledger of script copies (`directory-tenant-copies.ts`) --
+
+  /** Whether the tenant's copy ledger is read from, and first written to, its own object. */
+  private copiesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, SCOPE_COPIES) ?? false;
+  }
+
+  /**
+   * A cut-over tenant's copy unit, first in its object, in a scope step: the unit reads the scope's row,
+   * and a move, a keep-alive and a reap claim are judged on this copy of the ledger.
+   */
+  private copyFirst<T extends CopyOpResult['copy']>(tenantId: string, op: CopyOp): Promise<T> {
+    return this.scopeStep(tenantId, () =>
+      this.directoryCutover!.scopeWrite<CopyOpResult>(tenantId, { kind: 'copy', op }).then((r) => r.copy as T));
+  }
+
+  /** This directory as a `CopyStore`. */
+  private copyStore(): CopyStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
   }
 
   /**
@@ -6026,17 +7354,13 @@ export class ControlPlaneDO extends DurableObject {
    * K-63 (#3624): what an erasure did at a master's dependents. An `erased` dependent leaves the
    * ledger, an `outstanding` one is kept with its next try; one admin row, in the same unit.
    */
-  recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntryInput): void {
+  recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntryInput): void | Promise<void> {
     if (outcomes.length === 0) return;
+    if (this.switchesCutOver(tenantId)) {
+      return this.switchFirst(tenantId, { kind: 'erasures', subjectId, outcomes: [...outcomes], audit: audit as unknown as SwitchAdminEntry & { at: string } }).then(() => undefined);
+    }
     this.writeAndAudit(() => {
-      for (const o of outcomes) {
-        if (o.outcome === 'erased') {
-          this.sql.exec(DEPENDENT_ERASURE_SETTLE_SQL, tenantId, subjectId, o.scopeId);
-        } else {
-          this.sql.exec(DEPENDENT_ERASURE_OWE_SQL, tenantId, subjectId, o.scopeId, o.vertical, o.attempts,
-            nextDependentErasureAt(audit.at, o.attempts), o.error, audit.at);
-        }
-      }
+      recordDependentErasuresIn(this.switchStore(), tenantId, subjectId, outcomes, audit.at);
       return true;
     }, audit);
   }
@@ -6045,12 +7369,15 @@ export class ControlPlaneDO extends DurableObject {
    * K-63 (#3624): hold each dependent as owed, before the master's erasure runs. The statements run
    * in one synchronous call, so the object commits them together. A row already owed is kept.
    */
-  holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): void {
+  holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): void | Promise<void> {
     const now = new Date().toISOString();
-    for (const d of dependents) this.sql.exec(DEPENDENT_ERASURE_HOLD_SQL, tenantId, subjectId, d.scopeId, d.vertical, now, now);
+    if (this.switchesCutOver(tenantId)) {
+      return this.switchFirst(tenantId, { kind: 'holdErasures', subjectId, dependents: [...dependents], now }).then(() => undefined);
+    }
+    holdDependentErasuresIn(this.switchStore(), tenantId, subjectId, dependents, now);
   }
 
-  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first. */
+  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, the whole fleet's: from this copy. */
   dueDependentErasures(now: string, limit: number): OwedDependentErasure[] {
     return this.sql.exec(DEPENDENT_ERASURE_DUE_SQL, now, limit).toArray().map((r) => ({
       tenantId: r.tenant_id as OwedDependentErasure['tenantId'],
@@ -6069,8 +7396,21 @@ export class ControlPlaneDO extends DurableObject {
     return row.erasure_epoch;
   }
 
-  /** The erasure claim (`SUBJECT_ERASURE_CLAIM_SQL`): false when the scope moved since the fence was read. */
-  claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): boolean {
+  /**
+   * The erasure claim (`SUBJECT_ERASURE_CLAIM_SQL`): false when the scope moved since the fence was read.
+   * For a cut-over tenant, in one exclusive step: the whole claim's condition judged here, on this copy of
+   * the scope with this directory's copy ledger and serving pointers, then the scope's own half in its
+   * object, held to the vertical this step read.
+   */
+  claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): boolean | Promise<boolean> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async () => {
+        const held = this.sql.exec(scopeUpdateProbe(SUBJECT_ERASURE_CLAIM_SQL), ...subjectErasureClaimParams(tenantId, scopeId, fence)).toArray().length > 0;
+        if (!held) return false;
+        const { vertical } = this.sql.exec('SELECT vertical FROM scopes WHERE scope_id = ?', scopeId).one() as { vertical: string | null };
+        return this.scopeFirst<boolean>(tenantId, { kind: 'claimErasure', scopeId, fence, vertical });
+      });
+    }
     return this.sql.exec(SUBJECT_ERASURE_CLAIM_SQL, ...subjectErasureClaimParams(tenantId, scopeId, fence)).rowsWritten > 0;
   }
 
@@ -6079,28 +7419,19 @@ export class ControlPlaneDO extends DurableObject {
   ): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'> {
     if (!scriptRef || !moveId) return 'invalid';
     const dueAt = Date.now() + leaseMs;
-    if (this.insertPendingScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, role, loadStamp, dueAt)) {
-      await this.handOverScopeCopy(tenantId, scopeId, dueAt);
-      return 'recorded';
+    const key = { scopeId, scriptRef, moveId };
+    let recorded: CopyRecorded;
+    if (this.copiesCutOver(tenantId)) {
+      recorded = await this.copyFirst<CopyRecorded>(tenantId, { kind: 'record', key, role, loadStamp, dueAt });
+    } else {
+      // K-68 step 3e: the entry is fenced on the scope's reap claim, read from this copy; a cut-over tenant's
+      // is first brought level with its object.
+      if (this.directoryCutover && this.scopesCutOver(tenantId)) await this.directoryCutover.catchUpScopes(tenantId);
+      recorded = recordScopeCopyIn(this.copyStore(), tenantId, key, role, loadStamp, dueAt);
     }
-    const scope = this.sql.exec('SELECT reap_claimed_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
-      .toArray()[0] as { reap_claimed_at: string | null } | undefined;
-    if (!scope) return 'missing';
-    if (scope.reap_claimed_at !== null) return 'reaping';
-    return 'recorded'; // idempotent retry of this move
-  }
-
-  private insertPendingScopeScriptCopy(
-    tenantId: string, scopeId: string, scriptRef: string, moveId: string,
-    role: ScopeCopyRole | null, loadStamp: string | null, dueAt: number,
-  ): boolean {
-    return this.sql.exec(
-      `INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, role, load_stamp, lease_until)
-       SELECT tenant_id, scope_id, ?, ?, 'pending', ?, ?, ? FROM scopes
-       WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
-       ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`,
-      scriptRef, moveId, role, loadStamp, new Date(dueAt).toISOString(), tenantId, scopeId,
-    ).rowsWritten > 0;
+    if (recorded !== 'written') return recorded;
+    await this.handOverScopeCopy(tenantId, dueAt);
+    return 'recorded';
   }
 
   /**
@@ -6108,82 +7439,116 @@ export class ControlPlaneDO extends DurableObject {
    * carries the erasure epoch read here, which the backfill orders erasures by, so an entry with no
    * row (an audit write lost after the insert) would let a later run compare against an older epoch.
    */
-  backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntryInput): ScopeCopyBackfillResult {
-    return this.ctx.storage.transactionSync(() => {
-      const written = this.sql.exec(COPY_BACKFILL_SQL, ...copyBackfillParams(tenantId, scopeId, scriptRef)).rowsWritten > 0;
-      const scope = this.sql.exec(COPY_BACKFILL_SCOPE_SQL, tenantId, scopeId).toArray()[0] as CopyBackfillScopeRow | undefined;
-      if (!written) return copyBackfillRefusal(scope);
-      this.recordAdmin({ ...audit, before: { erasureEpoch: scope!.erasure_epoch } });
-      return 'recorded';
-    });
+  backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntryInput): ScopeCopyBackfillResult | Promise<ScopeCopyBackfillResult> {
+    if (this.copiesCutOver(tenantId)) return this.copyFirst<ScopeCopyBackfillResult>(tenantId, { kind: 'backfill', scopeId, scriptRef, audit: entryOf(audit) });
+    // K-68 step 3e: fenced on the scope's reap claim and erasure epoch, read from this copy.
+    this.refuseWhileScopesBehind(tenantId);
+    return this.ctx.storage.transactionSync(() => backfillScopeCopyIn(this.copyStore(), tenantId, scopeId, scriptRef, entryOf(audit)));
   }
 
   /** #2450: renew every entry of a move at once, or none (`COPY_MOVE_RENEW_SQL`). */
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs: number = SCOPE_COPY_LEASE_MS):
-    { renewedAt: number; leaseUntil: string } | null {
+    { renewedAt: number; leaseUntil: string } | null | Promise<{ renewedAt: number; leaseUntil: string } | null> {
     const renewedAt = Date.now();
     const leaseUntil = new Date(renewedAt + leaseMs).toISOString();
-    const renewed = this.sql.exec(COPY_MOVE_RENEW_SQL,
-      ...copyMoveRenewParams(tenantId, scopeId, moveId, leaseUntil, new Date(renewedAt).toISOString())).rowsWritten > 0;
-    return renewed ? { renewedAt, leaseUntil } : null;
+    const answer = (renewed: boolean) => (renewed ? { renewedAt, leaseUntil } : null);
+    const now = new Date(renewedAt).toISOString();
+    if (this.copiesCutOver(tenantId)) return this.copyFirst<boolean>(tenantId, { kind: 'renew', scopeId, moveId, leaseUntil, now }).then(answer);
+    return answer(renewScopeCopyIn(this.copyStore(), tenantId, scopeId, moveId, leaseUntil, now));
   }
 
-  claimExpiredScopeScriptCopies(input: { now: string; leaseUntil: string; owner: string; limit: number; tenantId?: string; scopeId?: string }): ScopeScriptCopyRow[] {
-    const query = expiredScopeCopiesQuery(input, assertRowLimit('limit', input.limit));
-    return this.ctx.storage.transactionSync(() => {
-      const due = this.sql.exec(query.sql, ...query.params).toArray() as
-        { tenant_id: string; scope_id: string; script_ref: string; move_id: string }[];
+  claimExpiredScopeScriptCopies(input: CopyClaimInput): ScopeScriptCopyRow[] | Promise<ScopeScriptCopyRow[]> {
+    const limit = assertRowLimit('limit', input.limit);
+    const here = (tenantId: string | undefined, max: number) => this.ctx.storage.transactionSync(() =>
+      claimExpiredScopeCopiesIn(this.copyStore(), { ...input, limit: max, ...(tenantId === undefined ? {} : { tenantId }) }));
+    const { now, leaseUntil, owner } = input;
+    const first = (tenantId: string, max: number) =>
+      this.copyFirst<ScopeScriptCopyRow[]>(tenantId, { kind: 'claim', now, leaseUntil, owner, limit: max, scopeId: input.scopeId ?? null });
+    if (input.tenantId !== undefined) return this.copiesCutOver(input.tenantId) ? first(input.tenantId, limit) : here(input.tenantId, limit);
+    // The fleet's claim: a cut-over tenant's is its object's to make, so the tenants due are claimed one by one.
+    // Each tenant's claim commits on its own, so one that fails (its object unreachable or mid-flip, or its
+    // scopes not caught up) is logged and skipped: the rows already claimed still reach the caller, which
+    // holds their leases, and the tenants after it are still claimed. Its own rows wait for the next pass.
+    const query = expiredScopeCopiesQuery(input, limit);
+    const due = [...new Set((this.sql.exec(query.sql, ...query.params).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id))];
+    if (!due.some((t) => this.copiesCutOver(t))) return here(undefined, limit);
+    return (async () => {
       const claimed: ScopeScriptCopyRow[] = [];
-      for (const r of due) {
-        if (this.sql.exec(COPY_CLAIM_SQL, input.owner, input.leaseUntil,
-          r.tenant_id, r.scope_id, r.script_ref, r.move_id, input.now).rowsWritten === 0) continue;
-        claimed.push(this.sql.exec(
-          `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies
-           WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?`,
-          r.tenant_id, r.scope_id, r.script_ref, r.move_id,
-        ).one() as unknown as ScopeScriptCopyRow);
+      for (const t of due) {
+        if (claimed.length >= limit) break;
+        if (!this.copiesCutOver(t)) {
+          claimed.push(...here(t, limit - claimed.length));
+          continue;
+        }
+        try {
+          claimed.push(...(await first(t, limit - claimed.length)));
+        } catch (err) {
+          console.error('directory: a cut-over tenant’s expired copies could not be claimed; skipped this pass', { tenantId: t, err });
+        }
       }
       return claimed;
-    });
+    })();
   }
 
   /** `HostAdmin.markScopeStoresFenced`: read and written in one synchronous step, so an unarchive is before or after. */
   markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit?: AdminEntryInput,
     deadlines?: { archivedBy?: string; deletingBy?: string },
-  ): void {
-    const scope = this.sql.exec('SELECT status, archived_at, stores_fenced_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
-      .toArray()[0] as { status: string; archived_at: string | null; stores_fenced_at: string | null } | undefined;
-    if (!scope) throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    if (scope.stores_fenced_at !== null) return;
-    if (scope.status !== 'archived') {
-      throw substratError('conflict', `scope ${scopeId} is ${scope.status}, not archived, so its stores are not fenced`);
+  ): void | Promise<void> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, async () => {
+        // K-68 step 3f: the tenant's status as its object holds it, where its row is its object's.
+        const refusal = this.storesFenceTenantRefusal(tenantId, scopeId, whileTenantDeleting, deadlines?.deletingBy, await this.tenantJudged(tenantId));
+        await this.scopeFirst<boolean>(tenantId, {
+          kind: 'fenceStores', scopeId, archivedBy: deadlines?.archivedBy ?? null,
+          tenantRefusal: refusal ? toWireFailure(refusal) : null, audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
+        });
+      });
     }
-    if (deadlines?.archivedBy !== undefined && (scope.archived_at === null || scope.archived_at > deadlines.archivedBy)) {
-      throw substratError('conflict', `scope ${scopeId} has not passed its archive retention`);
-    }
-    if (whileTenantDeleting || deadlines?.deletingBy !== undefined) {
-      const tenant = this.readTenant(tenantId);
-      if (tenant?.status !== 'deleting') {
-        throw substratError('conflict', `tenant ${tenantId} is no longer deleting, so the stores of scope ${scopeId} are not fenced`);
-      }
-      if (deadlines?.deletingBy !== undefined && (tenant.deletingAt === null || tenant.deletingAt > deadlines.deletingBy)) {
-        throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
-      }
-    }
-    this.writeAndAudit(() => this.sql.exec(
-      `UPDATE scopes SET stores_fenced_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE tenant_id = ? AND scope_id = ?`,
-      tenantId, scopeId,
-    ).rowsWritten > 0, audit && { ...audit, before: { storesFencedAt: null } });
+    const refusal = this.storesFenceTenantRefusal(tenantId, scopeId, whileTenantDeleting, deadlines?.deletingBy);
+    this.writeAndAudit(() => fenceScopeStoresIn(this.scopeStore(), tenantId, scopeId, deadlines?.archivedBy, refusal, null),
+      audit && { ...audit, before: { storesFencedAt: null } });
   }
 
-  scopeStoresFencedAt(tenantId: string, scopeId: string): string | null {
+  /** The tenant's half of a stores fence: still deleting, and past its grace when one is named. Raised after the scope's own. */
+  private storesFenceTenantRefusal(
+    tenantId: string, scopeId: string, whileTenantDeleting: boolean, deletingBy: string | undefined,
+    tenant: Tenant | undefined = this.readTenant(tenantId),
+  ): Error | null {
+    if (!whileTenantDeleting && deletingBy === undefined) return null;
+    if (tenant?.status !== 'deleting') {
+      return substratError('conflict', `tenant ${tenantId} is no longer deleting, so the stores of scope ${scopeId} are not fenced`);
+    }
+    if (deletingBy !== undefined && (tenant.deletingAt === null || tenant.deletingAt > deletingBy)) {
+      return substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
+    }
+    return null;
+  }
+
+  scopeStoresFencedAt(tenantId: string, scopeId: string): string | null | Promise<string | null> {
+    // K-68 step 3f: a cut-over tenant's scopes are read in its object.
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeRead<(ScopeRow & { stores_fenced_at?: string | null }) | null>(tenantId, { kind: 'scope', scopeId })
+        .then((r) => r?.stores_fenced_at ?? null);
+    }
     const scope = this.sql.exec('SELECT stores_fenced_at FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
       .toArray()[0] as { stores_fenced_at: string | null } | undefined;
     return scope?.stores_fenced_at ?? null;
   }
 
   /** #3314: `expiredBy` claims only while the expiry is set and due, in the claim's own write. */
-  beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string): 'claimed' | 'pending' | 'missing' | 'not-due' {
+  beginScopeScriptReap(tenantId: string, scopeId: string, expiredBy?: string): ReapClaim | Promise<ReapClaim> {
+    if (this.scopesCutOver(tenantId)) {
+      // K-68 step 3e: the copy ledger is read here, in the same exclusive step as the object's claim.
+      return this.scopeStep(tenantId, async () => {
+        // K-68 step 3f: in the tenant's object where its copy ledger is.
+        const copiesPending = this.copiesCutOver(tenantId)
+          ? (await this.copyRead<ScopeScriptCopyRow[]>(tenantId, { kind: 'copies', filter: { tenantId, scopeId, state: 'pending', limit: 1 } })).length > 0
+          : this.sql.exec(
+            `SELECT 1 FROM scope_script_copies WHERE tenant_id = ? AND scope_id = ? AND state = 'pending' LIMIT 1`, tenantId, scopeId,
+          ).toArray().length > 0;
+        return this.scopeFirst<ReapClaim>(tenantId, { kind: 'claimReap', scopeId, expiredBy: expiredBy ?? null, copiesPending });
+      });
+    }
     const written = this.sql.exec(
       `UPDATE scopes SET reap_claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
        WHERE tenant_id = ? AND scope_id = ? AND reap_claimed_at IS NULL
@@ -6206,48 +7571,29 @@ export class ControlPlaneDO extends DurableObject {
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
     loadStamp: string | null, revision: string | null, claimedBy?: string,
   ): Promise<boolean> {
-    const written = this.settleScopeScriptCopyRow(tenantId, scopeId, scriptRef, moveId, state, loadStamp, revision, claimedBy);
+    const key = { scopeId, scriptRef, moveId };
+    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null };
+    const written = this.copiesCutOver(tenantId)
+      ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
+      : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));
     if (written && state === 'eligible') {
-      await this.handOverScopeCopy(tenantId, scopeId, Date.now());
+      await this.handOverScopeCopy(tenantId, Date.now());
     }
     return written;
   }
 
-  private settleScopeScriptCopyRow(
-    tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
-    loadStamp: string | null, revision: string | null, claimedBy?: string,
-  ): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      const settled = this.sql.exec(
-        `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
-           last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-         WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
-           AND (state <> 'done' OR ? = 'done')
-           ${claimedBy === undefined ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
-        state, loadStamp, revision, tenantId, scopeId, scriptRef, moveId, state,
-        ...(claimedBy === undefined ? [] : [claimedBy]),
-      ).rowsWritten > 0;
-      if (settled && state === 'done') this.sql.exec(COPY_BACKFILL_SUPERSEDE_SQL, tenantId, scopeId);
-      return settled;
-    });
+  touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): void | Promise<void> {
+    const key = { scopeId, scriptRef, moveId };
+    if (this.copiesCutOver(tenantId)) return this.copyFirst<null>(tenantId, { kind: 'touch', key }).then(() => undefined);
+    touchScopeCopyIn(this.copyStore(), tenantId, key);
   }
 
-  touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): void {
-    this.sql.exec(
-      `UPDATE scope_script_copies SET last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-       WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ? AND state = 'eligible'`,
-      tenantId, scopeId, scriptRef, moveId,
-    );
+  nextScopeCopyDue(tenantId: string, now: string, scopeId?: string): string | null | Promise<string | null> {
+    if (this.copiesCutOver(tenantId)) return this.copyRead(tenantId, { kind: 'nextDue', now, scopeId: scopeId ?? null });
+    return nextScopeCopyDueIn(this.sql, tenantId, now, scopeId);
   }
 
-  nextScopeCopyDue(tenantId: string, now: string, scopeId?: string): string | null {
-    return this.sql.exec<{ dueAt: string | null }>(
-      `SELECT MIN(CASE WHEN state = 'eligible' THEN ? ELSE COALESCE(lease_until, ?) END) AS dueAt
-       FROM scope_script_copies WHERE tenant_id = ? AND state IN ('eligible', 'pending')${scopeId === undefined ? '' : ' AND scope_id = ?'}`,
-      now, now, tenantId, ...(scopeId === undefined ? [] : [scopeId]),
-    ).one().dueAt;
-  }
-
+  /** Which tenants have a copy due, from this copy; each one's own rows are its object's where it is cut over. */
   listDueScopeCopyTenants(input: { after: string; by: string; now: string; limit: number }): { tenantId: string; dueAt: string }[] {
     return this.sql.exec<{ tenantId: string; dueAt: string }>(
       `SELECT tenant_id AS tenantId,
@@ -6260,24 +7606,16 @@ export class ControlPlaneDO extends DurableObject {
     ).toArray();
   }
 
+  private copyRead<T>(tenantId: string, q: CopyRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'copyRead', q });
+  }
+
+  /** The fleet's list, from this copy; one tenant's, when cut over, from its object. */
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
-    after?: { scriptRef: string; moveId: string } }): ScopeScriptCopyRow[] {
-    const where: string[] = [];
-    const args: (string | number)[] = [];
-    if (filter.tenantId) { where.push('tenant_id = ?'); args.push(filter.tenantId); }
-    if (filter.scopeId) { where.push('scope_id = ?'); args.push(filter.scopeId); }
-    if (filter.state) { where.push('state = ?'); args.push(filter.state); }
-    if (filter.after) {
-      if (!filter.tenantId || !filter.scopeId) throw substratError('validation_failed', 'copy cursor requires tenant and scope');
-      where.push('(script_ref > ? OR (script_ref = ? AND move_id > ?))');
-      args.push(filter.after.scriptRef, filter.after.scriptRef, filter.after.moveId);
-    }
-    const limit = assertRowLimit('limit', filter.limit ?? 100);
-    const order = filter.scopeId ? 'script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
-    return this.sql.exec(
-      `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-       ORDER BY ${order} LIMIT ?`, ...args, limit,
-    ).toArray() as unknown as ScopeScriptCopyRow[];
+    after?: { scriptRef: string; moveId: string } }): ScopeScriptCopyRow[] | Promise<ScopeScriptCopyRow[]> {
+    const bounded = { ...filter, limit: assertRowLimit('limit', filter.limit ?? 100) };
+    if (filter.tenantId && this.copiesCutOver(filter.tenantId)) return this.copyRead(filter.tenantId, { kind: 'copies', filter: bounded });
+    return listScopeCopiesIn(this.sql, bounded);
   }
 
   /**
@@ -6288,17 +7626,30 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput): void {
+    audit?: AdminEntryInput, contracts?: string[]): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
-    if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
     // #2185: in the same write, the version whose retirements finished — this receipt's, or none.
     // #2184: and the binding shapes it reported bound, paired with this receipt's version.
-    this.writeAndAudit(() => this.sql.exec(
-      'UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ? WHERE scope_id = ?',
-      versionId, versionId !== null && retirementsFinished === true ? versionId : null, boundShapesColumn(versionId, boundShapes), scopeId,
-    ).rowsWritten > 0, audit);
+    // App contracts step 5b: and the contract bindings it delivered, which the sweep compares with the rows now.
+    // A receipt cleared by its caller (a restore, a rewind) is new work: the scope's data was replaced.
+    // Judged on the argument as passed, since an owed switch clears a run's own receipt below.
+    const receipt = versionId !== null;
+    const cut = this.scopeCutOverTenant(scopeId, 'markScopeProvisioned', audit?.tenantId);
+    if (cut !== null) {
+      // K-68 step 3e: the owed mark is read here, in the same exclusive step as the object's write.
+      return this.armingReconcile(this.scopeStep(cut, () => {
+        const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
+        return this.scopeFirst<boolean>(cut, {
+          kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
+          audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
+        });
+      }).then(() => undefined), scopeId, { receipt });
+    }
+    if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts), audit);
+    return this.armingReconcile(undefined, scopeId, { receipt });
   }
 
   /**
@@ -6308,33 +7659,26 @@ export class ControlPlaneDO extends DurableObject {
    * #2555: with `onlyWhile`, only a scope still in that status is removed, judged in the same unit,
    * so a scope another call activated in between keeps its row; answers whether it was removed.
    */
-  deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning'): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      if (onlyWhile) {
-        const row = this.sql.exec('SELECT status FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as { status: string } | undefined;
-        if (row?.status !== onlyWhile) return false;
-      }
-      this.sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE target_scope_id = ?', scopeId);
-      this.sql.exec('DELETE FROM hostnames WHERE scope_id = ?', scopeId);
-      forgetSwitchesOf(this.kernelSql, scopeId);
-      this.forgetLifecycleDeliveries('scope_id = ?', scopeId);
-      forgetScopeStorage(doRedactionSql(this.sql), scopeId);
-      this.sql.exec('DELETE FROM scopes WHERE scope_id = ?', scopeId);
-      return true;
-    });
+  deleteScopeDirectory(scopeId: string, onlyWhile?: 'provisioning', tenantId?: string): boolean | Promise<boolean> {
+    const cut = this.scopeCutOverTenant(scopeId, 'deleteScopeDirectory', tenantId);
+    if (cut !== null) {
+      return this.scopeStep(cut, () => this.scopeFirst<boolean>(cut, { kind: 'delete', scopeId, onlyWhile: onlyWhile ?? null, hostnames: this.hostnamesCutOver(cut), ...ownedOnWire(this.besideScope(cut)) }));
+    }
+    return this.ctx.storage.transactionSync(() => deleteScopeIn(this.scopeStore(), scopeId, onlyWhile));
   }
 
-  /**
-   * #1713 / #2016: drop the delivery bookkeeping of scopes that will never be delivered to again —
-   * what each deployment acknowledged (`scope_lifecycle_receipts`) and when the heal last asked it
-   * for its tenant record (`scope_tenant_asks`). A hard-deleted fork's rows would otherwise outlive
-   * it, and every preview created and deleted would grow both tables, and every directory dump, for
-   * good. A reaped scope keeps its tombstone row but leaves every delivery walk, so its go too.
-   */
-  private forgetLifecycleDeliveries(where: string, ...params: string[]): void {
-    for (const table of ['scope_lifecycle_receipts', 'scope_tenant_asks', 'scope_lifecycle_failures']) {
-      this.sql.exec(`DELETE FROM ${table} WHERE ${where}`, ...params);
-    }
+  /** What this directory holds of a removed fork (`scopeDeleted`): its peer and hostname bindings, switch records, deliveries and storage window. */
+  private scopeDeletionSides(scopeId: string, own: OwnedBeside): void {
+    if (!own.peers) invalidatePeerBindingsIn({ sql: this.sql }, scopeId);
+    this.sql.exec('DELETE FROM hostnames WHERE scope_id = ?', scopeId);
+    // These and (#1713) its deliveries and its transitions' count: the object removed them itself when they are its own.
+    if (!own.switches) forgetSwitchesIn({ sql: this.sql }, scopeId);
+    if (!own.lifecycle) forgetScopeLifecycleIn(this.lifecycleStore, scopeId);
+    // #4128: a removed scope's object id is never read again, so its failed attempts go with its storage
+    // window. Kept, the row outlives the scope it is routed to its tenant through, and reads as extra in
+    // the tenant's object.
+    if (!own.storage) forgetScopeStorageIn({ sql: this.sql }, scopeId);
+    this.sql.exec('DELETE FROM scope_sign_in_holds WHERE scope_id = ?', scopeId);
   }
 
   readChannel(verticalSlug: string, channel: string): ChannelRow | undefined {
@@ -6704,16 +8048,30 @@ export class ControlPlaneDO extends DurableObject {
    * definition shared with the SQLite adapter, never a second `GROUP BY` in a second
    * dialect.
    *
-   * One cut-over tenant's entitlements are read from its object (K-68 step 3e). The fleet's are read
+   * One cut-over tenant's entitlements and storage are read from its object (K-68 step 3e). The fleet's are read
    * here: a cut-over tenant's copy is the fallback, behind the object only by a write still owed.
    */
   meterRows(tenantId?: string): MeterRows | Promise<MeterRows> {
     const rows = this.meterRowsHere(tenantId);
     if (!tenantId || !this.entitlementsCutOver(tenantId)) return rows;
-    return this.directoryCutover!.tupleRead<EntitlementRow[]>(tenantId, { kind: 'entitlements' }).then((held) => ({
+    return this.meterRowsOf(tenantId, rows);
+  }
+
+  private async meterRowsOf(tenantId: string, rows: MeterRows): Promise<MeterRows> {
+    const [held, storage, tenant, scopes] = await Promise.all([
+      this.directoryCutover!.tupleRead<EntitlementRow[]>(tenantId, { kind: 'entitlements' }),
+      this.storageCutOver(tenantId) ? this.storageRead<StorageMeterRows>(tenantId, { kind: 'meter' }) : null,
+      // K-68 step 3f: its own row and its scopes from its object too, where they are its object's.
+      this.tenantRowCutOver(tenantId) ? this.tenantRowRead(tenantId) : undefined,
+      this.scopesCutOver(tenantId) ? this.scopeRead<ScopeRow[]>(tenantId, { kind: 'scopes', filter: { tenantId } }) : null,
+    ]);
+    return {
       ...rows,
+      ...(tenant !== undefined ? { tenants: tenant ? [{ tenant_id: tenant.tenant_id, slug: tenant.slug, status: tenant.status }] : [] } : {}),
+      ...(scopes ? { scopes: scopes.map((s) => ({ tenant_id: tenantId, status: s.status, archived_from_status: s.archived_from_status ?? null })) } : {}),
       entitlements: held.map((e) => ({ tenant_id: tenantId, entitlement_key: e.entitlement_key, plan: e.plan, expires_at: e.expires_at })),
-    }));
+      ...storage,
+    };
   }
 
   private meterRowsHere(tenantId?: string): MeterRows {
@@ -6735,23 +8093,68 @@ export class ControlPlaneDO extends DurableObject {
         expires_at: string | null;
       }[],
       // #1524: the stored gauge's latest sample per non-reaped scope. A directory read only.
-      storage: listScopeStorageRows(doRedactionSql(this.sql), { tenantId: tenantId as TenantId | undefined, latest: true }),
-      storageAttempts: listScopeStorageAttemptRows(doRedactionSql(this.sql), tenantId as TenantId | undefined),
-      storeStorage: listScopeStoreStorageRows(doRedactionSql(this.sql), tenantId as TenantId | undefined),
-      attachmentStorage: listScopeAttachmentStorageRows(doRedactionSql(this.sql), tenantId as TenantId | undefined),
+      ...storageMeterRowsIn(this.sql, tenantId),
     };
   }
 
-  readTenantStorageGauge(tenantId: TenantId, limit: number) {
+  // -- K-68 step 3e, the seventeenth family: what its scopes take up (`directory-tenant-storage.ts`) ----
+  // A cut-over tenant's storage windows and object ids are read from and first written to its own object.
+  // The fleet's reads (which scope is due a reading, an object id) are of this directory's copy.
+
+  /** Whether the tenant's storage windows and object ids are its object's. */
+  private storageCutOver(tenantId: string | undefined): tenantId is string {
+    return tenantId !== undefined && (this.directoryCutover?.cutOverFor(tenantId, SCOPE_STORAGE) ?? false);
+  }
+
+  private storageFirst(tenantId: string, op: StorageOp, carried?: CarriedWrite[]): Promise<number> {
+    return this.directoryCutover!.tupleWrite<StorageOpResult>(tenantId, { kind: 'storage', op }, carried).then((r) => r.stored);
+  }
+
+  private storageRead<T>(tenantId: string, q: StorageRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'storageRead', q });
+  }
+
+  readTenantStorageGauge(tenantId: TenantId, limit: number): TenantStorageGauge | Promise<TenantStorageGauge> {
+    assertRowLimit('limit', limit);
+    if (this.storageCutOver(tenantId)) return this.storageRead(tenantId, { kind: 'gauge', limit });
     return readBoundedTenantStorageGauge(doRedactionSql(this.sql), tenantId, limit);
   }
 
   // -- the stored storage gauge (#1524) — kernel `storage-gauge.ts` --------------
-  recordScopeStorage(readings: readonly ScopeStorageReadingInput[]): { recorded: number } {
-    return { recorded: this.ctx.storage.transactionSync(() => recordScopeStorageRows(doRedactionSql(this.sql), readings)) };
+  recordScopeStorage(readings: readonly ScopeStorageReadingInput[]): { recorded: number } | Promise<{ recorded: number }> {
+    const elsewhere = new Map<string, ScopeStorageReadingInput[]>();
+    const here = readings.filter((reading) => {
+      if (!this.storageCutOver(reading.tenantId)) return true;
+      elsewhere.set(reading.tenantId, [...(elsewhere.get(reading.tenantId) ?? []), reading]);
+      return false;
+    });
+    const recorded = this.ctx.storage.transactionSync(() => recordScopeStorageRows(doRedactionSql(this.sql), here));
+    if (elsewhere.size === 0) return { recorded };
+    return this.recordStorageElsewhere(elsewhere).then((held) => ({ recorded: recorded + held }));
   }
 
-  listScopeStorage(filter?: ScopeStorageFilter): ScopeStorageSample[] {
+  /** Each tenant's readings, in its object. One that does not answer loses its readings alone: its scopes stay due. */
+  private async recordStorageElsewhere(byTenant: ReadonlyMap<string, ScopeStorageReadingInput[]>): Promise<number> {
+    let recorded = 0;
+    for (const [tenantId, readings] of byTenant) {
+      // Asked again for each: a tenant cut back while an earlier one was awaited is written here, where the
+      // row's own `read_at` guard judges its readings against the newest it holds.
+      if (!this.storageCutOver(tenantId)) {
+        recorded += this.ctx.storage.transactionSync(() => recordScopeStorageRows(doRedactionSql(this.sql), readings));
+        continue;
+      }
+      try {
+        recorded += await this.storageFirst(tenantId, { kind: 'readings', readings });
+      } catch (err) {
+        console.error(`storage: ${tenantId}'s directory object did not record its readings; its scopes are read again`, err);
+      }
+    }
+    return recorded;
+  }
+
+  listScopeStorage(filter?: ScopeStorageFilter): ScopeStorageSample[] | Promise<ScopeStorageSample[]> {
+    if (filter?.limit !== undefined) assertRowLimit('limit', filter.limit);
+    if (this.storageCutOver(filter?.tenantId)) return this.storageRead(filter!.tenantId!, { kind: 'samples', filter: filter! });
     return listScopeStorageRows(doRedactionSql(this.sql), filter);
   }
 
@@ -6759,8 +8162,14 @@ export class ControlPlaneDO extends DurableObject {
     return listScopeStorageAttemptRows(doRedactionSql(this.sql));
   }
 
-  pruneScopeStorage(limit: number): number {
-    return pruneScopeStorageRows(doRedactionSql(this.sql), Date.now(), limit);
+  pruneScopeStorage(limit: number): number | Promise<number> {
+    const now = Date.now();
+    let pruned = pruneScopeStorageRows(doRedactionSql(this.sql), now, limit, this.hereOnly);
+    const due = this.expiredElsewhere('storage', STORAGE_DAYS.map((table) => ({ table, where: 'day < ?', params: [storageRetentionHorizon(now)] })));
+    if (due.length === 0) return pruned;
+    return this.pruneElsewhere(due, (tenantId) => this.storageFirst(tenantId, { kind: 'prune', limit }), (gone) => {
+      pruned += gone;
+    }).then(() => pruned);
   }
 
   // -- the daily request rollup (#2501) — kernel `request-rollup.ts` -------------
@@ -6820,7 +8229,11 @@ export class ControlPlaneDO extends DurableObject {
     return scopeObjectsDueRows(doRedactionSql(this.sql), { nowMs: Date.now(), ...input });
   }
 
-  recordScopeObject(input: ScopeObjectReadInput): void {
+  recordScopeObject(input: ScopeObjectReadInput): void | Promise<void> {
+    // The cost days the id attributes are this directory's, and ride the object's write.
+    if (this.storageCutOver(input.tenantId)) {
+      return this.storageFirst(input.tenantId, { kind: 'objectId', input }, [{ kind: 'scopeObjectRecorded', input }]).then(() => undefined);
+    }
     this.ctx.storage.transactionSync(() => recordScopeObjectRow(doRedactionSql(this.sql), input));
   }
 
@@ -6921,7 +8334,7 @@ export class ControlPlaneDO extends DurableObject {
   identityMemberships(
     provider: string,
     externalId: string,
-    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string },
+    access: { id: string; actor: string; onBehalfOf: OnBehalfOf | null; at: string; publish?: boolean },
   ): {
     topology: string | null;
     memberships: {
@@ -6930,40 +8343,9 @@ export class ControlPlaneDO extends DurableObject {
       scope: { id: string; vertical: string | null; status: string } | null;
     }[];
   } {
-    const topology = this.readPool(provider)?.topology ?? null;
+    // One read, shared with the read model's login entry (K-68), so KV and this answer cannot differ.
+    const { topology, memberships } = readIdentityMemberships(this.sql, provider, externalId);
     if (topology !== 'central') return { topology, memberships: [] };
-    const rows = this.sql
-      .exec(
-        `SELECT i.tenant_id, i.principal_id, s.scope_id, s.vertical, s.status AS scope_status
-           FROM _substrat_identities i
-           LEFT JOIN scopes s ON s.scope_id = i.scope_id AND s.tenant_id = i.tenant_id
-          WHERE i.provider = ? AND i.external_id = ?
-          ORDER BY i.tenant_id`,
-        provider,
-        externalId,
-      )
-      .toArray() as unknown as {
-      tenant_id: string;
-      principal_id: string;
-      scope_id: string | null;
-      vertical: string | null;
-      scope_status: string | null;
-    }[];
-    const memberships = rows.flatMap((r) => {
-      // A link whose tenant row is gone names nothing a caller could land in.
-      const tenant = this.readTenant(r.tenant_id);
-      if (!tenant) return [];
-      return [
-        {
-          tenant,
-          principal: r.principal_id,
-          scope:
-            r.scope_id === null
-              ? null
-              : { id: r.scope_id, vertical: r.vertical, status: r.scope_status ?? 'active' },
-        },
-      ];
-    });
     this.recordAccess({
       id: access.id,
       actor: access.actor,
@@ -6975,6 +8357,16 @@ export class ControlPlaneDO extends DurableObject {
       onBehalfOf: access.onBehalfOf,
       at: access.at,
     });
+    // K-68: a caller that reads this login's teams from KV next time asks for them to be published.
+    // Optional, as `readRoute`'s: a fill that cannot be queued must not fail a read that succeeded,
+    // and the next read asks again.
+    if (access.publish === true) {
+      try {
+        this.routePublisher?.requestLoginPublish(provider, externalId);
+      } catch (err) {
+        console.error('route read model: could not queue a login for publishing', err);
+      }
+    }
     return { topology, memberships };
   }
 
@@ -6993,98 +8385,98 @@ export class ControlPlaneDO extends DurableObject {
   // arrives already sealed and leaves still sealed. This DO has never seen a
   // plaintext credential and cannot.
 
-  insertConnection(row: {
-    id: string;
-    tenantId: string;
-    vertical: string;
-    provider: string;
-    label: string;
-    externalAccountRef: string | null;
-    scopes: string;
-    expiresAt: string | null;
-    createdBy: string;
-    createdAt: string;
-    keyId: string;
-    ciphertext: string;
-    ownerScopeId: string | null;
-  }, audit?: AdminEntryInput): void {
-    this.writeAndAudit(() => {
-    // Live-uniqueness is per ACCOUNT and OWNER (COALESCEd like the index): a provider
-    // without account refs stays a singleton; a multi-namespace provider may
-    // hold one live connection per external account; a scope's own connection (#2732)
-    // is keyed apart from the tenant's.
-    const live = this.sql
-      .exec(
-        `SELECT id FROM _substrat_connections
-         WHERE tenant_id = ? AND vertical = ? AND provider = ?
-           AND COALESCE(external_account_ref, '') = COALESCE(?, '')
-           AND COALESCE(owner_scope_id, '') = COALESCE(?, '') AND revoked_at IS NULL`,
-        row.tenantId,
-        row.vertical,
-        row.provider,
-        row.externalAccountRef,
-        row.ownerScopeId,
-      )
-      .toArray()[0] as unknown as { id: string } | undefined;
-    if (live) {
-      const account = row.externalAccountRef ? ` under account '${row.externalAccountRef}'` : '';
-      const owner = row.ownerScopeId ? ` owned by scope ${row.ownerScopeId}` : '';
-      throw new Error(
-        `tenant ${row.tenantId} already has a live '${row.provider}' connection ` +
-          `for vertical '${row.vertical}'${account}${owner} — revoke it before connecting another`,
-      );
+  // K-68 step 3e (the seventh family): a tenant whose flip froze a connection's record, sealed
+  // credential, sealing keys and connector state in reads them from, and writes them first in, its own
+  // object, with the same units (`directory-tenant-connections.ts`). They are addressed by connection id,
+  // so the dispatch first routes the id to its tenant (`connectionTenantIn`). A connection's grants are the
+  // eighth family (`grantsCutOver`), keyed by (connection, permission, target) in both stores. For a tenant
+  // flipped before it they stay here: a revocation's cascade to them rides the object's write
+  // (`CarriedWrite`'s `connectionRevoked`).
+
+  /** Whether the tenant's connections are read from, and first written to, its own object (the seventh family). */
+  private connectionsCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, CONNECTIONS) ?? false;
+  }
+
+  /**
+   * Whether the tenant's connection grants are its object's (the eighth family). A flip freezes every
+   * family of its build, so a tenant with its grants in has its connections and tuples in too.
+   */
+  private grantsCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, CONNECTION_GRANTS) ?? false;
+  }
+
+  /**
+   * The cut-over tenant connection `id` is routed to, or null when its tenant's connections are read here.
+   *
+   * K-68: a caller that names the connection's tenant (`named`) is held to it. A connection's tenant never
+   * changes, so a name that disagrees with the directory's copy is a caller's bug and is refused before
+   * anything is read or written, whichever store holds the connection. That is what lets 3f route by the
+   * name and drop the lookup: until then the name is checked, and a call that names none is logged once
+   * per method in this instance, so the callers left to convert can be found.
+   */
+  private connectionCutOverTenant(id: string, named?: string, method?: string): string | null {
+    if (named !== undefined) {
+      const held = this.sql.exec<{ tenant_id: string }>('SELECT tenant_id FROM _substrat_connections WHERE id = ?', id).toArray()[0]?.tenant_id
+        ?? (this.directoryCutover ? connectionTenantIn(this.sql, id) : null);
+      if (held !== null && held !== named) throw new Error(`connection ${id} does not belong to tenant ${named}`);
+    } else if (method !== undefined && !this.unnamedConnectionCalls.has(method)) {
+      this.unnamedConnectionCalls.add(method);
+      console.warn(JSON.stringify({ msg: 'directory: a connection call named no tenant', method }));
     }
-    this.sql.exec(
-      `INSERT INTO _substrat_connections
-         (id, tenant_id, vertical, provider, label, status, external_account_ref,
-          scopes, expires_at, last_ok_at, last_error, last_error_at,
-          created_by, created_at, revoked_at, owner_scope_id)
-       VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL, ?)`,
-      row.id,
-      row.tenantId,
-      row.vertical,
-      row.provider,
-      row.label,
-      row.externalAccountRef,
-      row.scopes,
-      row.expiresAt,
-      row.createdBy,
-      row.createdAt,
-      row.ownerScopeId,
-    );
-    this.sql.exec(
-      `INSERT INTO _substrat_connection_secrets (connection_id, key_id, ciphertext, updated_at)
-       VALUES (?, ?, ?, ?)`,
-      row.id,
-      row.keyId,
-      row.ciphertext,
-      row.createdAt,
-    );
-    return true;
+    if (!this.directoryCutover) return null;
+    // K-68 step 3f: a call naming a tenant whose connections are its object's is routed by the name. The
+    // object answers only for a connection of its own tenant, so nothing here needs this copy's row of it.
+    if (named !== undefined && this.connectionsCutOver(named)) return named;
+    const tenantId = connectionTenantIn(this.sql, id);
+    return tenantId !== null && this.connectionsCutOver(tenantId) ? tenantId : null;
+  }
+
+  /** The connection methods that were called naming no tenant in this instance (`connectionCutOverTenant`). */
+  private readonly unnamedConnectionCalls = new Set<string>();
+
+  /** A cut-over unit's answer, or a throw when the object predates this family (it wrote nothing). */
+  private connectionFirst(tenantId: string, op: ConnectionOp, carried?: CarriedWrite[]): Promise<ConnectionOpResult['connection']> {
+    return this.directoryCutover!.tupleWrite<TupleOpResult>(tenantId, { kind: 'connection', op }, carried).then((r) => {
+      if (!r || !('connection' in r)) throw new Error(`tenant object did not run ${op.kind} for ${tenantId}: it predates the connection cut-over`);
+      return (r as ConnectionOpResult).connection;
+    });
+  }
+
+  /** A cut-over tenant's connection read, answered by its object. */
+  private connectionRead<R>(tenantId: string, q: ConnectionRead): Promise<R> {
+    return this.directoryCutover!.tupleRead<R>(tenantId, { kind: 'connectionRead', q });
+  }
+
+  insertConnection(row: ConnectionInsert, audit?: AdminEntryInput): void | Promise<void> {
+    if (this.connectionsCutOver(row.tenantId)) return this.insertConnectionFirst(row, audit);
+    this.writeAndAudit(() => {
+      const out = insertConnectionIn({ sql: this.sql }, row);
+      if (out.refused !== undefined) throw new Error(out.refused);
+      return true;
     }, audit);
   }
 
+  /**
+   * A cut-over tenant's new connection: its id routed to the tenant first (so a call naming it finds the
+   * object while the fallback is owed), then created there. A refusal (a live one already holds the
+   * account) is thrown as the directory throws it, and removes the route if this call recorded it: a
+   * retry of a creation the object committed is refused by that same row, which the route still names.
+   */
+  private async insertConnectionFirst(row: ConnectionInsert, audit?: AdminEntryInput): Promise<void> {
+    const routed = routeConnectionIn(this.sql, row.id, row.tenantId, new Date().toISOString());
+    const answer = await this.connectionFirst(row.tenantId, { kind: 'insertConnection', row, audit: (audit ?? null) as unknown as ConnectionAdminEntry | null });
+    if ('refused' in answer) {
+      if (routed) unrouteConnectionIn(this.sql, row.id);
+      throw new Error(answer.refused);
+    }
+  }
+
   /** This connection's key rows — every one, current and retired (#687). */
-  readConnectionKeys(connectionId: string): {
-    key_id: string;
-    public_key: string;
-    wrapped_key_id: string;
-    wrapped_private: string;
-    retired_at: string | null;
-  }[] {
-    return this.sql
-      .exec(
-        `SELECT key_id, public_key, wrapped_key_id, wrapped_private, retired_at
-         FROM _substrat_connection_keys WHERE connection_id = ?`,
-        connectionId,
-      )
-      .toArray() as unknown as {
-      key_id: string;
-      public_key: string;
-      wrapped_key_id: string;
-      wrapped_private: string;
-      retired_at: string | null;
-    }[];
+  readConnectionKeys(connectionId: string, tenantId?: string): ConnectionKeyRow[] | Promise<ConnectionKeyRow[]> {
+    const cut = this.connectionCutOverTenant(connectionId, tenantId, 'readConnectionKeys');
+    if (cut !== null) return this.connectionRead<ConnectionKeyRow[]>(cut, { kind: 'connectionKeys', id: connectionId });
+    return readConnectionKeysIn(this.sql, connectionId);
   }
 
   /**
@@ -7096,67 +8488,64 @@ export class ControlPlaneDO extends DurableObject {
    * against the partial-unique index makes losing silent, and the re-read makes
    * it correct.
    */
-  insertConnectionKey(row: {
-    connectionId: string;
-    keyId: string;
-    publicKey: string;
-    wrappedKeyId: string;
-    wrappedPrivate: string;
-    createdAt: string;
-  }): { key_id: string; public_key: string } | undefined {
-    this.sql.exec(
-      `INSERT OR IGNORE INTO _substrat_connection_keys
-         (connection_id, key_id, public_key, wrapped_key_id, wrapped_private, created_at, retired_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-      row.connectionId,
-      row.keyId,
-      row.publicKey,
-      row.wrappedKeyId,
-      row.wrappedPrivate,
-      row.createdAt,
-    );
-    return this.sql
-      .exec(
-        `SELECT key_id, public_key FROM _substrat_connection_keys
-         WHERE connection_id = ? AND retired_at IS NULL`,
-        row.connectionId,
-      )
-      .toArray()[0] as unknown as { key_id: string; public_key: string } | undefined;
+  insertConnectionKey(row: ConnectionKeyInsert, tenantId?: string): { key_id: string; public_key: string } | undefined | Promise<{ key_id: string; public_key: string } | undefined> {
+    const cut = this.connectionCutOverTenant(row.connectionId, tenantId, 'insertConnectionKey');
+    if (cut !== null) {
+      return this.connectionFirst(cut, { kind: 'insertConnectionKey', row }).then((r) => {
+        if (!('key' in r)) throw new Error(`tenant object answered insertConnectionKey with ${JSON.stringify(r)}`);
+        return r.key ?? undefined;
+      });
+    }
+    return insertConnectionKeyIn({ sql: this.sql }, row);
   }
 
-  listConnections(filter: {
-    tenantId?: string;
-    vertical?: string;
-    provider?: string;
-    externalAccountRef?: string;
-    /** A scope id: that scope's own connections; `null`: the tenant-owned ones (#2732). */
-    ownerScopeId?: string | null;
-    includeRevoked?: boolean;
-  }): ConnectionDoRow[] {
-    const where: string[] = [];
-    const params: string[] = [];
-    if (filter.tenantId) (where.push('tenant_id = ?'), params.push(filter.tenantId));
-    if (filter.vertical) (where.push('vertical = ?'), params.push(filter.vertical));
-    if (filter.provider) (where.push('provider = ?'), params.push(filter.provider));
-    if (filter.externalAccountRef)
-      (where.push('external_account_ref = ?'), params.push(filter.externalAccountRef));
-    if (filter.ownerScopeId === null) where.push('owner_scope_id IS NULL');
-    else if (filter.ownerScopeId) (where.push('owner_scope_id = ?'), params.push(filter.ownerScopeId));
-    if (!filter.includeRevoked) where.push('revoked_at IS NULL');
-    return this.sql
-      .exec(
-        `SELECT * FROM _substrat_connections
-         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-         ORDER BY tenant_id, vertical, provider`,
-        ...params,
-      )
-      .toArray() as unknown as ConnectionDoRow[];
+  /**
+   * One tenant's connections are its object's once cut over; the fleet's (no tenant named, the sweep)
+   * are read here, the fallback, behind the object only by a write still owed.
+   */
+  listConnections(filter: ConnectionFilter): ConnectionDoRow[] | Promise<ConnectionDoRow[]> {
+    if (filter.tenantId && this.connectionsCutOver(filter.tenantId)) {
+      return this.connectionRead<ConnectionDoRow[]>(filter.tenantId, { kind: 'connections', filter });
+    }
+    return listConnectionsIn(this.sql, filter);
   }
 
-  readConnection(id: string): ConnectionDoRow | undefined {
-    return this.sql.exec('SELECT * FROM _substrat_connections WHERE id = ?', id).toArray()[0] as
-      | unknown
-      | undefined as ConnectionDoRow | undefined;
+  /**
+   * K-68: the tenant a provider's callback (a connection id) or a delivered mail (its address's minted
+   * tag) is for (`HostAdmin.connectionTenant`). Each tenant's object claims both in the registry
+   * (`directory-mirror-claims.ts`), so the lookup needs no copy of any tenant's connections once 3f
+   * drops this directory's. `DIRECTORY_CONNECTION_LOOKUP` says who answers: unset or `off`, this copy;
+   * `compare`, this copy, with a line where the registry says otherwise; `registry`, the registry, and
+   * this copy where it has no claim or cannot be asked, since a message turned away is lost.
+   */
+  async connectionTenant(by: ConnectionNamedBy): Promise<string | null> {
+    const here = () =>
+      'connectionId' in by
+        ? this.directoryCutover ? connectionTenantIn(this.sql, by.connectionId) : (readConnectionIn(this.sql, by.connectionId)?.tenant_id ?? null)
+        : mailAddressTenantIn(this.sql, by.mailAddress);
+    const lookup = Reflect.get(this.env as object, 'DIRECTORY_CONNECTION_LOOKUP') as string | undefined;
+    const registry = lookup === 'compare' || lookup === 'registry' ? durableRegistryReads(this.env) : null;
+    if (!registry) return here();
+    let claimed: string | null;
+    try {
+      claimed = await registry.connectionTenant(by);
+    } catch (err) {
+      console.error('directory: the registry could not be asked for a connection’s tenant', err);
+      return here();
+    }
+    if (lookup === 'registry' && claimed !== null) return claimed;
+    const held = here();
+    if (held !== claimed) {
+      // Neither the id nor the tag: a tag is an address somebody can write to.
+      console.warn(JSON.stringify({ msg: 'directory: the registry and the directory name different tenants for a connection', by: Object.keys(by)[0], directory: held, registry: claimed }));
+    }
+    return held;
+  }
+
+  readConnection(id: string, tenantId?: string): ConnectionDoRow | undefined | Promise<ConnectionDoRow | undefined> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'readConnection');
+    if (cut !== null) return this.connectionRead<ConnectionDoRow | null>(cut, { kind: 'connection', id }).then((r) => r ?? undefined);
+    return readConnectionIn(this.sql, id);
   }
 
   /** The live connection for a triple (narrowed to one account when given), plus its sealed blob — the connector read. */
@@ -7166,33 +8555,15 @@ export class ControlPlaneDO extends DurableObject {
     provider: string,
     externalAccountRef?: string,
     ownerScopeId?: string,
-  ): (ConnectionDoRow & { key_id: string; ciphertext: string }) | undefined {
-    // #2732: a scope's own connection only when its owner is named (scope-host.ts).
-    const rows = this.sql
-      .exec(
-        `SELECT c.*, s.key_id, s.ciphertext
-         FROM _substrat_connections c
-         JOIN _substrat_connection_secrets s ON s.connection_id = c.id
-         WHERE c.tenant_id = ? AND c.vertical = ? AND c.provider = ? AND c.revoked_at IS NULL
-         ${externalAccountRef === undefined ? '' : 'AND c.external_account_ref = ?'}
-         AND ${ownerScopeId === undefined ? 'c.owner_scope_id IS NULL' : 'c.owner_scope_id = ?'}
-         LIMIT 2`,
-        tenantId,
-        vertical,
-        provider,
-        ...(externalAccountRef === undefined ? [] : [externalAccountRef]),
-        ...(ownerScopeId === undefined ? [] : [ownerScopeId]),
-      )
-      .toArray() as unknown as (ConnectionDoRow & { key_id: string; ciphertext: string })[];
-    // Several live accounts and no selector: failing beats acting against an
-    // arbitrary one of the tenant's provider accounts (scope-host.ts).
-    if (rows.length > 1) {
-      throw new Error(
-        `tenant ${tenantId} has multiple live '${provider}' connections for vertical ` +
-          `'${vertical}' — pass externalAccountRef to select one`,
-      );
+  ): LiveConnectionRow | undefined | Promise<LiveConnectionRow | undefined> {
+    if (this.connectionsCutOver(tenantId)) {
+      return this.connectionRead<LiveConnectionRow | null>(tenantId, {
+        kind: 'liveConnection', vertical, provider,
+        ...(externalAccountRef === undefined ? {} : { externalAccountRef }),
+        ...(ownerScopeId === undefined ? {} : { ownerScopeId }),
+      }).then((r) => r ?? undefined);
     }
-    return rows[0];
+    return readLiveConnectionIn(this.sql, tenantId, vertical, provider, externalAccountRef, ownerScopeId);
   }
 
   updateConnectionSecret(
@@ -7202,24 +8573,16 @@ export class ControlPlaneDO extends DurableObject {
     expiresAt: string | null,
     at: string,
     audit?: AdminEntryInput,
-  ): void {
+  ): void | Promise<void> {
+    const cut = this.connectionCutOverTenant(id, audit?.tenantId ?? undefined, 'updateConnectionSecret');
+    if (cut !== null) {
+      return this.connectionFirst(cut, {
+        kind: 'updateConnectionSecret', id, keyId, ciphertext, expiresAt, at, audit: (audit ?? null) as unknown as ConnectionAdminEntry | null,
+      }).then(() => undefined);
+    }
     this.writeAndAudit(() => {
-    this.sql.exec(
-      `UPDATE _substrat_connection_secrets
-       SET key_id = ?, ciphertext = ?, updated_at = ? WHERE connection_id = ?`,
-      keyId,
-      ciphertext,
-      at,
-      id,
-    );
-    this.sql.exec(
-      `UPDATE _substrat_connections
-       SET status = 'active', expires_at = ?, last_error = NULL, last_error_at = NULL
-       WHERE id = ?`,
-      expiresAt,
-      id,
-    );
-    return true;
+      updateConnectionSecretIn({ sql: this.sql }, id, keyId, ciphertext, expiresAt, at);
+      return true;
     }, audit);
   }
 
@@ -7228,31 +8591,23 @@ export class ControlPlaneDO extends DurableObject {
    *
    * The row is evidence that a grant existed (K-21); the usable credential would
    * only be a liability. Returns false when already revoked, so the caller can
-   * skip an audit row for a no-op.
+   * skip an audit row for a no-op. A cut-over tenant's is revoked first in its object, and its grant
+   * records (this directory's) tombstone with the fallback.
    */
-  revokeConnection(id: string, at: string, audit?: AdminEntryInput): boolean {
-    return this.writeAndAudit(() => {
-    const row = this.readConnection(id);
-    if (!row) throw new Error(`connection not found: ${id}`);
-    if (row.revoked_at) return false;
-    this.sql.exec(
-      `UPDATE _substrat_connections SET status = 'revoked', revoked_at = ? WHERE id = ?`,
-      at,
-      id,
-    );
-    this.sql.exec('DELETE FROM _substrat_connection_secrets WHERE connection_id = ?', id);
-    // Connector state dies with the connection — its private bookkeeping.
-    this.sql.exec('DELETE FROM _substrat_connector_state WHERE connection_id = ?', id);
-    // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
-    // next gather, so no later provision/reconcile delivers them again.
-    this.sql.exec(
-      `UPDATE _substrat_connection_grants SET revoked_at = ?
-       WHERE connection_id = ? AND revoked_at IS NULL`,
-      at,
-      id,
-    );
-    return true;
-    }, audit);
+  revokeConnection(id: string, at: string, audit?: AdminEntryInput): boolean | Promise<boolean> {
+    const cut = this.connectionCutOverTenant(id, audit?.tenantId ?? undefined, 'revokeConnection');
+    if (cut !== null) {
+      const auditRow = (audit ?? null) as unknown as ConnectionAdminEntry | null;
+      // The eighth family: the grant records tombstone with it in the object; before it, here, carried.
+      const unit = this.grantsCutOver(cut)
+        ? this.connectionFirst(cut, { kind: 'revokeConnectionWithGrants', id, at, audit: auditRow })
+        : this.connectionFirst(cut, { kind: 'revokeConnection', id, at, audit: auditRow }, [{ kind: 'connectionRevoked', connectionId: id, at }]);
+      return unit.then((r) => {
+        if ('missing' in r) throw new Error(r.missing);
+        return 'changed' in r && r.changed;
+      });
+    }
+    return this.writeAndAudit(() => revokeConnectionIn({ sql: this.sql }, id, at, true), audit);
   }
 
   // -- a vertical's mailed connect links (connections.md §3.5.4) ------------------
@@ -7357,20 +8712,7 @@ export class ControlPlaneDO extends DurableObject {
     grantedBy: string;
     grantedAt: string;
   }): void {
-    this.sql.exec(
-      `INSERT OR REPLACE INTO _substrat_connection_grants
-         (connection_id, tenant_id, vertical, permission, scope_id, expires_at,
-          granted_by, granted_at, revoked_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-      row.connectionId,
-      row.tenantId,
-      row.vertical,
-      row.permission,
-      row.scopeId,
-      row.expiresAt,
-      row.grantedBy,
-      row.grantedAt,
-    );
+    recordConnectionGrantIn({ sql: this.sql }, row);
   }
 
   /**
@@ -7382,59 +8724,68 @@ export class ControlPlaneDO extends DurableObject {
    * reconcile re-seats it from when that delivery fails. Answers the connection's vertical.
    */
   grantConnectionInDirectory(
-    row: { connectionId: string; tenantId: string; permission: string; scopeId: string | null; expiresAt: string | null; grantedBy: string; grantedAt: string },
+    row: ConnectionGrantInput,
     audit: AdminEntryInput,
   ): { vertical: string } | Promise<{ vertical: string }> {
-    if (!row.scopeId && this.tuplesCutOver(row.tenantId)) return this.grantConnectionFirst(row, audit);
-    return this.ctx.storage.transactionSync(() => {
-      const conn = this.readConnection(row.connectionId);
-      if (!conn) throw new Error(`connection not found: ${row.connectionId}`);
-      if (conn.revoked_at) throw new Error(`connection ${row.connectionId} is revoked — grant nothing to it`);
-      if (conn.tenant_id !== row.tenantId) {
-        throw new Error(
-          `connection ${row.connectionId} belongs to tenant ${conn.tenant_id} and cannot be granted anything in ${row.tenantId}`,
-        );
-      }
-      if (row.scopeId) {
-        const scope = this.getScopeRecord(row.tenantId, row.scopeId);
-        if (!scope) throw substratError('not_found', `unknown scope ${row.scopeId} in tenant ${row.tenantId}`);
-        if (scope.vertical !== conn.vertical) {
-          throw new Error(
-            `connection ${row.connectionId} is for vertical '${conn.vertical}' and scope ` +
-              `${row.scopeId} runs '${scope.vertical ?? 'none'}'`,
-          );
-        }
-      }
-      this.recordConnectionGrant({ ...row, vertical: conn.vertical });
-      if (!row.scopeId) {
-        writeTenantTupleIn(this.tupleStore(), row.tenantId, `connection:${row.connectionId}`, `granted:${row.permission}`, `tenant:${row.tenantId}`, row.expiresAt);
-      }
-      const after = (audit.after ?? {}) as Record<string, unknown>;
-      this.recordAdmin({ ...audit, vertical: conn.vertical, after: { ...after, provider: conn.provider } });
-      return { vertical: conn.vertical };
-    });
+    if (this.grantsCutOver(row.tenantId)) return this.grantConnectionGrantFirst(row, audit);
+    if (this.connectionCutOverTenant(row.connectionId) !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
+      return this.grantConnectionFirst(row, audit);
+    }
+    return this.ctx.storage.transactionSync(() => this.grantConnectionHere(row, this.judgedConnection(row, readConnectionIn(this.sql, row.connectionId)), audit));
+  }
+
+  /** The connection a grant names, judged: live, and in the grant's tenant. */
+  private judgedConnection(row: ConnectionGrantInput, conn: ConnectionDoRow | undefined): ConnectionDoRow {
+    const judged = judgeGrantConnection(row, conn);
+    if ('refused' in judged) throw new Error(judged.refused);
+    return judged.conn;
   }
 
   /**
-   * K-68 step 3e: a tenant-level connection grant of a cut-over tenant, as one exclusive step
-   * (`exclusive`): the connection judged here as it stands, the tuple written first in the tenant's
-   * object, and the record (`_substrat_connection_grants`, still this directory's) carried with it to
-   * the fallback, which writes the record, the tuple and the admin row in one transaction. A revoke of
-   * the connection can then land only after the grant, as it could in the synchronous unit; if the
-   * fallback is applied later, `applyCarried` tombstones the record as that revoke's cascade would have.
+   * The grant's rows here, in the caller's transaction, for a connection already judged: at a scope
+   * node the scope judged as it stands, the record, at a tenant node the tuple (only where the tenant's
+   * tuples are this directory's), and the admin row. A connection its object revoked after it was judged
+   * and whose fallback has landed already tombstones the record at once, as the revocation's cascade did.
    */
-  private grantConnectionFirst(
-    row: { connectionId: string; tenantId: string; permission: string; scopeId: string | null; expiresAt: string | null; grantedBy: string; grantedAt: string },
-    audit: AdminEntryInput,
-  ): Promise<{ vertical: string }> {
+  private grantConnectionHere(row: ConnectionGrantInput, conn: ConnectionDoRow, audit: AdminEntryInput): { vertical: string } {
+    if (row.scopeId) {
+      const scope = readScopeRecordIn(this.sql, row.tenantId, row.scopeId);
+      if (!scope) throw substratError('not_found', `unknown scope ${row.scopeId} in tenant ${row.tenantId}`);
+      const refused = scopeVerticalRefusal(row.connectionId, conn, row.scopeId, scope.vertical ?? null);
+      if (refused) throw new Error(refused);
+    }
+    this.recordConnectionGrant({ ...row, vertical: conn.vertical });
+    const here = readConnectionIn(this.sql, row.connectionId);
+    if (here?.revoked_at) tombstoneConnectionGrantsIn({ sql: this.sql }, row.connectionId, here.revoked_at);
+    if (!row.scopeId) {
+      writeTenantTupleIn(this.tupleStore(), row.tenantId, `connection:${row.connectionId}`, `granted:${row.permission}`, `tenant:${row.tenantId}`, row.expiresAt);
+    }
+    const after = (audit.after ?? {}) as Record<string, unknown>;
+    this.recordAdmin({ ...audit, vertical: conn.vertical, after: { ...after, provider: conn.provider } });
+    return { vertical: conn.vertical };
+  }
+
+  /**
+   * K-68 step 3e: a connection grant of a cut-over tenant, as one exclusive step (`exclusive`), so no
+   * revocation lands between the judgement and the write. The connection is judged as it stands: in the
+   * tenant's object once its connections are cut over (the seventh family), else here. A tenant-level
+   * grant of a tenant whose tuples are cut over writes the tuple first in the object, and the record
+   * (`_substrat_connection_grants`, still this directory's) is carried with it to the fallback, which
+   * writes the record, the tuple and the admin row in one transaction; if the fallback is applied after a
+   * revocation, `applyCarried` tombstones the record as that revoke's cascade would have. Any other grant
+   * (a scope node's, which writes no tuple) is written here, after the judgement, in one transaction.
+   */
+  private grantConnectionFirst(row: ConnectionGrantInput, audit: AdminEntryInput): Promise<{ vertical: string }> {
     return this.exclusive(async () => {
-      const conn = this.readConnection(row.connectionId);
-      if (!conn) throw new Error(`connection not found: ${row.connectionId}`);
-      if (conn.revoked_at) throw new Error(`connection ${row.connectionId} is revoked — grant nothing to it`);
-      if (conn.tenant_id !== row.tenantId) {
-        throw new Error(
-          `connection ${row.connectionId} belongs to tenant ${conn.tenant_id} and cannot be granted anything in ${row.tenantId}`,
-        );
+      const cut = this.connectionCutOverTenant(row.connectionId);
+      const conn = this.judgedConnection(
+        row,
+        cut !== null
+          ? ((await this.connectionRead<ConnectionDoRow | null>(cut, { kind: 'connection', id: row.connectionId })) ?? undefined)
+          : readConnectionIn(this.sql, row.connectionId),
+      );
+      if (row.scopeId || !this.tuplesCutOver(row.tenantId)) {
+        return this.ctx.storage.transactionSync(() => this.grantConnectionHere(row, conn, audit));
       }
       const after = (audit.after ?? {}) as Record<string, unknown>;
       await this.directoryCutover!.tupleWrite(
@@ -7451,14 +8802,69 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
+   * K-68 step 3e, the eighth family: a grant of a tenant whose flip froze its connection grants in (and
+   * with them its connections and tuples, which moved before them), judged and written first in its
+   * object: the connection as the object holds it, the record, at a tenant node the tuple, and the admin
+   * row, in one transaction there, then the fallback here. A scope node's scope is read where its
+   * tenant's scopes are held (the object's once its scopes are, K-68 step 3f) and handed in, in one
+   * exclusive step (`exclusive`), so no move of the
+   * scope lands between the read and the object's write. A connection this directory routes to another
+   * tenant is refused here, in the words the object would use if it held it.
+   */
+  private grantConnectionGrantFirst(row: ConnectionGrantInput, audit: AdminEntryInput): Promise<{ vertical: string }> {
+    return this.exclusive(async () => {
+      const routed = connectionTenantIn(this.sql, row.connectionId);
+      if (routed !== null && routed !== row.tenantId) {
+        throw new Error(`connection ${row.connectionId} belongs to tenant ${routed} and cannot be granted anything in ${row.tenantId}`);
+      }
+      let scopeVertical: string | null = null;
+      if (row.scopeId) {
+        // The ninth family: a cut-over tenant's scopes are its object's, read there (3f), not on this copy.
+        const scope = await this.getScopeRecord(row.tenantId, row.scopeId);
+        if (!scope) throw substratError('not_found', `unknown scope ${row.scopeId} in tenant ${row.tenantId}`);
+        scopeVertical = scope.vertical ?? null;
+      }
+      const answer = await this.connectionFirst(row.tenantId, {
+        kind: 'grantConnection',
+        row: { connectionId: row.connectionId, tenantId: row.tenantId, permission: row.permission, scopeId: row.scopeId ?? null, expiresAt: row.expiresAt, grantedBy: row.grantedBy, grantedAt: row.grantedAt },
+        scopeVertical,
+        audit: audit as unknown as ConnectionAdminEntry,
+      });
+      if ('refused' in answer) throw new Error(answer.refused);
+      if (!('granted' in answer)) throw new Error(`tenant object answered grantConnection with ${JSON.stringify(answer)}`);
+      return answer.granted;
+    });
+  }
+
+  /**
    * K-68 step 3e: a write the directory still owns that rode a first write (`CarriedWrite`), in the
    * fallback's transaction. A connection revoked since the grant was judged tombstones the record at
-   * its revoke time (#592's cascade): the grant came first, and the revoke took it.
+   * its revoke time (#592's cascade): the grant came first, and the revoke took it. A connection the
+   * object revoked first tombstones its grant records here (`connectionRevoked`).
    */
   private applyCarried(write: CarriedWrite): void {
+    // The ninth family: what this directory writes beside a scope's row.
+    if (write.kind === 'scopeTransitioned') return this.scopeTransitionSides(write.tenantId, write.scopeId, write.to, write);
+    if (write.kind === 'copyMoveConfirmed') return confirmCopyMoveIn(this.copyStore(), write.tenantId, write.scopeId, write.confirm, write.at);
+    if (write.kind === 'scopeDeleted') return this.scopeDeletionSides(write.scopeId, write);
+    if (write.kind === 'opsFailureRecorded') {
+      this.recordOpsFailureIssue(write.row);
+      // The retention a failure's write runs, over the rows that are this directory's alone.
+      expireOpsFailuresIn(this.ledgerStore(), this.hereOnly);
+      return;
+    }
+    if (write.kind === 'scopeObjectRecorded') return attributeScopeObjectCost(doRedactionSql(this.sql), write.input);
+    if (write.kind === 'tenantStatusSet') {
+      writeTenantStatusIn({ sql: this.sql }, write.tenantId, write.status, write.deletingAt);
+      return;
+    }
+    if (write.kind === 'connectionRevoked') {
+      tombstoneConnectionGrantsIn({ sql: this.sql }, write.connectionId, write.at);
+      return;
+    }
     if (write.kind !== 'connectionGrant') throw new Error(`directory cutover: no carried write ${(write as { kind: string }).kind}`);
     this.recordConnectionGrant(write.row);
-    const conn = this.readConnection(write.row.connectionId);
+    const conn = readConnectionIn(this.sql, write.row.connectionId);
     if (conn?.revoked_at) {
       this.sql.exec(
         `UPDATE _substrat_connection_grants SET revoked_at = ?
@@ -7469,28 +8875,36 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
-   * #2732: `revokeFromConnection`'s directory half as one unit, after the scope's tuple was
+   * #2526: `revokeFromConnection`'s directory half as one unit, after the scope's tuple was
    * delivered gone. The scope-level record is tombstoned (K-21), so the additive reconcile never
    * re-seats it, and the admin row is written only when something changed: the record here, or the
    * tuple the coordinator already removed (`tupleChanged`). Answers whether the record moved.
+   *
+   * K-68 step 3e: the record is this directory's for every tenant. A connection a cut-over tenant's
+   * object created whose fallback has not landed is drained here first, so the copy read below holds it.
    */
   revokeConnectionGrantInDirectory(
     row: { connectionId: string; tenantId: string; permission: string; scopeId: string; revokedAt: string; tupleChanged: boolean },
     audit: AdminEntryInput,
-  ): { changed: boolean } {
+  ): { changed: boolean } | Promise<{ changed: boolean }> {
+    // The eighth family: a cut-over tenant's grant records are its object's, judged and tombstoned there.
+    if (this.grantsCutOver(row.tenantId)) {
+      return this.connectionFirst(row.tenantId, { kind: 'revokeConnectionGrant', row, audit: audit as unknown as ConnectionAdminEntry }).then((r) => {
+        if ('missing' in r) throw new Error(r.missing);
+        return { changed: 'changed' in r && r.changed };
+      });
+    }
+    const cut = this.connectionCutOverTenant(row.connectionId);
+    if (cut !== null && !readConnectionIn(this.sql, row.connectionId)) {
+      return this.directoryCutover!.drain(cut).then(() => {
+        if (!readConnectionIn(this.sql, row.connectionId)) throw new Error(`connection not found: ${row.connectionId}`);
+        return this.revokeConnectionGrantInDirectory(row, audit);
+      });
+    }
     return this.ctx.storage.transactionSync(() => {
-      const conn = this.readConnection(row.connectionId);
+      const conn = readConnectionIn(this.sql, row.connectionId);
       if (!conn) throw new Error(`connection not found: ${row.connectionId}`);
-      const changed =
-        this.sql.exec(
-          `UPDATE _substrat_connection_grants SET revoked_at = ?
-           WHERE connection_id = ? AND tenant_id = ? AND permission = ? AND scope_id = ? AND revoked_at IS NULL`,
-          row.revokedAt,
-          row.connectionId,
-          row.tenantId,
-          row.permission,
-          row.scopeId,
-        ).rowsWritten > 0;
+      const changed = revokeConnectionGrantIn({ sql: this.sql }, row);
       if (changed || row.tupleChanged) {
         const after = (audit.after ?? {}) as Record<string, unknown>;
         this.recordAdmin({ ...audit, vertical: conn.vertical, after: { ...after, provider: conn.provider } });
@@ -7502,34 +8916,65 @@ export class ControlPlaneDO extends DurableObject {
   // -- the kill switches' record (#1674, #2029) — `system-switch-record.ts` is the whole rule ---
 
   /** OFF's write, before the scope's switch moves (#1823). Answers the row as it was. */
-  recordSwitchedOff(row: SwitchRecordWrite): SwitchRecordPrior {
-    return this.writeSwitchIntent(row, recordSwitchedOff);
+  recordSwitchedOff(row: SwitchRecordWrite): SwitchRecordPrior | Promise<SwitchRecordPrior> {
+    return this.writeSwitchIntent(row, 'off');
   }
 
   /** ON's write, before the scope moves. Answers the row as it was, for a call that held nothing to restore. */
-  recordSwitchedOn(row: SwitchRecordWrite): SwitchRecordPrior {
-    return this.writeSwitchIntent(row, recordSwitchedOn);
+  recordSwitchedOn(row: SwitchRecordWrite): SwitchRecordPrior | Promise<SwitchRecordPrior> {
+    return this.writeSwitchIntent(row, 'on');
   }
 
   /**
-   * #2045 (Codex r3): a switch call's record write is also its write-ahead intent, in ONE
-   * transaction: the record, the subject's owed mark under this call's id, and the scope's reconcile
-   * receipt cleared, so the sweep reconciles it and its re-assert settles the mark. Nothing that
-   * happens to the move after this (a throw, a lost answer, a failed clear) can leave the scope
-   * apart from its record with no mark to repair it. A write a newer call's row refuses writes
-   * nothing at all.
+   * #2045 (Codex r3): a switch call's record, its owed mark and the scope's cleared receipt, in ONE
+   * transaction (`writeSwitchIntentIn`). Nothing that happens to the move after this (a throw, a lost
+   * answer, a failed clear) can leave the scope apart from its record with no mark to repair it.
    */
-  private writeSwitchIntent(
-    row: SwitchRecordWrite,
-    write: (db: SwitchSql, row: SwitchRecordWrite) => SwitchRecordPrior,
-  ): SwitchRecordPrior {
-    return this.ctx.storage.transactionSync(() => {
-      const prior = write(this.kernelSql, row);
-      if (recordWriteSuperseded(prior, row)) return prior;
-      markSwitchOwed(this.kernelSql, row.kind, row.tenantId, row.scopeId, row.key, row.operationId);
-      this.sql.exec('UPDATE scopes SET provisioned_version_id = NULL, retirements_finished_version_id = NULL, bound_shapes = NULL WHERE scope_id = ?', row.scopeId);
-      return prior;
-    });
+  private writeSwitchIntent(row: SwitchRecordWrite, to: 'on' | 'off'): SwitchRecordPrior | Promise<SwitchRecordPrior> {
+    const { tenantId, scopeId } = row;
+    if (this.switchesCutOver(tenantId)) return this.armingReconcile(this.scopeStep(tenantId, () => this.switchFirst(tenantId, { kind: 'intent', row, to })), scopeId);
+    const intent = (clearsReceipt: boolean) => this.ctx.storage.transactionSync(() =>
+      writeSwitchIntentIn(this.switchStore(), row, to, (scope) => {
+        if (clearsReceipt) clearScopeReceiptIn(this.scopeStore(), scope);
+      }));
+    // K-68 step 3e: a tenant flipped when only its scopes were its object's: the receipt is cleared there FIRST,
+    // then the record and its mark here, in one exclusive step. A receipt cleared with no record after it costs
+    // one more reconcile; a record and mark with the receipt standing would leave a mark nothing settles.
+    if (this.scopesCutOver(tenantId)) {
+      return this.armingReconcile(this.scopeStep(tenantId, async () => {
+        await this.scopeFirst<null>(tenantId, { kind: 'clearReceipt', scopeId });
+        return intent(false);
+      }), row.scopeId);
+    }
+    return this.armingReconcile(intent(true), row.scopeId);
+  }
+
+  // -- K-68 step 3e, the thirteenth family: switch records and owed work (`directory-tenant-switches.ts`) --
+
+  /** Whether the tenant's switch records and owed work are read from, and first written to, its own object. */
+  private switchesCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, SWITCH_OWED) ?? false;
+  }
+
+  /**
+   * Run a unit first in the tenant's object. A switch call's leaves this copy behind until it lands
+   * (`scopeWrite`), since a provision's receipt is judged on the marks read here (`markScopeProvisioned`).
+   */
+  private switchFirst(tenantId: string, op: SwitchOp): Promise<SwitchRecordPrior> {
+    const write: TupleOp = { kind: 'switch', op };
+    const ran = op.kind === 'intent'
+      ? this.directoryCutover!.scopeWrite<SwitchOpResult>(tenantId, write)
+      : this.directoryCutover!.tupleWrite<SwitchOpResult>(tenantId, write);
+    return ran.then((r) => r.prior);
+  }
+
+  private switchRead<T>(tenantId: string, q: SwitchRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'switchRead', q });
+  }
+
+  /** This directory as a `SwitchStore`. */
+  private switchStore(): SwitchStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
   }
 
   /**
@@ -7543,11 +8988,12 @@ export class ControlPlaneDO extends DurableObject {
     key: { kind: SwitchKind; tenantId: string; scopeId: string; key: string; operationId: string },
     prior: SwitchRecordPrior,
     clearOwed = false,
-  ): void {
-    this.ctx.storage.transactionSync(() => {
-      restoreSwitchRecord(this.kernelSql, key, prior);
-      if (clearOwed) clearSwitchOwed(this.kernelSql, key.kind, key.tenantId, key.scopeId, key.key, key.operationId);
-    });
+  ): void | Promise<void> {
+    if (this.switchesCutOver(key.tenantId)) {
+      const { kind, tenantId, scopeId, operationId } = key;
+      return this.switchFirst(tenantId, { kind: 'restore', call: { kind, tenantId, scopeId, key: key.key, operationId }, prior, clearOwed }).then(() => undefined);
+    }
+    this.ctx.storage.transactionSync(() => restoreSwitchRecordIn(this.switchStore(), key, prior, clearOwed));
   }
 
   /**
@@ -7561,121 +9007,94 @@ export class ControlPlaneDO extends DurableObject {
     return tenantHeldOf(this.kernelSql, kind, tenantId, keys, now);
   }
 
-  /** The fleet read. */
-  listSystemSwitches(filter?: SystemSwitchRecordFilter): SystemSwitchRecordRow[] {
+  /** The fleet read, from this copy; one tenant's, when cut over, from its object. */
+  listSystemSwitches(filter?: SystemSwitchRecordFilter): SystemSwitchRecordRow[] | Promise<SystemSwitchRecordRow[]> {
+    if (filter?.tenantId && this.switchesCutOver(filter.tenantId)) return this.switchRead(filter.tenantId, { kind: 'list', filter });
     return listSystemSwitchRecords(this.kernelSql, filter);
   }
 
   /** One scope's recorded positions of one kind, by subject — the status read's `recorded` join. */
-  switchRecordsOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, 'on' | 'off'][] {
+  switchRecordsOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, 'on' | 'off'][] | Promise<[string, 'on' | 'off'][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'records', switchKind: kind, scopeId });
     return [...switchRecordsOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
   /** #2045: each record row's position and fence, by subject, read together — `switchRecordStatesOf`. */
-  switchRecordStatesOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, { position: 'on' | 'off'; fence: string }][] {
+  switchRecordStatesOf(
+    kind: SwitchKind, tenantId: string, scopeId: string,
+  ): [string, { position: 'on' | 'off'; fence: string }][] | Promise<[string, { position: 'on' | 'off'; fence: string }][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'states', switchKind: kind, scopeId });
     return [...switchRecordStatesOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
   /** #2045: the subjects of one kind owed a re-assert on one scope. */
-  switchesOwedOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, string][] {
+  switchesOwedOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, string][] | Promise<[string, string][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'owed', switchKind: kind, scopeId });
     return [...switchesOwedOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
   /** #2045: the scope confirmed a move of this subject under `fence` — `clearSwitchOwed`. */
-  clearSwitchOwed(kind: SwitchKind, tenantId: string, scopeId: string, key: string, fence: string): void {
-    clearSwitchOwed(this.kernelSql, kind, tenantId, scopeId, key, fence);
+  clearSwitchOwed(kind: SwitchKind, tenantId: string, scopeId: string, key: string, fence: string): void | Promise<void> {
+    const subject = { kind, tenantId, scopeId, key };
+    if (this.switchesCutOver(tenantId)) return this.switchFirst(tenantId, { kind: 'clearOwed', subject, fence }).then(() => undefined);
+    clearSwitchOwedIn(this.switchStore(), subject, fence);
   }
 
-  /** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read. */
-  listConnectionGrants(tenantId: string): ConnectionGrantDoRow[] {
-    return this.sql
-      .exec(
-        `SELECT * FROM _substrat_connection_grants
-         WHERE tenant_id = ? AND revoked_at IS NULL
-         ORDER BY connection_id, permission`,
-        tenantId,
-      )
-      .toArray() as unknown as ConnectionGrantDoRow[];
+  /** The tenant's LIVE connection grants (#592) — the provision/reconcile gather read; a cut-over tenant's from its object. */
+  listConnectionGrants(tenantId: string): ConnectionGrantDoRow[] | Promise<ConnectionGrantDoRow[]> {
+    if (this.grantsCutOver(tenantId)) return this.connectionRead<ConnectionGrantDoRow[]>(tenantId, { kind: 'connectionGrants' });
+    return listConnectionGrantsIn(this.sql, tenantId);
   }
 
   /**
    * Settle the health line, and answer with the row's identity (#1691) — the coordinator
    * records one connector-call data point from it, and must take the tenant, vertical and
    * provider from the ROW rather than from anything its caller handed it. `null` when no
-   * row has that id.
+   * row has that id. A cut-over tenant's is settled first in its object: one hop more per
+   * connector call, for a tenant flipped on only (3f's dispatch removes it).
    */
   recordConnectionUse(
     id: string,
     error: string | null,
     at: string,
-  ): { tenantId: string; vertical: string; provider: string } | null {
-    if (error === null) {
-      this.sql.exec(
-        `UPDATE _substrat_connections
-         SET last_ok_at = ?, last_error = NULL, last_error_at = NULL,
-             status = CASE WHEN status = 'error' THEN 'active' ELSE status END
-         WHERE id = ?`,
-        at,
-        id,
-      );
-    } else {
-      this.sql.exec(
-        `UPDATE _substrat_connections
-         SET last_error = ?, last_error_at = ?,
-             status = CASE WHEN status = 'revoked' THEN status ELSE 'error' END
-         WHERE id = ?`,
-        error.slice(0, 2000),
-        at,
-        id,
-      );
+    tenantId?: string,
+  ): { tenantId: string; vertical: string; provider: string } | null | Promise<{ tenantId: string; vertical: string; provider: string } | null> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'recordConnectionUse');
+    if (cut !== null) {
+      return this.connectionFirst(cut, { kind: 'recordConnectionUse', id, error, at }).then((r) => {
+        if (!('identity' in r)) throw new Error(`tenant object answered recordConnectionUse with ${JSON.stringify(r)}`);
+        return r.identity;
+      });
     }
-    const row = this.sql
-      .exec('SELECT tenant_id, vertical, provider FROM _substrat_connections WHERE id = ?', id)
-      .toArray()[0] as { tenant_id: string; vertical: string; provider: string } | undefined;
-    return row ? { tenantId: row.tenant_id, vertical: row.vertical, provider: row.provider } : null;
+    return recordConnectionUseIn({ sql: this.sql }, id, error, at);
   }
 
-  putConnectorState(id: string, key: string, value: string, at: string): void {
-    this.sql.exec(
-      `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (connection_id, state_key)
-       DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      id,
-      key,
-      value,
-      at,
-    );
+  /** A cut-over tenant's connector-state write's answer: whether it wrote (a plain put always does). */
+  private connectorStateFirst(tenantId: string, op: ConnectionOp): Promise<boolean> {
+    return this.connectionFirst(tenantId, op).then((r) => {
+      if (!('swapped' in r)) throw new Error(`tenant object answered ${op.kind} with ${JSON.stringify(r)}`);
+      return r.swapped;
+    });
+  }
+
+  putConnectorState(id: string, key: string, value: string, at: string, tenantId?: string): void | Promise<void> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'putConnectorState');
+    if (cut !== null) return this.connectorStateFirst(cut, { kind: 'putConnectorState', id, key, value, at }).then(() => undefined);
+    putConnectorStateIn({ sql: this.sql }, id, key, value, at);
   }
 
   /** Compare-and-set, atomic because the DO runs one call at a time. `expected` null: only if absent. */
-  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string): boolean {
-    const cursor =
-      expected === null
-        ? this.sql.exec(
-            `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at)
-             VALUES (?, ?, ?, ?) ON CONFLICT (connection_id, state_key) DO NOTHING`,
-            id,
-            key,
-            value,
-            at,
-          )
-        : this.sql.exec(
-            `UPDATE _substrat_connector_state SET value = ?, updated_at = ?
-             WHERE connection_id = ? AND state_key = ? AND value = ?`,
-            value,
-            at,
-            id,
-            key,
-            expected,
-          );
-    return cursor.rowsWritten > 0;
+  swapConnectorState(id: string, key: string, expected: string | null, value: string, at: string, tenantId?: string): boolean | Promise<boolean> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'swapConnectorState');
+    if (cut !== null) return this.connectorStateFirst(cut, { kind: 'swapConnectorState', id, key, expected, value, at });
+    return swapConnectorStateIn({ sql: this.sql }, id, key, expected, value, at);
   }
 
   /**
    * Put every one of `writes` only if `fenceKey` still holds `expected` (null: only if absent).
    * Synchronous with no `await`, so no other call runs between the fence read and the writes; and
-   * in `transactionSync`, so a write that throws takes the ones before it back with it.
+   * in `transactionSync`, so a write that throws takes the ones before it back with it. A cut-over
+   * tenant's runs as one transaction in its object, with the same guarantees there.
    */
   putConnectorStateFenced(
     id: string,
@@ -7683,38 +9102,25 @@ export class ControlPlaneDO extends DurableObject {
     expected: string | null,
     writes: readonly { key: string; value: string }[],
     at: string,
-  ): boolean {
-    return this.ctx.storage.transactionSync(() => {
-      const held = this.getConnectorState(id, fenceKey);
-      if (expected === null ? held !== undefined : held !== expected) return false;
-      for (const w of writes) this.putConnectorState(id, w.key, w.value, at);
-      return true;
-    });
+    tenantId?: string,
+  ): boolean | Promise<boolean> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'putConnectorStateFenced');
+    if (cut !== null) return this.connectorStateFirst(cut, { kind: 'putConnectorStateFenced', id, fenceKey, expected, writes: [...writes], at });
+    return this.ctx.storage.transactionSync(() => putConnectorStateFencedIn({ sql: this.sql }, id, fenceKey, expected, writes, at));
   }
 
-  getConnectorState(id: string, key: string): string | undefined {
-    const row = this.sql
-      .exec(
-        'SELECT value FROM _substrat_connector_state WHERE connection_id = ? AND state_key = ?',
-        id,
-        key,
-      )
-      .toArray()[0] as unknown as { value: string } | undefined;
-    return row?.value;
+  getConnectorState(id: string, key: string, tenantId?: string): string | undefined | Promise<string | undefined> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'getConnectorState');
+    if (cut !== null) return this.connectionRead<string | null>(cut, { kind: 'connectorState', id, key }).then((r) => r ?? undefined);
+    return getConnectorStateIn(this.sql, id, key);
   }
 
-  listConnectorState(id: string, prefix?: string): { key: string; value: string }[] {
-    const rows = this.sql
-      .exec(
-        'SELECT state_key, value FROM _substrat_connector_state WHERE connection_id = ? ORDER BY state_key',
-        id,
-      )
-      .toArray() as unknown as { state_key: string; value: string }[];
-    // Prefix filter in JS on the coordinator side — the per-connection key space
-    // is small, and it avoids LIKE/GLOB escaping on caller-supplied prefixes.
-    return rows
-      .filter((r) => !prefix || r.state_key.startsWith(prefix))
-      .map((r) => ({ key: r.state_key, value: r.value }));
+  listConnectorState(id: string, prefix?: string, tenantId?: string): { key: string; value: string }[] | Promise<{ key: string; value: string }[]> {
+    const cut = this.connectionCutOverTenant(id, tenantId, 'listConnectorState');
+    if (cut !== null) {
+      return this.connectionRead<{ key: string; value: string }[]>(cut, { kind: 'connectorStates', id, ...(prefix === undefined ? {} : { prefix }) });
+    }
+    return listConnectorStateIn(this.sql, id, prefix);
   }
 
   // -- identity links (K-22/K-23) ----------------------------------------------
@@ -7889,17 +9295,23 @@ export class ControlPlaneDO extends DurableObject {
     return readDirectoryOutbox(doRedactionSql(this.sql), limit);
   }
 
-  ackDirectoryOutbox(upToSeq: number, ref: string, audit: AdminEntryInput): number {
+  /** `upTo` is an object when the sink refused rows: see the host's `ackDirectoryOutbox`. */
+  ackDirectoryOutbox(upTo: number | { upToSeq: number; keep: readonly number[] }, ref: string, audit: AdminEntryInput): number {
+    const { upToSeq, keep } = typeof upTo === 'number' ? { upToSeq: upTo, keep: [] } : upTo;
     let acked = 0;
     this.writeAndAudit(() => {
-      acked = ackDirectoryOutbox(doRedactionSql(this.sql), upToSeq);
+      acked = ackDirectoryOutbox(doRedactionSql(this.sql), upToSeq, keep);
       return acked > 0;
-    }, () => ({ ...audit, after: { acked, upToSeq, ref } }));
+    }, () => ({ ...audit, after: { acked, upToSeq, ref, ...(keep.length > 0 ? { kept: keep.length } : {}) } }));
     return acked;
   }
 
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): DirectoryLakeBackfillPage {
     return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit);
+  }
+
+  directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): DirectoryLakeCensusPage {
+    return readDirectoryLakeCensus(doRedactionSql(this.sql), dataset, before, after, limit);
   }
 
   advanceDirectoryLakeBackfill(
@@ -7987,124 +9399,50 @@ export class ControlPlaneDO extends DurableObject {
   readSubjectKey(
     scopeId: string,
     subjectId: string,
-  ): { keyId: string | null; wrappedDek: string | null; shreddedAt: string | null } | undefined {
-    const row = (
-      this.sql
-        .exec(
-          'SELECT key_id, wrapped_dek, shredded_at FROM _substrat_subject_keys WHERE scope_id = ? AND subject_id = ?',
-          scopeId,
-          subjectId,
-        )
-        .toArray() as unknown as {
-        key_id: string | null;
-        wrapped_dek: string | null;
-        shredded_at: string | null;
-      }[]
-    )[0];
-    return row
-      ? { keyId: row.key_id, wrappedDek: row.wrapped_dek, shreddedAt: row.shredded_at }
-      : undefined;
+    tenantId?: string,
+  ): Omit<SubjectKeyRow, 'subjectId'> | undefined | Promise<Omit<SubjectKeyRow, 'subjectId'> | undefined> {
+    const one = ([row]: SubjectKeyRow[]) => (row ? { keyId: row.keyId, wrappedDek: row.wrappedDek, shreddedAt: row.shreddedAt } : undefined);
+    const rows = this.subjectKeys(scopeId, [subjectId], 'readSubjectKey', tenantId);
+    return rows instanceof Promise ? rows.then(one) : one(rows);
   }
 
   /**
    * #3464: several subjects' key rows in one call, for a sealer that seals a whole lake batch at
-   * once. Read-only and outside any transaction, like `readSubjectKey`. Chunked under the bound
-   * parameter limit a Durable Object's SQLite enforces (K-49's `assertWithinSqlLimits`).
+   * once. Read-only and outside any transaction, like `readSubjectKey`.
    */
-  readSubjectKeys(
-    scopeId: string,
-    subjectIds: readonly string[],
-  ): { subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[] {
-    const out: { subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[] = [];
-    for (let i = 0; i < subjectIds.length; i += SUBJECT_KEY_READ_CHUNK) {
-      const chunk = subjectIds.slice(i, i + SUBJECT_KEY_READ_CHUNK);
-      const rows = this.sql
-        .exec(
-          `SELECT subject_id, key_id, wrapped_dek, shredded_at FROM _substrat_subject_keys
-            WHERE scope_id = ? AND subject_id IN (${chunk.map(() => '?').join(', ')})`,
-          scopeId,
-          ...chunk,
-        )
-        .toArray() as unknown as { subject_id: string; key_id: string | null; wrapped_dek: string | null; shredded_at: string | null }[];
-      for (const row of rows) out.push({ subjectId: row.subject_id, keyId: row.key_id, wrappedDek: row.wrapped_dek, shreddedAt: row.shredded_at });
+  readSubjectKeys(scopeId: string, subjectIds: readonly string[], tenantId?: string): SubjectKeyRow[] | Promise<SubjectKeyRow[]> {
+    return this.subjectKeys(scopeId, subjectIds, 'readSubjectKeys', tenantId);
+  }
+
+  private subjectKeys(scopeId: string, subjectIds: readonly string[], method: string, named: string | undefined): SubjectKeyRow[] | Promise<SubjectKeyRow[]> {
+    this.holdScopeToTenant(scopeId, method, named);
+    // A subject's tombstone outlives its scope's row, so the tenant the caller names is enough.
+    const tenantId = named ?? (this.directoryCutover ? scopeTenantIn(this.sql, scopeId) : null);
+    if (tenantId && this.recordsCutOver(tenantId, SUBJECT_KEYS)) {
+      return this.recordRead<SubjectKeyRow[]>(tenantId, { kind: 'subjectKeys', scopeId, subjectIds: [...subjectIds] });
     }
-    return out;
+    return readSubjectKeysIn(this.sql, scopeId, subjectIds);
   }
 
-  listShreddedSubjects(scopeId: string, tenantId: string, cursor: string | null): string[] {
-    const rows = this.sql
-      .exec(
-        `SELECT subject_id FROM _substrat_subject_keys
-          WHERE scope_id = ? AND tenant_id = ? AND shredded_at IS NOT NULL AND subject_id > ?
-          ORDER BY subject_id LIMIT 101`,
-        scopeId,
-        tenantId,
-        cursor ?? '',
-      )
-      .toArray() as unknown as { subject_id: string }[];
-    return rows.map((row) => row.subject_id);
+  listShreddedSubjects(scopeId: string, tenantId: string, cursor: string | null): string[] | Promise<string[]> {
+    if (this.recordsCutOver(tenantId, SUBJECT_KEYS)) return this.recordRead<string[]>(tenantId, { kind: 'shredded', scopeId, cursor });
+    return listShreddedSubjectsIn(this.sql, scopeId, tenantId, cursor);
   }
 
-  /**
-   * `OR IGNORE`, not `OR REPLACE`: two exports of the same subject can race to mint, and
-   * the loser must not overwrite the winner — a replaced key orphans everything the first
-   * one already sealed.
-   */
-  insertSubjectKey(input: {
-    scopeId: string;
-    subjectId: string;
-    tenantId: string;
-    keyId: string;
-    wrappedDek: string;
-    createdAt: string;
-  }): void {
-    this.sql.exec(
-      `INSERT OR IGNORE INTO _substrat_subject_keys
-         (scope_id, subject_id, tenant_id, key_id, wrapped_dek, created_at, shredded_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-      input.scopeId,
-      input.subjectId,
-      input.tenantId,
-      input.keyId,
-      input.wrappedDek,
-      input.createdAt,
-    );
+  /** Mint a subject's key, once (`insertSubjectKeyIn`). */
+  insertSubjectKey(input: SubjectKeyInsert): void | Promise<void> {
+    if (this.recordsCutOver(input.tenantId, SUBJECT_KEYS)) {
+      return this.recordFirst<null>(input.tenantId, { kind: 'subjectKey', key: input }).then(() => undefined);
+    }
+    insertSubjectKeyIn(this.recordStore(), input);
   }
 
-  /**
-   * Clear the key, keep the row, stamp the time. Upserted rather than updated so that
-   * shredding a subject who was never exported still leaves the tombstone — otherwise a
-   * LATER export mints them a fresh key and the erasure quietly undoes itself.
-   */
-  tombstoneSubjectKey(input: {
-    scopeId: string;
-    subjectId: string;
-    tenantId: string;
-    at: string;
-  }): { existed: boolean } {
-    const existing = (
-      this.sql
-        .exec(
-          'SELECT wrapped_dek FROM _substrat_subject_keys WHERE scope_id = ? AND subject_id = ?',
-          input.scopeId,
-          input.subjectId,
-        )
-        .toArray() as unknown as { wrapped_dek: string | null }[]
-    )[0];
-    this.sql.exec(
-      `INSERT INTO _substrat_subject_keys
-         (scope_id, subject_id, tenant_id, key_id, wrapped_dek, created_at, shredded_at)
-       VALUES (?, ?, ?, NULL, NULL, ?, ?)
-       ON CONFLICT (scope_id, subject_id)
-         DO UPDATE SET key_id = NULL, wrapped_dek = NULL, shredded_at = ?`,
-      input.scopeId,
-      input.subjectId,
-      input.tenantId,
-      input.at,
-      input.at,
-      input.at,
-    );
-    return { existed: existing?.wrapped_dek != null };
+  /** Shred a subject's key and keep its tombstone (`tombstoneSubjectKeyIn`). */
+  tombstoneSubjectKey(input: SubjectShred): { existed: boolean } | Promise<{ existed: boolean }> {
+    if (this.recordsCutOver(input.tenantId, SUBJECT_KEYS)) {
+      return this.recordFirst<{ existed: boolean }>(input.tenantId, { kind: 'shredSubject', shred: input });
+    }
+    return tombstoneSubjectKeyIn(this.recordStore(), input);
   }
 
   // -- impersonation sessions (K-42, #868) ------------------------------------
@@ -8114,32 +9452,41 @@ export class ControlPlaneDO extends DurableObject {
   // two actors, which keeps the DO's invoke free of a directory round-trip.
 
   /** Insert a session the coordinator minted. Returns nothing; the caller holds it. */
-  writeImpersonation(values: (string | null)[], audit?: AdminEntryInput): void {
-    this.writeAndAudit(() => this.sql.exec(
-      `INSERT INTO _substrat_impersonations (${IMPERSONATION_COLUMNS})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ...values,
-    ).rowsWritten > 0, audit);
+  writeImpersonation(values: ImpersonationValues, audit?: AdminEntryInput): void | Promise<void> {
+    const entry = (audit as unknown as RecordAdminEntry | undefined) ?? null;
+    const tenantId = impersonationTenantOf(values);
+    if (this.recordsCutOver(tenantId, IMPERSONATIONS)) {
+      return this.recordFirst<null>(tenantId, { kind: 'impersonate', values, audit: entry }).then(() => undefined);
+    }
+    this.ctx.storage.transactionSync(() => writeImpersonationIn(this.recordStore(), values, entry));
   }
 
-  /** One session by id, or undefined. The door's lookup and every invoke's re-read. */
-  readImpersonation(id: string): ImpersonationRow | undefined {
-    const q = impersonationByIdQuery(id);
-    return this.sql.exec(q.sql, ...q.params).toArray()[0] as ImpersonationRow | undefined;
+  /**
+   * One session by id, or undefined. The door's lookup and every invoke's re-read.
+   * K-68: with `tenantId`, another tenant's session answers as one that does not exist, and a cut-over
+   * tenant's is its object's. By id alone (a staff member ending one) it is this copy's.
+   */
+  readImpersonation(id: string, tenantId?: string): ImpersonationRow | undefined | Promise<ImpersonationRow | undefined> {
+    if (tenantId !== undefined && this.recordsCutOver(tenantId, IMPERSONATIONS)) {
+      return this.recordRead<ImpersonationRow | null>(tenantId, { kind: 'impersonation', id }).then((r) => r ?? undefined);
+    }
+    return readImpersonationIn(this.sql, id, tenantId);
   }
 
   /** Close a session. Idempotent — a row already ended keeps its first `ended_at`. */
-  endImpersonation(id: string, endedAt: string, audit?: AdminEntryInput): void {
-    this.writeAndAudit(() => this.sql.exec(
-      'UPDATE _substrat_impersonations SET ended_at = ? WHERE id = ? AND ended_at IS NULL',
-      endedAt,
-      id,
-    ).rowsWritten > 0, audit);
+  endImpersonation(id: string, endedAt: string, audit?: AdminEntryInput): void | Promise<void> {
+    const entry = (audit as unknown as RecordAdminEntry | undefined) ?? null;
+    const tenantId = audit?.tenantId ?? readImpersonationIn(this.sql, id)?.tenant_id;
+    if (tenantId && this.recordsCutOver(tenantId, IMPERSONATIONS)) {
+      return this.recordFirst<null>(tenantId, { kind: 'endImpersonation', id, endedAt, audit: entry }).then(() => undefined);
+    }
+    this.ctx.storage.transactionSync(() => endImpersonationIn(this.recordStore(), id, endedAt, entry));
   }
 
-  listImpersonations(filter: unknown, now: string): ImpersonationRow[] {
-    const q = impersonationListQuery(filter as never, now as never);
-    return this.sql.exec(q.sql, ...q.params).toArray() as unknown as ImpersonationRow[];
+  listImpersonations(filter: unknown, now: string): ImpersonationRow[] | Promise<ImpersonationRow[]> {
+    const tenantId = (filter as { tenantId?: string } | null)?.tenantId;
+    if (tenantId && this.recordsCutOver(tenantId, IMPERSONATIONS)) return this.recordRead<ImpersonationRow[]>(tenantId, { kind: 'impersonations', filter, now });
+    return listImpersonationsIn(this.sql, filter, now);
   }
 
   recordAdmin(entry: AdminEntryInput): void {
@@ -8234,17 +9581,17 @@ export class ControlPlaneDO extends DurableObject {
    * scope every pass is what puts a hold back on a store a carry or a restore landed without it,
    * and held scopes are few. Drifted rows first, so held ones never starve them.
    */
-  lifecycleTargets(filter: {
-    tenantId?: string;
-    scopeId?: string;
-    drift?: boolean;
-    /** #2016: only the served scopes whose deployment has not answered that it holds a record of
-     *  the scope's tenant, whatever their kind, least recently asked first. */
-    unrecorded?: boolean;
-    /** K-69 (#3540): with `unrecorded`, only the scopes never asked or last asked at or before this instant. */
-    askedBefore?: string;
-    limit?: number;
-  }): LifecycleTargetRow[] {
+  lifecycleTargets(filter: LifecycleTargetFilter): LifecycleTargetRow[] | Promise<LifecycleTargetRow[]> {
+    // K-68: the walk joins the registry's rows (the vertical, its version), so it is answered from this copy
+    // for a cut-over tenant too, brought level first when an owed transition left it behind.
+    const { tenantId } = filter;
+    if (tenantId && this.lifecycleCutOver(tenantId) && this.directoryCutover!.scopesBehind(tenantId)) {
+      return this.scopeStep(tenantId, async () => this.lifecycleTargetsHere(filter));
+    }
+    return this.lifecycleTargetsHere(filter);
+  }
+
+  private lifecycleTargetsHere(filter: LifecycleTargetFilter): LifecycleTargetRow[] {
     const where = [
       's.vertical IS NOT NULL',
       "s.status NOT IN ('provisioning', 'reaped')",
@@ -8349,41 +9696,40 @@ export class ControlPlaneDO extends DurableObject {
     return this.lifecycleEpoch();
   }
 
-  /** #1713: count one lifecycle change of a scope or a tenant. Call inside the change's transaction. */
-  private bumpLifecycleRevision(subject: string): void {
-    this.sql.exec(
-      'INSERT INTO lifecycle_revisions (subject, revision) VALUES (?, 1) ON CONFLICT (subject) DO UPDATE SET revision = revision + 1',
-      subject,
-    );
-  }
-
   /** #2016: note that the heal asked these scopes for their tenant record at `at`, before it asks. */
-  recordTenantAsks(scopeIds: string[], at: string): void {
+  recordTenantAsks(scopeIds: string[], at: string, tenantOf?: Readonly<Record<string, string>>): void | Promise<void> {
+    const here: string[] = [];
+    const cut = new Map<string, string[]>();
     for (const scopeId of scopeIds) {
-      this.sql.exec(
-        `INSERT OR REPLACE INTO scope_tenant_asks (scope_id, asked_at) SELECT ?, ? WHERE ${STILL_DELIVERED}`,
-        scopeId,
-        at,
-        scopeId,
-      );
+      const tenantId = this.lifecycleCutOverTenant(scopeId, 'recordTenantAsks', tenantOf?.[scopeId]);
+      if (tenantId === null) here.push(scopeId);
+      else cut.set(tenantId, [...(cut.get(tenantId) ?? []), scopeId]);
     }
+    recordTenantAsksIn(this.lifecycleStore, here, at);
+    if (cut.size === 0) return;
+    // One tenant's object that cannot note its asks does not keep the others from being asked: its scopes
+    // are found again by the next pass, unrotated.
+    return Promise.all([...cut].map(([tenantId, ids]) =>
+      this.lifecycleFirst(tenantId, { kind: 'asks', scopeIds: ids, at })
+        .catch((err: unknown) => console.error('directory: a tenant’s object did not note its tenant-record asks (#2016)', err)),
+    )).then(() => undefined);
   }
 
   /** #1713: record what a scope's deployment acknowledged holding (`lifecycleReceipt`), #2016:
    *  whether it answered that the scope holds a record of its tenant, and K-69 (#3540): which
    *  deployment that was (`LifecycleTargetRow.deployment` as the delivery read it), null when unknown. */
-  recordLifecycleReceipt(scopeId: string, delivered: string, at: string, tenantRecorded = false, deployment: string | null = null): void {
-    this.sql.exec(
-      `INSERT OR REPLACE INTO scope_lifecycle_receipts (scope_id, delivered, at, tenant_recorded, deployment)
-       SELECT ?, ?, ?, ?, ? WHERE ${STILL_DELIVERED}`,
-      scopeId,
-      delivered,
-      at,
-      tenantRecorded ? 1 : 0,
-      deployment,
-      scopeId,
-    );
-    this.sql.exec('DELETE FROM scope_lifecycle_failures WHERE scope_id = ?', scopeId);
+  recordLifecycleReceipt(
+    scopeId: string,
+    delivered: string,
+    at: string,
+    tenantRecorded = false,
+    deployment: string | null = null,
+    tenantId?: string,
+  ): void | Promise<void> {
+    const receipt = { scopeId, delivered, at, tenantRecorded, deployment };
+    const cut = this.lifecycleCutOverTenant(scopeId, 'recordLifecycleReceipt', tenantId);
+    if (cut !== null) return this.lifecycleFirst(cut, { kind: 'receipt', receipt }).then(() => undefined);
+    recordLifecycleReceiptIn(this.lifecycleStore, receipt);
   }
 
   /**
@@ -8391,6 +9737,13 @@ export class ControlPlaneDO extends DurableObject {
    * first against this receipt and deployment, or another error than the last — which is when the
    * host files an ops-failure row. The first failure waits for nothing, so a passing outage heals on
    * the next pass as before. Each repeat waits twice as long as the one before, up to the cap.
+   *
+   * A fork carrying an expiry (a snapshot or a preview, which the reap removes at that expiry) files a
+   * standing failure once: a newer receipt or another deployment is not news on its own, only another
+   * error, or a failure after a delivery landed (which clears the count), or an error the ledger does
+   * not hold yet (its row's write failed). A snapshot its deployment never held fails every delivery
+   * the same way, and re-filing it on each of its tenant's transitions said nothing new. The count and
+   * its back-off are unchanged.
    */
   recordLifecycleFailure(
     scopeId: string,
@@ -8398,34 +9751,118 @@ export class ControlPlaneDO extends DurableObject {
     deployment: string,
     error: string,
     at: string,
-  ): { failures: number; news: boolean; retryAt: string } {
-    const text = error.slice(0, 1000);
-    const prev = this.sql
-      .exec('SELECT wanted, deployment, error, failures, first_at FROM scope_lifecycle_failures WHERE scope_id = ?', scopeId)
-      .toArray()[0] as { wanted: string; deployment: string; error: string; failures: number; first_at: string } | undefined;
-    const same = prev !== undefined && prev.wanted === wanted && prev.deployment === deployment;
-    const failures = same ? prev.failures + 1 : 1;
-    const wait = failures < 2 ? 0 : Math.min(LIFECYCLE_RETRY_BASE_MS * 2 ** (failures - 2), LIFECYCLE_RETRY_MAX_MS);
-    const retryAt = new Date(Date.parse(at) + wait).toISOString();
-    this.sql.exec(
-      `INSERT OR REPLACE INTO scope_lifecycle_failures (scope_id, wanted, deployment, error, failures, first_at, retry_at)
-       SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${STILL_DELIVERED}`,
-      scopeId,
-      wanted,
-      deployment,
-      text,
-      failures,
-      same ? prev.first_at : at,
-      retryAt,
-      scopeId,
-    );
-    return { failures, news: !same || prev.error !== text, retryAt };
+    tenantId?: string,
+  ): { failures: number; news: boolean; retryAt: string } | Promise<{ failures: number; news: boolean; retryAt: string }> {
+    const failure = { scopeId, wanted, deployment, error, at };
+    const answer = (count: LifecycleFailureCount) => ({
+      failures: count.failures,
+      news: count.news === 'unless-filed' ? !this.lifecycleFailureFiled(scopeId, count.firstAt, count.text) : count.news,
+      retryAt: count.retryAt,
+    });
+    const cut = this.lifecycleCutOverTenant(scopeId, 'recordLifecycleFailure', tenantId);
+    if (cut !== null) {
+      return this.lifecycleFirst(cut, { kind: 'failure', failure }).then((count) => {
+        if (!count) throw new Error(`tenant object answered no count for a lifecycle failure of ${scopeId}`);
+        return answer(count);
+      });
+    }
+    return answer(recordLifecycleFailureIn(this.lifecycleStore, failure));
   }
 
-  recordOpsFailure(row: OpsFailureRow): void {
+  /**
+   * Whether this streak's error is on the failure ledger, which is this directory's whoever holds the
+   * count: a row filed at or after the streak began (the host stamps both, filing after counting). A row
+   * from an earlier streak, before a delivery landed, does not count, and a write that failed leaves the
+   * error news until one lands. `instr`, not LIKE: the text is input.
+   */
+  private lifecycleFailureFiled(scopeId: string, firstAt: string, text: string): boolean {
+    return this.sql
+      .exec(
+        `SELECT 1 FROM _substrat_ops_failures
+          WHERE scope_id = ? AND operation = 'scope.lifecycle' AND stage = 'deliver' AND at >= ? AND instr(message, ?) > 0
+          LIMIT 1`,
+        scopeId,
+        firstAt,
+        text,
+      )
+      .toArray().length > 0;
+  }
+
+  // -- K-68 step 3e, the eleventh family: a cut-over tenant's lifecycle rows (`directory-tenant-lifecycle.ts`).
+  // Its scopes' transitions count themselves in the object, with the scope's row; a delivery's bookkeeping
+  // is one write of its own, judged on the scope as the object holds it, so it needs no scope step; a change
+  // of the tenant's status, whose row is still written here, is counted there and carries the status.
+
+  /** This directory as a `LifecycleStore`. */
+  private get lifecycleStore(): LifecycleStore {
+    return { sql: this.sql };
+  }
+
+  /** Whether the tenant's lifecycle rows are first written to its own object. */
+  private lifecycleCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, LIFECYCLE_REVISIONS) ?? false;
+  }
+
+  /** The cut-over tenant whose object holds `scopeId`'s lifecycle rows, or null when they are written here. */
+  private lifecycleCutOverTenant(scopeId: string, method: string, named: string | null | undefined): string | null {
+    const tenantId = this.scopeCutOverTenant(scopeId, method, named);
+    return tenantId !== null && this.lifecycleCutOver(tenantId) ? tenantId : null;
+  }
+
+  private lifecycleFirst(tenantId: string, op: LifecycleOp): Promise<LifecycleFailureCount | null> {
+    const write: TupleOp = { kind: 'lifecycle', op };
+    // The tenant's status is written by the fallback: until it is, this copy is behind (`scopeStep`).
+    const ran = op.kind === 'tenantStatus'
+      ? this.directoryCutover!.scopeWrite<LifecycleOpResult>(tenantId, write)
+      : this.directoryCutover!.tupleWrite<LifecycleOpResult>(tenantId, write);
+    return ran.then((r) => r.lifecycle);
+  }
+
+  // -- K-68 step 3e, the sixteenth family: what happened to a tenant (`directory-tenant-ledgers.ts`) ----
+  // A cut-over tenant's failures, runs, usage, markup and findings are read from and first written to its
+  // own object. A row with no tenant, the grouped issues and the fleet's lists are this directory's.
+
+  /** Whether the tenant's ledgers are its object's. */
+  private ledgersCutOver(tenantId: string | null | undefined): tenantId is string {
+    return tenantId != null && (this.directoryCutover?.cutOverFor(tenantId, OPS_FAILURES) ?? false);
+  }
+
+  private ledgerFirst<T extends LedgerOpResult['ledger']>(tenantId: string, op: LedgerOp, carried?: CarriedWrite[]): Promise<T> {
+    return this.directoryCutover!.tupleWrite<LedgerOpResult>(tenantId, { kind: 'ledger', op }, carried).then((r) => r.ledger as T);
+  }
+
+  private ledgerRead<T>(tenantId: string, q: LedgerRead): Promise<T> {
+    return this.directoryCutover!.tupleRead<T>(tenantId, { kind: 'ledgerRead', q });
+  }
+
+  /** This directory as a `LedgerStore`. */
+  private ledgerStore(): LedgerStore {
+    return { sql: this.sql, admin: (entry) => this.recordAdmin(entry as unknown as AdminEntryInput) };
+  }
+
+  /** What a retention here leaves alone: the copy of a cut-over tenant's rows, which its object prunes. */
+  private readonly hereOnly = (table: string): string | undefined =>
+    this.directoryCutover ? `tenant_id IS NULL OR tenant_id NOT IN (${cutOverTenantsSql(table)})` : undefined;
+
+  recordOpsFailure(row: OpsFailureRow): void | Promise<void> {
+    if (this.ledgersCutOver(row.tenant_id)) {
+      return this.opsFailureFirst(row.tenant_id, row, null).catch((err) => {
+        // The object did not answer, which may be the very failure being recorded: it is kept as the
+        // platform's, which staff read, rather than lost. Under an id of its own: an object that wrote the
+        // row and lost the reply still has its pair's id to land here with the fallback.
+        console.error(`recording a failure of ${row.tenant_id} in its directory object failed; kept as the platform's`, err);
+        this.ctx.storage.transactionSync(() =>
+          this.insertOpsFailure({ ...row, id: ulid(), tenant_id: null, message: row.detail ?? row.message, detail: null }));
+      });
+    }
     // #1748: the evidence, its issue and its finding in ONE unit — a detector that throws takes
     // the evidence with it, so the caller's retry observes it rather than losing the observation.
     this.ctx.storage.transactionSync(() => this.insertOpsFailure(row));
+  }
+
+  /** A cut-over tenant's failure, in its object; the pair's staff row and the issue land here with its fallback. */
+  private opsFailureFirst(tenantId: string, row: OpsFailureRow, audit: LedgerAdminEntry | null): Promise<void> {
+    return this.ledgerFirst<null>(tenantId, { kind: 'opsFailure', row, audit }, [{ kind: 'opsFailureRecorded', row }]).then(() => undefined);
   }
 
   /**
@@ -8433,41 +9870,54 @@ export class ControlPlaneDO extends DurableObject {
    * exists for its operation, write the `unknown` row and its ops-failure row. One unit, so two
    * racing passes settle once and the digest row cannot be lost. See the kernel's `audit-outcome.ts`.
    */
-  settleUnrecordedOutcome(input: { actor: string; intentId: string; error: string }): boolean {
-    return this.ctx.storage.transactionSync(() => {
+  settleUnrecordedOutcome(input: { actor: string; intentId: string; error: string }): boolean | Promise<boolean> {
+    const judge = () => {
       const row = this.sql.exec(SETTLE_INTENT_SQL, input.intentId).toArray()[0] as unknown as SettleIntentRow | undefined;
       const outcome = unknownOutcomeOf(row, input.intentId, input.error);
-      if (this.sql.exec(SETTLE_OUTCOME_SQL, ...settleOutcomeParamsOf(outcome.operation)).toArray().length > 0) {
-        return false;
-      }
+      if (this.sql.exec(SETTLE_OUTCOME_SQL, ...settleOutcomeParamsOf(outcome.operation)).toArray().length > 0) return null;
       const at = new Date().toISOString();
-      this.recordAdmin({
-        id: ulid(),
-        actor: input.actor,
-        action: outcome.action,
-        ...outcome.target,
-        before: null,
-        after: outcome.after,
-        at,
-      });
       const failure = { ...outcome.failure, actor: input.actor };
-      this.insertOpsFailure({
-        id: ulid(),
-        actor: input.actor,
-        operation: failure.operation,
-        stage: failure.stage ?? null,
-        tenant_id: failure.tenantId ?? null,
-        scope_id: failure.scopeId ?? null,
-        vertical: failure.vertical ?? null,
-        version: null,
-        status: null,
-        message: failure.message.slice(0, 2000),
-        reference: failure.reference ?? null,
-        origin: null,
-        code: null,
-        fingerprint: opsFailureFingerprint(failure),
-        at,
+      return {
+        operation: outcome.operation,
+        audit: { id: ulid(), actor: input.actor, action: outcome.action, ...outcome.target, before: null, after: outcome.after, at },
+        failure: {
+          id: ulid(),
+          actor: input.actor,
+          operation: failure.operation,
+          stage: failure.stage ?? null,
+          tenant_id: failure.tenantId ?? null,
+          scope_id: failure.scopeId ?? null,
+          vertical: failure.vertical ?? null,
+          version: null,
+          status: null,
+          message: failure.message.slice(0, 2000),
+          reference: failure.reference ?? null,
+          origin: null,
+          code: null,
+          fingerprint: opsFailureFingerprint(failure),
+          at,
+        } satisfies OpsFailureRow,
+      };
+    };
+    const tenantId = judge()?.failure.tenant_id;
+    if (this.ledgersCutOver(tenantId)) {
+      // The outcome row lands with the failure's fallback, so each pass is judged after the last one's has.
+      return this.scopeStep(tenantId, async () => {
+        const settled = judge();
+        if (!settled) return false;
+        await this.directoryCutover!.scopeWrite(tenantId, {
+          kind: 'ledger', op: { kind: 'opsFailure', row: settled.failure, audit: settled.audit },
+        }, [{ kind: 'opsFailureRecorded', row: settled.failure }]);
+        // Settled once this directory holds the outcome. A fallback still owed is not yet: the next pass
+        // catches it up first, and then judges the intent settled rather than settling it again.
+        return this.sql.exec(SETTLE_OUTCOME_SQL, ...settleOutcomeParamsOf(settled.operation)).toArray().length > 0;
       });
+    }
+    return this.ctx.storage.transactionSync(() => {
+      const settled = judge();
+      if (!settled) return false;
+      this.recordAdmin(settled.audit as AdminEntryInput);
+      this.insertOpsFailure(settled.failure);
       return true;
     });
   }
@@ -8482,326 +9932,185 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The body of `recordOpsFailure`, for a caller already inside a transaction. */
   private insertOpsFailure(row: OpsFailureRow): void {
+    recordOpsFailureIn(this.ledgerStore(), row, this.hereOnly);
+    this.recordOpsFailureIssue(row);
+  }
+
+  /**
+   * What is the platform's of a failure: the pair's staff row, and the grouped issue. With the failure's
+   * own row here, or with its fallback for a tenant whose object holds that row (`opsFailureRecorded`).
+   */
+  private recordOpsFailureIssue(row: OpsFailureRow): void {
     // #2540: a tenant's row with a `detail` is a pair — the tenant's row says what was answered, and
     // a row with no tenant, which only staff read, carries the failure's own text. Counted once.
     const detail = row.tenant_id && row.detail_id && typeof row.detail === 'string' ? row.detail.slice(0, 2000) : null;
-    const insert = (id: string, tenantId: string | null, message: string) =>
-      this.sql.exec(
-        `INSERT INTO _substrat_ops_failures
-           (id, actor, operation, stage, tenant_id, scope_id, vertical, version, status, message, reference, origin, code, fingerprint, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id,
-        row.actor,
-        row.operation,
-        row.stage,
-        tenantId,
-        row.scope_id,
-        row.vertical,
-        row.version,
-        row.status,
-        message,
-        row.reference,
-        row.origin,
-        row.code,
-        row.fingerprint,
-        row.at,
-      );
-    if (detail !== null) insert(row.detail_id!, null, detail);
-    insert(row.id, row.tenant_id, row.message);
-    // Prune-on-write (#559): the retention lives HERE, not in a cron — every insert
-    // pays for its own housekeeping, so the table stays bounded even on a deployment
-    // whose scheduled pass is broken (the exact circumstance this table records).
-    const horizon = new Date(Date.now() - OPS_FAILURE_RETENTION_DAYS * 86_400_000).toISOString();
-    this.sql.exec('DELETE FROM _substrat_ops_failures WHERE at < ?', horizon);
+    if (detail !== null) insertOpsFailureRow(this.ledgerStore(), row, row.detail_id!, null, detail);
     // The issues materialization (#1233): the group's counters live on their own
-    // row, bumped in the same call, because the evidence self-prunes above and a
+    // row, bumped in the same call, because the evidence self-prunes and a
     // count must survive its own exemplars. A fresh arrival regresses a resolved
     // issue; an ignored one stays ignored — that is what ignoring means.
-    if (row.fingerprint !== null) {
-      this.sql.exec(
-        `INSERT INTO _substrat_issues
-           (fingerprint, operation, stage, origin, code, status, seen_count, first_seen, last_seen, last_message, last_tenant_id, last_owner_kind, last_vertical, last_version, resolved_version, resolved_at)
-         VALUES (?, ?, ?, ?, ?, 'new', 1, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
-         ON CONFLICT (fingerprint) DO UPDATE SET
-           seen_count = seen_count + 1,
-           last_seen = excluded.last_seen,
-           last_message = excluded.last_message,
-           last_tenant_id = excluded.last_tenant_id,
-           last_owner_kind = excluded.last_owner_kind,
-           last_vertical = COALESCE(excluded.last_vertical, last_vertical),
-           last_version = COALESCE(excluded.last_version, last_version),
-           origin = COALESCE(excluded.origin, origin),
-           status = CASE WHEN status = 'resolved' THEN 'regressed' ELSE status END`,
-        row.fingerprint,
-        row.operation,
-        row.stage,
-        row.origin,
-        row.code,
-        row.at,
-        row.at,
-        // The issues are staff's (#2540): a pair's exemplar is its own text, not the tenant's
-        // sentence, and it is owned as the row it is copied from is, the platform's — so erasure
-        // reaches it on an id match, as it reaches that row.
-        detail ?? row.message,
-        detail !== null ? null : row.tenant_id,
-        issueExemplarOwner(detail !== null ? null : row.tenant_id),
-        row.vertical,
-        row.version,
-      );
-      const issueHorizon = new Date(Date.now() - ISSUE_RETENTION_DAYS * 86_400_000).toISOString();
-      this.sql.exec('DELETE FROM _substrat_issues WHERE last_seen < ?', issueHorizon);
-      // #1748: the tenant's Recurring finding, over the tenant's own occurrences only.
-      const finding = findingOfOpsFailure({
-        tenantId: row.tenant_id,
-        scopeId: row.scope_id,
-        operation: row.operation,
-        stage: row.stage,
-        code: row.code as Parameters<typeof findingOfOpsFailure>[0]['code'],
-        vertical: row.vertical,
-        version: row.version,
-      });
-      if (finding) observeFinding(doRedactionSql(this.sql), finding, row.at);
-    }
+    if (row.fingerprint === null) return;
+    this.sql.exec(
+      `INSERT INTO _substrat_issues
+         (fingerprint, operation, stage, origin, code, status, seen_count, first_seen, last_seen, last_message, last_tenant_id, last_owner_kind, last_vertical, last_version, resolved_version, resolved_at)
+       VALUES (?, ?, ?, ?, ?, 'new', 1, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+       ON CONFLICT (fingerprint) DO UPDATE SET
+         seen_count = seen_count + 1,
+         last_seen = excluded.last_seen,
+         last_message = excluded.last_message,
+         last_tenant_id = excluded.last_tenant_id,
+         last_owner_kind = excluded.last_owner_kind,
+         last_vertical = COALESCE(excluded.last_vertical, last_vertical),
+         last_version = COALESCE(excluded.last_version, last_version),
+         origin = COALESCE(excluded.origin, origin),
+         status = CASE WHEN status = 'resolved' THEN 'regressed' ELSE status END`,
+      row.fingerprint,
+      row.operation,
+      row.stage,
+      row.origin,
+      row.code,
+      row.at,
+      row.at,
+      // The issues are staff's (#2540): a pair's exemplar is its own text, not the tenant's
+      // sentence, and it is owned as the row it is copied from is, the platform's — so erasure
+      // reaches it on an id match, as it reaches that row.
+      detail ?? row.message,
+      detail !== null ? null : row.tenant_id,
+      issueExemplarOwner(detail !== null ? null : row.tenant_id),
+      row.vertical,
+      row.version,
+    );
+    const issueHorizon = new Date(Date.now() - ISSUE_RETENTION_DAYS * 86_400_000).toISOString();
+    this.sql.exec('DELETE FROM _substrat_issues WHERE last_seen < ?', issueHorizon);
   }
 
   /**
    * #1632: subject erasure's directory half — the failure text this directory keeps about a
    * scope's subject. The kernel's walk, so the SQLite host runs the identical statements.
    */
-  redactSubjectText(target: SubjectTextTarget): void {
+  redactSubjectText(target: SubjectTextTarget): void | Promise<void> {
+    if (this.ledgersCutOver(target.tenantId)) {
+      return this.ledgerFirst<null>(target.tenantId, { kind: 'redact', target }).then(async () => {
+        // Every write the object owes this directory first, an older failure's staff text among them, so the
+        // platform pass below meets it; one not applied leaves the erasure to be asked again.
+        if (!(await this.directoryCutover!.drain(target.tenantId).catch(() => false))) {
+          await this.directoryCutover!.armDrain().catch(() => undefined);
+          throw substratError('unavailable', `the directory's copy of ${target.tenantId}'s failures is behind; the erasure is retried`);
+        }
+        redactSubjectDirectoryText(doRedactionSql(this.sql), target, { part: 'platform' });
+      });
+    }
     redactSubjectDirectoryText(doRedactionSql(this.sql), target);
   }
 
-  listOpsFailures(query: OpsFailureQuery): OpsFailureEntry[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (query.tenantId) {
-      where.push('tenant_id = ?');
-      params.push(query.tenantId);
-    }
-    if (query.scopeId) {
-      where.push('scope_id = ?');
-      params.push(query.scopeId);
-    }
-    if (query.vertical) {
-      where.push('vertical = ?');
-      params.push(query.vertical);
-    }
-    if (query.version) {
-      where.push('version = ?');
-      params.push(query.version);
-    }
-    if (query.operation) {
-      where.push('operation = ?');
-      params.push(query.operation);
-    }
-    if (query.code) {
-      where.push('code = ?');
-      params.push(query.code);
-    }
-    if (query.fingerprint) {
-      where.push('fingerprint = ?');
-      params.push(query.fingerprint);
-    }
-    if (query.reference) {
-      const byReference = opsFailureReferenceWhere(query.reference, query.referenceInText === true);
-      where.push(byReference.sql);
-      params.push(...byReference.params);
-    }
-    if (query.since) {
-      where.push('at >= ?');
-      params.push(query.since);
-    }
-    if (query.until) {
-      where.push('at < ?');
-      params.push(query.until);
-    }
-    // Default DESC, unlike the audit log: an operator asks "what broke lately".
-    const order = (query.order ?? 'desc') === 'desc' ? 'DESC' : 'ASC';
-    if (query.cursor) {
-      // ULID order is chronological, so the entry id IS the cursor.
-      where.push(order === 'DESC' ? 'id < ?' : 'id > ?');
-      params.push(query.cursor);
-    }
-    let sql =
-      'SELECT * FROM _substrat_ops_failures' +
-      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-      ` ORDER BY id ${order}`;
-    if (query.limit !== undefined) {
-      sql += ' LIMIT ?';
-      params.push(assertRowLimit('limit', query.limit));
-    }
-    const rows = this.sql.exec(sql, ...params).toArray() as unknown as OpsFailureRow[];
-    return rows.map((r) => ({
-      id: r.id,
-      actor: r.actor,
-      operation: r.operation,
-      stage: r.stage,
-      tenantId: r.tenant_id,
-      scopeId: r.scope_id,
-      vertical: r.vertical,
-      version: r.version,
-      status: r.status,
-      message: r.message,
-      reference: r.reference,
-      origin: r.origin,
-      code: r.code,
-      fingerprint: r.fingerprint,
-      at: r.at,
-    })) as OpsFailureEntry[];
+  listOpsFailures(query: OpsFailureQuery): OpsFailureEntry[] | Promise<OpsFailureEntry[]> {
+    if (query.limit !== undefined) assertRowLimit('limit', query.limit);
+    if (!this.ledgersCutOver(query.tenantId)) return listOpsFailuresIn(this.sql, query);
+    // An upstream handle is resolved here, where the staff rows are, and the object is asked by references.
+    const references = query.reference && query.referenceInText === true ? upstreamReferencesIn(this.sql, query.reference) : undefined;
+    return this.ledgerRead(query.tenantId, { kind: 'opsFailures', query, ...(references ? { references } : {}) });
   }
 
-  recordSweepRun(row: SweepRunRow): void {
+  recordSweepRun(row: SweepRunRow): void | Promise<void> {
+    if (this.ledgersCutOver(row.tenant_id)) return this.ledgerFirst<null>(row.tenant_id, { kind: 'sweepRun', row }).then(() => undefined);
     // #1748: the row and its finding in ONE unit, so a replayed drain the unique index ignores
     // never meets a row whose observation did not commit.
-    this.ctx.storage.transactionSync(() => {
-      const { rowsWritten } = this.sql.exec(
-        `INSERT OR IGNORE INTO _substrat_sweep_runs
-           (id, kind, unit, outcome, tenant_id, scope_id, vertical, version, operation,
-            connection_id, error, elapsed_ms, request_id, event_type, observed_at, platform_requests, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        row.id,
-        row.kind,
-        row.unit,
-        row.outcome,
-        row.tenant_id,
-        row.scope_id,
-        row.vertical,
-        row.version,
-        row.operation,
-        row.connection_id,
-        row.error,
-        row.elapsed_ms,
-        row.request_id,
-        row.event_type,
-        row.observed_at,
-        row.platform_requests,
-        row.at,
-      );
-      // Prune-on-write, like ops failures and for the same reason: bounded even on a
-      // deployment whose scheduled pass is broken.
-      const horizon = new Date(Date.now() - SWEEP_RUN_RETENTION_DAYS * 86_400_000).toISOString();
-      this.sql.exec('DELETE FROM _substrat_sweep_runs WHERE at < ?', horizon);
-      // #1748: a failed schedule (Invariant) or a stale freshness verdict (Drift). Only when the
-      // row was written: a replayed drain the unique index ignored is not a second occurrence.
-      const finding =
-        rowsWritten > 0
-          ? findingOfSweepRun({
-              kind: row.kind,
-              unit: row.unit,
-              outcome: row.outcome,
-              tenantId: row.tenant_id,
-              scopeId: row.scope_id,
-              vertical: row.vertical,
-              version: row.version,
-              operation: row.operation,
-              eventType: row.event_type,
-            })
-          : null;
-      if (finding) observeFinding(doRedactionSql(this.sql), finding, row.at);
-    });
+    this.ctx.storage.transactionSync(() => recordSweepRunIn(this.ledgerStore(), row, this.hereOnly));
   }
 
-  listSweepRuns(query: SweepRunQuery): SweepRunEntry[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    const eq = (col: string, v: string | undefined) => {
-      if (v !== undefined) {
-        where.push(`${col} = ?`);
-        params.push(v);
-      }
-    };
-    eq('kind', query.kind);
-    eq('unit', query.unit);
-    eq('outcome', query.outcome);
-    eq('tenant_id', query.tenantId);
-    eq('scope_id', query.scopeId);
-    eq('vertical', query.vertical);
-    eq('connection_id', query.connectionId);
-    if (query.since) {
-      where.push('at >= ?');
-      params.push(query.since);
-    }
-    if (query.until) {
-      where.push('at < ?');
-      params.push(query.until);
-    }
-    // Default DESC: "last run" and the recent-runs strip both read newest-first.
-    const order = (query.order ?? 'desc') === 'desc' ? 'DESC' : 'ASC';
-    if (query.cursor) {
-      where.push(order === 'DESC' ? 'id < ?' : 'id > ?');
-      params.push(query.cursor);
-    }
-    let sql =
-      'SELECT * FROM _substrat_sweep_runs' +
-      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-      ` ORDER BY id ${order}`;
-    if (query.limit !== undefined) {
-      sql += ' LIMIT ?';
-      params.push(assertRowLimit('limit', query.limit));
-    }
-    const rows = this.sql.exec(sql, ...params).toArray() as unknown as SweepRunRow[];
-    return rows.map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      unit: r.unit,
-      outcome: r.outcome,
-      tenantId: r.tenant_id,
-      scopeId: r.scope_id,
-      vertical: r.vertical,
-      version: r.version,
-      operation: r.operation,
-      connectionId: r.connection_id,
-      error: r.error,
-      elapsedMs: r.elapsed_ms,
-      eventType: r.event_type,
-      observedAt: r.observed_at,
-      platformRequests: r.platform_requests == null ? null : (JSON.parse(r.platform_requests) as unknown),
-      at: r.at,
-    })) as SweepRunEntry[];
+  listSweepRuns(query: SweepRunQuery): SweepRunEntry[] | Promise<SweepRunEntry[]> {
+    if (query.limit !== undefined) assertRowLimit('limit', query.limit);
+    return this.ledgersCutOver(query.tenantId)
+      ? this.ledgerRead(query.tenantId, { kind: 'sweepRuns', query })
+      : listSweepRunsIn(this.sql, query);
   }
 
   /** The fingerprint-grouped failure classes (#1233), most recently seen first. */
   /** #1632: the telemetry retentions, on the scheduled pass's clock — `telemetryRetentionStatements`. */
-  pruneTelemetry(limit: number): TelemetryPruneReport {
+  pruneTelemetry(limit: number): TelemetryPruneReport | Promise<TelemetryPruneReport> {
     // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.
     assertRowLimit('limit', limit);
     const pruned: TelemetryPruneReport = { opsFailures: 0, issues: 0, sweepRuns: 0 };
-    for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit)) {
+    for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit, (t) => (t === '_substrat_issues' ? undefined : this.hereOnly(t)))) {
       pruned[table] = this.sql.exec(sql, ...params).toArray().length;
     }
-    return pruned;
+    // A cut-over tenant's rows are pruned by its object, which prunes on write; one with no write since is
+    // found here by its copy's expired rows, so a tenant with nothing to prune is not asked.
+    const due = this.expiredElsewhere('telemetry', EXPIRING_LEDGERS.map(({ table, days }) => ({ table, where: 'at < ?', params: [daysBefore(days)] })));
+    if (due.length === 0) return pruned;
+    return this.pruneElsewhere(due, (tenantId) => this.ledgerFirst<Record<string, number>>(tenantId, { kind: 'expire', limit }), (gone) => {
+      pruned.opsFailures += gone[OPS_FAILURES] ?? 0;
+      pruned.sweepRuns += gone._substrat_sweep_runs ?? 0;
+    }).then(() => pruned);
+  }
+
+  /** Where each retention's last page of cut-over tenants ended (`expiredElsewhere`). In memory: a reset starts it over. */
+  private readonly pruneAfter = new Map<string, string>();
+
+  /**
+   * The cut-over tenants whose copied rows `sets` name some of, at most `PRUNE_TENANTS` a pass, in tenant
+   * order from where the pass's last page ended and wrapping at the end: tenants whose objects keep
+   * refusing cannot hold the page, and they still get their turn again.
+   */
+  private expiredElsewhere(pass: string, sets: readonly { table: string; where: string; params: string[] }[]): string[] {
+    if (!this.directoryCutover) return [];
+    const union = sets
+      .map(({ table, where }) => `SELECT tenant_id FROM ${table} WHERE tenant_id IN (${cutOverTenantsSql(table)}) AND (${where})`)
+      .join(' UNION ALL ');
+    const page = (after: string, limit: number): string[] => (this.sql.exec(
+      `SELECT DISTINCT tenant_id FROM (${union}) WHERE tenant_id > ? ORDER BY tenant_id LIMIT ${limit}`,
+      ...sets.flatMap((s) => s.params),
+      after,
+    ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
+    const after = this.pruneAfter.get(pass) ?? '';
+    const tenants = page(after, PRUNE_TENANTS);
+    if (tenants.length < PRUNE_TENANTS && after !== '') {
+      tenants.push(...page('', PRUNE_TENANTS - tenants.length).filter((t) => t <= after));
+    }
+    this.pruneAfter.set(pass, tenants.at(-1) ?? '');
+    return tenants;
+  }
+
+  /** Ask each tenant's object to prune; one that does not answer is left for the next pass, which finds it again. */
+  private async pruneElsewhere<T>(tenants: readonly string[], prune: (tenantId: string) => Promise<T>, add: (gone: T) => void): Promise<void> {
+    for (const tenantId of tenants) {
+      try {
+        add(await prune(tenantId));
+      } catch (err) {
+        console.error(`retention: ${tenantId}'s directory object did not prune; the next pass asks again`, err);
+      }
+    }
   }
 
   /** #1748: the findings retention pass, in one unit with its audit rows. */
-  pruneFindings(limit: number, audit: AdminEntryInput): FindingPruneReport {
+  pruneFindings(limit: number, audit: AdminEntryInput): FindingPruneReport | Promise<FindingPruneReport> {
     assertRowLimit('limit', limit);
-    return this.audited(audit, (sql, write) => pruneFindings(sql, Date.now(), limit, write));
+    const report = this.audited(audit, (sql, write) => pruneFindings(sql, Date.now(), limit, write, this.hereOnly));
+    const before = daysBefore(FINDING_RETENTION_DAYS);
+    const due = this.expiredElsewhere('findings', [
+      // What `pruneFindings` acts on: a quiet finding to resolve, or a closed one past both of its horizons.
+      { table: FINDINGS, where: "last_seen < ? AND (status IN ('open', 'acked') OR resolved_at IS NULL OR resolved_at < ?)", params: [before, before] },
+      { table: FINDING_RULES, where: 'expires_at < ?', params: [before] },
+    ]);
+    if (due.length === 0) return report;
+    return this.pruneElsewhere(due, (tenantId) => this.ledgerFirst<FindingPruneReport>(tenantId, { kind: 'pruneFindings', limit, audit: entryOf(audit) }), (gone) => {
+      report.deleted += gone.deleted;
+      report.staled += gone.staled;
+      report.rulesDeleted += gone.rulesDeleted;
+    }).then(() => report);
   }
 
-  /**
-   * #1748: a findings mutation and the audit rows it hands back, in ONE unit, so an audit write
-   * that fails rolls the mutation back. `audit` is the row the host minted, with its actor and
-   * attribution; each row the mutation hands back is written as a copy under its own id.
-   */
+  /** #1748: a findings mutation and the audit rows it hands back, in ONE unit (`auditedFindings`). */
   private audited<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: FindingAudit) => void) => R): R {
-    return this.ctx.storage.transactionSync(() =>
-      run(doRedactionSql(this.sql), (a) =>
-        this.recordAdmin({
-          ...audit,
-          id: ulid(),
-          action: a.action,
-          tenantId: a.target.tenantId,
-          vertical: a.target.vertical,
-          before: a.before,
-          after: a.after,
-        }),
-      ),
-    );
+    return this.ctx.storage.transactionSync(() => auditedFindings(this.ledgerStore(), entryOf(audit), run));
   }
 
   /** #1748: findings, most recently seen first — `listFindings`. */
-  listFindings(filter: FindingFilter): FindingEntry[] {
+  listFindings(filter: FindingFilter): FindingEntry[] | Promise<FindingEntry[]> {
+    if (this.ledgersCutOver(filter.tenantId)) {
+      assertFindingPage(filter); // refused here: a code does not survive the hop from the object
+      return this.ledgerRead(filter.tenantId, { kind: 'findings', filter });
+    }
     return listFindings(doRedactionSql(this.sql), filter);
   }
 
@@ -8812,7 +10121,10 @@ export class ControlPlaneDO extends DurableObject {
     status: FindingStatusInput,
     at: string,
     audit: AdminEntryInput,
-  ): FindingChange | undefined {
+  ): FindingChange | undefined | Promise<FindingChange | undefined> {
+    if (this.ledgersCutOver(tenantId)) {
+      return this.ledgerFirst<FindingChange | null>(tenantId, { kind: 'findingStatus', id, status, at, audit: entryOf(audit) }).then((c) => c ?? undefined);
+    }
     return this.audited(audit, (sql, write) => setFindingStatus(sql, tenantId, id, status, at, write));
   }
 
@@ -8823,7 +10135,11 @@ export class ControlPlaneDO extends DurableObject {
     createdBy: string,
     at: string,
     audit: AdminEntryInput,
-  ): { rule: FindingRuleEntry; suppressed: string[] } {
+  ): FindingRuleCreated | Promise<FindingRuleCreated> {
+    if (this.ledgersCutOver(tenantId)) {
+      assertFindingRuleExpiry(input.expiresAt, at); // refused here, with its code, as `listFindings` is
+      return this.ledgerFirst<FindingRuleCreated>(tenantId, { kind: 'findingRule', input, createdBy, at, audit: entryOf(audit) });
+    }
     return this.audited(audit, (sql, write) => createFindingRule(sql, tenantId, input, createdBy, at, write));
   }
 
@@ -8833,12 +10149,19 @@ export class ControlPlaneDO extends DurableObject {
     ruleId: string,
     at: string,
     audit: AdminEntryInput,
-  ): { before: FindingRuleEntry; after: FindingRuleEntry } | undefined {
+  ): FindingRuleChange | undefined | Promise<FindingRuleChange | undefined> {
+    if (this.ledgersCutOver(tenantId)) {
+      return this.ledgerFirst<FindingRuleChange | null>(tenantId, { kind: 'endFindingRule', ruleId, at, audit: entryOf(audit) }).then((c) => c ?? undefined);
+    }
     return this.audited(audit, (sql, write) => revokeFindingRule(sql, tenantId, ruleId, at, write));
   }
 
   /** #1748: a tenant's suppress rules. */
-  listFindingRules(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): FindingRuleEntry[] {
+  listFindingRules(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): FindingRuleEntry[] | Promise<FindingRuleEntry[]> {
+    if (this.ledgersCutOver(tenantId)) {
+      if (limit !== undefined) assertRowLimit('limit', limit);
+      return this.ledgerRead(tenantId, { kind: 'findingRules', activeAt: activeAt ?? null, limit: limit ?? null });
+    }
     return listFindingRules(doRedactionSql(this.sql), tenantId, activeAt, limit);
   }
 
@@ -8903,147 +10226,55 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #1054: idempotent on request_id — a replayed intent writes nothing. */
-  recordModelUsage(row: ModelUsageRow): { recorded: boolean } {
-    const cursor = this.sql.exec(
-      `INSERT OR IGNORE INTO _substrat_model_usage
-         (id, request_id, tenant_id, scope_id, vertical, version, operation, model, provider, model_id,
-          reported, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, list_usd, at, elapsed_ms,
-          unit, quantity)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      row.id,
-      row.request_id,
-      row.tenant_id,
-      row.scope_id,
-      row.vertical,
-      row.version,
-      row.operation,
-      row.model,
-      row.provider,
-      row.model_id,
-      row.reported,
-      row.input_tokens,
-      row.output_tokens,
-      row.cached_input_tokens,
-      row.cache_write_tokens,
-      row.list_usd,
-      row.at,
-      row.elapsed_ms,
-      row.unit,
-      row.quantity,
-    );
-    const recorded = cursor.rowsWritten > 0;
-    const horizon = new Date(Date.now() - MODEL_USAGE_RETENTION_DAYS * 86_400_000).toISOString();
-    this.sql.exec('DELETE FROM _substrat_model_usage WHERE at < ?', horizon);
-    return { recorded };
+  recordModelUsage(row: ModelUsageRow): { recorded: boolean } | Promise<{ recorded: boolean }> {
+    if (this.ledgersCutOver(row.tenant_id)) return this.ledgerFirst<boolean>(row.tenant_id, { kind: 'modelUsage', row }).then((recorded) => ({ recorded }));
+    return { recorded: recordModelUsageIn(this.ledgerStore(), row, this.hereOnly) };
   }
 
   /** #2946: idempotent on the build id, so a repeated report counts the build once. */
-  recordBuildUsage(input: BuildUsageInput): { recorded: boolean } {
-    const cursor = this.sql.exec(
-      'INSERT OR IGNORE INTO _substrat_build_usage (build_id, tenant_id, vertical, build_ms, at) VALUES (?, ?, ?, ?, ?)',
-      input.buildId, input.tenantId, input.vertical, input.ms, input.at,
-    );
-    const recorded = cursor.rowsWritten > 0;
-    const horizon = new Date(Date.now() - BUILD_USAGE_RETENTION_DAYS * 86_400_000).toISOString();
-    this.sql.exec('DELETE FROM _substrat_build_usage WHERE at < ?', horizon);
-    return { recorded };
+  recordBuildUsage(input: BuildUsageInput): { recorded: boolean } | Promise<{ recorded: boolean }> {
+    if (this.ledgersCutOver(input.tenantId)) return this.ledgerFirst<boolean>(input.tenantId, { kind: 'buildUsage', input }).then((recorded) => ({ recorded }));
+    return { recorded: recordBuildUsageIn(this.ledgerStore(), input, this.hereOnly) };
   }
 
-  listTenantBuildUsage(query: TenantBuildUsageFilter): TenantBuildUsageRow[] {
-    return this.sql.exec(
-      `SELECT vertical, COUNT(*) AS builds, SUM(build_ms) AS ms
-         FROM _substrat_build_usage
-        WHERE tenant_id = ? AND at >= ? AND at < ?
-        GROUP BY vertical ORDER BY vertical LIMIT ?`,
-      query.tenantId, canonicalInstant(query.since), canonicalInstant(query.until), assertRowLimit('limit', query.limit),
-    ).toArray() as unknown as TenantBuildUsageRow[];
+  listTenantBuildUsage(filter: TenantBuildUsageFilter): TenantBuildUsageRow[] | Promise<TenantBuildUsageRow[]> {
+    const query = { ...filter, since: canonicalInstant(filter.since), until: canonicalInstant(filter.until), limit: assertRowLimit('limit', filter.limit) };
+    return this.ledgersCutOver(query.tenantId) ? this.ledgerRead(query.tenantId, { kind: 'buildUsage', query }) : buildUsageIn(this.sql, query);
   }
 
-  listModelUsage(query: ModelUsageQuery): ModelUsageRow[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (query.tenantId) {
-      where.push('tenant_id = ?');
-      params.push(query.tenantId);
-    }
-    if (query.scopeId) {
-      where.push('scope_id = ?');
-      params.push(query.scopeId);
-    }
-    if (query.vertical) {
-      where.push('vertical = ?');
-      params.push(query.vertical);
-    }
-    if (query.model) {
-      where.push('model = ?');
-      params.push(query.model);
-    }
-    if (query.since) {
-      where.push('at >= ?');
-      params.push(query.since);
-    }
-    if (query.until) {
-      where.push('at < ?');
-      params.push(query.until);
-    }
-    const order = (query.order ?? 'desc') === 'desc' ? 'DESC' : 'ASC';
-    if (query.cursor) {
-      where.push(order === 'DESC' ? 'id < ?' : 'id > ?');
-      params.push(query.cursor);
-    }
-    let sql =
-      'SELECT * FROM _substrat_model_usage' +
-      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-      ` ORDER BY id ${order}`;
-    if (query.limit !== undefined) {
-      sql += ' LIMIT ?';
-      params.push(assertRowLimit('limit', query.limit));
-    }
-    return this.sql.exec(sql, ...params).toArray() as unknown as ModelUsageRow[];
+  listModelUsage(query: ModelUsageQuery): ModelUsageRow[] | Promise<ModelUsageRow[]> {
+    if (query.limit !== undefined) assertRowLimit('limit', query.limit);
+    return this.ledgersCutOver(query.tenantId) ? this.ledgerRead(query.tenantId, { kind: 'modelUsage', query }) : listModelUsageIn(this.sql, query);
   }
 
   /**
    * #3316: one markup row and its `setMarkup` admin row, one unit. The host built and judged the
    * row (`newMarkupRow`); this only stores it. A name no older DO has, so an older one refuses
-   * the call rather than storing the row without its admin row.
+   * the call rather than storing the row without its admin row. A row with no tenant is the platform's.
    */
-  insertMarkupRowAndAudit(values: (string | number | null)[], audit: AdminEntryInput): void {
-    this.writeAndAudit(() => {
-      this.sql.exec(MARKUP_INSERT_SQL, ...values);
-      return true;
-    }, audit);
+  insertMarkupRowAndAudit(values: (string | number | null)[], audit: AdminEntryInput): void | Promise<void> {
+    const tenantId = values[1] as string | null;
+    if (this.ledgersCutOver(tenantId)) return this.ledgerFirst<null>(tenantId, { kind: 'markup', values, audit: entryOf(audit) }).then(() => undefined);
+    this.ctx.storage.transactionSync(() => insertMarkupIn(this.ledgerStore(), values, entryOf(audit)));
   }
 
   /** #3316: the stored markup rows, all or those that can price one tenant (its own and the platform's). */
-  listMarkupRows(tenantId?: string): MarkupScheduleRecord[] {
+  listMarkupRows(tenantId?: string): MarkupScheduleRecord[] | Promise<MarkupScheduleRecord[]> {
+    if (this.ledgersCutOver(tenantId)) {
+      const platform = markupRowsOf(this.sql, null);
+      return this.ledgerRead<MarkupScheduleRecord[]>(tenantId, { kind: 'markup' }).then((own) => [...platform, ...own]);
+    }
     return (tenantId
       ? this.sql.exec(MARKUP_SELECT_FOR_TENANT_SQL, tenantId)
       : this.sql.exec(MARKUP_SELECT_SQL)
     ).toArray() as unknown as MarkupScheduleRecord[];
   }
 
-  listTenantModelUsageMeter(query: TenantModelUsageMeterFilter): TenantModelUsageMeterRow[] {
-    const cursor = query.cursor;
-    const since = canonicalInstant(query.since);
-    const until = canonicalInstant(query.until);
-    const rows = this.sql.exec(
-      `SELECT id, at, substr(vertical, 1, 64) AS vertical, substr(model, 1, 128) AS model,
-              CASE WHEN length(vertical) > 64 OR length(model) > 128 THEN 1 ELSE 0 END AS label_truncated,
-              reported, input_tokens, output_tokens
-         FROM _substrat_model_usage
-        WHERE tenant_id = ? AND at >= ? AND at < ?
-          ${cursor ? 'AND (at < ? OR (at = ? AND id < ?))' : ''}
-        ORDER BY at DESC, id DESC LIMIT ?`,
-      query.tenantId, since, until,
-      ...(cursor ? [cursor.at, cursor.at, cursor.id] : []),
-      Math.min(assertRowLimit('limit', query.limit), 501),
-    ).toArray() as unknown as {
-      id: string; at: string; vertical: string; model: string; label_truncated: number;
-      reported: number; input_tokens: number; output_tokens: number;
-    }[];
-    return rows.map((row) => ({ id: row.id, at: row.at, vertical: row.vertical, model: row.model,
-      labelTruncated: row.label_truncated !== 0, reported: row.reported !== 0,
-      inputTokens: row.input_tokens, outputTokens: row.output_tokens }));
+  listTenantModelUsageMeter(filter: TenantModelUsageMeterFilter): TenantModelUsageMeterRow[] | Promise<TenantModelUsageMeterRow[]> {
+    const query = {
+      ...filter, since: canonicalInstant(filter.since), until: canonicalInstant(filter.until), limit: Math.min(assertRowLimit('limit', filter.limit), 501),
+    };
+    return this.ledgersCutOver(query.tenantId) ? this.ledgerRead(query.tenantId, { kind: 'modelUsageMeter', query }) : modelUsageMeterIn(this.sql, query);
   }
 }
 
@@ -9071,9 +10302,13 @@ const ROUTE_KICK_EXEMPT = new Set([
   'kickDirectoryMirror', 'settleDirectoryMirror',
   // K-68 step 3c: the backfill runs inside the mirror's flush, and must see the directory quiet.
   'settleDirectoryBackfill', 'directoryBackfillStatus', 'directoryBackfillLimits',
+  // K-68: the summary backfill writes nothing here and awaits other objects; it must not hold the directory busy.
+  'requestTenantSummaries',
   // K-68 step 3d: the comparison runs the same way.
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
   'directoryCutoverPreflight',
+  // D-78: a directory object's bookmarks and its rewind touch no route.
+  'directoryObjectBookmarks', 'rewindDirectoryObject', 'directoryObjectExports', 'restoreDirectoryObject',
 ]);
 for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
   if (ROUTE_KICK_EXEMPT.has(name)) continue;
@@ -9105,4 +10340,42 @@ for (const name of Object.getOwnPropertyNames(ControlPlaneDO.prototype)) {
       return out;
     },
   });
+}
+
+/** K-67: two recorded sign-ins (or none) are the same. */
+/** K-67: a sign-in delivery's hold, or why none was taken. */
+type SignInBegun = { hold: string } | { refused: 'busy' | 'not_found' | 'recorded' };
+
+/**
+ * #4134: the admin row of a sign-in a move cleared because the version it serves now may still take a
+ * detached delivery's late write: the move's own entry, as a `recordScopeSignIn` from the record to none.
+ */
+function detachedClearAudit(audit: AdminEntryInput, before: ScopeSignIn): AdminEntryInput {
+  return { ...detachedClearEntry(audit), before: { signIn: before }, after: { signIn: null } };
+}
+
+/** An admin row as a tenant unit hands it on (`directory-tenant-*.ts`). */
+/** An admin row as a cut-over tenant's object takes it, or none. */
+const cutoverEntryOf = (audit: AdminEntryInput | undefined): CutoverAdminEntry | null => (audit ? (audit as unknown as CutoverAdminEntry) : null);
+
+const entryOf = (audit: AdminEntryInput): { id: string; [field: string]: unknown } => audit as unknown as { id: string; [field: string]: unknown };
+
+/** The same row before it knows the record: a cut-over tenant's object fills `before` and `after` (`moveScopeIn`). */
+function detachedClearEntry(audit: AdminEntryInput): AdminEntryInput {
+  return { ...audit, id: ulid(), action: 'recordScopeSignIn' };
+}
+
+/** K-67: what a scope records, and (#4134) the version it is bound to. */
+type RecordedSignIn = { signIn: ScopeSignIn | null; versionId: string | null };
+
+/**
+ * #4134: a detached hold whose version the scope now serves is recorded as a delivery without a hold
+ * of null: the scope was rebound to it during the delivery, so what the instance applied last is not known.
+ */
+function undetached(hold: string | undefined, signIn: ScopeSignIn | null): { hold: string | undefined; signIn: ScopeSignIn | null } {
+  return hold?.startsWith(DETACHED_SIGN_IN_HOLD) ? { hold: undefined, signIn: null } : { hold, signIn };
+}
+
+function sameSignIn(a: ScopeSignIn | null, b: ScopeSignIn | null): boolean {
+  return a?.issuer === b?.issuer && a?.clientId === b?.clientId;
 }

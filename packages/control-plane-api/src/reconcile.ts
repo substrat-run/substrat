@@ -23,7 +23,7 @@ import {
   type SwitchedOffInUnit,
   type TenantId,
 } from '@substrat-run/contracts';
-import { switchSubjectOf, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
+import { switchSubjectOf, type ContractBindingTo, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
 import { connectionGrantsForScope } from './vertical-client.js';
 
 /** The slice of `HostAdmin` a gather needs. Narrow on purpose: this reads, never writes. */
@@ -78,16 +78,21 @@ export async function reviewedEntityGrants(
  * table holder (`mayHoldBound`) whose type the deployment answered in `boundShapeTypes`. When the
  * sent shapes have none, that is `[]` without asking; otherwise an answer without the list leaves it
  * unknown, so the gate counts every such shape as bound and the sweep reconciles the install again.
+ *
+ * App contracts step 5b: and the contract bindings the call delivered (`VerticalClient` says which), so
+ * the sweep finds the install due again as soon as the directory's list is another one. A deployment
+ * built before the field counts as delivered: only its next version can take the list, and that
+ * version's receipt is behind anyway.
  */
 export function reconcileOutcomeOf(
   sent: readonly EntityGrantShape[] | undefined,
-  answer: { retirementsLeftOpen?: number; boundShapeTypes?: readonly string[] } | null,
+  answer: { retirementsLeftOpen?: number; boundShapeTypes?: readonly string[]; seatedContracts?: readonly string[] } | null,
 ): ReconcileOutcome {
   const retires = (sent ?? []).some((shape) => retiredKeysOf(shape).length > 0);
   const holding = [...new Set((sent ?? []).filter(mayHoldBound).map((s) => s.entityType))].sort();
   const reported = answer?.boundShapeTypes;
   const boundShapes = holding.length === 0 ? [] : reported ? holding.filter((t) => reported.includes(t)) : undefined;
-  return { retirementsFinished: !retires || answer?.retirementsLeftOpen === 0, ...(boundShapes ? { boundShapes } : {}) };
+  return { retirementsFinished: !retires || answer?.retirementsLeftOpen === 0, ...(boundShapes ? { boundShapes } : {}), ...(answer?.seatedContracts ? { contracts: [...answer.seatedContracts] } : {}) };
 }
 
 /**
@@ -158,24 +163,35 @@ export interface SwitchCarry {
    * newer call has moved as that call put it. A deployment built before it strips it.
    */
   switchFences?: Record<string, string>;
+  /**
+   * App contracts step 5b: the directory's live contract bindings to this scope
+   * (`HostAdmin.contractBindingsTo`), carried on every reconcile and provision, an empty list
+   * included. The deployment converges the scope's bound markers on it: each listed one written,
+   * every other tombstoned, each bound contract's offered keys seated. An empty list is what takes
+   * back the marker of a binding that moved away or whose caller retired, so it is never left out.
+   * A deployment built before the field strips it, and its markers stay as they were.
+   */
+  contractBindings?: ContractBindingTo[];
 }
 
 /** The slice of `HostAdmin` that `switchCarryFor` reads. */
-export type SwitchCarryAdmin = Pick<HostAdmin, 'listSystemSwitches' | 'tenantHeldSystemModules' | 'peerSwitchCarry'>;
+export type SwitchCarryAdmin = Pick<HostAdmin, 'listSystemSwitches' | 'tenantHeldSystemModules' | 'peerSwitchCarry' | 'contractBindingsTo'>;
 
 /**
  * Read the record for one scope, for `SwitchCarry`. The fleet read, narrowed to this scope
  * and `off`, and of those the modules the tenant holds a tenant-level grant for (#1823); then
- * the same for the peers (#2029). Access-logged like the gather's other reads.
+ * the same for the peers (#2029); then the contract bindings to it (app contracts step 5b).
+ * Access-logged like the gather's other reads.
  */
 export async function switchCarryFor(
   admin: SwitchCarryAdmin,
   actor: PlatformActorId,
   node: { tenantId: TenantId; scopeId: ScopeId },
 ): Promise<SwitchCarry> {
-  const [rows, peers] = await Promise.all([
+  const [rows, peers, contractBindings] = await Promise.all([
     admin.listSystemSwitches(actor, { position: 'off', tenantId: node.tenantId, scopeId: node.scopeId }),
     admin.peerSwitchCarry(actor, node),
+    admin.contractBindingsTo(actor, node.tenantId, node.scopeId),
   ]);
   const switchedOff = rows.map((r) => r.moduleId);
   const tenantHeld = switchedOff.length ? await admin.tenantHeldSystemModules(actor, node.tenantId, switchedOff) : [];
@@ -189,6 +205,7 @@ export async function switchCarryFor(
     ...(peers.switchedOffPeers.length ? { switchedOffPeers: peers.switchedOffPeers } : {}),
     ...(peers.tenantHeldPeers.length ? { tenantHeldPeers: peers.tenantHeldPeers } : {}),
     ...(Object.keys(switchFences).length ? { switchFences } : {}),
+    contractBindings,
   };
 }
 

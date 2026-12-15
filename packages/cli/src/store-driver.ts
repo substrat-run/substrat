@@ -318,7 +318,7 @@ export async function publishStoreDriver(input: {
   let before = Infinity;
   while (true) {
     const { rollout, moved, complete, remaining } = await client.rollOutStoreDriver(driver, sha256);
-    log(`  rollout #${rollout.seq}: ${rollout.state} (${moved.length} vertical(s) this run)`);
+    log(`  rollout #${rollout.seq}: ${rollout.state} (${moved.length} app(s) this run)`);
     if (complete) {
       if (rollout.state !== 'good') throw new Error(`the rollout of ${sha256} ended ${rollout.state}${rollout.detail ? `: ${rollout.detail}` : ''}; \`substrat store-driver status --driver ${driver}\` shows where it stands`);
       log(`✓ ${driver} rolled out to ${sha256}`);

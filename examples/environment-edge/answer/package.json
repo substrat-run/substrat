@@ -1,0 +1,62 @@
+{
+  "name": "edge-answer-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.10.0",
+  "description": "A test fixture, pushed to TEST by hand: one end of an edge between two apps, bound per environment (D-83, #3530). It answers edge-ask and exports one event for each answer. Not a workspace member, and not an example to copy",
+  "substrat": {
+    "slug": "edge-answer",
+    "permissions": "src/provision.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": [
+        "answerOperations"
+      ],
+      "ownerRole": "operator"
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ],
+      "assets": {
+        "directory": "public"
+      }
+    }
+  },
+  "scripts": {
+    "entry": "substrat entry",
+    "typecheck": "substrat entry && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "check": "substrat entry && substrat push --check",
+    "push": "substrat entry && substrat push"
+  },
+  "dependencies": {
+    "@substrat-run/adapter-cloudflare": "^0.259.0",
+    "@substrat-run/attachment-extractors": "^0.2.120",
+    "@substrat-run/contracts": "^0.253.0",
+    "@substrat-run/kernel": "^0.259.0",
+    "@substrat-run/vertical-host": "^0.259.0",
+    "hono": "^4.12.30"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261023.1",
+    "@substrat-run/cli": "^0.88.0",
+    "@substrat-run/model-emit": "^0.26.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.0",
+    "wrangler": "^4.151.0"
+  }
+}

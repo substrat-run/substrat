@@ -108,11 +108,11 @@ export function diagramFor(engine: string): Diagram {
 }
 
 export const emittedNote =
-  'Drawn from the engine’s declared lifecycle in model.json — the same artifact ' +
+  'Drawn from the published module’s declared lifecycle in model.json — the same artifact ' +
   'lint:model --check gates, so this picture cannot drift from the code.';
 
 export const transcribedNote =
-  'This engine declares no lifecycle yet, so the machine above is transcribed from its ' +
+  'This published module declares no lifecycle yet, so the machine above is transcribed from its ' +
   'status enum and guard clauses. Nothing re-checks it — treat it as documentation, not ' +
   'as the contract.';
 

@@ -40,9 +40,14 @@ import { ulid } from './ulid.js';
  * caller, compared with the stub's. Expiry: {@link STORE_PROOF_TTL_SECONDS} from the operation's
  * instant. Replay: the row is spent once.
  *
- * **Who may mint.** A principal. A consumer's checks allow unconditionally, so "the key was checked"
- * would be vacuous; a capability session, a peer and a system principal have no host code waiting to
- * make the call. A read-only impersonation is refused, since its transaction never commits.
+ * **Who may mint.** A principal, recorded as itself. Or a module's system door (K-64, #2995), recorded
+ * as the app through that module ({@link appStoreProofMinter}): the key is checked against the
+ * module's own `system:` grants in the scope, and the only door that spends such a proof is the child
+ * store door for the app as itself, where the child's type accepts `app` (`getChildScopeStore`). No
+ * person's id can be that name, since a principal id is a ULID, and the direct store door refuses it.
+ * A consumer's checks allow unconditionally, so "the key was checked" would be vacuous; a capability
+ * session and a peer have no host code waiting to make the call. A read-only impersonation is refused,
+ * since its transaction never commits.
  *
  * **The secret.** 256 bits behind `sbsp_`; only its SHA-256 is stored, and the lookup is an indexed
  * equality on the hash in SQL, as for every other kernel secret.
@@ -104,14 +109,37 @@ function mintStoreProofSecret(): string {
   return STORE_PROOF_PREFIX + toBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+/** What marks a proof minted by the app through one of its modules, never a person's id. */
+const APP_MINTER_PREFIX = 'app:';
+
+/**
+ * The name a proof minted through `moduleId`'s system door is recorded under, and the name the child
+ * store door for the app as itself spends it under (K-64, #2995).
+ */
+export function appStoreProofMinter(moduleId: string): string {
+  return `${APP_MINTER_PREFIX}${moduleId}`;
+}
+
+/** Whether `principal` is an app's minter name ({@link appStoreProofMinter}), which only the child store door may spend under. */
+export function isAppStoreProofMinter(principal: string): boolean {
+  return principal.startsWith(APP_MINTER_PREFIX);
+}
+
 /** `ctx.storeProof`: check the store operation's key and record a proof of it. See the file header. */
 export async function mintStoreProof(deps: StoreProofVerbDeps, binding: unknown, operation: unknown): Promise<StoreProof> {
   deps.assertWrites(VERB);
-  if (deps.consumer || deps.subject.kind !== 'principal') {
+  const minter = deps.consumer
+    ? undefined
+    : deps.subject.kind === 'principal'
+      ? deps.subject.id
+      : deps.subject.kind === 'system'
+        ? appStoreProofMinter(deps.subject.id)
+        : undefined;
+  if (minter === undefined) {
     throw substratError(
       'forbidden',
-      `${VERB}: only an operation a principal called may mint a store proof — a consumer's checks allow ` +
-        'unconditionally, and a capability, a peer or a system actor has no host code to make the call',
+      `${VERB}: only an operation a principal called, or a module's system door, may mint a store proof — ` +
+        "a consumer's checks allow unconditionally, and a capability or a peer has no host code to make the call",
       { reason: STORE_PROOF_REFUSED },
     );
   }
@@ -119,7 +147,7 @@ export async function mintStoreProof(deps: StoreProofVerbDeps, binding: unknown,
     throw substratError('validation_failed', `${VERB}: '${String(binding)}' is not a store binding`);
   }
   if (!storeCatalogOperation.safeParse(operation).success) {
-    throw substratError('validation_failed', `${VERB}: '${String(operation)}' is not a store operation a vertical may call`);
+    throw substratError('validation_failed', `${VERB}: '${String(operation)}' is not a store operation an app may call`);
   }
   const op = operation as string;
   const key = deps.keyOf(binding, op);
@@ -141,7 +169,7 @@ export async function mintStoreProof(deps: StoreProofVerbDeps, binding: unknown,
   deps.sql.exec(
     `INSERT INTO _substrat_store_proofs (id, token_hash, binding, operation, minted_by, minted_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [ulid(), await capabilityTokenHash(secret), binding, op, deps.subject.id, deps.now, expiresAt],
+    [ulid(), await capabilityTokenHash(secret), binding, op, minter, deps.now, expiresAt],
   );
   deps.minted.push(secret);
   return { proof: secret, binding, operation: op, expiresAt };
@@ -203,4 +231,29 @@ export async function redeemStoreProof(
     [deps.now, row.id],
   );
   if (spent.length !== 1) throw refused();
+}
+
+/**
+ * B5 (owner decision 2026-12-08): the router's ask, before it signs a store call to the store,
+ * whether the proof the call carries is one this scope's door spent for `binding` and `operation`,
+ * still inside its minute. It does not spend the proof (the door did, in {@link redeemStoreProof},
+ * before the call left the app's worker): it confirms a spent one once, and deletes its row in the
+ * same statement, so a proof the router has confirmed cannot be sent through it again. A proof the
+ * door never spent is refused too, so an app that skips its door cannot reach the store with a proof
+ * it minted. The principal is the door's to compare: the router does not know the scope's principal.
+ * Every refusal is the redemption's one answer. Runs on the scope's own queue, as the redemption does.
+ */
+export async function confirmStoreProof(
+  deps: { sql: ScopedSql; now: Instant },
+  secret: unknown,
+  expect: { binding: string; operation: string },
+): Promise<void> {
+  if (!isStoreProofShape(secret)) throw refused();
+  const confirmed = deps.sql.query<{ id: string }>(
+    `DELETE FROM _substrat_store_proofs
+      WHERE token_hash = ? AND binding = ? AND operation = ? AND redeemed_at IS NOT NULL AND expires_at > ?
+      RETURNING id`,
+    [await capabilityTokenHash(secret), expect.binding, expect.operation, deps.now],
+  );
+  if (confirmed.length !== 1) throw refused();
 }

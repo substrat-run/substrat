@@ -1,6 +1,6 @@
 # The model
 
-A vertical's **model** is one TypeScript module — `spec/model.ts` — declaring what exists:
+An app's **model** is one TypeScript module — `spec/model.ts` — declaring what exists:
 its entities, the operations over them, and the permissions those operations check.
 
 It is not a schema language. It is TypeScript, because the compiler is what checks the joins
@@ -22,9 +22,9 @@ Until #844 this table put state machines under *Prose*, and this paragraph read 
 find yourself inventing a way to declare a state transition, the boundary has slipped."*
 
 That was wrong in a way the codebase had already demonstrated. Six entities across four
-engines and two demos carried a `status` enum, and every one of them described its
+published modules and two demos carried a `status` enum, and every one of them described its
 transitions a second time as hand-written guards in operation bodies — held to the enum by
-nothing. One engine wrote its state *set* out twice, as two independent `z.enum` literals.
+nothing. One published module wrote its state *set* out twice, as two independent `z.enum` literals.
 The boundary had not been holding; it had been quietly redrawn at every call site.
 
 What the old line was protecting is still protected, and now explicitly: a lifecycle
@@ -70,7 +70,7 @@ to disagree.
 
 **Not every table is keyed by `id`.** `primaryKey` defaults to `['id']` and is declared where
 the identity is something else — most often the `vertical_` side table the
-[composition rules](/guide/agent-rules) prescribe for extra data on an engine's entity:
+[composition rules](/guide/agent-rules) prescribe for extra data on a published module's entity:
 
 ```ts
 // Its identity IS the work order's. An `id` of its own would permit two side rows
@@ -208,7 +208,7 @@ Omit `input` entirely for an operation that takes no body.
 A `PATCH` route takes a partial update: every body field must be optional, and none may
 have a Zod default or prefault. A default turns an omitted field into a supplied value
 before the handler sees it. Path parameters may remain required. `defineOperations`
-checks this when the module loads; `defineEngineRoutes` checks it when an engine
+checks this when the module loads; `defineEngineRoutes` checks it when a published module
 operation is bound to its final HTTP method. A full replacement belongs on `PUT`.
 When a PATCH operation deliberately requires a body field, declare
 `patchException: 'reason'` on the operation. The reason must explain why the handler
@@ -381,10 +381,45 @@ return pageOverFold(entries, input, (e) => `${e.occurredAt}${CURSOR_FIELD_SEPARA
 through the constant, never inline at the call site: the two ends of one cursor cannot then
 drift apart, and it appears in a search for "cursor".
 
+#### A list another app copies from — `position` {#list-position}
+
+A paged list is not a snapshot: a row changed after its page was read is wrong in whatever was
+built from it, and only the [event stream](/concepts/events#reading-everything-since-a-watermark)
+says so. Declare `position: true` on a list that another app starts a copy from, and its **first
+page** also carries `position`: where this scope's stream stood when those rows were read. Later
+pages carry `null`.
+
+```ts
+paged: { over: { entity: 'customer', sortable: ['id'] }, position: true },
+```
+
+```ts
+const page = ctx.page<CustomerRow>('customer', { ...input, position: true });
+```
+
+The reader keeps the first page's `position`, walks the list to its end, and then reads the
+events from that position, not from after the walk. A change made during the walk may reach it
+twice, in a row and as an event, and never not at all. Whatever operation serves those events
+hands the position to `readScopeHistory` as `cursor`. If [retention](/concepts/events#drain) has
+removed an event after it by then, the read refuses with `cursor_restart`, and the reader starts
+over from the list's first page.
+
+Every page of such a list also carries `rowSequences`, by index beside `entries`: each row's
+entity's newest number in its own stream, `0` for one no event has named. A copy keeps it beside
+the row, so the first event it takes about the row says whether one was lost after the read.
+
+A handler that composes its own page, or filters it with `pageVisible`, takes the position from
+the kernel, **before** it reads any row: `const position = streamPosition(ctx, input)`, and the
+numbers over the rows it read: `rowSequencesOf(ctx, 'customer', page.entries.map((r) => r.id))`. Both are
+part of the operation's answer, so another app's call and an MCP tool receive it. The HTTP
+route does not carry it, since its body is the entries alone. It says when anything last happened
+in the scope, also to a caller who may see few of its rows, so declare it where a copy needs it
+and nowhere else.
+
 #### What follows from the declaration
 
 - the **handler's return type** becomes `Page<Entry>` — or `CountedPage<Entry>` with
-  `total: true` — so declaring `paged` and returning a bare array does not compile;
+  `total: true`, and `PositionedPage<Entry>` with `position: true` — so declaring `paged` and returning a bare array does not compile;
 - **`limit` / `cursor` / `order` / `sort` are supplied by the platform**, not declared per
   operation, so the default page size and the `LIST_PAGE_MAX` ceiling are true of every paged
   read. A request above the ceiling is refused, not silently capped;
@@ -445,7 +480,10 @@ Every one of these is a compile error, not a lint:
 - **a field-bag update declares `concurrency`** — an input with one required field naming
   the row and every other field optional over that entity's own columns is the shape that
   loses updates, and one with no `concurrency` is refused at module load, the same way a
-  bare-array list output is
+  bare-array list output is. "Naming the row" means the entity's id (`id`, `<entity>Id`, or the
+  `idFrom` of a permission narrowed to it) or its natural key. A create has the same shape and
+  is not refused: a `derive: 'create'`, or an input carrying neither, adds a row whose id the
+  platform mints, so there is no earlier version to overwrite
 - **an entity-narrowed check takes its id once**: an operation whose `permission` is
   `{ entity, idFrom }` may not take a second input field that spells the same id, so
   `{ dealId, deal_id }` beside `idFrom: 'dealId'` is refused at module load, and so is `dealId`
@@ -474,7 +512,7 @@ That check resolves through `emits.entity`, so it is exact: a `name` marked eras
 A `PATCH` route takes a partial update: every body field must be optional, and none may
 have a Zod default or prefault. A default turns an omitted field into a supplied value
 before the handler sees it. Path parameters may remain required. `defineOperations`
-checks this when the module loads; `defineEngineRoutes` checks it when an engine operation
+checks this when the module loads; `defineEngineRoutes` checks it when a published module operation
 is bound to its final HTTP method. A full replacement belongs on `PUT`. When a PATCH
 operation deliberately requires a body field, declare `patchException: 'reason'` on the
 operation. The reason must explain why the handler preserves the other fields, so a
@@ -499,10 +537,10 @@ such a callback from a validator. Refusing every callback would refuse legitimat
 validation, so they pass the check. Mutating the value inside one is unsupported on a PATCH
 input, and keeping those callbacks to validation is the author's responsibility.
 
-## Composing engines
+## Composing published modules {#composing-engines}
 
-An engine exports its entity registry and its published row schemas. Import them; never
-retype an engine's shape. The registries today: `workorderEntities`, `protocolEntities`,
+A published module exports its entity registry and its published row schemas. Import them; never
+retype a published module's shape. The registries today: `workorderEntities`, `protocolEntities`,
 `bookingEntities`, `meteringEntities` (`metering-meter`, `metering-entry`,
 `metering-period`) and `invitesEntities`.
 
@@ -524,8 +562,8 @@ export const operations = defineOperations(entities, PERMISSIONS, [
 });
 ```
 
-Composing an engine means being gated by the engine's **keys**, not only your own —
-`acme/open-job` above may check `workorder:read`, and the work order engine is what
+Composing a published module means being gated by the published module's **keys**, not only your own —
+`acme/open-job` above may check `workorder:read`, and the work order module is what
 declares that key, describes it and owns its meaning. The manifest says so with
 `manifestOperations` (#889): descriptions are supplied, the key *set* is derived from what
 the operations check, and a key another module owns is listed under
@@ -545,7 +583,7 @@ export const manifest = moduleManifest.parse({
 
 Both directions are errors at load: a key some operation checks that is neither described
 nor listed elsewhere, and a `checksDeclaredElsewhere` entry no operation checks any more.
-Without this the two options were both wrong — restate the engine's key (two modules
+Without this the two options were both wrong — restate the published module's key (two modules
 declaring one key, the prose free to drift) or declare a key of your own that the handler
 does not check, which is how Callout's timeline came to tell a technician they could not
 read what they read every day (#865).
@@ -553,11 +591,11 @@ read what they read every day (#865).
 Two things to know:
 
 **A row is not a return.** `workOrder` is what an operation returns; `workorderRow` is what
-the engine stores, and they differ — the row carries `facility_type`/`facility_id` as two
+the published module stores, and they differ — the row carries `facility_type`/`facility_id` as two
 snake_case columns where the published type carries one `EntityRef` in camelCase. Return the
 published one.
 
-**Some engines are composed by event, not by call.** Check whether the engine exports
+**Some published modules are composed by event, not by call.** Check whether the published module exports
 in-scope functions. `engine-invoicing` exports none — you *emit*, its consumers build the
 invoice basis, and you read it back through its operations or by consuming its events. See
 [Modules & the manifest](/concepts/modules).
@@ -765,8 +803,8 @@ export const manifest = moduleManifest.parse({
 ```
 
 `entityRelations` is **derived** from each entity's `parents` — local edges are never written
-twice. `relations` is only for edges involving a composed engine's entity, and both sides are
-checked against local ∪ engine names.
+twice. `relations` is only for edges involving a composed published module's entity, and both sides are
+checked against local ∪ published module names.
 
 `searchables` is derived in the other direction: you name the entity and the fields, and the
 helper carries the entity's **table and id column** across from the registry, because the
@@ -829,10 +867,10 @@ It is the artifact for consumers that **must not execute your code** (a hosted c
 drawing your model) or that want diffability rather than validators (a breaking-change
 classifier).
 
-An engine's `model.json` also opens with a top-level `version`: `emitModel(entities, { version })`
-carries the engine's `manifest.version` verbatim, which versions the manifest **shape** rather
+A published module's `model.json` also opens with a top-level `version`: `emitModel(entities, { version })`
+carries the published module's `manifest.version` verbatim, which versions the manifest **shape** rather
 than the package and is bumped only when that shape changes. The checked-in artifact is the
-field's reader, so a bump appears in the same diff as the change it announces. A vertical
+field's reader, so a bump appears in the same diff as the change it announces. An app
 passes no `version` and its artifact carries none.
 
 Pass your operations as well, `emitModel(entities, { operations })`, and the artifact gains

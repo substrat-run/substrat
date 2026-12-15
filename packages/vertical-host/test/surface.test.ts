@@ -112,6 +112,10 @@ function fakeHost(overrides: Partial<VerticalScopeHost> = {}): VerticalScopeHost
     revokeCapabilityLocal: async (s: unknown, id: unknown, actor: unknown) =>
       note('revokeCapabilityLocal', s === SCOPE && id === CAPABILITY && actor ? { ...LIVE_LINK, revokedBy: null, undeclared: 'dropped' } : null) as never,
     listPlatformRequests: async () => note('listPlatformRequests', []),
+    listPlatformRequestPage: async (_t: unknown, _s: unknown, after: string | null) =>
+      note('listPlatformRequestPage', { requests: [], next: after, pending: 0 }),
+    getPendingPlatformRequest: async (_t: unknown, _s: unknown, id: string) =>
+      note('getPendingPlatformRequest', id === 'known' ? ({ id } as never) : null),
     listPlatformRequestHistory: async (_t: unknown, _s: unknown, filter?: unknown) =>
       note('listPlatformRequestHistory', [filter]) as never,
     settlePlatformRequest: async () => note('settlePlatformRequest', undefined),
@@ -181,7 +185,7 @@ describe('a restore judges the role set its repair defines before it imports any
       });
       const res = await post(refusing, path, body);
       expect(res.status).toBe(409);
-      expect(((await res.json()) as { error: string }).error).toMatch(/the vertical's roles cannot be defined here: role 'staff'.*Nothing was restored/);
+      expect(((await res.json()) as { error: string }).error).toMatch(/the app's roles cannot be defined here: role 'staff'.*Nothing was restored/);
       expect(refusing.calls).not.toContain(restorer);
       expect(refusing.calls).not.toContain('projectRolesLocal');
       const admitting = fakeHost({
@@ -202,7 +206,7 @@ describe('a restore judges the role set its repair defines before it imports any
     const res = await post(refusing, '/internal/restore', { tenantId: TENANT, scopeId: SCOPE, sourceScopeId: SOURCE, tables: [] });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toBe(
-      `scope ${SCOPE}: the vertical's roles cannot be defined here: role 'feeder' is held by a principal (stored with no holder, ` +
+      `scope ${SCOPE}: the app's roles cannot be defined here: role 'feeder' is held by a principal (stored with no holder, ` +
         `from before holders were recorded (#2480)). The roles and seats it was judged against are those of scope ${SOURCE}, ` +
         `whose data this restore would load into scope ${SCOPE}: a seat it speaks of is held in scope ${SOURCE}, not in scope ` +
         `${SCOPE}. Nothing was restored.`,
@@ -500,6 +504,18 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(await cleanAnswer.json()).toEqual({ events });
   });
 
+  it('#4479: hands the offset to the host and echoes what the read started at', async () => {
+    const asked: unknown[] = [];
+    const host = fakeHost({
+      undrainedEventsLocal: async (_s: unknown, _limit: unknown, offset?: unknown) => (asked.push(offset), Object.assign([{ id: 'e3' }], { offset })) as never,
+    });
+    const answer = await appWith(host).request(`/internal/undrained-events?scopeId=${SCOPE}&limit=2&offset=2&withSkipped=1`, { headers: authed() }, ENV);
+    expect(await answer.json()).toEqual({ events: [{ id: 'e3' }], offset: 2 });
+    const refused = await appWith(host).request(`/internal/undrained-events?scopeId=${SCOPE}&offset=-1`, { headers: authed() }, ENV);
+    expect(refused.status).toBe(400);
+    expect(asked).toEqual([2]);
+  });
+
   // #1334: the stamp's inverse. The instant is the guard against reopening rows that already
   // reached a rebuilt table, so a body without one is refused HERE rather than reaching a
   // host that would reopen everything.
@@ -746,6 +762,31 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect((await refused.json()).error).toMatch(/cannot report its role state/);
   });
 
+  // B5: the router's ask whether a store call's proof was spent by this scope's door. Behind the gate;
+  // the host's refusal is a 403, and a host that predates the method answers 501.
+  it('confirms a store proof behind the gate, answers a refused one 403, and 501s on a host that cannot ask', async () => {
+    const proof = 'sbsp_' + 'A'.repeat(43);
+    const body = (p: string) => JSON.stringify({ scopeId: SCOPE, proof: p, binding: 'GRAPH', operation: 'increment' });
+    const post = (headers: Record<string, string>, p = proof) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: body(p) });
+    const asked: string[] = [];
+    const host = fakeHost({
+      storeProofConfirmLocal: async (s, input) => {
+        asked.push(`${s}/${input.binding}/${input.operation}`);
+        if (input.proof !== proof) throw substratError('forbidden', 'store call refused', { reason: 'store_proof_refused' });
+      },
+    });
+    const ok = await appWith(host).request('/internal/store-proof-confirm', post(authed()), ENV);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ confirmed: true });
+    expect(asked).toEqual([`${SCOPE}/GRAPH/increment`]);
+    expect((await appWith(host).request('/internal/store-proof-confirm', post(authed(), 'sbsp_' + 'B'.repeat(43)), ENV)).status).toBe(403);
+    expect((await appWith(host).request('/internal/store-proof-confirm', post({}), ENV)).status).toBe(403);
+    expect((await appWith(host).request('/internal/store-proof-confirm', post(authed(), 'not-a-proof'), ENV)).status).toBe(400);
+    expect(asked).toHaveLength(2);
+    const older = await appWith(fakeHost()).request('/internal/store-proof-confirm', post(authed()), ENV);
+    expect(older.status).toBe(501);
+  });
+
   // #1524: the size behind the on-demand storage reading. It sits behind the same
   // platform-secret gate as every sibling, and a host that predates the method answers
   // 501 rather than 0, because a 0 would be summed into a tenant's storage as a real scope.
@@ -773,6 +814,9 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     const host = fakeHost({ scopeObjectIdLocal: (s) => (s === SCOPE ? 'a'.repeat(64) : '') });
     const ok = await appWith(host).request(url, { headers: authed() }, ENV);
     expect(await ok.json()).toEqual({ objectId: 'a'.repeat(64) });
+    // Where both scope classes run (#3466), the scope's object in each.
+    const both = fakeHost({ scopeObjectIdLocal: () => 'a'.repeat(64), supervisedScopeObjectIdLocal: () => 'b'.repeat(64) });
+    expect(await (await appWith(both).request(url, { headers: authed() }, ENV)).json()).toEqual({ objectId: 'a'.repeat(64), supervisedObjectId: 'b'.repeat(64) });
     expect((await appWith(host).request(url, {}, ENV)).status).toBe(403);
     expect((await appWith(fakeHost()).request(url, { headers: authed() }, ENV)).status).toBe(501);
   });
@@ -907,6 +951,27 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([{ kind: 'connector:scrive', status: 'failed', limit: 5 }]);
+  });
+
+  // #4183: a drain that pages asks for one page and hands back the cursor; one that does not gets
+  // the whole list, as a control plane from before pages reads it.
+  it('answers a page, or one request by id, only when asked for', async () => {
+    const host = fakeHost();
+    const base = `/internal/platform-requests?tenantId=${TENANT}&scopeId=${SCOPE}`;
+    const paged = await appWith(host).request(`${base}&page=1&after=42`, { headers: authed() }, ENV);
+    expect(await paged.json()).toEqual({ requests: [], next: '42', pending: 0 });
+    const first = await appWith(host).request(`${base}&page=1`, { headers: authed() }, ENV);
+    expect(await first.json()).toEqual({ requests: [], next: null, pending: 0 });
+    const whole = await appWith(host).request(base, { headers: authed() }, ENV);
+    expect(await whole.json()).toEqual([]);
+    // One request by id, in the whole list's shape: itself alone, or nothing.
+    const known = await appWith(host).request(`${base}&id=known`, { headers: authed() }, ENV);
+    expect(await known.json()).toEqual([{ id: 'known' }]);
+    const gone = await appWith(host).request(`${base}&id=gone`, { headers: authed() }, ENV);
+    expect(await gone.json()).toEqual([]);
+    expect(host.calls.filter((c) => /PlatformRequest(s|Page)?$/.test(c) && !c.includes('History'))).toEqual([
+      'listPlatformRequestPage', 'listPlatformRequestPage', 'listPlatformRequests', 'getPendingPlatformRequest', 'getPendingPlatformRequest',
+    ]);
   });
 
   it('refuses a malformed history filter rather than widening it', async () => {
@@ -1628,13 +1693,35 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
      */
     it('resolveOwner finds none: 409 with or without ownerless, and nothing seated or provisioned', async () => {
       const { host, seen } = seatingHost();
-      for (const extra of [{ ownerless: 'seat' }, {}]) {
+      // The last: an environment whose caller did not accept the ownerless reconcile.
+      for (const extra of [{ ownerless: 'seat' }, {}, { environment: true }]) {
         const res = await reconcile(host, { resolveOwner: async () => null }, extra);
         expect(res.status).toBe(409);
         expect(((await res.json()) as { error: string }).error).toMatch(/re-run the full install/);
       }
       expect(seen).toEqual([]);
       expect(host.calls).not.toContain('provisionScopeLocal');
+    });
+
+    /**
+     * D-83: an environment's script holds no owner record, because nothing installed the app there.
+     * Its scope is seated with its own connection's sealing keys, and no owner is made up: the
+     * provision, which seats one, never runs. An app that keeps no record gets the keys there too.
+     */
+    it('an environment with no owner of record: seated ownerless, with its own sealing keys', async () => {
+      const key = { connectionId: 'conn-own', provider: 'acme', keyId: 'k1', publicKey: 'pk' };
+      const seen: Parameters<NonNullable<VerticalScopeHost['seatScopeLocal']>>[0][] = [];
+      const host = fakeHost({ seatScopeLocal: async (input) => (seen.push(input), { sealingKeys: input.connectionKeys?.length }) });
+      const hooked: unknown[] = [];
+      const onProvision = async (_e: unknown, b: unknown) => void hooked.push(b);
+      for (const deps of [{ resolveOwner: async () => null, onProvision }, { onProvision }]) {
+        const res = await reconcile(host, deps, { ownerless: 'seat', environment: true, connectionKeys: [key] });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ scopeId: SCOPE, owner: null, sealingKeys: 1 });
+      }
+      expect(seen.map((s) => s.connectionKeys)).toEqual([[key], [key]]);
+      expect(host.calls).not.toContain('provisionScopeLocal');
+      expect(hooked).toEqual([]);
     });
 
     it('twin: without ownerless, no resolveOwner is the 501 it always was', async () => {
@@ -1754,6 +1841,33 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
       expect(await reported(await post('/internal/reconcile', { resolveOwner: async () => OWNER as never }, {}))).toEqual(expected);
     }
     expect(await reported(await post('/internal/reconcile', {}, { ownerless: 'seat' }))).toEqual(skipped);
+  });
+
+  /**
+   * App contracts step 5b: the contract bindings the platform delivers reach the host on the
+   * provision and both reconciles, and the host's counts come back in the answer. A body without
+   * the field hands the host none, so its markers stay as they are.
+   */
+  it('provision and both reconciles hand the host the delivered contract bindings, and answer what it did', async () => {
+    const bindings = [{ callerScopeId: '01JZ0000000000000000SCP002', vertical: 'acme/notes', contracts: ['@acme/board.notes@1'] }];
+    const handed: unknown[] = [];
+    const applied = { bound: 1, unbound: 0 };
+    const host = fakeHost({
+      provisionScopeLocal: async (input) => (handed.push(input.contractBindings), { contractBindings: applied }),
+      seatScopeLocal: async (input) => (handed.push(input.contractBindings), { contractBindings: applied }),
+    });
+    const post = (path: string, deps: Parameters<typeof appWith>[1], body: Record<string, unknown>) =>
+      appWith(host, deps).request(
+        path,
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+        ENV,
+      );
+    const answered = async (res: Response) => ((await res.json()) as { contractBindings?: unknown }).contractBindings;
+    expect(await answered(await post('/internal/provision', {}, { owner: OWNER, contractBindings: bindings }))).toEqual(applied);
+    expect(await answered(await post('/internal/reconcile', { resolveOwner: async () => OWNER as never }, { contractBindings: [] }))).toEqual(applied);
+    expect(await answered(await post('/internal/reconcile', {}, { ownerless: 'seat', contractBindings: bindings }))).toEqual(applied);
+    await post('/internal/reconcile', {}, { ownerless: 'seat' });
+    expect(handed).toEqual([bindings, [], bindings, undefined]);
   });
 
   it('delete-scope runs the host then the onDeleteScope hook', async () => {
@@ -3177,7 +3291,16 @@ describe('mountPlatformSurface — the owner hand-over (#1665)', () => {
 
   /** One scope's owner state: the record, the last hand-over, members, owner-role holders. */
   function world(
-    init: { record?: string | null; claimed?: boolean; members?: string[]; seats?: string[]; roles?: string[]; seatRefusal?: string } = {},
+    init: {
+      record?: string | null;
+      claimed?: boolean;
+      members?: string[];
+      seats?: string[];
+      roles?: string[];
+      seatRefusal?: string;
+      /** #3962: the owner role the scope's type declares, which the host answers for this scope. */
+      ownerRole?: string;
+    } = {},
   ) {
     const w = {
       record: init.record === undefined ? A : init.record,
@@ -3265,6 +3388,7 @@ describe('mountPlatformSurface — the owner hand-over (#1665)', () => {
         return w.seats.delete(principal);
       },
       hasScopeRoleLocal: async (_t, _s, principal) => w.roles.has(principal) || w.seats.has(principal),
+      ...(init.ownerRole ? { ownerRoleOf: async (_s: unknown, _fallback: string) => init.ownerRole! } : {}),
     });
     const app = appWith(host, {
       transferOwner: transferOwner as never,
@@ -3290,6 +3414,16 @@ describe('mountPlatformSurface — the owner hand-over (#1665)', () => {
     expect(w.judged).toEqual(['admin person']);
     expect(w.steps).toEqual(['record', `assign ${B} admin (person)`, `revoke ${A} admin`, 'complete']);
     expect(state()).toEqual({ record: B, seats: [B], last: { from: A, to: B, state: 'done' } });
+  });
+
+  it("judges and seats the owner role the scope's type declares, and takes back both it and the app's one (#3962)", async () => {
+    const { w, send } = world({ ownerRole: 'person' });
+    const res = await send({ ...REF, from: A, to: B });
+    expect(res.status).toBe(200);
+    expect(w.judged).toEqual(['person person']);
+    // A was seated in the app's `admin` at provisioning, before the type named `person`: that seat goes too.
+    expect(w.steps).toEqual(['record', `assign ${B} person (person)`, `revoke ${A} person`, `revoke ${A} admin`, 'complete']);
+    expect(await res.json()).toMatchObject({ fromRevoked: true });
   });
 
   it('refuses, before the record moves, an owner role the person’s door refuses (#2447) — nothing is seated or revoked', async () => {

@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   connectionId,
   moduleManifest,
@@ -77,6 +80,8 @@ describe('fortnox connector — inbound sync', () => {
   let landed: FortnoxLedgerPage[] = [];
   let invoicesLanded: FortnoxSupplierInvoicePage[] = [];
   let filesLanded: FortnoxSieFile[] = [];
+  /** Called as a landing arrives, while the connector still holds whatever it read to make it. */
+  let onLanding = () => {};
   /** The financial year the file landing refuses. */
   let refuseYear: number | null = null;
   /** The entity type the filed landing names; a test points it at one nothing declares. */
@@ -108,12 +113,14 @@ describe('fortnox connector — inbound sync', () => {
     ...undeclaredOperations('a test fixture, built to drive the host rather than declared', {
       [OPERATION]: (async (ctx, input: FortnoxLedgerPage) => {
         assertAllowed(await ctx.check(LEDGER_RECORD));
+        onLanding();
         landed.push(input);
         return { ok: true };
       }) as OperationHandler<never, unknown>,
       'ledger/record-file': (async (ctx, input: FortnoxSieFile) => {
         assertAllowed(await ctx.check(LEDGER_RECORD));
         if (input.financialYear.id === refuseYear) throw new Error(`year ${refuseYear} is closed`);
+        onLanding();
         filesLanded.push(input);
         return { ok: true };
       }) as OperationHandler<never, unknown>,
@@ -168,6 +175,7 @@ describe('fortnox connector — inbound sync', () => {
     landed = [];
     invoicesLanded = [];
     filesLanded = [];
+    onLanding = () => {};
     refuseYear = null;
     fileEntityType = 'invoice';
     waiting = { hold: [], decisions: [] };
@@ -245,6 +253,7 @@ describe('fortnox connector — inbound sync', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -473,6 +482,136 @@ describe('fortnox connector — inbound sync', () => {
       expect(filesLanded[1]!.syncId).not.toBe(filesLanded[0]!.syncId);
     });
 
+    /** The running digest workerd has and Node lacks, calling `onRead` once the whole file has been read. */
+    const runAsWorkerd = (onRead = () => {}) =>
+      vi.stubGlobal('crypto', {
+        subtle: crypto.subtle,
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+        randomUUID: crypto.randomUUID.bind(crypto),
+        DigestStream: class {
+          private readonly hash = createHash('sha256');
+          private done!: (digest: ArrayBuffer) => void;
+          readonly digest = new Promise<ArrayBuffer>((resolve) => (this.done = resolve));
+          getWriter() {
+            return {
+              write: async (chunk: Uint8Array) => void this.hash.update(chunk),
+              close: async () => {
+                onRead();
+                this.done(Uint8Array.from(this.hash.digest()).buffer);
+              },
+            };
+          }
+        },
+      });
+    const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+    // A bound scope holds the hash of what it last landed, so another spelling of it lands every year of
+    // every company once more.
+    it.each([
+      ['Node', () => {}],
+      ['a Worker', () => runAsWorkerd()],
+    ])('keeps the identity a landed year has always had, on %s', async (_runtime, stub) => {
+      stub();
+      const text = sie(2026, 'Åäö'.repeat(1_000));
+      fortnox.setSie(7, text);
+
+      await bindFile();
+      await sweepFortnoxLedger(host, connId, at(NOW));
+      await unbindFortnoxScope(host, connId, s);
+      await bind();
+      await sweepFortnoxLedger(host, connId, at(NOW));
+
+      expect(filesLanded.map((f) => f.syncId)).toEqual([sha256(`sie\n7\n${text}`)]);
+      expect(landed.map((p) => p.syncId)).toEqual([sha256(`7\n2026-01-01\n2026-12-31\n${text}`)]);
+    });
+
+    it('names the file it lands, when the books move between its two reads', async () => {
+      await bindFile();
+      await sweepFortnoxLedger(host, connId, at(NOW));
+      fortnox.setSie(7, sie(2026, 'Hyror'));
+      const moving: typeof fortnox.fetch = async (url, init) => {
+        const res = await fortnox.fetch(url, init);
+        if (url.includes('/sie/4')) fortnox.setSie(7, sie(2026, 'Arrenden'));
+        return res;
+      };
+
+      await sweepFortnoxLedger(host, connId, { ...at(NOW + PASS), fetch: moving });
+
+      expect(filesLanded[1]).toMatchObject({ sie: sie(2026, 'Arrenden'), syncId: sha256(`sie\n7\n${sie(2026, 'Arrenden')}`) });
+    });
+
+    it.each([
+      ['the summary', () => bind()],
+      ['the whole file', () => bindFile()],
+    ])('gives up on an export that keeps arriving for a minute, for %s', async (_form, bindAs) => {
+      await bindAs();
+      let ms = NOW;
+      let cancelled = 0;
+      const trickle: typeof fortnox.fetch = async (url, init) => {
+        const res = await fortnox.fetch(url, init);
+        if (!url.includes('/sie/4')) return res;
+        const body: NonNullable<typeof res.body> = {
+          getReader: () => ({
+            read: async () => {
+              ms += 5_000;
+              return ms - NOW > 10 * 60_000 ? { done: true } : { done: false, value: new TextEncoder().encode(sie(2026)) };
+            },
+            cancel: async () => void (cancelled += 1),
+            releaseLock: () => {},
+          }),
+        };
+        return { ...res, body };
+      };
+
+      const swept = await sweepFortnoxLedger(host, connId, { ...at(NOW), now: () => ms, fetch: trickle });
+
+      expect(swept.failed).toEqual([expect.objectContaining({ scopeId: s })]);
+      expect(JSON.stringify(swept.failed, (_k, v) => (v instanceof Error ? v.message : v))).toContain('still arriving after 60000 ms');
+      expect([cancelled, filesLanded, landed]).toEqual([1, [], []]);
+      expect(ms - NOW).toBeLessThan(2 * 60_000);
+    });
+
+    // #4189: the control plane's scheduled pass sweeps up to eight connections in one 128 MB worker. A
+    // changed export held about 18 times its file parsed whole, and an unchanged one its text.
+    it.each([
+      ['the file once', () => bindFile(), 2.5],
+      ['none of the file', () => bind(), 0.5],
+    ])('holds %s while a changed year lands, and none of it while one is read', async (_form, bindAs, landing) => {
+      const voucher = (n: number) =>
+        `#VER A ${n} 20260315 "Invoice ${n} from a supplier of some kind"\n{\n` +
+        `#TRANS 4010 {"1" "2001"} 100.00 20260315 "Invoice ${n} from a supplier of some kind"\n`.repeat(3) + '}\n';
+      const text = sie(2026) + Array.from({ length: 3_000 }, (_, n) => voucher(n)).join('');
+      fortnox.setSie(7, text);
+      await bindAs();
+      setFlagsFromString('--expose-gc');
+      const gc = runInNewContext('gc') as () => void;
+      const live = () => {
+        gc();
+        return process.memoryUsage().heapUsed;
+      };
+      let before = 0;
+      // Not measured yet, which no limit below admits.
+      let atLanding = Infinity;
+      let atRead = Infinity;
+      onLanding = () => {
+        atLanding = live() - before;
+      };
+      runAsWorkerd(() => {
+        atRead = live() - before;
+      });
+
+      before = live();
+      expect((await sweepFortnoxLedger(host, connId, at(NOW))).synced).toHaveLength(1);
+      expect(atLanding / text.length).toBeLessThan(landing);
+
+      filesLanded = [];
+      landed = [];
+      atRead = Infinity;
+      before = live();
+      expect((await sweepFortnoxLedger(host, connId, at(NOW + PASS))).unchanged).toBe(1);
+      expect(atRead / text.length).toBeLessThan(0.5);
+    });
+
     it('brings older years in newest first, one a pass, and goes no further back than it keeps', async () => {
       await bindFile(2);
 
@@ -505,6 +644,7 @@ describe('fortnox connector — inbound sync', () => {
       expect(fortnox.calls.filter((c) => c.includes('financialyear=6') || c.includes('financialyear=5'))).toEqual([
         '/3/sie/4?financialyear=6',
         '/3/sie/4?financialyear=5',
+        '/3/sie/4?financialyear=5', // It moved: read again, to land.
       ]);
       expect(fileYears()).toEqual([7, 6, 5, 5]);
     });
@@ -922,6 +1062,43 @@ describe('fortnox connector — inbound sync', () => {
         scopeId: s, landed: 0, files: 0, held: 0, written: 0, pending: false,
         skipped: [{ givenNumber: '12', reason: 'a.pdf is gone from the archive' }],
       }]);
+    });
+
+    // Taken off the connection, or bound again, while the pass reads: what the person did stands.
+    it.each([
+      ['a queued file', 'fileconnections', 0],
+      ['a changed invoice', '/supplierinvoices/12', 1],
+    ])('leaves a scope unbound or bound again during the read of %s as it then is', async (_, read, landedFirst) => {
+      const during = async (change: () => Promise<unknown>) => {
+        await bindInvoices(FILED_OPERATION);
+        filed('12', 'a.pdf');
+        if (landedFirst === 0) {
+          await host.admin.putConnectorState(connId, `fortnox:binding:${s}`, {
+            ...(await binding()), files: [{ givenNumber: '12', entity: { entityType: 'invoice', entityId: 'inv-12' } }],
+          });
+        }
+        let changed = false;
+        const fetch: typeof fortnox.fetch = async (input, init) => {
+          if (!changed && String(input).includes(read)) {
+            changed = true;
+            await change();
+          }
+          return fortnox.fetch(input, init);
+        };
+        const result = await sweepFortnoxLedger(host, connId, { ...at(NOW), fetch });
+        expect(changed).toBe(true);
+        expect(result.failed).toEqual([]);
+        return result;
+      };
+
+      const invoices = (await during(() => unbindFortnoxScope(host, connId, s))).invoices;
+      expect(await listFortnoxBindings(host, connId)).toEqual([]);
+      expect(invoices.map((i) => [i.landed, i.pending])).toEqual([[landedFirst, false]]);
+
+      const marker = '2031-01-01T00:00:00.000Z';
+      await during(async () => host.admin.putConnectorState(connId, `fortnox:binding:${s}`, { ...(await binding()), boundAt: marker, invoiceSync: undefined }));
+      expect(await binding()).toMatchObject({ boundAt: marker });
+      expect((await binding()).invoiceSync).toBeUndefined();
     });
 
     it('fails by the invoice when the file cannot land, and tries the next one', async () => {
@@ -1716,6 +1893,19 @@ describe('fortnox connector — inbound sync', () => {
     const result = await sweepFortnoxLedger(host, connId, options());
     expect(result.found).toBe(0);
     expect(landed).toHaveLength(0);
+  });
+
+  it('leaves a ledger binding unbound during its download unbound', async () => {
+    await bind();
+    const fetch: typeof fortnox.fetch = async (input, init) => {
+      if (String(input).includes('/sie/')) await unbindFortnoxScope(host, connId, s);
+      return fortnox.fetch(input, init);
+    };
+
+    const result = await sweepFortnoxLedger(host, connId, { ...options(), fetch });
+
+    expect(result.synced).toHaveLength(1);
+    expect(await listFortnoxBindings(host, connId)).toEqual([]);
   });
 
   it('re-syncs when the window moves, even though the payload is byte-identical', async () => {

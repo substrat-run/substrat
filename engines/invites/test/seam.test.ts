@@ -127,10 +127,10 @@ describe('engine-invites — the seam is parsed, not asserted', () => {
     await drift(`UPDATE invites_invitation SET state = 'pending'`);
 
     await expect(h.run((ctx) => listInvites(ctx, org), ALL)).rejects.toThrow(
-      /does not match the shape this engine publishes.*state/s,
+      /does not match the shape this module publishes.*state/s,
     );
     await expect(staff.invoke('invites/list', { orgId: org })).rejects.toThrow(
-      /does not match the shape this engine publishes/,
+      /does not match the shape this module publishes/,
     );
   });
 
@@ -144,7 +144,7 @@ describe('engine-invites — the seam is parsed, not asserted', () => {
     const err = await h
       .run((ctx) => acceptInvite(ctx, { invitationId: sent.id, identifier: 'ada@example.com' }), ALL)
       .catch((e: unknown) => e);
-    expect(String(err)).toMatch(/does not match the shape this engine publishes/);
+    expect(String(err)).toMatch(/does not match the shape this module publishes/);
     expect(String(err)).not.toMatch(/not acceptable/);
   });
 
@@ -184,7 +184,7 @@ describe('engine-invites — the seam is parsed, not asserted', () => {
     const sent = await send();
     await drift(`UPDATE invites_invitation SET state = 'pending'`);
     const err = await h.run((ctx) => readInvitation(ctx, sent.id), ALL).catch((e: unknown) => e);
-    expect(String(err)).toMatch(/does not match the shape this engine publishes.*state/s);
+    expect(String(err)).toMatch(/does not match the shape this module publishes.*state/s);
     expect(errorCodeOf(err)).toBe('internal');
   });
 });

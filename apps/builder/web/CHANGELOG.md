@@ -1,5 +1,170 @@
 # @substrat-run/builder-web
 
+## 0.6.5
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.6
+
+## 0.6.4
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.5
+
+## 0.6.3
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.4
+
+## 0.6.2
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.3
+
+## 0.6.1
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.2
+
+## 0.6.0
+
+### Minor Changes
+
+- 028d439: D-94: a person an app lets build for one scope builds and installs their plugin from the studio. The dialog shows what the built version does, against the version it replaces, and installs only what was confirmed. Where the workspace lacks something the plugin needs, it names it and who adds it. The review itself is one component of the shared library, which any screen that installs an app can draw. Such a person sees the place they build for, and no team menu, app import or preview.
+
+### Patch Changes
+
+- Updated dependencies [028d439]
+  - @substrat-run/ui@0.5.0
+  - @substrat-run/model-view@0.14.1
+
+## 0.5.58
+
+### Patch Changes
+
+- Updated dependencies [22a9c68]
+  - @substrat-run/model-view@0.14.0
+
+## 0.5.57
+
+### Patch Changes
+
+- Updated dependencies [c334e0d]
+  - @substrat-run/model-view@0.13.1
+
+## 0.5.56
+
+### Patch Changes
+
+- Updated dependencies [cc5ea32]
+  - @substrat-run/model-view@0.13.0
+
+## 0.5.55
+
+### Patch Changes
+
+- Updated dependencies [95ead02]
+  - @substrat-run/model-view@0.12.0
+
+## 0.5.54
+
+### Patch Changes
+
+- Updated dependencies [f44afc9]
+  - @substrat-run/model-view@0.11.7
+
+## 0.5.53
+
+### Patch Changes
+
+- @substrat-run/model-view@0.11.6
+
+## 0.5.52
+
+### Patch Changes
+
+- @substrat-run/model-view@0.11.5
+
+## 0.5.51
+
+### Patch Changes
+
+- @substrat-run/model-view@0.11.4
+
+## 0.5.50
+
+### Patch Changes
+
+- @substrat-run/model-view@0.11.3
+
+## 0.5.49
+
+### Patch Changes
+
+- @substrat-run/model-view@0.11.2
+
+## 0.5.48
+
+### Patch Changes
+
+- @substrat-run/model-view@0.11.1
+
+## 0.5.47
+
+### Patch Changes
+
+- Updated dependencies [ec0b09a]
+  - @substrat-run/model-view@0.11.0
+
+## 0.5.46
+
+### Patch Changes
+
+- @substrat-run/model-view@0.10.2
+
+## 0.5.45
+
+### Patch Changes
+
+- Updated dependencies [415e795]
+  - @substrat-run/model-view@0.10.1
+
+## 0.5.44
+
+### Patch Changes
+
+- Updated dependencies [fa4b20b]
+  - @substrat-run/model-view@0.10.0
+
+## 0.5.43
+
+### Patch Changes
+
+- @substrat-run/model-view@0.9.5
+
+## 0.5.42
+
+### Patch Changes
+
+- @substrat-run/model-view@0.9.4
+
+## 0.5.41
+
+### Patch Changes
+
+- @substrat-run/model-view@0.9.3
+
+## 0.5.40
+
+### Patch Changes
+
+- @substrat-run/model-view@0.9.2
+- @substrat-run/ui@0.4.7
+
 ## 0.5.39
 
 ### Patch Changes

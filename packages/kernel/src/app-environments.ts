@@ -43,9 +43,10 @@
  * **An edge between two apps is bound per environment** (D-83's second position, #3530 step 5). A
  * peer call made by a named environment's scope is answered by the scope of the SAME environment of
  * the target app (`environmentPeerResolutionIn`), never by production's install and never by a
- * preview no environment names. A target app with no environment of that name answers nothing: the
- * record's "answered from recorded calls" is not built, so an environment with no pair has no edge.
- * Production's calls go on resolving to production by the kernel's one rule (`resolvePeerInstanceFrom`).
+ * preview no environment names. A target app with no environment of that name has no pair, and its
+ * calls are answered from the recording a person gave the environment for that app
+ * (`setEnvironmentPeerRecordingIn`, `environmentPeerRecordingIn`), or answer nothing. Production's
+ * calls go on resolving to production by the kernel's one rule (`resolvePeerInstanceFrom`).
  *
  * The queued leg (`peer-invoke`) reaches the same pair by the same rule, placed through the router's
  * peer transport by the control plane while it is switched on (`ENVIRONMENT_QUEUED_PEER_CALLS`); off,
@@ -56,22 +57,44 @@
  * peer calls to its pair stays inert.
  */
 import {
+  CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX,
   ENVIRONMENT_CHECKPOINT_REASON,
+  ENVIRONMENT_SETTINGS_MAX,
+  ENVIRONMENT_SETTING_VALUE_MAX,
+  PEER_PAIRS_PER_ENVIRONMENT_MAX,
+  PEER_RECORDINGS_PER_ENVIRONMENT_MAX,
   PRODUCTION_ENVIRONMENT,
+  canonicalJson,
+  connectorRecordingProvider,
+  environmentConnectorRecording,
   environmentName,
+  peerRecording,
+  replayRecording,
+  scrubPeerRecording,
+  scrubRecording,
+  verticalSlug,
   substratError,
   type AppEnvironment,
   type ConnectionReach,
+  type ConnectorRecording,
+  type EnvironmentEarlierMajor,
   type EnvironmentEffects,
   type EnvironmentServeAcknowledgement,
+  type EnvironmentServeChange,
   type EnvironmentServing,
+  type OpenConnection,
   type PeerInstanceResolution,
+  type PeerRecording,
+  type RecordedConnector,
   type Scope,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
+import { ConnectorRefusal } from './connection-context.js';
+import type { ConnectorResponse, FetchLike } from './connector-transport.js';
 import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
-import { peerVerticalSpellings, type PeerTenant } from './peer.js';
+import { peerVerticalSpellings, samePeerVertical, type PeerTenant } from './peer.js';
+import type { SealedSecret, SecretBox } from './secret-box.js';
 import type { SwitchSql } from './system-switch.js';
 
 /** Directory-owned, on both adapters. One row per named environment; production has none. */
@@ -83,6 +106,26 @@ export const APP_ENVIRONMENTS_DDL = `
     created_at TEXT NOT NULL,
     created_by TEXT NOT NULL,
     PRIMARY KEY (tenant_id, vertical, name)
+  );
+`;
+
+/**
+ * D-83 (#3530): the secret settings a person gave a named environment of its own, on both adapters. One
+ * row per key, sealed by the host's `SecretBox` before it reaches the directory, as a connection's
+ * credential is. A table rather than a column on `app_environments`: the canary proves the host's key on
+ * sealed values it reads row by row (`OLDEST_WRAPPED_SECRET_SQL`). A key is here or in the row's
+ * `settings`, never both. Gone with the environment and with the tenant.
+ */
+export const ENVIRONMENT_SECRETS_DDL = `
+  CREATE TABLE IF NOT EXISTS environment_secrets (
+    tenant_id TEXT NOT NULL,
+    vertical TEXT NOT NULL,
+    name TEXT NOT NULL,
+    key TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    ciphertext TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, vertical, name, key)
   );
 `;
 
@@ -112,7 +155,69 @@ export const APP_ENVIRONMENT_SERVING_COLUMNS = [
  */
 export const APP_ENVIRONMENT_EFFECTS_COLUMNS = ['effects TEXT'] as const;
 
-const effectsOfColumn = (v: string | null | undefined): EnvironmentEffects => (v === 'own-connections' ? 'own-connections' : 'none');
+/**
+ * D-83 with K-65 (owner decision 2026-12-06): the scripts a LISTED app's named environment left for a
+ * newer major, a JSON array of `EnvironmentEarlierMajor`, ALTERed onto `app_environments` by both
+ * adapters (and copied into the K-68 objects' column list). NULL on every row from before it, and on
+ * every private app's, which reads as none.
+ */
+export const APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS = ['earlier_majors TEXT'] as const;
+
+/**
+ * D-83 (#3530): the recordings a named environment's calls to an app with no pair are answered from, a
+ * JSON object from the target app's name to a scrubbed `PeerRecording`, ALTERed onto `app_environments`
+ * by both adapters (and copied into the K-68 objects' column list). NULL on every row from before it,
+ * which reads as none: the environment's unpaired calls answer nothing, as they did.
+ */
+export const APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS = ['peer_recordings TEXT'] as const;
+
+const peerRecordingsOfColumn = (v: string | null | undefined): Record<string, PeerRecording> =>
+  v ? (JSON.parse(v) as Record<string, PeerRecording>) : {};
+
+/**
+ * D-93 Q3: the connector recordings a named environment holds, a JSON object from the provider's slug to
+ * a scrubbed `ConnectorRecording`, ALTERed onto `app_environments` by both adapters (and copied into the
+ * K-68 objects' column list). NULL on every row from before it, which reads as none.
+ */
+export const APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS = ['connector_recordings TEXT'] as const;
+
+/**
+ * D-83 (#3530): the environment of each target app a named environment's calls reach in place of the
+ * one of its own name, a JSON object from the target app's name to that environment's name, ALTERed onto
+ * `app_environments` by both adapters (and copied into the K-68 objects' column list). NULL on every row
+ * from before it, which reads as none: the environment is paired by name, as it was.
+ */
+export const APP_ENVIRONMENT_PEER_PAIRS_COLUMNS = ['peer_pairs TEXT'] as const;
+
+const peerPairsOfColumn = (v: string | null | undefined): Record<string, string> =>
+  v ? (JSON.parse(v) as Record<string, string>) : {};
+
+/**
+ * D-83 (#3530): the settings a person gave a named environment of its own, a JSON object from a declared
+ * key to its value, ALTERed onto `app_environments` by both adapters (and copied into the K-68 objects'
+ * column list). NULL on every row from before it, which reads as none: the environment's scope is given
+ * only what the app carries from production (`previewCarry`), as it was.
+ */
+export const APP_ENVIRONMENT_SETTINGS_COLUMNS = ['settings TEXT'] as const;
+
+const settingsOfColumn = (v: string | null | undefined): Record<string, string> =>
+  v ? (JSON.parse(v) as Record<string, string>) : {};
+
+/** A setting's key as an app declares it (`envVarSpec.key`): upper snake case. */
+const SETTING_KEY = /^[A-Z][A-Z0-9_]*$/;
+
+/** The entry of `all` for the target app `vertical`: the exact name first, then a spelling of it (#2252). */
+function byPeerName<T>(all: Record<string, T>, vertical: string, tenantSlug: string | null): T | null {
+  if (Object.hasOwn(all, vertical)) return all[vertical]!;
+  const spelled = Object.keys(all).sort().find((k) => samePeerVertical(k, vertical, tenantSlug) || samePeerVertical(vertical, k, tenantSlug));
+  return spelled === undefined ? null : all[spelled]!;
+}
+
+const earlierMajorsOfColumn = (v: string | null | undefined): EnvironmentEarlierMajor[] =>
+  v ? (JSON.parse(v) as EnvironmentEarlierMajor[]) : [];
+
+/** A value this build does not know reads `none`, so a choice a later one added is inert here. */
+const effectsOfColumn = (v: string | null | undefined): EnvironmentEffects => (v === 'own-connections' || v === 'recorded-connections' ? v : 'none');
 
 /**
  * SQL: joins `ae`, the environment whose own script the scope `s` is served from, to a read over
@@ -186,20 +291,46 @@ export function environmentsOf(sql: SwitchSql, tenantId: TenantId, vertical: str
     createdAt: null, createdBy: null,
   };
   const rows = sql.all(
-    `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects
+    `SELECT name, created_at, created_by, serving_ref, serving_version_id, serving_do_classes, serving_migration_tag, effects, earlier_majors,
+            peer_recordings, peer_pairs, settings,
+            (SELECT json_group_array(key) FROM json_each(connector_recordings)) AS connector_providers
        FROM app_environments WHERE tenant_id = ? AND vertical = ? ORDER BY name`,
     tenantId, vertical,
-  ) as unknown as ({ name: string; created_at: string; created_by: string; effects: string | null } & ServingRow)[];
+  ) as unknown as ({
+    name: string; created_at: string; created_by: string; effects: string | null; earlier_majors: string | null; peer_recordings: string | null;
+    peer_pairs: string | null; settings: string | null; connector_providers: string | null;
+  } & ServingRow)[];
+  const secretKeys = new Map<string, string[]>();
+  for (const { name, key } of sql.all(
+    'SELECT name, key FROM environment_secrets WHERE tenant_id = ? AND vertical = ? ORDER BY name, key', tenantId, vertical,
+  ) as unknown as { name: string; key: string }[]) {
+    secretKeys.set(name, [...(secretKeys.get(name) ?? []), key]);
+  }
   return [
     production,
     ...rows.map((r): AppEnvironment => {
       const preview = previewOf(scopes, vertical, r.name);
+      // Only when there is one, so an environment given none reads as it did before.
+      const recorded = Object.keys(peerRecordingsOfColumn(r.peer_recordings)).sort();
+      // Named in SQL: a recording may be 128 KiB, and listing an environment needs none of it.
+      const connectors = (r.connector_providers ? (JSON.parse(r.connector_providers) as string[]) : []).sort();
+      const pairs = peerPairsOfColumn(r.peer_pairs);
+      const paired = Object.keys(pairs).sort();
+      const settings = settingsOfColumn(r.settings);
+      const set = Object.keys(settings).sort();
+      const secrets = secretKeys.get(r.name);
       return {
         tenantId, vertical, name: r.name, production: false,
         scopeIds: preview ? [preview.scope_id as ScopeId] : [],
         createdAt: r.created_at, createdBy: r.created_by,
         serving: servingOfRow(r),
         effects: effectsOfColumn(r.effects),
+        earlierMajors: earlierMajorsOfColumn(r.earlier_majors),
+        ...(recorded.length > 0 ? { peerRecordings: recorded } : {}),
+        ...(connectors.length > 0 ? { connectorRecordings: connectors } : {}),
+        ...(paired.length > 0 ? { peerPairs: Object.fromEntries(paired.map((k) => [k, pairs[k]!])) } : {}),
+        ...(set.length > 0 ? { settings: Object.fromEntries(set.map((k) => [k, settings[k]!])) } : {}),
+        ...(secrets ? { secrets } : {}),
       };
     }),
   ];
@@ -277,6 +408,7 @@ export function removeEnvironmentIn(
       `its data (substrat environment rm ${name} --delete-data), which reaps its preview first`);
   }
   sql.run('DELETE FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name);
+  sql.run('DELETE FROM environment_secrets WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name);
   return { removed: true, scopeId: (preview?.scope_id as ScopeId | undefined) ?? null };
 }
 
@@ -419,6 +551,14 @@ export function environmentBindRefusalIn(
  * surface or the migrations against the version the environment serves (`environmentServedVersionIn`)
  * and `acknowledge` does not acknowledge it. The caller judges the same before it uploads anything;
  * this is the record's own judgement, in the transaction that moves what the environment serves.
+ *
+ * D-83 with K-65 (owner decision 2026-12-06), `change`:
+ * - `supersede` is the one way the script changes: a listed app's environment serving a newer major
+ *   from a fresh script. The script it leaves joins `earlier_majors` under `earlierMajor`, with the
+ *   version it last ran. Refused (`validation_failed`) with no record to supersede, onto the same
+ *   script, or onto one the environment already left; the class set is not compared, since a fresh
+ *   script starts with its own.
+ * - `forget` drops earlier majors by script, once the caller has deleted those scripts.
  */
 export function setEnvironmentServingIn(
   sql: SwitchSql,
@@ -429,35 +569,77 @@ export function setEnvironmentServingIn(
   claim?: string,
   /** #3638: what this serve acknowledges, in this environment. */
   acknowledge?: EnvironmentServeAcknowledgement,
-): { moved: boolean; before: EnvironmentServing | null; scopeId: ScopeId | null } {
+  /** D-83 with K-65: a newer major's fresh script, and earlier majors whose scripts are gone. */
+  change: EnvironmentServeChange = {},
+  /** A version's digests, for a store that does not hold the registry's versions (a tenant's directory object, K-68). */
+  sideOf: (versionId: string) => CheckpointSide | null = (id) => checkpointSideIn(sql, id),
+): {
+  moved: boolean;
+  before: EnvironmentServing | null;
+  scopeId: ScopeId | null;
+  earlierMajors: EnvironmentEarlierMajor[];
+} {
   const { tenantId, vertical, name } = input;
   assertEnvironment(sql, input);
   const before = rowServing(sql, input);
+  const earlier = rowEarlierMajors(sql, input);
   const preview = previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name);
   const scopeId = (preview?.scope_id as ScopeId | undefined) ?? null;
-  if (!sameServing(before, expected)) return { moved: false, before, scopeId };
-  if (claim !== undefined && claimOf(sql, input)?.claim !== claim) return { moved: false, before, scopeId };
+  if (!sameServing(before, expected)) return { moved: false, before, scopeId, earlierMajors: earlier };
+  if (claim !== undefined && claimOf(sql, input)?.claim !== claim) return { moved: false, before, scopeId, earlierMajors: earlier };
   const served = environmentServedVersionIn(sql, input);
-  const incoming = checkpointSideIn(sql, next.versionId);
+  const incoming = sideOf(next.versionId);
   if (served !== null && incoming !== null) {
-    const refusal = environmentCheckpointRefusal(name, checkpointSideIn(sql, served), incoming, acknowledge);
+    const refusal = environmentCheckpointRefusal(name, sideOf(served), incoming, acknowledge);
     if (refusal) throw refusal;
   }
-  if (before && before.ref !== next.ref) {
-    throw substratError('conflict',
-      `the environment '${name}' serves from the script '${before.ref}', where its data lives: it cannot move to '${next.ref}'`);
+  const { supersede, forget = [] } = change;
+  if (supersede) {
+    if (!before || before.ref === next.ref || earlier.some((e) => e.ref === next.ref)) {
+      throw substratError('validation_failed',
+        `a newer major of the environment '${name}' is served from a fresh script: '${next.ref}' is ` +
+          `${!before ? 'its first script, which supersedes nothing' : 'a script it has already served from'}`);
+    }
+  } else {
+    if (before && before.ref !== next.ref) {
+      throw substratError('conflict',
+        `the environment '${name}' serves from the script '${before.ref}', where its data lives: it cannot move to '${next.ref}'`);
+    }
+    const dropped = before?.doClasses.filter((c) => !next.doClasses.includes(c)) ?? [];
+    if (dropped.length) {
+      throw substratError('validation_failed', `a serving script's Durable Object classes only grow: ${dropped.join(', ')} would be dropped`);
+    }
   }
-  const dropped = before?.doClasses.filter((c) => !next.doClasses.includes(c)) ?? [];
-  if (dropped.length) {
-    throw substratError('validation_failed', `a serving script's Durable Object classes only grow: ${dropped.join(', ')} would be dropped`);
-  }
+  const earlierMajors = [
+    ...earlier.filter((e) => !forget.includes(e.ref)),
+    ...(supersede && before
+      ? [{ major: supersede.earlierMajor, ref: before.ref, versionId: before.versionId, supersededAt: supersede.at }]
+      : []),
+  ];
   sql.run(
-    `UPDATE app_environments SET serving_ref = ?, serving_version_id = ?, serving_do_classes = ?, serving_migration_tag = ?
+    `UPDATE app_environments SET serving_ref = ?, serving_version_id = ?, serving_do_classes = ?, serving_migration_tag = ?,
+            earlier_majors = ?
       WHERE tenant_id = ? AND vertical = ? AND name = ?`,
-    next.ref, next.versionId, JSON.stringify(next.doClasses), next.migrationTag, tenantId, vertical, name,
+    next.ref, next.versionId, JSON.stringify(next.doClasses), next.migrationTag,
+    earlierMajors.length ? JSON.stringify(earlierMajors) : null, tenantId, vertical, name,
   );
-  return { moved: true, before, scopeId };
+  return { moved: true, before, scopeId, earlierMajors };
 }
+
+/**
+ * What an admin row records of a serve's `change` (D-83 with K-65): the earlier major a newer one
+ * superseded, and the scripts forgotten once deleted. Nothing when it changed nothing beside the record.
+ */
+export const environmentServeChangeAudit = (change: EnvironmentServeChange | undefined): Record<string, unknown> => ({
+  ...(change?.supersede ? { supersededMajor: change.supersede.earlierMajor } : {}),
+  ...(change?.forget?.length ? { forgotten: [...change.forget] } : {}),
+});
+
+const rowEarlierMajors = (sql: SwitchSql, input: DefineEnvironmentInput): EnvironmentEarlierMajor[] =>
+  earlierMajorsOfColumn(
+    (sql.all('SELECT earlier_majors FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?',
+      input.tenantId, input.vertical, input.name)[0] as { earlier_majors: string | null } | undefined)?.earlier_majors,
+  );
 
 const assertEnvironment = (sql: SwitchSql, input: DefineEnvironmentInput): void => {
   if (input.name === PRODUCTION_ENVIRONMENT || !isEnvironmentTag(sql, input.tenantId, input.vertical, input.name)) {
@@ -624,7 +806,73 @@ function environmentReachIn(
   const env = sql.all('SELECT effects FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, named.vertical, named.name)[0] as
     | { effects: string | null }
     | undefined;
-  return env && effectsOfColumn(env.effects) === 'own-connections' ? { reach: 'own', environment: named.name } : none;
+  return env && effectsOfColumn(env.effects) !== 'none' ? { reach: 'own', environment: named.name } : none;
+}
+
+/**
+ * What answers calls to `provider` made through `ownerScopeId`'s own connections, when that scope is a
+ * named environment's whose calls are answered from its recordings (`recorded-connections`, D-93 Q4), or
+ * null when they go to the provider. Asked as the connection is opened. Unlike `connectionReachIn` it
+ * does not ask whether the environment may act now: an archived one's connection must not go live.
+ */
+export function environmentRecordedConnectorIn(
+  sql: SwitchSql,
+  tenantId: TenantId | string,
+  ownerScopeId: ScopeId | string,
+  provider: string,
+): RecordedConnector | null {
+  const scope = sql.all('SELECT tenant_id, vertical, kind, slug FROM scopes WHERE scope_id = ?', ownerScopeId)[0] as unknown as
+    | { tenant_id: string; vertical: string | null; kind: string | null; slug: string | null }
+    | undefined;
+  if (!scope || scope.tenant_id !== tenantId || scope.kind !== 'preview' || !scope.vertical) return null;
+  const name = environmentOfPreviewSlug(scope.vertical, scope.slug);
+  if (name === null) return null;
+  const row = sql.all('SELECT effects, connector_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, scope.vertical, name)[0] as
+    | { effects: string | null; connector_recordings: string | null }
+    | undefined;
+  if (effectsOfColumn(row?.effects) !== 'recorded-connections') return null;
+  const all = row?.connector_recordings ? (JSON.parse(row.connector_recordings) as Record<string, ConnectorRecording>) : {};
+  return { environment: name, recording: Object.hasOwn(all, provider) ? all[provider]! : null };
+}
+
+/**
+ * `open` as a host hands it on (D-93 Q4). A connection whose calls are answered from a recording is
+ * refused unless the caller said it answers from one (`options.recorded`): a path that would send the
+ * credential to the provider fails here rather than reach it.
+ */
+export function openedRecorded(open: OpenConnection, recorded: RecordedConnector | null, options?: { recorded?: true }): OpenConnection {
+  if (recorded === null) return open;
+  if (options?.recorded !== true) {
+    throw new ConnectorRefusal(
+      `connection ${open.id} is the environment '${recorded.environment}'s, whose connector calls are answered from its recordings, ` +
+        'and what asked for it cannot answer from one: nothing was opened',
+    );
+  }
+  return { ...open, recorded };
+}
+
+/**
+ * The network of a connection whose calls are answered from a recording (D-93 Q4): the recording's
+ * answers, each call's run from the start, and a refusal for a request it has none for. Nothing is sent.
+ * The refusal names the method and the host alone: it is kept as the connection's health, and a path or
+ * a query may be the credential itself (a calendar's private address).
+ */
+export function recordedConnectorFetch(recorded: RecordedConnector, provider: string): FetchLike {
+  const { environment, recording } = recorded;
+  const advice = `Give it a recording that has one (\`substrat environment connector-recording ${environment} ${provider} <file>\`).`;
+  const named = (method: string, url: string) => `a ${method.toUpperCase()} to ${/^https?:\/\/([^/?#]+)/i.exec(url)?.[1]?.split('@').pop() ?? 'an address that is no URL'}`;
+  const answer = recording && replayRecording(recording, `the environment '${environment}'s recording for ${provider}`, advice, named);
+  return async (input, init) => {
+    const method = init?.method ?? 'GET';
+    if (!answer) {
+      throw new ConnectorRefusal(`the environment '${environment}' holds no recording for ${provider}, so ${named(method, input)} is not sent anywhere. ${advice}`);
+    }
+    try {
+      return answer(method, input) as unknown as ConnectorResponse;
+    } catch (e) {
+      throw new ConnectorRefusal(e instanceof Error ? e.message : String(e));
+    }
+  };
 }
 
 /**
@@ -658,13 +906,16 @@ export function namedEnvironmentScopeIn(
  *
  * - `null` when the caller is an install, or is not a scope of the tenant on record: production's
  *   rule (`resolvePeerInstanceFrom`) answers, unchanged.
- * - `resolved` to the SAME environment of the target app when the caller is a named environment's
- *   scope (`namedEnvironmentScopeIn`) and the target app has an environment of that name in the
- *   tenant whose scope may act as it. Registered under a spelling of the peer name
+ * - `resolved` to the environment of the target app the caller is paired with when the caller is a
+ *   named environment's scope (`namedEnvironmentScopeIn`) and the target app has that environment in
+ *   the tenant whose scope may act as it. The pair is the environment of the SAME name, unless a person
+ *   paired the caller's environment with another of the target app (`setEnvironmentPeerPairIn`): then
+ *   that one, and never the same-named one in its place. Registered under a spelling of the peer name
  *   (`peerVerticalSpellings`, #2252), the exact spelling first, as production's rule picks.
  * - `not-installed` for every other caller that is not an install: a named environment whose pair the
- *   target app does not have (never production's install in its place: "answered from recorded
- *   calls" is not built), a preview no environment names, a fork, a snapshot, and an environment's
+ *   target app does not have (never production's install in its place: such a call is answered from
+ *   the environment's recording, `environmentPeerRecordingIn`, or refused), a preview no environment
+ *   names, a fork, a snapshot, and an environment's
  *   preview that is not active or not pinned. A peer binding is never read for these: a binding names
  *   an install, and only an install may hold one.
  */
@@ -681,14 +932,420 @@ export function environmentPeerResolutionIn(
   const notInstalled: PeerInstanceResolution = { outcome: 'not-installed', tenantId: tenant.id, vertical };
   const environment = namedEnvironmentScopeIn(sql, tenant.id, callerScopeId);
   if (environment === null) return notInstalled;
+  // The environment of the target app it reaches: the one a person paired it with, else its own name.
+  const pairName = environmentPeerPairIn(sql, tenant, environment, vertical) ?? environment.name;
   for (const spelling of peerVerticalSpellings(vertical, tenant.slug)) {
-    if (!isEnvironmentTag(sql, tenant.id, spelling, environment.name)) continue;
-    const pair = previewOf(liveScopesOf(sql, tenant.id, spelling), spelling, environment.name);
-    if (pair && pair.scope_id !== callerScopeId && namedEnvironmentScopeIn(sql, tenant.id, pair.scope_id)?.name === environment.name) {
+    if (!isEnvironmentTag(sql, tenant.id, spelling, pairName)) continue;
+    const pair = previewOf(liveScopesOf(sql, tenant.id, spelling), spelling, pairName);
+    if (pair && pair.scope_id !== callerScopeId && namedEnvironmentScopeIn(sql, tenant.id, pair.scope_id)?.name === pairName) {
       return { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: pair.scope_id as ScopeId, vertical } };
     }
   }
   return notInstalled;
+}
+
+/**
+ * The recording a host stores for an environment (D-83, #3530): `recording` parsed, refused
+ * (`validation_failed`) unless it is a peer recording marked `scrubbed`, and then scrubbed here
+ * whatever its mark says. The mark is the caller's word and the directory does not take it: a client
+ * other than `substrat environment record` can send raw data marked scrubbed. The scrub changes
+ * nothing it already scrubbed, so a recording the CLI scrubbed is stored as given. Async because a
+ * recorded input's redacted values are kept as digests (`digestScrubJsonValue`), so a host awaits it
+ * before the directory transaction it hands {@link setEnvironmentPeerRecordingIn} the result in.
+ */
+export async function scrubbedPeerRecordingOf(recording: PeerRecording | null): Promise<PeerRecording | null> {
+  if (recording === null) return null;
+  return scrubPeerRecording(acceptedPeerRecording(recording));
+}
+
+function acceptedPeerRecording(recording: unknown): PeerRecording {
+  const parsed = peerRecording.safeParse(recording);
+  if (!parsed.success) {
+    throw substratError('validation_failed', `not a peer recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+  }
+  if (!parsed.data.scrubbed) {
+    throw substratError('validation_failed',
+      'the recording was not scrubbed: a recorded result is the other app\'s data, so an environment takes only a scrubbed ' +
+      'recording (scrubPeerRecording, which `substrat environment record` applies). Read it before giving it.');
+  }
+  return parsed.data;
+}
+
+/**
+ * Give a named environment a recording to answer its calls to `target` from while `target` has no
+ * environment of its name (D-83, #3530), or take it away (`recording: null`), in the caller's one
+ * directory transaction with its admin row. A choice a person makes per environment, as connections of
+ * its own are: production is never answered from a recording, so naming it is `not_found`, as is a name
+ * that is no environment. `recording` is what {@link scrubbedPeerRecordingOf} returned, which a host
+ * awaits before its transaction; one not marked scrubbed is refused (`validation_failed`), and so is a
+ * sixteenth-plus target (`conflict`). `changed: false`, with nothing written, when the row already holds
+ * the same recording for `target`, or none is there to take away.
+ */
+export function setEnvironmentPeerRecordingIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  target: string,
+  recording: PeerRecording | null,
+): { changed: boolean; had: boolean; scopeId: ScopeId | null } {
+  assertEnvironment(sql, input);
+  const parsedTarget = verticalSlug.safeParse(target);
+  if (!parsedTarget.success) {
+    throw substratError('validation_failed', `'${target}' is not an app name: ${parsedTarget.error.issues[0]?.message ?? 'invalid'}`);
+  }
+  const next = recording === null ? null : acceptedPeerRecording(recording);
+  const { tenantId, vertical, name } = input;
+  const row = sql.all('SELECT peer_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
+    | { peer_recordings: string | null }
+    | undefined;
+  const all = peerRecordingsOfColumn(row?.peer_recordings);
+  const before = all[parsedTarget.data] ?? null;
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  const had = before !== null;
+  if ((before === null && next === null) || (before !== null && next !== null && canonicalJson(before) === canonicalJson(next))) {
+    return { changed: false, had, scopeId };
+  }
+  if (next === null) delete all[parsedTarget.data];
+  else {
+    if (!had && Object.keys(all).length >= PEER_RECORDINGS_PER_ENVIRONMENT_MAX) {
+      throw substratError('conflict',
+        `the environment '${name}' already holds recordings for ${PEER_RECORDINGS_PER_ENVIRONMENT_MAX} apps, the most it may: take one away first`);
+    }
+    all[parsedTarget.data] = next;
+  }
+  sql.run(
+    'UPDATE app_environments SET peer_recordings = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
+  );
+  return { changed: true, had, scopeId };
+}
+
+/**
+ * The connector recording a host stores for an environment (D-93 Q3): `recording` parsed, refused
+ * (`validation_failed`) unless it is a connector recording marked `scrubbed` and no larger than
+ * `CONNECTOR_RECORDING_BYTES_MAX`, and then scrubbed here whatever its mark says, as
+ * {@link scrubbedPeerRecordingOf} does. The scrub changes nothing it already scrubbed. What the connector
+ * SENT besides its method and URL is not kept: a replay matches on those two alone, and a request's
+ * headers and body are where a credential travels. The scrub is told no secret, so one in a URL or an
+ * answer under a name that does not say so is the uploader's to have removed (`substrat recording scrub
+ * --secret-env`).
+ */
+export function scrubbedConnectorRecordingOf(recording: ConnectorRecording | null): ConnectorRecording | null {
+  if (recording === null) return null;
+  // Read again once scrubbed: what stands in for a removed value may be longer than the value was.
+  const accept = (value: unknown): ConnectorRecording => {
+    const parsed = environmentConnectorRecording.safeParse(value);
+    if (parsed.success) return parsed.data;
+    throw substratError('validation_failed', `not a connector recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+  };
+  const given = accept(recording);
+  if (!given.scrubbed) {
+    throw substratError('validation_failed',
+      'the recording was not scrubbed: it holds the credential and what the provider answered, so an environment takes only a ' +
+      'scrubbed one (`substrat recording scrub`). Read it before giving it.');
+  }
+  const scrubbed = scrubRecording(given);
+  return accept({ ...scrubbed, calls: scrubbed.calls.map((c) => ({ ...c, request: { method: c.request.method, url: c.request.url, headers: {}, body: null } })) });
+}
+
+/**
+ * Give a named environment a recording for the connector `provider`, or take it away (`recording: null`),
+ * in the caller's one directory transaction with its admin row (D-93 Q3). A choice a person makes per
+ * environment. Production holds none, ever: naming it is `not_found`, as is a name that is no
+ * environment. `recording` is what {@link scrubbedConnectorRecordingOf} returned. A provider past
+ * `CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX` is `conflict`. `changed: false`, with nothing written, when
+ * the row already holds the same recording for `provider`, or none is there to take away.
+ */
+export function setEnvironmentConnectorRecordingIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  provider: string,
+  recording: ConnectorRecording | null,
+): { changed: boolean; had: boolean; scopeId: ScopeId | null } {
+  assertEnvironment(sql, input);
+  const parsed = connectorRecordingProvider.safeParse(provider);
+  if (!parsed.success) {
+    throw substratError('validation_failed', `'${provider}' is not a connector's provider: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+  }
+  const next = scrubbedConnectorRecordingOf(recording);
+  const { tenantId, vertical, name } = input;
+  const row = sql.all('SELECT connector_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
+    | { connector_recordings: string | null }
+    | undefined;
+  const all = row?.connector_recordings ? (JSON.parse(row.connector_recordings) as Record<string, ConnectorRecording>) : {};
+  const before = Object.hasOwn(all, provider) ? all[provider]! : null;
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  const had = before !== null;
+  if ((before === null && next === null) || (before !== null && next !== null && canonicalJson(before) === canonicalJson(next))) {
+    return { changed: false, had, scopeId };
+  }
+  if (next === null) delete all[provider];
+  else {
+    if (!had && Object.keys(all).length >= CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX) {
+      throw substratError('conflict',
+        `the environment '${name}' already holds recordings for ${CONNECTOR_RECORDINGS_PER_ENVIRONMENT_MAX} connectors, the most it may: take one away first`);
+    }
+    all[provider] = next;
+  }
+  sql.run(
+    'UPDATE app_environments SET connector_recordings = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
+  );
+  return { changed: true, had, scopeId };
+}
+
+/**
+ * The recording a peer call from `callerScopeId` to `vertical` is answered from (D-83, #3530), or null
+ * when it is not answered from one. Non-null only when all of these hold:
+ *
+ * - the caller is a named environment's scope that may act as it now (`namedEnvironmentScopeIn`);
+ * - the target app has no pair for it (`environmentPeerResolutionIn` answers `not-installed`), so a
+ *   paired environment is always answered by its pair, never by a recording;
+ * - the environment was given a recording for that app, under the name the call uses or a spelling of
+ *   it (`samePeerVertical`, #2252), the exact name first.
+ *
+ * An install, a preview no environment names, a fork and a snapshot are never answered from one, and
+ * nothing here ever reaches production's install: a call the recording does not hold is refused by the
+ * one that answers it (`answerFromPeerRecording`).
+ */
+export function environmentPeerRecordingIn(
+  sql: SwitchSql,
+  tenant: PeerTenant,
+  callerScopeId: ScopeId | string,
+  vertical: string,
+): PeerRecording | null {
+  const environment = namedEnvironmentScopeIn(sql, tenant.id, callerScopeId);
+  if (environment === null) return null;
+  if (environmentPeerResolutionIn(sql, tenant, callerScopeId, vertical)?.outcome !== 'not-installed') return null;
+  const row = sql.all(
+    'SELECT peer_recordings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    tenant.id, environment.vertical, environment.name,
+  )[0] as { peer_recordings: string | null } | undefined;
+  return byPeerName(peerRecordingsOfColumn(row?.peer_recordings), vertical, tenant.slug);
+}
+
+/**
+ * The name of the environment of `vertical` that the named environment `environment` was paired with
+ * (D-83, #3530), or null when it is paired by name: under the name the call uses or a spelling of it
+ * (`samePeerVertical`, #2252), the exact name first.
+ */
+export function environmentPeerPairIn(
+  sql: SwitchSql,
+  tenant: PeerTenant,
+  environment: { vertical: string; name: string },
+  vertical: string,
+): string | null {
+  const row = sql.all(
+    'SELECT peer_pairs FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    tenant.id, environment.vertical, environment.name,
+  )[0] as { peer_pairs: string | null } | undefined;
+  return byPeerName(peerPairsOfColumn(row?.peer_pairs), vertical, tenant.slug);
+}
+
+/**
+ * Pair a named environment with `target`'s environment `pair`, whatever its name, or pair it by name
+ * again (`pair: null`), in the caller's one directory transaction with its admin row (D-83, #3530). A
+ * choice a person makes per environment. Never production at either end: naming production as the
+ * environment is `not_found`, as is a name that is no environment, and `prod` as the pair is
+ * `validation_failed`, since nothing but production calls production. The pair need not exist yet: until
+ * `target` has an environment of that name the environment's calls to it have no pair, and are answered
+ * as such. A seventeenth-plus target is refused (`conflict`). `changed: false`, with nothing written, when
+ * the row already pairs `target` with `pair`, or there is no pairing to take away.
+ */
+export function setEnvironmentPeerPairIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  target: string,
+  pair: string | null,
+): { changed: boolean; before: string | null; scopeId: ScopeId | null } {
+  assertEnvironment(sql, input);
+  const parsedTarget = verticalSlug.safeParse(target);
+  if (!parsedTarget.success) {
+    throw substratError('validation_failed', `'${target}' is not an app name: ${parsedTarget.error.issues[0]?.message ?? 'invalid'}`);
+  }
+  let next: string | null = null;
+  if (pair !== null) {
+    const parsed = environmentName.safeParse(pair);
+    if (!parsed.success) {
+      throw substratError('validation_failed', `'${pair}' is not an environment to pair with: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+    }
+    next = parsed.data;
+  }
+  const { tenantId, vertical, name } = input;
+  const row = sql.all('SELECT peer_pairs FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', tenantId, vertical, name)[0] as
+    | { peer_pairs: string | null }
+    | undefined;
+  const all = peerPairsOfColumn(row?.peer_pairs);
+  const before = Object.hasOwn(all, parsedTarget.data) ? all[parsedTarget.data]! : null;
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  if (before === next) return { changed: false, before, scopeId };
+  if (next === null) delete all[parsedTarget.data];
+  else {
+    if (before === null && Object.keys(all).length >= PEER_PAIRS_PER_ENVIRONMENT_MAX) {
+      throw substratError('conflict',
+        `the environment '${name}' is already paired for ${PEER_PAIRS_PER_ENVIRONMENT_MAX} apps, the most it may: take one away first`);
+    }
+    all[parsedTarget.data] = next;
+  }
+  sql.run(
+    'UPDATE app_environments SET peer_pairs = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+    Object.keys(all).length === 0 ? null : JSON.stringify(all), tenantId, vertical, name,
+  );
+  return { changed: true, before, scopeId };
+}
+
+/**
+ * Refuse a key no app could declare, or a value past the cap: what every door judges before it stores
+ * either kind, and a host before it seals, since a sealed value's length is no longer readable.
+ */
+export function assertEnvironmentSetting(key: string, value: string | null): void {
+  if (!SETTING_KEY.test(key)) {
+    throw substratError('validation_failed', `'${key}' is not a setting's key: a declared setting is named in upper snake case, e.g. SUPPORT_EMAIL`);
+  }
+  if (value !== null && value.length > ENVIRONMENT_SETTING_VALUE_MAX) {
+    throw substratError('validation_failed', `the value for '${key}' is longer than ${ENVIRONMENT_SETTING_VALUE_MAX} characters, the most an environment's setting may hold`);
+  }
+}
+
+/** What a write to a named environment's own setting did: whether the environment held the key, and as a secret. */
+export interface EnvironmentSettingWrite {
+  changed: boolean;
+  had: boolean;
+  hadSecret: boolean;
+  scopeId: ScopeId | null;
+}
+
+/** One write of either kind, in the caller's one transaction: a key is held plain or sealed, never both. */
+function writeEnvironmentSettingIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  key: string,
+  next: { plain: string } | { sealed: SealedSecret; at: string } | null,
+): EnvironmentSettingWrite {
+  assertEnvironment(sql, input);
+  assertEnvironmentSetting(key, next && 'plain' in next ? next.plain : null);
+  const { tenantId, vertical, name } = input;
+  const at = [tenantId, vertical, name] as const;
+  const row = sql.all('SELECT settings FROM app_environments WHERE tenant_id = ? AND vertical = ? AND name = ?', ...at)[0] as
+    | { settings: string | null }
+    | undefined;
+  const plain = settingsOfColumn(row?.settings);
+  const secrets = (sql.all('SELECT key FROM environment_secrets WHERE tenant_id = ? AND vertical = ? AND name = ?', ...at) as { key: string }[])
+    .map((r) => r.key);
+  const hadPlain = Object.hasOwn(plain, key);
+  const hadSecret = secrets.includes(key);
+  const had = hadPlain || hadSecret;
+  const scopeId = (previewOf(liveScopesOf(sql, tenantId, vertical), vertical, name)?.scope_id as ScopeId | undefined) ?? null;
+  if (next === null ? !had : 'plain' in next && hadPlain && plain[key] === next.plain) return { changed: false, had, hadSecret, scopeId };
+  if (next !== null && !had && Object.keys(plain).length + secrets.length >= ENVIRONMENT_SETTINGS_MAX) {
+    throw substratError('conflict',
+      `the environment '${name}' already holds ${ENVIRONMENT_SETTINGS_MAX} settings of its own, the most it may: take one away first`);
+  }
+  if (hadPlain || (next && 'plain' in next)) {
+    if (next && 'plain' in next) plain[key] = next.plain;
+    else delete plain[key];
+    sql.run(
+      'UPDATE app_environments SET settings = ? WHERE tenant_id = ? AND vertical = ? AND name = ?',
+      Object.keys(plain).length === 0 ? null : JSON.stringify(plain), ...at,
+    );
+  }
+  if (next && 'sealed' in next) {
+    sql.run(
+      `INSERT INTO environment_secrets (tenant_id, vertical, name, key, key_id, ciphertext, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (tenant_id, vertical, name, key) DO UPDATE SET key_id = excluded.key_id, ciphertext = excluded.ciphertext, updated_at = excluded.updated_at`,
+      ...at, key, next.sealed.keyId, next.sealed.ciphertext, next.at,
+    );
+  } else if (hadSecret) {
+    sql.run('DELETE FROM environment_secrets WHERE tenant_id = ? AND vertical = ? AND name = ? AND key = ?', ...at, key);
+  }
+  return { changed: true, had, hadSecret, scopeId };
+}
+
+/**
+ * Give a named environment its own value for the setting `key`, or take it away (`value: null`), in the
+ * caller's one directory transaction with its admin row (D-83, #3530). A choice a person makes per
+ * environment, never production's: naming production is `not_found`, as is a name that is no
+ * environment. The key is judged here by its shape alone (upper snake case, `validation_failed`
+ * otherwise); whether the app declares it, and declares it neither secret nor a model choice, is the
+ * caller's to judge against the version the environment serves, which the directory does not read. A
+ * value over `ENVIRONMENT_SETTING_VALUE_MAX` is `validation_failed`, and a sixty-fifth-plus key, plain
+ * and secret counted together, is `conflict`. A value set replaces a secret of the same key, and `null`
+ * takes away either kind. `changed: false`, with nothing written, when the row already holds `value` for
+ * `key`, or there is nothing to take away.
+ */
+export function setEnvironmentSettingIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  key: string,
+  value: string | null,
+): EnvironmentSettingWrite {
+  return writeEnvironmentSettingIn(sql, input, key, value === null ? null : { plain: value });
+}
+
+/**
+ * Give a named environment its own value for the SECRET setting `key`, already sealed (D-83, #3530), in
+ * the caller's one directory transaction with its admin row. Judged as `setEnvironmentSettingIn`, but for
+ * the value's length, which the host judges before it seals (`assertEnvironmentSetting`). Replaces a plain
+ * value of the same key. Always a change: two seals of one value differ, so a repeat cannot be told.
+ */
+export function setEnvironmentSecretIn(
+  sql: SwitchSql,
+  input: DefineEnvironmentInput,
+  key: string,
+  sealed: SealedSecret,
+  at: string,
+): EnvironmentSettingWrite {
+  return writeEnvironmentSettingIn(sql, input, key, { sealed, at });
+}
+
+/** The one `setEnvironmentSetting` admin row's two halves, on both adapters: the key and which kind is held, never a value. */
+export function environmentSettingAudit(
+  vertical: string,
+  key: string,
+  out: EnvironmentSettingWrite,
+  now: { set: boolean; secret: boolean },
+): { before: Record<string, unknown>; after: Record<string, unknown> } {
+  return {
+    before: { key, set: out.had, ...(out.hadSecret ? { secret: true } : {}) },
+    after: { vertical, scopeId: out.scopeId, key, set: now.set, ...(now.secret ? { secret: true } : {}) },
+  };
+}
+
+/** One of an environment's secrets as the directory holds it. */
+export interface EnvironmentSecretRow extends SealedSecret {
+  key: string;
+}
+
+/** A named environment's sealed secrets, by key. Ciphertext: only the host opens it, and only to deliver it. */
+export function environmentSecretsIn(sql: SwitchSql, input: DefineEnvironmentInput): EnvironmentSecretRow[] {
+  return (sql.all(
+    'SELECT key, key_id, ciphertext FROM environment_secrets WHERE tenant_id = ? AND vertical = ? AND name = ? ORDER BY key',
+    input.tenantId, input.vertical, input.name,
+  ) as unknown as { key: string; key_id: string; ciphertext: string }[])
+    .map((r) => ({ key: r.key, keyId: r.key_id, ciphertext: r.ciphertext }));
+}
+
+/**
+ * Open the secrets `keys` names, for a delivery into the environment's own scope. One that does not open
+ * under the host's key fails the whole read, naming its key: skipped in silence, the app would run
+ * without it and nobody would know.
+ */
+export async function openEnvironmentSecretRows(
+  box: SecretBox,
+  name: string,
+  rows: readonly EnvironmentSecretRow[],
+  keys: readonly string[],
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const row of rows) {
+    if (!keys.includes(row.key)) continue;
+    try {
+      out[row.key] = await box.open(row);
+    } catch {
+      throw substratError('unavailable',
+        `the secret '${row.key}' of the environment '${name}' does not open under the key this host holds, so nothing was delivered: set it again`);
+    }
+  }
+  return out;
 }
 
 /**

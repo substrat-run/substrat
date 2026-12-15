@@ -91,6 +91,7 @@ beforeAll(async () => {
       if (todoDown) throw new Error('todo is unreachable');
       return pair.peer.invoke('todo', 'todo/resolve-person', login);
     },
+    profile: (person) => pair.peer.invoke('todo', 'todo/person-profile', person),
     roles: rolesFromMaster,
     now: () => new Date(now),
   });
@@ -98,9 +99,9 @@ beforeAll(async () => {
     host: pair.notes,
     login: { handle: async () => new Response(null, { status: 404 }) },
     people,
-    vouch: async (principal, at) => {
-      if (todoDown) throw new Error('todo is unreachable');
-      return pair.peer.invoke('todo', 'todo/vouch-access', { principal, ...at });
+    // Notes on Todo's items ask Todo as the person, through a real sign-in: `reads-todo-as-person.test.ts`.
+    vouch: async () => {
+      throw new Error('this suite keeps no note on an item');
     },
   });
 });
@@ -141,40 +142,6 @@ describe('a plugin that takes its people from Todo', () => {
     expect((await notesApp.request('/api/notes', as(erik.sub))).status).toBe(403);
   });
 
-  it("keeps notes on a Todo item for the people Todo says may see it, and refuses the rest alike", async () => {
-    const gus = await member('gus');
-    await access(gus.principal, 'POST');
-    const ada = await pair.todo.getScope(pair.world.ada.principal, pair.world.tenant, pair.world.scope);
-    const shared = await ada.invoke<{ id: string }, unknown>('todo/create-list', { name: 'Offsite' });
-    const own = await ada.invoke<{ id: string }, unknown>('todo/create-list', { name: 'Ada only' });
-    await ada.invoke('todo/share-list', { listId: shared.id, email: 'gus@example.com' });
-    const item = await ada.invoke<{ id: string }, unknown>('todo/add-item', { listId: shared.id, text: 'book the room' });
-    const hidden = await ada.invoke<{ id: string }, unknown>('todo/add-item', { listId: own.id, text: 'secret' });
-
-    const added = await notesApp.request(`/api/items/${item.id}/notes`, as(gus.sub, post({ text: 'the big one, please' })));
-    expect(added.status).toBe(200);
-    expect(await added.json()).toMatchObject({ item_id: item.id, list_id: shared.id, author_id: gus.principal });
-
-    const read = await notesApp.request(`/api/lists/${shared.id}/item-notes`, as(gus.sub));
-    expect(((await read.json()) as { entries: { text: string }[] }).entries.map((n) => n.text)).toEqual(['the big one, please']);
-    // Not on the workspace notepad: a note on an item is for the people who may see the item.
-    const pad = (await (await notesApp.request('/api/notes', as(gus.sub))).json()) as { text: string }[];
-    expect(pad.map((n) => n.text)).not.toContain('the big one, please');
-
-    // Across lists, only the notes on lists he may see: Ada's note on her own list stays hers.
-    await access(pair.world.ada.principal, 'POST');
-    expect((await notesApp.request(`/api/items/${hidden.id}/notes`, as('dev|ada', post({ text: 'only mine' })))).status).toBe(200);
-    const all = (await (await notesApp.request('/api/item-notes', as(gus.sub))).json()) as { entries: { text: string }[] };
-    expect(all.entries.map((n) => n.text)).toEqual(['the big one, please']);
-    const adas = (await (await notesApp.request('/api/item-notes', as('dev|ada'))).json()) as { entries: { text: string }[] };
-    expect(adas.entries.map((n) => n.text).sort()).toEqual(['only mine', 'the big one, please']);
-
-    // A list nobody shared with him, an item on it, and an id that is nothing: the same 403.
-    expect((await notesApp.request(`/api/lists/${own.id}/item-notes`, as(gus.sub))).status).toBe(403);
-    expect((await notesApp.request(`/api/items/${hidden.id}/notes`, as(gus.sub, post({ text: 'x' })))).status).toBe(403);
-    expect((await notesApp.request('/api/items/nothing/notes', as(gus.sub, post({ text: 'x' })))).status).toBe(403);
-  });
-
   it('admits nobody on an expired answer while Todo cannot be reached', async () => {
     const frida = await member('frida');
     await access(frida.principal, 'POST');
@@ -195,21 +162,24 @@ describe('a plugin that takes its people from Todo', () => {
 
 // K-63 (#3624): the master erases a person, and the platform reaches every dependent.
 describe('a person erased at Todo', () => {
-  it('loses their login and seat in Notes, and the erasure\'s receipt says so', async () => {
+  it('loses their login, seat and the platform\'s copy of their name and address in Notes, and the erasure\'s receipt says so', async () => {
     const erin = await member('erin');
     expect((await access(erin.principal, 'POST')).status).toBe(200);
     expect((await notesApp.request('/api/notes', as(erin.sub))).status).toBe(200);
     const held = () => ({
       logins: peopleDb.prepare('SELECT COUNT(*) AS n FROM person_login WHERE principal = ?').get(erin.principal),
       seats: peopleDb.prepare('SELECT COUNT(*) AS n FROM person_seat WHERE principal = ?').get(erin.principal),
+      profile: peopleDb.prepare('SELECT name, email FROM person_profile WHERE principal = ?').get(erin.principal) ?? null,
     });
-    expect(held()).toEqual({ logins: { n: 1 }, seats: { n: 1 } });
+    // Todo's answer to the profile question, kept by the platform beside the login (K-63): the name
+    // and the address she joined Todo with.
+    expect(held()).toEqual({ logins: { n: 1 }, seats: { n: 1 }, profile: { name: 'erin', email: 'erin@example.com' } });
 
     const receipt = await eraseAtTodo(pair, people, erin.principal);
 
     expect(receipt.dependents).toEqual([
-      { vertical: 'notes', scopeId: pair.node.scopeId, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
+      { vertical: 'notes', scopeId: pair.node.scopeId, outcome: 'erased', logins: 1, seats: 1, profiles: 1, attempts: 1 },
     ]);
-    expect(held()).toEqual({ logins: { n: 0 }, seats: { n: 0 } });
+    expect(held()).toEqual({ logins: { n: 0 }, seats: { n: 0 }, profile: null });
   });
 });

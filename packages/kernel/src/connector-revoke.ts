@@ -7,8 +7,8 @@
 export class ConnectorRevokeUnsupported extends Error {
   constructor(readonly vertical: string) {
     super(
-      `the deployment serving this scope (vertical '${vertical}') cannot revoke a connection's grant: ` +
-        'its @substrat-run/vertical-host predates the revoke delivery. Nothing was changed; upgrade the vertical and ask again.',
+      `the deployment serving this scope (app '${vertical}') cannot revoke a connection's grant: ` +
+        'its @substrat-run/vertical-host predates the revoke delivery. Nothing was changed; upgrade the app and ask again.',
     );
     this.name = 'ConnectorRevokeUnsupported';
   }

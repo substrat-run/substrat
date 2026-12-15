@@ -5,7 +5,9 @@
  * The broker's code is what a supervised upload would carry for the broker: `bundleBrokerFacet` over
  * Todo, the platform broker bundled from the adapter-cloudflare and kernel Todo pins into one module,
  * handed to the script as the `SUBSTRAT_BROKER_FACET` var that `brokerFacetCodeFrom` reads. No upload
- * carries it yet; this suite holds the module a later one would.
+ * carries it yet; this suite holds the module a later one would. The same text is also written as a
+ * Text module (`.workerd-uploaded/broker-facet/broker-facet.txt`, gitignored), the form an upload
+ * would carry it in, for the suite's test of `brokerFacetCodeFrom`'s fallback to one.
  *
  * Its own pool, beside the supervised entry's (`vitest.supervised.config.ts`): a second file in one
  * workerd pool breaks the first, and the two scripts share nothing. The script is the suite's own
@@ -24,6 +26,11 @@ import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { slug } = (JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as { substrat: { slug: string } }).substrat;
+
+const packaged = await bundleBrokerFacet(here);
+const text = join(here, '.workerd-uploaded', 'broker-facet');
+mkdirSync(text, { recursive: true });
+writeFileSync(join(text, 'broker-facet.txt'), packaged);
 
 const config = join(here, 'node_modules/.cache/workerd-test/broker-facet.json');
 mkdirSync(dirname(config), { recursive: true });
@@ -46,7 +53,7 @@ writeFileSync(
     vars: {
       SUBSTRAT_VERTICAL: slug,
       SUBSTRAT_VERSION_ID: '01JTESTBR0KERPACKAGED0000A',
-      SUBSTRAT_BROKER_FACET: await bundleBrokerFacet(here),
+      SUBSTRAT_BROKER_FACET: packaged,
     },
   }),
 );

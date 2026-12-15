@@ -38,7 +38,7 @@ export function UsageChart({ days, names }: { days: readonly UsageDay[]; names: 
           {verticals.length > 1 && (
             <Segmented
               label="Vertical"
-              options={[{ value: ALL_VERTICALS, label: 'All verticals' }, ...verticals.slice(0, 4).map((row) => ({ value: row.key, label: row.label }))]}
+              options={[{ value: ALL_VERTICALS, label: 'All apps' }, ...verticals.slice(0, 4).map((row) => ({ value: row.key, label: row.label }))]}
               value={vertical}
               onChange={setPicked}
             />

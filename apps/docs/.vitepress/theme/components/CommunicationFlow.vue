@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { flowFor } from './CommunicationFlow.content.mjs';
+import { EDITION, flowFor } from './CommunicationFlow.content.mjs';
+import { inWords, wordsOf } from './words.mjs';
 
-const props = withDefaults(defineProps<{ kind?: string }>(), { kind: 'peer' });
-const flow = computed(() => flowFor(props.kind));
+// A book page passes `words="edition"`, and the figure draws in the words that edition
+// printed (./words.mts); every other page gets D-75's words.
+const props = withDefaults(defineProps<{ kind?: string; words?: string }>(), { kind: 'peer' });
+const flow = computed(() => inWords(flowFor(props.kind), wordsOf(props), EDITION));
 const rowY = (i: number) => 52 + i * 172;
 const height = computed(() => rowY(flow.value.steps.length - 1) + 126);
 </script>

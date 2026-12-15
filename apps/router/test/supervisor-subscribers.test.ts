@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { RelaySubscribersRow } from '@substrat-run/adapter-cloudflare/routing';
 import { handleSupervisorSubscribers } from '../src/supervisor-relay.js';
 import type { Env } from '../src/worker.js';
 
@@ -22,7 +23,8 @@ function directory(state: 'ok' | 'unknown' | 'inactive' = 'ok') {
     return {
       caller: { state, status: state === 'inactive' ? 'suspended' : 'active' },
       subscribers: state === 'ok' ? [{ app: 'billing', delivery: { attempts: 3 } }, { app: 'crm' }] : [],
-    } as const;
+      types: { billing: ['shop.order-paid', 'shop.order-sent'] },
+    } satisfies RelaySubscribersRow;
   };
   return { read, asked };
 }
@@ -35,11 +37,33 @@ describe('the subscribers entrypoint (K-74, #3491)', () => {
     expect(dir.asked).toEqual([]);
   });
 
+  it('asks the directory for a named environment’s pairs only while relays between environments are on (D-83, #3530)', async () => {
+    const asked: unknown[][] = [];
+    const controlPlane = {
+      idFromName: () => 'id',
+      get: () => ({
+        relaySubscribers: async (...args: unknown[]) => (asked.push(args), { caller: { state: 'ok', status: 'active' }, subscribers: [] }),
+      }),
+    };
+    for (const on of [undefined, 'on']) {
+      const switched = { CONTROL_PLANE: controlPlane, ...(on ? { ENVIRONMENT_BROKER_RELAY: on } : {}) } as unknown as Env;
+      expect(await handleSupervisorSubscribers(switched, PROPS, SENDER, { type: 'shop.order-paid' }, 'open')).toEqual({ ok: true, subscribers: [] });
+    }
+    expect(asked).toEqual([
+      [TENANT, SENDER.scopeId, 'shop', 'shop.order-paid'],
+      [TENANT, SENDER.scopeId, 'shop', 'shop.order-paid', { environments: true }],
+    ]);
+  });
+
   it('asks the directory as the binding’s app, and answers each subscriber with its declared policy', async () => {
     const dir = directory();
     const out = await handleSupervisorSubscribers(env, PROPS, SENDER, { type: 'shop.order-paid' }, 'open', dir.read);
     expect(dir.asked).toEqual([[TENANT, SENDER.scopeId, 'shop', 'shop.order-paid']]);
-    expect(out).toEqual({ ok: true, subscribers: [{ app: 'billing', delivery: { attempts: 3 } }, { app: 'crm' }] });
+    expect(out).toEqual({
+      ok: true,
+      subscribers: [{ app: 'billing', delivery: { attempts: 3 } }, { app: 'crm' }],
+      types: { billing: ['shop.order-paid', 'shop.order-sent'] },
+    });
   });
 
   it.each([

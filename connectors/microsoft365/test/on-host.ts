@@ -7,6 +7,7 @@
  */
 import { connectorSendResult, instant, platformActorId, type ConnectionId } from '@substrat-run/contracts';
 import {
+  ConnectorCallFailed,
   connectionBindingDoor,
   connectionStateOf,
   deliveryConnectionOf,
@@ -80,10 +81,10 @@ export async function probeMicrosoft365Connection(host: ScopeHost, row: Row, opt
       state,
       config: microsoft365CallConfig(options),
     },
-    { fetch: options.fetch, options: { ...(options.now ? { now: options.now } : {}) }, rethrow: true },
+    { fetch: options.fetch, options: { ...(options.now ? { now: options.now } : {}) } },
   );
   for (const use of response.uses) await host.admin.recordConnectionUse(id, use);
-  if (!response.ok) throw new Error(response.error);
+  if (!response.ok) throw new ConnectorCallFailed(response);
   return response.result as Awaited<ReturnType<typeof import('../src/index.js')['probeMicrosoft365Connection']>>;
 }
 
@@ -101,7 +102,7 @@ export async function microsoft365Certificate(host: ScopeHost, row: Row) {
  * `apps/control-plane/src/connector-scripts.ts`): the senders read off the opened credential, and a
  * send made as a `send` call over the contract (#3377) on the opened connection, the attachments named
  * in the call and their bytes, the connection's state and the use recorder handed beside it, its
- * egress unrecorded so each use is recorded as it settles, and what the connector threw rethrown.
+ * egress unrecorded so each use is recorded as it settles, and a failed answer rebuilt as the error the relay reads.
  */
 export function microsoft365MailSender(options: Microsoft365Options): MailSender {
   const mail = microsoft365Mail();
@@ -131,11 +132,10 @@ export function microsoft365MailSender(options: Microsoft365Options): MailSender
           state: conn.state,
           mailAttachments: attachments.map((a) => a.content),
           recordUse: conn.recordUse,
-          rethrow: true,
         },
       );
       for (const use of response.uses) await host.admin.recordConnectionUse(conn.connection.id, use);
-      if (!response.ok) throw new Error(response.error);
+      if (!response.ok) throw new ConnectorCallFailed(response);
       return connectorSendResult.parse(response.result);
     },
   };
@@ -176,10 +176,9 @@ export function bindMicrosoft365Scope(
         // Only a test's clock is handed beside the call.
         ...(options.now ? { options: { now: options.now } } : {}),
         recordUse: conn.recordUse,
-        rethrow: true,
       },
     );
-    if (!response.ok) throw new Error(response.error);
+    if (!response.ok) throw new ConnectorCallFailed(response);
     return (response.result as { options: { folder: string; driveId: string; folderItemId: string } }).options;
   };
   return bindOn({ ...connectionBindingDoor(host, input.connectionId), folder }, input, options);
@@ -309,10 +308,9 @@ export function microsoft365Dispatch(options: Microsoft365Options, opts?: { own:
           ...(options.now ? { options: { now: options.now } } : {}),
           state: connectionStateOf(ctx.admin, conn.id),
           delivery: { openAttachmentStream: (id) => conn.openAttachmentStream(id) },
-          rethrow: true,
         },
       );
-      if (!response.ok) throw new Error(response.error);
+      if (!response.ok) throw new ConnectorCallFailed(response);
   };
 }
 

@@ -147,8 +147,12 @@ async function relay<S extends z.ZodTypeAny>(
  * Create the connection, or rotate the live one's secret in place. The answer never echoes the secret.
  *
  * @deprecated An up-call with the platform credential, which K-58 retires (rollout step 6, #3374).
- * Nothing in this repository calls it, so no transport replaces it (#3374, decision (d)(3)), and it
- * is removed in the next major of `@substrat-run/vertical-host`.
+ * Ask by writing instead: `requestConnectCredential(ctx, { provider, fields })` from
+ * `@substrat-run/kernel`, in the operation after its own check, then send the browser to
+ * `connectCredentialUrl(env.CONTROL_PLANE_URL, { tenantId, scopeId, requestId })`. The person types
+ * the key into the platform's own form, so the app never holds it, and the platform answers with
+ * `connection.credential-stored` carrying the connection's id (#3374 decision (b), #3476). Removed in
+ * the next major of `@substrat-run/vertical-host`.
  */
 export function upsertConnection(request: UpsertConnectionRequest): Promise<ConnectionRelayResult> {
   return relay(request, '/internal/connections/upsert', connectionRelayResult, `store a ${request.provider} connection`);

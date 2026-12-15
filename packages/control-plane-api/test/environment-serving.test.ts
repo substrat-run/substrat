@@ -8,6 +8,8 @@ import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type AppEnvironmentView, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
+  ControlPlaneError,
+  createWfpScriptDeleter,
   createWfpUploader,
   DEV_ACTOR_HEADER,
   stableDeploymentRefFor,
@@ -38,6 +40,10 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   const puts: { script: string; meta: Record<string, any> }[] = [];
+  /** The scripts the namespace was asked to delete (D-83, #3530), as the runtime would be sent them. */
+  const deletes: string[] = [];
+  /** Scripts whose scope wipe answers 501, as one that predates the verb does (#248). */
+  const stranding = new Set<string>();
 
   /** Each script's store, per scope: the rows a scope holds where it lives. */
   const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
@@ -58,7 +64,11 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
       loadMarker: async () => 'unfenced',
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
+      snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
+        storeOf(ref).set(newScopeId, storeOf(ref).get(sourceScopeId) ?? []);
+      },
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => {
+        if (stranding.has(ref)) throw new ControlPlaneError(501, 'deleteScope predates this script');
         storeOf(ref).delete(sid);
       },
     }) as unknown as VerticalClient;
@@ -94,6 +104,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
         return b ? { actor: b.actor, tenantId: tenantId.parse(req.headers.get(BUILDER_HEADER)!), tenantSlug: b.slug } : null;
       },
       deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      deleteVerticalScript: createWfpScriptDeleter({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
       fetchVerticalModules: async () => [
         { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
       ],
@@ -116,6 +127,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
         const script = decodeURIComponent(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length).split('/')[0]!);
         puts.push({ script, meta: JSON.parse(await (init.body.get('metadata') as File).text()) });
       }
+      if (init?.method === 'DELETE') deletes.push(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length));
       return new Response('{}', { status: 200 });
     }));
     const v1 = await push('1.0.0');
@@ -171,6 +183,11 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(storeOf(ref).get(stage)).toEqual(rows('a', 'b', 'c'));
     expect(storeOf(await archiveOf(slug, v3.id)).has(stage)).toBe(false);
     expect((await named()).serving).toMatchObject({ ref, versionId: v3.id });
+    // A private app's environment serves a newer major in place on its one script (D-83 with K-65).
+    const v9 = await push('9.0.0');
+    expect((await serve(v9.id)).status).toBe(200);
+    expect(puts.at(-1)!.script).toBe(ref);
+    expect(await named()).toMatchObject({ serving: { ref, versionId: v9.id }, earlierMajors: [] });
 
     // Production's script was never uploaded to, and its channel never moved.
     expect(puts.map((p) => p.script)).not.toContain(stableDeploymentRefFor(slug));
@@ -180,10 +197,41 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     const refresh = await call(`${base}/previews`, { method: 'POST', body: JSON.stringify({ tag: 'staging', versionId: v3.id, empty: true, refresh: true }) });
     expect(refresh.status).toBe(409);
     expect((await call(`${base}/environments/staging`, { method: 'DELETE' })).status).toBe(409);
+    // D-83 (#3530): a serve in progress holds the lease, so nothing is reaped or deleted under it.
+    expect(await host.admin.claimEnvironmentServe(staff, input, held, 60_000)).toBe(true);
+    expect((await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
+    expect(storeOf(ref).get(stage)).toEqual(rows('a', 'b', 'c'));
+    await host.admin.releaseEnvironmentServe(staff, input, held);
     const deleted = await call(`${base}/environments/staging?deleteData=true`, { method: 'DELETE' });
-    expect(await deleted.json()).toMatchObject({ removed: true, deleted: stage });
+    expect(await deleted.json()).toMatchObject({ removed: true, deleted: stage, scriptDeleted: ref });
     expect(storeOf(ref).has(stage)).toBe(false);
     expect(await host.admin.getScopeRecord(staff, t, stage)).toBeUndefined();
+    // Its own script, once, with its classes: never production's, never a version's archive script.
+    expect(deletes).toEqual([`${ref}?force=true`]);
+  });
+
+  it('keeps the script when the reap leaves storage stranded on it, and still takes the name off (D-83, #3530)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string }) => {
+      if (init?.method === 'DELETE') deletes.push(url);
+      return new Response('{}', { status: 200 });
+    }));
+    const v1 = await push('4.0.0');
+    const slug = v1.verticalSlug;
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const demo: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: demo, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'demo') });
+    await host.admin.activateScope(staff, t, demo);
+    await host.admin.bindScopeVersion(staff, t, demo, v1.id);
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'demo' }) })).status).toBe(201);
+    const served = await app.request(`${base}/environments/demo/serve`, { method: 'POST', headers: asBuilder(t), body: JSON.stringify({ versionId: v1.id }) });
+    expect(served.status, await served.clone().text()).toBe(200);
+    const ref = (await host.admin.getScopeRecord(staff, t, demo))!.servingRef!;
+    stranding.add(ref);
+    const before = deletes.length;
+
+    const res = await call(`${base}/environments/demo?deleteData=true`, { method: 'DELETE' });
+    expect(await res.json()).toMatchObject({ removed: true, deleted: demo, storageStranded: true, scriptKept: expect.stringContaining('stranded') });
+    expect(deletes.length).toBe(before);
   });
 
   it('refuses a serve that changes migrations against what the environment serves until it is acknowledged there (#3638)', async () => {
@@ -263,6 +311,73 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
     expect(((await (await call(`${base}/environments`)).json()) as AppEnvironmentView[]).find((e) => e.name === 'uat')?.serving).toBeNull();
     const bound = (await host.admin.auditLog(staff, { action: ['bindScopeVersion'], since })).filter((r) => r.scopeId === uat && (r.after as { versionId?: string }).versionId === v2.id);
     expect(bound.map((r) => r.after)).toEqual([expect.objectContaining({ versionId: v2.id, acknowledged: { migrationChange: true, review } })]);
+  });
+
+  it('serves a listed app\'s newer major from a fresh script, keeps the one it left until its rollback point is gone, then deletes it (D-83 with K-65)', async () => {
+    let deleteFails = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
+      if (init?.method === 'PUT' && init.body instanceof FormData) {
+        const script = decodeURIComponent(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length).split('/')[0]!);
+        puts.push({ script, meta: JSON.parse(await (init.body.get('metadata') as File).text()) });
+      }
+      if (init?.method === 'DELETE') {
+        if (deleteFails) return new Response('upstream unavailable', { status: 500 });
+        deletes.push(url.slice(url.lastIndexOf('/scripts/') + '/scripts/'.length));
+      }
+      return new Response('{}', { status: 200 });
+    }));
+    const v5 = await push('5.0.0');
+    const slug = v5.verticalSlug;
+    await host.admin.setVerticalListed(staff, slug, true);
+    const [v6, v61, v62, v63] = [await push('6.0.0'), await push('6.1.0'), await push('6.2.0'), await push('6.3.0')];
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const env: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: env, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'major') });
+    await host.admin.activateScope(staff, t, env);
+    await host.admin.bindScopeVersion(staff, t, env, v5.id);
+    storeOf(await archiveOf(slug, v5.id)).set(env, rows('a'));
+    expect((await call(`${base}/environments`, { method: 'POST', body: JSON.stringify({ name: 'major' }) })).status).toBe(201);
+    const serve = async (versionId: string) => {
+      const res = await app.request(`${base}/environments/major/serve`, { method: 'POST', headers: asBuilder(t), body: JSON.stringify({ versionId }) });
+      expect(res.status, await res.clone().text()).toBe(200);
+    };
+    const named = async () => ((await (await call(`${base}/environments`)).json()) as AppEnvironmentView[]).find((e) => e.name === 'major')!;
+    await serve(v5.id);
+    const ref5 = (await named()).serving!.ref;
+
+    // Major 6: a fresh script with its full class set, the data moved there once, and the script left kept.
+    await serve(v6.id);
+    const ref6 = (await named()).serving!.ref;
+    expect(ref6).not.toBe(ref5);
+    expect(puts.at(-1)).toMatchObject({ script: ref6, meta: { migrations: { new_tag: 'v1', new_sqlite_classes: ['ScopeDO'] } } });
+    expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ servingRef: ref6, verticalVersionId: v6.id });
+    expect(storeOf(ref6).get(env)).toEqual(rows('a'));
+    expect((await named()).earlierMajors).toEqual([expect.objectContaining({ major: 5, ref: ref5, versionId: v5.id })]);
+    // Its rollback point: a snapshot on the script it left, which holds that script while it lives.
+    const snapshot = (await host.admin.listScopes(staff, { tenantId: t, vertical: slug })).find((x) => x.forkedFrom === env)!;
+    expect(storeOf(ref5).get(snapshot.id)).toEqual(rows('a'));
+    await serve(v61.id);
+    expect(puts.at(-1)!.script).toBe(ref6);
+    expect(deletes).not.toContain(`${ref5}?force=true`);
+    // The environment is not deleted while it holds one: nothing is reaped.
+    expect((await call(`${base}/environments/major?deleteData=true`, { method: 'DELETE' })).status).toBe(409);
+    expect(storeOf(ref6).get(env)).toEqual(rows('a'));
+
+    // Once the rollback point is gone and the move's copy on it is swept, the next serve deletes it.
+    expect((await call(`/tenants/${t}/scopes/${snapshot.id}`, { method: 'DELETE' })).status).toBe(200);
+    for (const copy of await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: env })) {
+      if (copy.scriptRef === ref5 && copy.state !== 'done') await host.admin.settleScopeScriptCopy(staff, t, env, ref5, copy.moveId, 'done');
+    }
+    // A delete the namespace fails never fails the serve (the review on #4036): served, and the script kept for the next one.
+    deleteFails = true;
+    await serve(v62.id);
+    expect(await host.admin.getScopeRecord(staff, t, env)).toMatchObject({ servingRef: ref6, verticalVersionId: v62.id });
+    expect((await named()).earlierMajors).toEqual([expect.objectContaining({ ref: ref5 })]);
+    deleteFails = false;
+    await serve(v63.id);
+    expect(deletes.filter((d) => d.startsWith(ref5))).toEqual([`${ref5}?force=true`]);
+    expect((await named()).earlierMajors).toEqual([]);
+    expect(deletes).not.toContain(`${ref6}?force=true`);
   });
 
   it('refuses a serve for a name that is no environment, before anything is uploaded', async () => {

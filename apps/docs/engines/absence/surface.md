@@ -26,8 +26,8 @@ holders (managers, planners, HR) pass the same checks unnarrowed.
 
 ## In-scope functions
 
-The composable surface. A vertical calls these **inside its own operation and its own
-permission check**, in one transaction — this is how you extend the engine without
+The composable surface. An app calls these **inside its own operation and its own
+permission check**, in one transaction — this is how you extend the module without
 forking it.
 
 ```ts
@@ -58,11 +58,11 @@ subject: {
 
 **Reads** take the bare `ref` — no erasure key is needed to look.
 
-**What they return is parsed, not asserted.** Every value crossing back out of this engine
-goes through the schema the engine publishes in `src/schemas.ts` — `leaveType`,
+**What they return is parsed, not asserted.** Every value crossing back out of this module
+goes through the schema the module publishes in `src/schemas.ts` — `leaveType`,
 `absenceEntry`, `absenceRequest`, `absenceDay` — the same schema the matching operation
-points its `output` at. Engine surfaces evolve additively (D-28), but that rule is held by
-review; the parse is what makes the failure it prevents *loud*. A vertical compiled against
+points its `output` at. Module surfaces evolve additively (D-28), but that rule is held by
+review; the parse is what makes the failure it prevents *loud*. An app compiled against
 0.3 and running against 0.4, whose row shape moved, used to read a field that had become
 `null` and render it — now the read throws at the seam. The reads name their columns for the
 same reason: the SELECT list is derived from the row schema (`columnsOf`), where `SELECT *`
@@ -81,7 +81,7 @@ Notes worth knowing:
   floor then — the request may be days old and the world may have moved.
 - `cancelAbsence` on an `approved` request writes the compensating `reversal` in the same
   transaction as the status change; on a `requested` row it touches no ledger.
-- `entriesInWindow` has **no operation binding** — it exists for vertical compositions
+- `entriesInWindow` has **no operation binding** — it exists for app compositions
   (a payroll export collecting the period's bookings; a planner sweeping a route window)
   that gate it behind their own permission.
 - `availability` clamps to the queried range and reports **approved** coverage only — a

@@ -22,24 +22,29 @@ import {
   createRouteResolver,
   DIRECTORY_RESOLUTION,
   RouteMemoryCache,
-  routeReadModelModeOf,
+  type PeerCallDecision,
   type PeerReadModelOptions,
-  type RouteReadModelMode,
   type RouteResolution,
   type RouteResolver,
 } from '@substrat-run/adapter-cloudflare/routing';
 // #3708: the one read of `request.cf`, through its own subpath, which carries nothing but contracts.
 import { cloudflareRoutedGeo } from '@substrat-run/adapter-cloudflare/client-context';
 import {
+  answerFromPeerRecording,
   BROKER_RELAY_PATH,
   CONNECTOR_CALL_PATH,
+  CONNECTOR_DESCRIBE_PATH,
   CONNECTOR_PROBE_PATH,
   isConnectionLevelConnectorRole,
+  isServingHeld,
+  SERVING_HELD_DETAIL,
+  servingHeldRetryAfter,
   type ConnectionLevelConnectorRole,
   connectorCallRequest,
   connectorCallTarget,
   connectorScriptCallRequest,
   connectorScriptCallTarget,
+  connectorScriptDescribeTarget,
   connectorScriptName,
   type ConnectorCallRequest,
   type ConnectorCallTransportResult,
@@ -48,6 +53,9 @@ import {
   FIELD_COVERAGE_HEADER,
   FIELD_COVERAGE_ID_FIELD,
   INVOCATION_RECORD_HEADER,
+  MCP_LINE_FORWARDED_HEADERS,
+  MCP_LINE_RESOURCE_HEADER,
+  mcpLineCaller,
   routedGeoHeaders,
   invocationLevelOf,
   NO_APPLICATION_DETAIL,
@@ -64,6 +72,10 @@ import {
   PLATFORM_REQUEST_HEADER,
   PLATFORM_SECRET_HEADER,
   PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_HOLD_HEADER,
+  PEER_CALL_HOLD_QUERY,
+  PEER_CALL_ONE_OWNER,
+  PEER_CALL_OWNER_HEADER,
   parentRequestIdOf,
   nextTraceparent,
   TRACEPARENT_HEADER,
@@ -79,11 +91,13 @@ import {
   substratError,
   toProblem,
 } from '@substrat-run/contracts';
+import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
-import { responseSizeOf, type ResponseSize } from './response-size.js';
-import { selectRateLimits } from './rate-limit-policy.js';
-import { routerCall, routerWireVersionOf, WireVersionRefused } from './wire-version.js';
+import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
+import { selectRateLimits, type RateLimitEnv } from './rate-limit-policy.js';
+import { routerCall, routerWireVersionOf, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
+import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
 export interface Env {
   /**
@@ -93,32 +107,57 @@ export interface Env {
    */
   CONTROL_PLANE: DurableObjectNamespace;
   /**
-   * The routing read model (#3395): the KV namespace the control plane publishes routes to.
-   * Read only, and only when `ROUTE_READ_MODEL` asks for it.
+   * The routing read model (#3395, K-72): the KV namespace the control plane publishes routes,
+   * serving policy and peer-call answers to. Bound, routes and peer calls read memory → KV → the
+   * directory, which answers every key the read model does not hold (one not published yet, a
+   * residency-pinned one, a refusal) and is asked to publish it. Bound in production and in test;
+   * unbound (local runs, tests) the router reads the directory alone, recorded as `off`. The modes
+   * that once chose between these (`ROUTE_READ_MODEL`, its `ROUTE_READ_MODEL_DEFAULT` and
+   * `PEER_READ_MODEL`) are gone: a secret still set under one of those names is not read.
    */
   ROUTES?: KVNamespace;
   /**
-   * How routes are read (#3395): `off` (absent, or anything else) reads the directory on every
-   * request; `compare` serves from the directory and logs where the read model disagrees; `on`
-   * reads memory → KV → the directory. A deployment var, so it changes without a code deploy.
-   * Being a secret, its value cannot be read back: every request line and datapoint records the
-   * mode that ran and what answered (`routeMode`, `routeSource`, #3707), which is how it is read.
-   * Set, it wins over `ROUTE_READ_MODEL_DEFAULT`, whatever it says: a value it does not read is
-   * `off`, never the default, so a mistyped override fails to the directory.
+   * D-83 (#3530): `on` answers a named environment's peer call to an app with no environment of its
+   * name from the recording a person gave that environment for the app, and refuses a call the
+   * recording does not hold. Unset (the default) or anything else, such a call is refused as before.
+   * Either way nothing but production calls production.
    */
-  ROUTE_READ_MODEL?: string;
+  ENVIRONMENT_RECORDED_PEER_CALLS?: string;
   /**
-   * The mode when `ROUTE_READ_MODEL` is not set (#3707): a plain `vars` entry in `wrangler.jsonc`,
-   * so the default is read in config rather than hidden in a secret. Same three values; absent is
-   * `off`, as before. The secret, while it exists, overrides it.
+   * D-90: `on` marks every synchronous call one app makes to another as itself, so the target's door
+   * answers only an operation it declares a query (`PEER_CALL_HOLD_HEADER`). A queued call and one that
+   * carries a person's token are never marked. Unset (the default) or anything else, none is. An app
+   * built before the mark ignores it.
    */
-  ROUTE_READ_MODEL_DEFAULT?: string;
+  PEER_CALLS_QUERY_ONLY?: string;
   /**
-   * How peer-call answers are read (#3395 follow-up, K-72): the same three values as
-   * `ROUTE_READ_MODEL`, and off unless set. Its own switch because routes already read the read
-   * model in production: sharing theirs would move every peer call the moment this deployed.
+   * #3360: `on` opens the internal MCP line (`handleMcpLine`): a master app's forwarded MCP call is
+   * delivered to another app of its tenant. Unset (the default) or anything else, every call on the
+   * line is refused before anything is read or resolved, so the fleet runs as it did before the line.
    */
-  PEER_READ_MODEL?: string;
+  MCP_LINE?: string;
+  /**
+   * #4149 (K-66 amended): `on` makes a line delivery's route envelope name its caller, the master's
+   * app and scope and the person whose bearer it carries. Unset (the default) or anything else, a
+   * delivery's envelope names none, as a route off the internet does. Turn it on only once every
+   * deployment's entry verifies the row: an entry built before it refuses the envelope as malformed.
+   */
+  MCP_LINE_CALLER?: string;
+  /**
+   * D-83 (#3530): `on` carries a relay between two environments' brokers: a named environment's message
+   * goes to the broker of its pair (`targetEnvironment`), dispatched as no install. Unset, or anything
+   * else, refuses it, as every scope that is not an install was refused before. Set in no environment.
+   */
+  ENVIRONMENT_BROKER_RELAY?: string;
+  /**
+   * #3491 (owner decision 2026-12-09): the apps whose supervisor relay this router admits before RFC §6.4
+   * holds, as exact registry app IDs (`todo`, `acme/todo`), comma-separated. Only code the platform
+   * writes belongs here (the demos, ticket0): app code shares the script's isolate with the supervisor
+   * and could name another tenant's scope of the same app, which is a known limit only for code we
+   * write. Unset (the default), blank, or anything that is not such a list admits no app
+   * (`supervisorRelayAdmission`). There is no fleet-wide value. Set it as a secret, which a deploy keeps.
+   */
+  SUPERVISOR_RELAY_FIRST_PARTY_APPS?: string;
   /**
    * Shared secret presented to every vertical as `x-substrat-router`.
    *
@@ -144,6 +183,8 @@ export interface Env {
    */
   RATE_LIMIT_CREDENTIAL?: RateLimiter;
   RATE_LIMIT_IP?: RateLimiter;
+  /** celld has no native counters. */
+  RATE_LIMIT_DO?: RateLimitEnv['RATE_LIMIT_DO'];
   /**
    * #130: the budgets those bindings enforce, `{ credential: { limit, period }, ip: … }`, for
    * the headers. A binding's own limit cannot be read at runtime, so it is said twice in
@@ -164,14 +205,17 @@ export interface Env {
    * back to the static `VERTICAL_<SLUG>` service bindings below.
    */
   DISPATCH?: DispatchNamespace;
+  /** Only the celld entry supplies this in-process handoff. */
+  regionResolve?: RouteResolver;
+  regionDispatch?: (target: RouteTarget, request: Request) => Promise<Response>;
   /**
    * PKCS8 Ed25519 private key, base64url, for audience `caller` (#2287). The store
    * script holds only the public key. A vertical does not hold this one. Absent ⇒
    * every store call is refused.
    */
   STORE_CALLER_KEY?: string;
-  /** K-67: use envelope v2 with the app actor for this exact rebuilt store script. */
-  STORE_CALLER_ENVELOPE_V2_SCRIPT?: string;
+  /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
+  STORE_ACTOR_KEY?: string;
   /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
@@ -211,6 +255,12 @@ export interface Env {
    */
   CONTROL_PLANE_KICK?: Fetcher;
   /**
+   * K-58 step 7: the control plane's `RouterKicks` entrypoint. The binding names the caller, so the
+   * kick carries no credential over it. Unbound, or bound to a control plane deployed before the
+   * entrypoint, the kick goes over `CONTROL_PLANE_KICK` as it did.
+   */
+  ROUTER_KICKS?: Fetcher;
+  /**
    * The global platform secret, presented to the kick above as `x-substrat-platform`.
    * The same value every vertical + the control plane hold. Absent ⇒ no kick (the sweep
    * still drains). Never identifies the caller — the control plane derives the tenant
@@ -247,6 +297,13 @@ interface OutboundPolicy {
   tenant: string;
   hosts: string[] | null;
   /**
+   * D-86: the public read the dispatched version declares, from the same resolve as `hosts` — the
+   * most bytes one read may carry. The egress worker admits a request to a host `hosts` does not
+   * name as a public read only with it. Set on a dispatch resolved from a hostname; left out of a
+   * peer, connector or relay dispatch, whose undeclared hosts stay refused.
+   */
+  publicRead?: { maxBytes: number } | null;
+  /**
    * #1706: the SCOPE this dispatch serves, the declared outgoing peer calls of the code it
    * runs, and how deep a chain of peer calls this dispatch already sits in. Together with
    * `slug` and `tenant` they are the caller's whole identity on a peer call — set here, by
@@ -254,6 +311,18 @@ interface OutboundPolicy {
    * change them, which is the entire reason a peer needs no credential of its own.
    */
   scope: string;
+  /**
+   * #3476: the one connection a connection-level connector call (`probe`, `sweep-connection`) is made
+   * for, set beside an empty `scope`. The egress worker injects that connection's credential for the
+   * call and no other's. Absent on every other dispatch.
+   */
+  connection?: string;
+  /**
+   * #3476: the typed credential a `probe-candidate` tries, sealed by the control plane, when its
+   * connector's code is not handed it. Here and never in the request: an outbound worker's parameters
+   * are out of the dispatched script's reach. Absent on every other dispatch.
+   */
+  candidate?: string;
   calls: string[] | null;
   /**
    * Scope stores the dispatched version declares (#2207). The egress worker
@@ -261,6 +330,12 @@ interface OutboundPolicy {
    */
   stores: { binding: string; driver: string }[] | null;
   depth: number;
+  /**
+   * D-96 (#3436): the install whose call this dispatch serves, set only on a peer call made for a
+   * person (`onBehalf`). The egress worker hands it on as the caller's `serving`, so the one install the
+   * dispatched code may then ask who that person is comes from this router, never from the code.
+   */
+  serving?: { vertical: string; scopeId: string };
   /**
    * #2005: whether that scope is the real install. False for a fork, a snapshot or a
    * preview, whose third-party subrequests the egress worker refuses — those scopes cause
@@ -275,6 +350,17 @@ interface OutboundPolicy {
   hostname?: string;
   /** #2005: every active hostname of that scope, from the resolve — its sibling surfaces. */
   hostnames?: string[];
+  /**
+   * K-67: the sign-in the directory records for that scope, from the resolve. A store call carrying
+   * a person's token is verified against it; absent or null, such a call is refused. Set only on a
+   * dispatch from the outside world, whose scope is the one the route resolved.
+   */
+  signIn?: { issuer: string; clientId: string } | null;
+  /**
+   * B5: the deployment this dispatch runs, so a store call it makes can be confirmed with its scope
+   * through that same deployment. Set only where `stores` is, on a dispatch from the outside world.
+   */
+  deploymentRef?: string;
 }
 
 /** Headers the router asserts. Any inbound copy is stripped before these are set. */
@@ -288,7 +374,17 @@ const bindingNameFor = (slug: string): string =>
  * dispatched as, which is what its route envelope names (RFC wire-signing), and `null` for a static
  * binding, which no platform entry wraps and nothing signs for.
  */
-function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher: Fetcher; aud: string | null } | undefined {
+function verticalFor(
+  env: Env,
+  target: RouteTarget,
+  hostname: string,
+  /** The chain position this dispatch runs at: 0 off the internet, deeper for an MCP line delivery (#3360). */
+  depth = 0,
+): { fetcher: { fetch(request: Request): Promise<Response> }; aud: string | null } | undefined {
+  const region = env.regionDispatch;
+  if (typeof region === 'function') {
+    return { fetcher: { fetch: (request) => region(target, request) }, aud: target.deploymentRef };
+  }
   // Dispatch on the scope's bound version, if the namespace is bound and the scope
   // has one (orchestration.md §5.4). `get` returns a stub unconditionally; a script
   // that is not there (or not yet propagated, K-29) surfaces as `Worker not found.`
@@ -302,15 +398,19 @@ function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher
       slug: target.verticalSlug,
       tenant: target.tenantId,
       hosts: target.outboundHosts,
+      publicRead: target.publicRead,
       scope: target.scopeId,
       calls: target.calls,
       stores: target.scopeStores,
       // A request from the outside world starts a chain: depth 0. A peer call sets its own
-      // (see `PeerCalls` below), which is what bounds A→B→A.
-      depth: 0,
+      // (see `PeerCalls` below), which is what bounds A→B→A, and so does a delivery on the
+      // MCP line (#3360), which is otherwise this very path.
+      depth,
       primary: target.primary,
       hostname,
       hostnames: target.hostnames,
+      signIn: target.signIn,
+      deploymentRef: target.deploymentRef,
     };
     const fetcher = env.DISPATCH.get(target.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
     return { fetcher, aud: target.deploymentRef };
@@ -335,17 +435,34 @@ function verticalFor(env: Env, target: RouteTarget, hostname: string): { fetcher
 function assertNode(
   request: Request,
   target: RouteTarget,
-  { secret, fieldCoverageId, trace }: { secret?: string; fieldCoverageId?: string | null; trace?: RequestTrace },
+  {
+    secret,
+    fieldCoverageId,
+    trace,
+    legacy = true,
+  }: {
+    secret?: string;
+    fieldCoverageId?: string | null;
+    trace?: RequestTrace;
+    /**
+     * #3360: whether the legacy node goes at all. `false` for a request that goes on the envelope
+     * alone: its node is the envelope's to say, and a node without the credential would read to the
+     * entry as a legacy credential presented and wrong.
+     */
+    legacy?: boolean;
+  },
 ): Request {
   const headers = new Headers();
   for (const [k, v] of request.headers) {
     if (!k.toLowerCase().startsWith(ASSERTED_PREFIX)) headers.set(k, v);
   }
-  headers.set('x-substrat-tenant', target.tenantId);
-  headers.set('x-substrat-scope', target.scopeId);
-  headers.set('x-substrat-surface', target.surface);
-  if (target.verticalSlug) headers.set('x-substrat-vertical', target.verticalSlug);
-  if (secret) headers.set('x-substrat-router', secret);
+  if (legacy) {
+    headers.set('x-substrat-tenant', target.tenantId);
+    headers.set('x-substrat-scope', target.scopeId);
+    headers.set('x-substrat-surface', target.surface);
+    if (target.verticalSlug) headers.set('x-substrat-vertical', target.verticalSlug);
+    if (secret) headers.set('x-substrat-router', secret);
+  }
   // #1923: this request is in the field-coverage sample, and the value is its dispatch id. Under
   // the stripped prefix like the rest, so the only copy a vertical ever sees is this one.
   if (fieldCoverageId) headers.set(FIELD_COVERAGE_HEADER, fieldCoverageId);
@@ -442,13 +559,12 @@ const isReplayable = (request: Request): boolean => request.body === null;
  */
 const resolverFor = (
   env: Env,
-  ctx: ExecutionContext | undefined,
   /** #3707: told how the route was read, for this request's line and datapoint. */
   observe: (resolution: RouteResolution) => void,
 ): RouteResolver => {
-  const mode = routeReadModelOf(env);
-  // Unbound, the read model cannot be read whatever the flag says: recorded as `off`, since it is.
-  if (mode === 'off' || !env.ROUTES) {
+  if (env.regionResolve) return env.regionResolve;
+  // Unbound, there is no read model to read: the directory answers, recorded as `off`, since it is.
+  if (!env.ROUTES) {
     const resolve = createRouteResolver(env.CONTROL_PLANE);
     return async (hostname) => {
       const target = await resolve(hostname);
@@ -460,34 +576,19 @@ const resolverFor = (
     controlPlane: env.CONTROL_PLANE,
     kv: env.ROUTES,
     cache: routeMemory,
-    mode,
+    mode: 'on',
     observe,
-    ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
   });
 };
 
 /**
- * The route read-model mode this deployment runs (#3707): the `ROUTE_READ_MODEL` secret when it is
- * set, else the `ROUTE_READ_MODEL_DEFAULT` var, else `off`. Only an unset secret falls through, so
- * an override that says something unreadable stays `off` rather than taking the default.
+ * The peer resolver's read-model options (#3395 follow-up, K-72): memory → KV → the directory, which
+ * answers every key not published yet and is asked to publish it. None when `ROUTES` is unbound, so
+ * the directory answers every call. Shares the routes' memory: a vertical's serving policy read for
+ * a route serves its peer calls too.
  */
-export const routeReadModelOf = (env: Pick<Env, 'ROUTE_READ_MODEL' | 'ROUTE_READ_MODEL_DEFAULT'>): RouteReadModelMode =>
-  routeReadModelModeOf(env.ROUTE_READ_MODEL !== undefined ? env.ROUTE_READ_MODEL : env.ROUTE_READ_MODEL_DEFAULT);
-
-/**
- * The peer resolver's read-model options, or none when `PEER_READ_MODEL` is off (#3395 follow-up).
- * Shares the routes' memory: a vertical's serving policy read for a route serves its peer calls too.
- */
-const peerReadModelOf = (env: Env, ctx?: { waitUntil(promise: Promise<unknown>): void }): PeerReadModelOptions | undefined => {
-  const mode = routeReadModelModeOf(env.PEER_READ_MODEL);
-  if (mode === 'off' || !env.ROUTES) return undefined;
-  return {
-    kv: env.ROUTES,
-    cache: routeMemory,
-    mode,
-    ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
-  };
-};
+const peerReadModelOf = (env: Env): PeerReadModelOptions | undefined =>
+  env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on' } : undefined;
 
 /**
  * #3395: one isolate's memory of routes, kept across requests. Unlike the memoised resolver the
@@ -558,6 +659,11 @@ function record(
     size: ResponseSize;
     /** #3707: the mode the route was read in, and what answered it. */
     resolution?: RouteResolution;
+    /**
+     * K-58, #3373: the dispatch-namespace script the request was handed to, when it was. Absent for a
+     * request refused before the dispatch and for a route served by a static binding.
+     */
+    deploymentRef?: string;
   },
 ): void {
   const statusClass = `${Math.floor(m.status / 100)}xx`;
@@ -606,8 +712,11 @@ function record(
       // The signer's count (RFC wire-signing §8), per deployment and tenant, only while it signs.
       ...(m.wire ? { wire: m.wire } : {}),
       ...(m.traceId ? { traceId: m.traceId } : {}),
-      // #3707: how the route was read — the one place the running ROUTE_READ_MODEL is visible.
+      // #3707: how the route was read: `on` with what answered it, or `off` where `ROUTES` is unbound.
       ...(m.resolution ? { routeMode: m.resolution.mode, routeSource: m.resolution.source } : {}),
+      // K-58, #3373: the script dispatched to, so the readiness report can compare the requests each
+      // deployment was handed with the `wire` lines its entry wrote, and name one that wrote none.
+      ...(m.deploymentRef ? { deploymentRef: m.deploymentRef } : {}),
     }),
   );
 }
@@ -624,8 +733,8 @@ function record(
  * returned): the header is a HINT, not a dependency. The intent is already durably
  * enqueued, and the periodic sweep drains it regardless — so a failed, slow, or
  * unconfigured kick costs latency, never correctness, and never delays the response the
- * user already has. The secret travels in contracts' `PLATFORM_SECRET_HEADER`, the header
- * every platform-call check reads.
+ * user already has. It goes over the binding that names this router where there is one
+ * (`ROUTER_KICKS`), and otherwise with contracts' `PLATFORM_SECRET_HEADER`.
  */
 async function kickDrain(
   env: Env,
@@ -644,6 +753,25 @@ async function kickDrain(
    */
   namedScopeId?: string,
 ): Promise<void> {
+  const kick = (headers: Record<string, string>) =>
+    new Request(`https://control-plane${SCOPE_PROMPT_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({
+        tenantId: target.tenantId,
+        scopeId: target.scopeId,
+        ...flags,
+        ...(namedScopeId && namedScopeId !== target.scopeId ? { namedScopeId } : {}),
+      }),
+    });
+  if (env.ROUTER_KICKS) {
+    try {
+      await env.ROUTER_KICKS.fetch(kick({}));
+      return;
+    } catch {
+      // A control plane from before the entrypoint. A drain asked for twice runs once, so it is asked for the old way.
+    }
+  }
   const cp = env.CONTROL_PLANE_KICK;
   if (!cp) return; // Not wired (dev / self-host) — the sweep is the backstop.
   const secret = env.PLATFORM_SECRET;
@@ -659,18 +787,7 @@ async function kickDrain(
     return;
   }
   try {
-    await cp.fetch(
-      new Request('https://control-plane/internal/drain-scope', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: secret },
-        body: JSON.stringify({
-          tenantId: target.tenantId,
-          scopeId: target.scopeId,
-          ...flags,
-          ...(namedScopeId && namedScopeId !== target.scopeId ? { namedScopeId } : {}),
-        }),
-      }),
-    );
+    await cp.fetch(kick({ [PLATFORM_SECRET_HEADER]: secret }));
   } catch {
     // A kick is pure latency optimization; the sweep still drains this scope.
   }
@@ -693,6 +810,12 @@ async function enforceRateLimits(
   env: Env,
   request: Request,
   target: RouteTarget,
+  /**
+   * The address the request is counted under in place of its client's IP. Set for an MCP line
+   * delivery (#3360), which comes from no client address: without it every app's line traffic to
+   * one target would share that target's single anonymous budget.
+   */
+  address?: string,
 ): Promise<{ refused: Response } | { policyHeader: string | null }> {
   const at = { tenantId: target.tenantId, scopeId: target.scopeId };
   // #3706: the policy is chosen by the surface the directory resolved, never by the request.
@@ -705,7 +828,7 @@ async function enforceRateLimits(
     console.error(JSON.stringify({ router: 'rate-limit-policy-fallback', ...at, surface: target.surface, reason: selected.fallback }));
   }
   const { refusal, policyHeader, unavailable } = await evaluateRateLimits({
-    subject: { ...at, headers: request.headers, clientIp: request.headers.get('cf-connecting-ip'), method: request.method },
+    subject: { ...at, headers: request.headers, clientIp: address ?? request.headers.get('cf-connecting-ip'), method: request.method },
     policies: selected.policies,
     limiters: selected.limiters,
     instance: new URL(request.url).pathname,
@@ -722,11 +845,11 @@ async function enforceRateLimits(
  * media type a vertical answers, with `error` beside `detail` until that window closes. The
  * sentence is the one these routes always answered, so a caller reading the text still can.
  */
-function answerProblem(status: number, detail: string): Response {
+export function answerProblem(status: number, detail: string, headers?: Readonly<Record<string, string>>): Response {
   // The 404 is the taxonomy's `not_found`, as a vertical's scope gate answers it, so a request that
   // raced the directory reads the same from either side; the rest have no code and say so.
   const body = status === 404 ? toProblem(substratError('not_found', detail)) : problemForStatus(status, detail);
-  return sizedJson(body, { status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+  return sizedJson(body, { status, headers: { ...headers, 'content-type': PROBLEM_CONTENT_TYPE } });
 }
 
 /**
@@ -750,8 +873,27 @@ async function dispatch(
   signing: { outcome?: WireSignOutcome },
   /** #3368: the trace the request is dispatched under; the same on a retry. */
   trace?: RequestTrace,
+  /** The chain position the target runs at (`verticalFor`). */
+  depth = 0,
+  /**
+   * #3360: the request goes on the envelope alone — version 2, and WITHOUT the shared router
+   * credential, which K-58 retires and to which the MCP line must add no caller. One that cannot be
+   * signed so is never sent: no fallback to the legacy headers, and no version 1.
+   */
+  signedOnly = false,
+  /**
+   * #4149: the caller a line delivery's route names (K-66 amended), only on a signed-only request.
+   * Absent, the route names none.
+   */
+  lineCaller?: RouterCallIdentity,
+  /**
+   * K-58, #3373: set to the namespace script once an attempt reached it, and never for a request
+   * refused here first (one that cannot be signed, no binding) or one every attempt of which met
+   * `Worker not found`, so the request line counts only what a deployment's entry was given to judge.
+   */
+  handed: { deploymentRef?: string } = {},
 ): Promise<Response> {
-  const reached = verticalFor(env, target, hostname);
+  const reached = verticalFor(env, target, hostname, depth);
   if (!reached) {
     // The map says which vertical answers and no binding provides it. That is our
     // misconfiguration, not the caller's — 502, and it is worth logging loudly.
@@ -767,7 +909,7 @@ async function dispatch(
   // jurisdiction pins storage and execution (K-7). Both halves are configuration.
   // Re-checking it in code would be a third enforcement point that can disagree.
   const { fetcher: vertical, aud } = reached;
-  const assertion = { secret: env.ROUTER_SECRET, fieldCoverageId, ...(trace ? { trace } : {}) };
+  const assertion = { secret: env.ROUTER_SECRET, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
   const make = () => assertNode(request, target, assertion);
   // RFC wire-signing step 2: a route envelope beside the legacy headers, for the deployment the
   // request is dispatched to (`aud`), minted again for the retry. Only a dispatch into the namespace
@@ -776,9 +918,13 @@ async function dispatch(
   const signer = aud === null ? null : routerSignerOf(env);
   // K-66: on version 2 a route changes only its tag, since it names no caller and no actor in either
   // version; one the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`).
-  const version = routerWireVersionOf(env.WIRE_SIGN_VERSION);
+  // A signed-only request is version 2 whatever the setting, and is refused rather than sent unsigned.
+  const version = signedOnly ? 2 : routerWireVersionOf(env.WIRE_SIGN_VERSION);
   const forward = async (): Promise<Request> => {
-    if (aud === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') return make();
+    if (aud === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
+      if (signedOnly) throw new WireVersionRefused(aud === null ? 'no-deployment' : !signer ? 'unsigned' : 'not-a-route');
+      return make();
+    }
     const result = await signer(make(), {
       ...(version === 2 ? { v: 2 as const } : {}),
       iss: 'router',
@@ -788,29 +934,213 @@ async function dispatch(
       scopeId: target.scopeId,
       surface: target.surface,
       vertical: target.verticalSlug,
+      // Only ever beside `signedOnly`, which is version 2 whatever the setting.
+      ...(signedOnly && lineCaller ? await wireCallerLinesOf(lineCaller) : {}),
     });
     signing.outcome = result.outcome;
+    if (signedOnly && result.outcome === 'failed') {
+      console.error(JSON.stringify({ router: 'wire-sign-refused', kind: 'route', aud, v: 2, reason: result.reason }));
+      throw new WireVersionRefused(result.reason);
+    }
     return sent(result, 'route', aud);
   };
-  const forwarded = await forward();
-
+  let forwarded: Request;
   try {
-    return await vertical.fetch(forwarded);
+    forwarded = await forward();
+  } catch (e) {
+    if (!(e instanceof WireVersionRefused)) throw e;
+    return answerProblem(503, `This router could not sign the request as version 2 (${e.reason}). Nothing was sent.`);
+  }
+
+  /**
+   * One attempt at the deployment. K-58, #3373: it was handed the request, and so its entry ran,
+   * unless the namespace answered `Worker not found` first (the propagation gap), so only an attempt
+   * that answered or failed some other way marks it. A retry that reaches it marks it as well.
+   */
+  const attempt = async (req: Request): Promise<Response> => {
+    try {
+      const response = await vertical.fetch(req);
+      if (aud !== null) handed.deploymentRef = aud;
+      return response;
+    } catch (e) {
+      if (aud !== null && !isTransientDispatchFailure(e)) handed.deploymentRef = aud;
+      throw e;
+    }
+  };
+  try {
+    return await attempt(forwarded);
   } catch (e) {
     if (!isTransientDispatchFailure(e) || !isReplayable(request)) throw e;
     try {
-      return await vertical.fetch(await forward());
+      return await attempt(await forward());
     } catch (retryError) {
       if (!isTransientDispatchFailure(retryError)) throw retryError;
       // Twice is enough to distinguish a propagation gap from a script that is
       // simply not there. Bounded, so a real misconfiguration fails fast instead
       // of hanging — 502, the same answer as a vertical with no binding.
       console.error(
+        // outward-words-allow: a staff log line, searched by its words; a rename breaks a saved search
         `router: vertical '${target.verticalSlug}' not found on retry for ` +
           `hostname ${hostname} (scope ${target.scopeId})`,
       );
       return answerProblem(502, 'This application is not available.');
     }
+  }
+}
+
+/**
+ * The request as the vertical is handed it: the same request, with a body the router pumps itself.
+ *
+ * workerd neuters an incoming request's body once the response to it is sent. Handed on as it came,
+ * the body is pumped into the dispatch by the runtime, and a vertical that answers without reading it
+ * (a 404 for a path it does not serve, which is what a scanner's POST gets) leaves that pump still
+ * reading after the router's response has gone. The read fails, and the failure is reported on the
+ * router's own trace as an uncaught `TypeError: Can't read from request stream after response has
+ * been sent.`, on a request that went fine. Piped through a stream of the router's, the same end is
+ * a `pipeTo` the router holds in `waitUntil` and lets go of: once the response is sent the body can
+ * no longer be read by anyone, so a body the vertical did not read has nowhere left to go. A real
+ * failure while the vertical IS reading (a client gone mid-upload) still reaches it, as an error on
+ * the body it reads, since `pipeTo` aborts the stream it writes.
+ *
+ * `FixedLengthStream` keeps a declared `Content-Length` on the dispatch, as a body passed on whole
+ * kept it; a body without one goes through an `IdentityTransformStream`, unsized as it came. Both are
+ * native streams, so the pump moves no byte through JavaScript.
+ *
+ * Only with an execution context, since one is what holds the pump: the runtime always passes one.
+ */
+function withRouterBody(request: Request, ctx: Pick<ExecutionContext, 'waitUntil'> | undefined): Request {
+  if (!ctx || request.body === null) return request;
+  const length = lengthOf(request.headers.get('content-length'));
+  const { readable, writable } = length === null ? new IdentityTransformStream() : new FixedLengthStream(length);
+  ctx.waitUntil(request.body.pipeTo(writable).catch(() => undefined));
+  // `duplex: 'half'` is what the Fetch standard asks of a stream body; workerd's types omit it.
+  return new Request(request, { body: readable, duplex: 'half' } as RequestInit);
+}
+
+/**
+ * Serve ONE request whose hostname already resolved: rate limits, the dispatch with its asserted
+ * node, the vertical's flags read and stripped, the drain kicked, the request line written. The
+ * public `fetch` is resolution plus this; an MCP line delivery (#3360) is its own decision plus
+ * this, so a forwarded call reaches the target exactly as a request off the internet would.
+ */
+async function serveRouted(
+  env: Env,
+  request: Request,
+  target: RouteTarget,
+  hostname: string,
+  ctx: ExecutionContext | undefined,
+  opts: {
+    /** #3707: how the route was read, for the request line. */
+    resolution?: RouteResolution;
+    /** The chain position the target runs at; 0, a request off the internet, when absent. */
+    depth?: number;
+    /** The rate-limit address in place of the client's IP (`enforceRateLimits`). */
+    address?: string;
+    /** #3360: on the envelope alone, never the shared credential (`dispatch`). */
+    signedOnly?: boolean;
+    /** #4149: the caller a line delivery's route envelope names (`dispatch`). */
+    lineCaller?: RouterCallIdentity;
+  } = {},
+): Promise<Response> {
+  const startedAt = Date.now();
+  // If dispatch throws (non-transient vertical error), the runtime answers 500 —
+  // record it as such; the finally is what makes error paths count in the metrics.
+  let status = 500;
+  let threw = true;
+  let invocation = decodeInvocationRecord(null);
+  // #3709: measured from the response that leaves, below; a dispatch that throws has none.
+  let size: ResponseSize = responseSizeOf(request, null);
+  // #1923: whether this request is in the field-coverage sample, drawn once, so a retry is
+  // the same request in or out of it. Its id rides the assertion and this router's line.
+  const fieldCoverageRate = fieldCoverageSampleRate(env.FIELD_COVERAGE_SAMPLE_RATE);
+  const fieldCoverageId = fieldCoverageSampled(fieldCoverageRate)
+    ? mintDispatchId()
+    : null;
+  const signing: { outcome?: WireSignOutcome } = {};
+  // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
+  // id on this router's line and the vertical's, never anything a decision reads.
+  const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
+  /** K-58, #3373: what `dispatch` handed the request to, for the request line; set only once it was. */
+  const handed: { deploymentRef?: string } = {};
+  try {
+    // D-88's serving ceiling: a held tenant's apps serve nothing until the hold lapses, judged on this
+    // router's clock, so the month turning ends it with no write. Answered before the rate limits and
+    // the dispatch, so nothing of the app runs. The visitor reads only that the app is temporarily
+    // unavailable and when to retry; the request is recorded under the tenant as `serving_held`, so
+    // the team's own views say why.
+    const at = Date.now();
+    if (target.servingHeldUntil !== null && isServingHeld(target.servingHeldUntil, at)) {
+      const held = answerProblem(503, SERVING_HELD_DETAIL, { 'retry-after': String(servingHeldRetryAfter(target.servingHeldUntil, at)) });
+      status = 503;
+      threw = false;
+      invocation = { ...invocation, problemCode: 'serving_held' };
+      size = responseSizeOf(request, held);
+      return held;
+    }
+    // #130: counted before the dispatch. A refusal is still recorded below, under the
+    // tenant and with its problem code, so a tenant's own view shows why it was refused.
+    const limit = await enforceRateLimits(env, request, target, opts.address);
+    if ('refused' in limit) {
+      status = limit.refused.status;
+      threw = false;
+      invocation = { ...invocation, problemCode: 'rate_limited' };
+      size = responseSizeOf(request, limit.refused);
+      return limit.refused;
+    }
+    let response = await dispatch(env, withRouterBody(request, ctx), target, hostname, fieldCoverageId, signing, trace, opts.depth, opts.signedOnly, opts.lineCaller, handed);
+    status = response.status;
+    threw = false;
+    // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
+    const carried = response.headers.get(INVOCATION_RECORD_HEADER);
+    if (carried !== null) invocation = decodeInvocationRecord(carried);
+    // The two kick flags below are the vertical's word to this router, read here and never
+    // handed on: the intent flag's value is an internal scope id (#3118), not the caller's.
+    const intentFlag = response.headers.get(PLATFORM_REQUEST_HEADER);
+    const exportsFlag = response.headers.get(EXPORTED_EVENTS_HEADER);
+    const internal = [
+      ...(carried !== null ? [INVOCATION_RECORD_HEADER] : []),
+      ...(intentFlag !== null ? [PLATFORM_REQUEST_HEADER] : []),
+      ...(exportsFlag !== null ? [EXPORTED_EVENTS_HEADER] : []),
+    ];
+    if (internal.length > 0 || limit.policyHeader) {
+      response = withHeaders(response, {
+        ...(internal.length > 0 ? { remove: internal } : {}),
+        ...(limit.policyHeader ? { set: { [RATE_LIMIT_POLICY_HEADER]: limit.policyHeader } } : {}),
+      });
+    }
+    // The vertical just enqueued a platform intent, or committed an event another vertical
+    // imports (#1705), and flagged the response. Kick the control plane out of band so it
+    // runs in seconds — after we've returned, never blocking it. Both flags are RESPONSE
+    // headers: a request can carry neither to the vertical, because `assertNode` strips every
+    // inbound `x-substrat-*`. The kick always names the scope this router resolved; the intent
+    // flag's value may name another of the deployment's scopes (a worker serving several under
+    // one hostname), which the control plane honours only within the routed scope's tenant
+    // and vertical.
+    const flags = {
+      platformRequests: intentFlag !== null,
+      exports: exportsFlag !== null,
+    };
+    if (ctx && (flags.platformRequests || flags.exports)) {
+      ctx.waitUntil(kickDrain(env, target, flags, scopeIdSchema.safeParse(intentFlag).data));
+    }
+    size = responseSizeOf(request, response);
+    return response;
+  } finally {
+    record(env, target, {
+      hostname,
+      rayId: request.headers.get('cf-ray'),
+      status,
+      threw,
+      durationMs: Date.now() - startedAt,
+      invocation,
+      fieldCoverageId,
+      fieldCoverageRate,
+      wire: signing.outcome,
+      traceId: trace.traceId,
+      size,
+      resolution: opts.resolution,
+      ...(handed.deploymentRef ? { deploymentRef: handed.deploymentRef } : {}),
+    });
   }
 }
 
@@ -824,7 +1154,8 @@ export default {
     // its secret would answer 400 from every vertical and say nothing about why.
     // Refusing here, before any lookup, makes the half-provisioned router the one
     // thing that is loud: nothing is dispatched, and the log names the missing key.
-    if (!env.ROUTER_SECRET) {
+    // celld hands the request directly to a private supervisor with no shared credential.
+    if (!env.ROUTER_SECRET && typeof env.regionDispatch !== 'function') {
       console.error('router: ROUTER_SECRET is not configured — refusing to dispatch');
       return answerProblem(500, 'This router is not configured.');
     }
@@ -832,7 +1163,7 @@ export default {
     const hostname = new URL(request.url).hostname;
 
     let resolution: RouteResolution | undefined;
-    const target = await resolverFor(env, ctx, (r) => (resolution = r))(hostname);
+    const target = await resolverFor(env, (r) => (resolution = r))(hostname);
     if (!target) {
       // Unknown, non-active lifecycle, still validating, or failed — all the same from outside. Which of
       // those it is belongs in the console, not in a response to an anonymous caller.
@@ -842,91 +1173,52 @@ export default {
       return answerProblem(404, NO_APPLICATION_DETAIL);
     }
 
-    const startedAt = Date.now();
-    // If dispatch throws (non-transient vertical error), the runtime answers 500 —
-    // record it as such; the finally is what makes error paths count in the metrics.
-    let status = 500;
-    let threw = true;
-    let invocation = decodeInvocationRecord(null);
-    // #3709: measured from the response that leaves, below; a dispatch that throws has none.
-    let size: ResponseSize = responseSizeOf(request, null);
-    // #1923: whether this request is in the field-coverage sample, drawn once, so a retry is
-    // the same request in or out of it. Its id rides the assertion and this router's line.
-    const fieldCoverageRate = fieldCoverageSampleRate(env.FIELD_COVERAGE_SAMPLE_RATE);
-    const fieldCoverageId = fieldCoverageSampled(fieldCoverageRate)
-      ? mintDispatchId()
-      : null;
-    const signing: { outcome?: WireSignOutcome } = {};
-    // #3368: honour the caller's trace if it is one, or start one here. Its id is a correlation
-    // id on this router's line and the vertical's, never anything a decision reads.
-    const trace = nextTraceparent(request.headers.get(TRACEPARENT_HEADER));
-    try {
-      // #130: counted before the dispatch. A refusal is still recorded below, under the
-      // tenant and with its problem code, so a tenant's own view shows why it was refused.
-      const limit = await enforceRateLimits(env, request, target);
-      if ('refused' in limit) {
-        status = limit.refused.status;
-        threw = false;
-        invocation = { ...invocation, problemCode: 'rate_limited' };
-        size = responseSizeOf(request, limit.refused);
-        return limit.refused;
-      }
-      let response = await dispatch(env, request, target, hostname, fieldCoverageId, signing, trace);
-      status = response.status;
-      threw = false;
-      // #1904: the vertical's record of what ran, for the datapoint — and never for the caller.
-      const carried = response.headers.get(INVOCATION_RECORD_HEADER);
-      if (carried !== null) invocation = decodeInvocationRecord(carried);
-      // The two kick flags below are the vertical's word to this router, read here and never
-      // handed on: the intent flag's value is an internal scope id (#3118), not the caller's.
-      const intentFlag = response.headers.get(PLATFORM_REQUEST_HEADER);
-      const exportsFlag = response.headers.get(EXPORTED_EVENTS_HEADER);
-      const internal = [
-        ...(carried !== null ? [INVOCATION_RECORD_HEADER] : []),
-        ...(intentFlag !== null ? [PLATFORM_REQUEST_HEADER] : []),
-        ...(exportsFlag !== null ? [EXPORTED_EVENTS_HEADER] : []),
-      ];
-      if (internal.length > 0 || limit.policyHeader) {
-        response = withHeaders(response, {
-          ...(internal.length > 0 ? { remove: internal } : {}),
-          ...(limit.policyHeader ? { set: { [RATE_LIMIT_POLICY_HEADER]: limit.policyHeader } } : {}),
-        });
-      }
-      // The vertical just enqueued a platform intent, or committed an event another vertical
-      // imports (#1705), and flagged the response. Kick the control plane out of band so it
-      // runs in seconds — after we've returned, never blocking it. Both flags are RESPONSE
-      // headers: a request can carry neither to the vertical, because `assertNode` strips every
-      // inbound `x-substrat-*`. The kick always names the scope this router resolved; the intent
-      // flag's value may name another of the deployment's scopes (a worker serving several under
-      // one hostname), which the control plane honours only within the routed scope's tenant
-      // and vertical.
-      const flags = {
-        platformRequests: intentFlag !== null,
-        exports: exportsFlag !== null,
-      };
-      if (ctx && (flags.platformRequests || flags.exports)) {
-        ctx.waitUntil(kickDrain(env, target, flags, scopeIdSchema.safeParse(intentFlag).data));
-      }
-      size = responseSizeOf(request, response);
-      return response;
-    } finally {
-      record(env, target, {
-        hostname,
-        rayId: request.headers.get('cf-ray'),
-        status,
-        threw,
-        durationMs: Date.now() - startedAt,
-        invocation,
-        fieldCoverageId,
-        fieldCoverageRate,
-        wire: signing.outcome,
-        traceId: trace.traceId,
-        size,
-        resolution,
-      });
-    }
+    return serveRouted(env, request, target, hostname, ctx, { resolution });
   },
 };
+
+/** D-83 (#3530): whether this router answers an environment with no pair from its recording. Off unless `on`. */
+function recordedPeerCallsOf(env: Pick<Env, 'ENVIRONMENT_RECORDED_PEER_CALLS'>): { recorded?: boolean } {
+  return env.ENVIRONMENT_RECORDED_PEER_CALLS === 'on' ? { recorded: true } : {};
+}
+
+/**
+ * Answer ONE peer call from the recording a named environment was given for an app with no pair (D-83,
+ * #3530): the recorded result of the first entry with the call's operation and input, or a refusal that
+ * says the recording holds no such call. Nothing is dispatched, so no instance of the target app runs,
+ * and a call made for a person is refused: a recording answers as the app, and no one verified the
+ * person. One log line names the outcome, the environment and the operation, never an input or a result.
+ */
+async function answerRecordedPeerCall(
+  caller: PeerCaller,
+  request: { operation: string; input?: unknown; onBehalf?: unknown },
+  decision: Extract<PeerCallDecision, { outcome: 'recorded' }>,
+): Promise<PeerCallOutcome> {
+  const line = (answered: boolean): void =>
+    console.log(JSON.stringify({
+      router: 'peer-recorded', answered, tenantId: caller.tenantId, caller: caller.vertical, scopeId: caller.scopeId,
+      environment: decision.environment, target: decision.vertical, operation: request.operation,
+    }));
+  if (request.onBehalf !== undefined) {
+    line(false);
+    return {
+      ok: false, status: 403, code: 'forbidden',
+      message: `'${caller.vertical}' is calling from its environment '${decision.environment}', which '${decision.vertical}' answers ` +
+        'from a recording: a call made for a person cannot be answered from one.',
+    };
+  }
+  const answer = await answerFromPeerRecording(decision.recording, request.operation, request.input);
+  line(answer.recorded);
+  if (!answer.recorded) {
+    return {
+      ok: false, status: 404, code: 'not_found',
+      message: `'${caller.vertical}' is calling from its environment '${decision.environment}', which '${decision.vertical}' answers ` +
+        `from a recording, and the recording holds no call to '${request.operation}' with this input. Nothing was sent to ` +
+        `'${decision.vertical}' (D-83): record the call, or give '${decision.vertical}' an environment '${decision.pair}'.`,
+    };
+  }
+  return { ok: true, result: answer.result };
+}
 
 /**
  * Place ONE peer call (#1706) — the whole decision, as a pure function over the env.
@@ -949,11 +1241,10 @@ export async function handlePeerCall(
   /**
    * #2192: what egress passes beside the caller — the calling request's id, the caller's own
    * claim. Read only as one ULID and only ever written onto the target's line as its parent;
-   * it decides nothing here. #3368: and the calling request's `traceparent`, continued below.
+   * it decides nothing here. #3368: and the calling request's `traceparent`, continued below. D-90:
+   * the control plane adds `queued: true` for a call it places from a scope's queue.
    */
   rawContext?: unknown,
-  /** The entrypoint's execution context: `PEER_READ_MODEL=compare` reads the read model in its `waitUntil`. */
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<PeerCallOutcome> {
   const secret = env.PLATFORM_SECRET;
   if (!secret) {
@@ -965,7 +1256,11 @@ export async function handlePeerCall(
   }
   const caller: PeerCaller = peerCaller.parse(rawCaller);
   const request = peerCallRequest.parse(rawRequest);
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx))(caller, request.vertical);
+  // D-96 (#3436): only a call made as the app is a person question. A call for a person goes back to
+  // the install it serves as any named call does, so the resolver is not told what it serves.
+  const { serving: _serving, ...unserving } = caller;
+  const resolveAs = request.onBehalf === undefined ? caller : unserving;
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -974,6 +1269,7 @@ export async function handlePeerCall(
       message: decision.message,
     };
   }
+  if (decision.outcome === 'recorded') return answerRecordedPeerCall(caller, request, decision);
   if (!env.DISPATCH) {
     return { ok: false, status: 503, code: 'unavailable', message: 'this router cannot dispatch peer calls' };
   }
@@ -992,12 +1288,21 @@ export async function handlePeerCall(
     // same environment of the target (D-83, #3530 step 5), which is not an install: no outbound
     // effects (#2005), and no hostname of its own to write to, as for a preview.
     primary: decision.environment === null,
+    // D-96: only a call made for a person makes the target a dependent serving the caller's install.
+    ...(request.onBehalf === undefined ? {} : { serving: { vertical: caller.vertical, scopeId: caller.scopeId } }),
   };
   const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const parent = parentRequestIdOf(
     rawContext !== null && typeof rawContext === 'object' ? (rawContext as { parentInvocationId?: unknown }).parentInvocationId : undefined,
   );
   const traceparent = traceparentFor(rawContext);
+  // D-90. `queued` is the control plane's word, for a named environment's queued call it has this
+  // router place; egress builds its own context and never says it.
+  const queued = rawContext !== null && typeof rawContext === 'object' && (rawContext as { queued?: unknown }).queued === true;
+  const heldToQueries = env.PEER_CALLS_QUERY_ONLY === 'on' && !queued && request.onBehalf === undefined;
+  // D-96: a person's call between two apps of one owner, as the directory says it, may write there.
+  // Said only beside a person's token: a call as the app is judged by D-90 above, whoever owns it.
+  const oneOwner = request.onBehalf !== undefined && decision.oneOwner === true;
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
     new Request('https://vertical/internal/vertical-invoke', {
@@ -1012,6 +1317,8 @@ export async function handlePeerCall(
         // fields, so a target built before them ignores them where its strict body would refuse.
         'x-substrat-vertical': decision.vertical,
         ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
+        ...(heldToQueries ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
+        ...(oneOwner ? { [PEER_CALL_OWNER_HEADER]: PEER_CALL_ONE_OWNER } : {}),
         [TRACEPARENT_HEADER]: traceparent,
       },
       body: JSON.stringify({
@@ -1021,6 +1328,10 @@ export async function handlePeerCall(
           scope: caller.scopeId,
           ...(decision.callerTenantSlug ? { tenantSlug: decision.callerTenantSlug } : {}),
         },
+        // D-96: the resolver reached the target only as the install this caller serves. A field of
+        // the body, never of `caller`: the door's body is strict, so a door from before it answers 400
+        // and runs nothing, where one inside `caller` would be dropped and the call judged by `peers`.
+        ...(decision.asks === 'person' ? { asks: 'person' } : {}),
         tenantId: decision.tenantId,
         scopeId: decision.scopeId,
         operation: request.operation,
@@ -1064,12 +1375,12 @@ export async function handlePeerCall(
   // which is why the last resort is a structured `unavailable` rather than a throw.
   let response: Response;
   try {
-    response = await target.fetch(await invocation());
+    response = await sendRouterCall(decision.deploymentRef, target, invocation);
   } catch (e) {
     if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     } catch (retryError) {
       if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;
@@ -1082,7 +1393,7 @@ export async function handlePeerCall(
         status: 503,
         code: 'unavailable',
         message:
-          `vertical '${decision.vertical}' is installed in this tenant but its deployment did not ` +
+          `app '${decision.vertical}' is installed in this tenant but its deployment did not ` +
           `answer — this is usually a deploy still propagating. Nothing ran; retry.`,
       };
     }
@@ -1101,6 +1412,93 @@ export async function handlePeerCall(
     return { ok: false, status: 502, code: 'unavailable', message: 'peer target returned an invalid operation response; redeploy the target' };
   }
   return { ok: true, result: parsed.data.result };
+}
+
+/**
+ * Deliver ONE forwarded MCP call on the platform's internal line (#3360, decision 2) — as
+ * `handlePeerCall` is, the whole of it here so the node tests reach what runs; `PeerCalls.mcp` is
+ * the entrypoint around it, reached through the egress worker's existing `PEER_CALLS` binding.
+ *
+ * WHETHER and WHERE are `decideMcpLine` (`src/mcp-line.ts`), the one place the tenant check and the
+ * resource check live. This only carries the answer out: a fresh request to the resource, carrying
+ * the MCP client's headers and nothing else of the master's, served by `serveRouted` — the public
+ * path, so the target's platform entry, request wrapper, bearer verifier and `mountMcp`'s ceiling
+ * all run as for a request off the internet — one chain hop deeper than the caller. The answer is
+ * the target's response as the public path hands it back.
+ *
+ * It goes on the K-66 envelope ALONE: a version 2 route the router signs for the target's deployment
+ * and scope, with no shared router credential and no legacy node beside it, so the line is no new
+ * caller of the credential K-58 retires. The target's entry admits it in `dual` and `signed-only`
+ * (a deployment still `legacy-only` refuses it), and a delivery the router cannot sign so is refused,
+ * never sent another way. The route row names no caller (K-66's closed table); the tenant check is
+ * the router's, on the caller the dispatch proved.
+ *
+ * `rawCaller` is the egress worker's reading of the dispatch parameters this router set when it
+ * dispatched the master; nothing in the request says who is calling.
+ */
+export async function handleMcpLine(
+  env: Env,
+  rawCaller: unknown,
+  request: Request,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const refuse = (status: number, code: 'validation_failed' | 'forbidden' | 'not_found' | 'unavailable', detail: string): Response =>
+    sizedJson(toProblem(substratError(code, detail)), { status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+  // Off is first, before anything is parsed or read: with the switch off the line does not exist.
+  if (env.MCP_LINE !== 'on') return refuse(503, 'unavailable', 'the internal MCP line is not open in this environment (#3360)');
+  // The line delivers on the K-66 envelope alone, never the shared credential K-58 retires, so it
+  // opens only where the router signs version 2 for everything it sends (a person's switch, read off
+  // the readiness report). Asked here as well as at the dispatch, so a closed router reads nothing.
+  if (routerWireVersionOf(env.WIRE_SIGN_VERSION) !== 2 || routerSignerOf(env) === null) {
+    return refuse(503, 'unavailable', 'the internal MCP line needs this router to sign substrat-wire/2, and it does not (#3360)');
+  }
+  const caller = mcpLineCaller.safeParse(rawCaller);
+  if (!caller.success) {
+    // Egress sends the caller from the dispatch parameters; one that does not parse names nobody.
+    return refuse(403, 'forbidden', 'the MCP line refused a call that carries no caller identity (#3360)');
+  }
+  if (request.method !== 'POST') return refuse(400, 'validation_failed', 'the MCP line carries an MCP POST and nothing else (#3360)');
+
+  const decision = await decideMcpLine(
+    caller.data,
+    { resource: request.headers.get(MCP_LINE_RESOURCE_HEADER), authorization: request.headers.get('authorization') },
+    resolverFor(env, () => undefined),
+  );
+  if (decision.outcome === 'refused') {
+    // The reason, never the token or the resource: the log says which gate, the caller its words.
+    console.log(JSON.stringify({
+      router: 'mcp-line',
+      outcome: 'refused',
+      reason: decision.reason,
+      tenantId: caller.data.tenantId,
+      caller: caller.data.vertical,
+      scopeId: caller.data.scopeId,
+    }));
+    return refuse(decision.status, decision.code, decision.message);
+  }
+
+  const headers = new Headers();
+  for (const name of MCP_LINE_FORWARDED_HEADERS) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  // `duplex: 'half'` is what the Fetch standard asks of a stream body; workerd's types omit it.
+  const delivered = new Request(decision.resource, { method: 'POST', headers, body: request.body, duplex: 'half' } as RequestInit);
+  // #4149 (K-66 amended): the envelope names the master's app and scope as the dispatch proved them,
+  // and the person as the digest of the very bearer delivered, so the target can hold the envelope
+  // to its token. Behind its own switch: an entry that predates the row refuses it.
+  const token = bearerTokenOf(request.headers.get('authorization'));
+  const lineCaller: RouterCallIdentity | undefined =
+    env.MCP_LINE_CALLER === 'on' && token !== null
+      ? { row: 'peer', callerApp: caller.data.vertical, callerScope: caller.data.scopeId, onBehalfToken: token }
+      : undefined;
+  return serveRouted(env, delivered, decision.target, decision.hostname, ctx, {
+    depth: decision.depth,
+    // Counted per calling instance, never in the target's one anonymous budget.
+    address: `mcp-line:${caller.data.tenantId}:${caller.data.scopeId}`,
+    signedOnly: true,
+    ...(lineCaller ? { lineCaller } : {}),
+  });
 }
 
 /**
@@ -1131,7 +1529,6 @@ export async function handleBrokerRelay(
   env: Env,
   rawCaller: unknown,
   rawHandoff: unknown,
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<BrokerRelayOutcome> {
   const secret = env.PLATFORM_SECRET;
   if (!secret) {
@@ -1147,7 +1544,7 @@ export async function handleBrokerRelay(
   if (handoff.message.scopeId !== caller.scopeId) {
     return refusedRelay(`the message names scope ${handoff.message.scopeId}, but this call was dispatched for scope ${caller.scopeId}`);
   }
-  return carryRelay(env, secret, caller, handoff, ctx);
+  return carryRelay(env, secret, caller, handoff);
 }
 
 /**
@@ -1161,12 +1558,12 @@ export async function carryRelay(
   secret: string,
   caller: PeerCaller,
   handoff: RelayHandoff,
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
 ): Promise<BrokerRelayOutcome> {
   if (handoff.message.scopeId !== caller.scopeId) {
     return refusedRelay(`the message names scope ${handoff.message.scopeId}, but its caller is scope ${caller.scopeId}`);
   }
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx))(
+  // Asked as a peer call asks, so the two share one remembered answer per key; a recorded one is refused below.
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(
     {
       ...caller,
       // A request is an outgoing call and is held to `substrat.calls`. An event or a reply is not a
@@ -1179,15 +1576,22 @@ export async function carryRelay(
     if (decision.code === 'unavailable') return { ok: false, status: 503, message: decision.message };
     return refusedRelay(decision.message);
   }
-  // D-83 (#3530 step 5) pairs a named environment's synchronous peer call alone. A relay between two
-  // environments' brokers is not built, so an environment's scope is refused here as every scope that
-  // is not an install was before: its broker relays to no other app.
-  if (decision.environment !== null) return refusedRelay(previewCallerMessage(caller.vertical));
+  // A recording answers calls, never a relayed message.
+  if (decision.outcome === 'recorded') return refusedRelay(previewCallerMessage(caller.vertical));
+  // D-83 (#3530): a named environment's broker relays to the broker of its pair, by the peer call's one
+  // rule, only while this router is switched to (`ENVIRONMENT_BROKER_RELAY`). Off, it is refused as every
+  // scope that is not an install was before: its broker relays to no other app.
+  if (decision.environment !== null && env.ENVIRONMENT_BROKER_RELAY !== 'on') return refusedRelay(previewCallerMessage(caller.vertical));
   if (!env.DISPATCH) return { ok: false, status: 503, message: 'this router cannot dispatch broker relays' };
   const envelope = relayEnvelope.parse({
     tenantId: decision.tenantId,
     caller: { app: caller.vertical, scopeId: handoff.message.scopeId, actor: 'app' },
-    target: { app: decision.vertical, scopeId: decision.scopeId },
+    target: {
+      app: decision.vertical,
+      scopeId: decision.scopeId,
+      // The pair's environment, so the receiving deployment hands it to that environment's broker.
+      ...(decision.targetEnvironment !== undefined ? { environment: decision.targetEnvironment } : {}),
+    },
     message: handoff.message,
   });
   const policy: OutboundPolicy = {
@@ -1198,7 +1602,8 @@ export async function carryRelay(
     calls: decision.calls,
     stores: null,
     depth: decision.depth,
-    primary: true,
+    // A pair in a named environment is no install (#2005): what it does in turn causes no outside effects.
+    primary: decision.environment === null,
   };
   const target = env.DISPATCH.get(decision.deploymentRef, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const body = JSON.stringify(envelope);
@@ -1228,10 +1633,10 @@ export async function carryRelay(
   let response: Response;
   try {
     try {
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     } catch (e) {
       if (!isTransientDispatchFailure(e)) throw e;
-      response = await target.fetch(await invocation());
+      response = await sendRouterCall(decision.deploymentRef, target, invocation);
     }
   } catch (e) {
     // Not sent at all: the sending broker retries, and meets the same setting until it changes.
@@ -1317,6 +1722,11 @@ export async function handleConnectorCall(
     // policy, and egress reads an empty one as "no identity": a peer call or a store call from it is
     // refused, and a relay call carries no caller. Nothing it could name would be truer.
     scope: target.scopeId ?? '',
+    // #3476: which connection that call is for, the one identity it has. `incoherenceOf` held it to
+    // the target's tenant and app. A probe-candidate has none, since nothing is stored yet: it carries
+    // the typed credential sealed instead, where its connector's code is not handed it.
+    ...(target.scopeId === null && 'connection' in request ? { connection: request.connection.id } : {}),
+    ...(target.candidate !== undefined ? { candidate: target.candidate } : {}),
     // A connector makes no peer calls. `[]`, not `null`: `null` is a pre-#1706 version, unenforced.
     calls: [],
     stores: null,
@@ -1369,12 +1779,12 @@ export async function handleConnectorCall(
   // that reached the vertical may have landed rows.
   let response: Response;
   try {
-    response = await deployment.fetch(await call());
+    response = await sendRouterCall(target.deploymentRef, deployment, call);
   } catch (e) {
     if (e instanceof WireVersionRefused) return unsignable(e);
     if (!isTransientDispatchFailure(e)) throw e;
     try {
-      response = await deployment.fetch(await call());
+      response = await sendRouterCall(target.deploymentRef, deployment, call);
     } catch (retryError) {
       if (retryError instanceof WireVersionRefused) return unsignable(retryError);
       if (!isTransientDispatchFailure(retryError)) throw retryError;
@@ -1419,10 +1829,12 @@ export async function handleConnectorScriptCall(
   if (!parsedRequest.success) return refusedShape('request', parsedRequest.error.issues);
   const target = parsedTarget.data;
   const request = parsedRequest.data;
-  if (request.role !== 'probe' && request.role !== 'probe-candidate') {
+  // Connection-level roles only: a probe, and (phase 2, Planima's sweep) a whole connection's sweep,
+  // whose answer the control plane lands. A scoped role needs a door into a scope, which no hop carries.
+  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection') {
     return { status: 400, body: { error: `connector call refused: a connector script serves connection-level calls only, not ${request.role}` } };
   }
-  if (request.role === 'probe' && request.connection.tenantId !== target.tenantId) {
+  if ((request.role === 'probe' || request.role === 'sweep-connection') && request.connection.tenantId !== target.tenantId) {
     return { status: 400, body: { error: 'connector call refused: the connection belongs to another tenant than the target' } };
   }
   // A candidate is probed before any connection exists, so it belongs to no tenant yet, and egress
@@ -1465,6 +1877,41 @@ export async function handleConnectorScriptCall(
   return { status: response.status, body: answered };
 }
 
+/**
+ * B16 (owner decision 2026-12-08): ask a first-party connector script what its version declares, before
+ * the control plane sends it a credential. A `GET` to `CONNECTOR_DESCRIBE_PATH` with no body, no
+ * credential, no tenant and an outbound policy admitting no host: the script answers from its own code
+ * and calls nothing. Its answer is handed back as it came, for the control plane to parse; a script that
+ * predates the door answers 404 or 405, which declares nothing. A script not deployed is a 503, after the
+ * one retry the call takes.
+ */
+export async function handleConnectorScriptDescribe(env: Env, rawTarget: unknown, rawContext?: unknown): Promise<ConnectorCallTransportResult> {
+  if (!env.DISPATCH) {
+    console.error('router: DISPATCH is not bound — refusing every connector script call');
+    return { status: 503, body: { error: 'this router cannot dispatch connector calls' } };
+  }
+  const parsedTarget = connectorScriptDescribeTarget.safeParse(rawTarget);
+  if (!parsedTarget.success) return refusedShape('target', parsedTarget.error.issues);
+  const { script: name } = parsedTarget.data;
+  const policy: OutboundPolicy = { slug: name, tenant: '', hosts: [], scope: '', calls: [], stores: null, depth: 0, primary: true };
+  const script = env.DISPATCH.get(name, {}, { outbound: { OUTBOUND_POLICY: policy } });
+  const call = () => script.fetch(new Request(`https://connector${CONNECTOR_DESCRIBE_PATH}`, { method: 'GET', headers: { [TRACEPARENT_HEADER]: traceparentFor(rawContext) } }));
+  let response: Response;
+  try {
+    response = await call();
+  } catch (e) {
+    if (!isTransientDispatchFailure(e)) throw e;
+    try {
+      response = await call();
+    } catch (retryError) {
+      if (!isTransientDispatchFailure(retryError)) throw retryError;
+      return { status: 503, body: { error: `the connector script '${name}' did not answer: it is not deployed, or a deploy is still propagating.` } };
+    }
+  }
+  const answered: unknown = await response.json().catch(() => null);
+  return { status: response.status, body: answered };
+}
+
 /** A malformed target or request: where, never the values (a request carries a credential). */
 function refusedShape(what: 'target' | 'request', issues: readonly { path: PropertyKey[]; message: string }[]): ConnectorCallTransportResult {
   const detail = issues
@@ -1476,12 +1923,16 @@ function refusedShape(what: 'target' | 'request', issues: readonly { path: Prope
 
 /** Why a target and a request do not describe the same call, or null when they do. */
 function incoherenceOf(
-  target: { slug: string; tenantId: string; scopeId: string | null },
+  target: { slug: string; tenantId: string; scopeId: string | null; candidate?: string },
   request: ConnectorCallRequest,
 ): string | null {
+  // Any other role's credential is a stored connection's, which the policy names instead.
+  if (target.candidate !== undefined && request.role !== 'probe-candidate') {
+    return `a ${request.role} call tries no typed credential, and its target carries one`;
+  }
   if ('connection' in request) {
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
-    if (request.connection.vertical !== target.slug) return 'the connection belongs to another vertical than the target';
+    if (request.connection.vertical !== target.slug) return 'the connection belongs to another app than the target';
   }
   // One shape per role: a connection-level role names no scope, and every other role names exactly
   // the target's.

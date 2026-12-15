@@ -18,7 +18,18 @@
  *   construct on storage carrying it. Rolling back would otherwise start an empty broker beside the
  *   facet's rows, and the scopes would hand off their whole outbox to it again.
  */
-import type { DeliveryWitness, DriveAnswer, EventLakeState, HandoffMarks, IntentState, LakeShipAnswer } from '@substrat-run/kernel';
+import type {
+  BrokerDeliveryEventRecord,
+  BrokerLakeRow,
+  BrokerPoint,
+  BrokerStateReport,
+  DeliveryWitness,
+  DriveAnswer,
+  EventLakeState,
+  HandoffMarks,
+  IntentState,
+  LakeShipAnswer,
+} from '@substrat-run/kernel';
 import { servedBySupervisor } from './scope-facets.js';
 import { SubstratDeliveryBrokerDO } from './supplied-delivery-broker.js';
 
@@ -99,6 +110,39 @@ export interface BrokerPlatformHandle {
   drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>>;
   /** A6: ask the control plane to ship one scope's events to the lake now (`askControlPlaneToShip`). */
   ship(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<LakeShipAnswer>>;
+  /**
+   * #3474: the points and state reports the call made, written into the telemetry dataset the
+   * supervisor's script binds. Each must name this broker's tenant, app and environment.
+   */
+  telemetry(records: (BrokerPoint | BrokerStateReport)[]): Promise<void>;
+  /**
+   * #3474: one batch of count rows, sent to the counts' lake stream the supervisor's script binds.
+   * Resolves once the stream has them, which is what marks them shipped. Each row must be the one
+   * this broker's pins would build for its count.
+   */
+  shipCounts(rows: BrokerLakeRow[]): Promise<void>;
+  /**
+   * #3472: one batch of delivery events, sent to the delivery events' lake stream the supervisor's
+   * script binds. Resolves once the stream has them. Each must name this broker's tenant, app and environment.
+   */
+  shipDeliveryEvents(records: BrokerDeliveryEventRecord[]): Promise<void>;
+}
+
+/**
+ * What of the supervisor's observability a facet's broker writes through its handle: one per binding
+ * the supervisor's script holds (#3474, #3472). The facet's env holds none of the bindings, so the
+ * supervisor tells it which it has, in `BROKER_CARRIED_KEY`, a constant compiled into the facet's entry.
+ */
+export const BROKER_CARRIED = ['telemetry', 'counts', 'delivery-events'] as const;
+export type BrokerCarried = (typeof BROKER_CARRIED)[number];
+
+/** The facet's env key naming what is carried, comma-separated; absent when nothing is. */
+export const BROKER_CARRIED_KEY = 'SUBSTRAT_BROKER_CARRIED';
+
+/** What a facet's env says is carried. Anything it does not name is not. */
+export function brokerCarriedOf(env: { readonly SUBSTRAT_BROKER_CARRIED?: string } | undefined): Set<BrokerCarried> {
+  const named = (env?.SUBSTRAT_BROKER_CARRIED ?? '').split(',');
+  return new Set(BROKER_CARRIED.filter((c) => named.includes(c)));
 }
 
 /** What one supervised call returns besides its value: the broker's next wake, read from its store. */
@@ -109,12 +153,14 @@ export interface BrokerSupervisedReply<T = unknown> {
 }
 
 /**
- * The env a broker facet's receivers are built over. Not bindings: the broker's name, compiled into
- * the facet's entry as a constant (the isolate id carries the whole name, so it never differs between
- * objects of one isolate), and `platform()`, the handle of the call inside, which throws when none is.
+ * The env a broker facet's receivers are built over. Not bindings: the broker's name and what is
+ * carried, compiled into the facet's entry as constants (the isolate id carries both, so they never
+ * differ between objects of one isolate), and `platform()`, the handle of the call inside, which throws when none is.
  */
 export interface BrokerFacetEnv {
   readonly SUBSTRAT_BROKER_NAME?: string;
+  /** What the supervisor carries for the broker (`BROKER_CARRIED_KEY`), also a constant. */
+  readonly SUBSTRAT_BROKER_CARRIED?: string;
   platform(): BrokerPlatformHandle;
 }
 

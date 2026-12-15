@@ -196,7 +196,8 @@ export interface DirectoryLakeBackfillPage {
  * rows, and a sink that returned early would turn the lake's copy into a claim nobody can check.
  */
 export interface DirectoryLakeSink {
-  ship(rows: DirectoryLakeRow[]): Promise<{ ref: string }>;
+  /** `refused`: the rows the lake cannot hold. The sink left them out and shipped the rest, so they must stay queued. */
+  ship(rows: DirectoryLakeRow[]): Promise<{ ref: string; refused?: DirectoryLakeRow[] }>;
 }
 
 const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
@@ -366,12 +367,15 @@ export function readDirectoryOutbox(sql: RedactionSql, limit: number): Directory
 
 /**
  * Delete the queued rows up to and including `upToSeq`, once the sink has confirmed them. `seq`
- * is handed out in write order, so rows queued during the shipment sort after it and stay.
+ * is handed out in write order, so rows queued during the shipment sort after it and stay. `keep`
+ * are the numbers the sink refused: they stay queued, which also holds their data set's prune.
  */
-export function ackDirectoryOutbox(sql: RedactionSql, upToSeq: number): number {
+export function ackDirectoryOutbox(sql: RedactionSql, upToSeq: number, keep: readonly number[] = []): number {
   if (!Number.isSafeInteger(upToSeq) || upToSeq < 0) throw new Error(`directory lake: upToSeq must be a whole number, got ${upToSeq}`);
-  const n = (sql(`SELECT COUNT(*) AS n FROM _substrat_directory_outbox WHERE seq <= ?`, [upToSeq]) as { n: number }[])[0]?.n ?? 0;
-  if (n > 0) sql(`DELETE FROM _substrat_directory_outbox WHERE seq <= ?`, [upToSeq]);
+  const where = keep.length > 0 ? `seq <= ? AND seq NOT IN (SELECT value FROM json_each(?))` : `seq <= ?`;
+  const params = keep.length > 0 ? [upToSeq, JSON.stringify(keep)] : [upToSeq];
+  const n = (sql(`SELECT COUNT(*) AS n FROM _substrat_directory_outbox WHERE ${where}`, params) as { n: number }[])[0]?.n ?? 0;
+  if (n > 0) sql(`DELETE FROM _substrat_directory_outbox WHERE ${where}`, params);
   return n;
 }
 
@@ -448,7 +452,8 @@ export type DirectoryLakePruneRefusal = 'not-capturing' | 'not-backfilled' | 'qu
  *
  * What it cannot see, because the directory does not hold it: which lake a finished backfill went
  * into (a lake table recreated without the capture reset still reads as backfilled here), and
- * whether the stream committed what it confirmed into the lake's table.
+ * whether the stream committed what it confirmed into the lake's table. The census reads the keys
+ * that settle both (`readDirectoryLakeCensus`).
  */
 export interface DirectoryLakePruneVerdict {
   dataset: DirectoryLakeDataset;
@@ -477,6 +482,54 @@ export function directoryLakePruneVerdict(sql: RedactionSql, dataset: DirectoryL
         ? 'queued-before-window'
         : null;
   return { dataset, cut, capturing: held !== undefined, backfilledAt: held?.backfilledAt ?? null, queuedBeforeCut, refused };
+}
+
+/**
+ * One page of the census (K-70, the owner's decision of 2026-12-08 on #3481): the keys of the rows a
+ * prune of `dataset` to `before` would delete, read without writing, in the prune's own order and
+ * under its own condition (`at` before the cut, by rowid), each spelled as the lake spells its
+ * `row_key`. Whoever holds the lake checks every key against it. That settles the two facts the
+ * prune verdict cannot see from the directory: a lake table recreated after its backfill finished
+ * holds none of the old keys, and a row the stream confirmed but never committed is missing.
+ *
+ * `verdict` is the prune's own, read in the same call, so a census page says both what the
+ * directory would refuse on and which keys the lake must hold.
+ */
+export interface DirectoryLakeCensusPage {
+  dataset: DirectoryLakeDataset;
+  verdict: DirectoryLakePruneVerdict;
+  /** Each row older than the cut after `after`: its key as the lake holds it, and its own time. */
+  rows: { rowKey: string; at: string }[];
+  /** The last source rowid read, to pass as `after` next; null when the page was empty. */
+  next: number | null;
+  /** Whether the walk reached the end of the rows older than the cut with this page. */
+  done: boolean;
+}
+
+export function readDirectoryLakeCensus(
+  sql: RedactionSql,
+  dataset: DirectoryLakeDataset,
+  before: string,
+  after: number,
+  limit: number,
+): DirectoryLakeCensusPage {
+  assertRowLimit('limit', limit);
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error(`directory lake: after must be a whole number, got ${after}`);
+  const verdict = directoryLakePruneVerdict(sql, dataset, before);
+  const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
+  const e = rowExpressions(spec, columnsOf(sql, spec.table), 't');
+  const rows = sql(
+    `SELECT t.rowid AS rid, ${e.key} AS row_key, ${e.at} AS at FROM ${quoteIdent(spec.table)} t
+      WHERE ${e.at} < ? AND t.rowid > ? ORDER BY t.rowid LIMIT ?`,
+    [verdict.cut, after, limit],
+  ) as { rid: number; row_key: string; at: string }[];
+  return {
+    dataset,
+    verdict,
+    rows: rows.map((r) => ({ rowKey: String(r.row_key), at: r.at })),
+    next: rows.length === 0 ? null : rows[rows.length - 1]!.rid,
+    done: rows.length < limit,
+  };
 }
 
 /**
@@ -546,6 +599,20 @@ export function parseDirectoryLakeCapture(
  */
 export const DIRECTORY_LAKE_WINDOW_DAYS = 35;
 
+/**
+ * The start of a data set's window: rows at or after it are the directory's to answer and to keep, and
+ * the prune, the census and the history reads all cut here. `DIRECTORY_LAKE_WINDOW_DAYS` back, except
+ * for meter days, which K-70 keeps for the current and the previous billing period: a calendar month of
+ * UTC days each, so from the first of the month before.
+ */
+export function directoryLakeWindowStart(dataset: DirectoryLakeDataset, nowMs: number, windowDays = DIRECTORY_LAKE_WINDOW_DAYS): string {
+  if (dataset === 'meter_days') {
+    const now = new Date(nowMs);
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString();
+  }
+  return new Date(nowMs - windowDays * 86_400_000).toISOString();
+}
+
 /** How many outbox rows one batch ships by default, and how many batches one pass may drain. */
 export const DIRECTORY_LAKE_BATCH = 500;
 export const DIRECTORY_LAKE_BATCHES_PER_PASS = 8;
@@ -560,7 +627,7 @@ export interface DirectoryLakeSweepOptions {
    * be listed: one whose history readers do not read the lake yet must not be.
    */
   prune?: readonly DirectoryLakeDataset[];
-  /** The window, in days; `DIRECTORY_LAKE_WINDOW_DAYS` by default. */
+  /** The window, in days; `DIRECTORY_LAKE_WINDOW_DAYS` by default. Meter days keep their billing periods. */
   windowDays?: number;
   /** The pass's clock, for the window's start. */
   nowMs?: number;
@@ -574,6 +641,8 @@ export interface DirectoryLakeSweepReport {
   shipped: number;
   acked: number;
   ref: string | null;
+  /** Rows the lake cannot hold, still queued after this pass. ABSENT when none. They are offered again on every pass. */
+  refused?: number;
   /** Per data set listed for pruning: rows pruned this pass, or why none were. */
   pruned?: Partial<Record<DirectoryLakeDataset, number | DirectoryLakePruneRefusal>>;
 }
@@ -597,17 +666,20 @@ export async function sweepDirectoryLake(
   for (let i = 0; i < batches; i++) {
     const pending = await admin.directoryOutbox(actor, batch);
     if (pending.length === 0) return;
-    const { ref } = await options.sink.ship(pending);
-    out.shipped += pending.length;
+    const { ref, refused = [] } = await options.sink.ship(pending);
+    // Refused rows are the oldest from here on, so every later batch of this pass meets them again.
+    if (refused.length > 0) out.refused = refused.length;
+    if (refused.length === pending.length) break;
+    out.shipped += pending.length - refused.length;
     out.ref = ref;
-    out.acked += await admin.ackDirectoryOutbox(actor, pending[pending.length - 1]!.seq!, ref);
+    out.acked += await admin.ackDirectoryOutbox(actor, pending[pending.length - 1]!.seq!, ref, refused.map((r) => r.seq!));
     if (pending.length < batch) break;
   }
   // After the drain, so rows it just acknowledged count as shipped.
   if (options.prune && options.prune.length > 0 && admin.pruneDirectoryLakeWindow) {
-    const before = new Date((options.nowMs ?? Date.now()) - (options.windowDays ?? DIRECTORY_LAKE_WINDOW_DAYS) * 86_400_000).toISOString();
     out.pruned = {};
     for (const dataset of options.prune) {
+      const before = directoryLakeWindowStart(dataset, options.nowMs ?? Date.now(), options.windowDays);
       let total = 0;
       let refused: DirectoryLakePruneRefusal | null = null;
       for (let i = 0; i < batches; i++) {

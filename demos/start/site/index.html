@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Substrat: verksamhetssystem byggda för att hålla, gjorda för att ändras</title>
+<meta name="description" content="Beskriv hur ni jobbar, så har ni en första version i dag. När ni ändrar er, ändras systemet med er, och allt ni redan har gjort finns kvar. BankID, Fortnox och uppgifter lagrade i EU.">
+<!-- Turnstile's site key; empty means no widget, and the API then checks nothing either -->
+<meta name="turnstile-sitekey" content="">
+<!-- PLACEHOLDER: the booking address is not decided. While this is empty every "Boka ett samtal" / "Book a call" button stays hidden (assets/start.js). -->
+<meta name="booking-url" content="">
+<link rel="alternate" hreflang="sv" href="https://www.substrat.net/">
+<link rel="alternate" hreflang="en" href="https://www.substrat.net/en/">
+<link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Hanken+Grotesk:wght@400;500;600;700&family=Caveat:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/site.css">
+<link rel="stylesheet" href="/assets/start.css">
+</head>
+<body>
+<script>document.documentElement.classList.add('js')</script>
+<!-- the mark: a core sample -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 32 32">
+    <path d="M5 9 V24 A11 3.6 0 0 0 27 24 V9" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M5 14.5 A11 3.6 0 0 0 27 14.5 M5 19.2 A11 3.6 0 0 0 27 19.2" fill="none" stroke="currentColor" stroke-width="1" opacity=".55"/>
+    <ellipse cx="16" cy="9" rx="6.6" ry="2" fill="none" stroke="currentColor" stroke-width="1" opacity=".55"/>
+    <ellipse cx="16" cy="9" rx="11" ry="3.6" fill="none" stroke="#2F5D50" stroke-width="1.9"/>
+  </symbol>
+  <symbol id="chk" viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.6 9.6 3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="crs" viewBox="0 0 12 12"><path d="M3.5 3.5 8.5 8.5M8.5 3.5 3.5 8.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="mid" viewBox="0 0 12 12"><path d="M3 6h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+</svg>
+<div class="lang-root" data-lang="sv" lang="sv">
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top" aria-label="Substrat, till startsidan"><svg width="30" height="30" style="color:var(--ink)"><use href="#mark"/></svg><span>Substrat</span></a>
+    <nav class="nav-links" aria-label="Huvudmeny">
+      <a href="#sa-gar-det-till">Så går det till</a><a href="#branscher">Branscher</a><a href="#trygghet">Trygghet</a><a href="#">Om oss</a>
+    </nav>
+    <div class="nav-end">
+      <div class="lang" aria-label="Språk"><b>SV</b>&nbsp;/&nbsp;<a href="/en/" hreflang="en" style="text-decoration:none">EN</a></div>
+      <a class="login" href="https://app.substrat.net/" style="text-decoration:none">Logga in</a>
+      <a class="btn btn-primary" href="#kontakt" data-boka hidden>Boka ett samtal</a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+<!-- 1. HERO -->
+<section class="hero">
+  <div class="wrap">
+    <div class="eyebrow rv">Verksamhetssystem</div>
+    <h1 class="rv" style="--d:80ms"><span class="l1">Byggt för att hålla.</span> <span class="l2">Gjort för att ändras.</span></h1>
+    <div class="hero-grid">
+    <div>
+      <p class="lede rv" style="--d:160ms">Beskriv hur ni jobbar, så har ni en första version i dag. När ni ändrar er, ändras systemet med er. Allt ni redan har gjort finns kvar.</p>
+      <div class="hero-ctas rv" style="--d:240ms">
+        <a class="btn btn-primary" href="#borja">Berätta hur ni jobbar</a>
+        <a class="btn btn-ghost" href="#sa-gar-det-till">Se hur det går till <span class="arr">↓</span></a>
+      </div>
+      <div class="trust rv" style="--d:320ms">
+        <span><svg width="16" height="16" style="color:var(--green)"><use href="#chk"/></svg>Logga in med BankID</span>
+        <span><svg width="16" height="16" style="color:var(--green)"><use href="#chk"/></svg>Kopplat till Fortnox</span>
+        <span><svg width="16" height="16" style="color:var(--green)"><use href="#chk"/></svg>Uppgifterna lagras i EU</span>
+      </div>
+    </div>
+
+    <div class="stage rv" data-state="today" style="--d:200ms">
+      <svg class="contours hero-contours" aria-hidden="true"></svg>
+      <div class="stage-top">
+        <div class="seg" data-state="today" role="tablist" aria-label="Visa systemet">
+          <span class="thumb"></span>
+          <button role="tab" aria-selected="true" data-t="today">I dag</button>
+          <button role="tab" aria-selected="false" data-t="year">Om ett år</button>
+        </div>
+      </div>
+      <div class="app" data-state="today" aria-label="Exempel på ett system för fastighetsförvaltning">
+        <div class="app-top">
+          <div class="app-brand"><span class="app-logo">G</span>Granbacka Förvaltning</div>
+          <div class="app-search">Sök ärende eller fastighet …</div>
+          <div class="avs"><span style="background:#2F5D50">LS</span><span style="background:#6E5C3A">AK</span><span class="yo" style="background:#D9A441;--d:500ms">BF</span></div>
+        </div>
+        <div class="app-body">
+          <div class="app-nav">
+            <div class="on">Ärenden <i class="n-all-nav">18</i></div>
+            <div>Fastigheter <i><span class="to">12</span><span class="yo" style="--d:300ms">52</span></i></div>
+            <div>Avtal <i>7</i></div>
+            <div>Rapporter</div>
+            <div class="yo" style="--d:400ms">Entreprenörer <span class="badge-new">Ny</span></div>
+          </div>
+          <div class="app-main">
+            <div class="app-head">
+              <h4>Felanmälningar</h4>
+              <div class="chips"><span class="chip on">Alla <b><span class="to">18</span><span class="yo">64</span></b></span><span class="chip">Öppna <b><span class="to">5</span><span class="yo">11</span></b></span></div>
+            </div>
+            <div class="flow" aria-label="Ärendeflöde">
+              <span class="st"><span class="dot" style="background:#9AA3B0"></span>Ny</span><span class="ar">→</span>
+              <span class="st"><span class="dot" style="background:#B49A68"></span>Tilldelad</span><span class="ar">→</span>
+              <span class="st new yo" style="--d:150ms"><span class="dot" style="background:var(--ochre)"></span>Besiktning</span><span class="ar yo" style="--d:150ms">→</span>
+              <span class="st"><span class="dot" style="background:var(--green)"></span>Klar</span>
+            </div>
+            <table>
+              <thead><tr><th>Nr</th><th>Ärende</th><th>Status</th><th>Ansvarig</th></tr></thead>
+              <tbody>
+                <tr class="yo" style="--d:650ms"><td class="id">1131</td><td>Ekbacken 3 · hiss stannar</td><td><span class="pill p-new">Ny</span></td><td>Bygg &amp; Fix AB</td></tr>
+                <tr><td class="id">1042</td><td>Trapphus B · belysning</td><td><span class="pill p-ass">Tilldelad</span></td><td>Lena S.</td></tr>
+                <tr><td class="id">1039</td><td>Tvättstuga · dörr kärvar</td><td><span class="to"><span class="pill p-ass">Tilldelad</span></span><span class="yo" style="--d:250ms"><span class="pill p-insp">Besiktning</span></span></td><td><span class="to">Ahmed K.</span><span class="yo" style="--d:250ms">Bygg &amp; Fix AB</span></td></tr>
+                <tr><td class="id">1035</td><td>Garage · port</td><td><span class="pill p-done">Klar</span></td><td>Ahmed K.</td></tr>
+                <tr class="to"><td class="id">1031</td><td>Hiss 2 · missljud</td><td><span class="pill p-done">Klar</span></td><td>Lena S.</td></tr>
+              </tbody>
+            </table>
+            <div class="hist">
+              <div class="hist-h">Historik <em>Obruten sedan dag ett</em></div>
+              <ul>
+                <li class="chg yo" style="--d:200ms"><time>2 sep</time><span class="dot" style="background:var(--green)"></span>40 nya fastigheter tillagda</li>
+                <li class="chg yo" style="--d:350ms"><time>4 jun</time><span class="dot" style="background:var(--green)"></span>Ny roll: entreprenör</li>
+                <li class="chg yo" style="--d:500ms"><time>12 mar</time><span class="dot" style="background:var(--ochre)"></span>Nytt steg: besiktning</li>
+                <li><time>9 dec</time><span class="dot" style="background:#C4BBA8"></span>Lena skapade ärende 1042</li>
+                <li><time>9 dec</time><span class="dot" style="background:#C4BBA8"></span>Systemet startade</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+      <span class="stage-note">Samma system, samma historik.</span>
+    </div>
+    </div>
+  </div>
+</section>
+
+<!-- THE START DIALOG: talks the visitor to a draft spec; the API is the vertical's -->
+<section class="dlg-sec" id="borja">
+  <div class="wrap">
+    <div class="dlg-head"><div class="eyebrow">Börja här</div><h2>Berätta hur ni jobbar.</h2><p>Svara på fem frågor, så skriver vi ett utkast till ert system medan ni pratar. Ni behöver inte logga in förrän ni vill spara det.</p></div>
+    <div class="dlg" data-state="intro">
+      <div class="chat" aria-live="polite" aria-label="Dialog"></div>
+      <div class="draft"></div>
+    </div>
+    <div class="dlg-err" role="alert"></div>
+    <template data-intro><h3>Hur jobbar ni i dag?</h3><p>Berätta vad ni gör och hur ett ärende går till, från första kontakt till klart.</p></template>
+  </div>
+</section>
+
+
+<!-- 2. EVERYDAY -->
+<section class="everyday sec">
+  <div class="wrap every-grid">
+    <div>
+      <h2 class="rv">Ni har ändrat er. Systemet har inte det.</h2>
+      <div class="body rv" style="--d:100ms">
+        <p>När ni skaffade systemet passade det. Sedan kom nya tjänster, nya kollegor och ett nytt sätt att boka. Systemet stod kvar.</p>
+        <p>Nu sitter en lapp på skärmen som förklarar att fältet ”Projekt” egentligen betyder kundnummer. Allt som inte får plats ligger i ett kalkylark som en person förstår.</p>
+      </div>
+      <p class="punch rv" style="--d:180ms">Det är inte konstigt att verksamheten ändras. <em>Det konstiga är att systemen inte gör det.</em></p>
+    </div>
+    <div class="legacy-wrap rv" style="--d:120ms" aria-hidden="true">
+      <div class="legacy">
+        <div class="legacy-bar"><span>AFFÄRSSYSTEM · Order &amp; Projekt · v3.2</span><span>_ □ ×</span></div>
+        <div class="legacy-menu"><span>Arkiv</span><span>Redigera</span><span>Order</span><span>Rapporter</span><span>Verktyg</span><span>Hjälp</span></div>
+        <div class="legacy-body">
+          <label>Projekt</label><div class="in">10442</div>
+          <label>Ref 2</label><div class="in"></div>
+          <label>Kategori (används ej)</label><div class="in dis">—</div>
+          <label>Status</label><div class="in">Öppen ▾</div>
+        </div>
+        <div class="legacy-tbl">
+          <div><span>Ordernr</span><span>Beskrivning</span><span>Belopp</span></div>
+          <div><span>20871</span><span>SE NOTERING!!</span><span>0,00</span></div>
+          <div><span>20870</span><span>Besiktning (manuellt)</span><span>2 450,00</span></div>
+          <div><span>20869</span><span>—</span><span>—</span></div>
+        </div>
+        <div class="legacy-btns"><span>Spara</span><span>Skriv ut</span><span>Avbryt</span></div>
+      </div>
+      <div class="note n1">OBS!<br>Projekt = kundnr</div>
+      <div class="note n2">Fakturera INTE härifrån!!</div>
+      <div class="note n3">Fråga Lena</div>
+      <div class="sheet"><svg width="18" height="18" viewBox="0 0 18 18"><rect x="2" y="2" width="14" height="14" rx="3" fill="#E3ECE7"/><path d="M5 7h8M5 10h8M5 13h5M9 5v10" stroke="#2F5D50" stroke-width="1.2"/></svg>bokningar_NY_final(2).xlsx</div>
+    </div>
+  </div>
+</section>
+
+<!-- 3. ROUTES -->
+<section class="sec">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2 class="rv">Att få ett system i dag är lätt. Det svåra är nästa år.</h2>
+      <p class="rv" style="--d:100ms">Varje väg till ett system ser bra ut första dagen. Skillnaden syns när verksamheten ändras.</p>
+    </div>
+    <div class="routes">
+      <article class="route rv">
+        <h3>Standardsystemet</h3>
+        <p>Igång på en vecka. Men det ändras inte efter er. Ni ändras efter det.</p>
+        <div class="verdict">
+          <div><span class="ic y"><svg width="12" height="12"><use href="#chk"/></svg></span><span><small>Första dagen</small>Igång på en vecka</span></div>
+          <div><span class="ic n"><svg width="12" height="12"><use href="#crs"/></svg></span><span><small>Nästa år</small>Ni anpassar er</span></div>
+        </div>
+      </article>
+      <article class="route rv" style="--d:80ms">
+        <h3>Ett eget bygge</h3>
+        <p>Går att ändra, men varje ändring blir ett nytt konsultprojekt, med en offert och en väntetid.</p>
+        <div class="verdict">
+          <div><span class="ic n"><svg width="12" height="12"><use href="#crs"/></svg></span><span><small>Första dagen</small>Klart om ett år</span></div>
+          <div><span class="ic m"><svg width="12" height="12"><use href="#mid"/></svg></span><span><small>Nästa år</small>En offert per ändring</span></div>
+        </div>
+      </article>
+      <article class="route rv" style="--d:160ms">
+        <h3>En snabb AI-app</h3>
+        <p>Byggd på en eftermiddag. Ändra den efter ett halvår, och ingen vet vad som går sönder eller vart uppgifterna tar vägen.</p>
+        <div class="verdict">
+          <div><span class="ic y"><svg width="12" height="12"><use href="#chk"/></svg></span><span><small>Första dagen</small>Klar på en eftermiddag</span></div>
+          <div><span class="ic n"><svg width="12" height="12"><use href="#crs"/></svg></span><span><small>Nästa år</small>Ingen vågar röra den</span></div>
+        </div>
+      </article>
+      <article class="route us rv" style="--d:240ms">
+        <svg class="contours" data-seed="21" data-cx="1.12" data-cy="-.18" data-count="9" data-step="24" data-tone="green" aria-hidden="true"></svg>
+        <span class="tag">Den fjärde vägen</span>
+        <h3>Substrat</h3>
+        <p>Byggt för ändringen. Varje ändring provas på en kopia innan den gäller, och inga uppgifter går förlorade på vägen.</p>
+        <div class="verdict">
+          <div><span class="ic y"><svg width="12" height="12"><use href="#chk"/></svg></span><span><small>Första dagen</small>Första versionen samma dag</span></div>
+          <div><span class="ic y"><svg width="12" height="12"><use href="#chk"/></svg></span><span><small>Nästa år</small>Ändras med er</span></div>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- 4. HOW -->
+<section class="how sec" id="sa-gar-det-till">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2 class="rv">Första dagen, och alla dagar efter.</h2>
+      <p class="how-lede rv" style="--d:100ms">Ny tjänst, ny kollega, ny styrelse. Säg vad som ska ändras, så ändras systemet. <em>Ordrarna, fakturorna och protokollen ni redan har ligger kvar som de var.</em></p>
+    </div>
+    <div class="timeline">
+      <div class="step rv">
+        <div class="when">Första dagen</div>
+        <h3>Berätta hur ni jobbar</h3>
+        <p>Vilka kunder ni har, vilka steg ett ärende går igenom, vem som gör vad. Den första versionen av systemet ser du samma dag.</p>
+      </div>
+      <div class="step rv" style="--d:100ms">
+        <div class="when">Varje gång något ändras</div>
+        <h3>Säg vad som ska bli annorlunda</h3>
+        <p>Ändringen byggs, och du provar den på en kopia med era egna uppgifter. När den stämmer går den live, utan avbrott.</p>
+        <div class="marks"><span><span class="dot" style="background:var(--ochre)"></span>Ny tjänst</span><span><span class="dot" style="background:var(--ochre)"></span>Ny kollega</span><span><span class="dot" style="background:var(--ochre)"></span>Ny styrelse</span></div>
+      </div>
+      <div class="step rv" style="--d:200ms">
+        <div class="when">Hela tiden</div>
+        <h3>Vi sköter resten</h3>
+        <p>Drift, säkerhetskopior och uppdateringar. Historiken växer med systemet, så du ser alltid vad som hände och när.</p>
+      </div>
+    </div>
+    <div class="paths">
+      <div class="path rv">
+        <span class="pi"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg></span>
+        <div><h4>Bygg själv i studion</h4><p>Beskriv och ändra med egna ord, så växer systemet fram medan du skriver. Du behöver inte kunna programmera.</p></div>
+      </div>
+      <div class="path rv" style="--d:100ms">
+        <span class="pi"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.4"/><path d="M3.5 19c.6-3 2.9-5 5.5-5s4.9 2 5.5 5M15 14.2c2.6-.4 4.8 1.3 5.5 4.3"/></svg></span>
+        <div><h4>Låt oss bygga</h4><p>Berätta hur ni jobbar, så bygger vi. Du provar och säger till där det skaver.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 5. LASTS -->
+<section class="sec">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2 class="rv">Därför håller det.</h2>
+      <p class="rv" style="--d:100ms">Det som brukar gå sönder när ett system ändras är inbyggt i Substrat från första dagen.</p>
+    </div>
+    <div class="lasts-grid rv">
+      <div class="fact"><svg class="fi" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 13 20 7l12 6-12 6z"/><path d="M8 20l12 6 12-6M8 27l12 6 12-6" opacity=".55"/></svg><h4>En ändring tappar inga uppgifter.</h4><p>En ändring som skulle radera eller förvanska era uppgifter stoppas innan den når er.</p></div>
+      <div class="fact"><svg class="fi" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="11" width="18" height="21" rx="3"/><rect x="15" y="7" width="18" height="21" rx="3" stroke-dasharray="3 3"/></svg><h4>Prova först.</h4><p>Varje ändring provas på en kopia innan den gäller på riktigt.</p></div>
+      <div class="fact"><svg class="fi" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 8v25" opacity=".5"/><circle cx="12" cy="11" r="2.4" fill="#F6F3EC"/><circle cx="12" cy="20" r="2.4" fill="#F6F3EC"/><circle cx="12" cy="29" r="2.4" fill="#F6F3EC"/><path d="M18 11h14M18 20h10M18 29h12"/></svg><h4>Historiken följer med.</h4><p>Varje ändring av era uppgifter sparas: vem, när och vad. Den finns kvar efter varje ny version av systemet.</p></div>
+      <div class="fact"><svg class="fi" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="9" width="12" height="12" rx="2.5"/><rect x="22" y="9" width="12" height="12" rx="2.5"/><rect x="6" y="25" width="12" height="8" rx="2.5"/><rect x="22" y="25" width="12" height="8" rx="2.5"/></svg><h4>Varje kund ser bara sitt.</h4><p>Varje kunds uppgifter ligger helt för sig, hur systemet än växer.</p></div>
+      <div class="fact"><svg class="fi" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="15" cy="17" r="6"/><path d="M19.5 21 32 33.5M27 28.5l3-3M29.5 31l3-3"/></svg><h4>Var och en ser det de ska.</h4><p>Tekniker, ekonomi, styrelse och kunder har var sin behörighet. Nya roller läggs till utan att någon av misstag får se mer.</p></div>
+      <div class="fact"><svg class="fi" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 6h14l6 6v22H10z"/><path d="M24 6v6h6M15 18h10M15 23h6"/><rect x="21" y="25" width="11" height="9" rx="2" fill="#F6F3EC"/><path d="M23.5 25v-2.5a3 3 0 0 1 6 0V25"/></svg><h4>Skickat är låst.</h4><p>En skickad faktura går inte att ändra i efterhand, inte ens när fakturaflödet ändras. En rättelse blir en ny post.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 6. CONNECTIONS -->
+<section class="conn">
+  <div class="wrap conn-in">
+    <div class="rv">
+      <h2>Pratar med det ni redan har.</h2>
+      <p>Byter ni något av dem, följer systemet med. Saknas något ni använder? Säg till, så bygger vi kopplingen.</p>
+    </div>
+    <div class="logos rv" style="--d:100ms">
+      <div class="logo"><b>Fortnox</b><span>Bokföring</span></div>
+      <div class="logo"><b>BankID</b><span>Inloggning</span></div>
+      <div class="logo"><b>Scrive</b><span>Signering</span></div>
+      <div class="logo"><b>Microsoft 365</b><span>Mejl och kalender</span></div>
+      <div class="logo"><b>Kalendrar</b><span>Via kalenderlänk</span></div>
+      <div class="logo more"><b>+ Er nästa</b><span>Vi bygger kopplingen</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 7. INDUSTRIES -->
+<section class="sec" id="branscher" style="padding-top:96px">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2 class="rv">Verksamheter som inte står still.</h2>
+    </div>
+    <div class="inds">
+      <article class="ind rv">
+        <div class="ind-shot"><svg class="contours" data-seed="5" data-cx=".85" data-cy=".3" data-count="10" data-step="22" aria-hidden="true"></svg>
+          <div class="mini"><div class="mini-h">Fastigheter <span class="badge-new">+40 i höstas</span></div><div class="mini-r"><span>Ekbacken 3</span><span class="pill p-done">Aktiv</span></div><div class="mini-r"><span>Granvägen 12</span><span class="pill p-done">Aktiv</span></div></div></div>
+        <div class="ind-body"><h3>Fastighetsförvaltning</h3><p>Ett nytt bestånd, en ny entreprenör, ett nytt avtal med styrelsen. Systemet tar in det, och de gamla ärendena ligger kvar som de var.</p></div>
+      </article>
+      <article class="ind rv" style="--d:80ms">
+        <div class="ind-shot"><svg class="contours" data-seed="9" data-cx=".1" data-cy=".9" data-count="10" data-step="22" aria-hidden="true"></svg>
+          <div class="mini"><div class="mini-h">Prislista <span class="badge-new">Nytt sedan mars</span></div><div class="mini-r"><span>Service, värmepump</span><span>1 450 kr</span></div><div class="mini-r"><span>Installation, laddbox</span><span>4 900 kr</span></div></div></div>
+        <div class="ind-body"><h3>Service och fältarbete</h3><p>Nya tjänster och nya priser läggs till utan att utförda arbetsorder och skickade fakturor ändras.</p></div>
+      </article>
+      <article class="ind rv" style="--d:160ms">
+        <div class="ind-shot"><svg class="contours" data-seed="13" data-cx=".6" data-cy="1.1" data-count="10" data-step="22" aria-hidden="true"></svg>
+          <div class="mini"><div class="mini-h">Styrelse 2027 <span class="badge-new">Ny</span></div><div class="mini-r"><span>Protokoll, 14 jan</span><span class="pill p-done">Justerat</span></div><div class="mini-r"><span>Protokoll, 3 dec</span><span class="pill p-ass">Arkiverat</span></div></div></div>
+        <div class="ind-body"><h3>Föreningar och styrelser</h3><p>Ny styrelse varje år. De nya får sina behörigheter, de gamla lämnar, och protokollen och besluten finns kvar.</p></div>
+      </article>
+    </div>
+    <figure class="quote rv" style="margin:16px 0 0">
+      <div class="q-photo"><svg class="contours" data-seed="3" data-cx=".2" data-cy=".2" data-count="14" data-step="24" aria-hidden="true"></svg><span class="ph">Foto: kunden på sin arbetsplats</span></div>
+      <figcaption class="q-text">
+        <blockquote>När vi tog över 40 nya fastigheter ändrade vi flödet på en eftermiddag. Inget av det gamla försvann.</blockquote>
+        <div class="q-who"><span><b>Förvaltningschef</b> · fastighetsbolag</span><span class="ex">Exempelcitat</span></div>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- 8. TRUST -->
+<section class="trustsec sec" id="trygghet">
+  <svg class="contours" data-seed="17" data-cx="1.02" data-cy=".05" data-count="16" data-step="38" data-tone="dark" aria-hidden="true"></svg>
+  <div class="wrap" style="position:relative">
+    <div class="sec-head">
+      <h2 class="rv">Era uppgifter. Er kontroll.</h2>
+      <p class="rv" style="--d:100ms">Så länge ni driver verksamheten, och längre än så.</p>
+    </div>
+    <div class="tgrid">
+      <div class="t rv"><svg class="ti" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="14" cy="14" r="10"/><path d="M4 14h20M14 4c3 3 4 6.5 4 10s-1 7-4 10c-3-3-4-6.5-4-10s1-7 4-10z"/></svg><h4>Lagras i EU.</h4><p>Era uppgifter lagras och behandlas inom EU.</p></div>
+      <div class="t rv" style="--d:80ms"><svg class="ti" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="14" cy="10" r="4"/><path d="M6 23c1-4 4-6 8-6s7 2 8 6"/></svg><h4>GDPR från grunden.</h4><p>Allt om en person går att ta fram och radera när någon begär det.</p></div>
+      <div class="t rv" style="--d:160ms"><svg class="ti" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 4v14M8.5 12.5 14 18l5.5-5.5M5 20v4h18v-4"/></svg><h4>Ta med er allt.</h4><p>Ni kan exportera alla era uppgifter, när ni vill.</p></div>
+      <div class="t rv" style="--d:240ms"><svg class="ti" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="12" width="16" height="11" rx="2.5"/><path d="M10 12V9a4 4 0 0 1 7.6-1.8"/></svg><h4>Inget fängelse.</h4><p>Tekniken bakom är öppen källkod. Om tio år finns era uppgifter kvar, hos oss eller hos någon annan.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 9. CLOSE -->
+<section class="close" id="kontakt">
+  <svg class="contours" data-seed="29" data-cx=".5" data-cy="1.95" data-count="19" data-step="44" data-tone="green" aria-hidden="true"></svg>
+  <div class="wrap" style="position:relative">
+    <h2 class="rv">Hur jobbar ni i dag?</h2>
+    <p class="rv" style="--d:100ms">Berätta på 30 minuter. Vi visar hur ert system skulle kunna se ut, och hur det ändras när ni gör det. Vi tar in några verksamheter i taget, så att varje system blir rätt.</p>
+    <a class="btn rv" style="--d:180ms" href="#" data-boka hidden>Boka ett samtal</a>
+    <span class="dev rv" style="--d:240ms">Är du utvecklare? <a href="#">Så fungerar tekniken bakom →</a></span>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="f-grid">
+      <div class="f-brand">
+        <a class="brand" href="#top"><svg width="30" height="30" style="color:var(--ink)"><use href="#mark"/></svg><span>Substrat</span></a>
+        <p class="tl">Byggt för att hålla. Gjort för att ändras.</p>
+        <p>Ett substrat är lagret allt annat vilar på, och det som saker växer i.</p>
+      </div>
+      <div><h5>Produkten</h5><ul><li><a href="#sa-gar-det-till">Så går det till</a></li><li><a href="#branscher">Branscher</a></li><li><a href="#trygghet">Trygghet</a></li></ul></div>
+      <div><h5>Företaget</h5><ul><li><a href="#">Om oss</a></li><li><a href="#kontakt">Kontakt</a></li></ul></div>
+      <div><h5>För utvecklare</h5><ul><li><a href="#">Tekniken bakom</a></li><li><a href="#">Boken</a></li></ul></div>
+    </div>
+    <div class="f-bottom"><span>© 2026 Substrat</span><span><b style="color:var(--ink)">Svenska</b> · <a href="/en/" hreflang="en">English</a></span></div>
+  </div>
+</footer>
+</div>
+<script src="/assets/site.js" defer></script>
+<script src="/assets/start.js" defer></script>
+</body>
+</html>

@@ -29,9 +29,9 @@ import { withPythonStoreEntry } from '@substrat-run/control-plane-api';
  */
 const TIMEOUT_MS = 60_000;
 
-const PACKAGE = fileURLToPath(new URL('../../../packages/store-entry-python/', import.meta.url));
+const PACKAGE = fileURLToPath(new URL('../../../packages/store-entry-python/', import.meta.url).href);
 const SCRIPT = 'substrat-store-counter-docs';
-const CACHE = fileURLToPath(new URL('../node_modules/.cache/store-entry-python/', import.meta.url));
+const CACHE = fileURLToPath(new URL('../node_modules/.cache/store-entry-python/', import.meta.url).href);
 
 /**
  * workerd, given no disk cache, downloads the Pyodide bundle (17 MB, from pyodide-capnp-bin.edgeworker.net)
@@ -138,37 +138,38 @@ describe.each([
     caller = await generateScopeStoreKeyPair();
     platform = await generateScopeStoreKeyPair();
     const driverRoot = join(PACKAGE, 'src');
-    const built = withPythonStoreEntry(
-      {
-        entry: 'driver_counter/store.py',
-        modules: filesUnder(join(driverRoot, 'driver_counter')).map((path) => ({
-          name: relative(driverRoot, path).replaceAll('\\', '/'),
-          content: readFileSync(path),
-        })),
-      },
-      { className: 'CounterStore', script: SCRIPT, callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] },
-    );
-    const modules = built.modules.map((module) => ({
-      type: module.contentType === 'text/x-python' ? ('PythonModule' as const) : ('ESModule' as const),
-      path: module.name,
-      contents: module.content,
-    }));
+    const release = {
+      entry: 'driver_counter/store.py',
+      modules: filesUnder(join(driverRoot, 'driver_counter')).map((path) => ({
+        name: relative(driverRoot, path).replaceAll('\\', '/'),
+        content: readFileSync(path),
+      })),
+    };
+    const options = { className: 'CounterStore', script: SCRIPT, callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] };
     const sdk = vendored ? sdkModules(await fetchedWheel()) : [];
-    const bindings = built.bindings as readonly { type: string; name: string; text?: string; class_name?: string }[];
-    persist = mkdtempSync(join(tmpdir(), 'store-fence-python-'));
-    start = () => new Miniflare({
-      workers: [{
-        name: 'store',
+    const worker = (name: string, built: ReturnType<typeof withPythonStoreEntry>) => {
+      const bindings = built.bindings as readonly { type: string; name: string; text?: string; class_name?: string }[];
+      return {
+        name,
         compatibilityDate: built.compatibilityDate,
         compatibilityFlags: built.compatibilityFlags,
-        modules: [...modules, ...sdk],
+        modules: [
+          ...built.modules.map((module) => ({
+            type: module.contentType === 'text/x-python' ? ('PythonModule' as const) : ('ESModule' as const),
+            path: module.name,
+            contents: module.content,
+          })),
+          ...sdk,
+        ],
         bindings: Object.fromEntries(bindings.filter((b) => b.type === 'plain_text').map((b) => [b.name, b.text!])),
         durableObjects: Object.fromEntries(
           bindings.filter((b) => b.type === 'durable_object_namespace').map((b) => [b.name, { className: b.class_name!, useSQLite: true }]),
         ),
-      }],
-      durableObjectsPersist: persist,
-    });
+      };
+    };
+    const workers = [worker('store', withPythonStoreEntry(release, options))];
+    persist = mkdtempSync(join(tmpdir(), 'store-fence-python-'));
+    start = () => new Miniflare({ workers, durableObjectsPersist: persist });
     mf = start();
     // The boot is setup: a runtime that cannot start fails here, not in whichever `it` asks first.
     await mf.ready;
@@ -183,16 +184,17 @@ describe.each([
   let serial = 0;
   const newObject = () => `tenant/docs/${vendored ? 'vendored' : 'runtime'}-${Date.now()}-${serial++}/GRAPH`;
 
-  async function signedCall(name: string, operation: string, aud: 'caller' | 'platform' = 'caller', actor?: ScopeStoreActor) {
-    const body = JSON.stringify({ operation, objectName: name });
+  async function signedCall(name: string, operation: string, aud: 'caller' | 'platform' = 'caller', actor?: ScopeStoreActor, input?: unknown) {
+    const body = JSON.stringify({ operation, objectName: name, ...(input === undefined ? {} : { input }) });
     const issued = await issueScopeStoreEnvelope({
       privateKey: aud === 'platform' ? platform.privateKey : caller.privateKey, aud, script: SCRIPT, name, op: operation, body,
-      ...(actor === undefined ? {} : { v: 2 as const, actor }),
+      actor: actor ?? (aud === 'platform' ? 'platform' : 'app'),
     });
     return { body, headers: { 'content-type': 'application/json', 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature } };
   }
   async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }) {
-    const response = await mf.dispatchFetch('http://store/invoke', { method: 'POST', headers: call.headers, body: call.body });
+    const init = { method: 'POST', headers: call.headers, body: call.body };
+    const response = await mf.dispatchFetch('http://store/invoke', init);
     const text = await response.text();
     return { status: response.status, text };
   }
@@ -234,7 +236,7 @@ describe.each([
     expect(await alarms(fenced)).toBe(0);
   });
 
-  it('hands the driver the signed actor of a version 2 call, and none for version 1 or from the caller', { timeout: TIMEOUT_MS }, async () => {
+  it('hands the driver the signed actor, and never one the caller sent', { timeout: TIMEOUT_MS }, async () => {
     const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
     const name = newObject();
     const plain = await signedCall(name, 'actor');
@@ -242,9 +244,31 @@ describe.each([
     expect([
       result(await deliver(await signedCall(name, 'actor', 'caller', 'app'))),
       result(await deliver(await signedCall(name, 'actor', 'caller', person))),
-      result(await ask(name, 'actor')),
       result(await deliver(smuggled)),
-    ]).toEqual(['app', person, null, null]);
+    ]).toEqual(['app', person, 'app']);
+  });
+
+  it('lets a driver tie a session to the actor on first use, and refuse another actor on it (K-67)', { timeout: TIMEOUT_MS }, async () => {
+    const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'6e'.repeat(32)}` as const;
+    const name = newObject();
+    const session = async (id: string, actor?: ScopeStoreActor): Promise<unknown> => {
+      const answer = await deliver(await signedCall(name, 'session', 'caller', actor, { session: id }));
+      const parsed = JSON.parse(answer.text) as { result?: unknown; error?: { code: string } };
+      return answer.status === 200 ? parsed.result : `${answer.status} ${parsed.error?.code}`;
+    };
+    expect([
+      await session('k67-person', person),
+      await session('k67-person', person),
+      await session('k67-person', other),
+      await session('k67-person', 'app'),
+      await session('k67-app', 'app'),
+      await session('k67-app', person),
+    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', 'bind', '403 session.other_actor']);
+    // A platform erasure naming the person's actor drops the session bound to it, and no other (K-67).
+    const erased = await deliver(await signedCall(name, 'substrat.erase', 'platform', undefined, { subjectId: 'subject-1', actors: [person] }));
+    expect((result(erased) as { erased: number }).erased).toBe(1);
+    expect([await session('k67-person', other), await session('k67-app', other)]).toEqual(['bind', '403 session.other_actor']);
   });
 
   // Last in this block: it restarts the runtime the others share.

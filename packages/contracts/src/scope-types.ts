@@ -36,8 +36,15 @@ const STORE_BINDING = /^[A-Z][A-Z0-9_]*$/;
  * - `parent`: through its parent's door (#2995): host code of the parent's app calls into the child,
  *   between two transactions, as the person it acts for. A scope with a parent whose type does not
  *   accept `direct` refuses every direct request.
+ * - `app`: through its parent's door, as the app itself rather than a person (K-64, the owner's
+ *   decision of 2026-12-08 on #2995): host code of the parent acts in the child through a module's
+ *   system door, and every check is that module's own `system:` grants in the child. Off unless
+ *   declared, so no default includes it.
  */
-export type ScopeTypeAccess = 'direct' | 'parent';
+export type ScopeTypeAccess = 'direct' | 'parent' | 'app';
+
+/** Every {@link ScopeTypeAccess}, in the order a reader lists them. */
+export const SCOPE_TYPE_ACCESSES: readonly ScopeTypeAccess[] = ['direct', 'parent', 'app'];
 
 /** One scope type, as a vertical writes it. */
 export interface ScopeTypeDeclaration {
@@ -56,6 +63,12 @@ export interface ScopeTypeDeclaration {
    * The home type has no parent, so it cannot declare `parent`.
    */
   readonly accepts?: readonly ScopeTypeAccess[];
+  /**
+   * #3962: the role the platform seats a scope's owner in on a scope of this type, at provisioning
+   * and at the owner hand-over. One of this type's {@link roles}. Absent: the app's one owner role
+   * (`ownerRoleKey`), which a host seats only where this type holds it.
+   */
+  readonly ownerRole?: string;
 }
 
 /** A type as every reader sees it: defaults applied, lists sorted, nothing optional. */
@@ -71,6 +84,8 @@ export interface ScopeType {
   readonly stores: readonly string[] | null;
   readonly children: readonly string[];
   readonly accepts: readonly ScopeTypeAccess[];
+  /** #3962: the declared owner role, or `null` for the app's one owner role (`ownerRoleKey`). */
+  readonly ownerRole: string | null;
   /** True for the one type a vertical that declares none is given. */
   readonly implicit: boolean;
 }
@@ -100,6 +115,7 @@ export function scopeTypesOf(surface: ScopeTypeSurface): ScopeType[] {
         stores: null,
         children: [],
         accepts: ['direct'],
+        ownerRole: null,
         implicit: true,
       },
     ];
@@ -114,6 +130,7 @@ export function scopeTypesOf(surface: ScopeTypeSurface): ScopeType[] {
       stores: sorted(t.stores ?? []),
       children: sorted(t.children ?? []),
       accepts: sorted(t.accepts ?? (t.name === HOME_SCOPE_TYPE ? ['direct'] : ['parent'])) as ScopeTypeAccess[],
+      ownerRole: t.ownerRole ?? null,
       implicit: false,
     }))
     .sort((a, b) => (a.name === HOME_SCOPE_TYPE ? -1 : b.name === HOME_SCOPE_TYPE ? 1 : a.name.localeCompare(b.name)));
@@ -135,10 +152,11 @@ export function scopeTypeNamed(types: readonly ScopeType[], name: string): Scope
  *   seated, while every reader of the surface still counts it.
  * - A role holds only keys the modules of each type it is in declare. A key no module of the scope
  *   declares is a grant to nothing there.
- * - No type names the home type as a child, and the home type does not accept `parent`: it has no
- *   parent. Every other type is a child of some type, or nothing could ever provision it.
+ * - No type names the home type as a child, and the home type does not accept `parent` or `app`: it
+ *   has no parent. Every other type is a child of some type, or nothing could ever provision it.
  * - A child type declares no children (#2995): children are one level deep.
- * - A type is reached somehow: `accepts` is not empty, and names `direct` or `parent` only.
+ * - A type is reached somehow: `accepts` is not empty, and names `direct`, `parent` or `app` only.
+ * - A type's `ownerRole` (#3962) is one of its own roles: the owner is seated in a role the type holds.
  */
 export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
   const declared = surface.scopeTypes;
@@ -164,7 +182,7 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     names.add(t.name);
   }
   if (!names.has(HOME_SCOPE_TYPE)) {
-    out.push(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every vertical has one`);
+    out.push(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every app has one`);
   }
 
   const inSomeType = { modules: new Set<string>(), roles: new Set<string>() };
@@ -188,7 +206,7 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     for (const id of t.modules) {
       const own = moduleKeys.get(id);
       if (!own) {
-        out.push(`${where} names module '${id}', which this vertical does not declare in modules`);
+        out.push(`${where} names module '${id}', which this app does not declare in modules`);
         continue;
       }
       inSomeType.modules.add(id);
@@ -197,7 +215,7 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     for (const key of t.roles ?? []) {
       const role = roles.get(key);
       if (!role) {
-        out.push(`${where} names role '${key}', which this vertical does not declare in roles`);
+        out.push(`${where} names role '${key}', which this app does not declare in roles`);
         continue;
       }
       inSomeType.roles.add(key);
@@ -226,10 +244,17 @@ export function scopeTypeOffences(surface: ScopeTypeSurface): string[] {
     const accepts = t.accepts ?? (t.name === HOME_SCOPE_TYPE ? ['direct'] : ['parent']);
     if (accepts.length === 0) out.push(`${where} accepts nothing, so no request could reach it`);
     for (const a of accepts) {
-      if (a !== 'direct' && a !== 'parent') out.push(`${where} accepts '${String(a)}': a type accepts 'direct', 'parent' or both`);
+      if (!SCOPE_TYPE_ACCESSES.includes(a)) out.push(`${where} accepts '${String(a)}': a type accepts 'direct', 'parent', 'app' or several`);
     }
-    if (t.name === HOME_SCOPE_TYPE && accepts.includes('parent')) {
-      out.push(`scope type '${HOME_SCOPE_TYPE}' accepts 'parent', but the home type has no parent`);
+    for (const throughParent of ['parent', 'app'] as const) {
+      if (t.name === HOME_SCOPE_TYPE && accepts.includes(throughParent)) {
+        out.push(`scope type '${HOME_SCOPE_TYPE}' accepts '${throughParent}', but the home type has no parent`);
+      }
+    }
+    if (t.ownerRole !== undefined && !(t.roles ?? []).includes(t.ownerRole)) {
+      out.push(
+        `${where} seats its owner in role '${t.ownerRole}', which it does not hold. Name the owner role in the type's roles`,
+      );
     }
   }
   for (const t of declared) {
@@ -271,6 +296,8 @@ export interface RegistryScopeTypeLike {
   readonly stores: readonly string[];
   readonly children: readonly string[];
   readonly accepts: readonly string[];
+  /** #3962: absent when the type declares none, so a registry from before it reads the same. */
+  readonly ownerRole?: string;
 }
 
 /**
@@ -292,6 +319,11 @@ export interface ScopeTypeChange {
   removedChildren: string[];
   addedAccepts: string[];
   removedAccepts: string[];
+  /**
+   * #3962: the role its owner is seated in, when that moved. `null` on a side is the app's one owner
+   * role (`ownerRoleKey`), which the registry does not carry.
+   */
+  ownerRole?: { from: string | null; to: string | null };
 }
 
 const missingFrom = (from: readonly string[] | undefined, to: readonly string[] | undefined): string[] => {
@@ -325,7 +357,13 @@ export function scopeTypeChanges(
       addedAccepts: missingFrom(b?.accepts, a?.accepts),
       removedAccepts: missingFrom(a?.accepts, b?.accepts),
     };
-    const moved = Object.entries(change).some(([k, v]) => k !== 'name' && (Array.isArray(v) ? v.length > 0 : v === true));
+    // #3962: a new type names the owner role it declares; a gone one goes with its own.
+    const fromOwner = b?.ownerRole ?? null;
+    const toOwner = a?.ownerRole ?? null;
+    if (a && fromOwner !== toOwner) change.ownerRole = { from: fromOwner, to: toOwner };
+    const moved = Object.entries(change).some(
+      ([k, v]) => k !== 'name' && (Array.isArray(v) ? v.length > 0 : v === true || (typeof v === 'object' && v !== null)),
+    );
     if (moved) out.push(change);
   }
   return out;
@@ -346,6 +384,12 @@ export function scopeTypeNote(c: ScopeTypeChange): string {
     ...(c.removedChildren.length ? [`may no longer hold ${list(c.removedChildren)}`] : []),
     ...(c.addedAccepts.length ? [`is reached ${list(c.addedAccepts)}`] : []),
     ...(c.removedAccepts.length ? [`is no longer reached ${list(c.removedAccepts)}`] : []),
+    ...(c.ownerRole
+      ? [
+          `seats its owner in ${c.ownerRole.to ?? "the app's owner role"}` +
+            (c.isNew ? '' : ` (was ${c.ownerRole.from ?? "the app's owner role"})`),
+        ]
+      : []),
   ];
   return `${c.isNew ? 'new scope type' : 'scope type'} '${c.name}': ${parts.join('; ')}`;
 }

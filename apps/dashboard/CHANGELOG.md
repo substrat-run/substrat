@@ -1,5 +1,676 @@
 # @substrat-run/dashboard
 
+## 0.54.5
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/control-plane-api@0.267.0
+  - @substrat-run/adapter-cloudflare@0.267.0
+  - @substrat-run/kernel@0.267.0
+  - @substrat-run/vertical-host@0.267.0
+
+## 0.54.4
+
+### Patch Changes
+
+- Updated dependencies [652548f]
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8631549]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/adapter-cloudflare@0.266.0
+  - @substrat-run/control-plane-api@0.266.0
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+  - @substrat-run/vertical-host@0.266.0
+
+## 0.54.3
+
+### Patch Changes
+
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [69b75a8]
+- Updated dependencies [959171b]
+- Updated dependencies [eba64a9]
+- Updated dependencies [b013781]
+- Updated dependencies [fec2fdf]
+- Updated dependencies [d6160e2]
+- Updated dependencies [2969d4f]
+- Updated dependencies [0cc25c6]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/adapter-cloudflare@0.265.0
+  - @substrat-run/control-plane-api@0.265.0
+  - @substrat-run/contracts@0.259.0
+  - @substrat-run/vertical-host@0.265.0
+
+## 0.54.2
+
+### Patch Changes
+
+- 09196b0: The GitHub App webhook routes `push` and `check_run` deliveries to the push and rerun boundaries, behind `GITHUB_PUSH_BUILDS`, which is off. Nothing changes while it is off.
+- Updated dependencies [06cd0d2]
+- Updated dependencies [23d3fd9]
+- Updated dependencies [7af9a6c]
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [6b4d98f]
+- Updated dependencies [1d8617a]
+- Updated dependencies [72e41d4]
+- Updated dependencies [3b24792]
+- Updated dependencies [142f702]
+- Updated dependencies [4f0820d]
+- Updated dependencies [381f576]
+- Updated dependencies [fd6e7a2]
+  - @substrat-run/control-plane-api@0.264.0
+  - @substrat-run/adapter-cloudflare@0.264.0
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/vertical-host@0.264.0
+  - @substrat-run/contracts@0.258.0
+
+## 0.54.1
+
+### Patch Changes
+
+- ca6e8bf: An app's failures page says how many of its mails are waiting for tomorrow's platform mail quota.
+- 8865683: The dashboard deploys again: its startup was over Cloudflare's CPU limit, and now takes about half the CPU it did. Its schemas are built with zod 4.6, which builds each one in a third of the time, and the bundle carries one copy of zod instead of two.
+- 68e95a6: The permission registry carries the contracts an app offers, so an offer gaining an operation or a key moves the permission digest and a promote asks before an app bound for the contract may do more. The promote diff, in the dashboard, the console and `substrat promote`, names each change.
+- 49ab03a: D-94: archiving a plugin built for a scope turns its sign-in client off at the tenant's auth-servers, and restoring it turns it on again. `PATCH /internal/managed-client` pauses and resumes a client the platform registered: paused, it signs nobody in, its tokens are gone and no account page lists the app. The archive happens first; when an auth-server cannot be told the route answers 502, and the same request repeated finishes it.
+- Updated dependencies [e9227d4]
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [b7f9408]
+- Updated dependencies [87aaf44]
+- Updated dependencies [3e69f72]
+- Updated dependencies [22d1df9]
+- Updated dependencies [882e9e1]
+- Updated dependencies [1b7ac14]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [7671d2c]
+- Updated dependencies [4ec7854]
+- Updated dependencies [6114b0b]
+- Updated dependencies [817a1f5]
+- Updated dependencies [fe62bde]
+- Updated dependencies [f370abb]
+- Updated dependencies [5e57633]
+- Updated dependencies [49ab03a]
+- Updated dependencies [e4bda66]
+  - @substrat-run/control-plane-api@0.263.0
+  - @substrat-run/contracts@0.257.0
+  - @substrat-run/kernel@0.263.0
+  - @substrat-run/adapter-cloudflare@0.263.0
+  - @substrat-run/vertical-host@0.263.0
+
+## 0.54.0
+
+### Minor Changes
+
+- 244f40a: The Apps list shows a plugin that one of the team's people installed from the studio (D-94), so the team can open, disable and delete it like any other app.
+
+  The team's owner sees, above the Apps list, the plugins built in the studio that need an entitlement the team does not have, and allows them there. Nothing is installed by it.
+
+### Patch Changes
+
+- 244f40a: D-94: a person an app lets build for a scope confirms the install of a plugin built for it (`studioInstallFor`, `ControlPlaneClient.studioInstall`). The app is asked again on every call. The confirmation names the digests of the version's install review and of the promote review over the version it replaces, and the entitlement keys the plugin needs that the tenant does not hold, and anything else answers the review again. It adds the plugin's own name and none of those: an install that needs one the tenant lacks is refused until the workspace's owner adds it. The own name counts as one of them when an engine, or another app the tenant can install or runs, goes by it (`ownNameEntitlement`). A plugin the tenant suspended or archived is refused until the tenant turns it on or installs it again. Each step is a request to the control plane's own route as the tenant holding the scope, and each install is written to that tenant's admin log first (`confirmStudioInstall`).
+- Updated dependencies [aeb700e]
+- Updated dependencies [dc3b321]
+- Updated dependencies [99199b7]
+- Updated dependencies [7fbd5f8]
+- Updated dependencies [8be7d9e]
+- Updated dependencies [244f40a]
+- Updated dependencies [244f40a]
+- Updated dependencies [028d439]
+- Updated dependencies [7aee94d]
+- Updated dependencies [e9d0590]
+  - @substrat-run/kernel@0.262.0
+  - @substrat-run/adapter-cloudflare@0.262.0
+  - @substrat-run/vertical-host@0.262.0
+  - @substrat-run/contracts@0.256.0
+  - @substrat-run/control-plane-api@0.262.0
+  - @substrat-run/control-plane-client@0.19.0
+
+## 0.53.1
+
+### Patch Changes
+
+- a595ebf: Billing says that usage over the free allowance is charged monthly to the card on file, from January 2027, and that nothing before that is charged.
+- afc7cbe: The mail about paused apps says they resume within about five minutes of a card being added, which is how long a route change can take.
+- 75c84cd: D-84 as D-94 amends it: a peer binding made for a contract may name a child scope of the target app, while the child's parent is a live install, and a peer call then reaches that child. A call by name and a binding made for no contract never do. `contractBindingPlan` offers a child scope as a host to a plugin alone, and archiving a parent is refused while an install is bound to one of its children. A plugin that takes its people from an app is refused a child scope of that app as its host, since the app answers for its people in its home scope only. The dashboard's install form offers the home scope alone, so adding a child scope changes no install.
+- 0d4a0b7: Deployments, releases, go-live history and previews stay current while the page is open: a push or a promotion made elsewhere shows within half a minute, without a reload. Failed deploys are looked up every five minutes.
+- b2e6275: A named environment's connector calls can be answered from its recordings instead of the provider (D-93): `substrat environment effects <name> recorded-connections`. Nothing is sent, and a request with no recorded answer is refused. Off until the control plane switches it on.
+- 29a4cf1: The dashboard shows an installed plugin under the app it is bound to, in the app list and on both apps' pages. The control plane answers a tenant's plugins with their hosts (`GET /tenants/:tenantId/plugin-hosts`).
+- 2eedf53: D-94: reaping a scope deletes the studio workspace kept for the people its app let build there: the source and its repositories, the sandboxes and the chats. It is the last step before the directory ends the scope, after the scope can no longer be restored. While a turn or a build runs in the workspace, or the studio cannot be reached, the reap is refused before it backs up or wipes anything. A scope nobody was ever let in to build for has no workspace, and is reaped without asking the studio. A reap asked again with a backup after an earlier try was cut short still takes no second one, and its refusal now names the backup the earlier try stored. The dashboard's Delete and Retire then finish with that backup instead of failing.
+- a595ebf: The texts about a team with no card say that running apps serve up to the limit, and that paused apps resume within about five minutes of a card being added.
+- Updated dependencies [59da625]
+- Updated dependencies [1bf98cb]
+- Updated dependencies [75c84cd]
+- Updated dependencies [139c10c]
+- Updated dependencies [38662bd]
+- Updated dependencies [b2e6275]
+- Updated dependencies [7b4f0dc]
+- Updated dependencies [22a9c68]
+- Updated dependencies [7e21262]
+- Updated dependencies [b2e6275]
+- Updated dependencies [dedb9ef]
+- Updated dependencies [b2e6275]
+- Updated dependencies [bd96d2b]
+- Updated dependencies [d34a5e0]
+- Updated dependencies [2929c27]
+- Updated dependencies [35d913f]
+- Updated dependencies [3b74595]
+- Updated dependencies [975c855]
+- Updated dependencies [2224604]
+- Updated dependencies [91068a5]
+- Updated dependencies [b18c31a]
+- Updated dependencies [7176ba5]
+- Updated dependencies [29a4cf1]
+- Updated dependencies [47e9645]
+- Updated dependencies [c383787]
+- Updated dependencies [95b850d]
+- Updated dependencies [7124849]
+- Updated dependencies [2eedf53]
+- Updated dependencies [a595ebf]
+- Updated dependencies [7b57e9a]
+- Updated dependencies [7885317]
+- Updated dependencies [bd96d2b]
+  - @substrat-run/kernel@0.261.0
+  - @substrat-run/adapter-cloudflare@0.261.0
+  - @substrat-run/control-plane-api@0.261.0
+  - @substrat-run/contracts@0.255.0
+  - @substrat-run/control-plane-client@0.18.0
+  - @substrat-run/vertical-host@0.261.0
+
+## 0.53.0
+
+### Minor Changes
+
+- 5e7e2de: An install binds its app's contract uses as its last step, with the person's choice of host or install where several fit, and an install whose binding would be refused is refused before anything is made. The binding route answers an install that uses no contract without reading the team's other installs, and exports its answer type and the binding decision. Where the app also takes its people from the app its contracts bind to, the two choices are one (`oneInstallChoice`): either answers the other, and two installs of that app are refused before anything is made.
+
+  A peer binding is one row per app, whichever of a workspace app's two names it carries. Every write names it by the new kernel rule `peerBindingName` (the name the caller's running version declares in `calls`, else the registered one); `resolvePeerInstance`, the router's peer read and `peerBinding` find it under either name (`peerBindingFor`), so an install bound under the registered name is the one a call by the bare name reaches; and `setPeerBinding` takes a row the caller holds for the app under its other name along (`peerBindingWrite`). `peerBinding` answers the row's own name. A name that already means another app, by a row or by a live app registered as exactly it, is never taken for this one, unless a person picks by that name. `setPeerBinding` refuses a child scope as a target, as every call does, and no contract binding offers one.
+
+- 078e83e: The install form asks which install a plugin runs against, or which install each contract use binds to, when several of the team's installs could serve, and says before anything is filled in why an app cannot be installed in the team yet. A plugin whose host is also where its people come from is asked once. The peers panel shows a binding whose install was archived as unavailable also where the row carries the app's other name, instead of showing another install.
+- 38d1f87: A named environment holds secret settings of its own (D-83, #3530). A setting the version it serves declares secret is given with `substrat environment set <name> <KEY>`, which asks for the value without echo or reads it from stdin, or on the environment's Settings tab. It is sealed before it is stored, listed by name only and never shown again, and delivered to the environment at once and on every serve; production's secrets are never carried. `KEY=value` is refused for a secret key and stores nothing. `HostAdmin.setEnvironmentSecret` and `openEnvironmentSecrets` are new, `setEnvironmentSetting` answers `hadSecret`, and an environment lists `secrets`. One new directory table, `environment_secrets`, empty until a secret is set.
+
+### Patch Changes
+
+- 3a3110e: A reap refused for its backup names a `reason` (`backup_empty`, `kept_copy` or `backup_failed`). The dashboard's app delete then says the app is offline, why its data is kept, and whom to contact, also when it is deleted a second time.
+- 21ae836: Opening a connection's scope or attachments, its sealing keys, a rotation and a revoke can name the connection's tenant, and the platform's callers do. The hosted directory refuses a call that names another tenant (K-68).
+- 7aad3ed: `DELETE /tenants/:t/connections/:id/bindings/:scope` and `substrat connection unbind` take one app off a shared connection, leaving the connection and its other apps.
+- ea673f2: Retrying a failed install asks the same choices as installing it, where its people come from and which install its contracts bind to, and a retry that cannot be bound is refused while the failed app is still there to retry. Resuming a stuck install asks the contract choice too.
+- 54e7cb4: D-88's serving ceiling, off unless `BILLING_SERVING_CEILING=on`: when a team with no card on file writes usage, its month is checked against the ceiling (`BILLING_SERVING_CEILING_USD`, default 50), at most once per 15 minutes. Past 80% a warning notice is recorded once a month, and at the ceiling every tenant its payer pays for is held until the month turns and a stop notice is recorded; each notice goes to the control plane's `servingNotify` option, which the control plane wires to the dashboard's new `BillingNotices` entrypoint (a service binding, `BILLING_NOTICES`). The dashboard mails the team's active owners from its own roster, so no owner address enters the control plane; without the binding a notice is recorded and logged as unsent. A card, a staff clear (`POST /tenants/:tenantId/billing/serving-hold/clear`) or the month's turn ends the hold. Billing shows the ceiling and the hold, and the cost rollup takes an `onRecorded` hook.
+- 3b04a30: The team limit reads a team's card from the control plane, so adding a card lets its owner create another team.
+- Updated dependencies [cd15762]
+- Updated dependencies [1240470]
+- Updated dependencies [f666521]
+- Updated dependencies [f633fe3]
+- Updated dependencies [393f0b7]
+- Updated dependencies [a325431]
+- Updated dependencies [964b962]
+- Updated dependencies [841b22d]
+- Updated dependencies [ee65aed]
+- Updated dependencies [6a3ead3]
+- Updated dependencies [5e7e2de]
+- Updated dependencies [80065ec]
+- Updated dependencies [5a8a1cb]
+- Updated dependencies [80065ec]
+- Updated dependencies [b5437b5]
+- Updated dependencies [3a3110e]
+- Updated dependencies [8c78b04]
+- Updated dependencies [831784f]
+- Updated dependencies [964b962]
+- Updated dependencies [99644ce]
+- Updated dependencies [38d1f87]
+- Updated dependencies [79ac887]
+- Updated dependencies [98c2d06]
+- Updated dependencies [a972a9d]
+- Updated dependencies [cd15762]
+- Updated dependencies [1159002]
+- Updated dependencies [ce2b854]
+- Updated dependencies [847ae35]
+- Updated dependencies [21ae836]
+- Updated dependencies [195d1ac]
+- Updated dependencies [415223a]
+- Updated dependencies [676c789]
+- Updated dependencies [dfd0f83]
+- Updated dependencies [d02dea8]
+- Updated dependencies [56e2624]
+- Updated dependencies [ca65733]
+- Updated dependencies [964b962]
+- Updated dependencies [b5437b5]
+- Updated dependencies [b5437b5]
+- Updated dependencies [c334e0d]
+- Updated dependencies [009a25d]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [5887016]
+- Updated dependencies [973c160]
+- Updated dependencies [34680c0]
+- Updated dependencies [f9fe0b4]
+- Updated dependencies [ca86112]
+- Updated dependencies [1159002]
+- Updated dependencies [7aad3ed]
+- Updated dependencies [1aec389]
+- Updated dependencies [b5437b5]
+- Updated dependencies [964b962]
+- Updated dependencies [00060eb]
+- Updated dependencies [b5437b5]
+- Updated dependencies [dbc41d1]
+- Updated dependencies [e793a5b]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [54e7cb4]
+- Updated dependencies [9c1ea2b]
+- Updated dependencies [ee65aed]
+- Updated dependencies [2d3255b]
+- Updated dependencies [a0a232a]
+- Updated dependencies [a6510fd]
+  - @substrat-run/contracts@0.254.0
+  - @substrat-run/control-plane-api@0.260.0
+  - @substrat-run/kernel@0.260.0
+  - @substrat-run/adapter-cloudflare@0.260.0
+  - @substrat-run/vertical-host@0.260.0
+  - @substrat-run/control-plane-client@0.17.0
+
+## 0.52.11
+
+### Patch Changes
+
+- de7f52f: An install binds each contract its app uses to a live install that offers it, as its peer binding for that install's app (`POST /tenants/:tenantId/scopes/:scopeId/contract-bindings`), refusing what the plan refuses, two installs of one app, and a different choice than a binding already held. Archiving an install a contract binding names is refused, through the archive route and through an app's own archive request, and so is moving it onto another app. `GET /tenants/:tenantId/scopes/:scopeId/bound-installs` answers that refusal before anything is removed: the dashboard's Delete reads it first, and Retire, there and in the console, archives before it releases a hostname. Deleting an organization clears the bindings between apps that hold each other, so none of them keeps serving, and logs one it could not take down.
+- 2e675d8: The dashboard binds its own directory's read-model namespace, inert until `LOGIN_TEAMS_FROM_KV` is on, and deploys through the resolved wrangler config.
+- Updated dependencies [be34991]
+- Updated dependencies [de7f52f]
+- Updated dependencies [49ca6ab]
+- Updated dependencies [7be92d2]
+- Updated dependencies [6791e31]
+- Updated dependencies [eb0693a]
+- Updated dependencies [a284763]
+- Updated dependencies [3b54b18]
+- Updated dependencies [ab0c3aa]
+- Updated dependencies [3c42929]
+- Updated dependencies [50072ee]
+- Updated dependencies [6ce4608]
+- Updated dependencies [7f9e0ac]
+- Updated dependencies [88d77e5]
+- Updated dependencies [16bd071]
+- Updated dependencies [e326f84]
+- Updated dependencies [6e36215]
+  - @substrat-run/contracts@0.253.0
+  - @substrat-run/vertical-host@0.259.0
+  - @substrat-run/control-plane-api@0.259.0
+  - @substrat-run/kernel@0.259.0
+  - @substrat-run/adapter-cloudflare@0.259.0
+  - @substrat-run/control-plane-client@0.16.0
+
+## 0.52.10
+
+### Patch Changes
+
+- 79dbc68: The team switcher can read a login's teams from the directory's published read model (`LOGIN_TEAMS_FROM_KV`, off), confirming the team it lands in with that tenant's own reads.
+- Updated dependencies [6bc5f69]
+- Updated dependencies [d6cd8c2]
+- Updated dependencies [586b68e]
+- Updated dependencies [9b4fb38]
+- Updated dependencies [95ead02]
+- Updated dependencies [b423028]
+- Updated dependencies [84d0fe2]
+- Updated dependencies [19905f2]
+- Updated dependencies [de3d6a1]
+- Updated dependencies [6c06d47]
+- Updated dependencies [d89bf7f]
+- Updated dependencies [bc9631f]
+- Updated dependencies [5b27b96]
+- Updated dependencies [7746a8f]
+- Updated dependencies [1e7d581]
+- Updated dependencies [f64d399]
+  - @substrat-run/control-plane-api@0.258.0
+  - @substrat-run/kernel@0.258.0
+  - @substrat-run/adapter-cloudflare@0.258.0
+  - @substrat-run/contracts@0.252.0
+  - @substrat-run/vertical-host@0.258.0
+  - @substrat-run/control-plane-client@0.15.0
+
+## 0.52.9
+
+### Patch Changes
+
+- 00afcf5: K-69: a team's platform usage breaks each app's fixed-cadence rows out of its rows written and read as a "scheduled wakes" line (`scheduledWakes`, `scheduledWakesCounted`), priced as the rows it came from, so the total is the same; the dashboard's usage view shows it.
+- Updated dependencies [f44afc9]
+- Updated dependencies [89b0727]
+- Updated dependencies [22ca6c0]
+- Updated dependencies [00afcf5]
+- Updated dependencies [8d5c776]
+- Updated dependencies [cb9640e]
+- Updated dependencies [58b091d]
+  - @substrat-run/contracts@0.251.0
+  - @substrat-run/kernel@0.257.0
+  - @substrat-run/adapter-cloudflare@0.257.0
+  - @substrat-run/control-plane-api@0.257.0
+  - @substrat-run/vertical-host@0.257.0
+
+## 0.52.8
+
+### Patch Changes
+
+- f193c5f: Add a card in Billing (D-88): an owner or admin opens Stripe's page that saves a card for the team, and the portal where it is replaced or removed, through the platform billing app's own Stripe connection. On the way back the card is read from Stripe at once. Behind `BILLING_CARD=on` with `BILLING_APP`, off by default. Nothing is charged yet.
+- 63e6f29: A second team needs a card (D-88): a person who already owns a team is refused another until a team they own has a card on file, with a message telling them to add one in Billing. Each team keeps its own free allowance. Behind `BILLING_TEAM_LIMIT=on`, off by default.
+- Updated dependencies [f193c5f]
+- Updated dependencies [131b38d]
+- Updated dependencies [c354da5]
+- Updated dependencies [a0dce40]
+- Updated dependencies [7a8debb]
+- Updated dependencies [b1e5c87]
+- Updated dependencies [c4617cb]
+- Updated dependencies [7307a8e]
+- Updated dependencies [08d3799]
+- Updated dependencies [2896605]
+- Updated dependencies [91b625f]
+- Updated dependencies [60e2c97]
+- Updated dependencies [f6146e5]
+- Updated dependencies [352e3b1]
+- Updated dependencies [0215242]
+- Updated dependencies [53ce91b]
+- Updated dependencies [5c65b13]
+  - @substrat-run/control-plane-api@0.256.0
+  - @substrat-run/adapter-cloudflare@0.256.0
+  - @substrat-run/contracts@0.250.0
+  - @substrat-run/kernel@0.256.0
+  - @substrat-run/vertical-host@0.256.0
+
+## 0.52.7
+
+### Patch Changes
+
+- 3d0fd7a: A team's free allowance (D-88): Billing shows this month's usage at the platform's price against 5 USD free, with what is left or over. The control plane answers it at `GET /tenants/:tenantId/billing/allowance`, behind `BILLING_ALLOWANCE=on`. Nothing is charged yet.
+- Updated dependencies [3d0fd7a]
+- Updated dependencies [7849297]
+- Updated dependencies [1ac9295]
+- Updated dependencies [3a30ce0]
+- Updated dependencies [618cc9b]
+- Updated dependencies [a7444b8]
+- Updated dependencies [677cd85]
+- Updated dependencies [129bd24]
+- Updated dependencies [67748af]
+- Updated dependencies [0e7930c]
+- Updated dependencies [e077e27]
+- Updated dependencies [598be9e]
+- Updated dependencies [54e9ba1]
+- Updated dependencies [fafebb0]
+- Updated dependencies [85d9a95]
+- Updated dependencies [bdd1d5c]
+- Updated dependencies [9ec8648]
+- Updated dependencies [252161a]
+- Updated dependencies [d040d6a]
+- Updated dependencies [c58a2ee]
+- Updated dependencies [f7cdcd4]
+- Updated dependencies [e6ec6c9]
+- Updated dependencies [780e97f]
+  - @substrat-run/contracts@0.249.0
+  - @substrat-run/control-plane-api@0.255.0
+  - @substrat-run/connector-fortnox@0.16.0
+  - @substrat-run/kernel@0.255.0
+  - @substrat-run/adapter-cloudflare@0.255.0
+  - @substrat-run/vertical-host@0.255.0
+
+## 0.52.6
+
+### Patch Changes
+
+- b99c320: An environment's Settings tab keeps every saved value when it is closed and opened again while a save is still in flight: a later save no longer hides an earlier one. Production's value beside a setting falls back to its declared default, **Follow production** says the running app keeps the value until another delivery replaces it, which a serve does only for a key carried from production, and each input is named after its setting for screen readers. A control plane that cannot be reached is answered with a 502 on the routes that relay its refusals, instead of failing to answer at all.
+- 3e7d269: Installing an app that takes its people from another app of the team (K-63) now lets the person choose which install of that app it takes them from, when the team has several. `POST /tenants/:t/scopes/:s/people-master` takes an optional `{ "targetScopeId" }` naming the chosen install, binds it when it is a live install of the master in the tenant, and refuses it with `409` otherwise; a binding already held is still never replaced. The dashboard's install form asks **People from** when there is a choice to make, and a resume of an install that stopped part-way asks again.
+- Updated dependencies [e2ba156]
+- Updated dependencies [e10c654]
+- Updated dependencies [2fd5b6f]
+- Updated dependencies [3e7d269]
+  - @substrat-run/control-plane-api@0.254.0
+  - @substrat-run/kernel@0.254.0
+  - @substrat-run/adapter-cloudflare@0.254.0
+  - @substrat-run/contracts@0.248.0
+  - @substrat-run/vertical-host@0.254.0
+
+## 0.52.5
+
+### Patch Changes
+
+- 2af1c05: Installing an app that takes its people from another app of the team (K-63) binds it to the team's install of that app. The control plane's new `POST /tenants/:t/scopes/:s/people-master` reads the running version's `people` master and, when the team has exactly one live install of it, records it as the app's peer binding for the master, so the person question keeps reaching that install after a second one is added, and refuses rather than moving to another when it goes away. No install, several, or a binding already held writes nothing, and the answer (`peopleMasterBinding` in contracts) says which. The dashboard's install and resume end with a **Bind where its people come from** step that calls it, and an unbound app still installs.
+- 22cdca9: A named environment's Settings tab sets its own settings (D-83, #3530): each declared setting it can hold is listed with production's value beside it, **Save** gives the environment its own value and **Follow production** stops it. Secrets and model settings stay production's.
+- af3f2f3: Production is only ever offered a release. A version with a semver prerelease part (`0.23.1-pr-1048.2` from a PR preview, `-test.<run>` from the test environment) is a preview or test build. The dashboard's "Waiting for production" card, an app's Deployments tab, the console's promote dialog, `substrat status` and `substrat promote --review-only` no longer offer one, or default to one, as the next production version. A promote still warns about a schema change from a prerelease it crosses. New in contracts: `isPrereleaseVersion`.
+- 45d9179: A team owner can turn building on push on or off for a repository the team linked (`POST /api/teams/:teamId/github/push-builds`, D-66): the consent names the branch and is stored with the repository's link, which setup keeps when it runs again. Stored only; nothing starts a build from a push yet.
+- Updated dependencies [584f3c4]
+- Updated dependencies [2af1c05]
+- Updated dependencies [2b7a4dc]
+- Updated dependencies [2d3a825]
+- Updated dependencies [5b670f6]
+- Updated dependencies [5451fcd]
+- Updated dependencies [af3f2f3]
+- Updated dependencies [c223c24]
+- Updated dependencies [1637dc4]
+  - @substrat-run/control-plane-api@0.253.0
+  - @substrat-run/contracts@0.247.0
+  - @substrat-run/kernel@0.253.0
+  - @substrat-run/adapter-cloudflare@0.253.0
+  - @substrat-run/vertical-host@0.253.0
+
+## 0.52.4
+
+### Patch Changes
+
+- Updated dependencies [d504f6a]
+  - @substrat-run/contracts@0.246.0
+
+## 0.52.3
+
+### Patch Changes
+
+- Updated dependencies [5054c19]
+- Updated dependencies [353ad2b]
+  - @substrat-run/contracts@0.245.0
+  - @substrat-run/control-plane-api@0.252.0
+  - @substrat-run/kernel@0.252.0
+  - @substrat-run/adapter-cloudflare@0.252.0
+  - @substrat-run/vertical-host@0.252.0
+
+## 0.52.2
+
+### Patch Changes
+
+- a397e9c: An app's Deployments tab shows the version the app runs, not the version its scope is bound to. After `prod` moved back to an older version, the tab read the stale pointer as running and offered the older `prod` as "Update this app". It now shows what the serving script runs, offers no update, and offers the newer admitted version as a promotion.
+- ec0b09a: A manifest's `delegations` may give an acting app the person's own keys, `permissions: 'own'` (#3360), in place of a key list. It names `mcp`. Every module naming one actor declares the same form, and `own` beside a list is refused. The registry carries it to `substrat push`, the push boundary and the dashboard's delivery, which hands it to the team auth-server as the grant form #3360 added. `PERMISSIONS.md` renders it, the promote diff itemises a move onto it as a widening (`ownKeys`, `listed`), and the bump classifier ranks that move minor and flagged, and a move off it major. The peer door (vertical-host's worker door, the dev issuer's people) takes a declaration of either form and caps nothing by `own`, which never reaches it.
+- Updated dependencies [88eafb3]
+- Updated dependencies [7c6b266]
+- Updated dependencies [8d25208]
+- Updated dependencies [ec0b09a]
+- Updated dependencies [87cefa0]
+- Updated dependencies [072f479]
+- Updated dependencies [5f8679a]
+- Updated dependencies [d38d8d2]
+- Updated dependencies [4cf9780]
+- Updated dependencies [7740fd7]
+- Updated dependencies [f650b58]
+- Updated dependencies [a397e9c]
+- Updated dependencies [5b732ab]
+- Updated dependencies [9ea4990]
+- Updated dependencies [1b1a5e5]
+- Updated dependencies [1ce79a1]
+  - @substrat-run/contracts@0.244.0
+  - @substrat-run/kernel@0.251.0
+  - @substrat-run/control-plane-api@0.251.0
+  - @substrat-run/vertical-host@0.251.0
+  - @substrat-run/adapter-cloudflare@0.251.0
+
+## 0.52.1
+
+### Patch Changes
+
+- Updated dependencies [d23b887]
+- Updated dependencies [f6aa2f9]
+- Updated dependencies [fcec048]
+- Updated dependencies [fb18460]
+- Updated dependencies [64e5134]
+- Updated dependencies [2a10478]
+- Updated dependencies [f3a6bca]
+- Updated dependencies [c8b02ec]
+- Updated dependencies [9260afe]
+- Updated dependencies [feaa989]
+- Updated dependencies [9b11546]
+  - @substrat-run/adapter-cloudflare@0.250.0
+  - @substrat-run/contracts@0.243.0
+  - @substrat-run/kernel@0.250.0
+  - @substrat-run/control-plane-api@0.250.0
+  - @substrat-run/vertical-host@0.250.0
+
+## 0.52.0
+
+### Minor Changes
+
+- 4fc8ae0: D-86: a team's public reads per app and host — `GET /tenants/:id/public-reads` on the control plane, read from the egress meter when its dataset is named, and a card on the dashboard's Pulse view that shows only when the plane answers. The egress worker meters a public read refused because no budget could count it as `unbudgeted`, so the card's over-budget count is only reads refused for a spent budget.
+
+### Patch Changes
+
+- Updated dependencies [b480646]
+- Updated dependencies [3c421d6]
+- Updated dependencies [49dde95]
+- Updated dependencies [5b35ebd]
+- Updated dependencies [8c43a57]
+- Updated dependencies [6a054a9]
+- Updated dependencies [04a3c2d]
+- Updated dependencies [24f2ef9]
+- Updated dependencies [4fc8ae0]
+- Updated dependencies [f676c00]
+- Updated dependencies [7ce32ea]
+- Updated dependencies [539bd9d]
+- Updated dependencies [e04d5dc]
+- Updated dependencies [5bb84bc]
+- Updated dependencies [5409069]
+- Updated dependencies [272116a]
+- Updated dependencies [0dbdf1d]
+- Updated dependencies [e14e07d]
+- Updated dependencies [211a6f6]
+- Updated dependencies [913465f]
+- Updated dependencies [f76a56d]
+  - @substrat-run/control-plane-api@0.249.0
+  - @substrat-run/contracts@0.242.0
+  - @substrat-run/adapter-cloudflare@0.249.0
+  - @substrat-run/kernel@0.249.0
+  - @substrat-run/vertical-host@0.249.0
+
+## 0.51.11
+
+### Patch Changes
+
+- Updated dependencies [ee5c6c5]
+- Updated dependencies [56ec35d]
+- Updated dependencies [cfb22f6]
+- Updated dependencies [9a7a916]
+- Updated dependencies [14c8946]
+- Updated dependencies [ae00aed]
+- Updated dependencies [9f54e07]
+- Updated dependencies [eaebbfa]
+- Updated dependencies [647fe27]
+- Updated dependencies [031cf44]
+- Updated dependencies [e26800e]
+- Updated dependencies [2c10a90]
+- Updated dependencies [fa4b20b]
+- Updated dependencies [bdb5e58]
+- Updated dependencies [93bd52a]
+- Updated dependencies [a960fd0]
+- Updated dependencies [47476d9]
+- Updated dependencies [0f46b43]
+  - @substrat-run/contracts@0.241.0
+  - @substrat-run/kernel@0.248.0
+  - @substrat-run/control-plane-api@0.248.0
+  - @substrat-run/vertical-host@0.248.0
+  - @substrat-run/adapter-cloudflare@0.248.0
+
+## 0.51.10
+
+### Patch Changes
+
+- Updated dependencies [46f1028]
+- Updated dependencies [7ada012]
+- Updated dependencies [a656ccd]
+- Updated dependencies [3804b30]
+- Updated dependencies [059f0e6]
+- Updated dependencies [a61976d]
+- Updated dependencies [fe741d0]
+  - @substrat-run/contracts@0.240.0
+  - @substrat-run/control-plane-api@0.247.0
+  - @substrat-run/vertical-host@0.247.0
+  - @substrat-run/kernel@0.247.0
+  - @substrat-run/adapter-cloudflare@0.247.0
+
+## 0.51.9
+
+### Patch Changes
+
+- 6c28cd1: The manual, the dashboard, the console and the builder studio say app, published module and driver (D-75). The manual gains a glossary page, and `lint:docs` refuses a retired word in its prose.
+- Updated dependencies [902ac00]
+- Updated dependencies [1fd6619]
+- Updated dependencies [4b6ae3d]
+- Updated dependencies [f23ca92]
+- Updated dependencies [cf2024e]
+- Updated dependencies [9c141a5]
+- Updated dependencies [01b36d3]
+  - @substrat-run/contracts@0.239.0
+  - @substrat-run/kernel@0.246.0
+  - @substrat-run/adapter-cloudflare@0.246.0
+  - @substrat-run/control-plane-api@0.246.0
+  - @substrat-run/vertical-host@0.246.0
+
+## 0.51.8
+
+### Patch Changes
+
+- 713e5a1: kernel: `runPlatformSweep` takes `servedElsewhere`, verticals whose scopes no phase of the pass reaches (#1343 phase 2).
+  adapter-sqlite: a comment on builtin re-registration no longer names the dashboard's retired catalog bootstrap.
+  contract-tests: the same comment, in the registry suite.
+  control-plane: the scheduled pass steps over a dashboard scope, whose object no script it reaches serves.
+  dashboard: the catalog writes nothing to a directory; `CATALOG` is merged into the registry rows at read.
+- edebe33: A version can carry a retirement date (`VerticalVersion.retiresAt`) for a version that holds back the retirement of the platform's shared credentials (#3374 decision (c), K-58 step 7). Staff set it with `HostAdmin.setVersionRetirement`, or `POST /verticals/:slug/versions/:id/retirement` while the control plane's `versionRetirement` is `on` (off by default). It must be at least 90 days out, it is never moved earlier, and each change is audited. The date is shown on the owner's version list and in the release notice of every install that runs the version (`retirement`). Nothing happens at the date.
+- Updated dependencies [f7f9233]
+- Updated dependencies [713e5a1]
+- Updated dependencies [1b03c43]
+- Updated dependencies [e3a6b75]
+- Updated dependencies [3cfd5e1]
+- Updated dependencies [443e50b]
+- Updated dependencies [f7f9233]
+- Updated dependencies [53795e9]
+- Updated dependencies [79bc39d]
+- Updated dependencies [b5b3fdf]
+- Updated dependencies [b1b81e4]
+- Updated dependencies [ff595ca]
+- Updated dependencies [edebe33]
+- Updated dependencies [679a1a1]
+- Updated dependencies [ee54a04]
+- Updated dependencies [bfd7658]
+- Updated dependencies [3b08edb]
+  - @substrat-run/adapter-cloudflare@0.245.0
+  - @substrat-run/kernel@0.245.0
+  - @substrat-run/control-plane-api@0.245.0
+  - @substrat-run/contracts@0.238.0
+  - @substrat-run/vertical-host@0.245.0
+
+## 0.51.7
+
+### Patch Changes
+
+- df6a191: An app that takes its people from another app of the team (K-63) no longer shows an unclaimed owner seat and a "Get claim link" button that could only be refused. The owner seat the control plane relays carries `peopleFrom`, the app its people come from, read off the running version's `people` declaration, and the dashboard's Owner seat card says so and offers no claim link.
+- Updated dependencies [a6f0dff]
+- Updated dependencies [df6a191]
+- Updated dependencies [9e97cf9]
+- Updated dependencies [dbb7b4f]
+- Updated dependencies [83cae6e]
+  - @substrat-run/control-plane-api@0.244.0
+  - @substrat-run/contracts@0.237.0
+  - @substrat-run/adapter-cloudflare@0.244.0
+  - @substrat-run/vertical-host@0.244.0
+  - @substrat-run/kernel@0.244.0
+
 ## 0.51.6
 
 ### Patch Changes

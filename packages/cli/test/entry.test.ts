@@ -113,6 +113,19 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).routes).toBe('./routes.js');
   });
 
+  it.each([
+    ['a scope store and routes', true, true],
+    ['a scope store and no routes', false, false],
+  ])("lets the platform's switch say who a route's store call is for, given %s (K-67)", async (_name, routes, storeCalls) => {
+    if (routes) declareRoutes();
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.runtimeNeeds.scopeStores = [{ binding: 'GRAPH', driver: 'graph' }];
+    write(root, 'package.json', JSON.stringify(pkg));
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).storeCalls).toBe(storeCalls ? true : undefined);
+  });
+
   it('refuses a pinned emitter that would drop the declared routes', async () => {
     declareRoutes();
     pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no routes\\n"; }\n');
@@ -206,6 +219,24 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(/export rolesFromMaster/);
   });
 
+  // D-96: an app that owns its people takes a call made for one of them from an app it delegates to.
+  it.each<[string, string[], string[], RegExp | true | undefined]>([
+    ['on the peer channel, in substrat.calls', ['peer'], ['notes'], true],
+    ['on the mcp channel only', ['mcp'], ['notes'], undefined],
+    ['on the peer channel, not in substrat.calls', ['peer'], [], /delegates to 'notes' on the peer channel, and substrat\.calls does not name it/],
+  ])('a delegation %s (D-96)', async (_label, channels, calls, expected) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.calls = calls;
+    write(root, 'package.json', JSON.stringify(pkg));
+    const at = join(root, 'src/provision.ts');
+    const delegation = JSON.stringify({ actor: 'notes', permissions: ['desk:read'], channels });
+    write(root, 'src/provision.ts', `${readFileSync(at, 'utf8')}(MODULES as any[])[0].manifest = { delegations: [${delegation}] };\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    if (expected instanceof RegExp) return void (await expect(emitEntry(root)).rejects.toThrow(expected));
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).delegations).toBe(expected);
+  });
+
   it("passes a master's refreshTokens to the emitter", async () => {
     declarePeople((s) => {
       delete s.people;
@@ -230,11 +261,67 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', record: 'desk/sign-up' });
   });
 
+  it('passes the setting each install opens or closes sign-up with (#3378)', async () => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const envSpec = [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open' }];\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', setting: 'SIGN_UP' });
+  });
+
+  it('refuses a pinned emitter that drops the sign-up setting, though the key appears elsewhere (#3378)', async () => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const envSpec = [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open' }];\n`);
+    // An older emitter: renders sign-up without its setting, and names the key in a comment.
+    pinEmitter(
+      root,
+      '9.9.8',
+      `export function renderEntry(config) {
+  const { setting, ...signUp } = config.signUp;
+  return '// SIGN_UP\\n' + JSON.stringify({ ...config, signUp }) + "\\n'" + setting + "'\\n";
+}\n`,
+    );
+    await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.setting/);
+  });
+
+  it('passes the operation sign-up asks whom it is open to (#4578)', async () => {
+    declareSignUp({ role: 'member', admits: 'desk/sign-up' });
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', admits: 'desk/sign-up' });
+  });
+
+  it('refuses a pinned emitter that drops admits, though the operation appears elsewhere (#4578)', async () => {
+    declareSignUp({ role: 'member', admits: 'desk/sign-up' });
+    // An older emitter: renders sign-up without `admits`, which would open it to everyone.
+    pinEmitter(
+      root,
+      '9.9.8',
+      `export function renderEntry(config) {
+  const { admits, ...signUp } = config.signUp;
+  return '// desk/sign-up\\n' + JSON.stringify({ ...config, signUp }) + '\\n';
+}\n`,
+    );
+    await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.admits/);
+  });
+
+  it.each<[string, string, RegExp]>([
+    ['a setting no envSpec declares', '', /names 'SIGN_UP', which no envSpec/],
+    ['a secret setting', "export const envSpec = [{ key: 'SIGN_UP', description: 'x', secret: true }];\n", /a secret/],
+  ])('sign-up (#3378): refuses %s', async (_label, provision, refusal) => {
+    declareSignUp({ role: 'member', setting: 'SIGN_UP' });
+    if (provision) write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}${provision}`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
   it.each<[string, unknown, string | undefined, RegExp]>([
     ['no role', { record: 'desk/sign-up' }, undefined, /names the role a newcomer is given/],
     ['a role the provision module does not define', { role: 'guest' }, undefined, /gives 'guest', which no role/],
     ["the owner's role", { role: 'admin' }, undefined, /owner's role 'admin'/],
     ['a record operation nobody declares', { role: 'member', record: 'desk/enrol' }, undefined, /names 'desk\/enrol', which/],
+    ['an admits operation nobody declares', { role: 'member', admits: 'desk/invited' }, undefined, /names 'desk\/invited', which/],
+    ['an admits operation taking input', { role: 'member', admits: 'desk/sign-up' }, `'desk/join': { input: { shape: { displayName: 1 } } }, 'desk/sign-up': { input: { shape: { name: 1 } } }`, /takes \{ name \}; the door runs a sign-up's admits operation/],
     ['a record operation taking input', { role: 'member', record: 'desk/sign-up' }, `'desk/join': { input: { shape: { displayName: 1 } } }, 'desk/sign-up': { input: { shape: { name: 1 } } }`, /takes \{ name \}/],
   ])('sign-up (#3378): refuses %s', async (_label, signUp, ops, refusal) => {
     declareSignUp(signUp, ops);
@@ -255,10 +342,13 @@ describe('substrat entry (#3525)', () => {
     declareScopes(() => {});
     await emitEntry(root);
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).supervisor).toEqual({ app: 'desk' });
+    declareScopes((s) => (s.entry.scopes = 'new-supervised'));
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).supervisor).toEqual({ app: 'desk', newScopesOnly: true });
   });
 
   it.each<[string, (s: Record<string, any>) => void, RegExp]>([
-    ['a value other than "supervised"', (s) => (s.entry.scopes = 'object'), /scopes is "supervised" or absent/],
+    ['a value it does not know', (s) => (s.entry.scopes = 'object'), /scopes is "supervised", "new-supervised" or absent/],
     ['no substrat.slug', (s) => delete s.slug, /substrat\.slug declares none/],
   ])('scopes (#3466): refuses %s', async (_label, patch, refusal) => {
     declareScopes(patch);
@@ -269,6 +359,10 @@ describe('substrat entry (#3525)', () => {
     declareScopes(() => {});
     pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// the scope class as an object\\n"; }\n');
     await expect(emitEntry(root)).rejects.toThrow(/0\.1\.0 does not render substrat\.entry\.scopes/);
+    // One that knows the first spelling alone would supervise every scope, the ones that exist included.
+    declareScopes((s) => (s.entry.scopes = 'new-supervised'));
+    pinEmitter(root, '0.2.0', 'export function renderEntry() { return "export const ScopeDO = defineScopeSupervisorDO({});\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/0\.2\.0 does not render substrat\.entry\.scopes/);
   });
 
   // What push deploys with no runtimeNeeds is an authored wrangler.jsonc's `main` (#3524).
@@ -397,9 +491,9 @@ describe("the platform build's check of a declared entry (#3525, D-76)", () => {
     const missing = await entryVerdict(root, committedRevision(root));
     expect(missing?.refusal).toBe(
       "the release's worker entry is not what its declarations render (D-76). src/worker.generated.ts is not in the revision, " +
-        'and package.json substrat.entry declares it: a missing file is a difference. Fix: in the vertical\'s directory run ' +
+        'and package.json substrat.entry declares it: a missing file is a difference. Fix: in the app\'s directory run ' +
         '`substrat entry`, which re-emits src/worker.generated.ts from substrat.entry with the @substrat-run/model-emit the ' +
-        'vertical pins. Commit the result and push again.',
+        'app pins. Commit the result and push again.',
     );
 
     git(root, 'add', out);
@@ -427,10 +521,10 @@ describe("the platform build's check of a declared entry (#3525, D-76)", () => {
 });
 
 describe('a supervised entry ships only where the platform is known to ship its facet (#3466, scope-facets.md §7)', () => {
-  const supervise = () => {
+  const supervise = (scopes = 'supervised') => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     pkg.substrat.slug = 'desk';
-    pkg.substrat.entry.scopes = 'supervised';
+    pkg.substrat.entry.scopes = scopes;
     write(root, 'package.json', JSON.stringify(pkg));
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
   };
@@ -441,6 +535,8 @@ describe('a supervised entry ships only where the platform is known to ship its 
     expect(() => assertScopesDeployable(root)).toThrow(
       /^substrat push --check refused: substrat\.entry\.scopes is "supervised"[^]*SCOPE_LOADER binding[^]*`substrat push` asks the control plane[^]*remove substrat\.entry\.scopes/,
     );
+    supervise('new-supervised');
+    expect(() => assertScopesDeployable(root)).toThrow(/^substrat push --check refused: substrat\.entry\.scopes is "new-supervised"/);
   });
 
   it('substrat serve still runs a current supervised entry: a local run is where it is tried', async () => {

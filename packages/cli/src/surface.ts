@@ -26,7 +26,10 @@
  * ## What is judged
  *
  * A file the source emits and the revision carries is compared byte for byte, a CRLF checkout read
- * as LF (git's own conversion, not a difference in the file). A file the source declares and the
+ * as LF (git's own conversion, not a difference in the file). One more spelling is read past: the
+ * vertical's zod decides whether a union of plain types is written `anyOf` or `type: [...]`
+ * (`oneSchemaShape`), so a lockfile that moved zod does not refuse a file that says the same thing.
+ * A file the source declares and the
  * revision does not carry is refused, as D-76 counts it: a difference from what re-emitting gives.
  * It is refused without being re-emitted, so the refusal names the missing file rather than
  * whatever stops its source loading. A file the revision carries and nothing in the source emits
@@ -40,6 +43,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { oneSchemaShape } from '@substrat-run/contracts';
 import { ARTIFACT_FILES, CannotRun } from './changeset.js';
 import { importBundledAsData } from './push.js';
 
@@ -194,8 +198,8 @@ async function emitPermissionsMd(dir: string, pkg: Pkg): Promise<Emitted> {
       file: 'PERMISSIONS.md',
       unjudged:
         (emitter.emit
-          ? `the ${MODEL_EMIT}${version ? ` ${version}` : ''} this vertical pins has no PERMISSIONS.md renderer (renderPermissionsMd, since ${RENDERER_SINCE})`
-          : `this vertical pins no ${MODEL_EMIT}, so nothing renders PERMISSIONS.md at a version it chose`) +
+          ? `the ${MODEL_EMIT}${version ? ` ${version}` : ''} this app pins has no PERMISSIONS.md renderer (renderPermissionsMd, since ${RENDERER_SINCE})`
+          : `this app pins no ${MODEL_EMIT}, so nothing renders PERMISSIONS.md at a version it chose`) +
         ': the file cannot be held to its source',
     };
   }
@@ -212,7 +216,7 @@ async function emitPermissionsMd(dir: string, pkg: Pkg): Promise<Emitted> {
 function readPkg(dir: string): Pkg {
   const pkgPath = join(dir, 'package.json');
   if (!existsSync(pkgPath)) {
-    throw new CannotRun(`no package.json under ${dir} — run this from the vertical's directory, or name it (\`substrat surface <dir>\`).`);
+    throw new CannotRun(`no package.json under ${dir} — run this from the app's directory, or name it (\`substrat surface <dir>\`).`);
   }
   try {
     return JSON.parse(readFileSync(pkgPath, 'utf8')) as Pkg;
@@ -265,6 +269,30 @@ export function firstDifference(committed: string, emitted: string): { line: num
 }
 
 /**
+ * `firstDifference` for a JSON file, or null when the two differ in nothing but how they spell a
+ * union of plain types (`oneSchemaShape`). A line is reported against whichever spelling of the
+ * emitted file follows the committed one furthest, so a refusal names the change and not a spelling
+ * above it that was never the reason.
+ */
+function firstJsonDifference(committed: string, emitted: string): ReturnType<typeof firstDifference> {
+  const raw = firstDifference(committed, emitted);
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(committed);
+  } catch {
+    return raw;
+  }
+  // Only a file the emitter wrote is read past its spelling: not one edited out of its layout, where
+  // a key written twice would parse to something other than what a reviewer reads.
+  if (json(parsed) !== committed) return raw;
+  const one = json(oneSchemaShape(JSON.parse(emitted)));
+  if (json(oneSchemaShape(parsed)) === one) return null;
+  const respelled = firstDifference(committed, one);
+  return respelled && respelled.line > raw.line ? respelled : raw;
+}
+
+/**
  * Reads a file of the revision, relative to the vertical; undefined when the revision has none.
  * The surface files are read through it, and so is a declared generated entry (`entryVerdict`).
  */
@@ -307,7 +335,7 @@ export function judge(e: Emitted, raw: string): SurfaceVerdict {
   if ('none' in e) {
     return { file: e.file, status: 'stray', note: `${e.file} is in the revision, but nothing emits it: there is no ${e.source}. Delete ${e.file}, or restore what it was emitted from.` };
   }
-  const diff = firstDifference(committed, e.content);
+  const diff = e.file === 'PERMISSIONS.md' ? firstDifference(committed, e.content) : firstJsonDifference(committed, e.content);
   return diff ? { file: e.file, status: 'differs', ...diff } : { file: e.file, status: 'clean' };
 }
 
@@ -355,8 +383,8 @@ export function surfaceFix(report: SurfaceReport): string {
     : '';
   const checkpoint = refused.includes('PERMISSIONS.md') ? ' PERMISSIONS.md is a human checkpoint: read its diff before committing it.' : '';
   return (
-    `Fix: in the vertical's directory ${pin}run \`substrat surface\`${repo}, which re-emits model.json, openapi.json and ` +
-    `PERMISSIONS.md from the source with the ${MODEL_EMIT} the vertical pins. Commit the result and push again.${checkpoint}`
+    `Fix: in the app's directory ${pin}run \`substrat surface\`${repo}, which re-emits model.json, openapi.json and ` +
+    `PERMISSIONS.md from the source with the ${MODEL_EMIT} the app pins. Commit the result and push again.${checkpoint}`
   );
 }
 
@@ -384,7 +412,7 @@ function verdictLines(v: SurfaceVerdict): string[] {
 /** The report as the build log and `--check` print it. */
 export function formatSurfaceReport(report: SurfaceReport): string {
   const lines = report.verdicts.flatMap(verdictLines);
-  if (report.verdicts.every((v) => v.status === 'none')) lines.push('  – no model.json, openapi.json or PERMISSIONS.md: this vertical declares none of what they describe');
+  if (report.verdicts.every((v) => v.status === 'none')) lines.push('  – no model.json, openapi.json or PERMISSIONS.md: this app declares none of what they describe');
   return [`surface (D-76): ${report.refused ? 'refused' : 'held'}`, ...lines, ...(report.refused ? [`  ${surfaceFix(report)}`] : [])].join('\n');
 }
 

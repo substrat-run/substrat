@@ -18,7 +18,7 @@ Too many requests were counted against one budget within its window. `retryAfter
 
 ## When it is returned
 
-- A request to a hosted vertical over the per-credential or per-client-address budget. The router counts it before the vertical runs.
+- A request to a hosted app over the per-credential or per-client-address budget. The router counts it before the app runs.
 - A request to a node host that mounts `vertical-host`'s `rateLimit()`.
 - A code review requested for a workspace whose reviews have reached today's spend limit (`reason: review_spend_limit_reached`). The window is the UTC day, and `retryAfter` counts to its end.
 

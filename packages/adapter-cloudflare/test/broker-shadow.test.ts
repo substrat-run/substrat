@@ -7,11 +7,12 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { brokerShadowContractSuite, listMod, type DriveHandler } from '@substrat-run/contract-tests';
 import {
   BrokerStore,
   brokerName,
+  CONNECTOR_DISPATCH_REQUESTED_BY,
   LIVE_RECEIVER,
   messagesOf,
   runDeliveryPass,
@@ -22,9 +23,10 @@ import {
   type BrokerSql,
   type DeliveryMode,
 } from '@substrat-run/kernel';
+import { scopePromptOf } from '../src/scope-prompt.js';
 import { kickControlPlane } from '../src/scope-wake.js';
 import { CloudflareScopeHost } from './test-host.js';
-import { brokerShadowTest, DELIVERY_BROKER_APP, SHADOW_WAKE_VERSION, SUPPLIED_CONTROL_PLANE_URL, type ShadowDeliveryBrokerDO, type SuppliedDeliveryBrokerDO } from './worker.js';
+import { brokerShadowTest, DELIVERY_BROKER_APP, ScopeDO, SHADOW_WAKE_VERSION, SUPPLIED_CONTROL_PLANE_URL, type ShadowDeliveryBrokerDO, type SuppliedDeliveryBrokerDO } from './worker.js';
 
 declare const __PROBE_BROKER_SHADOW__: boolean;
 
@@ -196,6 +198,30 @@ describe('the on-wake provision reconcile in shadow (#3704)', () => {
     await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
     expect(await recordedIn(broker)).toEqual(asked);
   });
+
+  it("a scope whose only write is its sweeper's report hands that intent to the broker (K-74)", async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `sweep-${t.slice(-6).toLowerCase()}`, name: 'Sweep' });
+    await host.admin.grantEntitlement(staff, t, 'list');
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'list-vertical' });
+    await host.admin.activateScope(staff, t, s);
+    await scopeOf(env.SHADOW_WAKE_SCOPE, s).applyDeliveryMode(t, s, 'shadow');
+    const scope = env.SHADOW_WAKE_SCOPE.get(env.SHADOW_WAKE_SCOPE.idFromName(s)) as unknown as {
+      enqueueSweepRuns(payload: string, requestedBy: string): Promise<string | null>;
+    };
+    const report = await scope.enqueueSweepRuns(JSON.stringify({ version: null, entries: [] }), JSON.stringify({ kind: 'system' }));
+    expect(report).not.toBeNull();
+    const broker = brokerOf(env.SHADOW_DELIVERY_BROKER, t);
+    await runInDurableObject(broker, (i) => (i as unknown as ShadowDeliveryBrokerDO).drive());
+    expect(await recordedIn(broker)).toEqual([report]);
+  });
+
+  it('names the handoff by the mark the push route reads to let a version leave the drain (G, #3473)', () => {
+    // The control plane records `platformBrokerSweepHandOff` only for a bundle carrying this name; a
+    // rename here would keep every later version on the drain, with nothing else going red.
+    expect(typeof Reflect.get(ScopeDO.prototype, PLATFORM_BROKER_SWEEP_HANDOFF_MARK)).toBe('function');
+  });
 });
 
 describe('the delivery mode on the wake answer (A5)', () => {
@@ -209,11 +235,15 @@ describe('the delivery mode on the wake answer (A5)', () => {
       // #3639: a named environment's broker; a name that is not one (production's included) takes the mode with it.
       { wake: { broker: 'shadow', brokerEnvironment: 'staging' } },
       { wake: { platformRequests: 'pass', broker: 'shadow', brokerEnvironment: 'prod' } },
+      // K-74: the lake and the relay, each a literal true beside live, and nothing otherwise.
+      { wake: { broker: 'live', brokerLake: true, brokerRelay: true } },
+      { wake: { broker: 'shadow', brokerLake: true, brokerRelay: true } },
+      { wake: { broker: 'live', brokerRelay: 'yes' } },
     ];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(answers.shift()));
     const kick = () =>
       kickControlPlane(
-        { controlPlaneUrl: 'https://control-plane.mode.test', secret: 's' },
+        scopePromptOf({ CONTROL_PLANE_URL: 'https://control-plane.mode.test', PLATFORM_SECRET: 's' })!,
         { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), platformRequests: true, events: false, source: 'scope', brokerEnvironments: true },
       );
     expect(await kick()).toEqual({ platformRequests: 'pass', broker: 'live' });
@@ -221,6 +251,9 @@ describe('the delivery mode on the wake answer (A5)', () => {
     expect(await kick()).toEqual({});
     expect(await kick()).toEqual({ broker: 'shadow', brokerEnvironment: 'staging' });
     expect(await kick()).toEqual({ platformRequests: 'pass' });
+    expect(await kick()).toEqual({ broker: 'live', brokerLake: true, brokerRelay: true });
+    expect(await kick()).toEqual({ broker: 'shadow' });
+    expect(await kick()).toEqual({ broker: 'live' });
   });
 });
 
@@ -275,4 +308,53 @@ it.runIf(__PROBE_BROKER_SHADOW__)('probe: rows written per message in shadow and
   });
   console.log(JSON.stringify({ probe: 'broker-shadow-rows-per-message', N, ...report }));
   expect(report.shadowEvent.accept).toBeGreaterThan(0);
+});
+
+/**
+ * B18, #4183: a lifted scope refuses at nothing, so a connector backlog past the 256-row ceiling it
+ * used to stop at neither holds a delivery back nor refuses a module's `ctx.requestPlatform`.
+ * Routing exists on this adapter alone. The backlog is planted in one SQL batch.
+ */
+describe('a broker-live scope refuses at nothing beside a connector backlog (B18, #4183)', () => {
+  it('routes a delivery and admits a module intent past the ceiling it used to stop at', async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const owner = principalId.parse(ulid());
+    // No control plane binding: the hosted shape, which routes a connector delivery as an intent.
+    const host = new CloudflareScopeHost({ scope: env.SHADOW_BROKER_SCOPE });
+    host.registerConnector('signer', 'test.order-placed', async () => undefined, { provider: 'signer' });
+    await host.provisionScopeLocal({
+      tenantId: t,
+      scopeId: s,
+      owner,
+      roles: [{ key: 'office-admin', permissions: [], source: 'vertical' }],
+      ownerRoleKey: 'office-admin',
+    });
+    await scopeOf(env.SHADOW_BROKER_SCOPE, s).applyDeliveryMode(t, s, 'live');
+    const formerCeiling = 256;
+    await runInDurableObject(env.SHADOW_BROKER_SCOPE.get(env.SHADOW_BROKER_SCOPE.idFromName(s)), (_i, state: DurableObjectState) => {
+      for (let i = 0; i < formerCeiling; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
+           VALUES (?, 'connector:signer', '{}', ?, NULL, 'pending', 0, ?)`,
+          ulid(),
+          CONNECTOR_DISPATCH_REQUESTED_BY,
+          new Date().toISOString(),
+        );
+      }
+    });
+
+    const scope = await host.getScope(owner, t, s);
+    // The delivery after commit is routed beside the backlog, rather than left due for want of room:
+    // a later drain finds nothing waiting.
+    await scope.invoke('ordered/place', { orderId: ulid() });
+    const report = await host.drainDue(t, s);
+    expect(report).toMatchObject({ attempted: 0, routedToPlatform: 0, deadLettered: 0 });
+    expect(report).not.toHaveProperty('awaitingRoom');
+    const routed = await runInDurableObject(env.SHADOW_BROKER_SCOPE.get(env.SHADOW_BROKER_SCOPE.idFromName(s)), (_i, state: DurableObjectState) =>
+      state.storage.sql.exec(`SELECT COUNT(*) AS n FROM _substrat_platform_requests WHERE kind = 'connector:signer'`).one().n);
+    expect(routed).toBe(formerCeiling + 1);
+    // The module's own intent is admitted too.
+    await expect(scope.invoke<string>('platform/request', { kind: 'provision-sibling', payload: {} })).resolves.toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+  });
 });

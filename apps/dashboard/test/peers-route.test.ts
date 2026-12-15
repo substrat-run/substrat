@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { stableDeploymentRefFor } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
@@ -19,7 +20,7 @@ import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
 const shared = vi.hoisted(() => ({ host: null as unknown }));
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},
@@ -141,6 +142,26 @@ describe('the peer panel reads a tenant-pinned install (#2252)', () => {
     const call = body.calls.find((c) => c.vertical === 'crm')!;
     expect(call.state).not.toBe('not-installed');
     expect(call.state).not.toBe('bound-unavailable');
+  });
+
+  it('a binding under the registered name whose install is archived reads as unavailable, never as another install', async () => {
+    const [slug, id] = ['first/board-room', ulid()];
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: tenant });
+    await host.admin.publishVersion(staff, {
+      id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `board-room-${id.toLowerCase()}`, manifestJson: JSON.stringify({
+        version: '1.0.0', entry: 'worker.js', compatibilityDate: '2026-12-01', doClasses: ['ScopeDO'], calls: ['crm'],
+        registry: { permissions: [], roles: [] }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
+      }),
+    });
+    await host.admin.setVerticalServing(staff, slug, { ref: stableDeploymentRefFor(slug), versionId: id, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+    await host.admin.setScopeServingRef(staff, tenant, caller, stableDeploymentRefFor(slug));
+    await install(scopeId.parse(ulid()), 'first/crm');
+    await host.admin.setPeerBinding(staff, tenant, caller, 'first/crm', pinned);
+    await host.admin.archiveScope(staff, tenant, pinned);
+    const body = await peers();
+    expect(body.calls).toEqual([{ state: 'bound-unavailable', vertical: 'crm' }]);
+    expect(body.bindingChoices).toMatchObject([{ vertical: 'crm', boundScopeId: pinned, invalidated: true }]);
   });
 
   it('another tenant\'s prefix cannot be bound for the bare name', async () => {

@@ -5,7 +5,18 @@
  * join, no invitation. Who may call these is decided in another app, and arrives as the role in
  * `src/provision.ts` (see `spec/concept.md`).
  */
-import { defineEntities, defineOperations, emitModel, z } from '@substrat-run/contracts';
+import {
+  IDENTITY_PERSON_CONTRACT,
+  appContractsOf,
+  defineEntities,
+  defineOperations,
+  emitModel,
+  personProfileInput,
+  personProfileOutput,
+  personResolveInput,
+  personResolveOutput,
+  z,
+} from '@substrat-run/contracts';
 
 export const notesEntities = defineEntities({
   /** A note. `author_id` is the principal who wrote it: the same id that person has in Todo. */
@@ -45,8 +56,10 @@ export const notesEntities = defineEntities({
  *
  * Item notes have keys of their own. Their operations trust the door to have asked Todo first
  * (`src/app.ts`), and a call Todo makes AS a person (`delegations` in `src/manifest.ts`) reaches
- * an operation without passing that door: it is delegated the notepad's keys only, so the
- * kernel's ceiling refuses it any item note.
+ * an operation without passing that door. So Todo is delegated `item-note:read` alone: a read it
+ * makes for a person is filtered by Todo's own answer to whether that person sees the list, which
+ * is what the vouch would have asked it. `item-note:write` is not delegated, so the kernel's
+ * ceiling refuses Todo any item-note write.
  */
 export const NOTES_PERMISSIONS = ['note:read', 'note:write', 'item-note:read', 'item-note:write', 'todo-peer:admit'] as const;
 
@@ -105,11 +118,41 @@ export const notesOperations = defineOperations(notesEntities, NOTES_PERMISSIONS
   'notes/list-item-notes': {
     summary: 'The notes on the items of one Todo list, or of every list',
     permission: 'item-note:read',
-    // Without a list, every item note: the door's route keeps only those on lists Todo vouches for.
+    // Without a list, every item note: the door's route keeps only those on lists Todo vouches for,
+    // and Todo's own route, calling as the person, only those on lists the person reads there.
     input: z.object({ listId: z.string().min(1).optional() }),
     output: notesEntities.item_note.fields,
     paged: { over: { entity: 'item_note', sortable: ['id'], filterable: ['list_id'] } },
   },
 });
 
-export const notesModel = emitModel(notesEntities, { operations: notesOperations });
+/**
+ * What Notes asks about one of Todo's lists or items before it shows or adds a note on it: may this
+ * person see it, and which list is it on. `src/item-notes.ts` reads the answer by the same schema.
+ */
+export const vouchQuestion = z.object({
+  principal: z.string(),
+  listId: z.string().optional(),
+  itemId: z.string().optional(),
+});
+export const vouchAnswer = z.object({ visible: z.boolean(), listId: z.string().nullable() });
+
+/**
+ * Notes is a plugin (app-contracts §4): its host is the one app every contract below is bound to at
+ * install. The person contract is how it learns who a login is and what they are called, and any
+ * app may offer that. `@todo/lists@1` is Todo's own: who may see a list. So the host is a Todo.
+ */
+export const notesContracts = appContractsOf(notesOperations, {
+  plugin: true,
+  uses: {
+    [IDENTITY_PERSON_CONTRACT]: {
+      operations: {
+        resolve: { input: personResolveInput, output: personResolveOutput },
+        profile: { input: personProfileInput, output: personProfileOutput },
+      },
+    },
+    '@todo/lists@1': { operations: { vouch: { input: vouchQuestion, output: vouchAnswer } } },
+  },
+});
+
+export const notesModel = emitModel(notesEntities, { operations: notesOperations, appContracts: notesContracts });

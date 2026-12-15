@@ -24,7 +24,7 @@
  *   from the calling app, with the receiver policy it declares. It reads the policy from the app's
  *   registered modules (`registeredImports`), where the hosted answer reads the pushed manifest's
  *   `importDelivery`; both come from the same `events.consumes[].delivery`. The kernel's `subscribers`
- *   seam takes the apps alone: a broker does not apply a declared policy yet.
+ *   seam takes the apps and the types each imports: a broker does not apply a declared policy yet.
  *
  * **What it does not do.** Honour a peer binding: the local peer broker keeps those in its own memory,
  * so a tenant running two instances of the receiving app is refused here, as an unbound hosted relay
@@ -88,7 +88,11 @@ export function createLocalRelayRouter(hosts: Readonly<Record<string, SqliteScop
       };
       return {
         subscriptions,
-        subscribers: async (input) => (await subscriptions(input)).map((s) => s.app),
+        subscribers: async (input) =>
+          (await subscriptions(input)).map((s) => ({
+            app: s.app,
+            types: hostOf(s.app)!.registeredImports().filter((r) => r.from === app).map((r) => r.type),
+          })),
         forward: async (rawTenantId, handoff) => {
           const tenantId = tenantIdOf.parse(rawTenantId);
           const scopeId = scopeIdOf.parse(handoff.message.scopeId);
@@ -99,7 +103,7 @@ export function createLocalRelayRouter(hosts: Readonly<Record<string, SqliteScop
             throw err;
           }
           const targetHost = hostOf(handoff.to);
-          if (!targetHost) return refused(`vertical '${handoff.to}' is not installed in this tenant`);
+          if (!targetHost) return refused(`app '${handoff.to}' is not installed in this tenant`);
           const resolution = resolvePeerInstanceFrom(
             await targetHost.admin.listScopes(LOCAL_BROKER_ACTOR, { tenantId, vertical: handoff.to }),
             { id: tenantId, slug: null },
@@ -107,12 +111,12 @@ export function createLocalRelayRouter(hosts: Readonly<Record<string, SqliteScop
             null,
             false,
           );
-          if (resolution.outcome === 'not-installed') return refused(`vertical '${handoff.to}' is not installed in this tenant`);
+          if (resolution.outcome === 'not-installed') return refused(`app '${handoff.to}' is not installed in this tenant`);
           if (resolution.outcome === 'ambiguous') {
             return refused(`this tenant runs ${resolution.count} instances of '${handoff.to}' — a relay cannot pick one`);
           }
           // No binding is passed, so `bound-unavailable` cannot come back; the narrowing says so.
-          if (resolution.outcome !== 'resolved') return refused(`vertical '${handoff.to}' cannot be reached`);
+          if (resolution.outcome !== 'resolved') return refused(`app '${handoff.to}' cannot be reached`);
           const accept = accepts.get(handoff.to);
           if (!accept) return { outcome: 'no-broker' };
           // K-66's lines, written from what was checked above, as the router writes them.

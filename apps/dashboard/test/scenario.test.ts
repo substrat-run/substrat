@@ -11,7 +11,10 @@ import {
   scopeId,
   tenantId,
   type Page,
+  type PeopleMasterBinding,
+  type ScopeId,
   type PermissionKey,
+  type TenantId,
   type Vertical,
 } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
@@ -50,15 +53,15 @@ import {
   updateApp,
   ExportBreakRefused,
   CATALOG,
-  ensureCatalog,
   availableCatalog,
+  builtinRegistration,
   oidcIssuerProviderSlugs,
   type DashboardAppRow,
   type DashboardNode,
 } from '../src/index.js';
 import { snapshotApp } from '../src/provision.js';
-import { listDeploymentsFromHost, verticalDeploymentFromHost, verticalDeploymentPageFromHost, versionRegistryFromHost, versionSchedulesFromHost, assertOwned } from '../src/deployments.js';
-import { ControlPlaneError } from '../src/authority.js';
+import { assertOwnedFromCp, listDeploymentsFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp } from '../src/deployments.js';
+import { ControlPlaneError, type TenantNarrowedControlPlane } from '../src/authority.js';
 import { allApps, walkAll } from '../src/walk-all.js';
 
 /**
@@ -538,6 +541,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       ({
         tenantId: acme.tenantId,
         scopeStatus: async () => ({ status: 'active' }),
+        assertNothingBoundTo: async () => {},
         // Archived in the host too, as the control plane's archive is, so the twin below may install
         // the app again (#3625: an app has one home scope per tenant).
         archiveScope: async (sid: string) => {
@@ -714,7 +718,6 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     // `requires` rides the registry ROW (declared by a pushed vertical's manifest — the
     // builtin meridian that used to carry it is retired, #389), so install-time binding
     // reads the row, not a hardcoded slug list.
-    await ensureCatalog(host, staff);
     await host.admin.registerVertical(staff, {
       slug: 'acme/hr',
       name: 'Acme HR',
@@ -747,29 +750,6 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(slugs.has('remote/issuer')).toBe(true);
     expect(slugs.has('remote/plain')).toBe(false);
     expect(slugs.has('meridian')).toBe(false); // requiring is not providing
-  });
-
-  it('#389: ensureCatalog retires a builtin row that dropped out of CATALOG — blocked, unlisted, no longer offered', async () => {
-    // Meridian's shape: seeded as a listed builtin by an older CATALOG, then removed
-    // from the map. The row persists for its scopes, but the seed loop never touches
-    // it again — without reconciliation it kept offering an install the control
-    // plane's kill-switch refuses.
-    await host.admin.registerVertical(staff, {
-      slug: 'retired-builtin', name: 'Retired', source: 'builtin', listed: true,
-    });
-    await ensureCatalog(host, staff);
-    const row = (await host.admin.listVerticals(staff)).find((v) => v.slug === 'retired-builtin');
-    expect(row).toMatchObject({ installsBlocked: true, listed: false });
-    const offered = availableCatalog(await host.admin.listVerticals(staff), { tenantId: null });
-    expect(offered.map((v) => v.slug)).not.toContain('retired-builtin');
-    // Entries still in CATALOG are untouched, and the audited retirement fired once —
-    // a second pass (every /api/catalog read runs this) records nothing new.
-    expect(offered.map((v) => v.slug)).toContain('protocol');
-    await ensureCatalog(host, staff);
-    const blocks = (await host.admin.auditLog(staff)).filter(
-      (e) => e.action === 'setVerticalInstallsBlocked',
-    );
-    expect(blocks).toHaveLength(1);
   });
 
   it('#391: a cold-start 502 on the identity delivery is retried; persistent failure names the transient; a 501 never retries', async () => {
@@ -983,6 +963,133 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(steps.every((s) => s.status === 'done' && s.attempts === 1 && s.last_error === null)).toBe(true);
   });
 
+  it("binds a dependent to its master as the install's last step, with the master the person chose, and an unbound one still installs (K-63)", async () => {
+    const acme = await bootstrap('acme-people-step');
+    const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
+    const master = scopeId.parse(ulid());
+    const stubCp = (binding: PeopleMasterBinding | Error, asked: Array<[string, string | undefined]>) => ({
+      tenantId: acme.tenantId,
+      ensureTenant: async () => {},
+      grantEntitlement: async () => {},
+      provisionScope: async () => {},
+      provisionInstance: async () => {},
+      activateScope: async () => {},
+      listChannels: async () => [],
+      bindHostname: async () => {},
+      setHostnameStatus: async () => {},
+      bindPeopleMaster: async (s: string, chosen?: string) => {
+        asked.push([s, chosen]);
+        if (binding instanceof Error) throw binding;
+        return binding;
+      },
+    }) as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+    const refusedChoice = new ControlPlaneError(409, "the chosen install is not a live install of 'todo'");
+    const cases: Array<[PeopleMasterBinding | Error, ScopeId | undefined, { status: string; error: RegExp | null } | null]> = [
+      [{ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, undefined, { status: 'done', error: null }],
+      // The person chose among several: the choice reaches the control plane, and its refusal is the step's.
+      [{ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, master, { status: 'done', error: null }],
+      [refusedChoice, master, { status: 'failed', error: /not a live install of 'todo'/ }],
+      [{ outcome: 'not-installed', master: 'todo' }, undefined, { status: 'failed', error: /takes its people from 'todo', which this team has not installed/ }],
+      [{ outcome: 'no-master' }, undefined, null],
+    ];
+    const stepOf = async (appScopeId: ScopeId) =>
+      (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).find((s) => s.step === 'people');
+    for (const [binding, chosen, expected] of cases) {
+      const appScopeId = scopeId.parse(ulid());
+      const asked: Array<[string, string | undefined]> = [];
+      const app = await createApp(host, {
+        node: acme, appScopeId, verticalSlug: 'meridian', name: `People ${appScopeId}`,
+        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: stubCp(binding, asked),
+        ...(chosen ? { peopleMaster: chosen } : {}),
+      });
+      expect(app.status).toBe('active');
+      expect(asked).toEqual([[appScopeId, chosen]]);
+      const row = await stepOf(appScopeId);
+      if (expected === null) expect(row).toBeUndefined();
+      else expect({ status: row?.status, error: row?.last_error ?? null }).toEqual({
+        status: expected.status, error: expected.error ? expect.stringMatching(expected.error) : null,
+      });
+    }
+
+    // A resume asks the same question: the choice made there reaches the control plane too.
+    const stuck = scopeId.parse(ulid());
+    await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'meridian', name: 'People stuck' });
+    const asked: Array<[string, string | undefined]> = [];
+    const resumed = await resumeApp(host, {
+      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'People stuck', appEntitlements: ['meridian'],
+      appOwnerGrants: [], controlPlane: stubCp({ outcome: 'bound', master: 'todo', targetScopeId: master, changed: true }, asked),
+      peopleMaster: master,
+    });
+    expect(resumed.status).toBe('active');
+    expect(asked).toEqual([[stuck, master]]);
+    expect((await stepOf(stuck))?.status).toBe('done');
+  });
+
+  it("binds an app's contract uses as the install's last step, with the person's choice, and a refused one still installs (app-contracts §6)", async () => {
+    const acme = await bootstrap('acme-contracts-step');
+    const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
+    const offering = scopeId.parse(ulid());
+    type Answer = Awaited<ReturnType<TenantNarrowedControlPlane['bindContracts']>>;
+    const stubCp = (answer: Answer | Error, asked: Array<[string, unknown]>) => ({
+      tenantId: acme.tenantId,
+      ensureTenant: async () => {},
+      grantEntitlement: async () => {},
+      provisionScope: async () => {},
+      provisionInstance: async () => {},
+      activateScope: async () => {},
+      listChannels: async () => [],
+      bindHostname: async () => {},
+      setHostnameStatus: async () => {},
+      bindPeopleMaster: async () => ({ outcome: 'no-master' }),
+      bindContracts: async (s: string, choice?: unknown) => {
+        asked.push([s, choice]);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    }) as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+    const bound: Answer = { outcome: 'bound', bindings: [{ app: 'shelf', targetScopeId: offering, contracts: ['@substrat/identity.person@1'], written: null }] };
+    const cases: Array<[Answer | Error, { host: string } | undefined, { status: string; error: RegExp | null } | null]> = [
+      [bound, { host: offering }, { status: 'done', error: null }],
+      // Refused at the step (something moved since the install route judged it): recorded, and the app still installs.
+      [new ControlPlaneError(409, 'binding_held: this app is already bound to another install'), undefined, { status: 'failed', error: /binding_held/ }],
+      // The offering install stopped being active between the plan and the write.
+      [new ControlPlaneError(409, `binding_unavailable: shelf (${offering}): target is not a live primary instance`), undefined, { status: 'failed', error: /binding_unavailable/ }],
+      [{ outcome: 'no-uses', bindings: [] }, undefined, null],
+      // A control plane without the route binds nothing, which says nothing about the app.
+      [new ControlPlaneError(404, 'not found'), undefined, null],
+    ];
+    const stepOf = async (appScopeId: ScopeId) =>
+      (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).find((s) => s.step === 'contracts');
+    for (const [answer, choice, expected] of cases) {
+      const appScopeId = scopeId.parse(ulid());
+      const asked: Array<[string, unknown]> = [];
+      const app = await createApp(host, {
+        node: acme, appScopeId, verticalSlug: 'meridian', name: `Contracts ${appScopeId}`,
+        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: stubCp(answer, asked),
+        ...(choice ? { contracts: choice } : {}),
+      });
+      expect(app.status).toBe('active');
+      expect(asked).toEqual([[appScopeId, choice]]);
+      const row = await stepOf(appScopeId);
+      if (expected === null) expect(row).toBeUndefined();
+      else expect({ status: row?.status, error: row?.last_error ?? null }).toEqual({
+        status: expected.status, error: expected.error ? expect.stringMatching(expected.error) : null,
+      });
+    }
+
+    // A resume binds too, with the choice made there.
+    const stuck = scopeId.parse(ulid());
+    await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck' });
+    const asked: Array<[string, unknown]> = [];
+    const resumed = await resumeApp(host, {
+      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck', appEntitlements: ['meridian'],
+      appOwnerGrants: [], controlPlane: stubCp(bound, asked), contracts: { host: offering },
+    });
+    expect(resumed.status).toBe('active');
+    expect(asked).toEqual([[stuck, { host: offering }]]);
+    expect((await stepOf(stuck))?.status).toBe('done');
+  });
+
   it('re-running a step bumps attempts on ITS OWN row and keeps a failure verbatim until it settles', async () => {
     const acme = await bootstrap('acme-step-attempts');
     const appScopeId = scopeId.parse(ulid());
@@ -1157,6 +1264,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const cp = {
       tenantId: acme.tenantId,
       scopeStatus: async () => ({ status }),
+      assertNothingBoundTo: async () => {},
       archiveScope: async (sid: string) => { calls.push(`archive ${sid}`); status = 'archived'; },
       unbindScopeHostnames: async (sid: string) => void calls.push(`unbind ${sid}`),
       listSnapshots: async () => forks.map((id) => ({ id })),
@@ -1172,6 +1280,74 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     calls.length = 0;
     await deleteApp(host, { node: acme, appScopeId, controlPlane: cp });
     expect(calls).toEqual([`unbind ${appScopeId}`]);
+  });
+
+  it.each([
+    ['backup_empty', /^The backup .* came out empty, so the data was kept/],
+    ['kept_copy', /^An earlier version .* so the data was kept/],
+    ['backup_failed', /^No backup could be made .* so the data was kept/],
+    ['reap_started', /^An earlier delete stopped partway, .* what is left was kept/],
+    ['workspace_busy', /^A build or an agent .* still working .* Wait until that is done and delete it again/],
+    [undefined, /^Deleting the data did not finish/],
+  ])('a delete whose wipe is refused (%s) says the data is kept, why, and whom to ask, in no API terms', async (reason, why) => {
+    const acme = await bootstrap(`acme-kept-${ulid().toLowerCase()}`);
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Kept',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    const refusal = new ControlPlaneError(409, 'reap this scope with backup=false', undefined, { body: JSON.stringify({ reason }) });
+    const cp = {
+      tenantId: acme.tenantId,
+      scopeStatus: async () => ({ status: 'archived' }),
+      listVerticals: async () => [],
+      assertNothingBoundTo: async () => {},
+      unbindScopeHostnames: async () => {},
+      listSnapshots: async () => [],
+      reapScope: async () => { throw refusal; },
+    } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
+
+    const kept = await deleteApp(host, { node: acme, appScopeId, controlPlane: cp });
+    expect(kept).toMatch(why);
+    expect(kept).toMatch(new RegExp(`ontact Substrat support (to finish it, )?and quote this app id: ${appScopeId}$`));
+    expect(kept).not.toContain('backup=false');
+    // The app is off the team's list either way, which is why a throw would have told it nothing true.
+    expect(await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).toHaveLength(0);
+  });
+
+  it('a delete that archived a plugin but could not turn its sign-in off finishes that before it releases the name (D-94)', async () => {
+    const acme = await bootstrap('acme-plugin-delete');
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Plugin',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    const calls: string[] = [];
+    let status = 'active';
+    let down = true;
+    const cp = (builtForScope: string | null) =>
+      ({
+        tenantId: acme.tenantId,
+        assertNothingBoundTo: async () => {},
+        scopeStatus: async () => ({ status, vertical: 'protocol' }),
+        listVerticals: async () => [{ slug: 'protocol', builtForScope }],
+        archiveScope: async () => {
+          calls.push('archive');
+          status = 'archived';
+          if (down) throw new Error('its sign-in is still on');
+        },
+        unbindScopeHostnames: async () => void calls.push('unbind'),
+      }) as unknown as Parameters<typeof deprovisionApp>[1]['controlPlane'];
+
+    await expect(deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(ulid()) })).rejects.toThrow(/still on/);
+    down = false;
+    await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(ulid()) });
+    expect(calls).toEqual(['archive', 'archive', 'unbind']);
+
+    // Any other archived app is left as it is.
+    calls.length = 0;
+    await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(null) });
+    expect(calls).toEqual(['unbind']);
   });
 
   it('deleting an app whose scope was already reaped out-of-band cleans up, does not throw', async () => {
@@ -1198,7 +1374,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect((await host.admin.getScopeRecord(staff, acme.tenantId, appScopeId))!.status).toBe('reaped');
 
     // Deleting the app now SUCCEEDS and drops the orphan row, rather than throwing.
-    await expect(deleteApp(host, { node: acme, appScopeId })).resolves.toBeUndefined();
+    await expect(deleteApp(host, { node: acme, appScopeId })).resolves.toBeNull();
     const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
     expect(await allApps(dash)).toHaveLength(0);
   });
@@ -1595,6 +1771,19 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     });
   };
 
+  /** The reads of a tenant's narrowed control plane, answered by the real directory in `host`. */
+  const planeOf = (tenant: TenantId) =>
+    ({
+      deploymentSnapshots: async () => null,
+      listVerticals: async () => (await host.admin.listVerticals(staff)).filter((v) => v.ownerTenant === tenant),
+      listVersions: (slug: string) => host.admin.listVersions(staff, slug),
+      listChannels: (slug: string) => host.admin.listChannels(staff, slug),
+      listVersionsPage: async (slug: string, page: { limit: number; cursor?: string; order?: 'asc' | 'desc' }) => {
+        const entries = await host.admin.listVersions(staff, slug, page);
+        return { entries, nextCursor: entries.length >= page.limit ? entries[entries.length - 1]!.id : null };
+      },
+    }) as unknown as TenantNarrowedControlPlane;
+
   it('lists only the tenant’s own verticals, shaped with channels and newest-first versions', async () => {
     // acme owns `helpdesk` (two versions, dev pinned to the newer); a platform vertical
     // (owner null) and another tenant's vertical must NOT appear for acme.
@@ -1609,18 +1798,17 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     await host.admin.admitVersion(staff, v2);
     await host.admin.promoteVersion(staff, 'helpdesk', 'prod', v2);
 
-    const mine = await listDeploymentsFromHost(host, staff, acme);
+    const mine = await listDeploymentsFromCp(planeOf(acme));
     expect(mine.map((d) => d.slug)).toEqual(['helpdesk']); // not callout, not billing
     const hd = mine[0]!;
     expect(hd.displaySlug).toBe('helpdesk');
-    // Newest-first: 0.2.0 (v2) before 0.1.0 (v1).
-    expect(hd.versions.map((v) => v.id)).toEqual([v2, v1]);
+    expect(hd.versions.map((v) => v.id)).toEqual([v2]);
     // No in-place serve ran (host.admin.promoteVersion moves the pointer only), so
     // servingVersionId stays null (#321 advances it only after a successful serve).
     expect(hd.channels).toContainEqual({ channel: 'prod', versionId: v2, servingVersionId: null });
 
     // The other tenant sees only its own.
-    expect((await listDeploymentsFromHost(host, staff, other)).map((d) => d.slug)).toEqual(['billing']);
+    expect((await listDeploymentsFromCp(planeOf(other))).map((d) => d.slug)).toEqual(['billing']);
   });
 
   it('per-app: a PLATFORM vertical (not tenant-owned) shows its versions + the prod one it runs', async () => {
@@ -1636,7 +1824,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     await host.admin.admitVersion(staff, v10);
     await host.admin.promoteVersion(staff, 'meridian', 'prod', v9); // prod is still 0.0.9
 
-    const dep = await verticalDeploymentFromHost(host, staff, 'meridian');
+    const dep = await verticalDeploymentFromCp(planeOf(acme), 'meridian');
     expect(dep.versions.map((v) => v.version)).toEqual(['0.0.10', '0.0.9']); // newest first
     // The app runs the PROD version — 0.0.9 — even though 0.0.10 exists but wasn't promoted.
     const prod = dep.channels.find((c) => c.channel === 'prod');
@@ -1656,7 +1844,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     await host.admin.admitVersion(staff, v3);
     await host.admin.promoteVersion(staff, 'meridian', 'prod', v3);
 
-    const p1 = await verticalDeploymentPageFromHost(host, staff, 'meridian', { limit: 2 });
+    const p1 = await verticalDeploymentPageFromCp(planeOf(acme), 'meridian', { limit: 2 });
     expect(p1.versions.map((v) => v.id)).toEqual([v3, v2]); // newest first
     expect(p1.nextCursor).toBe(v2); // more exist — the cursor is the last row's id
     // 0.3.0 crossed a migration boundary (g → g2); 0.2.0 did not — its predecessor
@@ -1665,87 +1853,19 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     // The single channel rides every page complete (never paged).
     expect(p1.channels).toContainEqual({ channel: 'prod', versionId: v3, servingVersionId: null });
 
-    const p2 = await verticalDeploymentPageFromHost(host, staff, 'meridian', { limit: 2, cursor: p1.nextCursor! });
+    const p2 = await verticalDeploymentPageFromCp(planeOf(acme), 'meridian', { limit: 2, cursor: p1.nextCursor! });
     expect(p2.versions.map((v) => v.id)).toEqual([v1]);
     expect(p2.versions[0]!.schemaChange).toBe(false); // the first version — nothing precedes it
     expect(p2.nextCursor).toBeNull(); // short page — the walk is done
   });
 
-  it('per-app: reads a version’s declared permission registry from its manifest (#336), null without one', async () => {
-    // The embedded-mode path behind the Permissions tab: parse the registry out of the
-    // version's retained manifest, and null for a version pushed before manifests existed.
-    await host.admin.registerVertical(staff, { slug: 'meridian', name: 'Meridian', source: 'builtin' });
-    const withReg = ulid();
-    const withoutReg = ulid();
-    const registry = {
-      permissions: [{ key: 'hr:person-read', description: 'View a person', declaredBy: ['meridian'] }],
-      roles: [{ key: 'admin', permissions: ['hr:person-read'], source: 'vertical' }],
-      entityGrants: [],
-    };
-    await host.admin.publishVersion(staff, {
-      id: withReg,
-      verticalSlug: 'meridian',
-      version: '0.2.0',
-      manifestDigest: 'm',
-      permissionDigest: 'p',
-      migrationDigest: 'g',
-      deploymentRef: `meridian-${withReg.toLowerCase()}`,
-      manifestJson: JSON.stringify({
-        version: '0.2.0',
-        entry: 'index.js',
-        compatibilityDate: '2026-07-01',
-        registry,
-        digests: { manifest: 'm', permission: 'p', migration: 'g' },
-      }),
-    });
-    await publish('meridian', '0.1.0', withoutReg); // no manifestJson
-
-    expect(await versionRegistryFromHost(host, staff, 'meridian', withReg)).toEqual(registry);
-    expect(await versionRegistryFromHost(host, staff, 'meridian', withoutReg)).toBeNull();
-  });
-
-  it('per-app: reads a version\'s declared schedules from its manifest (#1232), null without them', async () => {
-    await host.admin.registerVertical(staff, { slug: 'meridian-sched', name: 'Meridian', source: 'builtin' });
-    const withSched = ulid();
-    const schedules = [
-      { operation: 'hr/remind', cadence: { everyMinutes: 1440 }, permissions: [], moduleId: '@substrat-run/demo-meridian' },
-    ];
-    await host.admin.publishVersion(staff, {
-      id: withSched,
-      verticalSlug: 'meridian-sched',
-      version: '0.3.0',
-      manifestDigest: 'm',
-      permissionDigest: 'p',
-      migrationDigest: 'g',
-      deploymentRef: `meridian-sched-${withSched.toLowerCase()}`,
-      manifestJson: JSON.stringify({
-        version: '0.3.0',
-        entry: 'index.js',
-        compatibilityDate: '2026-07-01',
-        registry: {
-          permissions: [{ key: 'hr:person-read', description: 'View a person', declaredBy: ['meridian'] }],
-          roles: [{ key: 'admin', permissions: ['hr:person-read'], source: 'vertical' }],
-          entityGrants: [],
-        },
-        schedules,
-        digests: { manifest: 'm', permission: 'p', migration: 'g' },
-      }),
-    });
-    expect(await versionSchedulesFromHost(host, staff, 'meridian-sched', withSched)).toEqual(schedules);
-    // A missing id and a cross-lineage read both answer null — the HTTP twin's shape,
-    // never a propagated 'unknown version' throw behind an empty panel.
-    expect(await versionSchedulesFromHost(host, staff, 'meridian-sched', ulid())).toBeNull();
-    expect(await versionSchedulesFromHost(host, staff, 'meridian', withSched)).toBeNull();
-  });
-
   it('refuses to treat a slug the tenant does not own as promotable', async () => {
     await host.admin.registerVertical(staff, { slug: 'helpdesk', name: 'Helpdesk', source: 'cli', ownerTenant: acme });
     await host.admin.registerVertical(staff, { slug: 'billing', name: 'Billing', source: 'cli', ownerTenant: other });
-    const mine = await listDeploymentsFromHost(host, staff, acme);
 
-    expect(() => assertOwned(mine, 'helpdesk')).not.toThrow();
+    expect((await assertOwnedFromCp(planeOf(acme), 'helpdesk')).slug).toBe('helpdesk');
     // billing is other's — not in acme's deployments, so a promote attempt is refused.
-    expect(() => assertOwned(mine, 'billing')).toThrow(expect.objectContaining({ code: 'not_found', message: "vertical 'billing' is not one of your deployments" }));
+    await expect(assertOwnedFromCp(planeOf(acme), 'billing')).rejects.toThrow(expect.objectContaining({ code: 'not_found', message: "vertical 'billing' is not one of your deployments" }));
   });
 });
 
@@ -1790,10 +1910,11 @@ describe('catalog availability — registry-driven (marketplace-publish.md §3)'
     expect(byS['mine-private']).toMatchObject({ owned: true, listed: false });
   });
 
-  it('ensureCatalog seeds first-party as listed unless flagged not-yet-connected', () => {
+  it('a first-party entry reads as listed unless flagged not-yet-connected', () => {
     // `listed: e.connected !== false` — a bundled-but-undeployed entry stays private (would 501
     // on install in connected mode); a deployed one is published to everyone.
-    const listedFor = (connected?: boolean) => connected !== false;
+    const listedFor = (connected?: boolean) =>
+      builtinRegistration('x', { name: 'X', entitlements: [], ownerGrants: [], ...(connected === undefined ? {} : { connected }) }).listed;
     expect(listedFor(false)).toBe(false);
     expect(listedFor(true)).toBe(true);
     expect(listedFor(undefined)).toBe(true);

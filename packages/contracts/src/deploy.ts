@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { moduleId, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
 import { peopleDeclaration, type PeopleDeclaration } from './people.js';
+import { PEER_CALLS_MAX, appDependencies } from './dependencies.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, receiverDelivery, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
@@ -15,10 +16,11 @@ import { bindingShapeBreaks, bindingShapeRefusal } from './registry-diff.js';
 import { connectionLandingBind, connectionLandingOptions } from './connection-landing.js';
 import { connectionProvider } from './connections.js';
 import { outboundHost } from './outbound-host.js';
+import { PUBLIC_READ_MAX_BYTES_CEILING } from './public-read.js';
 import { credentialBindingProblems, type BoundField } from './credential-binding.js';
 import { verticalConnectorDeclarations, verticalConnectorProvider, type VerticalConnectorDeclaration } from './vertical-connector.js';
 import { issuerScopes } from './machine-client.js';
-import { MAX_DELEGATED_PERMISSIONS, delegationChannels } from './delegations.js';
+import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
 import { delegationOffenceLine, delegationOffences } from './delegation-surface.js';
 import { SCOPE_TYPE_NAME, scopeTypeMessage, scopeTypeOffences, scopeTypesDropped, scopeTypesDroppedRefusal, scopeTypesOf, type ScopeTypeDeclaration } from './scope-types.js';
 import { storeOperationKeyMessage, storeOperationKeyOffences, type StoreOperationKeys } from './scope-store-proof.js';
@@ -445,7 +447,7 @@ const storeDriverRegistrationFields = z.object({
 });
 const namesItsVerticals = (registration: { isolationBasis: { kind: string }; verticals?: readonly string[] }) =>
   registration.isolationBasis.kind !== 'decisionRecord' || registration.verticals !== undefined;
-const namesItsVerticalsMessage = { message: 'a driver registered on a decision record names the verticals it serves', path: ['verticals'] };
+const namesItsVerticalsMessage = { message: 'a driver registered on a decision record names the apps it serves', path: ['verticals'] };
 
 export const storeDriverRegistration = storeDriverRegistrationFields.strict().refine(namesItsVerticals, namesItsVerticalsMessage);
 export type StoreDriverRegistration = z.infer<typeof storeDriverRegistration>;
@@ -890,6 +892,9 @@ export const PLATFORM_STORE_CODE = {
   tooLarge: 'substrat.too_large',
   // #2996 (K-64): a call that carries no proof an operation minted. Refused before anything is signed.
   proofRequired: 'substrat.proof_required',
+  // K-67: a call carrying a person's token the router could not verify, or could not sign as that
+  // person. Refused, never made as the app instead.
+  personRefused: 'substrat.person_refused',
 } as const;
 
 /** Whether `code` is reserved to the platform. See {@link PLATFORM_STORE_CODE}. */
@@ -917,7 +922,20 @@ export function storeAnswerOf(status: number, json: unknown): StoreResponse | un
 export const storeSizeResult = z.object({ bytes: z.number().int().nonnegative() });
 export type StoreSizeResult = z.infer<typeof storeSizeResult>;
 
-export const storeEraseInput = z.object({ subjectId: z.string().min(1) });
+/**
+ * `substrat.erase`'s input. `actors` (K-67), when present, are the person actors the control plane
+ * computed for the subject, one per actor key it holds and per sign-in the erasure named
+ * (`storePersonActors`): a driver that keeps rows by actor (a session bound to one) erases those as
+ * well. Absent, a driver erases by `subjectId` alone, as before.
+ */
+export const storeEraseInput = z.object({
+  subjectId: z.string().min(1),
+  actors: z
+    .array(z.string().regex(/^person:[A-Za-z0-9_-]{11}:[0-9a-f]{64}$/))
+    .min(1)
+    .max(64)
+    .optional(),
+});
 export const storeEraseResult = z.object({ erased: z.number().int().nonnegative() });
 export type StoreEraseResult = z.infer<typeof storeEraseResult>;
 
@@ -1263,8 +1281,8 @@ export function assertScopeStoresServeVertical(
     if (registration && !storeDriverServesVertical(registration, vertical)) {
       throw substratError(
         'forbidden',
-        `deploy refused: scope store '${store.binding}' declares driver '${store.driver}', which does not serve vertical '${vertical}'. ` +
-          `The verticals it serves are named in its registration, in this repo.`,
+        `deploy refused: scope store '${store.binding}' declares driver '${store.driver}', which does not serve app '${vertical}'. ` +
+          `The apps it serves are named in its registration, in this repo.`,
       );
     }
   }
@@ -1338,7 +1356,7 @@ export function outboundOfManifestJson(manifestJson: string | null | undefined):
  * `plain_text` and never kept across uploads, so an in-place serve (promote, backout, rollback)
  * replaces it with the served version's, or drops it; an upload from before it existed has none.
  * The name is in the platform's reserved namespace, so no vertical can declare it.
- * Nothing reads it yet: the egress gate is bound nowhere.
+ * The uploader reads it for the egress gate's props ({@link egressGateBindingProps}).
  */
 export const SERVED_OUTBOUND_BINDING = `${PLATFORM_BINDING_PREFIX}OUTBOUND_HOSTS`;
 
@@ -1389,6 +1407,42 @@ export function servedOutboundOfBinding(raw: unknown): ServedOutbound {
 }
 
 /**
+ * The binding an app's script reaches the platform's egress gate through (#3476, D-91): a service
+ * binding to the gate worker's {@link EGRESS_GATE_ENTRYPOINT}, whose props only the upload sets. A
+ * supervised scope's facet exit (`SubstratFacetEgress`) hands its calls to it. In the platform's
+ * reserved namespace, so no vertical can declare it.
+ */
+export const EGRESS_GATE_BINDING = `${PLATFORM_BINDING_PREFIX}EGRESS_GATE`;
+
+/** The entrypoint the platform's gate worker exports (`defineEgressGate` in adapter-cloudflare). */
+export const EGRESS_GATE_ENTRYPOINT = 'EgressGate';
+
+/**
+ * What the gate judges a script's calls by: the app, the version, and the hosts that version declares
+ * (`null` for a version pushed before the declaration, which the gate takes as no declared-host rule).
+ * Static: the upload sets them, and nothing the script runs can change them.
+ */
+export interface EgressGateBindingProps {
+  readonly app: string;
+  readonly version: string;
+  readonly hosts: readonly string[] | null;
+}
+
+/**
+ * The gate binding's props for one upload, read from the same upload's {@link SERVED_OUTBOUND_BINDING}
+ * text, so the hosts are exact to the code it runs. Null when that carrier is absent or invalid: the
+ * upload then gets no gate binding, and a facet pointed at the gate has no network rather than one
+ * judged without the version's hosts.
+ */
+export function egressGateBindingProps(app: string, version: string, servedOutbound: unknown): EgressGateBindingProps | null {
+  if (app === '' || version === '') return null;
+  const served = servedOutboundOfBinding(servedOutbound);
+  if (served.kind === 'hosts') return { app, version, hosts: served.hosts };
+  if (served.kind === 'legacy') return { app, version, hosts: null };
+  return null;
+}
+
+/**
  * What a STORED manifest says about cross-vertical imports (#1705), in three answers:
  *
  * - `none`: no manifest, no registry, or a registry with no `imports` key. A version pushed
@@ -1413,7 +1467,7 @@ export type ManifestImports =
  */
 function registryRowsOfManifestJson<T>(
   manifestJson: string | null | undefined,
-  key: 'imports' | 'exports' | 'entityGrants' | 'connections',
+  key: RegistryListKey,
   row: z.ZodType<T>,
 ): { rows: T[] } | { unreadable: string } | null {
   if (!manifestJson) return null;
@@ -1423,6 +1477,13 @@ function registryRowsOfManifestJson<T>(
   } catch {
     return { unreadable: 'the stored manifest is not JSON' };
   }
+  return registryRowsOf(m, key, row);
+}
+
+type RegistryListKey = 'imports' | 'exports' | 'entityGrants' | 'connections' | 'delegations';
+
+/** {@link registryRowsOfManifestJson} on a manifest already parsed. */
+function registryRowsOf<T>(m: unknown, key: RegistryListKey, row: z.ZodType<T>): { rows: T[] } | { unreadable: string } | null {
   const registry = (m as { registry?: unknown } | null)?.registry;
   if (registry === undefined || registry === null) return null;
   if (typeof registry !== 'object' || !(key in registry)) return null;
@@ -1438,7 +1499,10 @@ function registryRowsOfManifestJson<T>(
 }
 
 export function importsOfManifestJson(manifestJson: string | null | undefined): ManifestImports {
-  const read = registryRowsOfManifestJson(manifestJson, 'imports', permissionRegistryImport);
+  return manifestImportsOf(registryRowsOfManifestJson(manifestJson, 'imports', permissionRegistryImport));
+}
+
+function manifestImportsOf(read: { rows: z.infer<typeof permissionRegistryImport>[] } | { unreadable: string } | null): ManifestImports {
   if (read === null) return { kind: 'none' };
   if ('unreadable' in read) return { kind: 'unreadable', reason: read.unreadable };
   return { kind: 'imports', rows: read.rows.map((r) => ({ from: r.from, type: r.type, schemaVersion: r.schemaVersion })) };
@@ -1470,6 +1534,74 @@ export function importDeliveryOfManifestJson(manifestJson: string | null | undef
   const parsed = deployManifest.shape.importDelivery.safeParse(raw);
   if (!parsed.success) return { kind: 'unreadable', reason: "the manifest's importDelivery is malformed" };
   return parsed.data && parsed.data.length > 0 ? { kind: 'declared', rows: parsed.data } : { kind: 'none' };
+}
+
+/**
+ * The plain-text platform binding that tells a deployed version's delivery broker which events it
+ * imports, and the receiver policy it declares for each (K-74, the receiver's half). The receiving
+ * broker takes each relayed event into its own store under a subscription per (from app, type)
+ * (`importSubscription` in the kernel), so that app's attempts, backoff, order and dead letter are
+ * the ones it declared. Fixed per deployed version: the uploader writes it from that version's
+ * manifest in the same upload as `SUBSTRAT_VERSION_ID`, it is never kept across uploads, so an
+ * in-place serve replaces it with the served version's, and the name is in the platform's reserved
+ * namespace, so no vertical can declare it. A broker given no value, or one it cannot read, takes
+ * every relayed event under the platform's policy, in one subscription for them all.
+ */
+export const RELAY_IMPORTS_BINDING = `${PLATFORM_BINDING_PREFIX}BROKER_IMPORTS`;
+
+/** The most a deployed plain-text var holds, in bytes. A longer {@link RELAY_IMPORTS_BINDING} is not written. */
+export const RELAY_IMPORTS_MAX_BYTES = 5 * 1024;
+
+/** One import as {@link RELAY_IMPORTS_BINDING} lists it: the edge, and the receiver policy it declares, if any. */
+export const relayImport = z
+  .object({ from: verticalSlug, type: eventType, delivery: receiverDelivery.optional() })
+  .strict();
+export type RelayImport = z.infer<typeof relayImport>;
+
+/**
+ * The text of {@link RELAY_IMPORTS_BINDING} for one version, or undefined when it gets none: every
+ * (from, type) its `registry.imports` names, once, each with the policy its `importDelivery` row
+ * declares. No binding when the version imports nothing, when its imports cannot be read (the broker
+ * then takes every relayed event under the platform's policy, which delivers the same messages under
+ * different retries), or when the list is longer than {@link RELAY_IMPORTS_MAX_BYTES}. A policy that
+ * cannot be read leaves each import listed without one, under the platform's policy.
+ */
+export function relayImportsText(manifestJson: string | null | undefined): string | undefined {
+  const imports = importsOfManifestJson(manifestJson);
+  if (imports.kind !== 'imports') return undefined;
+  const delivery = importDeliveryOfManifestJson(manifestJson);
+  const declared = delivery.kind === 'declared' ? delivery.rows : [];
+  const seen = new Set<string>();
+  const rows: RelayImport[] = [];
+  for (const r of imports.rows) {
+    const edge = `${r.from}\u0000${r.type}`;
+    if (seen.has(edge)) continue;
+    seen.add(edge);
+    const policy = declared.find((d) => d.from === r.from && d.type === r.type)?.delivery;
+    rows.push({ from: r.from, type: r.type, ...(policy ? { delivery: policy } : {}) });
+  }
+  if (rows.length === 0) return undefined;
+  const text = JSON.stringify(rows);
+  return new TextEncoder().encode(text).length <= RELAY_IMPORTS_MAX_BYTES ? text : undefined;
+}
+
+/**
+ * Read a script's {@link RELAY_IMPORTS_BINDING} (its env value, as given): the imports, or null when
+ * there is no value or it is not what the uploader writes. Null means every relayed event goes
+ * under the platform's policy; it is never read as a partial list.
+ */
+export function relayImportsOf(raw: unknown): RelayImport[] | null {
+  if (typeof raw !== 'string') return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const parsed = z.array(relayImport).max(IMPORT_DELIVERY_MAX).safeParse(value);
+  if (!parsed.success) return null;
+  const edges = new Set(parsed.data.map((r) => `${r.from}\u0000${r.type}`));
+  return edges.size === parsed.data.length ? parsed.data : null;
 }
 
 /**
@@ -1613,34 +1745,101 @@ export const exportBreak = z.object({
 export type ExportBreak = z.infer<typeof exportBreak>;
 
 /**
- * The declared outgoing peer calls of a STORED manifest (#1706) — `outboundOfManifestJson`'s
- * sibling, and null on the same terms: no manifest, unparseable, or a version pushed before the
- * declaration existed. The directory read lifts it with the outbound surface, in one query, so
- * the router judges both from the dispatch it already resolved.
+ * ONE READER of what an app depends on (D-89, target §3), from its deploy manifest as pushed or
+ * stored. Every reader of a version's dependencies takes it, so each reads the same answer whichever
+ * spelling the app wrote:
+ *
+ * - **calls**: the apps it makes peer calls to, `calls` and then each `dependencies` entry, once
+ *   each. Null when the manifest declares neither: a version pushed before #1706, unenforced.
+ * - **people**: where it takes its people from (K-63), `people` or the dependency that takes them.
+ * - **consumes**: the events it consumes from another app (`registry.imports`, #1705), in
+ *   {@link ManifestImports}' three answers.
+ * - **delegations**: the apps that may act for a person here (`registry.delegations`, #3161), in
+ *   the same three answers: `none` is also what a version pushed before the field reads.
+ * - **needs**: the capabilities it needs wired (`requires`): an issuer, a connector such as `scrive`.
+ *
+ * A push folds `dependencies` into `calls` and `people` before upload and both push routes refuse
+ * a stored disagreement (`pushedDependencyProblems`), so today the fold here changes no answer; it
+ * is what keeps every reader right for a manifest that carries the dependency alone. The serving
+ * side's `peers` are not in it: they are a module's, read by the scope host from the modules it
+ * registers (`collectPeers`), and a deploy manifest does not carry them. Directory reads that lift
+ * `$.calls` in SQL read the field the push folds into, for the same reason.
  */
-export function callsOfManifestJson(manifestJson: string | null | undefined): string[] | null {
-  if (!manifestJson) return null;
-  try {
-    const m = JSON.parse(manifestJson) as { calls?: unknown };
-    return Array.isArray(m.calls) ? m.calls.filter((v): v is string => typeof v === 'string') : null;
-  } catch {
-    return null;
-  }
+export interface AppDependencyRead {
+  readonly calls: string[] | null;
+  readonly people: PeopleDeclaration | null;
+  readonly consumes: ManifestImports;
+  readonly delegations: ManifestDelegations;
+  readonly needs: readonly string[];
+}
+
+/** A manifest's `registry.delegations`, in {@link ManifestImports}' three answers. */
+export type ManifestDelegations =
+  | { kind: 'none' }
+  | { kind: 'delegations'; rows: PermissionRegistryDelegation[] }
+  | { kind: 'unreadable'; reason: string };
+
+/** {@link AppDependencyRead} of a deploy manifest, parsed or as raw JSON; a value that is no object reads as declaring nothing. */
+export function appDependenciesOf(manifest: unknown): AppDependencyRead {
+  const m = (manifest !== null && typeof manifest === 'object' ? manifest : {}) as {
+    calls?: unknown;
+    people?: unknown;
+    dependencies?: unknown;
+    requires?: unknown;
+  };
+  // A stored manifest's dependency that does not parse was refused at push, so only a hand-made row
+  // has one; it adds nothing, and the folded fields beside it still answer.
+  const dependencies = appDependencies.safeParse(m.dependencies ?? []);
+  const deps = dependencies.success ? dependencies.data : [];
+  const declared = Array.isArray(m.calls) ? m.calls.filter((v): v is string => typeof v === 'string') : null;
+  const calls = declared === null && deps.length === 0 ? null : [...(declared ?? [])];
+  for (const d of deps) if (calls && !calls.includes(d.app)) calls.push(d.app);
+  const explicit = peopleDeclaration.safeParse(m.people);
+  const master = deps.find((d) => d.people);
+  const people: PeopleDeclaration | null = explicit.success
+    ? explicit.data
+    : master?.people
+      ? { master: master.app, ...(master.people.ttlSeconds !== undefined ? { ttlSeconds: master.people.ttlSeconds } : {}) }
+      : null;
+  const delegations = registryRowsOf(manifest, 'delegations', permissionRegistryDelegation);
+  return {
+    calls,
+    people,
+    consumes: manifestImportsOf(registryRowsOf(manifest, 'imports', permissionRegistryImport)),
+    delegations:
+      delegations === null
+        ? { kind: 'none' }
+        : 'unreadable' in delegations
+          ? { kind: 'unreadable', reason: delegations.unreadable }
+          : { kind: 'delegations', rows: delegations.rows },
+    needs: Array.isArray(m.requires) ? m.requires.filter((v): v is string => typeof v === 'string') : [],
+  };
 }
 
 /**
- * Where a STORED manifest says the vertical takes its people from (K-63), or null: no manifest,
- * unparseable, no declaration, or one that does not parse. What the control plane reads to find a
- * master's dependents when the master erases a person.
+ * {@link appDependenciesOf} a STORED manifest, or null: no manifest, or JSON that does not parse.
+ * The directory read lifts it with the outbound surface, in one query, so the router judges both
+ * from the dispatch it already resolved.
  */
-export function peopleOfManifestJson(manifestJson: string | null | undefined): PeopleDeclaration | null {
+export function appDependenciesOfManifestJson(manifestJson: string | null | undefined): AppDependencyRead | null {
   if (!manifestJson) return null;
+  let m: unknown;
   try {
-    const parsed = peopleDeclaration.safeParse((JSON.parse(manifestJson) as { people?: unknown }).people);
-    return parsed.success ? parsed.data : null;
+    m = JSON.parse(manifestJson);
   } catch {
     return null;
   }
+  return appDependenciesOf(m);
+}
+
+/** A STORED manifest's peer calls (#1706): {@link appDependenciesOfManifestJson}'s `calls`. */
+export function callsOfManifestJson(manifestJson: string | null | undefined): string[] | null {
+  return appDependenciesOfManifestJson(manifestJson)?.calls ?? null;
+}
+
+/** Where a STORED manifest takes its people from (K-63): {@link appDependenciesOfManifestJson}'s `people`. */
+export function peopleOfManifestJson(manifestJson: string | null | undefined): PeopleDeclaration | null {
+  return appDependenciesOfManifestJson(manifestJson)?.people ?? null;
 }
 
 /**
@@ -2007,14 +2206,34 @@ export type PermissionRegistryConnector = z.infer<typeof permissionRegistryConne
  *
  * `channels` is carried only when it is not `mcp` alone (the default a delegation grant reads for
  * an absent field), so a module writing `['mcp']` out and one leaving it off build the same row.
+ *
+ * `permissions` is {@link OWN_KEYS} when the modules declare the person's own keys (#3360): no
+ * ceiling past what the person holds here, so it is the widest row an actor can have.
  */
 export const permissionRegistryDelegation = z.object({
   actor: verticalSlug,
-  permissions: z.array(permissionKey).min(1).max(MAX_DELEGATED_PERMISSIONS),
+  permissions: z.union([z.array(permissionKey).min(1).max(MAX_DELEGATED_PERMISSIONS), z.literal(OWN_KEYS)]),
   channels: delegationChannels.optional(),
   declaredBy: z.array(moduleId).min(1),
 });
 export type PermissionRegistryDelegation = z.infer<typeof permissionRegistryDelegation>;
+
+/**
+ * One contract this vertical offers (app-contracts §6, build step 5), as the module manifests'
+ * `offers` for it, merged: the operations an install a tenant binds for the contract may call here,
+ * and the keys that caller holds while it does. The door admits the caller on the binding, so this
+ * is authority handed to another app, and a widening is a permission change the promote checkpoint
+ * acknowledges, as a delegation's is. `copied` is left out: it says which events carry an offered
+ * entity on, which opens nothing.
+ */
+export const permissionRegistryOffer = z.object({
+  contract: z.string().min(1),
+  // May be empty: an offer serving only events admits no call (D-89, row 14 step 2).
+  operations: z.array(z.string().min(1)),
+  permissions: z.array(permissionKey),
+  declaredBy: z.array(moduleId).min(1),
+});
+export type PermissionRegistryOffer = z.infer<typeof permissionRegistryOffer>;
 
 /** One scope store's keys in the registry (#2996): its binding, and each operation with its key, sorted. */
 export const permissionRegistryStore = z.object({
@@ -2035,7 +2254,10 @@ export const permissionRegistryScopeType = z.object({
   roles: z.array(z.string().min(1)),
   stores: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)),
   children: z.array(z.string().regex(SCOPE_TYPE_NAME)),
-  accepts: z.array(z.enum(['direct', 'parent'])).min(1),
+  accepts: z.array(z.enum(['direct', 'parent', 'app'])).min(1),
+  // #3962: omitted when the type declares none, so a vertical that names no owner role per type
+  // keeps the permission digest it had.
+  ownerRole: z.string().min(1).optional(),
 });
 export type PermissionRegistryScopeType = z.infer<typeof permissionRegistryScopeType>;
 
@@ -2059,6 +2281,10 @@ export const permissionRegistry = z.object({
   // vertical that delegates nothing keeps its digest. Absent therefore does NOT say "delegates to
   // nobody": whether a version's CLI knew the field is read off its `modules` (`delegationsOf`).
   delegations: z.array(permissionRegistryDelegation).optional(),
+  // App contracts §6: the contracts the vertical offers to an app a tenant binds for one. Optional
+  // and omitted when none, likewise, so a vertical that offers nothing keeps its digest. Present,
+  // an offer gaining an operation or a key cannot be promoted unacknowledged.
+  offers: z.array(permissionRegistryOffer).optional(),
   // #2996 (K-64): the key each scope-store operation is called under. Optional and omitted when
   // none, likewise, so a vertical with no scope store keeps its digest; present, widening what a
   // store operation needs, or moving it to another key, cannot be promoted unacknowledged.
@@ -2115,15 +2341,16 @@ export const pushedPermissionRegistry = permissionRegistry
       connectors.add(c.provider);
     }
     // #3161: a delegated key is one the registry declares and does not reserve, each once, one row per actor.
+    // The person's own keys (#3360) name none: what the person holds here is all a person can hold.
     const actors = new Set<string>();
     for (const d of registry.delegations ?? []) {
       const where = `delegations '${d.actor}'`;
-      for (const p of d.permissions) {
+      for (const p of d.permissions === OWN_KEYS ? [] : d.permissions) {
         const key = keys.get(p);
         if (!key) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates ${p}, which the registry does not declare` });
         else if (key.holder === 'system') ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates ${p}, which is reserved to a system principal` });
       }
-      if (new Set(d.permissions).size !== d.permissions.length) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: lists a key more than once` });
+      if (d.permissions !== OWN_KEYS && new Set(d.permissions).size !== d.permissions.length) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: lists a key more than once` });
       if (actors.has(d.actor)) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: declared more than once` });
       actors.add(d.actor);
     }
@@ -2299,8 +2526,8 @@ export function pushedDelegationProblems(
   }
   const rows = registry.delegations ?? [];
   const same = (a: PermissionRegistryDelegation, b: PermissionRegistryDelegation) =>
-    JSON.stringify([[...a.permissions].sort(), [...(a.channels ?? [])].sort(), [...a.declaredBy].sort()]) ===
-    JSON.stringify([[...b.permissions].sort(), [...(b.channels ?? [])].sort(), [...b.declaredBy].sort()]);
+    JSON.stringify([sortedKeys(a.permissions), [...(a.channels ?? [])].sort(), [...a.declaredBy].sort()]) ===
+    JSON.stringify([sortedKeys(b.permissions), [...(b.channels ?? [])].sort(), [...b.declaredBy].sort()]);
   const problems: string[] = [];
   for (const row of rows) {
     const declared = expected.find((e) => e.actor === row.actor);
@@ -2326,7 +2553,7 @@ export function delegationsOf(manifest: {
   if (manifest.registry?.delegations) {
     return manifest.registry.delegations.map((d) => ({
       actor: d.actor,
-      permissions: [...d.permissions],
+      permissions: d.permissions === OWN_KEYS ? OWN_KEYS : [...d.permissions],
       ...(d.channels ? { channels: [...d.channels] } : {}),
     }));
   }
@@ -2560,6 +2787,7 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
   );
   if (delegationProblems.length > 0) throw new Error(`buildPermissionRegistry: ${delegationProblems.join('; ')}`);
   const delegations = delegationRowsOf(input.modules);
+  const offers = offerRowsOf(input.modules);
   // #2996: every store key is one a module declares, as `definePermissions` holds at load.
   const storeProblems = storeOperationKeyOffences(input);
   if (storeProblems.length > 0) throw new Error(`buildPermissionRegistry: ${storeOperationKeyMessage(storeProblems)}`);
@@ -2581,6 +2809,8 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
     ...(connections.length ? { connections } : {}),
     // Omitted when none, so a vertical that delegates nothing keeps the digest it had.
     ...(delegations.length ? { delegations } : {}),
+    // Omitted when none, so a vertical that offers nothing keeps the digest it had.
+    ...(offers.length ? { offers } : {}),
     // #2996: omitted when none, so a vertical with no scope store keeps the digest it had.
     ...(stores.length ? { stores } : {}),
     // #2993 part 4: omitted when the vertical declares no types, likewise.
@@ -2600,6 +2830,7 @@ function registryScopeTypesOf(input: PermissionsInput): PermissionRegistryScopeT
     stores: [...(t.stores ?? [])],
     children: [...t.children],
     accepts: [...t.accepts],
+    ...(t.ownerRole !== null ? { ownerRole: t.ownerRole } : {}),
   }));
 }
 
@@ -2689,7 +2920,7 @@ export function assertScopeTypesKept(vertical: string, held: readonly string[], 
  */
 export function scopeTypesOfManifestJson(
   manifestJson: string | null | undefined,
-): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent')[] }[] | undefined {
+): { name: string; modules: string[]; roles: string[]; children: string[]; accepts: ('direct' | 'parent' | 'app')[]; ownerRole?: string }[] | undefined {
   if (!manifestJson) return undefined;
   let raw: unknown;
   try {
@@ -2701,11 +2932,21 @@ export function scopeTypesOfManifestJson(
   if (rows === undefined) return undefined;
   const parsed = z.array(permissionRegistryScopeType).safeParse(rows);
   if (!parsed.success) return undefined;
-  return parsed.data.map((t) => ({ name: t.name, modules: t.modules, roles: t.roles, children: t.children, accepts: t.accepts }));
+  return parsed.data.map((t) => ({
+    name: t.name,
+    modules: t.modules,
+    roles: t.roles,
+    children: t.children,
+    accepts: t.accepts,
+    ...(t.ownerRole !== undefined ? { ownerRole: t.ownerRole } : {}),
+  }));
 }
 
 /** What a delegation that names no channel admits (`channelsOf` in `delegations.ts`). */
 const DEFAULT_DELEGATION_CHANNELS = ['mcp'];
+
+/** A delegation's keys in a form two rows compare by: the list sorted, or {@link OWN_KEYS} as it is. */
+const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] | typeof OWN_KEYS => (p === OWN_KEYS ? OWN_KEYS : [...p].sort());
 
 /**
  * #3161: the modules' delegations as registry rows, one per actor. Two modules naming one actor on
@@ -2715,25 +2956,59 @@ const DEFAULT_DELEGATION_CHANNELS = ['mcp'];
  * module's keys to a channel only the other consented to: `peer`, which lets the actor act for
  * anyone signed in to it, reached by keys whose module asked for `mcp` alone. A union past
  * `MAX_DELEGATED_PERMISSIONS` is refused too, since no grant could carry it.
+ *
+ * The person's own keys (#3360) merge only with the same form: two modules declaring them for one
+ * actor give one row of them. `own` beside a key list is refused, for the reason two channel sets
+ * are: one module's `own` would hand the actor every other module's keys, which only that module's
+ * list consented to.
  */
+function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
+  const cmp = (a: string, b: string) => a.localeCompare(b);
+  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; declaredBy: Set<string> }>();
+  // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
+  for (const m of modules) {
+    for (const o of m.manifest.offers ?? []) {
+      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), declaredBy: new Set() };
+      for (const op of o.operations) row.operations.add(op);
+      for (const p of o.permissions) row.permissions.add(p);
+      row.declaredBy.add(m.manifest.id);
+      rows.set(o.contract, row);
+    }
+  }
+  return [...rows.entries()]
+    .sort(([a], [b]) => cmp(a, b))
+    .map(([contract, r]) => ({
+      contract,
+      operations: [...r.operations].sort(cmp),
+      permissions: [...r.permissions].sort(cmp).map((p) => permissionKey.parse(p)),
+      declaredBy: [...r.declaredBy].sort(cmp).map((id) => moduleId.parse(id)),
+    }));
+}
+
 function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'delegations'> }[]): PermissionRegistryDelegation[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
-  const rows = new Map<string, { permissions: Set<string>; channels: string[]; declaredBy: string[] }>();
+  const rows = new Map<string, { own: boolean; permissions: Set<string>; channels: string[]; declaredBy: string[] }>();
   const problems: string[] = [];
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const d of m.manifest.delegations ?? []) {
       const channels = [...(d.channels ?? DEFAULT_DELEGATION_CHANNELS)].sort(cmp);
+      const own = d.permissions === OWN_KEYS;
       const row = rows.get(d.actor);
       if (!row) {
-        rows.set(d.actor, { permissions: new Set(d.permissions), channels, declaredBy: [m.manifest.id] });
+        rows.set(d.actor, { own, permissions: new Set(own ? [] : d.permissions), channels, declaredBy: [m.manifest.id] });
+      } else if (row.own !== own) {
+        problems.push(
+          `delegations '${d.actor}' (${m.manifest.id}): declares ${own ? "the person's own keys" : 'a key list'} where ${row.declaredBy.join(', ')} ` +
+            `declares ${row.own ? "the person's own keys" : 'a key list'}; one actor has one form, so declare the same form in both`,
+        );
       } else if (row.channels.join() !== channels.join()) {
         problems.push(
           `delegations '${d.actor}' (${m.manifest.id}): declares channels ${channels.join(', ')} where ${row.declaredBy.join(', ')} ` +
             `declares ${row.channels.join(', ')}; one actor has one set of channels, so declare the same channels in both`,
         );
       } else {
-        for (const p of d.permissions) row.permissions.add(p);
+        if (!own) for (const p of d.permissions) row.permissions.add(p);
         row.declaredBy.push(m.manifest.id);
       }
     }
@@ -2748,7 +3023,7 @@ function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id
     .sort(([a], [b]) => cmp(a, b))
     .map(([actor, row]) => ({
       actor: actor as PermissionRegistryDelegation['actor'],
-      permissions: [...row.permissions].sort(cmp) as PermissionRegistryDelegation['permissions'],
+      permissions: row.own ? OWN_KEYS : ([...row.permissions].sort(cmp) as PermissionRegistryDelegation['permissions']),
       ...(row.channels.join() === DEFAULT_DELEGATION_CHANNELS.join() ? {} : { channels: row.channels as PermissionRegistryDelegation['channels'] }),
       declaredBy: [...new Set(row.declaredBy)].sort(cmp) as PermissionRegistryDelegation['declaredBy'],
     }));
@@ -3221,6 +3496,12 @@ export const deployManifest = z.object({
    *  and the email relay are platform-side and need no declaration). ABSENT = pushed by a
    *  pre-#303 CLI: unenforced (metered only) until the next push, which always carries it. */
   outbound: z.array(outboundHost).max(32).optional(),
+  /** A public read (D-86): the worker may also `GET` or `HEAD`, with no body and no credential, any
+   *  public host the list above does not name, up to `maxBytes` per response. From package.json
+   *  `substrat.publicRead` (`true`, or `{ maxBytes }`), normalised by the CLI. Versioned with the code
+   *  like `outbound`, and carried to the egress worker on the dispatch's outbound policy. ABSENT = no
+   *  public read: a host the list does not name is refused. */
+  publicRead: z.object({ maxBytes: z.number().int().min(1).max(PUBLIC_READ_MAX_BYTES_CEILING) }).strict().optional(),
   /** The vertical's DECLARED outgoing PEER calls (#1706): the other verticals of the same
    *  tenant whose operations this one invokes. Versioned with the code exactly as `outbound`
    *  is, and enforced by the platform on both legs — the router refuses a synchronous call to
@@ -3228,7 +3509,7 @@ export const deployManifest = z.object({
    *  caller's half; what the TARGET allows is its own manifest's `peers`, which is where the
    *  permissions live and where the permission diff reviews them. `[]` = this vertical calls
    *  no sibling. ABSENT = a version pushed before #1706: unenforced until the next push. */
-  calls: z.array(verticalSlug).max(32).optional(),
+  calls: z.array(verticalSlug).max(PEER_CALLS_MAX).optional(),
   /** Where this vertical's people come from, when it takes them from another app of the tenant
    *  (K-63) — package.json `substrat.people`: the master it asks, which `calls` must name, and
    *  how long it keeps an answer, never above `PEOPLE_TTL_SECONDS` (300). A push declaring more
@@ -3236,6 +3517,13 @@ export const deployManifest = z.object({
    *  declares none OMITS the field, as `connectors` does. ABSENT = not a dependent, or a
    *  pre-K-63 CLI. */
   people: peopleDeclaration.optional(),
+  /** The app's ONE DEPENDENCY declaration (target §3, first slice), package.json
+   *  `substrat.dependencies` as written: one entry per other app it depends on. The CLI folds each
+   *  entry into `calls` and `people` before upload, which are what run;
+   *  this records the declaration with the version. Held to those fields by
+   *  {@link pushedDependencyProblems}, which the push routes call beside the parse. A push that
+   *  declares none OMITS the field. ABSENT = none declared, or a CLI from before it. */
+  dependencies: appDependencies.optional(),
   /** The vertical's DECLARED connectors (docs/architecture/vertical-connectors.md §5.1): the
    *  static half of its `defineConnectors` entry — the credential form, the connection's standing
    *  grants, the routed event types and which hooks it supplies. The platform resolves a
@@ -3456,6 +3744,14 @@ export const storedDeployManifest = deployManifest.extend({
    * version pushed before it, which keeps what it had: no broker.
    */
   platformBroker: z.boolean().optional(),
+  /**
+   * K-74, G (#3473): recorded at push beside `platformBroker`, whether this version's scopes hand a
+   * report their sweeper writes to the broker (#4281, adapter-cloudflare 0.255.0), read from the
+   * bundle ({@link PLATFORM_BROKER_SWEEP_HANDOFF_MARK}). Only such a version's scopes may leave the
+   * drain (`DELIVERY_DRAIN_RETIRED`): an older one's sweeper reports reach no broker, so a retired
+   * drain would leave them undelivered. ABSENT: a version pushed before it, which keeps the drain.
+   */
+  platformBrokerSweepHandOff: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

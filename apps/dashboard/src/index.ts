@@ -27,4 +27,4 @@ export {
   VERTICAL,
   type DashboardNode,
 } from './provision.js';
-export { CATALOG, ensureCatalog, availableCatalog, oidcIssuerProviderSlugs, type CatalogEntry, type CatalogListing } from './catalog.js';
+export { CATALOG, readCatalog, catalogRows, builtinRegistration, availableCatalog, oidcIssuerProviderSlugs, type CatalogEntry, type CatalogListing } from './catalog.js';

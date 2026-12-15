@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Page } from '../components/layout';
+import { Allowance } from '../components/Allowance';
+import { PaymentCard } from '../components/PaymentCard';
 import { PlatformUsage } from '../components/PlatformUsage';
 import { UsageChart } from '../components/UsageChart';
 import { card, PageTitle, Pill, type PillKind } from '../components/ui';
@@ -115,7 +117,7 @@ function UsageCards({ usage, names }: { usage: Usage; names: VerticalNames }) {
         <p>Coverage: {requests.coveredDays} of {requests.totalDays} closed UTC days ({requests.sinceDay} to {requests.untilDay}) · {coverage(requests.state, requestStates)}{reasonLabel(requests.truncatedReason)}{oddTruncationLabel(requests.lowerBound)}.</p>
         <p>Estimate: {requests.estimated === true && knownCoverage(requests.state, requestStates) ? 'yes, estimated from sampled router datapoints' : requests.estimated === false && !requestsLowerBound ? 'no; stored request counts as reported' : 'unknown; treat this figure as an estimate'}{requestsLowerBound ? '; this lower bound is over stored estimates, not exact traffic' : ''}.{oddEstimateLabel(requests.estimated)} Freshness: last rollup {date(requests.lastReadAt)}.</p>
         {requests.byVertical.length > 0 && <ul>{requests.byVertical.map((row) => <li key={row.vertical ?? 'unresolved'}>{verticalLabel(names, row.vertical)}: {requestsLowerBound ? 'at least ' : ''}{number(row.requests)} {requests.estimated === false && !requestsLowerBound ? 'requests' : 'estimated requests'}</li>)}</ul>}
-        {requests.breakdownTruncated && <p>Vertical breakdown truncated to 50 entries.</p>}
+        {requests.breakdownTruncated && <p>App breakdown truncated to 50 entries.</p>}
         <p>{usage.retention.requestMonths === null ? 'Request rollup retained as persisted; no pruning horizon is configured.' : `Request rollup kept ${usage.retention.requestMonths} months.`}</p>
       </div>
       <div style={section}>
@@ -132,7 +134,7 @@ function UsageCards({ usage, names }: { usage: Usage; names: VerticalNames }) {
             : `${rowTokensLowerBound ? 'at least ' : ''}${number(row.inputTokens)} input and ${number(row.outputTokens)} output tokens as reported`;
           return <li key={`${row.vertical}:${row.model}`}>{verticalLabel(names, row.vertical)} · {row.model}: {modelsLowerBound ? 'at least ' : ''}{number(row.calls)} calls; {row.reportedCalls} of {row.calls} calls reported usage, {tokens}</li>;
         })}</ul>}
-        {models.breakdownTruncated && <p>Vertical and model breakdown truncated to 50 entries.</p>}
+        {models.breakdownTruncated && <p>App and model breakdown truncated to 50 entries.</p>}
         <p>Model usage records are kept {usage.retention.modelDays} days.</p>
       </div>
       {usage.builds && (
@@ -141,7 +143,7 @@ function UsageCards({ usage, names }: { usage: Usage; names: VerticalNames }) {
           <p>{usage.builds.ms === null ? usage.builds.state === 'empty' ? 'No successful builds recorded in this window.' : 'not available' : `${usage.builds.lowerBound === false ? '' : 'At least '}${minutes(usage.builds.ms)} across ${number(usage.builds.builds ?? 0)} successful builds`}</p>
           <p>Counts hosted builds that produced a release, from leaving the queue to the release being collected. Queue time and failed builds are not counted.</p>
           {usage.builds.byVertical.length > 0 && <ul>{usage.builds.byVertical.map((row) => <li key={row.vertical}>{verticalLabel(names, row.vertical)}: {minutes(row.ms)} across {number(row.builds)} builds</li>)}</ul>}
-          {usage.builds.breakdownTruncated && <p>Vertical breakdown truncated to 50 entries.</p>}
+          {usage.builds.breakdownTruncated && <p>App breakdown truncated to 50 entries.</p>}
         </div>
       )}
       {usage.reviews && (
@@ -180,7 +182,10 @@ export function Billing({ teamId, canRead, names }: { teamId: string; canRead: b
   const refused = !canRead || shownUsage?.error === 'forbidden';
   return (
     <Page maxWidth={960}>
-      <PageTitle title="Billing" subtitle="What this team has used over the last 30 closed days. Nothing here is charged yet." />
+      <PageTitle title="Billing" subtitle="What this team has used over the last 30 closed days. Usage over the free allowance is charged monthly to the card on file, from January 2027. Nothing before that is charged." />
+      {/* D-88: its own read, shown only where the plane answers it; a failed metered read does not hide it. */}
+      {!refused && <Allowance teamId={teamId} />}
+      {!refused && <PaymentCard teamId={teamId} />}
       {refused ? (
         <div role="status" style={{ ...card, padding: 20 }}>Ask a team owner or admin to view usage.</div>
       ) : !shownUsage ? (

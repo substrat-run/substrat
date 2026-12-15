@@ -9,7 +9,17 @@
  * surface lists. A host given no `permissions`, or a surface declaring no types, has one `home`
  * type running every registered module, as every host does today.
  */
-import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME, scopeTypesOfManifestJson, substratError, type SubstratError } from '@substrat-run/contracts';
+import {
+  childAsParentRefusal,
+  childTypeRefusal,
+  HOME_SCOPE_TYPE,
+  SCOPE_TYPE_NAME,
+  scopeTypesOfManifestJson,
+  substratError,
+  type ModuleId,
+  type PrincipalId,
+  type SubstratError,
+} from '@substrat-run/contracts';
 
 export { HOME_SCOPE_TYPE };
 
@@ -22,10 +32,15 @@ export interface HostScopeTypeDeclaration {
   /** The types a scope of this type may hold as children (#2995). Absent: none. */
   readonly children?: readonly string[];
   /**
-   * How a request may reach a scope of this type (#2995): `direct`, `parent` or both. Absent: the
-   * contract's default, `direct` for the home type and `parent` for any other.
+   * How a request may reach a scope of this type (#2995): `direct`, `parent`, `app` (K-64) or several.
+   * Absent: the contract's default, `direct` for the home type and `parent` for any other.
    */
-  readonly accepts?: readonly ('direct' | 'parent')[];
+  readonly accepts?: readonly ('direct' | 'parent' | 'app')[];
+  /**
+   * #3962: the role a scope's owner is seated in on a scope of this type, one of its {@link roles}.
+   * Absent: the app's one owner role, seated only where the type holds it.
+   */
+  readonly ownerRole?: string;
 }
 
 /**
@@ -62,10 +77,15 @@ export type ScopeTypePlan =
       readonly children: ReadonlyMap<string, ReadonlySet<string>>;
       /** How each type may be reached (#2995). */
       readonly accepts: ReadonlyMap<string, ReadonlySet<ScopeAccess>>;
+      /** The owner role of each type that declares one (#3962). */
+      readonly ownerRoles: ReadonlyMap<string, string>;
     };
 
-/** How a request reaches a scope (#2995): routed to it, or from its parent's host code through the door. */
-export type ScopeAccess = 'direct' | 'parent';
+/**
+ * How a request reaches a scope (#2995): routed to it, or from its parent's host code through the
+ * door, as a person (`parent`) or as the app itself (`app`, K-64).
+ */
+export type ScopeAccess = 'direct' | 'parent' | 'app';
 
 /** What a host's `permissions` carries for this: its listed modules, and its types if declared. */
 export interface ScopeTypeSource {
@@ -83,6 +103,7 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
   const typedRoles = new Set<string>();
   const children = new Map<string, ReadonlySet<string>>();
   const accepts = new Map<string, ReadonlySet<ScopeAccess>>();
+  const ownerRoles = new Map<string, string>();
   for (const t of declared) {
     if (!SCOPE_TYPE_NAME.test(t.name)) throw new Error(`scope type '${t.name}': a name is a lowercase slug (${SCOPE_TYPE_NAME.source})`);
     if (types.has(t.name)) throw new Error(`scope type '${t.name}' is declared twice`);
@@ -98,9 +119,16 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
     for (const r of t.roles ?? []) typedRoles.add(r);
     children.set(t.name, new Set(t.children ?? []));
     accepts.set(t.name, new Set(t.accepts ?? (t.name === HOME_SCOPE_TYPE ? ['direct'] : ['parent'])));
+    if (t.ownerRole !== undefined) {
+      // #3962: the owner is seated in a role the type holds, as `scopeTypeOffences` refuses at load.
+      if (!(t.roles ?? []).includes(t.ownerRole)) {
+        throw new Error(`scope type '${t.name}' seats its owner in role '${t.ownerRole}', which it does not hold`);
+      }
+      ownerRoles.set(t.name, t.ownerRole);
+    }
   }
   if (!types.has(HOME_SCOPE_TYPE)) {
-    throw new Error(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every vertical has one`);
+    throw new Error(`no scope type is named '${HOME_SCOPE_TYPE}': it is the type an install provisions, and every app has one`);
   }
   // #2995: what a host acts on when it writes a parent link. Every child type is declared, none is
   // the home type, and a child type holds no children of its own: one level.
@@ -113,7 +141,7 @@ export function scopeTypePlanOf(permissions: ScopeTypeSource | undefined): Scope
       }
     }
   }
-  return { declared: true, types, roles, typedRoles, children, accepts };
+  return { declared: true, types, roles, typedRoles, children, accepts, ownerRoles };
 }
 
 /**
@@ -195,7 +223,16 @@ export function operationNotInScopeType(operation: string, type: string) {
 export function scopeTypeRoleRefusal(plan: ScopeTypePlan, type: string, roleKey: string): string | null {
   if (!plan.declared || !plan.typedRoles.has(roleKey)) return null;
   if (plan.roles.get(type)?.has(roleKey)) return null;
-  return `role '${roleKey}' does not exist on a '${type}' scope: the vertical declares it on other scope types only`;
+  return `role '${roleKey}' does not exist on a '${type}' scope: the app declares it on other scope types only`;
+}
+
+/**
+ * The role a scope of `type` seats its owner in (#3962): the type's declared `ownerRole`, or `fallback`,
+ * the app's one owner role (`ownerRoleKey`), when the type names none or the host declares no types.
+ * Provisioning and the owner hand-over both ask it, so the two seat the same role.
+ */
+export function ownerRoleOfScopeType(plan: ScopeTypePlan, type: string, fallback: string): string {
+  return (plan.declared ? plan.ownerRoles.get(type) : undefined) ?? fallback;
 }
 
 // -- child scopes (#2995, K-64) ----------------------------------------------------------------
@@ -248,15 +285,11 @@ export function childScopeRefusal(
     return substratError('conflict', `scope ${parentScopeId} is a copy, and a copy holds no children`);
   }
   if (parent.parentScopeId !== null) {
-    return substratError('validation_failed', `scope ${parentScopeId} is a child itself, and children are one level deep`);
+    return substratError('validation_failed', childAsParentRefusal(parentScopeId));
   }
   const allowed = plan.declared ? plan.children.get(parent.type) : undefined;
   if (!allowed?.has(child.type)) {
-    const names = allowed && allowed.size ? [...allowed].sort().join(', ') : 'none';
-    return substratError(
-      'validation_failed',
-      `a '${parent.type}' scope holds no '${child.type}' children (its type declares: ${names})`,
-    );
+    return substratError('validation_failed', childTypeRefusal(parent.type, child.type, allowed ?? []));
   }
   return null;
 }
@@ -316,8 +349,9 @@ export function directAccessRefusal(plan: ScopeTypePlan, type: string, parentSco
  * Why a call from `callerScopeId` through the child door may not reach `child`, or null (#2995).
  * Reach follows the link: the calling scope is the child's own parent, in the same tenant. Any other
  * scope, a sibling included, is answered `not_found`, as an unknown scope is. Then the child's type
- * admits `parent` (`forbidden` otherwise), and the parent is `active` (`conflict`): host code of a
- * suspended or archived parent calls nothing.
+ * admits the caller (`forbidden` otherwise): `parent` for a call acting for a person, `app` for one
+ * the app makes as itself (K-64, off unless the type declares it). Then the parent is `active`
+ * (`conflict`): host code of a suspended or archived parent calls nothing.
  */
 export function childDoorRefusal(
   plan: ScopeTypePlan,
@@ -326,15 +360,65 @@ export function childDoorRefusal(
   childScopeId: string,
   child: { readonly tenantId: string; readonly type: string; readonly parentScopeId: string | null } | undefined,
   parent: { readonly tenantId: string; readonly status: string } | undefined,
+  access: 'parent' | 'app' = 'parent',
 ): SubstratError | null {
   if (!child || child.tenantId !== tenantId || child.parentScopeId !== callerScopeId || !parent || parent.tenantId !== tenantId) {
     return substratError('not_found', `scope ${childScopeId} is no child of scope ${callerScopeId} in tenant ${tenantId}`);
   }
-  if (!scopeTypeAccepts(plan, child.type, 'parent')) {
-    return substratError('forbidden', `scope ${childScopeId} is a '${child.type}' scope, which does not accept calls through its parent`);
+  if (!scopeTypeAccepts(plan, child.type, access)) {
+    return substratError(
+      'forbidden',
+      access === 'app'
+        ? `scope ${childScopeId} is a '${child.type}' scope, which does not accept the app calling as itself: its type does not declare accepts 'app'`
+        : `scope ${childScopeId} is a '${child.type}' scope, which does not accept calls through its parent`,
+    );
   }
   if (parent.status !== 'active') {
     return substratError('conflict', `scope ${callerScopeId} is ${parent.status}, so it calls none of its children`);
   }
   return null;
+}
+
+/** The actor a child door acts as (#2995, K-64): a person, or the app as one of its modules. */
+export type ChildDoorActor =
+  | { readonly kind: 'person'; readonly principal: PrincipalId }
+  | { readonly kind: 'app'; readonly moduleId: ModuleId };
+
+/**
+ * The actor `getChildScope` is asked to act as, checked before anything is read (#2995, K-64): a
+ * person, or the app as one of its modules. The app is no person, so a person's delegation or verified
+ * address handed beside it is refused rather than dropped.
+ */
+export function childCallerActor(
+  caller: { readonly actor?: unknown } | undefined,
+  options?: { readonly delegation?: unknown; readonly verifiedEmail?: unknown },
+): ChildDoorActor {
+  const actor = caller?.actor as Partial<{ kind: string; principal: string; moduleId: string }> | undefined;
+  if (actor?.kind === 'person' && typeof actor.principal === 'string' && actor.principal !== '') {
+    return { kind: 'person', principal: actor.principal as PrincipalId };
+  }
+  if (actor?.kind === 'app' && typeof actor.moduleId === 'string' && actor.moduleId !== '') {
+    if (options?.delegation !== undefined || (options?.verifiedEmail ?? null) !== null) {
+      throw substratError('validation_failed', "a call into a child as the app acts for no person: it takes no delegation and no person's address");
+    }
+    return { kind: 'app', moduleId: actor.moduleId as ModuleId };
+  }
+  throw substratError('validation_failed', 'a call into a child acts for a person, or as the app through one of its modules (#2995)');
+}
+
+/**
+ * The actor `getChildScopeStore` is asked to act as (#2995, K-64): a person, or the app itself through
+ * one of its modules, as for `getChildScope`. The app's call spends a proof its module's system door
+ * minted in the child, and is refused where the child's type does not accept `app`. It carries no
+ * person's token: a store call as the app is made as the app.
+ */
+export function childStoreCallerActor(
+  caller: { readonly actor?: unknown } | undefined,
+  options?: { readonly onBehalf?: unknown },
+): ChildDoorActor {
+  const actor = childCallerActor(caller);
+  if (actor.kind === 'app' && options?.onBehalf !== undefined) {
+    throw substratError('validation_failed', "a store call into a child as the app acts for no person: it takes no person's token");
+  }
+  return actor;
 }

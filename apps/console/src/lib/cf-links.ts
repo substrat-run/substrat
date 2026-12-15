@@ -38,7 +38,6 @@ const PATHS = {
   r2Bucket: (name: string) => `r2/default/buckets/${encodeURIComponent(name)}`,
   dispatchScript: (ns: string, script: string) =>
     `workers-for-platforms/namespaces/${encodeURIComponent(ns)}/scripts/${encodeURIComponent(script)}`,
-  workerService: (name: string) => `workers/services/view/${encodeURIComponent(name)}/production`,
   durableObjects: () => 'workers/durable-objects',
   /** One DO namespace, addressed by the id Cloudflare assigns it — NOT the class or script
    *  name. Only linkable once something resolves that id (see `doNamespaceUrl`). */
@@ -59,12 +58,6 @@ function dashUrl(runtime: PlatformRuntime | null, path: string): string | null {
 export function dispatchScriptUrl(runtime: PlatformRuntime | null, script: string | null | undefined) {
   if (!script) return null;
   return dashUrl(runtime, PATHS.dispatchScript(runtime?.dispatchNamespace ?? '', script));
-}
-
-/** A platform-owned Worker (the control plane, the router) — not a namespace script. */
-export function workerServiceUrl(runtime: PlatformRuntime | null, name: string | null | undefined) {
-  if (!name) return null;
-  return dashUrl(runtime, PATHS.workerService(name));
 }
 
 /** One per-tenant D1 database, addressed by the ledger `ref` (which IS the database id). */

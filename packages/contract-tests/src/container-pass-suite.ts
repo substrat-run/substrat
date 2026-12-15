@@ -7,6 +7,9 @@
  * the in-process runner, so the door, the lease, the step ledger, the seated job keys, the system
  * upload and `job.run-ended` with the run's result are the adapters' own, and only the process differs
  * from production.
+ *
+ * The fixture runs its host with pass records on (`passRecords`, `SUBSTRAT_PASS_RECORDS=on`), so each
+ * pass's record is read back with how it ended, and each end is announced as `job.pass-ended` (K-70).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
@@ -80,6 +83,7 @@ export function containerPassContractSuite(
     };
     // The upload starts the kernel's own text run too, so a run is read by its id.
     const runOf = async (s: ScopeId, id: string) => (await host.jobRuns(t, s)).find((r) => r.id === id);
+    const passesEnded = async (s: ScopeId) => (await host.getScope(producer, t, s)).invoke<Record<string, unknown>[]>('cp/passes-ended', {});
     const drive = async (s: ScopeId) => {
       const report = await host.runDueJobs(t, s);
       await launcher.settled();
@@ -114,6 +118,34 @@ export function containerPassContractSuite(
       expect(new TextDecoder().decode(out!.body)).toBe('HELLO PASS');
       // The module wrote it, not the person who started the run.
       expect(out!.record.createdBy).toBe(JSON.stringify({ system: CONTAINER_PASS_MODULE_ID }));
+      // D-85: its record, opened under the lease and closed by the commit.
+      expect(await host.jobPasses(t, s)).toEqual([
+        expect.objectContaining({
+          runId: started.runId,
+          moduleId: CONTAINER_PASS_MODULE_ID,
+          job: CP_JOB,
+          runtime: 'node24',
+          instanceType: 'lite',
+          endedAt: expect.any(String),
+          outcome: 'committed',
+        }),
+      ]);
+      // K-70: and its end announced, in the close's transaction, with what a bill is read by.
+      const [record] = await host.jobPasses(t, s);
+      expect(await passesEnded(s)).toEqual([
+        expect.objectContaining({
+          passId: record!.id,
+          runId: started.runId,
+          instance: 'ep-1',
+          definitionVersion: 1,
+          runtime: 'node24',
+          instanceType: 'lite',
+          startedAt: record!.startedAt,
+          endedAt: record!.endedAt,
+          outcome: 'committed',
+          egress: [],
+        }),
+      ]);
     });
 
     it('fails a pass that throws on its record, and its retry reuses the step the failed pass committed', async () => {
@@ -126,6 +158,15 @@ export function containerPassContractSuite(
       await drive(s);
       expect(await runOf(s, started.runId)).toMatchObject({ status: 'done', attempts: 0 });
       expect(encodes - before).toBe(1);
+      // D-85: one record a pass, each closed by its own end.
+      expect((await host.jobPasses(t, s)).map((p) => [p.runId, p.outcome])).toEqual([
+        [started.runId, 'failed'],
+        [started.runId, 'committed'],
+      ]);
+      expect((await passesEnded(s)).map((p) => [p.runId, p.outcome])).toEqual([
+        [started.runId, 'failed'],
+        [started.runId, 'committed'],
+      ]);
     });
   });
 }

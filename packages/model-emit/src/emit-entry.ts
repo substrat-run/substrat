@@ -34,7 +34,7 @@
  * path or machine in it (D-76: an emitter's output is part of its contract).
  */
 
-import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, PEOPLE_TTL_SECONDS } from '@substrat-run/contracts';
+import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, PEOPLE_TTL_SECONDS, STORE_CALL_PERSON_BINDING, STORE_CALL_PERSON_ON } from '@substrat-run/contracts';
 
 /** Raised for anything the caller must fix. The CLI turns it into exit 2 and a remedy. */
 export class EntryEmitError extends Error {
@@ -118,16 +118,33 @@ export interface EntryConfig {
    */
   readonly people?: EntryPeople;
   /**
+   * An app that owns its people takes a call another app makes for one of them (D-96): the door is
+   * handed the `delegations` the registered modules declare, and a caller one of them names on the
+   * `peer` channel may read as a person this app knows. Set when such an entry is declared; absent,
+   * the entry is byte for byte as before. Not with `people`, whose door takes them itself.
+   */
+  readonly delegations?: boolean;
+  /**
    * Keep each session's refresh token in the tenant's identity directory (#3161), so a route can
    * call another app as the signed-in person with `door.peerAs`: a master's half of the person
    * contract.
    */
   readonly refreshTokens?: boolean;
   /**
+   * The app declares scope stores (`runtimeNeeds.scopeStores`), so its routes may call one with
+   * `door.storeCall` (K-67, #3567). The door then makes such a call that names no `onBehalf` the
+   * signed-in person's while the platform's `SUBSTRAT_STORE_CALL_PERSON` is `on`, and the app's
+   * otherwise; while it is on, sessions keep their refresh token, which a person's call needs. Only
+   * with `routes`: a store call is made from a route of the app's own.
+   */
+  readonly storeCalls?: boolean;
+  /**
    * Open sign-up (#3378, `substrat.entry.signUp`): someone signed in whom neither the owner seat nor
    * an invite admits, with a verified address, is admitted holding `role`, and `record`, the
    * vertical's operation run once as them with no input, answers the record made for them, on which
-   * the door gives the declared bootstrap shapes nobody holds yet. Absent, nobody is admitted so.
+   * the door gives the declared bootstrap shapes nobody holds yet. `admits`, another operation run
+   * once as them with no input before the record, narrows who it is open to (#4578): its refusal
+   * admits nobody. Absent, nobody is admitted so.
    * Written by the entry alone: a door module may not set it.
    */
   readonly signUp?: EntrySignUp;
@@ -146,6 +163,19 @@ export interface EntryConfig {
 export interface EntrySupervisor {
   /** The app's slug (`substrat.slug`): the last part of the facet's isolate id when the env names none. */
   readonly app: string;
+  /**
+   * Also serve the delivery broker through the platform's supervisor (#3466, `substrat.entry.broker:
+   * "supervised"`): the entry exports `DeliveryBrokerDO`, whose facet is the packaged broker
+   * (`brokerFacetCodeFrom`). Absent: the entry exports no broker, byte for byte as before.
+   */
+  readonly broker?: boolean;
+  /**
+   * Run both scope classes (`substrat.entry.scopes: "new-supervised"`): `ScopeDO` stays the scope class
+   * as one object, so every scope it holds is served as before, and `SupervisedScopeDO` is the
+   * supervisor beside it, where a scope the deployment does not hold yet starts. Absent: `ScopeDO` is
+   * the supervisor, for an app with no scopes yet.
+   */
+  readonly newScopesOnly?: boolean;
 }
 
 /** An open sign-up, as `renderEntry` writes it into the door (#3378). */
@@ -154,6 +184,17 @@ export interface EntrySignUp {
   readonly role: string;
   /** The operation run once as the newcomer, with no input, answering the record made for them. */
   readonly record?: string;
+  /**
+   * The operation run once as the newcomer, with no input, before anything is written for them
+   * (#4578): they hold no role yet, so it checks nothing that needs one. A refusal admits nobody, so
+   * sign-up is open only to whom the vertical's own records expect, as Todo's invites do.
+   */
+  readonly admits?: string;
+  /**
+   * A setting the provision module's `envSpec` declares, which opens (`open`, or no value) or closes
+   * (`closed`) sign-up on one install. Absent, sign-up is open on every install.
+   */
+  readonly setting?: string;
 }
 
 /** A dependent's people, as `renderEntry` writes them into the door (#3161). */
@@ -162,6 +203,12 @@ export interface EntryPeople {
   readonly master: string;
   /** The master's resolve operation, e.g. `todo/resolve-person`. */
   readonly resolve: string;
+  /**
+   * The master's profile operation, e.g. `todo/person-profile` (K-63): named, the door keeps each
+   * admitted person's name and address as the platform's profile copy, and the scope class reads it
+   * for `ctx.personProfile`. Absent, it keeps none.
+   */
+  readonly profile?: string;
   /** How long an answer is kept, `substrat.people.ttlSeconds`; absent is the door's ceiling. */
   readonly ttlSeconds?: number;
 }
@@ -178,10 +225,13 @@ const RESERVED = new Set([
   'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
+  'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
 const OPERATION = /^[a-z][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+$/;
+/** A declared setting key, as `envVarSpec` admits one. */
+const SETTING = /^[A-Z][A-Z0-9_]*$/;
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const SPECIFIER = /^\.\.?\/[A-Za-z0-9_./-]+\.js$/;
@@ -212,23 +262,36 @@ export function renderEntry(config: EntryConfig): string {
   if (config.services !== undefined && !config.services.trim()) fail('services: name the key the service accounts are recorded under');
   const people = config.people;
   if (people !== undefined) {
-    if (!SLUG.test(people.master)) fail(`people: "${people.master}" is not a vertical slug`);
+    if (!SLUG.test(people.master)) fail(`people: "${people.master}" is not an app slug`);
     if (!OPERATION.test(people.resolve)) fail(`people: "${people.resolve}" is not an operation name (<namespace>/<name>)`);
+    if (people.profile !== undefined && !OPERATION.test(people.profile)) {
+      fail(`people: profile "${people.profile}" is not an operation name (<namespace>/<name>)`);
+    }
     const ttl = people.ttlSeconds;
     if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 0 || ttl > PEOPLE_TTL_SECONDS)) {
       fail(`people: ttlSeconds ${ttl} is not a whole number of seconds from 0 to ${PEOPLE_TTL_SECONDS} (K-63)`);
     }
-    if (config.join !== undefined) fail('people: a vertical that takes its people from another app owns none, so it declares no join');
+    if (config.join !== undefined) fail('people: an app that takes its people from another app owns none, so it declares no join');
   }
+  if (config.delegations && people !== undefined) fail("delegations: an app that takes its people from another app hands its door the master's delegations there");
   const signUp = config.signUp;
   if (signUp !== undefined) {
     if (!signUp.role) fail('signUp: name the role a newcomer is given');
     if (signUp.role === config.ownerRole) fail(`signUp: '${signUp.role}' is the owner seat's role; a newcomer never takes it`);
     if (signUp.record !== undefined && !OPERATION.test(signUp.record)) fail(`signUp: "${signUp.record}" is not an operation name (<namespace>/<name>)`);
-    if (people !== undefined) fail('signUp: a vertical that takes its people from another app owns none, so it opens no sign-up');
+    if (signUp.admits !== undefined && !OPERATION.test(signUp.admits)) fail(`signUp: "${signUp.admits}" is not an operation name (<namespace>/<name>)`);
+    if (people !== undefined) fail('signUp: an app that takes its people from another app owns none, so it opens no sign-up');
+    if (signUp.setting !== undefined && !SETTING.test(signUp.setting)) fail(`signUp: "${signUp.setting}" is not a setting key (A_KEY_LIKE_THIS)`);
+    if (signUp.setting !== undefined && !config.envSpec) fail(`signUp: the setting '${signUp.setting}' is one the provision module's envSpec declares, and it exports none`);
   }
+  if (config.storeCalls && config.routes === undefined) fail('storeCalls: a store call is made from a route of the app\'s own, and it declares no routes');
   const supervisor = config.supervisor;
-  if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not a vertical slug`);
+  if (supervisor !== undefined && !SLUG.test(supervisor.app)) fail(`supervisor: "${supervisor.app}" is not an app slug`);
+  // K-63: a facet's env is empty, so module code there could not read the profile copy and would see
+  // null for everyone. Refused rather than emitted quietly wrong.
+  if (supervisor !== undefined && people?.profile !== undefined) {
+    fail('people: a supervised scope cannot read the profile copy yet (its facet reaches no store); declare no profile with supervisor');
+  }
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -274,10 +337,15 @@ export function renderEntry(config: EntryConfig): string {
   };
   line('import {');
   line('  CloudflareScopeHost,');
-  line(supervisor !== undefined ? '  defineScopeSupervisorDO,' : '  defineScopeDO,');
+  if (supervisor === undefined || supervisor.newScopesOnly) line('  defineScopeDO,');
+  if (supervisor !== undefined) line('  defineScopeSupervisorDO,');
   line('  defineScopeSweeperDO,');
   line('  SCOPE_SWEEPER_NAME,');
   if (supervisor !== undefined) line('  scopeFacetCodeFrom,');
+  if (supervisor?.broker) {
+    line('  brokerFacetCodeFrom,');
+    line('  defineDeliveryBrokerSupervisorDO,');
+  }
   line('  type ScopeSweeperDo,');
   line("} from '@substrat-run/adapter-cloudflare';");
   line("import type { ScopeStub } from '@substrat-run/kernel';");
@@ -306,17 +374,47 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   line();
-  if (supervisor !== undefined) {
+  const objectScopeClass = () => {
+    line('/** The scope class: the kernel, the published modules and this app, on one database per scope. */');
+    if (people?.profile !== undefined) {
+      line('export const ScopeDO = defineScopeDO(MODULES, {}, {');
+      line('  permissions,');
+      line('  // `ctx.personProfile` reads the platform\'s profile copy from the tenant\'s identity directory (K-63).');
+      line('  personProfiles: (env: Env, at) => env.AUTH.get(env.AUTH.idFromName(at.tenantId)).personProfile(at.scopeId, at.principal),');
+      line('});');
+    } else {
+      line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    }
+  };
+  if (supervisor !== undefined && supervisor.newScopesOnly) {
+    objectScopeClass();
+    line();
+    line('/**');
+    line(' * The same scope class behind the platform\'s supervisor (#3466, Track B), where a scope this deployment');
+    line(' * does not hold yet starts: the supervisor takes every call, holds the alarm and the live-read sockets,');
+    line(' * and runs the class above as its facet, loaded from the bundle `SCOPE_FACET` carries with no network');
+    line(' * and an empty env. A scope `ScopeDO` holds stays there (docs/architecture/scope-facets.md).');
+    line(' */');
+    line(`export const SupervisedScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+  } else if (supervisor !== undefined) {
     line('/**');
     line(' * The scope class: the platform\'s supervisor (#3466, Track B). It takes every call, holds the alarm');
-    line(' * and the live-read sockets, and runs the kernel, the engines and this vertical as its facet, loaded');
+    line(' * and the live-read sockets, and runs the kernel, the published modules and this app as its facet, loaded');
     line(' * from the bundle `SCOPE_FACET` carries with no network and an empty env. Fresh scopes only: an');
     line(' * object that already holds a scope is refused on every call (docs/architecture/scope-facets.md).');
     line(' */');
     line(`export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: ${lit(supervisor.app)} });`);
   } else {
-    line('/** The scope class: the kernel, the engines and this vertical, on one database per scope. */');
-    line('export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });');
+    objectScopeClass();
+  }
+  if (supervisor?.broker) {
+    line();
+    line('/**');
+    line(' * The delivery broker, served through the platform\'s supervisor too (#3466): it holds the alarm and');
+    line(' * the platform\'s bindings, and runs the packaged broker as its facet, with no network and an empty');
+    line(' * env. Bound as SUBSTRAT_DELIVERY_BROKER by a local run only; nothing uploads it yet.');
+    line(' */');
+    line(`export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({ code: brokerFacetCodeFrom, app: ${lit(supervisor.app)} });`);
   }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');
@@ -337,11 +435,20 @@ export function renderEntry(config: EntryConfig): string {
   line('  /** Injected at deploy (#1242); absent locally. */');
   line('  SUBSTRAT_VERSION_ID?: string;');
   line('  SCOPE: DurableObjectNamespace;');
+  if (supervisor?.newScopesOnly) {
+    line('  /** `SupervisedScopeDO`, where a scope this deployment does not hold yet starts. Bound by the push. */');
+    line('  SCOPE_SUPERVISED: DurableObjectNamespace;');
+  }
   if (supervisor !== undefined) {
     line('  /** The Worker Loader the supervisor loads the scope\'s facet through (#3466). */');
     line('  SCOPE_LOADER: WorkerLoader;');
-    line('  /** The facet bundle as text: the scope class over this vertical\'s modules, never imported here. */');
+    line('  /** The facet bundle as text: the scope class over this app\'s modules, never imported here. */');
     line('  SCOPE_FACET?: string;');
+  }
+  if (supervisor?.broker) {
+    line('  /** The packaged broker facet as text, never imported here (#3466). */');
+    line('  SUBSTRAT_BROKER_FACET?: string;');
+    line('  SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;');
   }
   line('  SWEEPER: DurableObjectNamespace;');
   line('  AUTH: DurableObjectNamespace<IdentityDO>;');
@@ -349,6 +456,10 @@ export function renderEntry(config: EntryConfig): string {
   line('  ALLOW_DEV_NODE?: string;');
   line('  ROUTER_SECRET?: string;');
   line('  PLATFORM_SECRET?: string;');
+  if (config.storeCalls) {
+    line(`  /** The platform's switch (K-67): \`${STORE_CALL_PERSON_ON}\` makes a route's store call the signed-in person's. Bound at upload. */`);
+    line(`  ${STORE_CALL_PERSON_BINDING}?: string;`);
+  }
   line('}');
   line();
   line('interface Node {');
@@ -357,7 +468,7 @@ export function renderEntry(config: EntryConfig): string {
   line('}');
   line();
   if (config.routes !== undefined) {
-    line('/** What the routes this vertical declares are handed (#3523): the same door the declared operations go through. */');
+    line('/** What the routes this app declares are handed (#3523): the same door the declared operations go through. */');
     line('export interface EntryRoutes {');
     line('  /** Sign-in and the caller: their scope, their files, the scope\'s settings, a call to another app as them. */');
     line('  readonly door: typeof door;');
@@ -371,13 +482,15 @@ export function renderEntry(config: EntryConfig): string {
     line();
   }
   if (config.door !== undefined) {
-    // `people` and `refreshTokens` are the entry's to write from the declaration, never the module's.
+    // `people`, `delegations` and `refreshTokens` are the entry's to write from the declaration, never the module's.
     // A dependent owns no people (#3161), so its module may name no invite and no member verb either:
     // a compile error here, rather than `workerDoor` throwing as the worker starts.
     // `signUp` too (#3378): who may let themselves in is the reviewed declaration's to say, never a module's.
-    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'refreshTokens', 'signUp'];
+    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'delegations', 'refreshTokens', 'signUp'];
     if (people !== undefined) omitted.push('invites', 'inviteLinks', 'members');
-    line('/** What this vertical\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
+    // Who a route's store call is for follows the platform's switch, never a module (K-67).
+    if (config.storeCalls) omitted.push('storeCalls');
+    line('/** What this app\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
     line(`export type EntryDoor = Omit<WorkerDoorDeps<Env>, ${omitted.map((k) => `'${k}'`).join(' | ')}>;`);
     line();
   }
@@ -411,8 +524,20 @@ export function renderEntry(config: EntryConfig): string {
     line('    scope: env.SCOPE,');
     line('    attachmentExtractors: defaultAttachmentExtractors(),');
     line('    permissions,');
+    if (supervisor?.newScopesOnly) {
+      line('    supervisedScope: env.SCOPE_SUPERVISED,');
+      line("    newScopes: 'supervised',");
+    }
     line('    // The service accounts the door minted, so a reconcile does not count them as people (#1896).');
     line('    servicePrincipals: (tenantId, scopeId) => door.servicePrincipals(env, { tenantId, scopeId }),');
+    line('  });');
+  } else if (supervisor?.newScopesOnly) {
+    line('  const host = new CloudflareScopeHost({');
+    line('    scope: env.SCOPE,');
+    line('    attachmentExtractors: defaultAttachmentExtractors(),');
+    line('    permissions,');
+    line('    supervisedScope: env.SCOPE_SUPERVISED,');
+    line("    newScopes: 'supervised',");
     line('  });');
   } else {
     line('  const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });');
@@ -442,21 +567,39 @@ export function renderEntry(config: EntryConfig): string {
     line('  people: {');
     line(`    master: ${lit(people.master)},`);
     line(`    resolveOperation: ${lit(people.resolve)},`);
+    if (people.profile !== undefined) {
+      line('    // Each person\'s name and address, kept by the platform beside their login and erased with it (K-63).');
+      line(`    profileOperation: ${lit(people.profile)},`);
+    }
     line('    roles: rolesFromMaster,');
     if (people.ttlSeconds !== undefined) line(`    ttlSeconds: ${people.ttlSeconds},`);
     line('    // What the master may do here for a person, as this version declares it: the token is capped to it.');
     line('    delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
     line('  },');
   }
+  if (config.delegations) {
+    line('  // A call another app makes for a person (D-96): who may make one, and for which keys, as the modules');
+    line('  // declare it. The person is who this app\'s own directory knows, and the call only reads.');
+    line('  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
+  }
   if (signUp !== undefined) {
     line('  // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in');
     line(`  // holding this role${signUp.record !== undefined ? ', and given the declared shapes on the record this operation makes for them' : ''}.`);
+    if (signUp.admits !== undefined) line(`  // Open only to whom ${signUp.admits} admits: its refusal lets nobody in (#4578).`);
+    if (signUp.setting !== undefined) line(`  // Each install opens or closes it with its ${signUp.setting} setting: \`open\` (or no value) or \`closed\`.`);
+    const admits = signUp.admits !== undefined ? `, admits: (scope) => scope.invoke(${lit(signUp.admits)})` : '';
     const record = signUp.record !== undefined ? `, record: (scope) => scope.invoke(${lit(signUp.record)})` : '';
-    line(`  signUp: { role: ${lit(signUp.role)}${record} },`);
+    const setting = signUp.setting !== undefined ? `, setting: ${lit(signUp.setting)}` : '';
+    line(`  signUp: { role: ${lit(signUp.role)}${admits}${record}${setting} },`);
   }
   if (config.refreshTokens) {
     line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');
     line('  refreshTokens: true,');
+  }
+  if (config.storeCalls) {
+    line('  // K-67: a store call from a route of this app\'s own is the signed-in person\'s once the platform turns it on,');
+    line('  // and the app\'s until then. While it is on, sessions keep the refresh token a person\'s call needs.');
+    line(`  storeCalls: (env) => (env.${STORE_CALL_PERSON_BINDING} === ${lit(STORE_CALL_PERSON_ON)} ? 'person' : 'app'),`);
   }
   line('});');
   line();
@@ -466,7 +609,7 @@ export function renderEntry(config: EntryConfig): string {
   line('}');
   line();
   if (config.routes !== undefined) {
-    line('/** The provision module\'s declaration, read as the type every vertical\'s satisfies. */');
+    line('/** The provision module\'s declaration, read as the type every app\'s satisfies. */');
     line('const DECLARED: PermissionsInput = permissions;');
     line();
     line('/**');
@@ -502,14 +645,14 @@ export function renderEntry(config: EntryConfig): string {
   line();
   line('app.onError((err, c) => problemResponse(c, err));');
   if (config.routes !== undefined) {
-    line('// The vertical\'s own routes: behind the door, ahead of the declared operations and the catch-alls.');
+    line('// The app\'s own routes: behind the door, ahead of the declared operations and the catch-alls.');
     line('mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });');
   }
   const bag = names.length === 1 ? names[0] : `{ ${names.map((n) => `...${n}`).join(', ')} }`;
   // The reference at /api/docs offers the modules' event contract beside the HTTP one (#3691): the
   // modules the host registers, as `tools/asyncapi-emit.mts` reads them for the checked-in contract.
   const document = config.document !== undefined ? 'document: API_DOCUMENT, ' : '';
-  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}modules: permissions.modules } });`);
+  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}modules: permissions.modules }, reads: true });`);
   line();
   line('mountPlatformSurface<Env>(app, {');
   line('  platformSecret: (env) => env.PLATFORM_SECRET,');
@@ -561,7 +704,7 @@ export function renderScopeFacet(config: ScopeFacetConfig): string {
     "import { defineScopeFacet } from '@substrat-run/adapter-cloudflare';",
     `import { MODULES, permissions } from ${lit(config.provision)};`,
     '',
-    '/** The scope class over this vertical\'s modules, built for a facet: what the supervisor loads. */',
+    '/** The scope class over this app\'s modules, built for a facet: what the supervisor loads. */',
     'export const ScopeFacet = defineScopeFacet(MODULES, {}, { permissions });',
     '',
   ].join('\n');

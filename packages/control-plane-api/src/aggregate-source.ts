@@ -82,6 +82,21 @@ export interface PatternCubeRow {
   count: number;
 }
 
+/**
+ * D-86: one row of the egress cube — how many `egress` lines a container's pass box wrote with
+ * these values (one per verdict on one request the container made), and the bytes they carried.
+ * `tenantId` is the line's `tenant`; `bytes` is the sum of the lines' `bytes`, 0 where none.
+ */
+export interface EgressCubeRow {
+  bucket: number;
+  tenantId: string;
+  host: string;
+  /** `public-read`, `capped`, `refused` or `failed`, as the pass box wrote it. */
+  verdict: string;
+  count: number;
+  bytes: number;
+}
+
 /** A cube and whether any of it was counted from a sample. */
 export interface Cube<Row> {
   rows: Row[];
@@ -121,6 +136,12 @@ export interface AggregateSource {
    * and nothing else. Optional: a source that cannot narrow so is never asked.
    */
   asyncRequests?(q: CubeQuery): Promise<Cube<RequestCubeRow>>;
+  /**
+   * D-86: the egress cube — the public reads a container's pass box made, one line per verdict.
+   * Optional: a source that cannot count it is never asked, and the reads that would use it are
+   * answered from the other datasets alone.
+   */
+  egress?(q: CubeQuery): Promise<Cube<EgressCubeRow>>;
 }
 
 /** The grains a cube is cut at. Finer grains serve narrower windows. */
@@ -199,9 +220,15 @@ export const REQUEST_CUBE_SHAPE = 4;
  */
 export const PATTERN_CUBE_SHAPE = 2;
 
+/** The same for the egress cube's row (D-86). */
+export const EGRESS_CUBE_SHAPE = 1;
+
+type CubeKind = 'requests' | 'patterns' | 'async-requests' | 'egress';
+
 /** The cache key of one block. The grain is in it: a block at 5 min is not one at 1 h. */
-export function blockKey(kind: 'requests' | 'patterns' | 'async-requests', service: string, grainMs: number, start: number): string {
-  const shaped = `${kind}.v${kind === 'patterns' ? PATTERN_CUBE_SHAPE : REQUEST_CUBE_SHAPE}`;
+export function blockKey(kind: CubeKind, service: string, grainMs: number, start: number): string {
+  const shape = kind === 'patterns' ? PATTERN_CUBE_SHAPE : kind === 'egress' ? EGRESS_CUBE_SHAPE : REQUEST_CUBE_SHAPE;
+  const shaped = `${kind}.v${shape}`;
   return `${shaped}|${service}|${grainMs}|${start}`;
 }
 
@@ -231,7 +258,7 @@ export function cachedSource(
   const lag = opts.lagMs ?? CLOSE_LAG_MS;
 
   const read = async <Row extends { bucket: number }>(
-    kind: 'requests' | 'patterns' | 'async-requests',
+    kind: CubeKind,
     q: CubeQuery,
     count: (q: CubeQuery) => Promise<Cube<Row>>,
   ): Promise<Cube<Row>> => {
@@ -269,10 +296,12 @@ export function cachedSource(
   };
 
   const asyncRequests = inner.asyncRequests?.bind(inner);
+  const egress = inner.egress?.bind(inner);
   return {
     requests: (q) => read('requests', q, (b) => inner.requests(b)),
     patterns: (q) => read('patterns', q, (b) => inner.patterns(b)),
     ...(asyncRequests ? { asyncRequests: (q: CubeQuery) => read('async-requests', q, (b) => asyncRequests(b)) } : {}),
+    ...(egress ? { egress: (q: CubeQuery) => read('egress', q, (b) => egress(b)) } : {}),
   };
 }
 

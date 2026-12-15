@@ -184,15 +184,37 @@ jobs:
             echo "::notice::pushed version $VID, pending: a staff admit and promote release it."
             exit 0
           fi
-          # Promote only while this commit is still the branch tip. Queued runs resume in
-          # no guaranteed order, so a run holding an older commit can get here after a
-          # newer one already promoted — and would point prod back at old code under a
-          # higher version number. The version above is uploaded either way; only the
-          # pointer move is skipped, because the tip commit's own run owns it.
+          # Promote only while no later commit on main deploys meridian too. Queued runs resume
+          # in no guaranteed order, so a run holding an older commit can get here after a newer
+          # one already promoted — and would point prod back at old code under a higher version
+          # number. The version above is uploaded either way; only the pointer move is skipped,
+          # because the later commit's own run owns it.
+          #
+          # "Later" means a commit that started THIS workflow: one touching the push `paths:`
+          # above. A commit outside them (docs, another app) starts no deploy of meridian, so
+          # judging by the raw branch tip would leave this version unpromoted with nothing
+          # coming after it. Keep the pattern below in step with that list.
           TIP=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$TIP" != "$GITHUB_SHA" ]; then
-            echo "::warning::main has moved past $GITHUB_SHA (tip is $TIP) — pushed version $VID without promoting prod; the tip commit's run owns the pointer."
-            exit 0
+            # A plain assignment, so a failed compare call fails the step rather than reading as
+            # an empty answer.
+            CMP=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$TIP" --jq '[.status, (.files | length), ([.files[] | .filename, (.previous_filename // empty) | select(test("^(demos/meridian/|\\.github/workflows/)|^(package\\.json|pnpm-lock\\.yaml|yarn\\.lock|package-lock\\.json)$"))] | length)] | @tsv')
+            read -r STATUS NFILES LATER <<< "$CMP"
+            if [ "$STATUS" != "ahead" ]; then
+              echo "::warning::main ($TIP) no longer contains $GITHUB_SHA (compare status: $STATUS) — pushed version $VID without promoting prod."
+              exit 0
+            fi
+            if [ "$LATER" -gt 0 ]; then
+              echo "::warning::a later commit on main ($TIP) deploys meridian too — pushed version $VID without promoting prod; that commit's run owns the pointer."
+              exit 0
+            fi
+            # The compare API lists at most 300 files, so a longer diff may hide a deploying
+            # commit. Neither answer is safe to guess, so say so in red.
+            if [ "$NFILES" -ge 300 ]; then
+              echo "::error::main moved $GITHUB_SHA → $TIP across $NFILES+ files, too many to tell whether a later run deploys meridian. Pushed version $VID without promoting prod: promote it by hand (substrat promote meridian --version $VID) unless a later meridian deploy ran."
+              exit 1
+            fi
+            echo "main moved past $GITHUB_SHA only with commits that do not deploy meridian — promoting $VID."
           fi
           node packages/cli/dist/cli.js promote meridian --version "$VID"
 
@@ -326,7 +348,28 @@ jobs:
           else
             echo "gates passed:$RAN"
           fi
+      - name: Check the PR is still open
+        # The build half of the race with the reap: this job holds the platform build queue from
+        # its first step to its last, and `preview_cleanup` waits in the same queue, so no reap
+        # can run between this check and the preview create below. A PR closed before this
+        # point gets no preview, and its reap, queued behind this job, finds nothing to delete.
+        # The event saved when the run started cannot say whether the PR is still open; the API
+        # can.
+        id: pr-open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+        run: |
+          set -euo pipefail
+          STATE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .state)
+          if [ "$STATE" = open ]; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            echo "PR #$PR is $STATE: no preview created; its reap runs after this job." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Create/update the preview
+        if: steps.pr-open.outputs.open == 'true'
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
           SUBSTRAT_CP_URL: https://console.substrat.net/api
@@ -337,7 +380,7 @@ jobs:
           # first also prints an https:// *deploy endpoint* we must never mistake for a preview.
           grep -F '✓ preview' preview.out | grep -oE 'https://[a-zA-Z0-9.:/_-]+' | tail -1 > preview.url || true
       - name: Create the per-build preview
-        if: vars.SUBSTRAT_PER_BUILD_PREVIEW != ''
+        if: vars.SUBSTRAT_PER_BUILD_PREVIEW != '' && steps.pr-open.outputs.open == 'true'
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
           SUBSTRAT_CP_URL: https://console.substrat.net/api
@@ -350,6 +393,7 @@ jobs:
             --tag pr-${{ github.event.number }}-${{ github.run_id }} --empty --ttl 24h | tee build.out
           grep -F '✓ preview' build.out | grep -oE 'https://[a-zA-Z0-9.:/_-]+' | tail -1 > build.url || true
       - name: Comment the preview URLs
+        if: steps.pr-open.outputs.open == 'true'
         # Its own marker: most changes in meridian's upload closure (the kernel, tools/, a root
         # file) are in ticket0's too and preview both, and with a shared one each workflow would
         # overwrite the other's URL.
@@ -425,8 +469,18 @@ jobs:
       needs.preview_cleanup_scope.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Named for meridian: ticket0's cleanup holds the unprefixed group for the same PR.
-    concurrency: substrat-preview-meridian-${{ github.event.number }}
+    # In the platform build queue, like `preview`: a preview build still running when its PR
+    # closes would otherwise finish after this reap and leave a live preview behind, for the
+    # TTL to collect. Waiting here puts the reap after that build, and `preview` checks that
+    # the PR is still open inside the same queue, so no create can follow the reap. The per-PR
+    # group this replaces only kept two reaps of one PR apart, which a delete by tag tolerates.
+    concurrency:
+      group: substrat-platform-build
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -441,7 +495,26 @@ jobs:
         run: corepack enable && pnpm install --frozen-lockfile --filter "@substrat-run/cli..."
       - name: Build the CLI
         run: pnpm --filter "@substrat-run/cli..." run --if-present build
+      - name: Check the PR is still closed
+        # The reap's half of the race, inside the build queue like the preview's own check: a PR
+        # reopened while this reap waited can have had its preview rebuilt by a run that took the
+        # queue first. Reaping on the close event saved when this run started would leave that
+        # open PR without its preview. A PR closed again later gets a reap of its own.
+        id: pr-closed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+        run: |
+          set -euo pipefail
+          STATE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .state)
+          if [ "$STATE" = open ]; then
+            echo "closed=false" >> "$GITHUB_OUTPUT"
+            echo "PR #$PR was reopened: its preview is kept." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "closed=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Reap the preview
+        if: steps.pr-closed.outputs.closed == 'true'
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
           SUBSTRAT_CP_URL: https://console.substrat.net/api

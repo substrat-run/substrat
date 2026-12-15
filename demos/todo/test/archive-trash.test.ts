@@ -120,6 +120,7 @@ describe('a binned list is gone to every operation but restore, the bin and the 
       ['todo/search-list-items', { listId: garage, q: 'bolt' }],
       ['todo/add-item', { listId: garage, text: 'nuts' }],
       ['todo/rename-list', { listId: garage, name: 'Shed' }],
+      ['todo/get-item', { itemId: bolt }],
       ['todo/set-item-done', { itemId: bolt, done: true }],
       ['todo/delete-item', { itemId: bolt }],
       ['todo/share-list', { listId: garage, email: 'dana@example.com' }],

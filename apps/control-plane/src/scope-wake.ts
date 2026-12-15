@@ -55,6 +55,24 @@ export const SCOPE_WOKE_AT_KEY = 'scope-woke-at';
 /** Events one kicked lake drain ships for a scope; a full batch runs again at the window's end. */
 export const SCOPE_WAKE_EVENT_BATCH = 200;
 
+/**
+ * #4364: in a kick's `wants`, beside `events`: the scheduled pass shipped a full batch of this scope
+ * and leaves the rest to the scope's drain object, which then ships whoever owns the phase, one batch
+ * a run, until one comes back short.
+ */
+export const LAKE_BACKLOG_KICK = 'lake-backlog';
+
+/** #4364: the storage key of the scope's drain object that holds when it last worked on a handed-over backlog (ISO 8601). */
+export const LAKE_BACKLOG_AT_KEY = 'lake-backlog-at';
+
+/**
+ * #4364: how long after that the scope's lake is still the object's. The pass reads a scope's events
+ * before it asks who ships them, so the answer has to cover a batch the object stamped in between:
+ * minutes more than a read takes. Below the 15 minutes between passes, so a hand-over that died
+ * costs one pass, and the next ships the scope itself.
+ */
+export const LAKE_BACKLOG_LEASE_MS = 10 * 60_000;
+
 const WORDS: Record<string, keyof ScopeWakePhases> = { 'platform-requests': 'platformRequests', events: 'events' };
 
 /**

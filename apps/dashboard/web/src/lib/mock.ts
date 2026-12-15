@@ -1,5 +1,5 @@
 import { SIGN_IN_SETUP_REMEDY } from '@substrat-run/contracts';
-import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, BoundScopesView, AppHostnamesView, AppEnvironmentRow, AppModelView, AppPermissionsView, AppRow, CatalogEntry, DeployFailureRow, DeploymentVersion, FailureGroupRow, ReleasesView, ReleaseComparison, TrafficSeries, TeamTrafficSeries, AppMigrationsView, AppDeployments, GitReposResult, Me, Member, ObservabilityLogEvent, TenantMetricsRow, SnapshotRow, VerticalPreview , AppSchedulesView } from './api';
+import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, BoundScopesView, AppHostnamesView, AppEnvironmentRow, AppModelView, AppPermissionsView, AppRow, CatalogEntry, DeployFailureRow, DeploymentVersion, FailureGroupRow, ReleasesView, TrafficSeries, TeamTrafficSeries, AppMigrationsView, AppDeployments, GitReposResult, Me, Member, TenantMetricsRow, SnapshotRow, VerticalPreview , AppSchedulesView } from './api';
 
 /**
  * Dev-preview mode — the Dashboard's analogue of the console's `VITE_DEV_ACTOR`
@@ -37,7 +37,7 @@ export const MOCK_CATALOG: CatalogEntry[] = [
   {
     slug: 'acme/helpdesk', name: 'Helpdesk', owned: true, listed: false, source: 'cli', installable: true,
     envSpec: [
-      { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the vertical runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
+      { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the app runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
       { key: 'OIDC_ISSUER', label: 'OIDC issuer', description: 'The issuer URL bearer tokens are verified against.', placeholder: 'https://auth.example.com', required: false, secret: false, group: 'Auth' },
     ],
   },
@@ -64,8 +64,8 @@ export const MOCK_MEMBERS: Member[] = [
   { id: 'm3', principal: null, email: 'priya@acme.com', role_key: 'member', status: 'invited', invitation_id: 'inv-priya', invited_by: 'dana@acme.com', invited_at: '2026-07-20T10:00:00Z', joined_at: null },
 ];
 
-/** The fields a sample leaves out: a private, owned vertical, unpinned, with versions that carry no schema change or origin. */
-const ver = (v: Omit<DeploymentVersion, 'schemaChange' | 'origin'> & Partial<DeploymentVersion>): DeploymentVersion => ({ schemaChange: false, origin: null, ...v });
+/** The fields a sample leaves out: a private, owned vertical, unpinned, with versions that carry no schema change, origin or retirement date. */
+const ver = (v: Omit<DeploymentVersion, 'schemaChange' | 'origin' | 'retiresAt'> & Partial<DeploymentVersion>): DeploymentVersion => ({ schemaChange: false, origin: null, retiresAt: null, ...v });
 const dep = (d: Omit<AppDeployments, 'listed' | 'owned' | 'boundVersionId' | 'nextCursor' | 'versions'> & Partial<AppDeployments> & { versions: DeploymentVersion[] }): AppDeployments => ({ listed: false, owned: true, boundVersionId: null, nextCursor: null, ...d });
 
 export const MOCK_DEPLOYMENTS: AppDeployments[] = [
@@ -393,28 +393,6 @@ export const MOCK_TRAFFIC: TrafficSeries = (() => {
   };
 })();
 
-/** Running vs update (#1236): the update fixes the error rate but costs some p99. */
-export const MOCK_RELEASE_COMPARISON: ReleaseComparison = {
-  running: {
-    versionId: '01J2Q8Z3V9K4W7X2M5N6P7VR01',
-    version: '0.0.10',
-    requests: 122,
-    errors: 61,
-    cpuTimeP50: 4.1,
-    cpuTimeP99: 18.2,
-  },
-  update: {
-    versionId: '01J2Q8Z3V9K4W7X2M5N6P7VR02',
-    version: '0.0.11',
-    requests: 1810,
-    errors: 2,
-    cpuTimeP50: 4.4,
-    cpuTimeP99: 24.9,
-  },
-  metricsAvailable: true,
-  owned: true,
-};
-
 /** The release ledger (#1236): prod trails the newest push; one scope still pinned back. */
 export const MOCK_RELEASES: ReleasesView = {
   releases: [
@@ -519,10 +497,10 @@ export const MOCK_FAILURES: DeployFailureRow[] = [
 
 /** The switcher's sample (#3648): production, and a named environment with connections of its own. */
 export const MOCK_APP_ENVIRONMENTS = (prodScope: string, prodHostname: string | null): AppEnvironmentRow[] => [
-  { name: 'prod', production: true, scopeId: prodScope, versionId: null, hostname: prodHostname, url: prodHostname ? `https://${prodHostname}` : null, effects: null, ownScript: false, createdAt: null },
+  { name: 'prod', production: true, scopeId: prodScope, versionId: null, hostname: prodHostname, url: prodHostname ? `https://${prodHostname}` : null, effects: null, ownScript: false, settings: {}, secrets: [], createdAt: null },
   ...(prodScope === MOCK_INSTALLED_APP_SCOPE ? [] : [{
     name: 'staging', production: false, scopeId: '01J2Q8Z3V9K4W7X2M5N6P7STGE', versionId: '01J2Q8Z3V9K4W7X2M5N6P7V2V2',
-    hostname: 'acme-hr--staging.substrat.run', url: 'https://acme-hr--staging.substrat.run', effects: 'own-connections', ownScript: true, createdAt: ago(4 * 86400e3),
+    hostname: 'acme-hr--staging.substrat.run', url: 'https://acme-hr--staging.substrat.run', effects: 'own-connections', ownScript: true, settings: { PUBLIC_ORIGIN: 'https://staging.acme.com' }, secrets: ['SMTP_PASSWORD'], createdAt: ago(4 * 86400e3),
   }]),
 ];
 
@@ -698,28 +676,20 @@ export const MOCK_BUSINESS_VOLUMES: BusinessVolumesView = (() => {
   };
 })();
 
-const svc = 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v300';
-/** The older version still serving — so the dev preview of "all versions" merges two. */
-const svcPrev = 'acme-helpdesk-01j2q8z3v9k4w7x2m5n6p7v200';
-export const MOCK_OBSERVABILITY_LOGS: ObservabilityLogEvent[] = [
-  { timestamp: now - 4 * 60e3, level: 'error', message: 'TypeError: cannot read properties of undefined (reading "status") at /operations/close-ticket', service: svc, outcome: 'exception', trigger: 'default.closeTicket', invocation: 'rpc', entrypoint: 'ScopeDO', requestId: 'YAU1U795U1IUWWRM', cpuTimeMs: 3.2, wallTimeMs: 5, raw: { $metadata: { trigger: 'default.closeTicket', level: 'error' }, $workers: { eventType: 'rpc', entrypoint: 'ScopeDO', outcome: 'exception', cpuTimeMs: 3.2 } } },
-  { timestamp: now - 11 * 60e3, level: 'log', message: '{"op":"createTicket","durationMs":34}', service: svc, outcome: 'ok', trigger: 'default.createTicket', invocation: 'rpc', entrypoint: 'ScopeDO', requestId: 'ZBV2V806V2JVXXSN', cpuTimeMs: 0.4, wallTimeMs: 34, raw: { $metadata: { trigger: 'default.createTicket', level: 'log' }, $workers: { eventType: 'rpc', entrypoint: 'ScopeDO', outcome: 'ok', cpuTimeMs: 0.4 } } },
-  { timestamp: now - 19 * 60e3, level: 'log', message: '{"op":"listTickets","durationMs":11}', service: svcPrev, outcome: 'ok', trigger: 'default.listTickets', invocation: 'rpc', entrypoint: 'ScopeDO', requestId: 'QPD9D3939D9QDDPL', cpuTimeMs: 0.3, wallTimeMs: 11, raw: { $metadata: { trigger: 'default.listTickets', level: 'log' }, $workers: { eventType: 'rpc', entrypoint: 'ScopeDO', outcome: 'ok', cpuTimeMs: 0.3 } } },
-  { timestamp: now - 26 * 60e3, level: 'warn', message: 'retrying webhook delivery (attempt 2)', service: svc, outcome: 'ok', trigger: 'POST /internal/webhook', invocation: 'fetch', entrypoint: null, requestId: 'ACW3W917W3KWYYTO', cpuTimeMs: 1.1, wallTimeMs: 12, raw: { $metadata: { trigger: 'POST /internal/webhook', level: 'warn' }, $workers: { eventType: 'fetch', outcome: 'ok', cpuTimeMs: 1.1 } } },
-];
-
 /** Fleet verdicts for the Apps table (#1767): one of each state the table sorts on. */
 export const MOCK_FLEET_HEALTH: AppHealthRow[] = [
-  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P789AB', name: 'Acme HR', vertical: 'protocol', state: 'failing', reason: '3 operation failures and 1 failed schedule run recorded.', failures: 3, sweepFailures: 1, stale: 0, lastSweepAt: ago(4 * 60e3), setup: null },
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P789AB', name: 'Acme HR', vertical: 'protocol', state: 'failing', reason: '3 operation failures and 1 failed schedule run recorded.', failures: 3, sweepFailures: 1, stale: 0, lastSweepAt: ago(4 * 60e3), setup: null, hostScopeId: null },
   { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7LEGA', name: 'Acme Legal', vertical: 'protocol', state: 'stale', reason: '1 freshness expectation overdue — an event that should have arrived has not.', failures: 0, sweepFailures: 0, stale: 1, lastSweepAt: ago(9 * 60e3),
     // #3462: installed with no issuer, so nobody can sign in — shown before what its sweeps say.
-    setup: { setting: 'sign-in', reason: 'Sign-in is not configured: no issuer is chosen, and this app has no sign-in of its own, so every sign-in fails.', remedy: SIGN_IN_SETUP_REMEDY } },
+    setup: { setting: 'sign-in', reason: 'Sign-in is not configured: no issuer is chosen, and this app has no sign-in of its own, so every sign-in fails.', remedy: SIGN_IN_SETUP_REMEDY }, hostScopeId: null },
   // Field Ops is still installing and Finance's install failed: neither runs any code, so
   // no sweep has reached either, and `silent` is what the worker answers for both. The
   // web side judges them by install state instead (`appVerdict`), which is the point.
-  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FIEL', name: 'Acme Field Ops', vertical: 'workorder', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null },
-  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FINA', name: 'Acme Finance', vertical: 'invoicing', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null },
-  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7SUPP', name: 'Acme Support', vertical: 'ticket0', state: 'ok', reason: 'Swept, with nothing failing or overdue.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: ago(2 * 60e3), setup: null },
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FIEL', name: 'Acme Field Ops', vertical: 'workorder', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null, hostScopeId: null },
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7FINA', name: 'Acme Finance', vertical: 'invoicing', state: 'silent', reason: 'No sweep has reached this app in the window — nothing is checking it.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null, setup: null, hostScopeId: null },
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7SUPP', name: 'Acme Support', vertical: 'ticket0', state: 'ok', reason: 'Swept, with nothing failing or overdue.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: ago(2 * 60e3), setup: null, hostScopeId: null },
+  // A plugin of Acme Support (D-84), so its row comes right after its host's.
+  { scopeId: '01J2Q8Z3V9K4W7X2M5N6P7HELP', name: 'Helpdesk', vertical: 'acme/helpdesk', state: 'ok', reason: 'Swept, with nothing failing or overdue.', failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: ago(2 * 60e3), setup: null, hostScopeId: '01J2Q8Z3V9K4W7X2M5N6P7SUPP' },
 ];
 
 export const MOCK_APP_METRICS: AppMetricsView = {

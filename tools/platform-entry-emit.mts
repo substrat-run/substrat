@@ -68,13 +68,20 @@ const {
 } = await import('../packages/contracts/dist/manifest.js');
 /**
  * It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when
- * written, 14 120 once it watched its container start, #3995); this refuses one that grew a dependency.
+ * written, 14 120 once it watched its container start, #3995, 16 639 once it followed a public read's
+ * redirects itself, D-86, 18 262 once it counted each hop against its (tenant, app)'s budget through
+ * the egress worker, owner decision 2026-12-09); this refuses one that grew a dependency.
  */
-const PASS_BOX_CEILING_BYTES = 16_000;
+const PASS_BOX_CEILING_BYTES = 19_000;
 /** #3476 M3: the egress gate, packaged for no upload yet. */
 const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
-/** It imports nothing but `cloudflare:workers` and contracts' zod-free gate rule (3 745 bytes when written); this refuses one that grew a dependency. */
-const EGRESS_GATE_CEILING_BYTES = 5_000;
+/**
+ * It imports nothing but `cloudflare:workers` and contracts' zod-free gate rule and deny list (3 745
+ * bytes when written, 5 832 once it was fed the platform's deny list and refused address literals, §8
+ * row 39, 6 155 once it read the tenant a supervised scope's exit claims, #3466); this refuses one that
+ * grew a dependency.
+ */
+const EGRESS_GATE_CEILING_BYTES = 7_000;
 /** It imports nothing but `cloudflare:workers`; this refuses one that grew a dependency (1 916 bytes when written). */
 const BROKER_CEILING_BYTES = 4_000;
 /** Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. */
@@ -82,11 +89,12 @@ const SWEEPER_CEILING_BYTES = 32_000;
 /**
  * The entry's: the invocation-log stamp, the routed-node check and the wire-signing verifier
  * with its nonce store, 58 491 bytes once it verified both envelope versions (K-66, #3372) beside
- * the W3C trace id (#3368); it was 54 424 before both. ~6% above that, so an ordinary addition fits and a runtime dependency (a
+ * the W3C trace id (#3368); it was 54 424 before both, and 62 911 once it verified a streamed
+ * call's marker without reading the body (RFC wire-signing §3.6, Q5). ~6% above that, so an ordinary addition fits and a runtime dependency (a
  * schema library alone would add several times the headroom) still fails. Raise it
  * deliberately, with the measured size, when the entry legitimately grows.
  */
-const ENTRY_CEILING_BYTES = 62_000;
+const ENTRY_CEILING_BYTES = 66_500;
 
 const check = process.argv.includes('--check');
 

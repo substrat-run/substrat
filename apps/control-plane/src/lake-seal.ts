@@ -3,14 +3,23 @@
  * key on the way to the lake (`LAKE_PAYLOAD_SEAL`). Read by the pass and by a scope's kicked
  * drain alike, so the two paths that ship to the stream cannot disagree.
  *
- * Unset is `off`, so a deploy changes nothing until the switch is set. `on` seals. Any other value
- * is logged and read as `on`: this switch guards personal data, and sealing costs no reader
- * anything (the lake gateway returns no payload), so a typo errs toward the erasure reaching the
- * lake rather than toward plaintext.
+ * Unset seals (K-74: sealing is the switch's default since production ran with it on, and its
+ * census after the instant counted no clear copy). `off` is the one escape, and ships payloads in
+ * the clear as before. Any other value is logged and read as sealed: this switch guards personal
+ * data, and sealing costs no reader anything (the lake gateway returns no payload), so a typo errs
+ * toward the erasure reaching the lake rather than toward plaintext.
+ *
+ * The answer does not depend on whether the control plane holds the wrapping key, and must not:
+ * a deployment with no key reads sealed here, and its host's unconfigured box then refuses every
+ * seal, so a batch carrying personal data ships and stamps nothing and the scope's lake waits
+ * (an `event-drain` error each pass) until the key is set or the switch is `off`. Never clear for
+ * want of a key.
  */
 export function lakePayloadSealOf(raw: string | undefined, warn: (message: string) => void = console.warn): boolean {
   const value = raw?.trim().toLowerCase();
-  if (value === undefined || value === '' || value === 'off') return false;
-  if (value !== 'on') warn(`LAKE_PAYLOAD_SEAL '${raw}' is not on or off; read as on, so the lake's payloads are sealed`);
+  if (value === 'off') return false;
+  if (value !== undefined && value !== '' && value !== 'on') {
+    warn(`LAKE_PAYLOAD_SEAL '${raw}' is not on or off; read as on, so the lake's payloads are sealed`);
+  }
   return true;
 }

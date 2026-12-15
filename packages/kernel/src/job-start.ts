@@ -35,18 +35,44 @@ import {
   eventId,
   JOB_RUN_ENDED,
   JOB_RUN_ENTITY_TYPE,
+  JOB_STEP_RECORDED,
   jobRunEndedPayload,
+  jobStepRecordedPayload,
+  principalId,
   substratError,
+  type Actor,
   type CheckSubject,
   type Decision,
+  type EntityRef,
   type Instant,
+  type OperationTarget,
   type ModuleId,
   type PermissionKey,
+  type ProcessRunStatus,
   type ScopeId,
   type TenantId,
   type z,
 } from '@substrat-run/contracts';
 import { assertNoSecret } from './capability.js';
+import { operationDeclarationOf } from './module-operations.js';
+import {
+  approvalOf,
+  assertProcessDeclaration,
+  ENTITY_HELD,
+  holdEntityOf,
+  holdingRunOf,
+  PROCESS_LEDGER_PREFIX,
+  PROCESS_STEP_ABANDONED,
+  PROCESS_STEP_STARTED,
+  processApprovalStep,
+  processApprovalTarget,
+  processCompensatedStep,
+  processDeadlineOf,
+  totalChanges,
+  type HoldTerms,
+  type ProcessAnswerTally,
+  type ProcessDeclaration,
+} from './process.js';
 import type { OutcomeEventStamp } from './email-intent.js';
 import { assertQueueSafe, type JobRunRow } from './job-run.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
@@ -72,6 +98,13 @@ export interface JobDeclaration {
    * declares.
    */
   readonly permissions?: readonly PermissionKey[];
+  /**
+   * Track C process v0 (`process.ts`): this job is a PROCESS. A run records the person who started
+   * it, may hold the entity its operation addresses (`JobStartInput.holdFor`) for `holdMs`, and each
+   * pass acts as that person — `pass.scope()` is their door, and the start key is checked for them
+   * again before every step — instead of as `system:<module>`.
+   */
+  readonly process?: ProcessDeclaration;
 }
 
 /** A module's jobs, keyed by name. A name is unique across every module a host registers. */
@@ -89,6 +122,13 @@ export interface JobStartInput {
   /** What is being walked: a source id, an episode id. Default `'default'`, one run per scope. */
   instance?: string;
   payload?: unknown;
+  /**
+   * A process job only: the operation the process will run and its input. The run holds the entity
+   * that operation addresses (its declared `permission: { entity, idFrom }`; nothing, for one that
+   * addresses no entity by id) for the declared `holdMs`, and the caller must pass that operation's key on that entity to take the hold. A start
+   * that joins a live run takes no second hold. The declaration's `holds` are taken whether or not this is given.
+   */
+  holdFor?: { readonly operation: string; readonly input: unknown };
 }
 
 /** What `ctx.jobs.start` answers. */
@@ -101,6 +141,26 @@ export interface JobStarted {
   version: number;
 }
 
+/** What `ctx.jobs.approve` is handed besides the job's name. */
+export interface JobApproveInput {
+  /** The process's instance. Default `'default'`. */
+  instance?: string;
+  /** The approval, as the process declares it. */
+  approval: string;
+  /** True approves; false denies, which fails the process (and compensates what it did). */
+  approved: boolean;
+}
+
+/** What `ctx.jobs.resolve` is handed besides the job's name. */
+export interface JobResolveInput {
+  /** The process's instance. Default `'default'`. */
+  instance?: string;
+  /** The step that needs action: the name the run's `last_error` gives. */
+  step: string;
+  /** `retry` runs the step again; `abandon` fails the process, compensating what came before it. */
+  outcome: 'retry' | 'abandon';
+}
+
 /** `ctx.jobs`. */
 export interface JobVerbs {
   /**
@@ -108,6 +168,17 @@ export interface JobVerbs {
    * operation's transaction: it commits with the operation or not at all.
    */
   start(job: string, input?: JobStartInput): Promise<JobStarted>;
+  /**
+   * Answer one of a live process's declared approvals, as the caller: checked with the approval's
+   * key on the entity the run holds, never by the person who started it, once. The answer commits
+   * with the operation, and the run is due at once.
+   */
+  approve(job: string, input: JobApproveInput): Promise<{ runId: string }>;
+  /**
+   * Say what becomes of a process step that needs action (`PROCESS_NEEDS_ACTION_NOTE`): only the
+   * person who started the process, while they hold its start key. The run is due at once.
+   */
+  resolve(job: string, input: JobResolveInput): Promise<{ runId: string }>;
 }
 
 const JOB_NAME = /^[a-z][a-z0-9-]{0,63}$/;
@@ -140,10 +211,94 @@ export function declaredJobsOf(
       for (const key of declaration.permissions ?? []) {
         if (!keys.has(key)) throw new Error(`${where} holding '${key}', which its manifest does not declare`);
       }
+      for (const [approval, { permission }] of Object.entries(declaration.process?.approvals ?? {})) {
+        if (!keys.has(permission)) throw new Error(`${where} approved ('${approval}') by '${permission}', which its manifest does not declare`);
+      }
+      for (const hold of declaration.process?.holds ?? []) {
+        if (!keys.has(hold.permission)) throw new Error(`${where} holding its ${hold.entity} by '${hold.permission}', which its manifest does not declare`);
+      }
+      if (declaration.process) assertProcessDeclaration(where, declaration.process);
       out.set(name, { moduleId, name, declaration });
     }
   }
   return out;
+}
+
+/**
+ * D-90: every operation of a module that declares `waits` names a process job the same module
+ * declares. Thrown at registration, beside `declaredJobsOf`: a wait on a job nobody starts as a
+ * process would answer every call at once, and look like a wait that worked.
+ */
+export function assertWaitsNameProcesses(
+  moduleId: string,
+  /** The registration's `operations`: a bound value carries its declaration (`operationDeclarationOf`). */
+  operations: unknown,
+  jobs: JobDeclarations | undefined,
+): void {
+  for (const [name, op] of Object.entries(operationDeclarationOf(operations) ?? {})) {
+    const job = (op as { waits?: { job?: unknown } }).waits?.job;
+    if (job === undefined) continue;
+    if (typeof job !== 'string' || !jobs?.[job]?.process) {
+      throw new Error(
+        `module '${moduleId}' declares that '${name}' waits for job '${String(job)}', which it does not declare as a process ` +
+          '(a job with `process`): a route waits only for a process the same module starts',
+      );
+    }
+  }
+}
+
+/** What `processRunStatusFor` reads, from one scope's spine. */
+export interface ProcessRunStatusDeps {
+  sql: ScopedSql;
+  /** The declared jobs (`declaredJobsOf`). */
+  jobs: ReadonlyMap<string, DeclaredJob>;
+  /** Who is asking. Only a person follows a process. */
+  subject: CheckSubject;
+  /** The asker's check, for the job's start key on the entity the run holds. */
+  check: (permission: PermissionKey, entity: EntityRef) => Promise<Decision>;
+}
+
+/** The longest run id a status read looks up; a ulid is 26 characters. */
+const MAX_RUN_ID_LENGTH = 64;
+
+/**
+ * A process run's status, for the person following it (D-90, the status address of an operation
+ * declared to wait): the person who started it, or one who holds the job's start key on the entity
+ * the run holds (K-77 Q4). `null` for every other asker, as for a run that does not exist, a run of a
+ * job that is not a declared process, and an asker who is not a person, so the answer never tells a
+ * stranger that a run is there.
+ */
+export async function processRunStatusFor(deps: ProcessRunStatusDeps, runId: string): Promise<ProcessRunStatus | null> {
+  if (deps.subject.kind !== 'principal') return null;
+  if (typeof runId !== 'string' || runId.length === 0 || runId.length > MAX_RUN_ID_LENGTH) return null;
+  const [run] = deps.sql.query<{
+    id: string;
+    module_id: string;
+    job: string;
+    status: string;
+    started_by: string | null;
+    hold_entity_type: string | null;
+    hold_entity_id: string | null;
+    started_at: string;
+    ended_at: string | null;
+  }>(
+    `SELECT id, module_id, job, status, started_by, hold_entity_type, hold_entity_id, started_at, ended_at
+       FROM _substrat_job_runs WHERE id = ?`,
+    [runId],
+  );
+  if (!run) return null;
+  const declared = deps.jobs.get(run.job);
+  if (!declared?.declaration.process || declared.moduleId !== run.module_id) return null;
+  if (run.started_by === null || run.started_by !== String(deps.subject.id)) {
+    if (run.hold_entity_type === null || run.hold_entity_id === null) return null;
+    const decision = await deps.check(declared.declaration.start.permission, {
+      entityType: run.hold_entity_type,
+      entityId: run.hold_entity_id,
+    } as EntityRef);
+    if (!decision.allowed) return null;
+  }
+  const status = run.status === 'done' || run.status === 'failed' ? run.status : 'running';
+  return { id: run.id, job: run.job, status, startedAt: run.started_at, endedAt: run.ended_at };
 }
 
 /**
@@ -163,23 +318,183 @@ export interface JobVerbDeps {
   /** The declared jobs (`declaredJobsOf`). */
   jobs: ReadonlyMap<string, DeclaredJob>;
   /** The operation's OWN check, so the start is one of its authorizations. */
-  check: (permission: PermissionKey) => Promise<Decision>;
+  check: (permission: PermissionKey, entity?: EntityRef) => Promise<Decision>;
+  /** Process v0: the entity an operation of this host addresses by id, for a process's hold. */
+  targetOf?: (operation: string) => OperationTarget | undefined;
   now: Instant;
   mintId: () => string;
   assertWrites: (verb: string) => void;
   /** Who is calling. A consumer's system actor's checks allow everything, so it may not start a run. */
   subject: CheckSubject;
   /**
+   * Process v0: the call is not the person's own — made under an impersonation session (K-42) or a
+   * delegation (#3161). A process acts as its starter for as long as its hold lasts, through their
+   * plain door, so neither the session's stamp and end nor the delegation's ceiling would follow it
+   * into its steps. Such a call may not start a process (`process_start_not_own`).
+   */
+  onBehalf?: 'impersonation' | 'delegation';
+  /**
    * The secrets this operation has minted (#1672): a run's record is persisted and read back by a
    * pass, so it may not carry one, the same tripwire `ctx.emit` and `ctx.sql` apply.
    */
   minted: readonly string[];
+  /**
+   * Where `approve` and `resolve` count the rows they write — the run's ledger and wake — so the
+   * operation's `watchHeldTarget` does not take them for a write to the held entity.
+   */
+  answers?: ProcessAnswerTally;
+  /**
+   * Process v1 (`process.ts` rule 11), the host's resume switch: a process that holds nothing records
+   * its deadline when it starts. Off (the default), it has none, as in v0.
+   */
+  processResume?: boolean;
+  /**
+   * §6 row 30: the W3C trace id of the call, recorded on a run it starts, so the events the run's end
+   * writes carry it and a trace read of this call follows it into the run. Absent or null = none.
+   */
+  traceId?: string | null;
+  /**
+   * D-90 (`waits`): told of the process run each start started or joined, inside the transaction. A
+   * host reports what it heard to the caller (`InvokeOptions.onProcessStarted`) only once the call
+   * commits, so a route declared to wait learns the run without the handler handing it out.
+   */
+  onProcessStarted?: (started: { job: string; runId: string }) => void;
 }
 
 const VERB = 'ctx.jobs.start';
 
+/** A live process run, as the answering verbs read it. */
+interface LiveProcessRun {
+  id: string;
+  started_by: string | null;
+  hold_entity_type: string | null;
+  hold_entity_id: string | null;
+}
+
+/**
+ * The live run of process `job` an answer is for: declared a process, answered by a person in their
+ * own call, running, and not in a pass's hands (`process_busy`, see `process.ts`).
+ */
+function liveProcessRun(deps: JobVerbDeps, verb: string, job: string, instance: unknown): { declared: DeclaredJob; run: LiveProcessRun } {
+  deps.assertWrites(verb);
+  const declared = deps.jobs.get(job);
+  if (!declared?.declaration.process) {
+    throw substratError('validation_failed', `${verb}: '${job}' is not a process a module this host registers declares`, {
+      reason: 'job_not_a_process',
+    });
+  }
+  if (deps.subject.kind !== 'principal') {
+    throw substratError('forbidden', `${verb}: only a person answers a process`, { reason: 'process_answer_not_principal' });
+  }
+  if (deps.onBehalf) {
+    throw substratError('forbidden', `${verb}: a call made on someone's behalf does not answer a process for them`, {
+      reason: 'process_answer_not_own',
+    });
+  }
+  const key = instance ?? 'default';
+  if (typeof key !== 'string' || key.length === 0 || key.length > MAX_INSTANCE_LENGTH) {
+    throw substratError('validation_failed', `${verb}: instance is a non-empty string of at most ${MAX_INSTANCE_LENGTH} characters`, {
+      reason: 'job_instance_invalid',
+    });
+  }
+  const [run] = deps.sql.query<LiveProcessRun & { lease_owner: string | null; next_attempt_at: string | null }>(
+    `SELECT id, started_by, hold_entity_type, hold_entity_id, lease_owner, next_attempt_at FROM _substrat_job_runs
+      WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
+      ORDER BY id DESC LIMIT 1`,
+    [declared.moduleId, job, key],
+  );
+  if (!run) throw substratError('not_found', `${verb}: no '${job}' process is running for this instance`, { reason: 'process_not_running' });
+  // While a pass holds the live lease, its claim may already have read the ledger: an answer now
+  // could be buried by the park that pass is about to write. Refused, to be tried again.
+  if (run.lease_owner !== null && run.next_attempt_at !== null && run.next_attempt_at > deps.now) {
+    throw substratError('conflict', `${verb}: the '${job}' process is taking a step; try again in a moment`, { reason: 'process_busy' });
+  }
+  return { declared, run };
+}
+
+/** Run `write`, counting the rows it changes as the kernel's answer to a process (`deps.answers`). */
+function answering(deps: JobVerbDeps, write: () => void): void {
+  const before = totalChanges(deps.sql);
+  write();
+  if (deps.answers) deps.answers.rows += totalChanges(deps.sql) - before;
+}
+
+/** Make a parked run due at once: an answer it waited for has landed. */
+function wake(deps: JobVerbDeps, runId: string): void {
+  deps.sql.exec(`UPDATE _substrat_job_runs SET next_attempt_at = NULL, updated_at = ? WHERE id = ? AND status = 'running'`, [deps.now, runId]);
+}
+
 export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
   return {
+    async approve(job, input) {
+      const verb = 'ctx.jobs.approve';
+      const { declared, run } = liveProcessRun(deps, verb, job, input?.instance);
+      const name = input?.approval;
+      const approval = typeof name === 'string' ? declared.declaration.process!.approvals?.[name] : undefined;
+      if (!approval) {
+        throw substratError('validation_failed', `${verb}: '${job}' declares no approval '${String(name)}'`, {
+          reason: 'process_approval_not_declared',
+        });
+      }
+      if (typeof input.approved !== 'boolean') {
+        throw substratError('validation_failed', `${verb}: approved is true or false`, { reason: 'process_approval_invalid' });
+      }
+      const by = String(deps.subject.id);
+      if (run.started_by === by) {
+        throw substratError('forbidden', `${verb}: the person who started a process does not approve it`, { reason: 'process_self_approval' });
+      }
+      assertAllowed(await deps.check(approval.permission, processApprovalTarget(run)));
+      const step = processApprovalStep(name as string);
+      const answered = deps.sql.query(`SELECT 1 FROM _substrat_job_steps WHERE run_id = ? AND step = ? AND result IS NOT NULL`, [run.id, step]);
+      if (answered.length > 0) {
+        throw substratError('conflict', `${verb}: '${String(name)}' was already answered`, { reason: 'process_approval_answered' });
+      }
+      answering(deps, () => {
+        deps.sql.exec(
+          `INSERT INTO _substrat_job_steps (run_id, step, result, attempts, last_error, recorded_at) VALUES (?, ?, ?, 0, NULL, ?)
+           ON CONFLICT (run_id, step) DO UPDATE SET result = excluded.result, recorded_at = excluded.recorded_at`,
+          [run.id, step, JSON.stringify({ by, approved: input.approved, at: deps.now }), deps.now],
+        );
+        wake(deps, run.id);
+      });
+      return { runId: run.id };
+    },
+
+    async resolve(job, input) {
+      const verb = 'ctx.jobs.resolve';
+      const { declared, run } = liveProcessRun(deps, verb, job, input?.instance);
+      if (run.started_by !== String(deps.subject.id)) {
+        throw substratError('forbidden', `${verb}: only the person who started a process says what becomes of its step`, {
+          reason: 'process_resolve_not_starter',
+        });
+      }
+      assertAllowed(await deps.check(declared.declaration.start.permission));
+      const step = input?.step;
+      const outcome = input?.outcome;
+      if (typeof step !== 'string' || (outcome !== 'retry' && outcome !== 'abandon')) {
+        throw substratError('validation_failed', `${verb}: a step name, and an outcome of 'retry' or 'abandon'`, { reason: 'process_resolve_invalid' });
+      }
+      const waiting = deps.sql.query(
+        `SELECT 1 FROM _substrat_job_steps WHERE run_id = ? AND step = ? AND result IS NULL AND last_error = ?`,
+        [run.id, step, PROCESS_STEP_STARTED],
+      );
+      if (waiting.length === 0) {
+        throw substratError('conflict', `${verb}: step '${step}' of this process does not need action`, { reason: 'process_step_not_waiting' });
+      }
+      answering(deps, () => {
+        if (outcome === 'retry') {
+          deps.sql.exec(`DELETE FROM _substrat_job_steps WHERE run_id = ? AND step = ?`, [run.id, step]);
+        } else {
+          deps.sql.exec(`UPDATE _substrat_job_steps SET last_error = ?, recorded_at = ? WHERE run_id = ? AND step = ?`, [
+            PROCESS_STEP_ABANDONED, deps.now, run.id, step,
+          ]);
+        }
+        deps.sql.exec(`UPDATE _substrat_job_runs SET last_error = NULL WHERE id = ?`, [run.id]);
+        wake(deps, run.id);
+      });
+      return { runId: run.id };
+    },
+
     async start(job, input = {}) {
       deps.assertWrites(VERB);
       const declared = deps.jobs.get(job);
@@ -214,30 +529,115 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       assertNoSecret(`${VERB}: '${job}'`, { instance, payload }, deps.minted);
       const runId = deps.mintId();
       const { moduleId } = declared;
-      const { version } = declared.declaration;
+      const { version, process } = declared.declaration;
+      if (process && deps.onBehalf) {
+        throw substratError(
+          'forbidden',
+          `${VERB}: '${job}' is a process, which runs as the person who starts it; a call made under ${deps.onBehalf === 'impersonation' ? 'an impersonation session' : 'a delegation'} is not theirs to start one with`,
+          { reason: 'process_start_not_own' },
+        );
+      }
+      const startedBy = process ? String(deps.subject.id) : null;
+      const hold = process ? await takeHold(deps, job, process, input.holdFor, payload, moduleId, instance) : null;
+      // Process v1 (rule 11): a process that holds nothing is bounded by a deadline instead, written
+      // into its terms as it starts, so the run keeps the terms it started under.
+      const terms: HoldTerms | null =
+        hold?.terms ?? (process && hold === null && deps.processResume === true
+          ? { also: [], admits: [], deadline: processDeadlineOf(deps.now, process) }
+          : null);
+      if (!process && input.holdFor !== undefined) {
+        throw substratError('validation_failed', `${VERB}: '${job}' is not a process, so it holds nothing`, { reason: 'job_not_a_process' });
+      }
       // One statement, so a concurrent start cannot insert a second live run: the coalescing rule
       // `startJobRun` keeps, as the attachment text run writes it (`attachment-text.ts`).
       deps.sql.exec(
         `INSERT INTO _substrat_job_runs
            (id, module_id, job, instance, payload, subject_id, status, cursor, counters, attempts,
-            last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version)
-         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?
+            last_error, started_at, updated_at, next_attempt_at, ended_at, definition_version,
+            started_by, hold_entity_type, hold_entity_id, hold_until, hold_terms, trace_id)
+         SELECT ?, ?, ?, ?, ?, NULL, 'running', NULL, '{}', 0, NULL, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
             SELECT 1 FROM _substrat_job_runs
              WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
           )`,
-        [runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version, moduleId, job, instance],
+        [
+          runId, moduleId, job, instance, JSON.stringify(payload), deps.now, deps.now, version,
+          startedBy, hold?.entity?.entityType ?? null, hold?.entity?.entityId ?? null, hold?.until ?? null,
+          terms ? JSON.stringify(terms) : null, deps.traceId ?? null,
+          moduleId, job, instance,
+        ],
       );
-      const [live] = deps.sql.query<{ id: string; definition_version: number | null }>(
-        `SELECT id, definition_version FROM _substrat_job_runs
+      const [live] = deps.sql.query<{ id: string; definition_version: number | null; started_by: string | null }>(
+        `SELECT id, definition_version, started_by FROM _substrat_job_runs
           WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'
           ORDER BY id DESC LIMIT 1`,
         [moduleId, job, instance],
       );
       if (!live) throw new Error(`${VERB}: no live run for '${job}' after the start`);
+      // A process acts as the person who started it, so another person cannot join it: their start
+      // would otherwise run as someone else. Thrown inside the operation, so nothing it wrote stays.
+      if (process && live.id !== runId && live.started_by !== startedBy) {
+        throw substratError('conflict', `${VERB}: a '${job}' process for this instance was started by someone else and is still running`, {
+          reason: 'process_started_by_another',
+        });
+      }
+      if (process) deps.onProcessStarted?.({ job, runId: live.id });
       // A run started by host code before this field existed has none; it reads as the oldest.
       return { runId: live.id, joined: live.id !== runId, version: live.definition_version ?? 1 };
     },
+  };
+}
+
+/**
+ * The hold a start takes: the entity `holdFor`'s operation addresses, checked as the caller with that
+ * operation's key on it, and every entity the declaration's `holds` names, read off the parsed payload
+ * and checked with its own key. Refused while another live process holds any of them. A start that
+ * will join the instance's live run takes none (the live run's hold stands).
+ */
+async function takeHold(
+  deps: JobVerbDeps,
+  job: string,
+  process: ProcessDeclaration,
+  holdFor: JobStartInput['holdFor'],
+  payload: unknown,
+  moduleId: ModuleId,
+  instance: string,
+): Promise<{ entity: EntityRef | null; until: string; terms: HoldTerms | null } | null> {
+  const joins = deps.sql.query(
+    `SELECT 1 FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ? AND status = 'running'`,
+    [moduleId, job, instance],
+  ).length > 0;
+  if (joins) return null;
+  let addressed: { entity: EntityRef; key: string } | null = null;
+  if (holdFor !== undefined) {
+    if (typeof holdFor?.operation !== 'string') {
+      throw substratError('validation_failed', `${VERB}: holdFor names the operation the process will run`, { reason: 'process_hold_unaddressed' });
+    }
+    addressed = holdEntityOf(deps.targetOf?.(holdFor.operation), holdFor.operation, holdFor.input);
+  }
+  const wanted = addressed ? [addressed] : [];
+  for (const hold of process.holds ?? []) {
+    const extra = holdEntityOf({ entity: hold.entity, idFrom: hold.idFrom, key: hold.permission }, job, payload);
+    if (extra && !wanted.some((w) => w.entity.entityType === extra.entity.entityType && w.entity.entityId === extra.entity.entityId)) {
+      wanted.push(extra);
+    }
+  }
+  if (wanted.length === 0) return null;
+  for (const { entity, key } of wanted) {
+    assertAllowed(await deps.check(key as PermissionKey, entity));
+    const holder = holdingRunOf(deps.sql, entity, deps.now);
+    if (holder !== null) {
+      throw substratError('conflict', `${VERB}: ${entity.entityType}:${entity.entityId} is already held by a process in progress (run ${holder})`, {
+        reason: ENTITY_HELD,
+      });
+    }
+  }
+  const also = (addressed ? wanted.slice(1) : wanted).map((w) => w.entity);
+  const admits = [...(process.admits ?? [])];
+  return {
+    entity: addressed?.entity ?? null,
+    until: new Date(Date.parse(deps.now) + process.holdMs).toISOString(),
+    terms: also.length > 0 || admits.length > 0 ? { also, admits } : null,
   };
 }
 
@@ -311,7 +711,182 @@ export function jobRunEndedOutbox(
     piiClass: 'none',
     payload,
   });
-  return kernelOutboxInsertSql(event, stamp.version);
+  return kernelOutboxInsertSql(event, stamp.version, run.trace_id ?? null);
+}
+
+/**
+ * §6 row 30: the most `job.step-recorded` events one run's end writes. The outbox has no per-transaction
+ * cap of its own (the platform-request caps, `MAX_PENDING_PLATFORM_REQUESTS` and
+ * `MAX_PENDING_CONNECTOR_DISPATCHES`, 32 each, bound intents, not events), and a process's ledger grows
+ * with every step it takes across its parked passes, so the bound is set here, at the same order: the
+ * end of a run writes at most this many records, then one `omitted` record counting the rest, then
+ * `job.run-ended`. The records that name a person (approvals, compensations) are written first.
+ */
+export const JOB_STEP_RECORDS_MAX = 32;
+
+/** The ledger rows that name a person, and are kept once a process ends: `:approval:<name>`, `:compensated:<step>`. */
+const NAMES_A_PERSON = `(substr(step, 1, 10) = ':approval:' OR substr(step, 1, 13) = ':compensated:')`;
+
+/**
+ * A step row that records an act: it finished (a memo) or says why not (an error, or the kernel's
+ * `:started` / `:abandoned` marks). A row with neither is a placeholder for a step that never ran — a
+ * door deferral before the call (`runJobPass`) takes its started mark back that way — and is no act.
+ */
+const RAN = `(result IS NOT NULL OR last_error IS NOT NULL)`;
+
+/**
+ * §6 row 30: a process run's step ledger, read for its end — the rows that record an act (every step
+ * that ran, and the rows that name a person; never the kernel's bookkeeping or a step that never ran), those naming a person first, then
+ * oldest first, at most `JOB_STEP_RECORDS_MAX`, each with how many there are in all. A step's memo is
+ * never read: `result` is returned only for a row that names a person, and `completed` says whether a
+ * step finished. Both adapters read it in the transaction that ends the run, before `jobRunLedgerOutbox`.
+ *
+ * Params: run_id, limit.
+ */
+export const JOB_LEDGER_READ_SQL = `SELECT step, CASE WHEN ${NAMES_A_PERSON} THEN result END AS result,
+     (result IS NOT NULL) AS completed, attempts, last_error, recorded_at, COUNT(*) OVER () AS total
+   FROM _substrat_job_steps
+  WHERE run_id = ? AND ((substr(step, 1, 1) != ':' AND ${RAN}) OR ${NAMES_A_PERSON})
+  ORDER BY ${NAMES_A_PERSON} DESC, recorded_at, step
+  LIMIT ?`;
+
+/** One ledger row, as `JOB_LEDGER_READ_SQL` returns it. */
+export interface JobLedgerRow {
+  readonly step: string;
+  /** The row's JSON for a row that names a person; null for a step (its memo is not read). */
+  readonly result: string | null;
+  /** 1 when the step finished (its memo is written), else 0. */
+  readonly completed: number;
+  readonly attempts: number;
+  readonly last_error: string | null;
+  readonly recorded_at: string;
+  /** How many rows record an act, in all: more than were read means some are left out. */
+  readonly total: number;
+}
+
+/**
+ * §6 row 30: the statement a COMMITTED pass drops its run's step ledger with. A job's ledger stays per
+ * pass, as `job-run.ts` argues. A process commits only when it ends `done` (`process.ts`), and keeps the
+ * rows that name a person — who answered each approval, whom each compensation acted for — for as long
+ * as the run's record is kept, as a failed run keeps its whole ledger; its memos and the kernel's
+ * bookkeeping (which holds the app's compensation inputs) go as they always did. An adapter runs it
+ * after the run's end is announced, so the announcement reads the steps it drops.
+ *
+ * Params: run_id, run_id.
+ */
+export const JOB_STEPS_DROP_SQL = `DELETE FROM _substrat_job_steps WHERE run_id = ?
+   AND NOT (${NAMES_A_PERSON}
+            AND EXISTS (SELECT 1 FROM _substrat_job_runs WHERE id = ? AND started_by IS NOT NULL AND status != 'running'))`;
+
+/** What one ledger row says about who acted, or null for a row that records no act (or no longer can). */
+interface LedgerRecord {
+  readonly actor: Actor;
+  readonly subject: string;
+  readonly fields: Record<string, unknown>;
+}
+
+/** The `step` of the record that counts what a run's end left out (`JOB_STEP_RECORDS_MAX`). */
+export const JOB_STEP_RECORDS_OMITTED = ':omitted';
+
+const APPROVAL_PREFIX = processApprovalStep('');
+const COMPENSATED_PREFIX = processCompensatedStep('');
+
+const isPrincipal = (v: unknown): v is string => typeof v === 'string' && principalId.safeParse(v).success;
+
+function ledgerRecordOf(row: JobLedgerRow, moduleId: string, starter: string): LedgerRecord | null {
+  if (row.step.startsWith(APPROVAL_PREFIX)) {
+    const answer = approvalOf(row.result);
+    if (!answer || !isPrincipal(answer.by)) return null;
+    return {
+      actor: answer.by as Actor,
+      subject: answer.by,
+      fields: { kind: 'approval', approval: row.step.slice(APPROVAL_PREFIX.length), by: answer.by, approved: answer.approved },
+    };
+  }
+  if (row.step.startsWith(COMPENSATED_PREFIX)) {
+    type Compensated = { operation?: unknown; as?: unknown; onBehalfOf?: unknown } | null;
+    let done: Compensated = null;
+    try {
+      done = row.result === null ? null : (JSON.parse(row.result) as Compensated);
+    } catch {
+      return null; // a tombstone: an erasure reached it
+    }
+    if (typeof done?.operation !== 'string' || typeof done.as !== 'string' || !isPrincipal(done.onBehalfOf)) return null;
+    return {
+      actor: { system: moduleId } as Actor,
+      subject: done.onBehalfOf,
+      fields: { kind: 'compensation', of: row.step.slice(COMPENSATED_PREFIX.length), operation: done.operation, as: done.as, onBehalfOf: done.onBehalfOf },
+    };
+  }
+  // The kernel's own bookkeeping (`:compensations`, `:compensating`) records no act, and neither does a
+  // step that never ran (a placeholder a deferral left: no memo, no error). The read leaves both out.
+  if (row.step.startsWith(PROCESS_LEDGER_PREFIX)) return null;
+  if (!row.completed && row.last_error === null) return null;
+  const outcome =
+    row.completed ? 'completed'
+    : row.last_error === PROCESS_STEP_ABANDONED ? 'abandoned'
+    : row.last_error === PROCESS_STEP_STARTED ? 'unknown'
+    : 'failed';
+  // The kernel's record: whether the step ran through the starter's door or an approver's, its own
+  // writes already name their actor.
+  return { actor: KERNEL_ACTOR, subject: starter, fields: { kind: 'step', startedBy: starter, outcome, attempts: row.attempts } };
+}
+
+/**
+ * §6 row 30: the outbox writes that carry a process run's step ledger out of its scope, one
+ * `job.step-recorded` per row that records an act, in the ledger's order; none for a run that is not
+ * an ended process (no starter — never one, or erased — or not declared).
+ *
+ * An adapter calls it where it calls `jobRunEndedOutbox`, with the ledger `JOB_LEDGER_READ_SQL` read
+ * in the same transaction, and writes these first. Each event is about the run (`job-run`, its id),
+ * acted by the approver (an approval), the module's system principal (a compensation) or the kernel
+ * (a step), classified `pseudonymous` with the person it names as its subject — so
+ * the outbox's erasure blanks it and the lake seals it — and carries the trace of the call that
+ * started the run. A row that does not read (a tombstone, a principal that does not parse) is left
+ * out rather than failing the write that ends the run. At most `JOB_STEP_RECORDS_MAX` records, then one
+ * `omitted` record (`JOB_STEP_RECORDS_OMITTED`, classified `none`: it names nobody) counting the rest.
+ */
+export function jobRunLedgerOutbox(
+  run: JobRunRow,
+  ledger: readonly JobLedgerRow[],
+  stamp: OutcomeEventStamp,
+): { sql: string; params: (string | number | null)[] }[] {
+  if ((run.status !== 'done' && run.status !== 'failed') || run.definition_version == null) return [];
+  const starter = run.started_by;
+  if (!isPrincipal(starter)) return [];
+  const endedAt = run.ended_at ?? stamp.now;
+  const out: { sql: string; params: (string | number | null)[] }[] = [];
+  const base = { runId: run.id, module: run.module_id, job: run.job, instance: run.instance };
+  const write = (actor: Actor, piiClass: 'none' | 'pseudonymous', subject: string | undefined, payload: unknown): void => {
+    const event = domainEvent.safeParse({
+      id: eventId.parse(stamp.mintEventId(Date.parse(stamp.now))),
+      type: JOB_STEP_RECORDED,
+      schemaVersion: 1,
+      occurredAt: endedAt,
+      tenantId: stamp.tenantId,
+      scopeId: stamp.scopeId,
+      actor,
+      entity: { entityType: JOB_RUN_ENTITY_TYPE, entityId: run.id },
+      piiClass,
+      ...(subject !== undefined ? { subjectId: subject } : {}),
+      payload,
+    });
+    if (event.success) out.push(kernelOutboxInsertSql(event.data, stamp.version, run.trace_id ?? null));
+  };
+  const read = ledger.slice(0, JOB_STEP_RECORDS_MAX);
+  for (const row of read) {
+    const record = ledgerRecordOf(row, run.module_id, starter);
+    if (!record) continue;
+    const payload = jobStepRecordedPayload.safeParse({ ...base, step: row.step, recordedAt: row.recorded_at, ...record.fields });
+    if (payload.success) write(record.actor, 'pseudonymous', record.subject, payload.data);
+  }
+  // The rest, counted rather than written: the bound is per run's end, whatever the ledger's length.
+  const omitted = Math.max(0, ...ledger.map((r) => Number(r.total))) - read.length;
+  if (omitted > 0) {
+    const payload = jobStepRecordedPayload.safeParse({ ...base, step: JOB_STEP_RECORDS_OMITTED, recordedAt: endedAt, kind: 'omitted', count: omitted });
+    if (payload.success) write(KERNEL_ACTOR, 'none', undefined, payload.data);
+  }
+  return out;
 }
 
 /** A done run's last cursor, decoded; a cursor that does not decode is carried as its text. */

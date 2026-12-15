@@ -152,6 +152,6 @@ export const MISSING_CAPABILITY_TEXT: Record<Capability, string> = {
   rawPayloads: 'This source does not keep the values bound to SQL statements.',
   exactFacetCounts: 'Counts may be estimated from a sample.',
   traceSteps: 'This source records the request, not the steps inside it.',
-  model: 'This source has no model for the vertical.',
-  permissions: 'This source has no permission surface for the vertical.',
+  model: 'This source has no model for the app.',
+  permissions: 'This source has no permission surface for the app.',
 };

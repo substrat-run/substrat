@@ -166,6 +166,7 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
       // Same migration digest: a code-only update, which already runs for the install.
       update: { from: { versionId: v100, version: '1.0.0' }, to: { versionId: v110, version: '1.1.0' }, badge: 'code-only', at: null },
       newerMajor: { versionId: v200, version: '2.0.0', major: 2, endsAt: '2099-01-01T00:00:00.000Z' },
+      retirement: null,
     });
   });
 

@@ -1,7 +1,24 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { assetHash, ISSUER_MAIL_BROKER_BINDING, ISSUER_MAIL_BROKER_ENTRYPOINT } from '@substrat-run/contracts';
+import {
+  assetHash,
+  EGRESS_GATE_BINDING,
+  EGRESS_GATE_ENTRYPOINT,
+  SERVED_OUTBOUND_BINDING,
+  ISSUER_MAIL_BROKER_BINDING,
+  ISSUER_MAIL_BROKER_ENTRYPOINT,
+  PASS_PUBLIC_READS_BINDING,
+  SCOPE_PROMPTS_BINDING,
+  SCOPE_PROMPTS_ENTRYPOINT,
+  PASS_PUBLIC_READS_ENTRYPOINT,
+  SUPERVISOR_RELAY_BINDING,
+  SUPERVISOR_RELAY_ENTRYPOINT,
+  LAKE_SEALER_BINDING,
+  LAKE_SEALER_ENTRYPOINT,
+  OUTBOX_LAKE_BINDING,
+  OUTBOX_LAKE_TRACE_ID_BINDING,
+} from '@substrat-run/contracts';
 import { scopeWorkBindings } from '../src/deploy.js';
-import { createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName } from '../src/wfp.js';
+import { CONTENT_READ_WAIT_MS, createWfpUploader, createWfpModulesFetcher, clip, passBoxApplicationName, restorePassBoxApplication } from '../src/wfp.js';
 import { DeployUploadError, upstreamStatusOf } from '../src/deploy.js';
 import type { VerticalBundle } from '../src/deploy.js';
 
@@ -31,7 +48,17 @@ async function metadataOf(
     brokerDeliveryLakeStream?: string;
     brokerDeliveryLakeApps?: ReadonlySet<string>;
     issuerMailBroker?: { app: string; service: string };
+    supervisorRelay?: { service: string };
+    lakeWriter?: { stream: string; service: string; apps: ReadonlySet<string>; traceId: boolean };
     purgeDue?: 'event';
+    cadenceDue?: 'alarm';
+    passRecords?: 'on';
+    scopePrompts?: { service: string };
+    egressGate?: { service: string };
+    processResume?: 'on';
+    storeCallPersonApps?: ReadonlySet<string>;
+    intentCapsBrokerApps?: ReadonlySet<string> | 'all';
+    readSignalsApps?: ReadonlySet<string> | 'all';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -53,7 +80,17 @@ async function metadataOf(
     ...(extra.brokerDeliveryLakeStream !== undefined ? { brokerDeliveryLakeStream: extra.brokerDeliveryLakeStream } : {}),
     ...(extra.brokerDeliveryLakeApps !== undefined ? { brokerDeliveryLakeApps: extra.brokerDeliveryLakeApps } : {}),
     ...(extra.issuerMailBroker ? { issuerMailBroker: extra.issuerMailBroker } : {}),
+    ...(extra.supervisorRelay ? { supervisorRelay: extra.supervisorRelay } : {}),
+    ...(extra.lakeWriter ? { lakeWriter: extra.lakeWriter } : {}),
     ...(extra.purgeDue !== undefined ? { purgeDue: extra.purgeDue } : {}),
+    ...(extra.cadenceDue !== undefined ? { cadenceDue: extra.cadenceDue } : {}),
+    ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
+    ...(extra.scopePrompts ? { scopePrompts: extra.scopePrompts } : {}),
+    ...(extra.egressGate ? { egressGate: extra.egressGate } : {}),
+    ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
+    ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
+    ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
+    ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -140,6 +177,128 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await issuerBinding('other/auth-server', true, true)).toEqual([]);
   });
 
+  it('gives a broker-carrying script the relay transport, its app and declared calls in the props only the upload sets (#3491)', async () => {
+    const relay = { service: 'substrat-router-test' };
+    const relayBinding = async (b: Partial<VerticalBundle>, enabled = true) => {
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live')], ...b },
+        ...(enabled ? { supervisorRelay: relay } : {}),
+      });
+      return (meta.bindings as { name: string }[]).filter((x) => x.name === SUPERVISOR_RELAY_BINDING);
+    };
+    expect(await relayBinding({ supplyBroker: true, calls: ['acme/crm'] })).toEqual([{
+      type: 'service',
+      name: SUPERVISOR_RELAY_BINDING,
+      service: relay.service,
+      entrypoint: SUPERVISOR_RELAY_ENTRYPOINT,
+      props: { app: 'acme/shop', calls: ['acme/crm'] },
+    }]);
+    // A version that declares no calls relays no request: the list is empty, never unenforced.
+    expect(await relayBinding({ supplyBroker: true })).toMatchObject([{ props: { app: 'acme/shop', calls: [] } }]);
+    expect(await relayBinding({ supplyBroker: true }, false)).toEqual([]);
+    expect(await relayBinding({ supplyBroker: false, calls: ['acme/crm'] })).toEqual([]);
+  });
+
+  it("gives a listed app's broker-carrying script the outbox stream and the sealer, its app in the props only the upload sets (K-74)", async () => {
+    const writer = { stream: 'a'.repeat(32), service: 'substrat-control-plane', apps: new Set(['acme/shop']), traceId: true };
+    const names = new Set<string>([OUTBOX_LAKE_BINDING, LAKE_SEALER_BINDING, OUTBOX_LAKE_TRACE_ID_BINDING]);
+    const writerBindings = async (app: string, supplyBroker: boolean, w: typeof writer | null = writer, issuer?: { app: string; service: string }) => {
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...scopeWorkBindings(app, 'live')], supplyBroker },
+        ...(w ? { lakeWriter: w } : {}),
+        ...(issuer ? { issuerMailBroker: issuer } : {}),
+      });
+      return (meta.bindings as { name: string }[]).filter((x) => names.has(x.name));
+    };
+    expect(await writerBindings('acme/shop', true)).toEqual([
+      { type: 'pipelines', name: OUTBOX_LAKE_BINDING, stream: writer.stream },
+      { type: 'service', name: LAKE_SEALER_BINDING, service: writer.service, entrypoint: LAKE_SEALER_ENTRYPOINT, props: { app: 'acme/shop' } },
+      { type: 'plain_text', name: OUTBOX_LAKE_TRACE_ID_BINDING, text: 'on' },
+    ]);
+    expect(await writerBindings('acme/shop', true, { ...writer, traceId: false })).toHaveLength(2);
+    for (const none of [
+      writerBindings('acme/other', true),
+      writerBindings('acme/shop', false),
+      writerBindings('acme/shop', true, null),
+      writerBindings('acme/shop', true, writer, { app: 'acme/shop', service: 'cp' }),
+    ]) expect(await none).toEqual([]);
+  });
+
+  it("gives a pass-box script the egress worker's public-read budget, its app in the props only the upload sets (D-86)", async () => {
+    const egress = { service: 'substrat-vertical-egress-test' };
+    const readsBinding = async (supplyPasses: boolean, enabled = true) => {
+      let metadata: Record<string, unknown> | undefined;
+      // A pass-box upload goes on to create its container application: answered as the namespace's own.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+          if (init?.method === 'PUT' && init.body instanceof FormData) {
+            metadata = JSON.parse(await (init.body.get('metadata') as File).text()) as Record<string, unknown>;
+          }
+          if (url.endsWith('/bindings')) return Response.json({ result: [{ name: 'SUBSTRAT_PASSES', namespace_id: 'ns-1' }] });
+          return Response.json({ result: [] });
+        }),
+      );
+      await createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: {}, ...(enabled ? { passPublicReads: egress } : {}) })(
+        'shop-01k',
+        {
+          ...bundle,
+          // A binding the bundle declares naming another app changes nothing: the app is the upload's own.
+          bindings: [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live'), { type: 'plain_text', name: 'APP', text: 'acme/billing' }],
+          supplyPasses,
+        },
+      );
+      return (metadata!.bindings as { name: string }[]).filter((x) => x.name === PASS_PUBLIC_READS_BINDING);
+    };
+    expect(await readsBinding(true)).toEqual([{
+      type: 'service',
+      name: PASS_PUBLIC_READS_BINDING,
+      service: egress.service,
+      entrypoint: PASS_PUBLIC_READS_ENTRYPOINT,
+      props: { app: 'acme/shop' },
+    }]);
+    expect(await readsBinding(true, false)).toEqual([]);
+    expect(await readsBinding(false)).toEqual([]);
+  });
+
+  it('#3374: gives every script the drain door, naming the upload’s own app, only with the service named', async () => {
+    const doorOf = async (options: { scopePrompts?: { service: string } }) => {
+      // A binding the bundle declares naming another app changes nothing.
+      const bindings = [...bundle.bindings, ...scopeWorkBindings('acme/shop', 'live'), { type: 'plain_text', name: 'APP', text: 'acme/billing' }];
+      const meta = await metadataOf({}, { bundle: { ...bundle, bindings }, ...options });
+      return (meta['bindings'] as { name: string }[]).filter((b) => b.name === SCOPE_PROMPTS_BINDING);
+    };
+    expect(await doorOf({ scopePrompts: { service: 'substrat-control-plane-test' } })).toEqual([
+      { type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'substrat-control-plane-test', entrypoint: SCOPE_PROMPTS_ENTRYPOINT, props: { app: 'acme/shop' } },
+    ]);
+    expect(await doorOf({})).toEqual([]);
+  });
+
+  it('D-91: binds the egress gate with the upload’s own app, version and hosts carrier, and only with all of them', async () => {
+    const gate = { service: 'substrat-egress-gate-test' };
+    const gateOf = async (options: { egressGate?: { service: string } }, outbound: string | undefined, versionId: string | null = '01V') => {
+      // A binding the bundle declares naming another app changes nothing.
+      const bindings = [
+        ...bundle.bindings,
+        ...scopeWorkBindings('acme/shop', 'live'),
+        { type: 'plain_text', name: 'APP', text: 'acme/billing' },
+        ...(outbound === undefined ? [] : [{ type: 'plain_text', name: SERVED_OUTBOUND_BINDING, text: outbound }]),
+      ];
+      const meta = await metadataOf({}, { bundle: { ...bundle, bindings, ...(versionId ? { versionId } : {}) }, ...options });
+      return (meta['bindings'] as { name: string }[]).filter((b) => b.name === EGRESS_GATE_BINDING);
+    };
+    const bound = (hosts: string[] | null) => [
+      { type: 'service', name: EGRESS_GATE_BINDING, service: gate.service, entrypoint: EGRESS_GATE_ENTRYPOINT, props: { app: 'acme/shop', version: '01V', hosts } },
+    ];
+    expect(await gateOf({ egressGate: gate }, '["api.example.com"]')).toEqual(bound(['api.example.com']));
+    expect(await gateOf({ egressGate: gate }, 'null')).toEqual(bound(null));
+    // No carrier, a carrier the uploader never writes, or no version: no gate, so a facet has no network.
+    expect(await gateOf({ egressGate: gate }, undefined)).toEqual([]);
+    expect(await gateOf({ egressGate: gate }, '{"hosts":[]}')).toEqual([]);
+    expect(await gateOf({ egressGate: gate }, '[]', null)).toEqual([]);
+    expect(await gateOf({}, '["api.example.com"]')).toEqual([]);
+  });
+
   it('injects the bundle’s version id as the SUBSTRAT_VERSION_ID plain_text binding', async () => {
     const meta = await metadataOf({}, { bundle: { ...bundle, versionId: '01JVERSIONID0000000000TEST' } });
     expect(meta['bindings']).toContainEqual({
@@ -208,12 +367,80 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await deliveryBindings('acme/todo', priorScript, new Set(['other/todo']))).toEqual([]);
   });
 
+  it('binds the store-call person switch only on an app the setting names, never fleet-wide (K-67)', async () => {
+    const priorScript = { priorDoClasses: [], priorMigrationTag: 'v1' };
+    const switched = async (slug?: string, apps?: ReadonlySet<string>, inPlace?: typeof priorScript) => {
+      const platformBindings = slug ? scopeWorkBindings(slug, inPlace ? 'live' : 'preview') : [];
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        ...(apps ? { storeCallPersonApps: apps } : {}),
+        inPlace,
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_STORE_CALL_PERSON');
+    };
+    const selected = new Set(['acme/todo']);
+    const on = [{ type: 'plain_text', name: 'SUBSTRAT_STORE_CALL_PERSON', text: 'on' }];
+    expect(await switched('acme/todo', selected)).toEqual(on);
+    expect(await switched('acme/todo', selected, priorScript)).toEqual(on);
+    expect(await switched('other/todo', selected)).toEqual([]);
+    expect(await switched(undefined, selected)).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([]);
+  });
+
+  it('binds the intent-caps switch only on an app the setting names, and never on the issuer-mail app (B18)', async () => {
+    const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
+      const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        ...(apps ? { intentCapsBrokerApps: apps } : {}),
+        issuerMailBroker: { app: 'acme/auth-server', service: 'control-plane' },
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_INTENT_CAPS');
+    };
+    const selected = new Set(['acme/todo', 'acme/auth-server']);
+    expect(await switched('acme/todo', selected)).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
+    expect(await switched('other/todo', selected)).toEqual([]);
+    expect(await switched(undefined, selected)).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([]);
+    expect(await switched('acme/auth-server', selected)).toEqual([]);
+    // `all` names every app, and still neither the issuer nor a script with no app of its own.
+    expect(await switched('other/todo', 'all')).toHaveLength(1);
+    expect(await switched(undefined, 'all')).toEqual([]);
+    expect(await switched('acme/auth-server', 'all')).toEqual([]);
+  });
+
+  it('binds the read-signals switch only on an app the setting names (#4361 row 6)', async () => {
+    const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
+      const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        ...(apps ? { readSignalsApps: apps } : {}),
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_READ_SIGNALS');
+    };
+    const on = [{ type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' }];
+    expect(await switched('acme/todo', new Set(['acme/todo']))).toEqual(on);
+    expect(await switched('other/todo', new Set(['acme/todo']))).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([]);
+    expect(await switched('other/todo', 'all')).toEqual(on);
+    expect(await switched(undefined, 'all')).toEqual([]);
+  });
+
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {
     const plain = async (purgeDue?: 'event') =>
       ((await metadataOf({}, purgeDue ? { purgeDue } : {}))['bindings'] as { type: string; name: string }[]).filter(
         (b) => b.type === 'plain_text',
       );
     expect(await plain('event')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_PURGE_DUE', text: 'event' }]);
+  });
+
+  it.each([
+    ['the pass-record switch (D-85)', { passRecords: 'on' as const }, 'SUBSTRAT_PASS_RECORDS'],
+    ['the process resume switch (process v1)', { processResume: 'on' as const }, 'SUBSTRAT_PROCESS_RESUME'],
+    ['the cadence switch (K-69)', { cadenceDue: 'alarm' as const }, 'SUBSTRAT_CADENCE_DUE'],
+  ])('binds %s only when the platform turns it on', async (_name, extra, binding) => {
+    const plain = (await metadataOf({}, extra))['bindings'] as { type: string; name: string }[];
+    expect(plain.filter((b) => b.type === 'plain_text')).toEqual([{ type: 'plain_text', name: binding, text: Object.values(extra)[0] }]);
   });
 
   it('a bundle that names no version declares no plain_text binding at all', async () => {
@@ -331,6 +558,40 @@ describe('createWfpModulesFetcher', () => {
     const modules = await fetchModules('callout-01k');
     expect(modules).toHaveLength(1);
     expect(modules[0]!.name).toBe('worker.js');
+  });
+
+  // Cloudflare answers /content 404 for about a minute after the upload that wrote the script, and a
+  // promote made right after its push reads inside that minute (TEST, 2026-12-11).
+  const missing = () => new Response(JSON.stringify({ success: false, errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }] }), { status: 404 });
+  const found = () => new Response('export default {}', { headers: { 'content-type': 'application/javascript+module', 'cf-entrypoint': 'worker.js' } });
+  const recorded = () => {
+    const waits: number[] = [];
+    return { waits, sleep: async (ms: number) => void waits.push(ms) };
+  };
+
+  it('reads a 404 again while a fresh upload settles, and fails as before once the window is waited', async () => {
+    const settling = recorded();
+    const sent = vi.fn().mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing()).mockResolvedValueOnce(found());
+    vi.stubGlobal('fetch', sent);
+    const modules = await createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: settling.sleep })('callout-01k');
+    expect([modules.map((m) => m.name), sent.mock.calls.length, settling.waits]).toEqual([['worker.js'], 3, [1_000, 2_000]]);
+
+    // Missing for good: read again until the default window is waited, then the failure it always was.
+    const gone = recorded();
+    vi.stubGlobal('fetch', vi.fn(async () => missing()));
+    await expect(createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: gone.sleep })('callout-01k'))
+      .rejects.toThrow(/WfP content read failed \(404\) for 'callout-01k'/);
+    expect(gone.waits).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000, 15_000]);
+    expect(gone.waits.reduce((a, b) => a + b, 0)).toBe(CONTENT_READ_WAIT_MS);
+  });
+
+  it('fails any status but 404 at once, without waiting', async () => {
+    const none = recorded();
+    const sent = vi.fn(async () => new Response('upstream', { status: 500 }));
+    vi.stubGlobal('fetch', sent);
+    await expect(createWfpModulesFetcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', sleep: none.sleep })('callout-01k'))
+      .rejects.toThrow(/WfP content read failed \(500\)/);
+    expect([sent.mock.calls.length, none.waits]).toEqual([1, []]);
   });
 });
 
@@ -656,6 +917,22 @@ describe('createWfpUploader — the pass box container application (D-85, #3752)
 
     stub({ pages: [filler(3)] });
     await expect(upload()).rejects.toThrow(/no application of that name was found/);
+  });
+
+  it('restores a reaped application on a bind, admits one still there, and makes none for a script with no pass box (#4107)', async () => {
+    const opts = { accountId: 'acct', namespace: 'substrat-verticals', apiToken: 'tok' };
+    const made = stub(null);
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('created');
+    expect(made).toEqual([{ name: passBoxApplicationName(NS_ID), scheduling_policy: 'durable_object', durable_objects: { namespace_id: NS_ID } }]);
+
+    stub({ pages: [[{ name: passBoxApplicationName(NS_ID), namespace_id: NS_ID }]] });
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('present');
+
+    const fetched = vi.fn(async (url: string) =>
+      url.endsWith('/bindings') ? Response.json({ result: [{ name: 'SCOPE', namespace_id: 'b'.repeat(32) }] }) : new Response('{}', { status: 500 }));
+    vi.stubGlobal('fetch', fetched);
+    await expect(restorePassBoxApplication(opts, LONG)).resolves.toBe('none');
+    expect(fetched).toHaveBeenCalledTimes(1);
   });
 
   it('names the missing Containers permission when the API refuses the token, keeping the status and the body', async () => {

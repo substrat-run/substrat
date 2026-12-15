@@ -93,7 +93,7 @@ describe('the local relay router (K-74)', () => {
 
     await liveUnbrokered(other.tenantId as TenantId);
     expect(await sender.subscriptions(asked)).toEqual([{ app: RELAY_RECEIVER, delivery: declared }, { app: RELAY_UNBROKERED }]);
-    expect(await sender.subscribers(asked)).toEqual([RELAY_RECEIVER, RELAY_UNBROKERED]);
+    expect(await sender.subscribers(asked)).toEqual([RELAY_RECEIVER, RELAY_UNBROKERED].map((app) => ({ app, types: [RELAY_EVENT] })));
 
     // Nobody imports the type from the receiving app, and another tenant installs none of them.
     expect(await router.routerFor(RELAY_RECEIVER).subscribers(asked)).toEqual([]);

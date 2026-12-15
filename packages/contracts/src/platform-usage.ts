@@ -14,8 +14,9 @@
 import { z } from 'zod';
 import { costAttribution, costQuantity, utcDay, type CostDimension } from './control-plane.js';
 import { instant, tenantId } from './ids.js';
-import { billedDimension, usageKind, type BilledDimension } from './markup.js';
-import { mulDivDecimal } from './money.js';
+import { billedDimension, markupPercentFor, priceOf, usageKind, type BilledDimension, type MarkupRow, type UsageKind } from './markup.js';
+import { CONTAINER_INSTANCES } from './job-run.js';
+import { addDecimal, mulDivDecimal } from './money.js';
 
 /** The billed dimensions platform usage reports: Cloudflare's, in the order a reader scans them. */
 export const PLATFORM_USAGE_DIMENSIONS = [
@@ -131,9 +132,110 @@ export function listCostOf(dimension: PlatformUsageDimension, quantity: string, 
   return mulDivDecimal(quantity, rate.usd, per);
 }
 
+/**
+ * D-85: what each container instance type provisions, as Cloudflare's instance-type table states it:
+ * vCPU, memory in GiB and disk in GB. What a pass's list cost is read from (`containerPassCostOf`).
+ * Cloudflare decides these, so a change there is a change here, said in the changelog.
+ */
+export const CONTAINER_INSTANCE_SPECS: Readonly<
+  Record<(typeof CONTAINER_INSTANCES)[number], { vcpu: string; memoryGib: string; diskGb: string }>
+> = {
+  lite: { vcpu: '0.0625', memoryGib: '0.25', diskGb: '2' },
+  'standard-1': { vcpu: '0.5', memoryGib: '4', diskGb: '8' },
+  'standard-2': { vcpu: '1', memoryGib: '6', diskGb: '12' },
+  'standard-3': { vcpu: '2', memoryGib: '8', diskGb: '16' },
+  'standard-4': { vcpu: '4', memoryGib: '12', diskGb: '20' },
+};
+
+/** The billed dimensions a pass is costed on: what its instance holds for the seconds it ran. */
+export const CONTAINER_PASS_DIMENSIONS = ['container-cpu', 'container-memory', 'container-disk'] as const;
+export type ContainerPassDimension = (typeof CONTAINER_PASS_DIMENSIONS)[number];
+
+/** One dimension of a pass's cost: its quantity in the dimension's billed unit, at list price. */
+export interface ContainerPassCostLine {
+  dimension: ContainerPassDimension;
+  /** vCPU-seconds, GiB-seconds or GB-seconds. */
+  quantity: string;
+  costUsd: string;
+}
+
+/**
+ * D-85: a container pass's cost at Cloudflare's list price (`CLOUDFLARE_LIST_RATES`, the rates the
+ * #3316 rollup prices containers at), on the UTC day it started: the vCPU, memory and disk its
+ * instance type provisions (`CONTAINER_INSTANCE_SPECS`) for its duration. Null for an instance type
+ * no spec names, or a day with no container rate in force.
+ *
+ * Memory and disk are what Cloudflare bills, since it bills them as provisioned while the container
+ * runs. CPU is an upper bound: Cloudflare bills active CPU only, which a pass record cannot see, so a
+ * pass is costed as if its vCPU were busy the whole time. Egress is left out: the container has no
+ * network of its own, and what it reads through its door reaches it, which Cloudflare does not bill as
+ * container egress.
+ */
+export function containerPassCostOf(instanceType: string, durationMs: number, day: string): ContainerPassCostLine[] | null {
+  if (!Number.isSafeInteger(durationMs) || durationMs < 0) throw new RangeError(`a pass's duration is whole milliseconds, got ${durationMs}`);
+  if (!(CONTAINER_INSTANCES as readonly string[]).includes(instanceType)) return null;
+  const spec = CONTAINER_INSTANCE_SPECS[instanceType as (typeof CONTAINER_INSTANCES)[number]];
+  const per = { 'container-cpu': spec.vcpu, 'container-memory': spec.memoryGib, 'container-disk': spec.diskGb } as const;
+  const lines: ContainerPassCostLine[] = [];
+  for (const dimension of CONTAINER_PASS_DIMENSIONS) {
+    const quantity = mulDivDecimal(String(durationMs), per[dimension], 1000);
+    const costUsd = listCostOf(dimension, quantity, day);
+    if (costUsd === null) return null;
+    lines.push({ dimension, quantity, costUsd });
+  }
+  return lines;
+}
+
+/** Whose pass, of which kind: what the markup in force is read for. */
+export interface ContainerPassPricing {
+  schedule: readonly MarkupRow[];
+  tenantId: string;
+  /** `preview` for a pass in a preview scope (a fork, or a clean-room preview). */
+  kind: UsageKind;
+}
+
+/** A pass's cost and price: each dimension at the markup in force for it. */
+export interface ContainerPassPrice {
+  costUsd: string;
+  /** Null when the schedule has no row in force for one of its dimensions: unknown, never guessed. */
+  priceUsd: string | null;
+  lines: (ContainerPassCostLine & { markupPercent: number | null; priceUsd: string | null })[];
+}
+
+/**
+ * D-85: what a container pass costs a tenant. Owner decision 2026-12-08 (B3): Cloudflare's list price
+ * times the markup schedule's rate, which is #3316's default of 100 % and 0 % for a preview, as it is
+ * for every other preview usage. So each dimension is priced like the rollup prices the same
+ * dimension, and a change to the schedule reprices passes with everything else from the day it takes
+ * effect. Null when the pass cannot be costed (`containerPassCostOf`).
+ *
+ * This is a per-pass reading of usage the #3316 rollup already attributes to the tenant from
+ * Cloudflare's own figures, and it is never added to that: the rollup stays what a tenant's platform
+ * usage sums, and the pass's price is what it shows per run, per job and per app.
+ */
+export function containerPassPriceOf(
+  instanceType: string,
+  durationMs: number,
+  day: string,
+  pricing: ContainerPassPricing,
+): ContainerPassPrice | null {
+  const cost = containerPassCostOf(instanceType, durationMs, day);
+  if (!cost) return null;
+  let costUsd = '0';
+  let priceUsd: string | null = '0';
+  const lines = cost.map((line) => {
+    const markupPercent = markupPercentFor(pricing.schedule, { tenantId: pricing.tenantId, dimension: line.dimension, kind: pricing.kind, day });
+    const linePrice = markupPercent === null ? null : priceOf(line.costUsd, markupPercent);
+    costUsd = addDecimal(costUsd, line.costUsd);
+    priceUsd = priceUsd === null || linePrice === null ? null : addDecimal(priceUsd, linePrice);
+    return { ...line, markupPercent, priceUsd: linePrice };
+  });
+  return { costUsd, priceUsd, lines };
+}
+
 const usd = costQuantity;
 
-/** One figure per reported dimension, keyed by `QUANTITY_KEY`. */
+/** One figure per reported dimension, keyed by `QUANTITY_KEY`, and the scheduled wakes broken out of the rows. */
 function perDimension<T extends z.ZodTypeAny>(value: T) {
   return z.object({
     rowsWritten: value,
@@ -147,6 +249,14 @@ function perDimension<T extends z.ZodTypeAny>(value: T) {
     containerCpu: value,
     containerDisk: value,
     containerEgress: value,
+    /**
+     * K-69, owner decisions 2026-12-08 and 2026-12-10 (#3316): the rows an app's fixed cadence ran
+     * (`isFixedCadenceWork`), written and read together, broken out of `rowsWritten` and `rowsRead`,
+     * which no longer hold them. A carve-out, never an extra charge: each part is priced as the rows it
+     * came from, so the figures still sum to the same total. Absent where the cadence's share was not
+     * read (`scheduledWakesCounted`), and then the rows lines hold every row.
+     */
+    scheduledWakes: value.optional(),
   });
 }
 
@@ -243,6 +353,12 @@ export const tenantPlatformUsage = z.object({
   ),
   /** A source capped its rows, so request or storage figures are a lower bound. */
   truncated: z.boolean(),
+  /**
+   * Whether the fixed cadence's share of the rows was read (K-69), so `scheduledWakes` is a count
+   * rather than absent: false where this plane reads no scope work, the read failed, or it hit its cap.
+   * Absent from a plane from before the line.
+   */
+  scheduledWakesCounted: z.boolean().optional(),
 });
 export type TenantPlatformUsage = z.infer<typeof tenantPlatformUsage>;
 
@@ -304,3 +420,74 @@ export type StaffPlatformCosts = z.infer<typeof staffPlatformCosts>;
 
 /** Re-exported for the fold: the attributions a residual splits by. */
 export const RESIDUAL_ATTRIBUTIONS = ['unmapped', 'platform', 'unknown'] as const satisfies readonly z.infer<typeof costAttribution>[];
+
+/**
+ * D-85: the most passes one page of the pass ledger returns. The page is one lake read, and R2 SQL caps
+ * a response at 4 MiB. A pass's payload keeps up to 101 egress rows, each host cut to 255 characters,
+ * so one row of the read can reach about 35 KB (names at 256 characters each), and the read asks for
+ * one row past the page. 65 such rows are about 2.2 MiB: half the cap, the rest headroom for names
+ * longer than that.
+ */
+export const CONTAINER_PASS_LEDGER_LIMIT_MAX = 64;
+
+/** D-85: what a pass ledger read takes: a window of UTC days, inclusive, and a page. */
+export const containerPassLedgerInput = z
+  .object({
+    since: utcDay,
+    until: utcDay,
+    /** The last event id of the previous page: the read goes on below it (newest first). */
+    cursor: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/).optional(),
+    limit: z.coerce.number().int().min(1).max(CONTAINER_PASS_LEDGER_LIMIT_MAX).default(50),
+  })
+  .strict();
+export type ContainerPassLedgerInput = z.infer<typeof containerPassLedgerInput>;
+
+/**
+ * D-85: one container pass on the usage ledger: the `job.pass-ended` its scope wrote, as the lake
+ * keeps it, priced (`containerPassPriceOf`) on the day it started. `costUsd` is staff's only: a tenant
+ * sees the price, never the cost behind it, as on platform usage.
+ */
+export const containerPassLedgerEntry = z.object({
+  passId: z.string().min(1),
+  runId: z.string().min(1),
+  scopeId: z.string().min(1),
+  /** The app the deployment that ran it serves, and its version; null where the scope did not know them. */
+  app: z.string().min(1).nullable(),
+  version: z.string().min(1).nullable(),
+  module: z.string().min(1),
+  job: z.string().min(1),
+  instance: z.string().min(1),
+  runtime: z.string().min(1),
+  instanceType: z.string().min(1),
+  startedAt: z.string().min(1),
+  endedAt: z.string().min(1),
+  durationMs: z.number().int().nonnegative(),
+  outcome: z.enum(['committed', 'failed', 'lost']),
+  /**
+   * `preview` for a pass in a preview scope (a fork, or a clean-room preview): priced at its own markup.
+   * Null when the directory no longer names the scope (a deleted preview's row is gone, its passes are
+   * not), so its kind cannot be read; such a pass is not priced.
+   */
+  kind: usageKind.nullable(),
+  /** Response bytes its public reads carried to the container, over every host. Not priced. */
+  egressBytes: z.number().int().nonnegative(),
+  /** Null when no markup row is in force, the instance type cannot be costed, or the kind is unknown. */
+  priceUsd: usd.nullable(),
+  costUsd: usd.nullable().optional(),
+});
+export type ContainerPassLedgerEntry = z.infer<typeof containerPassLedgerEntry>;
+
+/**
+ * `GET /tenants/:tenantId/container-passes` (D-85): one page of a tenant's container passes, newest
+ * first. `consistency` is `eventual`: the lake trails the scope by the drain's cadence and the sink's
+ * file roll, so a pass that just ended may not be here yet.
+ */
+export const containerPassLedger = z.object({
+  since: utcDay,
+  until: utcDay,
+  passes: z.array(containerPassLedgerEntry),
+  /** The cursor for the next page, or null on the last. */
+  nextCursor: z.string().nullable(),
+  consistency: z.literal('eventual'),
+});
+export type ContainerPassLedger = z.infer<typeof containerPassLedger>;

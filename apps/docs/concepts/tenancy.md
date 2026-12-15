@@ -12,9 +12,8 @@ to retrofit — which is why it's kernel-owned and first-class rather than a con
 ## The entities
 
 ::: info Target architecture
-This page describes what runs today. A scope is to get a declared type and may get a parent, and an
-app is to have a home scope for what concerns the whole tenant. None of it exists yet, so model
-several scopes as this page describes.
+This page describes what runs today. A scope is to have a declared type and may have a parent, and
+an app is to have a home scope for what concerns the whole tenant.
 [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#1-the-model-and-its-words).
 :::
 
@@ -36,8 +35,10 @@ type Tenant = {
 type Scope = {
   id: ScopeId;           // branded ULID — globally unique, not per-tenant
   tenantId: TenantId;
-  parentScopeId: ScopeId | null; // v1: always null; the column exists so deeper
-                                 // trees are additive, not a migration
+  parentScopeId: ScopeId | null; // a child scope's parent, one level deep, same tenant and
+                                 // app; set at provisioning and fixed; null for every other scope
+  scopeType?: string;    // the declared type it was provisioned as, fixed for its life;
+                         // absent for a home scope (every scope of an app that declares none)
   slug: string;          // unique within the tenant
   kind: string;          // YOUR vocabulary: 'brf', 'branch', 'brand', 'clinic'…
   name: string;
@@ -70,9 +71,15 @@ type Scope = {
 };
 ```
 
+An app that declares **scope types** provisions each scope as one of them (`scopeType`), and a
+type may hold **child** scopes one level down (`parentScopeId`). Both are fixed when the scope is
+provisioned and run on both hosts; [the architecture page](/guide/architecture#the-scope-unit-of-isolation-and-consistency) says what a type
+holds and how a child is reached. An app that declares none has one type, `home`, and every scope
+of it reads as before.
+
 Design decisions worth knowing:
 
-- **`kind` is vertical vocabulary, not a kernel enum.** The kernel never branches on it.
+- **`kind` is app vocabulary, not a kernel enum.** The kernel never branches on it.
   Call your scopes whatever your domain calls them.
 - **Scope IDs are globally unique**, so an event or an opaque ref never needs the tenant
   for disambiguation — but every kernel API still requires the pair
@@ -171,8 +178,8 @@ The choice is per-scope, fixed at provisioning, and invisible to module code —
 scope-host contract is identical either way. On the pure-SQLite adapter both shapes are
 one SQLite file per scope.
 
-`storageShape` is not the only store a vertical can hold. Orthogonal to shape A/B, a
-vertical's manifest can declare stores the platform mints for it, one per *tenant*:
+`storageShape` is not the only store an app can hold. Orthogonal to shape A/B, an
+app's manifest can declare stores the platform mints for it, one per *tenant*:
 
 - **`tenantStores`** — one platform-minted store per tenant. `kind` defaults to
   `relational`: an independent SQL database (D1 on Cloudflare, a separate `.sqlite` file
@@ -190,7 +197,7 @@ vertical's manifest can declare stores the platform mints for it, one per *tenan
 
 A **scope store** is the level below those. `scopeStores` declares one platform-run object
 per scope: a binding and a driver, with no default driver. The only driver named so far is
-`graph`. A hosted upload carries no store binding: the vertical's calls go through the
+`graph`. A hosted upload carries no store binding: the app's calls go through the
 platform, which addresses the object. A binding used by another store, and the name
 `ATTACHMENTS`, are refused. A driver with no registration is refused too, and none is
 registered yet, so a push that declares a scope store does not succeed until that
@@ -198,9 +205,9 @@ registration exists. Hosted upload of the store script is a later step. See
 [Scope stores](./scope-stores.md).
 
 The per-tenant stores follow one ownership rule, and it is the load-bearing part: **the builder supplies
-no id.** The vertical declares a *need*; the platform mints the database or bucket, holds the
+no id.** The app declares a *need*; the platform mints the database or bucket, holds the
 cloud credential, and attaches a binding to the serving script, re-derived from the ledger on
-every upload. A vertical is *handed* a store — it never names one, so it can never name
+every upload. An app is *handed* a store — it never names one, so it can never name
 someone else's.
 
 ## Addressing is capability-shaped

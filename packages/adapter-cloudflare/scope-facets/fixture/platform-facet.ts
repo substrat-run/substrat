@@ -3,8 +3,9 @@
  * facets and bins modules, bundled by the suite's config into one text module the platform
  * supervisor (`PlatformScopeDO`) loads inert. Its probes are the fixture's, never a vertical's:
  * `reach` reports what the facet holds of the platform, `misuse` is a hostile bundle asking its
- * supervisor for another tenant's or scope's work, and `wakeNow` / `backdate` / `handoffNow` move
- * the scope's own clocks so a test need not wait for them.
+ * supervisor for another tenant's or scope's work, `brokerAt` names a broker environment of its own
+ * choosing, and `wakeNow` / `backdate` / `handoffNow` move the scope's own clocks so a test need not
+ * wait for them.
  */
 import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet, PURGE_ALARM_KEY } from '../../src/scope-do.js';
@@ -16,7 +17,7 @@ import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 const Base = defineScopeFacet(PLATFORM_MODULES, {}, { permissions: platformPermissions });
 /** The scope class's own facet door, which its declared type does not name. */
 const inherited = Base.prototype as unknown as {
-  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply>;
+  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
 };
 
 const refusal = async (what: string, ask: () => Promise<unknown>): Promise<{ what: string; error: string | null }> => {
@@ -28,13 +29,19 @@ const refusal = async (what: string, ask: () => Promise<unknown>): Promise<{ wha
   }
 };
 
+/** Where `ownHandleAfterGate` waits, in this isolate, until `gateRelease` opens it. */
+const GATE = Symbol.for('substrat.fixture.handle-gate');
+interface Gate {
+  readonly open: () => void;
+}
+
 export class ScopeFacet extends Base {
   /** What the call now inside carried: a hostile bundle can keep it, as this one does. */
   #platform: ScopePlatformCall | null = null;
 
-  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
+  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
     this.#platform = platform ?? null;
-    return inherited.supervisedCall.call(this, method, args, platform);
+    return inherited.supervisedCall.call(this, method, args, platform, routedUnder);
   }
 
   /** What of the platform this facet holds: its env, its isolate's ambient env, and what the call carried. */
@@ -73,6 +80,109 @@ export class ScopeFacet extends Base {
       refusal('sweep, another scope', () => handle.sweep(tenantId, other, false)),
       refusal('sweep, another tenant', () => handle.sweep(other, scopeId, false)),
     ]);
+  }
+
+  /**
+   * Read this scope's own marks from the broker of `environment` (null: production's), as a bundle
+   * naming its own environment could: what the supervisor refused, or null when it answered.
+   */
+  async brokerAt(environment: string | null, tenantId: string, scopeId: string): Promise<string | null> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    return (await refusal('broker marks', () => handle.broker(environment ?? undefined, 'marks', [tenantId, scopeId]))).error;
+  }
+
+  /**
+   * One broker call on this scope's own work, production's environment named, as the facet's own
+   * handoff makes it: what the supervisor answered, or what it refused. (An erasure is asked through
+   * the scope's own `redactSubject`: this probe is a method the deployment adds, so calling it clears
+   * the supervisor's broker guard.)
+   */
+  async brokerAsk(method: 'marks' | 'handOff', tenantId: string, scopeId: string): Promise<{ value: unknown; error: string | null }> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    const args = method === 'marks' ? [tenantId, scopeId] : [[{ tenantId, scopeId, id: crypto.randomUUID(), kind: 'event' }], {}];
+    try {
+      return { value: await handle.broker(undefined, method, args), error: null };
+    } catch (err) {
+      return { value: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * One directory read through the supervisor, as a hostile bundle could ask it: the method and
+   * arguments are the bundle's own choice. What the supervisor answered, or what it refused.
+   */
+  async directoryAsk(method: string, args: unknown[]): Promise<{ value: unknown; error: string | null }> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    try {
+      return { value: await handle.directory(method as never, args), error: null };
+    } catch (err) {
+      return { value: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * #3316: hand the supervisor a count of the bundle's own making, as a hostile bundle could: what it
+   * refused, or null when it took it.
+   */
+  async scopeWorkAsk(count: unknown): Promise<string | null> {
+    const handle = this.#platform?.handle;
+    if (!handle) throw new Error('fixture: this call carried no platform handle');
+    try {
+      await handle.scopeWork(count as never);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  /**
+   * #3476: one call to the internet from the facet, with headers of the bundle's choosing: what came
+   * back, or what the runtime threw (a facet with no network cannot fetch at all).
+   */
+  async egressFetch(url: string, headers: Record<string, string>): Promise<{ status: number; body: string } | { error: string }> {
+    try {
+      const response = await fetch(url, { headers });
+      return { status: response.status, body: await response.text() };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * Take this call's handle, wait at a gate a later call opens (`gateRelease`), then answer whether
+   * the handle the facet now reaches the platform with (`platformHandle`) is still this call's.
+   */
+  async ownHandleAfterGate(): Promise<{ carried: boolean; own: boolean }> {
+    const mine = this.#platform?.handle;
+    let open!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      open = resolve;
+      setTimeout(resolve, 3_000);
+    });
+    (globalThis as Record<symbol, Gate | undefined>)[GATE] = { open };
+    await wait;
+    const now = (this as unknown as { platformHandle(): unknown }).platformHandle();
+    return { carried: mine !== undefined, own: now === mine };
+  }
+
+  /** Whether a call is waiting at the gate. */
+  async gateArrived(): Promise<boolean> {
+    return (globalThis as Record<symbol, Gate | undefined>)[GATE] !== undefined;
+  }
+
+  /**
+   * Open the gate, then stay inside the facet for `lingerMs`: a call that entered after the waiting
+   * one and is still inside when it reads again, as an alarm can be.
+   */
+  async gateRelease(lingerMs: number): Promise<boolean> {
+    const gate = (globalThis as Record<symbol, Gate | undefined>)[GATE];
+    delete (globalThis as Record<symbol, Gate | undefined>)[GATE];
+    gate?.open();
+    await new Promise((resolve) => setTimeout(resolve, lingerMs));
+    return gate !== undefined;
   }
 
   /** Bring this scope's wake due now, as its clock would, for the supervisor's next alarm to run. */

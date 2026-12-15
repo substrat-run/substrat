@@ -1,10 +1,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type AppDeployments, type AppRow, type Deployment } from '../src/lib/api';
+import { teamApi, type AppDeployments, type AppRow, type Deployment } from '../src/lib/api';
+import { goLive } from '../src/lib/live';
 import { MOCK_APP_DEPLOYMENTS } from '../src/lib/mock-deployments';
 import { installsOf, ownedVerticalOf, uninstalledVerticals } from '../src/lib/app-objects';
 import { Deployments } from '../src/views/AppDetail';
+import { settle } from './settle';
 import { buttons } from './wa';
 
 /**
@@ -16,7 +18,7 @@ import { buttons } from './wa';
 
 // Every team read the tab and its panels make stays in flight unless a case answers it, so
 // nothing settles into text an assertion could trip on.
-const client = vi.hoisted(() => ({ listAppBookmarks: vi.fn(), listAppMigrations: vi.fn(), getAppReleaseComparison: vi.fn() }));
+const client = vi.hoisted(() => ({ getAppDeployments: vi.fn(), listAppBookmarks: vi.fn(), listAppMigrations: vi.fn(), getAppReleaseComparison: vi.fn() }));
 vi.mock('../src/lib/api', async (importOriginal) => {
   const pending = new Proxy(client as Record<string, unknown>, {
     get: (t, key) => (key === 'then' ? undefined : key in t ? t[key as string] : () => new Promise(() => {})),
@@ -41,6 +43,7 @@ describe('the Deployments tab, by who reads it', () => {
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
+    goLive(teamApi('T1'));
     client.listAppBookmarks.mockResolvedValue([]);
     client.listAppMigrations.mockResolvedValue({ available: true, migrations: [] });
     client.getAppReleaseComparison.mockReturnValue(new Promise(() => {}));
@@ -52,8 +55,9 @@ describe('the Deployments tab, by who reads it', () => {
   });
 
   const render = async (dep: AppDeployments, props: Partial<Parameters<typeof Deployments>[0]> = {}) => {
-    vi.spyOn(api, 'appDeployments').mockResolvedValue(dep);
+    client.getAppDeployments.mockResolvedValue(dep);
     await act(async () => root.render(<Deployments teamId="T1" app={app} canManageApp {...props} />));
+    await settle();
   };
   const labelled = (text: string) => buttons(container).filter((b) => b.textContent?.trim() === text);
 
@@ -62,10 +66,11 @@ describe('the Deployments tab, by who reads it', () => {
     await render(owned, { ownedVertical: owned as Deployment, onPromote });
     for (const v of owned.versions) expect(container.textContent).toContain(v.version);
     expect(container.textContent).toContain('pending');
-    // Admitted and not on prod: 0.4.0-beta.7, 0.2.0 and 0.0.5 (0.3.0 is prod; 0.1.0 is pending).
-    expect(labelled('→ prod')).toHaveLength(3);
+    // Admitted releases not on prod: 0.2.0 and 0.0.5 (0.3.0 is prod; 0.1.0 is pending). The
+    // admitted 0.4.0-beta.7 is a prerelease, and production is never offered one.
+    expect(labelled('→ prod')).toHaveLength(2);
     expect(container.textContent).toContain('Go-live history');
-    await act(async () => labelled('→ prod')[2]!.click());
+    await act(async () => labelled('→ prod')[1]!.click());
     expect(onPromote).toHaveBeenCalledWith(V050);
   });
 
@@ -83,9 +88,13 @@ describe('the Deployments tab, by who reads it', () => {
   });
 
   it('a newer push waiting for prod is the owner’s to promote, and is not shown to an installer', async () => {
-    // The install runs prod (0.3.0), so there is no update, and 0.4.0-beta.7 is admitted
-    // above it: a push waiting for prod, which is a fact about the publisher's pushes.
-    const waiting = (d: AppDeployments): AppDeployments => ({ ...d, boundVersionId: V300 });
+    // The install runs prod (0.3.0), so there is no update, and 0.4.0 is admitted above it:
+    // a release waiting for prod, which is a fact about the publisher's pushes.
+    const waiting = (d: AppDeployments): AppDeployments => ({
+      ...d,
+      boundVersionId: V300,
+      versions: d.versions.map((v) => (v.version === '0.4.0-beta.7' ? { ...v, version: '0.4.0' } : v)),
+    });
     const onPromote = vi.fn(async () => {});
     await render(waiting(owned), { ownedVertical: owned as Deployment, onPromote });
     expect(labelled('Promote to prod')).toHaveLength(1);
@@ -93,7 +102,7 @@ describe('the Deployments tab, by who reads it', () => {
     root = createRoot(container);
     await render(waiting(installed), { onPromote });
     expect(labelled('Promote to prod')).toHaveLength(0);
-    expect(container.textContent).not.toContain('0.4.0-beta.7');
+    expect(container.textContent).not.toContain('0.4.0');
   });
 });
 

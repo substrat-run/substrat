@@ -565,6 +565,13 @@ export interface CapabilityVerbDeps {
   now: Instant;
   /** The operation's OWN check — the same one `ctx.check` and `ctx.grant` use. */
   check: (permission: PermissionKey, entity?: EntityRef) => Promise<Decision>;
+  /**
+   * The minter's standing authority, without the roles a call carries for itself alone (D-96).
+   * Absent when the call carries none, and `check` is then the same answer. A capability outlives
+   * the call, and each later use re-checks the minter with this, so a key held only for the call is
+   * refused at mint rather than minted into a capability every use would deny.
+   */
+  standing?: (permission: PermissionKey, entity?: EntityRef) => Promise<Decision>;
   /** `ctx.emit` — stamps the minter as actor, K-34 authorization, the operation. */
   emit: (event: DomainEventInput) => void;
   /** Is this an operation registered on this host? An allowlist naming none is a typo. */
@@ -629,6 +636,12 @@ export function createCapabilityVerbs(deps: CapabilityVerbDeps): CapabilityVerbs
           throw new PermissionDenied(
             `cannot mint a capability carrying '${permission}' on ${root} — ` +
               'the caller does not hold it there (a capability delegates, it never elevates)',
+          );
+        }
+        if (deps.standing && !(await deps.standing(permission, input.entity)).allowed) {
+          throw new PermissionDenied(
+            `cannot mint a capability carrying '${permission}' on ${root} — the caller holds it only ` +
+              'through roles carried with this call, which a capability would outlive (D-96)',
           );
         }
       }

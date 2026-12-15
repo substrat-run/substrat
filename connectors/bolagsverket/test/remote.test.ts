@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CONNECTOR_PROBE_PATH } from '@substrat-run/contracts';
+import { CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, connectorScriptDescription } from '@substrat-run/contracts';
 import { fetchLikeOf, type FetchLike } from '@substrat-run/kernel';
 import { bolagsverketCallConfig, bolagsverketEgressHosts, serveBolagsverketCall } from '../src/remote.js';
 import { API_BASE, CREDENTIAL, TOKEN, TOKEN_URL, fakeFetch } from './fixture.js';
@@ -92,6 +92,43 @@ describe('the Bolagsverket connector script', () => {
         admits: ['token.invalid'],
       });
       expect(line).not.toContain(CREDENTIAL.clientSecret);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('declares, on a GET of the describe path, that it enforces a carried binding, and calls nothing (B16)', async () => {
+    const fake = fakeFetch([]);
+    const answer = await serveBolagsverketCall(CONNECTOR_DESCRIBE_PATH, 'GET', null, fetchLikeOf(fake.fetch));
+    expect(answer.status).toBe(200);
+    expect(connectorScriptDescription.parse(answer.body)).toEqual({ provider: 'bolagsverket', credentialBinding: true });
+    expect((await serveBolagsverketCall(CONNECTOR_DESCRIBE_PATH, 'POST', candidate, fetchLikeOf(fake.fetch))).status).toBe(405);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('enforces a binding the call carries: a secret bound elsewhere is refused before it is sent, as a failed use (B16)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // Within the carried binding the probe is the clean one, and nothing is logged.
+      const within = await serve({ ...candidate, credentialBinding: { clientSecret: { hosts: ['token.invalid'], methods: ['POST'] } } });
+      expect(within.body).toMatchObject({ ok: true, result: { ok: true } });
+      expect(warn).not.toHaveBeenCalled();
+
+      const fake = fakeFetch([]);
+      const answer = await serve({ ...candidate, credentialBinding: { clientSecret: { hosts: ['elsewhere.invalid'] } } }, fake);
+      expect(fake.calls).toEqual([]);
+      // The probe reads the refusal as a failed token mint, exactly as it does behind the control plane's own guard.
+      expect(answer).toEqual({
+        status: 200,
+        body: {
+          ok: true,
+          result: expect.objectContaining({ ok: false, error: expect.stringMatching(/may be sent only to elsewhere\.invalid.*refused before it was sent \(D-81\)/) }),
+          state: [],
+          uses: [expect.objectContaining({ ok: false })],
+        },
+      });
+      expect(JSON.parse(String(warn.mock.calls[0]![0]))).toMatchObject({ connector: 'credential-binding', field: 'clientSecret', host: 'token.invalid', outcome: 'refused' });
+      expect(JSON.stringify(answer.body) + JSON.stringify(warn.mock.calls)).not.toContain(CREDENTIAL.clientSecret);
     } finally {
       warn.mockRestore();
     }

@@ -72,53 +72,13 @@ export const MEMBERS: Member[] = [
   { name: 'Leo Martin', email: 'leo@acme.com', role: 'viewer', status: 'revoked', added: 'May 5, 2026', avatar: 'muted' },
 ];
 
-// -- M2: domains ------------------------------------------------------------
-
-export type DomainStatus = 'active' | 'pending' | 'failed';
-export interface DomainRow {
-  hostname: string;
-  app: string;
-  status: DomainStatus;
-  added: string;
-  primary?: boolean;
-  /** Present on failed rows — the wrong-CNAME explainer. */
-  problem?: { current: string; expected: string };
-}
-export const DOMAINS: DomainRow[] = [
-  { hostname: 'hr.acme.com', app: 'Acme HR', status: 'active', added: 'Jul 21, 2026', primary: true },
-  { hostname: 'legal.acme.com', app: 'Acme Legal', status: 'pending', added: 'today' },
-  {
-    hostname: 'app.acme.io',
-    app: 'Acme Field Ops',
-    status: 'failed',
-    added: 'Jul 18, 2026',
-    problem: { current: 'old-host.example.com', expected: 'edge.substrat.run' },
-  },
-];
-
-// -- M2: env vars -----------------------------------------------------------
-
-export interface EnvVar {
-  key: string;
-  /** The masked-or-revealed display value; `revealed` marks an audited reveal. */
-  value: string;
-  environment: 'Production' | 'Preview' | 'All';
-  revealed?: boolean;
-}
-export const ENV_VARS: EnvVar[] = [
-  { key: 'SCRIVE_API_TOKEN', value: '••••••••••••••••', environment: 'Production' },
-  { key: 'FORTNOX_CLIENT_SECRET', value: 'fnx_5c81…e2a9', environment: 'All', revealed: true },
-  { key: 'SMTP_PASSWORD', value: '••••••••••••', environment: 'Production' },
-  { key: 'POSTMARK_SERVER_TOKEN', value: '••••••••••••••••••', environment: 'Preview' },
-];
-
 /** Dev-preview sample for the Env tab — an env-spec + values so the form isn't empty
  *  without a backend (VITE_DEV_MOCK). Mirrors the real team-scoped app environment response. */
 /** An OIDC-only vertical's declared sign-in settings with nothing set — the Identity card's "not configured" state (#3462). */
 export const MOCK_SIGN_IN_ENV: AppEnvView = {
   modelCatalog: [],
   spec: [
-    { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the vertical runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
+    { key: 'AUTH_PROVIDER', label: 'Auth provider', description: 'OIDC-only: the app runs no built-in credential store.', placeholder: 'oidc', default: 'oidc', required: false, secret: false, group: 'Auth' },
     { key: 'OIDC_ISSUER', label: 'OIDC issuer', description: 'The issuer URL bearer tokens are verified against.', placeholder: 'https://auth.example.com', required: false, secret: false, group: 'Auth' },
   ],
   values: [],
@@ -440,24 +400,11 @@ export const NOTIFICATIONS: Notification[] = [
 
 // -- create-app: sources ----------------------------------------------------
 
-export interface RepoRow {
-  name: string;
-  meta: string;
-  accent: string;
-  /** The catalog slug this source maps onto (resolved against the live catalog). */
-  slug: string;
-}
-export const REPOS: RepoRow[] = [
-  { name: 'acme-inc/hr-portal', meta: 'Documents engine · updated 3d ago', accent: LAYER.vertical, slug: 'protocol' },
-  { name: 'acme-inc/legal-docs', meta: 'Documents engine · updated 1w ago', accent: LAYER.vertical, slug: 'protocol' },
-  { name: 'acme-inc/field-ops', meta: 'Work Orders engine · updated 2w ago', accent: LAYER.engine, slug: 'callout' },
-];
 // The marketplace column of Create App is now live — it renders the real catalog
 // (GET /api/teams/:teamId/catalog) rather than fixtures. See views/CreateApp.tsx.
 
 // -- select option lists (mirror the gallery) -------------------------------
 
-export const STATUS_FILTER = ['All statuses', 'Active', 'Provisioning', 'Failed'];
 export const ENV_OPTS = ['Production', 'Preview', 'All'];
 export const ROLE_OPTS = ['Owner', 'Admin', 'Member', 'Viewer'];
 

@@ -48,7 +48,7 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
   it('refuses one ranked major within the major, naming five changes and counting the rest', () => {
     const changes = [...'abcdefg'].map((c) => major(`GET /${c}`));
     const refusal = judge(side('a', '1.3.0'), side('b', '1.4.0'), ranking('major', changes).classify)!;
-    expect(refusal).toContain("promoting 1.4.0 over 1.3.0 of listed vertical 'acme' is refused");
+    expect(refusal).toContain("promoting 1.4.0 over 1.3.0 of listed app 'acme' is refused");
     expect(refusal).toContain('openapi GET /e: operation removed; and 2 more');
     expect(refusal).not.toContain('GET /f');
     expect(refusal).toContain('Keep the change additive.');
@@ -67,7 +67,7 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
   ])('refuses a new major %s, with a reason of its own', (_, base, head) => {
     const { classify, calls } = ranking('none');
     const refusal = judge(base, head, classify)!;
-    expect(refusal).toContain(`promoting ${head.version} over ${base.version} of listed vertical 'acme' is refused`);
+    expect(refusal).toContain(`promoting ${head.version} over ${base.version} of listed app 'acme' is refused`);
     expect(refusal).toContain('Release the change within major 1, keeping it additive.');
     expect(calls).toEqual([]);
     expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ code: 'conflict', extensions: { reason: NEW_MAJOR_UNSERVED_REASON } });

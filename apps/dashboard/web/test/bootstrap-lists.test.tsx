@@ -51,7 +51,7 @@ it.each([
   { page: 'Verticals', path: '/acme/verticals', read: 'listDeployments', empty: 'Nothing pushed yet' },
   { page: 'Create app', path: '/acme/apps/new', read: 'listCatalog', empty: 'Nothing is published to the marketplace yet.' },
 ])('$page: a rejected $read is an error with a retry, never the empty page', async ({ path, read, empty }) => {
-  team.reads = { listApps: async () => ({ entries: [], nextCursor: null }), [read]: () => Promise.reject(new Error('read refused')) };
+  team.reads = { listApps: async () => ({ entries: [], nextCursor: null }), [read]: () => Promise.reject(Object.assign(new Error('read refused'), { status: 403 })) };
   await open(path);
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('read refused');
   expect(container.textContent).not.toContain(empty);

@@ -205,8 +205,10 @@ describe('a consent round asked for by writing (#3374)', () => {
     const id = await ask({ provider: 'fortnox', returnUrl: RETURN });
     // As a schedule or a consumer would stamp it: a system actor, not a principal.
     const asSystem: ConnectRequestClient = {
-      listPlatformRequests: async (t, s) =>
-        (await client.listPlatformRequests(t, s)).map((r) => (r.id === id ? { ...r, requestedBy: { system: '@test/bureau' } } : r)) as never,
+      getPendingPlatformRequest: async (t, s, rid) => {
+        const r = await client.getPendingPlatformRequest(t, s, rid);
+        return (r && { ...r, requestedBy: { system: '@test/bureau' } }) as never;
+      },
       listPlatformRequestHistory: (...a) => client.listPlatformRequestHistory(...a),
       settlePlatformRequest: (...a) => client.settlePlatformRequest(...a),
     };
@@ -219,7 +221,7 @@ describe('a consent round asked for by writing (#3374)', () => {
     const id = await ask({ provider: 'fortnox', subjectRef: 'client-9', returnUrl: RETURN });
     // The settle lands, then the deployment stops answering before the read-back.
     const lost: ConnectRequestClient = {
-      listPlatformRequests: (...a) => client.listPlatformRequests(...a),
+      getPendingPlatformRequest: (...a) => client.getPendingPlatformRequest(...a),
       listPlatformRequestHistory: async () => {
         throw new Error('the deployment stopped answering');
       },

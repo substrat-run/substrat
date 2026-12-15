@@ -49,7 +49,7 @@ export const workorderLifecycles = defineLifecycles(
 `allow` is a **precondition**: the operation is legal in this state and changes nothing.
 
 The distinction is not cosmetic, and it came from counting. Of the nine `requireState` call
-sites in the booking engine, several gate operations that move no state at all — attaching
+sites in the booking module, several gate operations that move no state at all — attaching
 a note to a reservation checks that it is `held` or `confirmed` and leaves it exactly where
 it was. A format with only edges would have described the majority of those guards as
 transitions, and the emitted diagram would have grown a self-loop for every note anyone can
@@ -105,10 +105,10 @@ guard on the edge — the emitters join the two rather than making anyone write 
 
 ## Substates
 
-A state marked `extensible: true` admits vertical substates: `in_progress` refines into
-`awaiting_parts` or `pending_customer_approval` without the engine learning either word.
-Transitions *within* an engine state are the vertical's; transitions *between* engine states
-stay the engine's, so no substate path can skip `completed`.
+A state marked `extensible: true` admits app substates: `in_progress` refines into
+`awaiting_parts` or `pending_customer_approval` without the published module learning either word.
+Transitions *within* one of the module's states are the app's; transitions *between* its states
+stay the module's, so no substate path can skip `completed`.
 
 An invariant-bearing state declares nothing. `completed` and `closed` carry billing
 consequences, and the absence of the flag is how they say so.
@@ -117,7 +117,7 @@ consequences, and the absence of the flag is how they say so.
 
 **Enforcement.** `assertTransition` replaces every hand-written guard and throws the
 platform's own `conflict` with `reason: 'invalid_transition'` — which is also how two demos
-that were throwing a bare `Error`, and returning a 500 where every engine returns a 409,
+that were throwing a bare `Error`, and returning a 500 where every published module returns a 409,
 came back onto the contract.
 
 **A refusal is recorded.** A refused move rolls its operation back, and used to leave no trace:
@@ -139,8 +139,8 @@ the guard and does not know what state the record behind it was in. A predicate 
 record with `nameRefusedRecord(err, { entityType, entityId })` on the error it throws, as
 `protocol/all-signed` does. Only a `conflict` counts as a refusal. A predicate that fails some
 other way, or a guard whose predicate no module contributes, still blocks the operation but
-leaves no row. A guard a vertical composes into its own operation (calling `requireSigned`
-itself) is the vertical's code, and its `conflict` is not told apart from any other.
+leaves no row. A guard an app composes into its own operation (calling `requireSigned`
+itself) is the app's code, and its `conflict` is not told apart from any other.
 
 Neither kind of row carries the error's message, the operation's input or a guard's config,
 so there is nothing in one for a subject erasure to rewrite. What a row does carry is held to
@@ -162,7 +162,7 @@ now it was a one-line change to an `if`.
 **Derivation.** The machine emits to an [XState v5](https://stately.ai/docs) config —
 states, edges, nested substates, `type: 'final'`, and guards joined in from the manifest.
 That is a one-way emit for diagrams and for a test oracle: XState's `transition()` is a pure
-function, so it can confirm the emitted machine and the engine's own guard agree on every
+function, so it can confirm the emitted machine and the published module's own guard agree on every
 state/event pair without XState ever leaving devDependencies.
 
 ::: warning The emitted machine is not a source

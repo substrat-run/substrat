@@ -1,5 +1,165 @@
 # @substrat-run/demo-todo-app
 
+## 0.1.83
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.24
+
+## 0.1.82
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.23
+
+## 0.1.81
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.22
+
+## 0.1.80
+
+### Patch Changes
+
+- Updated dependencies [4f0820d]
+  - @substrat-run/app-client@0.2.1
+  - @substrat-run/elements@0.11.21
+
+## 0.1.79
+
+### Patch Changes
+
+- Updated dependencies [b6ef1ab]
+  - @substrat-run/app-client@0.2.0
+  - @substrat-run/elements@0.11.20
+
+## 0.1.78
+
+### Patch Changes
+
+- Updated dependencies [028d439]
+  - @substrat-run/ui@0.5.0
+  - @substrat-run/elements@0.11.19
+
+## 0.1.77
+
+### Patch Changes
+
+- Updated dependencies [5973553]
+  - @substrat-run/app-client@0.1.0
+  - @substrat-run/elements@0.11.18
+
+## 0.1.76
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.17
+
+## 0.1.75
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.16
+
+## 0.1.74
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.15
+
+## 0.1.73
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.14
+
+## 0.1.72
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.13
+
+## 0.1.71
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.12
+
+## 0.1.70
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.11
+
+## 0.1.69
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.10
+
+## 0.1.68
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.9
+
+## 0.1.67
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.8
+
+## 0.1.66
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.7
+
+## 0.1.65
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.6
+
+## 0.1.64
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.5
+
+## 0.1.63
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.4
+
+## 0.1.62
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.3
+
+## 0.1.61
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.2
+
+## 0.1.60
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.1
+
+## 0.1.59
+
+### Patch Changes
+
+- Updated dependencies [3b5351c]
+  - @substrat-run/elements@0.11.0
+  - @substrat-run/ui@0.4.7
+
 ## 0.1.58
 
 ### Patch Changes

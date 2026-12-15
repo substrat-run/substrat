@@ -45,10 +45,11 @@ async function objectSchema(kind: DirectoryObjectKind): Promise<Schema> {
 
 /**
  * The tables each new object adds of its own: the crossing ledger, its owner, the registry's claims, the
- * dual-write's bookkeeping, and step 3e's (a tenant's owed first writes, the registry's cut-over record).
+ * dual-write's bookkeeping, step 3e's (a tenant's owed first writes, the registry's cut-over record), and the
+ * registry's staff team list (K-68, owner decision 2026-12-10).
  */
 const OWN_TABLES: Record<DirectoryObjectKind, string[]> = {
-  registry: ['_substrat_directory_claims', '_substrat_directory_crossings', '_substrat_directory_self', 'directory_mirror_parked', 'directory_mirror_rows', 'directory_tenant_cutover'],
+  registry: ['_substrat_directory_claims', '_substrat_directory_crossings', '_substrat_directory_self', '_substrat_registry_tenants', 'directory_mirror_parked', 'directory_mirror_rows', 'directory_tenant_cutover'],
   tenant: [
     '_substrat_directory_crossings', '_substrat_directory_self', 'directory_mirror_owed', 'directory_mirror_owed_seq', 'directory_mirror_parked',
     'directory_mirror_releases', 'directory_mirror_rows',

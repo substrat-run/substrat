@@ -37,18 +37,28 @@
  * guarantees are the ones above; the caller's liveness and tenancy are the platform's gate.
  */
 import {
+  PLATFORM_CALLED_CONTRACTS,
+  objectRef,
   substratError,
   type CheckSubject,
+  type Node,
+  type OfferSpec,
   type PeerSpec,
+  type PermissionKey,
+  type PlatformActorId,
   type Scope,
   type TenantId,
   type ScopeId,
+  type PeerBinding,
   type PeerInstanceResolution,
   type VerticalCaller,
   type VerticalResolution,
 } from '@substrat-run/contracts';
-import { isPrimaryScope } from './scope-identity.js';
+import { isPrimaryScope, isPrimaryScopeRow } from './scope-identity.js';
+import { seatScopeTuple } from './scope-tuple-seat.js';
+import { homeScopeAmong } from './home-scope-candidate.js';
 import type { PermissionChecker } from './permission-checker.js';
+import type { HostAdmin } from './scope-host.js';
 import { inheritTupleTrust } from './permission-eval.js';
 import {
   PEER_SUBJECT_PREFIX,
@@ -108,6 +118,320 @@ export function collectPeers(manifests: Iterable<{ peers?: readonly PeerSpec[] }
   return out;
 }
 
+/** One offered contract as every registered module declares it, together (app-contracts step 5). */
+export interface OfferDeclaration {
+  readonly contract: string;
+  /** The door's allowlist for an install bound to the contract. */
+  readonly operations: ReadonlySet<string>;
+  /** What a bound install is seated with on this scope at binding. */
+  readonly permissions: ReadonlySet<string>;
+}
+export type OfferDeclarations = ReadonlyMap<string, OfferDeclaration>;
+
+/** The union of every module's `offers`, keyed by contract name — `collectPeers`' twin. */
+export function collectOffers(manifests: Iterable<{ offers?: readonly OfferSpec[] }>): Map<string, OfferDeclaration> {
+  const out = new Map<string, { contract: string; operations: Set<string>; permissions: Set<string> }>();
+  for (const manifest of manifests) {
+    for (const offer of manifest.offers ?? []) {
+      const entry = out.get(offer.contract) ?? {
+        contract: offer.contract,
+        operations: new Set<string>(),
+        permissions: new Set<string>(),
+      };
+      for (const op of offer.operations) entry.operations.add(op);
+      for (const p of offer.permissions) entry.permissions.add(p);
+      out.set(offer.contract, entry);
+    }
+  }
+  return out;
+}
+
+/**
+ * The keys a module's offers of a contract the platform itself calls (`PLATFORM_CALLED_CONTRACTS`)
+ * check, which its system principal holds on every scope of a type that runs the module, seated at
+ * provision as its schedules' keys are (D-94). The platform is the caller of such a contract, so
+ * there is no install to admit and no binding: the offer is the opt-in, and PERMISSIONS.md renders
+ * its keys. An offer of any other contract seats nothing here.
+ */
+export function platformCalledOfferKeysOf(offers: readonly OfferSpec[] | undefined): string[] {
+  const keys = new Set<string>();
+  for (const offer of offers ?? []) {
+    if (!PLATFORM_CALLED_CONTRACTS.includes(offer.contract)) continue;
+    for (const p of offer.permissions) keys.add(p);
+  }
+  return [...keys].sort();
+}
+
+/**
+ * D-94: the module whose offer of a contract the platform itself calls serves `operation` — the one
+ * whose system principal the platform's ask runs as, holding the keys `platformCalledOfferKeysOf`
+ * seated for it — or null. Null for a contract outside `PLATFORM_CALLED_CONTRACTS` whatever is
+ * offered: the platform's door reaches only what the platform is the caller of, never another app's
+ * contract, which runs only for a bound install through the peer door.
+ */
+export function platformCalledOffererOf(
+  modules: Iterable<{ readonly id: string; readonly offers?: readonly OfferSpec[] | undefined }>,
+  contract: string,
+  operation: string,
+): string | null {
+  if (!PLATFORM_CALLED_CONTRACTS.includes(contract)) return null;
+  for (const module of modules) {
+    for (const offer of module.offers ?? []) {
+      if (offer.contract === contract && offer.operations.includes(operation)) return module.id;
+    }
+  }
+  return null;
+}
+
+/**
+ * The relation of a bound marker: the tuple `vertical:<app>` / `bound:<contract>` /
+ * `scope:<caller install>` a target scope holds while a tenant's binding (app-contracts §6) points
+ * that install's use of the contract here. The control plane writes it when it binds and tombstones
+ * it when it unbinds or retires the caller; the door reads it on every call. Naming the caller's
+ * SCOPE, not only its app, is what keeps a second install of the same app — bound elsewhere, or
+ * nowhere — out.
+ */
+export const BOUND_RELATION_PREFIX = 'bound:';
+export const boundRelation = (contract: string): string => `${BOUND_RELATION_PREFIX}${contract}`;
+
+/** One bound marker, as the control plane seats it on the target scope. */
+export function boundMarker(input: { vertical: string; contract: string; callerScopeId: string }): PeerSeat {
+  return {
+    subject: peerSubjectRef(input.vertical),
+    relation: boundRelation(input.contract),
+    object: `scope:${input.callerScopeId}`,
+  };
+}
+
+/**
+ * The contracts `caller` is bound to on the scope `db` is: every live marker naming the caller's
+ * app AND its install. Exact compares only (`substr`, never `LIKE`, #1655).
+ */
+export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[] {
+  return db
+    .all(
+      `SELECT substr(relation, ${BOUND_RELATION_PREFIX.length + 1}) AS contract FROM _substrat_tuples
+        WHERE subject = ? AND object = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ?
+          AND revoked_at IS NULL`,
+      peerSubjectRef(caller.vertical),
+      `scope:${caller.scope}`,
+      BOUND_RELATION_PREFIX,
+    )
+    .map((r) => String(r.contract));
+}
+
+/**
+ * The keys an install holds here by its bindings: those of every contract this scope still offers
+ * that a live marker binds `caller` for. The checker's bound for a bound install (step 5): a key a
+ * binding seated stays as evidence when the binding ends or the offer narrows, and is inert, as a
+ * peer key the declaration dropped is (#2263).
+ */
+export function boundOfferedKeys(db: SwitchSql, offers: OfferDeclarations, caller: VerticalCaller): ReadonlySet<string> {
+  if (offers.size === 0) return NO_KEYS;
+  const keys = new Set<string>();
+  for (const contract of boundContractsOf(db, caller)) {
+    for (const p of offers.get(contract)?.permissions ?? []) keys.add(p);
+  }
+  return keys;
+}
+
+/** One live contract binding pointing at a scope, as the directory holds it and a provision carries it. */
+export interface ContractBindingTo {
+  /** The calling install. */
+  readonly callerScopeId: string;
+  /** The calling install's app, as the directory registers it: the slug the platform asserts on its calls. */
+  readonly vertical: string;
+  /**
+   * The slug of the tenant both installs are in, as the platform asserts it on a call (`VerticalCaller`),
+   * so the target reads the caller's name by the door's own rule (`peerCallerAt`).
+   */
+  readonly tenantSlug?: string;
+  /** The contracts its uses were bound here for. */
+  readonly contracts: readonly string[];
+}
+
+/** Every live contract binding to one install, as the fleet read answers them. */
+export interface ContractBindingsOfTarget {
+  readonly targetScopeId: ScopeId;
+  readonly bindings: readonly ContractBindingTo[];
+}
+
+/**
+ * The directory's live contract bindings (app-contracts step 5), by the install they point at: every
+ * `peer_bindings` row a contract binding wrote (`contracts` set), not invalidated, whose caller is an
+ * installed primary one. A row a peer or people binding wrote has no contracts and is not one.
+ *
+ * A SUSPENDED caller stays listed: its calls are refused as inactive before any marker is read (the
+ * router's `callerState`, the local broker, the drain that holds its intents), as a declared peer's
+ * are, and a marker taken back here would leave it unbound when it is resumed. An archived one goes.
+ */
+export function contractBindingTargetsIn(sql: SwitchSql, only?: { tenantId: string; targetScopeId: string }): ContractBindingsOfTarget[] {
+  const rows = sql.all(
+    `SELECT pb.target_scope_id, pb.caller_scope_id, pb.contracts, s.vertical, s.status, s.kind, s.forked_from, t.slug
+       FROM peer_bindings pb
+       JOIN scopes s ON s.scope_id = pb.caller_scope_id
+       LEFT JOIN tenants t ON t.tenant_id = pb.tenant_id
+      WHERE pb.invalidated = 0 AND pb.contracts IS NOT NULL${only ? ' AND pb.tenant_id = ? AND pb.target_scope_id = ?' : ''}
+      ORDER BY pb.target_scope_id, pb.caller_scope_id, pb.vertical`,
+    ...(only ? [only.tenantId, only.targetScopeId] : []),
+  ) as {
+    target_scope_id: string; caller_scope_id: string; contracts: string; vertical: string | null; status: string;
+    kind: string | null; forked_from: string | null; slug: string | null;
+  }[];
+  const out = new Map<string, Map<string, { vertical: string; tenantSlug: string | null; contracts: Set<string> }>>();
+  for (const row of rows) {
+    if ((row.status !== 'active' && row.status !== 'suspended') || !isPrimaryScopeRow(row) || !row.vertical) continue;
+    const contracts = contractListOf(row.contracts);
+    if (contracts.length === 0) continue;
+    const callers = out.get(row.target_scope_id) ?? new Map<string, { vertical: string; tenantSlug: string | null; contracts: Set<string> }>();
+    const entry = callers.get(row.caller_scope_id) ?? { vertical: row.vertical, tenantSlug: row.slug, contracts: new Set<string>() };
+    for (const c of contracts) entry.contracts.add(c);
+    callers.set(row.caller_scope_id, entry);
+    out.set(row.target_scope_id, callers);
+  }
+  return [...out].map(([targetScopeId, callers]) => ({
+    targetScopeId: targetScopeId as ScopeId,
+    bindings: [...callers].map(([callerScopeId, e]) => ({
+      callerScopeId, vertical: e.vertical, ...(e.tenantSlug ? { tenantSlug: e.tenantSlug } : {}), contracts: [...e.contracts].sort(),
+    })),
+  }));
+}
+
+/** The live contract bindings pointing at one install: what its provision and every reconcile deliver. */
+export function contractBindingsToIn(sql: SwitchSql, tenantId: string, targetScopeId: string): ContractBindingTo[] {
+  return [...(contractBindingTargetsIn(sql, { tenantId, targetScopeId })[0]?.bindings ?? [])];
+}
+
+/**
+ * A list of contract bindings as the fact a reconcile records beside its receipt (`Scope.boundShapes`)
+ * and `provisionReconcileTarget` compares with the directory's list now: one line per (install,
+ * contract), sorted.
+ */
+export function seatedContractsOf(bindings: readonly ContractBindingTo[]): string[] {
+  return bindings.flatMap((b) => b.contracts.map((c) => `${b.vertical} ${b.callerScopeId} ${c}`)).sort();
+}
+
+/**
+ * The directory's contract bindings per install, as `provisionReconcileTarget` compares them, from one
+ * read. Null from a directory that cannot answer them: they are then not judged.
+ */
+export async function contractsToInstalls(
+  admin: Partial<Pick<HostAdmin, 'contractBindingTargets'>>,
+  actor: PlatformActorId,
+): Promise<ReadonlyMap<string, readonly string[]> | null> {
+  if (typeof admin.contractBindingTargets !== 'function') return null;
+  return new Map((await admin.contractBindingTargets(actor)).map((t) => [t.targetScopeId, seatedContractsOf(t.bindings)]));
+}
+
+/** A `peer_bindings.contracts` value: a JSON list of contract names. Anything else names none. */
+export function contractListOf(text: string | null | undefined): string[] {
+  if (!text) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string' && c.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The contracts a binding write was given, as the directory stores them: the sorted, distinct list. Null: none were given. */
+export function contractsColumnOf(contracts: readonly string[] | undefined): string | null {
+  return contracts ? JSON.stringify([...new Set(contracts)].sort()) : null;
+}
+
+/**
+ * The `peer_bindings.contracts` value a write leaves: the list it was given, an empty one as null (the
+ * row then admits by `peers` alone); given none (null), the list the row already holds.
+ */
+export function contractsColumnAfter(given: string | null, held: string | null | undefined): string | null {
+  if (given === null) return held ?? null;
+  return contractListOf(given).length === 0 ? null : given;
+}
+
+/** A `peer_bindings` row as `HostAdmin.peerBinding` answers it. */
+export function peerBindingOf(
+  tenantId: TenantId,
+  callerScopeId: ScopeId,
+  vertical: string,
+  row: { target_scope_id: string; invalidated: number; contracts?: string | null },
+): PeerBinding {
+  const contracts = contractListOf(row.contracts);
+  return {
+    tenantId,
+    callerScopeId,
+    vertical,
+    targetScopeId: row.target_scope_id as ScopeId,
+    invalidated: row.invalidated === 1,
+    ...(contracts.length > 0 ? { contracts } : {}),
+  };
+}
+
+/** What `applyContractBindings` did to one scope. */
+export interface ContractBindingsApplied {
+  /** Markers written or brought back. */
+  readonly bound: number;
+  /** Live markers no binding names any more, tombstoned. */
+  readonly unbound: number;
+}
+
+/**
+ * Make the scope's live bound markers exactly `bindings` (app-contracts step 5), in the caller's
+ * transaction. Each listed (install, contract) gets its marker, written or brought back from a
+ * tombstone: a marker is the tenant's binding, never an operator's revoke, so a binding made again
+ * is live again. Each live marker no binding names is tombstoned, never deleted (K-21). For each
+ * listed contract this scope offers, the offer's keys are SEATED (`seatScopeTuple`): a key an
+ * operator or the peer switch tombstoned stays so. A key a binding seated is never taken back here:
+ * once its marker goes, the checker no longer counts it (`boundOfferedKeys`).
+ *
+ * Only ever called with the directory's whole list for the scope. A provision that carries no list
+ * (an older platform) does not call it, so markers are left exactly as they are.
+ */
+export function applyContractBindings(
+  db: SwitchSql,
+  input: { scopeId: string; bindings: readonly ContractBindingTo[]; peers: PeerDeclarations; offers: OfferDeclarations; at: string },
+): ContractBindingsApplied {
+  const wanted = new Map<string, PeerSeat>();
+  for (const b of input.bindings) {
+    // The name the door and the checker will read this caller under: the declared spelling, when a
+    // `peers` entry names it by the bare slug. A version that changes that entry is a new receipt.
+    const { vertical } = peerCallerAt(input.peers, { vertical: b.vertical, scope: b.callerScopeId as ScopeId, tenantSlug: b.tenantSlug });
+    for (const contract of b.contracts) {
+      const m = boundMarker({ vertical, contract, callerScopeId: b.callerScopeId });
+      wanted.set(`${m.subject}\u0000${m.relation}\u0000${m.object}`, m);
+    }
+  }
+  const live = db.all(
+    `SELECT subject, relation, object FROM _substrat_tuples
+      WHERE substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
+    BOUND_RELATION_PREFIX,
+  ) as { subject: string; relation: string; object: string }[];
+  let unbound = 0;
+  for (const row of live) {
+    if (wanted.has(`${row.subject}\u0000${row.relation}\u0000${row.object}`)) continue;
+    db.run(
+      'UPDATE _substrat_tuples SET revoked_at = ? WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL',
+      input.at, row.subject, row.relation, row.object,
+    );
+    unbound += 1;
+  }
+  const liveKeys = new Set(live.map((r) => `${r.subject}\u0000${r.relation}\u0000${r.object}`));
+  let bound = 0;
+  for (const [key, m] of wanted) {
+    if (!liveKeys.has(key)) bound += 1;
+    db.run(
+      `INSERT INTO _substrat_tuples (subject, relation, object, expires_at, revoked_at) VALUES (?, ?, ?, NULL, NULL)
+       ON CONFLICT (subject, relation, object) DO UPDATE SET revoked_at = NULL, expires_at = NULL`,
+      m.subject, m.relation, m.object,
+    );
+    const offer = input.offers.get(m.relation.slice(BOUND_RELATION_PREFIX.length));
+    for (const permission of [...(offer?.permissions ?? [])].sort()) {
+      const seat = seatScopeTuple(m.subject, `granted:${permission}`, `scope:${input.scopeId}`, null);
+      db.run(seat.sql, ...seat.params);
+    }
+  }
+  return { bound, unbound };
+}
+
 /** One grant provisioning seats — handed to `seatScopeTuple` by each adapter. */
 export interface PeerSeat {
   readonly subject: string;
@@ -158,25 +482,67 @@ export function peerSeats(peers: PeerDeclarations, scopeId: string): PeerSeat[] 
 export function boundToPeerDeclarations(
   inner: PermissionChecker,
   declarations: () => PeerDeclarations | undefined,
+  /**
+   * App-contracts step 5: the keys `subject` holds on `node`'s scope by its bindings
+   * (`boundOfferedKeys` over that scope's tuples). A vertical subject's `scope` is its calling
+   * install, which is what a marker names. Read per check of a vertical subject only.
+   */
+  bound?: (subject: VerticalCaller, node: Node) => ReadonlySet<string>,
+  /**
+   * D-96 (#3436): the keys of the person contract this scope's running code offers
+   * ({@link PERSON_CONTRACT_OFFER}). A subject admitted with `asks: 'person'` holds exactly these, for
+   * its one call, from the offer rather than from tuples: nothing was seated for it. Without this, such
+   * a subject holds nothing.
+   */
+  personKeys?: (node: Node) => ReadonlySet<string>,
 ): PermissionChecker {
-  /** The keys `vertical` may hold under the running code; empty when unknown or unreadable. */
-  const declaredKeys = (vertical: string): ReadonlySet<string> => {
+  const asksPerson = (subject: CheckSubject): boolean => subject.kind === 'vertical' && subject.asks === 'person';
+  const askedKeys = (node: Node): ReadonlySet<string> => {
     try {
-      return declarations()?.get(vertical)?.permissions ?? NO_KEYS;
+      return personKeys?.(node) ?? NO_KEYS;
     } catch {
       return NO_KEYS;
     }
   };
+  /** The keys a vertical subject may hold on `node` under the running code; empty when unknown or unreadable. */
+  const declaredKeys = (subject: { id: string; scope: ScopeId }, node: Node): ReadonlySet<string> => {
+    let peer: ReadonlySet<string>;
+    try {
+      peer = declarations()?.get(subject.id)?.permissions ?? NO_KEYS;
+    } catch {
+      peer = NO_KEYS;
+    }
+    if (!bound) return peer;
+    let byBinding: ReadonlySet<string>;
+    try {
+      byBinding = bound({ vertical: subject.id, scope: subject.scope }, node);
+    } catch {
+      byBinding = NO_KEYS;
+    }
+    if (byBinding.size === 0) return peer;
+    return new Set([...peer, ...byBinding]);
+  };
   const bounded: PermissionChecker = {
     check: (subject, permission, node, entity) => {
-      if (subject.kind === 'vertical' && !declaredKeys(subject.id).has(permission)) {
+      if (asksPerson(subject)) {
+        if (!askedKeys(node).has(permission)) return Promise.resolve({ allowed: false, checked: permission, node });
+        // The proof says what admitted it: the person question this call was vouched for, on this node.
+        const object = objectRef.parse(node.scopeId ? `scope:${node.scopeId}` : `tenant:${node.tenantId}`);
+        return Promise.resolve({ allowed: true, proof: [{ subject: objectRef.parse(`vertical:${subject.id}`), relation: 'asks-person', object }] });
+      }
+      if (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission)) {
         return Promise.resolve({ allowed: false, checked: permission, node });
       }
       return inner.check(subject, permission, node, entity);
     },
     covers: async (subject, required, node) => {
+      if (asksPerson(subject)) {
+        const keys = askedKeys(node);
+        const missing = required.filter((p) => !keys.has(p));
+        return missing.length === 0 ? { covered: true, missing: [] } : { covered: false, missing };
+      }
       if (subject.kind !== 'vertical') return inner.covers(subject, required, node);
-      const keys = declaredKeys(subject.id);
+      const keys = declaredKeys(subject, node);
       const asked = required.filter((p) => keys.has(p));
       const answer = await inner.covers(subject, asked, node);
       const innerMissing = new Set<string>(answer.covered ? [] : answer.missing);
@@ -187,9 +553,10 @@ export function boundToPeerDeclarations(
   if (inner.holdings) {
     const holdings = inner.holdings.bind(inner);
     bounded.holdings = async (subject, node) => {
+      if (asksPerson(subject)) return { permissions: [...askedKeys(node)] as PermissionKey[], roles: [], granted: [], narrowed: [] };
       const held = await holdings(subject, node);
       if (subject.kind !== 'vertical') return held;
-      const keys = declaredKeys(subject.id);
+      const keys = declaredKeys(subject, node);
       return {
         permissions: held.permissions.filter((p) => keys.has(p)),
         // A role is authority by expansion; a peer is declared keys, never a role.
@@ -202,13 +569,16 @@ export function boundToPeerDeclarations(
   if (inner.grantedEntities) {
     const grantedEntities = inner.grantedEntities.bind(inner);
     bounded.grantedEntities = (subject, permission, node, entityType, checkEntity, options) => {
-      if (subject.kind === 'vertical' && !declaredKeys(subject.id).has(permission)) {
+      // A person question names one login; it is granted no entity to enumerate.
+      if (asksPerson(subject) || (subject.kind === 'vertical' && !declaredKeys(subject, node).has(permission))) {
         return Promise.resolve({ kind: 'ids', ids: [], nextCursor: null });
       }
       return grantedEntities(subject, permission, node, entityType, checkEntity, options);
     };
   }
-  // Only narrows, so the built-in evaluator's node-wide `all` still holds for it.
+  // Only narrows, so the built-in evaluator's node-wide `all` still holds for it. A person question
+  // is the one widening, and it enumerates nothing: here, and in `grantedEntitiesForContext`, which
+  // answers it before its node-wide `all`.
   return inheritTupleTrust(inner, bounded);
 }
 
@@ -229,29 +599,76 @@ export function admitPeer(
   peers: PeerDeclarations,
   caller: VerticalCaller,
   operation: string | null,
+  offers?: OfferDeclarations,
 ): CheckSubject {
+  // D-96 (#3436): a dependent asking the install whose call it serves who a person is. Admitted to
+  // the person contract's operations this app offers and nothing else, by no declaration and no
+  // marker: the platform vouched for the pairing on this one call. The kill switch still holds.
+  if (caller.asks === 'person') return admitPersonQuestion(db, caller, operation, offers);
   const declared = peers.get(caller.vertical);
-  if (!declared) {
+  // App-contracts step 5: an install a tenant bound here for a contract this app still offers is
+  // admitted too, to that contract's operations. A marker for a contract no longer offered admits
+  // nothing — the offer is the running code's, the marker only the tenant's choice.
+  const bound =
+    offers && offers.size > 0
+      ? boundContractsOf(db, caller).flatMap((c) => {
+          const offer = offers.get(c);
+          return offer ? [offer] : [];
+        })
+      : [];
+  if (!declared && bound.length === 0) {
     throw substratError(
       'forbidden',
-      `vertical '${caller.vertical}' is not a declared peer of this vertical — a peer is declared in ` +
-        `the target's module manifest (\`peers\`), and reviewed in its PERMISSIONS.md`,
+      `app '${caller.vertical}' is not a declared peer of this app — a peer is declared in ` +
+        `the target's module manifest (\`peers\`), and reviewed in its PERMISSIONS.md` +
+        (offers && offers.size > 0
+          ? `; nor is this install of it bound here for a contract this app offers (\`offers\`)`
+          : ''),
     );
   }
   if (subjectSwitchedOff(db, peerSubjectRef(caller.vertical))) {
     throw substratError(
       'forbidden',
-      `vertical '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on`,
+      `app '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on`,
     );
   }
-  if (operation !== null && !declared.operations.has(operation)) {
+  if (
+    operation !== null &&
+    !declared?.operations.has(operation) &&
+    !bound.some((offer) => offer.operations.has(operation))
+  ) {
     throw substratError(
       'forbidden',
-      `vertical '${caller.vertical}' may not invoke '${operation}' — it is not among the operations ` +
-        `this vertical's \`peers\` declaration allows it`,
+      `app '${caller.vertical}' may not invoke '${operation}' — it is not among the operations ` +
+        (bound.length > 0
+          ? `this app's \`peers\` declaration or the contracts it is bound to here (${bound.map((o) => o.contract).join(', ')}) allow it`
+          : `this app's \`peers\` declaration allows it`),
     );
   }
   return { kind: 'vertical', id: caller.vertical, scope: caller.scope };
+}
+
+/** The platform's person contract as an offer names it (app contracts §3). */
+export const PERSON_CONTRACT_OFFER = '@substrat/identity.person@1';
+
+function admitPersonQuestion(
+  db: SwitchSql,
+  caller: VerticalCaller,
+  operation: string | null,
+  offers: OfferDeclarations | undefined,
+): CheckSubject {
+  const offer = offers?.get(PERSON_CONTRACT_OFFER);
+  if (operation === null || !offer?.operations.has(operation)) {
+    throw substratError(
+      'forbidden',
+      `app '${caller.vertical}' may ask this install only the person contract's questions while it serves ` +
+        `a call from it, and '${operation ?? 'a delivery'}' is not one this app offers (${PERSON_CONTRACT_OFFER})`,
+    );
+  }
+  if (subjectSwitchedOff(db, peerSubjectRef(caller.vertical))) {
+    throw substratError('forbidden', `app '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on`);
+  }
+  return { kind: 'vertical', id: caller.vertical, scope: caller.scope, asks: 'person' };
 }
 
 /**
@@ -292,13 +709,15 @@ export interface PeerGrantsRow {
  * status a tenant reads and the answer the next call gets cannot disagree. And (#2263) the same
  * bound the checker applies (`boundToPeerDeclarations`): `on` needs a live grant of a key the
  * RUNNING declaration names, so a peer the code no longer declares, or whose only live grants
- * are keys it dropped, reads `ungranted` — what its next call meets. An OFF position stays `off`:
+ * are keys it dropped, reads `ungranted` — what its next call meets. A key counts too when it is one
+ * of a contract the running code offers that a live marker binds an install of the app for
+ * (app-contracts step 5). An OFF position stays `off`:
  * it was put there on purpose and is still recorded, whatever the declaration says.
  *
  * `substr` rather than `LIKE`, as everywhere on this table: `LIKE` is case-insensitive in
  * SQLite and a Durable Object caps its patterns (#1655).
  */
-export function peerGrantsStatus(db: SwitchSql, now: string, declarations: PeerDeclarations): PeerGrantsRow[] {
+export function peerGrantsStatus(db: SwitchSql, now: string, declarations: PeerDeclarations, offers: OfferDeclarations): PeerGrantsRow[] {
   const rows = db.all(
     `SELECT DISTINCT subject FROM _substrat_tuples
       WHERE substr(subject, 1, ${PEER_SUBJECT_PREFIX.length}) = '${PEER_SUBJECT_PREFIX}'
@@ -308,13 +727,26 @@ export function peerGrantsStatus(db: SwitchSql, now: string, declarations: PeerD
   return rows.map((row) => {
     const vertical = row.subject.slice(PEER_SUBJECT_PREFIX.length);
     const calls = subjectGrantState(db, row.subject, now);
-    return { vertical, calls: calls === 'on' && !holdsDeclaredKey(db, row.subject, now, declarations.get(vertical)) ? 'ungranted' : calls };
+    const keys = new Set([...(declarations.get(vertical)?.permissions ?? []), ...boundKeysOfApp(db, offers, row.subject)]);
+    return { vertical, calls: calls === 'on' && !holdsOneOf(db, row.subject, now, keys) ? 'ungranted' : calls };
   });
 }
 
-/** Does `subject` hold a live, unexpired grant of a key `declared` names? The status read's bound. */
-function holdsDeclaredKey(db: SwitchSql, subject: string, now: string, declared: PeerDeclaration | undefined): boolean {
-  if (!declared) return false;
+/** The keys of every contract `offers` still names that a live marker binds any install of the app `subject` is for. */
+function boundKeysOfApp(db: SwitchSql, offers: OfferDeclarations, subject: string): string[] {
+  if (offers.size === 0) return [];
+  const rows = db.all(
+    `SELECT DISTINCT relation FROM _substrat_tuples
+      WHERE subject = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
+    subject,
+    BOUND_RELATION_PREFIX,
+  ) as { relation: string }[];
+  return rows.flatMap((r) => [...(offers.get(r.relation.slice(BOUND_RELATION_PREFIX.length))?.permissions ?? [])]);
+}
+
+/** Does `subject` hold a live, unexpired grant of one of `keys`? The status read's bound. */
+function holdsOneOf(db: SwitchSql, subject: string, now: string, keys: ReadonlySet<string>): boolean {
+  if (keys.size === 0) return false;
   const live = db.all(
     `SELECT relation FROM _substrat_tuples
       WHERE subject = ? AND substr(relation, 1, 8) = 'granted:'
@@ -322,7 +754,7 @@ function holdsDeclaredKey(db: SwitchSql, subject: string, now: string, declared:
     subject,
     now,
   ) as { relation: string }[];
-  return live.some((row) => declared.permissions.has(row.relation.slice('granted:'.length)));
+  return live.some((row) => keys.has(row.relation.slice('granted:'.length)));
 }
 
 /**
@@ -369,21 +801,54 @@ export function peerCallerAt(peers: PeerDeclarations, caller: VerticalCaller): V
   const vertical = peers.has(caller.vertical)
     ? caller.vertical
     : ([...peers.keys()].find((declared) => samePeerVertical(caller.vertical, declared, slug)) ?? caller.vertical);
-  return { vertical, scope: caller.scope };
+  // D-96: a person question stays one through the renaming; only the router ever sets it.
+  return { vertical, scope: caller.scope, ...(caller.asks === 'person' ? { asks: 'person' as const } : {}) };
 }
 
-/** A directory row, as much of it as the resolution reads. */
-export type VerticalInstanceCandidate = Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'status' | 'kind' | 'forkedFrom'>;
+/**
+ * A directory row, as much of it as the resolution reads. The parent, the type and the creation
+ * time decide which of several installs is the home scope (#3625), so every directory hands them in.
+ */
+export type VerticalInstanceCandidate =
+  Pick<Scope, 'id' | 'tenantId' | 'vertical' | 'status' | 'kind' | 'forkedFrom' | 'parentScopeId' | 'scopeType'> & {
+    /** ISO 8601, as the directory stores it: compared as text, as `homeScopeIn` orders the rows. */
+    readonly createdAt: string;
+  };
 
 /**
  * A live instance of the peer name `vertical` in `tenant`: of THAT tenant, registered under a
  * spelling of THAT vertical, primary (`isPrimaryScope`: not a fork, not a preview — a preview
- * must never receive another app's production calls), and `active` (a suspended or archived
- * instance answers nothing). What a call, a binding and the dashboard's picker all count.
+ * must never receive another app's production calls), `active` (a suspended or archived
+ * instance answers nothing), and parentless: a child scope (K-64) is never the app another app
+ * calls by name. A contract binding alone may name a child (`isBoundPeerTarget`). What a call by
+ * name and a binding made for no contract count.
  */
 export function isPeerInstanceOf(scope: VerticalInstanceCandidate, tenant: PeerTenant, vertical: string): boolean {
   return scope.tenantId === tenant.id && samePeerVertical(scope.vertical, vertical, tenant.slug) &&
-    scope.status === 'active' && isPrimaryScope(scope);
+    scope.status === 'active' && isPrimaryScope(scope) && scope.parentScopeId == null;
+}
+
+/**
+ * Whether an explicit binding may name `scope` as its target (D-84 as D-94 amends it). Every live
+ * instance (`isPeerInstanceOf`), and for a binding made for a contract (`contractBound`) also a child
+ * scope of one: a plugin is bound to the scope it is for, the app's home scope or a child of it. The
+ * caller reaches in the child what that scope itself grants it: the offers of the contracts bound
+ * there, by its own markers, and whatever the app's `peers` names the caller for.
+ * The child's parent must be a live instance itself, as it must for the child door: suspending the
+ * app stops its plugins' calls into every child. `scopes` is the tenant's, as resolution is handed
+ * them, so a parent that is missing from them refuses.
+ */
+export function isBoundPeerTarget(
+  scope: VerticalInstanceCandidate,
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  vertical: string,
+  contractBound: boolean,
+): boolean {
+  if (isPeerInstanceOf(scope, tenant, vertical)) return true;
+  if (!contractBound || scope.parentScopeId == null || !isPeerInstanceOf({ ...scope, parentScopeId: null }, tenant, vertical)) return false;
+  for (const parent of scopes) if (parent.id === scope.parentScopeId) return isPeerInstanceOf(parent, tenant, vertical);
+  return false;
 }
 
 /**
@@ -392,8 +857,10 @@ export function isPeerInstanceOf(scope: VerticalInstanceCandidate, tenant: PeerT
  * A candidate is a live instance of that vertical in that tenant (`isPeerInstanceOf`). An exact
  * spelling wins over the
  * tenant-pinned one, so a tenant running both `crm` and `<tenant>/crm` still resolves.
- * Exactly one → `resolved`; none → `not-installed`; more than one → `ambiguous`, refused
- * rather than guessed.
+ * Exactly one → `resolved`; none → `not-installed`. More than one → the app's home scope in the
+ * tenant (K-64, D-75, #3625: the earliest live install, `homeScopeAmong`, the rule `homeScopeIn`
+ * applies to the directory) when it is one of them; otherwise `ambiguous`, refused rather than
+ * guessed. A home scope that is not active (suspended) is not substituted by another install.
  *
  * The tenant is a parameter, and it is the ONLY tenant searched: nothing in a caller's request
  * names a tenant, so a cross-tenant answer is not reachable from here.
@@ -404,7 +871,8 @@ export function resolveVerticalInstanceFrom(
   vertical: string,
 ): VerticalResolution {
   const tenantId = tenant.id;
-  const matches = [...scopes].filter((scope) => isPeerInstanceOf(scope, tenant, vertical));
+  const all = [...scopes];
+  const matches = all.filter((scope) => isPeerInstanceOf(scope, tenant, vertical));
   const exact = matches.filter((scope) => scope.vertical === vertical);
   const chosen = exact.length > 0 ? exact : matches;
   const [only] = chosen;
@@ -412,13 +880,102 @@ export function resolveVerticalInstanceFrom(
     return { outcome: 'resolved', instance: { tenantId: only.tenantId, scopeId: only.id, vertical } };
   }
   if (chosen.length === 0) return { outcome: 'not-installed', tenantId, vertical };
+  // The home scope is judged among every scope of the chosen spelling, suspended ones included, so a
+  // suspended home keeps the role and a later install never stands in for it.
+  const spelling = only!.vertical;
+  const home = homeScopeAmong(all.filter((s) => s.tenantId === tenantId && s.vertical === spelling));
+  if (home && chosen.some((s) => s.id === home.id)) {
+    return { outcome: 'resolved', instance: { tenantId: home.tenantId, scopeId: home.id, vertical }, among: chosen.length };
+  }
   return { outcome: 'ambiguous', tenantId, vertical, count: chosen.length };
+}
+
+/** One `peer_bindings` row of a caller, as much of it as the name rule reads. */
+export interface HeldPeerBinding {
+  readonly vertical: string;
+  readonly targetScopeId: string;
+  readonly invalidated: boolean;
+}
+
+/**
+ * The caller's binding a name reaches: the one read rule for `peer_bindings.vertical` (#2252). A pinned
+ * app has two names, `<tenantSlug>/<slug>` and the bare one, and its row may stand under either, so:
+ *
+ * - the row of exactly that name;
+ * - else the row naming an install of an app the name reaches, whichever name the row carries. Where an
+ *   app registered under exactly that name is live, the name means that app, as it does unbound
+ *   (`resolveVerticalInstanceFrom`), and another app's row is not its.
+ *
+ * `scopes` are the tenant's scopes registered under a spelling of `name`, whatever their status.
+ */
+export function peerBindingFor<B extends HeldPeerBinding>(
+  bindings: readonly B[],
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  name: string,
+): B | undefined {
+  const named = bindings.find((b) => b.vertical === name);
+  if (named || bindings.length === 0) return named;
+  const all = [...scopes];
+  const exact = all.some((s) => s.vertical === name && isPeerInstanceOf(s, tenant, name));
+  return bindings.find((b) => {
+    const app = all.find((s) => s.id === b.targetScopeId)?.vertical;
+    return samePeerVertical(app, name, tenant.slug) && (!exact || app === name);
+  });
+}
+
+/**
+ * The name a caller's binding to an install of `app` (a registered name) is written under: the one name
+ * rule for every writer. It is the name the caller's running version declares in `calls`, so a call finds
+ * the row by its own name, the registered one first where it declares both; a name that already means
+ * another app to this caller (`elsewhere`) is not this app's. `asked` is the name a person or a
+ * declaration picked by, which stands when the version declares it, or declares none for this app.
+ */
+export function peerBindingName(input: {
+  readonly app: string;
+  readonly tenantSlug: string | null;
+  readonly declared: readonly string[];
+  readonly asked?: string;
+  readonly elsewhere?: readonly string[];
+}): string {
+  const { app, asked } = input;
+  const names = input.declared.filter((d) => samePeerVertical(app, d, input.tenantSlug) && !input.elsewhere?.includes(d));
+  if (asked !== undefined && (names.length === 0 || names.includes(asked))) return asked;
+  return names.includes(app) ? app : (names[0] ?? app);
+}
+
+/** What a write that may not move a binding (`setPeerBinding`'s `keepHeld`) is refused with. */
+export const peerBindingHeldMessage = (heldScopeId: string): string => `this app is already bound to ${heldScopeId}`;
+
+/**
+ * What writing a binding under `name` does to the caller's rows, judged where the directory writes it: a
+ * caller holds one row per app, so the row it already has for the app `target` runs (for a clear, the app
+ * of the row `name` reaches) goes with the write, whichever name it carries. `held` is the row replaced.
+ */
+export function peerBindingWrite<B extends HeldPeerBinding>(
+  bindings: readonly B[],
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  name: string,
+  target: ScopeId | null,
+): { readonly changed: boolean; readonly held: B | undefined; readonly drop: readonly string[] } {
+  const all = [...scopes];
+  const appOf = (id: string | null | undefined) => all.find((s) => s.id === id)?.vertical ?? null;
+  const reached = peerBindingFor(bindings, all, tenant, name);
+  const app = appOf(target ?? reached?.targetScopeId);
+  const replaced = bindings.filter((b) => b === reached || (app !== null && appOf(b.targetScopeId) === app));
+  const held = reached ?? replaced[0];
+  // On a pick the row of the name written is updated in place, never dropped.
+  const drop = replaced.map((b) => b.vertical).filter((v) => target === null || v !== name);
+  const own = bindings.find((b) => b.vertical === name);
+  return { changed: drop.length > 0 || (target !== null && (own?.targetScopeId !== target || own.invalidated)), held, drop };
 }
 
 /**
  * Resolve a peer call using the tenant's explicit choice, if any. Every caller of this rule
  * supplies only scopes read from its own tenant; the predicate checks tenant and vertical again
- * so a corrupt or forged binding cannot turn a foreign scope into a destination.
+ * so a corrupt or forged binding cannot turn a foreign scope into a destination. `contractBound`
+ * says the row was made for a contract, the one binding that may name a child scope.
  */
 export function resolvePeerInstanceFrom(
   scopes: Iterable<VerticalInstanceCandidate>,
@@ -426,13 +983,59 @@ export function resolvePeerInstanceFrom(
   vertical: string,
   boundScopeId: ScopeId | null,
   invalidated = false,
+  contractBound = false,
 ): PeerInstanceResolution {
   const tenantId = tenant.id;
   const candidates = [...scopes];
   if (boundScopeId === null) return resolveVerticalInstanceFrom(candidates, tenant, vertical);
   if (invalidated) return { outcome: 'bound-unavailable', tenantId, vertical, targetScopeId: boundScopeId };
-  const target = candidates.find((scope) => scope.id === boundScopeId && isPeerInstanceOf(scope, tenant, vertical));
+  const target = candidates.find((scope) => scope.id === boundScopeId && isBoundPeerTarget(scope, candidates, tenant, vertical, contractBound));
   return target
     ? { outcome: 'resolved', instance: { tenantId, scopeId: target.id, vertical } }
     : { outcome: 'bound-unavailable', tenantId, vertical, targetScopeId: boundScopeId };
+}
+
+/**
+ * Resolve a peer call that names the scope it means (D-96): that scope, or nothing. It must be a live
+ * instance of `vertical` in the tenant, or a live child of one (`isBoundPeerTarget`), and of the app
+ * the name means: where an app registered under exactly that name is live, the pinned spelling's is
+ * another app's, as for a call by name. A bound caller may name the install it is bound to and the
+ * scopes under it. Every other case is the one `not-installed`, so the answer does not say which rule
+ * refused, and no caller of this falls back to another scope.
+ */
+export function resolveNamedPeerScopeFrom(
+  scopes: Iterable<VerticalInstanceCandidate>,
+  tenant: PeerTenant,
+  vertical: string,
+  named: string,
+  boundScopeId: string | null,
+  invalidated = false,
+  /**
+   * D-96 (#3436): the install whose call the caller is serving, as the platform recorded it. Named
+   * exactly, and a live install (never a child) of `vertical` that the caller's binding does not point
+   * at, it is reached as `via: 'serving'`: the one install a dependent may ask who a person is besides
+   * its own. A caller bound to it is judged by its binding instead.
+   */
+  serving: string | null = null,
+): VerticalResolution {
+  const all = [...scopes];
+  const target = all.find((s) => s.id === named);
+  const exact = all.some((s) => s.vertical === vertical && isPeerInstanceOf(s, tenant, vertical));
+  const mayName = target !== undefined &&
+    isBoundPeerTarget(target, all, tenant, vertical, true) &&
+    (!exact || target.vertical === vertical) &&
+    (boundScopeId === null || (!invalidated && (target.id === boundScopeId || target.parentScopeId === boundScopeId)));
+  // A dependent bound to this very install keeps every contract it bound: its binding judges the call.
+  // An unbound one naming the install it serves asks the person question, whether or not it could
+  // name that install anyway, so what it may ask there does not hang on which install is the home scope.
+  if (mayName && boundScopeId !== null) return { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: target.id, vertical } };
+  if (serving !== null && named === serving && target !== undefined && target.parentScopeId == null) {
+    const install = resolvePeerInstanceFrom(all, tenant, vertical, target.id);
+    if (install.outcome === 'resolved' && install.instance.scopeId === target.id) {
+      return { outcome: 'resolved', instance: install.instance, via: 'serving' };
+    }
+  }
+  return mayName
+    ? { outcome: 'resolved', instance: { tenantId: tenant.id, scopeId: target.id, vertical } }
+    : { outcome: 'not-installed', tenantId: tenant.id, vertical };
 }

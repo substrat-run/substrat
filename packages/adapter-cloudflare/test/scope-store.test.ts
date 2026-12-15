@@ -183,6 +183,30 @@ describe('scope store door (cloudflare host, #2209)', () => {
     expect(refusal).toMatchObject({ code: 'forbidden', storeCode: 'substrat.refused' });
   });
 
+  it("the platform hop carries a person's token for the router to verify (K-67), and a stub without one carries none", async () => {
+    const bodies: unknown[] = [];
+    const host = new CloudflareScopeHost({
+      scope: env.SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      fetch: async (_input, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ result: 1 });
+      },
+    });
+    const { cp, t, s } = await provisioned();
+    await (await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH', { onBehalf: { token: 'a.person.token' } })).invoke('read');
+    await (await withStoreProofs(host, { via: cp }).getScopeStore(principal, t, s, 'GRAPH')).invoke('read');
+    expect(bodies[0]).toMatchObject({ operation: 'read', onBehalf: { token: 'a.person.token' } });
+    expect(bodies[1]).not.toHaveProperty('onBehalf');
+  });
+
+  it('a direct binding hands the driver the actor `app`, and refuses a stub asked for with a token it cannot verify (K-67)', async () => {
+    const { host, t, a } = await world();
+    expect(await (await withStoreProofs(host).getScopeStore(principal, t, a, 'GRAPH')).invoke('actor')).toBe('app');
+    const refused = await host.getScopeStore(principal, t, a, 'GRAPH', { onBehalf: { token: 'a.person.token' } }).then(() => undefined, (e: unknown) => e);
+    expect(errorCodeOf(refused)).toBe('forbidden');
+  });
+
   it('the platform hop sends the running request’s trace, and only one that parses (#3368)', async () => {
     const sent: (string | null)[] = [];
     const host = new CloudflareScopeHost({

@@ -44,18 +44,20 @@ beforeAll(async () => {
   platformKey = platform.privateKey;
   callerKid = caller.kid;
   platformKid = platform.kid;
-  const uploaded = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url)), {
+  const uploaded = await storeScriptAsUploaded(fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href), {
     driverMain: 'store-entry/counter.ts',
     className: 'CounterStore',
     script: SCRIPT,
     callerPublicKeys: [caller.publicKey],
     platformPublicKeys: [platform.publicKey],
   });
-  const modules = uploaded.modules.map((path: string) => ({
-    type: 'ESModule' as const,
-    path: basename(path),
-    contents: readFileSync(path),
-  }));
+  const modulesOf = (paths: string[]) =>
+    paths.map((path: string) => ({
+      type: 'ESModule' as const,
+      path: basename(path),
+      contents: readFileSync(path),
+    }));
+  const modules = modulesOf(uploaded.modules);
   mf = new Miniflare({
     workers: [
       {
@@ -133,8 +135,7 @@ interface Call {
   sent?: string;
   body?: string;
   headers?: (issued: { header: string; signature: string }) => Record<string, string>;
-  /** The envelope version and the actor it signs (K-67). Unset, the signer's default: version 1. */
-  v?: 1 | 2;
+  /** The actor it signs (K-67). Unset, the one the audience has of its own: `app` or `platform`. */
   actor?: ScopeStoreActor;
   worker?: 'store' | 'misconfigured' | 'unnamed' | 'current' | 'exported';
 }
@@ -151,8 +152,7 @@ async function call(c: Call = {}): Promise<{ status: number; text: string }> {
     op,
     body,
     iat: c.iat,
-    v: c.v,
-    actor: c.actor,
+    actor: c.actor ?? (c.aud === 'platform' ? 'platform' : 'app'),
   });
   const headers = c.headers?.(issued) ?? { 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature };
   const res = await (await mf.getWorker(c.worker ?? 'store')).fetch('https://store/invoke', {
@@ -172,7 +172,7 @@ async function signedByHand(key: string, aud: 'caller' | 'platform', op: string,
   const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)))]
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-  const canonical = ['1', aud, kid, SCRIPT, NAME, op, digest, String(Math.floor(Date.now() / 1000)), 'AAAAAAAAAAAAAAAAAAAAAA'].join('\n');
+  const canonical = ['2', aud, kid, SCRIPT, NAME, op, aud === 'caller' ? 'app' : 'platform', digest, String(Math.floor(Date.now() / 1000)), 'AAAAAAAAAAAAAAAAAAAAAA'].join('\n');
   const pkcs8 = base64UrlToBytes(key)!;
   const signingKey = await crypto.subtle.importKey('pkcs8', pkcs8 as Uint8Array<ArrayBuffer>, { name: 'Ed25519' }, false, ['sign']);
   const signature = bytesToBase64Url(new Uint8Array(await crypto.subtle.sign('Ed25519', signingKey, new TextEncoder().encode(canonical))));
@@ -220,7 +220,7 @@ describe('the counter behind the store entry (#2289)', () => {
     expect((await counter()).result).toBe(before);
   });
 
-  it('hands the driver the signed actor of a version 2 call, and none for version 1 or from the caller (K-67)', async () => {
+  it('hands the driver the signed actor, and never one the caller sent (K-67)', async () => {
     const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
     const actorOf = async (c: Call) => {
       const answer = await call({ op: 'actor', ...c });
@@ -234,13 +234,47 @@ describe('the counter behind the store entry (#2289)', () => {
       'x-substrat-store-actor': person,
     });
     expect([
-      await actorOf({ v: 2, actor: 'app' }),
-      await actorOf({ v: 2, actor: person }),
-      await actorOf({}),
-      await actorOf({ headers: smuggled }),
-      await actorOf({ v: 2, actor: 'app', headers: smuggled }),
-    ]).toEqual(['app', person, null, null, 'app']);
-    expect((await call({ op: 'substrat.size', aud: 'platform', key: platformKey, v: 2, actor: 'platform' })).status).toBe(200);
+      await actorOf({ actor: 'app' }),
+      await actorOf({ actor: person }),
+      await actorOf({ actor: 'app', headers: smuggled }),
+    ]).toEqual(['app', person, 'app']);
+  });
+
+  it('lets a driver tie a session to the actor on first use, and refuse another actor on it (K-67)', async () => {
+    const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'6e'.repeat(32)}` as const;
+    const session = async (id: string, c: Call): Promise<unknown> => {
+      const answer = await call({ op: 'session', body: JSON.stringify({ operation: 'session', input: { session: id }, objectName: NAME }), ...c });
+      const parsed = JSON.parse(answer.text) as { result?: unknown; error?: { code: string } };
+      return answer.status === 200 ? parsed.result : `${answer.status} ${parsed.error?.code}`;
+    };
+    expect([
+      await session('k67-person', { actor: person }),
+      await session('k67-person', { actor: person }),
+      await session('k67-person', { actor: other }),
+      await session('k67-person', { actor: 'app' }),
+      await session('k67-app', { actor: 'app' }),
+      await session('k67-app', { actor: person }),
+    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', 'bind', '403 session.other_actor']);
+  });
+
+  it("erases the sessions bound to the actors a platform erasure names, and those alone (K-67)", async () => {
+    const person = `person:3q2-7wAAAAA:${'7a'.repeat(32)}` as const;
+    const other = `person:3q2-7wAAAAA:${'8b'.repeat(32)}` as const;
+    const session = async (id: string, actor: ScopeStoreActor) => {
+      const answer = await call({ op: 'session', body: JSON.stringify({ operation: 'session', input: { session: id }, objectName: NAME }), actor });
+      return answer.status === 200 ? (JSON.parse(answer.text) as { result: unknown }).result : answer.status;
+    };
+    expect([await session('k67-erased', person), await session('k67-kept', other)]).toEqual(['bind', 'bind']);
+    const erase = await call({
+      op: 'substrat.erase',
+      aud: 'platform',
+      key: platformKey,
+      body: JSON.stringify({ operation: 'substrat.erase', input: { subjectId: 'subject-1', actors: [person] }, objectName: NAME }),
+    });
+    expect(erase).toEqual({ status: 200, text: JSON.stringify({ result: { erased: 1 } }) });
+    // The erased session is gone, so another actor binds it afresh; the other person's session stands.
+    expect([await session('k67-erased', other), await session('k67-kept', person)]).toEqual(['bind', 403]);
   });
 
   it('refuses each forged, stale, edited or misaddressed call before the driver runs', async () => {
@@ -271,7 +305,9 @@ describe('the counter behind the store entry (#2289)', () => {
         {
           headers: (i) => {
             const lines = new TextDecoder().decode(base64UrlToBytes(i.header)).split('\n');
-            lines[0] = '2';
+            // The retired version 1: nine lines, no actor (K-67).
+            lines[0] = '1';
+            lines.splice(6, 1);
             return { 'x-substrat-store-envelope': bytesToBase64Url(new TextEncoder().encode(lines.join('\n'))), 'x-substrat-store-signature': i.signature };
           },
         },
@@ -292,7 +328,7 @@ describe('the counter behind the store entry (#2289)', () => {
     const probe = await mf.getWorker('probe');
     for (const addressed of [NAME, FRESH]) {
       const body = JSON.stringify({ operation: 'increment', input: { by: 1 }, objectName: OTHER });
-      const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: SCRIPT, name: OTHER, op: 'increment', body });
+      const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name: OTHER, op: 'increment', body });
       const res = await probe.fetch(`https://probe/invoke?name=${encodeURIComponent(addressed)}`, {
         method: 'POST',
         headers: { 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature },
@@ -303,7 +339,7 @@ describe('the counter behind the store entry (#2289)', () => {
     expect((await counter()).result).toBe(before);
     // The twin: addressed by its own name's id, the probe is admitted.
     const body = JSON.stringify({ operation: 'read', objectName: NAME });
-    const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: SCRIPT, name: NAME, op: 'read', body });
+    const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name: NAME, op: 'read', body });
     const own = await probe.fetch(`https://probe/invoke?name=${encodeURIComponent(NAME)}`, {
       method: 'POST',
       headers: { 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature },
@@ -316,11 +352,11 @@ describe('the counter behind the store entry (#2289)', () => {
     const before = (await counter()).result;
     const probe = await mf.getWorker('probe');
     const body = JSON.stringify({ operation: 'increment', input: { by: 1 }, objectName: NAME });
-    const fresh = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: SCRIPT, name: NAME, op: 'increment', body });
+    const fresh = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name: NAME, op: 'increment', body });
     const stale = await issueScopeStoreEnvelope({
-      privateKey: callerKey, aud: 'caller', script: SCRIPT, name: NAME, op: 'increment', body, iat: Math.floor(Date.now() / 1000) - 120,
+      privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name: NAME, op: 'increment', body, iat: Math.floor(Date.now() / 1000) - 120,
     });
-    const other = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: SCRIPT, name: NAME, op: 'read', body: '{}' });
+    const other = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name: NAME, op: 'read', body: '{}' });
     const cases: [string, Record<string, string>][] = [
       ['unauthorized: missing', {}],
       ['unauthorized: signature', { 'x-substrat-store-envelope': fresh.header, 'x-substrat-store-signature': other.signature }],
@@ -335,7 +371,7 @@ describe('the counter behind the store entry (#2289)', () => {
 
   it('admits an envelope once: the same envelope again is refused before the driver runs (K-59)', async () => {
     const body = JSON.stringify({ operation: 'increment', input: { by: 1 }, objectName: NAME });
-    const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: SCRIPT, name: NAME, op: 'increment', body });
+    const issued = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name: NAME, op: 'increment', body });
     const store = await mf.getWorker('store');
     const send = async () => {
       const res = await store.fetch('https://store/invoke', {
@@ -378,7 +414,7 @@ describe('the counter behind the store entry (#2289)', () => {
       return body;
     };
     const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
-    const sign = (body: string, op: string, name = NAME) => issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: SCRIPT, name, op, body });
+    const sign = (body: string, op: string, name = NAME) => issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name, op, body });
 
     /**
      * A POST written by hand on a socket, so its `Content-Length` can be a size whose body is never
@@ -537,7 +573,7 @@ describe('a fenced object', () => {
     expect((await call({ name })).status).toBe(200);
     // Signed now, delivered after the wipe, and fresh by its `iat`.
     const body = JSON.stringify({ operation: 'increment', input: { by: 1 }, objectName: name });
-    const stale = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', script: SCRIPT, name, op: 'increment', body });
+    const stale = await issueScopeStoreEnvelope({ privateKey: callerKey, aud: 'caller', actor: 'app', script: SCRIPT, name, op: 'increment', body });
     expect(await fence(name)).toEqual({ status: 200, text: JSON.stringify({ result: {} }) });
     const delivered = await (await mf.getWorker('store')).fetch('https://store/invoke', {
       method: 'POST',
@@ -594,7 +630,7 @@ describe('a fenced object', () => {
     const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)))]
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
-    const canonical = ['1', aud, callerKid, SCRIPT, name, op, digest, String(Math.floor(Date.now() / 1000)), 'AAAAAAAAAAAAAAAAAAAAAA'].join('\n');
+    const canonical = ['2', aud, callerKid, SCRIPT, name, op, 'app', digest, String(Math.floor(Date.now() / 1000)), 'AAAAAAAAAAAAAAAAAAAAAA'].join('\n');
     const signingKey = await crypto.subtle.importKey('pkcs8', base64UrlToBytes(callerKey)! as Uint8Array<ArrayBuffer>, { name: 'Ed25519' }, false, ['sign']);
     const signature = bytesToBase64Url(new Uint8Array(await crypto.subtle.sign('Ed25519', signingKey, new TextEncoder().encode(canonical))));
     const res = await (await mf.getWorker('store')).fetch('https://store/invoke', {

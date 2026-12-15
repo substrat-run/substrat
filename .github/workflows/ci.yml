@@ -11,19 +11,47 @@ on:
   schedule:
     - cron: '23 2 * * *'
 
-# A new push to a PR cancels that PR's run still in progress, so a replaced commit stops
-# holding ~12 runners in a saturated queue. Only that case shares a group. Every other run
-# gets a group of its own, keyed on the run id and attempt, and nothing else is ever in
-# that group to cancel it or be cancelled by it:
-#   * a push to main, and so deploy-test, which runs only there;
-#   * the release PR (changeset-release/main, "Version packages"), the last gate before
-#     a publish;
+# Who shares a group, and so who can be dropped by whom:
+#   * A new push to a PR cancels that PR's run still in progress, so a replaced commit stops
+#     holding ~12 runners.
+#   * Pushes to main queue behind one another. The run in progress always finishes, deploy-test
+#     included, and GitHub keeps only the newest one waiting: a merge another merge overtook is
+#     "cancelled" before any of its jobs start. The newest commit holds the overtaken ones, its test
+#     shards run every unit no earlier run passed with the same inputs (ci-scope's "Passed units"),
+#     and the deploy ships the whole tree, so nothing is left untested or undeployed. A red run can
+#     therefore be about any merge since the last run that finished.
+# Every other run gets a group of its own, keyed on the run id and attempt, with nothing in it to
+# cancel it or be cancelled by it:
+#   * the release commit on main ("Version packages"): the release is judged by its own run;
+#   * the release PR (changeset-release/main), the last gate before a publish;
+#   * the nightly run;
 #   * a re-run (run_attempt > 1), which checks one exact head on purpose.
-# A cancelled run still runs the `test` aggregate below (`if: always()`), which fails on
-# the replaced commit. That is deliberate: a cancelled run must never read as a pass.
+# A run cancelled while it runs still runs the `test` aggregate below (`if: always()`), which fails
+# on the replaced commit. That is deliberate: a cancelled run must never read as a pass.
 concurrency:
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main') && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.run_attempt == '1' && !startsWith(github.event.head_commit.message, 'Version packages')) && 'main' || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.head_ref != 'changeset-release/main' }}
+
+# Turborepo's remote cache (turbo.json; set up by `node scripts/turbo-cache.mjs setup`). Every
+# build and typecheck below runs through Turborepo, which replays a package's task from the cache
+# when its inputs are byte-identical to a run that already did it, and stores what it ran.
+# Each artifact is signed with the key, and one that does not verify is a miss.
+#
+# Only a push to main and the nightly run may write. A pull request runs code nobody has merged,
+# so it gets the read-only token: the worker refuses its upload, and an unmerged branch cannot put
+# an artifact under a hash main will compute, by accident (an input turbo.json does not declare) or
+# on purpose. TURBO_CACHE says the same, so turbo does not try. The token and the signing key are
+# handed to the steps that run Turborepo and to nothing else, so a test step never holds either;
+# each such step carries the same two lines. The token's expression falls to '' rather than the
+# read-write token when the read-only one is missing: in `a && b || c` an empty `b` selects `c`.
+# A pull request from a fork sees no secret, so it builds everything itself: slower, never wrong.
+# The nightly run trusts no artifact (TURBO_FORCE): it rebuilds everything, and writes what it built.
+env:
+  TURBO_API: ${{ vars.TURBO_API }}
+  TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+  TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+  TURBO_TELEMETRY_DISABLED: '1'
+  TURBO_FORCE: ${{ github.event_name == 'schedule' }}
 
 # Five jobs, one verdict. `checks` builds everything and runs every lint and the
 # typecheck — the lints import built output from all over the workspace, so their
@@ -46,9 +74,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      celld: ${{ steps.corners.outputs.celld }}
       mtls_wasm: ${{ steps.corners.outputs.mtls_wasm }}
       woocommerce_live: ${{ steps.corners.outputs.woocommerce_live }}
       plugin_hooks: ${{ steps.corners.outputs.plugin_hooks }}
+      cold_app_build: ${{ steps.corners.outputs.cold_app_build }}
     steps:
       # Full history, not the default depth-1. Two checks read it: docs-drift
       # measures how far a page has fallen behind its source, and lint:changelog
@@ -58,8 +88,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Which of the three jobs that test one corner of the repo this run needs: mtls-wasm,
-      # woocommerce-live and plugin-hooks, each run only when its own files changed, and all three
+      # Which of the five jobs that test one corner of the repo this run needs: celld, mtls-wasm,
+      # woocommerce-live, plugin-hooks and cold-app-build, each run only when its own files changed, and all five
       # on a push to main. Decided here, not in each job, because a job skipped by its `if:` takes
       # no runner: each used to start on every PR to find out it had nothing to do, and so queued
       # for a runner three times a run (in a queue of ~20 runners, often for half an hour). First in
@@ -75,9 +105,11 @@ jobs:
           corner() {
             if [ "$changed" = '*' ] || grep -qE "$2" <<< "$changed"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
+          corner celld '^(apps/router/|packages/(adapter-cloudflare|contract-tests|contracts|kernel)/|demos/(auth-server|meridian)/region\.ts$|tools/vitest/|package\.json$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
           corner mtls_wasm '^(apps/social-relay/mtls-wasm/|apps/social-relay/src/mtls-wasm/|tools/mtls-wasm-emit\.mjs$)'
           corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
+          corner cold_app_build '^(demos/[^/]+/package\.json$|demos/[^/]+/app/|packages/[^/]+/(package\.json|tsconfig[^/]*\.json)$|apps/builder/src/(build-runner|workspace-build)\.ts$|tools/cold-app-build\.mts$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
@@ -123,13 +155,26 @@ jobs:
       - run: pnpm test:override-advisories
       # The CF_API_TOKEN permission probes `secrets.mjs status` runs (#3814).
       - run: pnpm test:secrets-token-probes
+      # env-provision's --only-lake-read mints the lake's read token and nothing else (#3464).
+      - run: pnpm test:env-provision-lake-read
+      # A working deploy token in the env file is adopted, never minted over; a prod mint needs
+      # --mint-deploy-token; --only-token mints exactly one token.
+      - run: pnpm test:env-provision-tokens
+      # The Turborepo wrapper the builds below run through, and the remote cache's worker: the
+      # read token refused a write, an unknown token refused, a hash or team that is not a name.
+      - run: pnpm test:turbo-cache
       - id: scope
         run: node tools/ci-scope.mjs
       # Whole on purpose, scoped PR or not: the lints below read built output from
       # packages the PR never touched (declared-deps reads every package's emitted
       # .d.ts; permissions, api, model, conformance and client import engines and
       # verticals through their dist). The test shards are where the build is scoped.
-      - run: pnpm -r build
+      # Through Turborepo (the root script), so a package whose inputs did not change is
+      # replayed from the remote cache instead of compiled.
+      - run: pnpm build
+        env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # The layer rules run from packages/boundary-lint (published as
       # @substrat-run/boundary-lint), so they need the build above — the repo
       # lints itself with the same code a from-scratch vertical runs.
@@ -149,6 +194,12 @@ jobs:
       - run: pnpm test:worker-node-imports
       - run: pnpm lint:worker-node-imports
       - run: pnpm lint:worker-entry-exports
+      # The module scope of the dashboard, the control plane, the router and meridian, held to a heap
+      # budget (tools/worker-startup.mjs). Cloudflare refuses a Worker whose startup takes too much CPU
+      # (validation 10021) and nothing else runs a bundle that way, so a refused upload was the first
+      # thing to say one had grown over. Its own step: it runs wrangler in each worker's directory and
+      # loads whole bundles.
+      - run: pnpm lint:worker-startup
       # Every gate below reads the built tree and writes nothing another reads, so they run side by side
       # (tools/ci-parallel.mjs): each is still its own command with its own verdict, every one runs
       # whatever the others did, and each one's output is printed whole in its own group. One per line;
@@ -178,6 +229,10 @@ jobs:
           # K-72 (#3707): the rules the TEST peer window's preflight judges by (scripts/peer-test-preflight.mjs).
           pnpm test:peer-preflight
           node --test tools/preflight-pipelines.test.mjs
+          # RFC wire-signing §7: the signers' release gate both signers' cf:deploy scripts run before
+          # `wrangler deploy` (tools/wire-release-gate.mjs). Its marks are read from the signers' own
+          # sources here, so renaming one reddens the PR that renames it, not the next deploy.
+          node --test tools/wire-release-gate.test.mjs
           # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
           # platform worker's own Env interface for one it declares "must be set" and
           # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET
@@ -359,6 +414,8 @@ jobs:
           # Union and parity fixtures include historical defects and aggregate --check refusal.
           pnpm test:docs-union
           pnpm test:docs-parity
+          # D-75's words in the manual's prose: the segmenter and the senses it keeps.
+          pnpm test:docs-outward
           pnpm lint:docs --check
           # The machine-readable-docs checkpoint (#751). llms.txt is emitted from the
           # sidebar, so a page nobody added there is invisible to every agent while
@@ -416,6 +473,13 @@ jobs:
           # rule that stopped refusing is red rather than quiet.
           pnpm test:peer-floor
           pnpm lint:peer-floor
+          # The orphan cleanup's D-85 pass-box application report (#3752): never orphaned on a
+          # partial or failed read, never by name alone, and never deleted or counted by --apply.
+          # Synthetic Cloudflare answers only; nothing here reaches an account.
+          pnpm test:pass-applications
+          # The orphan cleanup's dispatch-script phase (#4206): a script any version, app, scope or
+          # named environment names is never an orphan, and an unread environment list deletes none.
+          pnpm test:dispatch-scripts
           # The platform-entry checkpoint (#1893). The control plane uploads its own entry
           # module in front of every vertical's bundle, so each request is stamped whether
           # or not the vertical mounted `invocationLog`. That module is vertical-host's
@@ -621,11 +685,15 @@ jobs:
       # asking the post-release one: does a real npm install work.
       - name: typecheck
         env:
-          # Empty when the scope is everything: an unfiltered `pnpm -r`, as always.
+          # Empty when the scope is everything: every package, as always. Through Turborepo
+          # (turbo.json `typecheck`), so a package whose sources and dependencies' builds are
+          # unchanged since a run that passed is replayed, not checked again.
           SCOPE_FILTERS: ${{ steps.scope.outputs.filters }}
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
         run: |
           read -ra filters <<< "$SCOPE_FILTERS"
-          pnpm -r "${filters[@]}" typecheck
+          pnpm exec turbo run typecheck "${filters[@]}"
 
   # The rule the tests exist to enforce: the pure-SQLite adapter stays green in CI
   # forever (master plan D-14). Contract tests + the FSM demo's nine-step scenario —
@@ -675,18 +743,23 @@ jobs:
         run: node tools/ci-scope.mjs --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --passed "$RUNNER_TEMP/test-passed/passed.txt"
       # What this slice's tests import: its packages and their workspace dependencies
       # (`--filter=<name>...`). When the scope is everything, the whole build, exactly
-      # as before the split.
+      # as before the split. Through Turborepo, which reads the same filter syntax, so most of
+      # a shard's build is replayed from the remote cache. Its `<name>...` also takes in the
+      # root package's dependencies (contracts, the kernel, the engines and what they build
+      # against) whatever the name: more than pnpm selects, never less.
       - name: build
         if: steps.scope.outputs.count != '0'
         env:
           MODE: ${{ steps.scope.outputs.mode }}
           BUILD_FILTERS: ${{ steps.scope.outputs.build_filters }}
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
         run: |
           if [ "$MODE" = "everything" ]; then
-            pnpm -r build
+            pnpm build
           else
             read -ra filters <<< "$BUILD_FILTERS"
-            pnpm -r "${filters[@]}" build
+            pnpm exec turbo run build "${filters[@]}"
           fi
       # What `typecheck` used to generate on its way past, when it ran in this job just
       # before the tests: a demo's `pretypecheck` inlines its built app into the gitignored
@@ -794,14 +867,16 @@ jobs:
       # The CLI and what it imports, plus what its suites read off disk: the kernel and
       # adapter-sqlite the push links into a fixture vertical, and the engines the two
       # demos' permission entries import (tools/ci-scope.mjs READS has the same edges).
-      - run: >-
-          pnpm -r
+      - env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+        run: >-
+          pnpm exec turbo run build
           --filter "@substrat-run/cli..."
           --filter "@substrat-run/kernel..."
           --filter "@substrat-run/adapter-sqlite..."
           --filter "@substrat-run/demo-meridian^..."
           --filter "@substrat-run/demo-ticket0..."
-          build
       - name: test
         env:
           NODE_OPTIONS: --require=${{ github.workspace }}/tools/vitest/like-pattern-limit.cjs --require=${{ github.workspace }}/tools/vitest/sql-limits.cjs --require=${{ github.workspace }}/tools/vitest/unchecked-operations.cjs
@@ -845,6 +920,49 @@ jobs:
       - run: node tools/mtls-wasm-emit.mjs --check
       - if: steps.toolchain.outputs.cache-hit != 'true'
         run: docker save -o "$RUNNER_TEMP/mtls-toolchain.tar" $(docker image ls --format '{{.Repository}}:{{.Tag}}' substrat-mtls-wasm)
+
+  celld:
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.celld == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install celld 0.6.3
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/denoland/celld/releases/download/v0.6.3/celld-x86_64-unknown-linux-gnu.gz -o celld.gz
+          echo '5084a083472cf036551a7eac63fa24d22bb9a56323c517f63205724c12783047  celld.gz' | sha256sum --check
+          gzip -d celld.gz
+          install -D -m 755 celld "$RUNNER_TEMP/celld-bin/celld"
+          echo "$RUNNER_TEMP/celld-bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter '@substrat-run/adapter-cloudflare^...' build
+      - name: Run the scope-host contract against celld dev
+        # The suite creates hundreds of independent SQLite stores, all disposable.
+        env:
+          TMPDIR: /dev/shm
+        run: |
+          export NODE_OPTIONS="$(node tools/vitest/node-options.mjs)"
+          suite() {
+            pnpm --filter @substrat-run/adapter-cloudflare exec vitest run --config celld/vitest.config.mjs --testNamePattern "$1"
+          }
+          # These store-heavy groups account for half the runtime. The complement
+          # always picks up new or renamed tests. Each process owns its celld node.
+          heavy='a version that strands people|one undecodable (intent|spine) row|the stored storage gauge|a copy never runs|the daily (meter snapshot|stale-scopes report)|snapshot retention'
+          suite "$heavy" &
+          first=$!
+          suite "^(?!.*($heavy))" &
+          second=$!
+          result=0
+          wait "$first" || result=1
+          wait "$second" || result=1
+          exit "$result"
 
   # The WooCommerce connector against a real store (#3136): WordPress and WooCommerce at pinned
   # versions in Docker (connectors/woocommerce/docker/), seeded with a small catalogue, two orders,
@@ -920,14 +1038,40 @@ jobs:
           claude plugin validate --strict plugin/substrat
           claude plugin test plugin/substrat
 
+  # The platform build of every workspace vertical that declares one (runtimeNeeds.build), from a
+  # cold tree: the builder's dependency build (apps/builder/src/workspace-build.ts), then the
+  # declared build, each vertical with no `dist` but what its own dependency build made. Every
+  # other job builds the whole workspace first, so an app reading a package's `dist` the builder
+  # never builds passed them all and failed only when pushed: demos/todo's app and
+  # @substrat-run/elements, a 422 on every hosted push. Only when a vertical's manifest or app, a
+  # package's manifest or tsconfig, the builder's dependency build, the lockfile or this tool
+  # changed, and on every push to main.
+  cold-app-build:
+    needs: checks
+    # Only when checks' `corners` step says this run changed its files (always on a push to main),
+    # so a PR that did not takes no runner for it. Not skipped when checks itself is red: the answer is
+    # handed on from its first step, and this job's verdict is still worth having.
+    if: ${{ !cancelled() && needs.checks.outputs.cold_app_build == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:cold-app-build
+
   # The one verdict: green only when the checks, every shard and the Windows CLI suite
   # succeeded. A skipped or cancelled job is not a pass — with one exception, stated: a corner
-  # job (mtls-wasm, woocommerce-live, plugin-hooks) that checks' `corners` step said this run does
+  # job (celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build) that checks' `corners` step said this run does
   # not need is skipped by design, and counts as done. Only `false` excuses it; an answer that never
   # arrived does not. Named `test` because that is the job name deploy-test waits on and the one a
   # merge has always been judged by.
   test:
-    needs: [checks, test-shard, test-windows, mtls-wasm, woocommerce-live, plugin-hooks]
+    needs: [checks, test-shard, test-windows, celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -984,21 +1128,27 @@ jobs:
           CHECKS: ${{ needs.checks.result }}
           SHARDS: ${{ needs.test-shard.result }}
           WINDOWS: ${{ needs.test-windows.result }}
+          CELLD: ${{ needs.celld.result }}
+          CELLD_NEEDED: ${{ needs.checks.outputs.celld }}
           MTLS_WASM: ${{ needs.mtls-wasm.result }}
           MTLS_WASM_NEEDED: ${{ needs.checks.outputs.mtls_wasm }}
           WOOCOMMERCE: ${{ needs.woocommerce-live.result }}
           WOOCOMMERCE_NEEDED: ${{ needs.checks.outputs.woocommerce_live }}
           PLUGIN_HOOKS: ${{ needs.plugin-hooks.result }}
           PLUGIN_HOOKS_NEEDED: ${{ needs.checks.outputs.plugin_hooks }}
+          COLD_APP_BUILD: ${{ needs.cold-app-build.result }}
+          COLD_APP_BUILD_NEEDED: ${{ needs.checks.outputs.cold_app_build }}
         run: |
-          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED)"
+          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, celld: $CELLD (needed: $CELLD_NEEDED), mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED)"
           corner() { [ "$1" = "success" ] || { [ "$1" = "skipped" ] && [ "$2" = "false" ]; }; }
           [ "$CHECKS" = "success" ] && [ "$SHARDS" = "success" ] && [ "$WINDOWS" = "success" ] \
-            && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED"
+            && corner "$CELLD" "$CELLD_NEEDED" \
+            && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED" \
+            && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED"
 
-  # Deploy the prod apps to the shared TEST environment on every green push to
-  # main. Prod itself is deployed separately, only on an actual changeset
-  # release (see release.yml) — main → test, changeset → prod.
+  # Deploy the prod apps to the shared TEST environment after every green run of main
+  # (a merge overtaken while it waited is in the next run's tree). Prod itself is deployed
+  # separately, only on an actual changeset release (see release.yml) — main → test, changeset → prod.
   #
   # GATED OFF until the test environment exists. Set the repository VARIABLE
   # TEST_ENV_READY=true to enable. Prerequisites before flipping it on:
@@ -1038,6 +1188,9 @@ jobs:
       # #3395: the routing read model's KV namespaces (control plane writes, router reads).
       CF_KV_ROUTES_ID: ${{ vars.CF_KV_ROUTES_ID }}
       CF_KV_ROUTES_ID_TEST: ${{ vars.CF_KV_ROUTES_ID_TEST }}
+      # K-68: the dashboard's own directory's namespaces (never the router's: one writer each).
+      CF_KV_DASHBOARD_ROUTES_ID: ${{ vars.CF_KV_DASHBOARD_ROUTES_ID }}
+      CF_KV_DASHBOARD_ROUTES_ID_TEST: ${{ vars.CF_KV_DASHBOARD_ROUTES_ID_TEST }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -1046,12 +1199,19 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Workers bundle the built @substrat-run/* dist, so build the workspace first.
-      - run: pnpm -r build
+      # Workers bundle the built @substrat-run/* dist, so build the workspace first. Through
+      # Turborepo: the test job just built this commit, so this is mostly replayed.
+      - run: pnpm build
+        env:
+          TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # control-plane owns the dispatch namespace the router/dashboard read, so it
       # deploys first; each step fails fast (no continue-on-error) on a bad deploy.
       # Source builds are required by every push (D-66). Deploy the test builder first.
       - run: pnpm --filter @substrat-run/builder cf:deploy:test
+      # The two signers' deploys (control plane, router) run the signers' release gate first
+      # (tools/wire-release-gate.mjs, RFC wire-signing §7): while any environment may be
+      # signed-only, a signer that would stop signing is refused.
       - run: pnpm --filter @substrat-run/control-plane cf:deploy:test
       # Outbound worker for the test dispatch namespace (#442) — before the router, which
       # names it in `dispatch_namespaces.outbound`.

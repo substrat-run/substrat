@@ -192,7 +192,7 @@ export const notificationsManifest = moduleManifest.parse({
     { key: 'notifications:read', description: 'Read what became of every notification in the scope' },
     {
       key: 'notifications:send-digests',
-      description: "Send the digests that are due now — the digest schedule's key, held by the engine's system principal and never by a person",
+      description: "Send the digests that are due now — the digest schedule's key, held by the module's system principal and never by a person",
       // A person holding it could send the scope's due digests whenever they liked.
       holder: 'system',
     },

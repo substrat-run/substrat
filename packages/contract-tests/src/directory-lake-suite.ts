@@ -47,11 +47,15 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         expect(rows.some((r) => r.kind === 'setDirectoryLakeCapture')).toBe(true);
 
         const upTo = mine[0]!.seq!;
+        // A row the sink refused stays, whatever else the same acknowledgement clears.
+        await host.admin.ackDirectoryOutbox!(staff, upTo, 'test:refused', [upTo]);
+        expect((await queued(host, staff)).filter((r) => r.seq! <= upTo).map((r) => r.seq)).toEqual([upTo]);
         const acked = await host.admin.ackDirectoryOutbox!(staff, upTo, 'test:batch');
         expect(acked).toBeGreaterThanOrEqual(1);
         expect((await queued(host, staff)).filter((r) => r.seq! <= upTo)).toEqual([]);
-        const [receipt] = await host.admin.auditLog(staff, { action: 'drainDirectoryOutbox', actor: staff });
-        expect(receipt?.after).toMatchObject({ acked, upToSeq: upTo, ref: 'test:batch' });
+        const receipts = (await host.admin.auditLog(staff, { action: 'drainDirectoryOutbox', actor: staff })).map((r) => r.after);
+        expect(receipts).toContainEqual(expect.objectContaining({ acked, upToSeq: upTo, ref: 'test:batch' }));
+        expect(receipts).toContainEqual(expect.objectContaining({ upToSeq: upTo, ref: 'test:refused', kept: 1 }));
 
         expect((await host.admin.setDirectoryLakeCapture!(staff, [])).disabled).toEqual(['admin_log']);
         const after = await newTenant(host, staff);
@@ -78,6 +82,34 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         expect(await host.admin.auditLog(staff, { action: 'pruneDirectoryLake', actor: staff })).toEqual([]);
       } finally {
         await host.admin.setDirectoryLakeCapture!(staff, []);
+        await cleanup();
+      }
+    });
+
+    it('censuses exactly the rows a prune to the cut would delete, keyed as the lake keys them, with the prune\'s verdict', async () => {
+      // Read-only, so a cut just past this case's own row is safe in a shared directory.
+      const { host, cleanup } = await makeFixture();
+      const staff = platformActorId.parse(ulid());
+      try {
+        const t = await newTenant(host, staff);
+        const [created] = await host.admin.auditLog(staff, { tenantId: t, action: 'createTenant' });
+        const cut = new Date(Date.parse(created!.at) + 1).toISOString();
+        let found: { rowKey: string; at: string } | undefined;
+        let first: Awaited<ReturnType<NonNullable<typeof host.admin.directoryLakeCensus>>> | undefined;
+        for (let after = 0; ;) {
+          const page = await host.admin.directoryLakeCensus!(staff, 'admin_log', cut, after, 500);
+          first ??= page;
+          for (const r of page.rows) expect(r.at < cut).toBe(true);
+          found ??= page.rows.find((r) => r.rowKey === created!.id);
+          if (page.done || page.next === null) break;
+          after = page.next;
+        }
+        expect(found).toEqual({ rowKey: created!.id, at: created!.at });
+        expect(first!.verdict).toMatchObject({ dataset: 'admin_log', cut, capturing: false, refused: 'not-capturing' });
+        const [read] = await host.admin.accessLog(staff, { actor: staff, method: 'directoryLakeCensus' });
+        const params = typeof read?.params === 'string' ? JSON.parse(read.params) : read?.params;
+        expect(params).toEqual({ dataset: 'admin_log', until: cut, after: 0, limit: 500 });
+      } finally {
         await cleanup();
       }
     });

@@ -181,7 +181,7 @@ export async function connectionReachOfScope(
  * it is serving.
  */
 export const PROVEN_CALLER_REFUSAL =
-  "a scope's own connection is changed only by that scope: make this call from the vertical's worker, on the request it is serving";
+  "a scope's own connection is changed only by that scope: make this call from the app's worker, on the request it is serving";
 
 export async function relayConnectionUpsert(
   host: ScopeHost,
@@ -190,6 +190,12 @@ export async function relayConnectionUpsert(
   options: {
     probeCandidate?: ConnectionCandidateProbe;
     prepareCandidate?: ConnectionCandidatePreparer;
+    /**
+     * D-93 Q4: the half of `prepareCandidate` that asks the provider nothing, run in its place for an
+     * environment whose connector calls are answered from recordings: what the connector needs before its
+     * first call (a certificate's keypair). Absent, such a credential is stored as it was given.
+     */
+    prepareOffline?: ConnectionCandidatePreparer;
     /**
      * #3211: the providers whose connection is keyed on the account their probe names
      * ({@link ConnectionAccountFromProbe}). Absent, or false for a provider, keeps the account leg
@@ -265,7 +271,7 @@ export async function relayConnectionUpsert(
   // The vertical comes from THIS directory's record, never from the caller.
   const rec = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
   if (!rec?.vertical) {
-    throw new ConnectionRelayError('scope has no vertical bound', 404);
+    throw new ConnectionRelayError('scope has no app bound', 404);
   }
   // #2005: a connection is the TENANT's, keyed on (tenant, vertical, provider), so a preview
   // or a fork shares it with the install. Refused before the probe and the store, on every
@@ -308,7 +314,7 @@ export async function relayConnectionUpsert(
   let grants = input.grants;
   if (isVerticalConnectorProvider(input.provider)) {
     if (!options.declarationOf) {
-      throw new ConnectionRelayError(`'${input.provider}' is a vertical-defined provider, and this deployment is not configured to run one`, 503);
+      throw new ConnectionRelayError(`'${input.provider}' is a namespaced provider, and this deployment is not configured to run one`, 503);
     }
     const found = await options.declarationOf(input.provider, { tenantId: input.tenantId, vertical });
     if ('refused' in found) throw new ConnectionRelayError(found.refused, 409);
@@ -318,8 +324,12 @@ export async function relayConnectionUpsert(
     grants = found.declaration.grants;
   }
 
+  // D-93 Q4: an environment whose connector calls are answered from recordings sends nothing to the
+  // provider, the check of a new credential included, so the credential is stored unchecked and with no
+  // part the provider would have added. No call is ever made with it.
+  const recorded = owner !== null && reach === 'own' && (await host.admin.recordedConnector(actor, input.tenantId, owner, input.provider)) !== null;
   const probeOf = (candidate: Record<string, string>) =>
-    options.probeCandidate?.(input.provider, candidate, { tenantId: input.tenantId, vertical, scopeId: input.scopeId });
+    recorded ? undefined : options.probeCandidate?.(input.provider, candidate, { tenantId: input.tenantId, vertical, scopeId: input.scopeId });
   const refuseRefused = (probe: ConnectionProbe | undefined) => {
     if (probe && !probe.ok && probe.refused) {
       throw new ConnectionRelayError(probe.error ?? `${input.provider} refused these credentials`, 422, probe);
@@ -333,7 +343,7 @@ export async function relayConnectionUpsert(
   // provider's word, never the caller's: one the caller names must agree with it. A probe that cannot
   // say whose account this is stores nothing, unreachable included (#605's "store it unverified"
   // does not apply): without the account there is no telling a rotation from a new connection.
-  const keyed = options.accountFromProbe?.(input.provider) === true;
+  const keyed = !recorded && options.accountFromProbe?.(input.provider) === true;
   let probe: ConnectionProbe | undefined;
   let accountRef = input.externalAccountRef;
   if (keyed) {
@@ -378,6 +388,19 @@ export async function relayConnectionUpsert(
     ownerScopeId: owner,
   });
   let live = held.filter((c) => c.externalAccountRef === (accountRef ?? null));
+  // D-93 Q4: the provider is not asked whose account a recorded environment's credential is, so one that
+  // names none rotates the connection there is. A second, beside it and naming no account, would leave
+  // every read that names none with two.
+  if (recorded && accountRef === undefined && live.length === 0 && held.length > 0 && options.accountFromProbe?.(input.provider)) {
+    if (held.length > 1) {
+      throw new ConnectionRelayError(
+        `this environment holds ${held.length} live '${input.provider}' connections, and the provider is not asked which one this credential is for: name externalAccountRef to pick one`,
+        409,
+      );
+    }
+    live = held;
+    accountRef = held[0]!.externalAccountRef ?? undefined;
+  }
   // #3211: a connection made before its provider keyed on the probe holds no account, and is left
   // as it is: the upsert rotates it as it always did, and the provider's preparation, shown it as
   // `previous`, is what refuses a key for another account (Stripe's does). No account's connection
@@ -395,11 +418,11 @@ export async function relayConnectionUpsert(
   // probed is exactly what is stored.
   let secret = input.secret;
   let expiresAt: string | null | undefined = input.expiresAt;
-  const prepare = options.prepareCandidate?.(input.provider);
+  const prepare = (recorded ? options.prepareOffline : options.prepareCandidate)?.(input.provider);
   if (prepare) {
     const previous =
       live.length === 1
-        ? (await host.admin.openConnection(input.tenantId, vertical, input.provider, accountRef, owner ?? undefined))?.secret
+        ? (await host.admin.openConnection(input.tenantId, vertical, input.provider, accountRef, owner ?? undefined, recorded ? { recorded: true } : undefined))?.secret
         : undefined;
     const prepared = await prepare(input.secret, previous);
     secret = prepared.secret;
@@ -444,6 +467,7 @@ export async function relayConnectionUpsert(
     id = live[0]!.id;
     await host.admin.updateConnectionSecret(actor, id, secret, expiresAt, {
       rotatedBy: input.createdBy,
+      tenantId: input.tenantId,
     });
     created = false;
   } else {
@@ -451,7 +475,7 @@ export async function relayConnectionUpsert(
     // created before this caller started naming them — refusing beats rotating one
     // arbitrarily (the same law as `openConnection`'s multi-account throw).
     throw new ConnectionRelayError(
-      `tenant holds ${live.length} live '${input.provider}' connections for vertical '${vertical}' — name externalAccountRef to pick one`,
+      `tenant holds ${live.length} live '${input.provider}' connections for app '${vertical}' — name externalAccountRef to pick one`,
       409,
     );
   }
@@ -470,7 +494,7 @@ export async function relayConnectionUpsert(
   // reading "connected, not used yet", which is the same "a row exists" claim the probe was
   // added to replace. A refusal never reaches here (it threw above), and an unreachable
   // provider records nothing: unverified must not look like failed.
-  if (probe?.ok) await host.admin.recordConnectionUse(id, { ok: true });
+  if (probe?.ok) await host.admin.recordConnectionUse(id, { ok: true }, { tenantId: input.tenantId });
 
   try {
     options.onUpserted?.({ tenantId: input.tenantId, vertical, provider: input.provider, ownerScopeId: owner });

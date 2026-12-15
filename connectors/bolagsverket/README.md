@@ -93,7 +93,7 @@ runs every 15 minutes). There is no caching yet: every request is a call to Bola
 The package also ships a Worker entry, `src/script.ts`, that serves the same `runBolagsverketCall`
 behind the router, deployed by `wrangler.jsonc` into the dispatch namespace as
 `substrat-connector-bolagsverket`. The control plane sends the probes there only when
-`REMOTE_CONNECTORS` names `bolagsverket`, which no environment does; otherwise they run in the
+`REMOTE_CONNECTORS` names `bolagsverket`, which only the test environment does; otherwise they run in the
 control plane's process. The script is handed no door into a scope, so it serves the probes only,
 and the lookup dispatch runs in process wherever the probes do. It declares no binding: the
 credential and the configuration arrive in each call. The script observes its calls against where

@@ -30,32 +30,32 @@ single-scope today, and even that one scope never received Manyfold's schema.
   (`provisionManyfold` looping `input.sites`) lives only in the dev/seed harness. There is
   **no hosted flow to add a site.**
 - **The one scope is unmigrated.** The observed app scope has roles seeded but
-  `_substrat_migrations = 0` and no `manyfold_*` tables — the vertical's provision migrations
+  `_substrat_migrations = 0` and no `manyfold_*` tables — the app's provision migrations
   never applied to it (**"P2"**, addressed in M1).
 - **Listing scopes is a platform concern.** The control-plane directory already records every
   provisioned scope; `host.admin.listScopes({ tenantId, vertical })` reads them
-  ([`host.ts:219`](../../packages/adapter-cloudflare/src/host.ts)). No vertical cooperation is
+  ([`host.ts:219`](../../packages/adapter-cloudflare/src/host.ts)). No app cooperation is
   needed to *list* — only to read a scope's *data* (already `/internal/tables?scopeId=`).
-- **Sandbox-clean verticals have no upward channel.** `assertSandboxContract` refuses a
-  `CONTROL_PLANE` binding and service bindings by name; the vertical only *receives*
+- **Sandbox-clean apps have no upward channel.** `assertSandboxContract` refuses a
+  `CONTROL_PLANE` binding and service bindings by name; the app only *receives*
   `PLATFORM_SECRET`-authenticated calls (the `/internal/*` contract its generated entry mounts, [`worker.generated.ts`](../../demos/manyfold/src/worker.generated.ts)).
-  So a vertical **cannot itself provision a scope** — provisioning authority stays on the platform.
+  So an app **cannot itself provision a scope** — provisioning authority stays on the platform.
 
 ## Decisions locked
 
 1. **App scope = the default site (site #1).** Faithful to Manyfold's no-hub model; the app
    scope holds content from day one. The current empty scope is therefore a **bug to fix**
    (M1), not an intended hub.
-2. **Self-serve is VERTICAL-managed, via platform intents (pull).** Site creation lives inside
+2. **Self-serve is App-managed, via platform intents (pull).** Site creation lives inside
    Manyfold and is authorized by **Manyfold's own roles**, not the platform. (The earlier
    dashboard-handoff idea was wrong: the person who manages sites is a Manyfold admin, *not* the
    tenant's platform builder — they may have no dashboard account — and it would expose a platform
-   surface to vertical users.) Rather than have the vertical *call up* (which would open a hole in
+   surface to app users.) Rather than have the app *call up* (which would open a hole in
    the sandbox contract — a global secret, an outbound channel, egress), Manyfold **enqueues a
    platform intent in its own scope DO**; the platform pulls and executes it. The sandbox contract
    stays fully intact. This is a general platform primitive spec'd in
    [`platform-intents.md`](./platform-intents.md); M3 is its first consumer.
-3. **Site registry lives in the per-tenant AUTH/Identity DO.** The vertical's own site switcher
+3. **Site registry lives in the per-tenant AUTH/Identity DO.** The app's own site switcher
    is CP-less and cannot call `listScopes`; it reads its site list from the per-tenant DO that
    already exists and survives scope wipes (the door's `sites` option, [`door.ts`](../../demos/manyfold/src/door.ts)),
    populated on each `/internal/provision`.
@@ -98,14 +98,14 @@ and it comes up with Manyfold's schema.
 - **Relay calls from a selected scope (#2803).** The router dispatches the hostname's scope, so
   that is the relay's proven caller even when `x-scope`/`x-site` selected a sibling. A relay body
   naming a scope other than the caller's own is admitted when that scope is in the caller's
-  tenant, active in the directory, and runs the caller's vertical — the rule
-  `archiveScopeHandler` applies, and one the vertical could already reach through the switcher.
-  Another tenant's scope, another vertical's, or an archived one is refused
+  tenant, active in the directory, and runs the caller's app — the rule
+  `archiveScopeHandler` applies, and one the app could already reach through the switcher.
+  Another tenant's scope, another app's, or an archived one is refused
   ([`relay-caller.ts`](../../apps/control-plane/src/relay-caller.ts)).
 
 **Exit:** the app's own UI lists and switches between real sites.
 
-### M3 — Vertical-managed "New site" via a platform intent — #358
+### M3 — App-managed "New site" via a platform intent — #358
 
 Manyfold creates its own sites, authorized by its own roles, **without any upward call** — it
 enqueues a `provision-sibling` platform intent in its own scope DO and the platform pulls it.
@@ -123,7 +123,7 @@ the router kick, the sweep backstop, and the authorization/isolation model) is s
    calls back into `/internal/provision` and records the new site in the **M2 registry**.
 4. The UI polls `/api/sites`; the new site appears in seconds (router kick) and it switches to it.
 
-**Why this is safe and needs no sandbox change:** the vertical stays purely inbound (it writes
+**Why this is safe and needs no sandbox change:** the app stays purely inbound (it writes
 to its own DO + sets a response header — both already allowed), so the sandbox contract is
 untouched. Authorization is Manyfold's own role; isolation is inherent (the platform executes an
 intent that physically lives in one tenant's DO, so it can only ever provision under that tenant);
@@ -148,22 +148,22 @@ Now that an app can have >1 scope, make the Data tab honest:
 
 ## Explicit non-goals (what this does NOT standardize)
 
-- **No vertical→platform channel at all.** M3 adds *no* outbound capability: the vertical enqueues
+- **No app→platform channel at all.** M3 adds *no* outbound capability: the app enqueues
   a platform intent in its own DO and the platform pulls it ([`platform-intents.md`](./platform-intents.md)).
   The sandbox contract is untouched — no injected URL, no egress hole, no secret-as-identity.
-- **No `/internal/scopes` verb / no per-vertical scope registry for the dashboard.** The Data-tab
+- **No `/internal/scopes` verb / no per-app scope registry for the dashboard.** The Data-tab
   list is a control-plane directory read.
-- **No user-facing routing convention imposed on verticals.** How a vertical maps a request to a
+- **No user-facing routing convention imposed on apps.** How an app maps a request to a
   scope (`x-scope`, hostnames) stays its own concern.
 - **No scope-topology standard.** The switcher renders a flat list; hierarchy is out of scope.
 
 ## Open questions
 
 - **Identity handoff details (M3):** confirm the installing owner reliably holds a builder
-  session on `app.substrat.net` when clicking through from the vertical origin; cross-origin
+  session on `app.substrat.net` when clicking through from the app origin; cross-origin
   cookie/domain specifics (`substrat:auth.cookieDomain`) need a concrete redirect design.
 - **Scale:** `listScopes`/`GET /api/sites` return all of a tenant's scopes. Fine at tens; a
-  vertical with thousands of scopes per tenant needs paging/search — note, don't build yet.
+  app with thousands of scopes per tenant needs paging/search — note, don't build yet.
 - **Quota policy:** is there a per-plan site cap to enforce in M1, or is site count unmetered for
   now? Needs a product call before wiring the gate.
 

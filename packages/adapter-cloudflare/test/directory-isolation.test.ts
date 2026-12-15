@@ -16,9 +16,10 @@ import { warmControlPlane } from './do-warmup.js';
 // MIRROR_CONTROL_PLANE (K-68 step 3b) is the one with the dual-write on; no scope reads it either.
 // BACKFILL_CONTROL_PLANE (step 3c) has the dual-write and the backfill on; no scope reads it.
 // LISTED_CONTROL_PLANE (#3466) is the directory behind its listed RPC surface; no scope reads it.
+// REGISTRY_CUTOVER_CONTROL_PLANE (step 3e) is the backfill directory with the registry deciding each flip; no scope reads it.
 const DIRECTORIES = [
   'CONTROL_PLANE', 'SCHED_CONTROL_PLANE', 'SWEEP_CONTROL_PLANE', 'VE_CONTROL_PLANE', 'PC_CONTROL_PLANE', 'ROUTES_CONTROL_PLANE', 'MIRROR_CONTROL_PLANE',
-  'BACKFILL_CONTROL_PLANE', 'RELAY_CONTROL_PLANE', 'LISTED_CONTROL_PLANE',
+  'BACKFILL_CONTROL_PLANE', 'RELAY_CONTROL_PLANE', 'LISTED_CONTROL_PLANE', 'REGISTRY_CUTOVER_CONTROL_PLANE',
 ] as const;
 type Directory = (typeof DIRECTORIES)[number];
 
@@ -61,6 +62,8 @@ const SHARED_SCOPES = [
   'METERED_SCOPE',
   'NARROWED_PEER_SCOPE',
   'OWN_PARENT_SCOPE',
+  // K-69: scopes whose ordinary schedules run from their own alarm (cadence-due.test.ts) — CP-less as well.
+  'CADENCE_DUE_SCOPE',
   // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.
   'PURGE_DUE_SCOPE',
   'REMOVED_PEER_SCOPE',
@@ -71,6 +74,8 @@ const SHARED_SCOPES = [
   'SHADOW_BROKER_SCOPE',
   // #3704: scopes whose version the test moves, handing off to that same broker (broker-shadow.test.ts) — the worker's own directory.
   'SHADOW_WAKE_SCOPE',
+  // #4361 row 6: scopes with the signal socket on (read-signals.test.ts) — the worker's own directory.
+  'SIGNALS_SCOPE',
   'SPINE_DROP_SCOPE',
   'SPINE_PARENT_SCOPE',
   'SPINE_SHADOW_SCOPE',

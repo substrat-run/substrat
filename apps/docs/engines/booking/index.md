@@ -1,9 +1,9 @@
-# Booking engine
+# Booking module
 
 `@substrat-run/engine-booking` — reservations as **allocation against capacity over an
 interval**. A resource is held for a span of time, and concurrent allocations may never
 exceed that resource's capacity. It deliberately knows nothing about timezones, pricing,
-opening hours, or who is allowed to book — all of which are the vertical's.
+opening hours, or who is allowed to book — all of which are the app's.
 
 ## At a glance
 
@@ -15,7 +15,7 @@ opening hours, or who is allowed to book — all of which are the vertical's.
 | **Emits** | 12 events, `booking.held` → `booking.completed` ([events](./events)) |
 | **Consumes** | nothing — it is a source, not a sink |
 | **Permissions** | 8 (`booking:create` · `read` · `hold` · `confirm` · `cancel` · `move` · `complete` · `manage-resources`) |
-| **Status** | product seed (0.x) — surfaces change until the first vertical ships |
+| **Status** | product seed (0.x) — surfaces change until the first app ships |
 
 ## What it owns
 
@@ -36,7 +36,7 @@ opening hours, or who is allowed to book — all of which are the vertical's.
 
 ### The property worth understanding
 
-**There is no locking code in this engine, and none is needed.** The allocation check is a
+**There is no locking code in this module, and none is needed.** The allocation check is a
 plain read-then-write. It is correct because a scope is a single Durable Object — one
 serialization domain, one writer — so the read and the write that follows it never
 interleave with another transaction.
@@ -49,8 +49,8 @@ database.
 
 ## What it will not do
 
-- **Timezones and calendar arithmetic.** The engine takes and compares absolute instants.
-  "Every Tuesday at 19:00", opening hours, DST — all vertical. See
+- **Timezones and calendar arithmetic.** The module takes and compares absolute instants.
+  "Every Tuesday at 19:00", opening hours, DST — all app. See
   [composing](./composing).
 - **Pricing.** It never learns what a slot costs. Duration is an input, not a multiplier.
 - **Policy of any kind** — cancellation windows, who may book, skill bands, membership. It

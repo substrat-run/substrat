@@ -10,7 +10,7 @@
  * the caller's tenant (§5), so a builder never types their own prefix. Auth is the same
  * tenant-scoped push token CI already carries.
  */
-import { oidcCallbackUrl, type AppEnvironmentView, type PreviewAuth } from '@substrat-run/contracts';
+import { oidcCallbackUrl, type AppEnvironmentView, type ConnectorRecording, type EnvironmentEffects, type PeerRecording, type PreviewAuth } from '@substrat-run/contracts';
 import { ControlPlaneUsageError, type ControlPlaneBuilderClient } from '@substrat-run/control-plane-client';
 import { parseJsonBody } from './http.js';
 import { planeFor } from './plane.js';
@@ -468,6 +468,20 @@ export async function defineEnvironment(opts: {
 }
 
 /**
+ * What `environment rm` answers. With `deleteData`, D-83 (#3530): the environment's own script, once
+ * its data is gone, is deleted (`scriptDeleted`) or kept with the reason (`scriptKept`).
+ */
+export interface RemovedEnvironment {
+  removed: boolean;
+  deleted?: string | null;
+  storageStranded?: boolean;
+  scriptDeleted?: string;
+  scriptKept?: string;
+  /** D-83 with K-65: the scripts a listed app's environment left for a newer major. */
+  earlierScripts?: { deleted: string[]; kept: string[] };
+}
+
+/**
  * Take the name off. The preview stays; `substrat preview delete` reaps it after. #3530 step 4:
  * `deleteData` reaps the preview first, wherever its data is, and then takes the name off: the only
  * way to remove an environment that serves from a script of its own.
@@ -478,8 +492,8 @@ export async function removeEnvironment(opts: {
   slug: string;
   name: string;
   deleteData?: boolean;
-}): Promise<{ removed: boolean; deleted?: string | null; storageStranded?: boolean }> {
-  return request<{ removed: boolean; deleted?: string | null; storageStranded?: boolean }>(
+}): Promise<RemovedEnvironment> {
+  return request<RemovedEnvironment>(
     'environment rm failed',
     previewPlane(opts),
     `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}${opts.deleteData ? '?deleteData=true' : ''}`,
@@ -545,6 +559,7 @@ async function explainEnvironmentRefusal(
 /**
  * Give the environment connections of its own, or take that back (#3530 step 6). With
  * `own-connections` its scope may make, bind and use connections it owns, never the tenant's; with
+ * `recorded-connections` the same, each call answered from its recording and none sent (D-93 Q4); with
  * `none` it is inert again, as every preview is.
  */
 export async function setEnvironmentEffects(opts: {
@@ -552,13 +567,115 @@ export async function setEnvironmentEffects(opts: {
   header: Record<string, string>;
   slug: string;
   name: string;
-  effects: 'none' | 'own-connections';
+  effects: EnvironmentEffects;
 }): Promise<{ name: string; effects: string; changed: boolean; before: string }> {
   return request<{ name: string; effects: string; changed: boolean; before: string }>(
     'environment effects failed',
     previewPlane(opts),
     `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/effects`,
     { method: 'PUT', body: JSON.stringify({ effects: opts.effects }) },
+    { retry: 'idempotent' },
+  );
+}
+
+/**
+ * Give the environment a scrubbed recording to answer its calls to `target` from while that app has
+ * no environment of its name, or take it away with `null` (D-83, #3530).
+ */
+export async function setEnvironmentPeerRecording(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  target: string;
+  recording: PeerRecording | null;
+}): Promise<{ name: string; target: string; recorded: boolean; changed: boolean }> {
+  // The target may be `<tenant>/<app>`: its slash stays a path separator, which the route takes whole.
+  const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/peer-recordings/` +
+    opts.target.split('/').map(encodeURIComponent).join('/');
+  return request<{ name: string; target: string; recorded: boolean; changed: boolean }>(
+    'environment record failed',
+    previewPlane(opts),
+    path,
+    opts.recording === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ recording: opts.recording }) },
+    { retry: 'idempotent' },
+  );
+}
+
+/** Keep a scrubbed recording of the connector `provider` for the environment, or take it away with `null` (D-93 Q3). */
+export async function setEnvironmentConnectorRecording(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  provider: string;
+  recording: ConnectorRecording | null;
+}): Promise<{ name: string; provider: string; recorded: boolean; changed: boolean }> {
+  return request<{ name: string; provider: string; recorded: boolean; changed: boolean }>(
+    'environment connector-recording failed',
+    previewPlane(opts),
+    `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/connector-recordings/${encodeURIComponent(opts.provider)}`,
+    opts.recording === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ recording: opts.recording }) },
+    { retry: 'idempotent' },
+  );
+}
+
+/**
+ * Pair the environment's calls to `target` with `target`'s environment `pair`, whatever its name, or by
+ * name again with `null` (D-83, #3530). Making one is refused by a control plane not switched to.
+ */
+export async function setEnvironmentPeerPair(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  target: string;
+  pair: string | null;
+}): Promise<{ name: string; target: string; pair: string | null; changed: boolean; before: string | null }> {
+  // The target may be `<tenant>/<app>`: its slash stays a path separator, which the route takes whole.
+  const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/peer-pairs/` +
+    opts.target.split('/').map(encodeURIComponent).join('/');
+  return request<{ name: string; target: string; pair: string | null; changed: boolean; before: string | null }>(
+    'environment pair failed',
+    previewPlane(opts),
+    path,
+    opts.pair === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ environment: opts.pair }) },
+    { retry: 'idempotent' },
+  );
+}
+
+/** What the plane answered a setting's write: `secret` when the key is held sealed, and never its value. */
+export interface EnvironmentSettingResult {
+  name: string;
+  key: string;
+  set: boolean;
+  changed: boolean;
+  secret?: boolean;
+  delivered?: boolean;
+  note?: string;
+}
+
+/**
+ * Give the environment its own value for a setting the app declares, or stop delivering it with `null`
+ * (D-83, #3530). Refused for a key the version it serves does not declare, or declares a model choice. A
+ * key it declares secret is sealed before it is stored, and refused when `typed` says the value was
+ * written on the command line. `delivered` says whether the running environment took it now; held either way.
+ */
+export async function setEnvironmentSetting(opts: {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+  slug: string;
+  name: string;
+  key: string;
+  value: string | null;
+  typed?: boolean;
+}): Promise<EnvironmentSettingResult> {
+  const path = `/verticals/${encodeURIComponent(opts.slug)}/environments/${encodeURIComponent(opts.name)}/settings/${encodeURIComponent(opts.key)}`;
+  return request<EnvironmentSettingResult>(
+    'environment setting failed',
+    previewPlane(opts),
+    path,
+    opts.value === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ value: opts.value, ...(opts.typed ? { secret: false } : {}) }) },
     { retry: 'idempotent' },
   );
 }
@@ -574,7 +691,12 @@ export function formatEnvironments(rows: AppEnvironmentView[]): string {
           ? `production · ${r.scopeIds.length} install${r.scopeIds.length === 1 ? '' : 's'}`
           : r.scopeIds.length === 0
             ? '(its preview is being replaced)'
-            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : ''}`,
+            : `${r.hostname ?? '(no url)'}  ${r.versionId ?? '?'}${r.serving ? '  own script' : ''}${r.effects === 'own-connections' ? '  own connections' : r.effects === 'recorded-connections' ? '  recorded connections' : ''}` +
+              `${r.peerRecordings?.length ? `  recorded: ${r.peerRecordings.join(', ')}` : ''}` +
+              `${r.connectorRecordings?.length ? `  connector recordings: ${r.connectorRecordings.join(', ')}` : ''}` +
+              `${r.peerPairs && Object.keys(r.peerPairs).length ? `  paired: ${Object.entries(r.peerPairs).map(([app, env]) => `${app}→${env}`).join(', ')}` : ''}` +
+              `${r.settings && Object.keys(r.settings).length ? `  settings: ${Object.keys(r.settings).join(', ')}` : ''}` +
+              `${r.secrets?.length ? `  secrets: ${r.secrets.join(', ')}` : ''}`,
       ].join('  '),
     )
     .join('\n');

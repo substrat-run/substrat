@@ -25,7 +25,7 @@ bindings), [kernel-design.md](./kernel-design.md) (the scope-host contract, both
 
 ## 1. Problem
 
-We can ship a new version of a vertical, but the only way to see it run is to promote it onto
+We can ship a new version of an app, but the only way to see it run is to promote it onto
 a live tenant scope — against that tenant's real, forward-only data. There's no "run version
 B against a copy of prod and see what happens," which is exactly what you want before a
 promotion whose **migrations** changed. Neon/PlanetScale/Vercel all offer a shape of this;
@@ -185,7 +185,7 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   indexed), so a large source is expensive long before it is refused.
   - **A sample** (`sample: n`, `substrat preview create --sample n`) is read by the source itself,
     in SQL, as a filter on the pages and change batches it already serves
-    (`packages/kernel/src/dump-sample.ts`). Each table of the vertical's and its engines' keeps its
+    (`packages/kernel/src/dump-sample.ts`). Each table of the app's and its published modules' keeps its
     newest `n` rows by rowid, among those whose declared parents (`pragma_foreign_key_list`) it
     keeps: parents are planned first, so children follow them. The first page fixes each table's
     floor (the rowid its newest `n` start at) and echoes the plan; every later page and change
@@ -223,7 +223,10 @@ Append-only `SqlMigration[]`, never edited. That is what makes the snapshot mode
 Consequence: you keep an old version runnable by **snapshotting the data from when that
 version was live**, not by pointing old code at current prod data. Rollback strategy becomes
 **fork-before-you-promote**: snapshot right before binding version N, so a bad N leaves a live
-v(N-1) instance at its correct frontier to fall back to. `migration_digest` is already the
+v(N-1) instance at its correct frontier to fall back to. A promote does this by itself
+([K-79](../decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md)):
+it copies each owned install before the new code is served, into the platform's backup store, or as a fork
+where the data may not go there. `migration_digest` is already the
 tracked quantity — `promoteVersion` refuses a migration change unless acknowledged — so the
 system already knows when a pairing crosses a migration boundary.
 
@@ -267,8 +270,27 @@ script is not on it). The scope is still a preview, so it still causes no outbou
 no end of an edge. Its route runs the version it is bound to, which is what its script was last
 served. A `--refresh` is refused, since it would fork afresh beside the script; the name comes off
 only with the data (an archived preview keeps its data, so it counts) (`environment rm test --delete-data`, which reaps the preview through every
-script that holds it). The script stays in the namespace, empty, as every per-version script does:
-nothing deletes a script today.
+script that holds it). The environment's own script is then deleted from the namespace (D-83, owner
+decision 2026-12-06), with its Durable Object classes and their storage, and only when
+`environmentScriptDeleteRefusal` finds nothing on it still wanted: the name has the shape only an
+environment's script has (`<stem>_e<ulid>`, never production's stable script, a major's or a version's
+archive script), no scope of the app in the tenant other than `reaped` is served from it, no copy-ledger
+entry other than `done` names it, and the reap stranded nothing. A scope or a copy that would keep it
+refuses the whole call before anything is reaped; stranded storage keeps the script and is reported
+(`scriptKept`). It all runs under the environment's serve lease, and the script goes before the name, so
+a delete that fails is finished by the same call retried. Per-version archive scripts are never deleted:
+they are the bundle store every later serve reads from.
+
+A **listed** app's environment has a script per major, as production does under K-65 (owner decision
+2026-12-06). A serve whose version is a newer semver major than the one the environment's script runs
+uploads it onto a fresh script of the environment's own (`<stem>_e<ulid>`, with its full class set) and
+moves the scope there once, data-first. Before the flip it takes a rollback snapshot on the script it
+leaves, kept as long as a pre-promote snapshot, and the record keeps that script as an earlier major
+(`earlier_majors` on `app_environments`). The snapshot and the move's copy hold the script, so the guard
+keeps it; at the environment's first serve after both are gone, it is deleted and the record forgets it.
+`environment rm --delete-data` refuses while a rollback point is live, rather than leave a script nothing
+names. A serve cut short between the record and the move finishes the move at the next serve. A private
+app's environment serves every version on its one script, as its production does.
 
 A serve onto an environment's own script is judged by the two checkpoints against what **that
 environment** serves (#3638, D-83): its own script's version, or, on its first serve, the version
@@ -308,8 +330,8 @@ own (`all`), the active, pinned preview a named environment resolves to reaches 
 own scope owns once that environment was given them (`own`), and every other scope reaches none.
 So with the choice made, the environment's scope may store a credential as its own (the upsert
 relay with `owner: 'scope'`, or a consent round asked for as its own), bind it to itself, list,
-poll and charge through it, and have a vertical-defined connector's routed event sent through it;
-the sweep polls it. A first-party connector's routed dispatch goes through it only where the
+poll and charge through it, and have a namespaced connector's routed event sent through it;
+the sweep polls it. A platform connector's routed dispatch goes through it only where the
 provider's registration declares a dispatch held to the scope's own connection (`ownDispatch`, the
 drain handing it `connections: 'own'`). WooCommerce's write-back is the one that does: it writes
 only through a store connection the environment's scope owns and binds, and refuses a request that
@@ -321,12 +343,15 @@ seals its parties' addresses to its own account's key in place of the tenant's (
 on the pure host's `sealToConnection` and on every projection a hosted scope is handed), the dispatch
 opens that account alone (`ctx.connection(provider, { own: true })`), and the sweep and callback read
 signatures back through it into that scope while the choice stands. One with no Scrive account of its
-own seals to the tenant's key as before and its delivery waits, opening no other. On a hosted vertical
+own seals to the tenant's key as before and its delivery waits, opening no other. On a hosted app
 a scope seals only to the keys a reconcile projects into it, and the sweep reconciles installs alone, so
 an environment's scope is handed its own account's key by a reconcile of that scope. With the control
 plane's `ENVIRONMENT_OWN_CONNECTION_RECONCILE` on, that reconcile runs as soon as the account is stored,
-through the vertical's relay or a consent round (`reconcileEnvironmentOwnScope`): for that one scope, only
+through the app's relay or a consent round (`reconcileEnvironmentOwnScope`): for that one scope, only
 while its reach is `own`, carrying what the provision route carries, and writing no provision receipt.
+An environment's script holds no owner record, because nothing installed the app there. So both
+reconciles name the scope as an environment's, and its deployment seats it ownerless with its own
+sealing keys where an install without a record is refused; no owner is made up or copied.
 The tenant's connections and an install's are never reconciled by it. With it off, the default, the
 reconcile is `substrat scope provision`. Microsoft 365's channel-file writes are the third:
 a Microsoft 365 connection is likewise an environment's own alone (`environmentOwned`), stored for the
@@ -347,7 +372,7 @@ else (`environmentRelayMail`): only while its reach is `own`, only with a `from`
 egress worker proved came from that environment's own scope. The relay's sibling rule (#2803) admits no
 environment's mail, and neither does the platform credential alone; admitted, the relay sends through a
 connection its scope owns, never the tenant's. Off, the relay refuses the environment as it refuses every
-scope but an install, and reads nothing more for it. Bolagsverket's organisation lookups are the fourth, and with them every first-party connector
+scope but an install, and reads nothing more for it. Bolagsverket's organisation lookups are the fourth, and with them every platform connector
 that dispatches has a dispatch held to the scope's own connection: a Bolagsverket connection is an
 environment's own alone (`environmentOwned`), stored for the environment's scope and refused an
 install's; the scope binds it through the binding relay under an on-request landing its running
@@ -356,10 +381,10 @@ connection alone, reads the binding it holds for the scope, and lands the answer
 that scope. It never reaches the tenant's connections, which are production's: a tenant
 upsert, a tenant consent round and the choice among the tenant's connections are refused, a routed
 event with no own connection bound is settled refused instead of falling back to the tenant's, and
-a vertical-defined connector's call into the environment resolves only through a connection its
+a namespaced connector's call into the environment resolves only through a connection its
 scope owns. Everything else stays inert: mail (unless `ENVIRONMENT_OWN_MAIL` lets its own through,
 above), a peer call to anything but the environment's
-pair (below), a first-party connector's routed
+pair (below), a platform connector's routed
 dispatch wired without its own-connection half (the drain settles its event refused), schedules,
 the egress of the app's own code, and the other intents. Taking the choice back (`… effects test none`), taking the name off or archiving the
 preview makes it inert again at once: its connections stay, bound, and no door and no sweep reaches
@@ -377,11 +402,36 @@ platform. The router dispatches it as a scope that is no install (`primary: fals
 pair does in turn causes no outside effects, on its environment's own script under the version that
 script runs, never production's policy. Nothing but production calls production: a target app with
 no environment of that name answers nothing (`404`, naming the environment and the command that
-gives the call a pair), and production's install is never answered in its place. "Answered from
-recorded calls" (one-model §7.10) is not built. A preview no environment names, a fork, a snapshot,
-and an environment's scope that is suspended, archived or expiring still call nothing. Not built
-either: a pairing between two environments of different names, the relay between two environments'
-brokers (refused as before), and cross-app events. The queued leg of a peer call (`peer-invoke`) reaches
+gives the call a pair), and production's install is never answered in its place. Behind a router
+switch that is off by default (`ENVIRONMENT_RECORDED_PEER_CALLS`), such a call is answered from
+recorded calls instead (one-model §7.10): a person gives the environment a scrubbed recording of the
+target app's answers (`substrat environment record <name> <app> <file>`, kept in `app_environments.
+peer_recordings` and audited without its content), the directory hands it to a router that asks
+(`environmentPeerRecordingIn`, only beside `not-installed` for a named environment's caller), and the
+router answers a call whose operation and input match an entry exactly, dispatching nothing (an
+input's redacted values are kept as digests of the originals, so two inputs that differed never share
+an answer).
+Anything else, a call made for a person included, is refused as before. A person may instead pair an
+environment with an environment of **another** name of the target app (`substrat environment pair
+<name> <app> <env>`, kept per target app in `app_environments.peer_pairs`, audited): the same kernel rule
+then looks for that environment in place of the one of its own name, on every path that resolves a peer
+(both adapters, the hosted directory, the queued leg), and never falls back to the same-named one or to
+production; `prod` is refused as a pair. Making a pairing is off unless the control plane is switched to
+(`ENVIRONMENT_PAIRED_PEER_CALLS`, the API's `environmentPeerPairs`), and taking one away never is. A
+preview no environment names, a fork, a snapshot, and an environment's scope that is suspended, archived
+or expiring still call nothing. The relay between two environments' brokers (K-74) is carried behind
+a router switch that is off by default (`ENVIRONMENT_BROKER_RELAY`): on, a named environment's broker
+relays to its pair's broker, resolved by the same rule, dispatched as no install, with the pair's
+environment named on the envelope (`relayEnvelope.target.environment`) so the receiving relay door hands
+it to that environment's broker; off, it is refused as before. A scope supervisor refuses a relay naming
+an environment, and the local relay router reaches none. Cross-app events go per environment behind
+the same switch: the directory answers a named environment's broker which apps subscribe to a type it
+exports, with the apps whose pair of that environment runs a version that imports it, never a production
+install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. An
+environment's scope hands an event to the relay only where the control plane's switch of the same name is on too,
+beside `DELIVERY_BROKER_RELAY`, and only an environment given connections of its own has a broker. The
+sending side is the supervisor transport, which the router admits only for its first-party app list (#3491); #1705's sweep, which the
+broker replaces, still pulls exported events between installs alone. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
 on, the drain lets a named environment's `peer-invoke` through to its handler, which resolves the pair
 by the same rule and has the router place it (`PeerCalls.invoke`, the one dispatcher that marks the
@@ -397,9 +447,9 @@ whose per-app serving entry holds production's policy.
 
 The four cardinalities are independent:
 
-- **Vertical** (code) — one deployed `ScopeDO` *class* per version. Shared.
+- **App** (code) — one deployed `ScopeDO` *class* per version. Shared.
 - **Scope** (instance) — one DO + one SQLite each; the isolation boundary (D-30). Many per
-  vertical: one per tenant, plus previews/archives.
+  app: one per tenant, plus previews/archives.
 - **DO + database** — 1:1 with scope, always.
 - **URL** — many per scope (surfaces, custom domains, preview/archive URLs).
 
@@ -424,12 +474,12 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
   | Door | What a non-primary scope gets |
   |---|---|
   | The platform-intent drain | Each intent is settled `failed`, attributed to the platform, with `INERT_SCOPE_REASON`, and no handler runs: connector deliveries, provision-sibling, archive-scope, provision-tenant, set-entitlements, peer-invoke (a named environment's, while `ENVIRONMENT_QUEUED_PEER_CALLS` is on, reaches its pair through the router instead, see above). The drain decides from the scope's kind and lineage itself, and lands no ops-failure row for it. |
-  | Executors and connectors in process (both adapters; the emitting call's tail and `drainDue`) | Each delivery is journaled terminal with the same reason (`ExecutorDrainReport.inert`), and no handler runs. A host with a directory asks it. A CP-less hosted vertical has none, so it asks the scope's own storage: every copy is loaded as a restore, and the platform flags each restore onto a scope its directory says is not primary, a preview's (a clean-room preview's restore of nothing included) and a snapshot's too. The store records that classification (`_substrat_copy_origin.is_copy`, #2009). It is apart from #1686's copied-events mark: a load into another scope id moves the mark and classifies nothing, so one install's backup restored onto another install is still an install there, whose own effects run while the work it copied never does. A row written before #2009 held both facts at once and still reads as a copy. A copy made before every copy carried that row holds none, so the control plane marks it: every carry onto a scope its directory says is not primary asks the vertical to stamp the row (preview reuse is such a carry), and `POST /scopes/mark-copies` (staff only, paged, resumable, admin-logged as `markScopeCopy`, with a dry run; `pnpm scopes:mark-copies` walks it) stamps the rest, suspended and archived ones included. Activate, unsuspend and unarchive stamp a copy before it comes back to life, and refuse when a hosted copy's marker cannot be written. A hosted copy whose deployment does not resolve is failed work; a co-located one is skipped, since its host reads the directory. Every marker request carries the directory's classification of the scope, and the vertical refuses to mark one classified primary. A mistaken mark on an install is cleared, one scope at a time, by `POST /tenants/:t/scopes/:s/clear-copy-mark` (staff only, logged as `clearScopeCopyMark`). That is refused for a scope the directory calls a copy. It clears the classification only and keeps the copied-events mark, so it also corrects an install restored from another scope's backup before #2009, and that backup's work still never runs there. A CP-less host's connectors are routed onto the intent drain above in any case. |
-  | The vertical egress worker | Every third-party subrequest is refused 403, even to a host the version declares and even on an unenforced pre-#303 manifest. Model calls to a third-party provider are such subrequests. Another app on the platform answers only reads (GET, HEAD, OPTIONS); a write to it is refused the same way. The copy's own addresses (every hostname of its scope: its other surfaces and its custom domains) are treated as the primary would treat them: platform-base loopback is allowed without a declaration, and an external custom domain still requires one. The relay still answers. Everything a copy is allowed leaves with `redirect: 'manual'`: a redirect the egress worker followed would be its own, unpoliced subrequest, so the 3xx goes back to the copy's code, and its next request meets the rule again. Another app's custom domain is outside the platform's base domains, and egress cannot tell it from a third party without a lookup, so a copy's request there is refused like a third party's, reads included: the conservative side of the rule. The directory's route read decides `primary` and lists the scope's active hostnames (at most `ROUTE_SCOPE_HOSTNAMES_MAX`, read through `hostnames_scope`), and the router carries both, with the dispatched hostname, on the dispatch. A router that predates the field sends none, which passes as before: fail-open for that skew window only. |
+  | Executors and connectors in process (both adapters; the emitting call's tail and `drainDue`) | Each delivery is journaled terminal with the same reason (`ExecutorDrainReport.inert`), and no handler runs. A host with a directory asks it. A CP-less hosted app has none, so it asks the scope's own storage: every copy is loaded as a restore, and the platform flags each restore onto a scope its directory says is not primary, a preview's (a clean-room preview's restore of nothing included) and a snapshot's too. The store records that classification (`_substrat_copy_origin.is_copy`, #2009). It is apart from #1686's copied-events mark: a load into another scope id moves the mark and classifies nothing, so one install's backup restored onto another install is still an install there, whose own effects run while the work it copied never does. A row written before #2009 held both facts at once and still reads as a copy. A copy made before every copy carried that row holds none, so the control plane marks it: every carry onto a scope its directory says is not primary asks the app to stamp the row (preview reuse is such a carry), and `POST /scopes/mark-copies` (staff only, paged, resumable, admin-logged as `markScopeCopy`, with a dry run; `pnpm scopes:mark-copies` walks it) stamps the rest, suspended and archived ones included. Activate, unsuspend and unarchive stamp a copy before it comes back to life, and refuse when a hosted copy's marker cannot be written. A hosted copy whose deployment does not resolve is failed work; a co-located one is skipped, since its host reads the directory. Every marker request carries the directory's classification of the scope, and the app refuses to mark one classified primary. A mistaken mark on an install is cleared, one scope at a time, by `POST /tenants/:t/scopes/:s/clear-copy-mark` (staff only, logged as `clearScopeCopyMark`). That is refused for a scope the directory calls a copy. It clears the classification only and keeps the copied-events mark, so it also corrects an install restored from another scope's backup before #2009, and that backup's work still never runs there. A CP-less host's connectors are routed onto the intent drain above in any case. |
+  | The app egress worker | Every third-party subrequest is refused 403, even to a host the version declares and even on an unenforced pre-#303 manifest. Model calls to a third-party provider are such subrequests. Another app on the platform answers only reads (GET, HEAD, OPTIONS); a write to it is refused the same way. The copy's own addresses (every hostname of its scope: its other surfaces and its custom domains) are treated as the primary would treat them: platform-base loopback is allowed without a declaration, and an external custom domain still requires one. The relay still answers. Everything a copy is allowed leaves with `redirect: 'manual'`: a redirect the egress worker followed would be its own, unpoliced subrequest, so the 3xx goes back to the copy's code, and its next request meets the rule again. Another app's custom domain is outside the platform's base domains, and egress cannot tell it from a third party without a lookup, so a copy's request there is refused like a third party's, reads included: the conservative side of the rule. The directory's route read decides `primary` and lists the scope's active hostnames (at most `ROUTE_SCOPE_HOSTNAMES_MAX`, read through `hostnames_scope`), and the router carries both, with the dispatched hostname, on the dispatch. A router that predates the field sends none, which passes as before: fail-open for that skew window only. |
   | The email relay, the connection relay, connect-url | Refused 403 at entry: nothing is sent, no credential is written or rotated, no consent URL is minted. A consent round's callback stores through the same connection relay, so it is refused at write time, however old the round. |
-  | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less vertical's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
-  | Peer calls, cross-vertical producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
-  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a vertical-defined connector's routed event, WooCommerce's routed write-back, Scrive's signing requests, Microsoft 365's channel-file writes and Bolagsverket's organisation lookups (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). With the control plane's `ENVIRONMENT_OWN_MAIL` on, so does its mail, queued (`send-email`) or through the synchronous email relay on a call proven to come from its own scope, through a mail connection its scope owns and never as the platform. Every other door above still treats it as inert. |
+  | Recurring schedules and freshness checks | Never run: the sweep filters on `isPrimaryScope` (lineage alone used to let a clean-room preview through). A CP-less app's own sweeper never learns a non-primary scope, because its roster is filled only by `/internal/provision` and `/internal/reconcile`, which the platform calls for installs (a preview is materialized by a restore). |
+  | Peer calls, cross-app producer kicks, the provision reconcile, serving and upgrades | Primary-only already, by the same predicate. |
+  | A named environment given connections of its own (#3530 step 6) | The one exception, made by a person per environment: the connection doors, the connector sweep, a namespaced connector's routed event, WooCommerce's routed write-back, Scrive's signing requests, Microsoft 365's channel-file writes and Bolagsverket's organisation lookups (the first-party dispatches with `ownDispatch`) admit that environment's scope through connections its own scope owns, and never the tenant's (`connectionReachIn`). With the control plane's `ENVIRONMENT_OWN_MAIL` on, so does its mail, queued (`send-email`) or through the synchronous email relay on a call proven to come from its own scope, through a mail connection its scope owns and never as the platform. Every other door above still treats it as inert. |
 
   Two intent kinds still land, because they **record** something that already happened rather
   than ask for something to happen. One is `model-usage`: inference on the platform's own model
@@ -477,23 +527,23 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
 Worth stating plainly, because the sentence a team wants to say after a masked pull is
 *"this dump is safe to have on a laptop"*, and the answer has an edge:
 
-- **Every table, not just the vertical's own.** Both sweep rules judge a COLUMN NAME and
-  nothing else, so a vertical's tables, an **engine's** tables (`protocol_*`, `booking_*`,
+- **Every table, not just the app's own.** Both sweep rules judge a COLUMN NAME and
+  nothing else, so an app's tables, an **published module's** tables (`protocol_*`, `booking_*`,
   …) and the `_substrat_*` spine are masked by exactly the same rule. #1369 read the
   opposite off one export — `vertical_*` clean, `protocol_signature_requests.party_label`
   and `protocol_signatures.signatory_label` verbatim — and the cause was not a table the
   sweep skipped but a column NAME it did not recognise. A person-ish role label
-  (`<role>_label`) now reads as PII, on the engine's own row and wherever a fat event
+  (`<role>_label`) now reads as PII, on the module's own row and wherever a fat event
   payload quotes it as `parties[].label` inside `_substrat_outbox.payload` or a
   `_substrat_platform_requests` intent.
-- **An engine's documented intent is not a guarantee.** engine-protocol calls a party
+- **A published module's documented intent is not a guarantee.** engine-protocol calls a party
   label "a display name for the role, never PII"; a human types into the box, nothing
-  enforces the docstring, and the masker must therefore read the box. Any engine adding
+  enforces the docstring, and the masker must therefore read the box. Any published module adding
   a free-typed human-facing field should assume the same.
 - **The limit is names.** A heuristic sweep only knows column and key names, so a column
-  called `x7` holding a person's name comes out verbatim — from a vertical's table as
-  readily as from an engine's. That is why §6 gates the pull rather than trusting the
-  mask, and why open question 2 below still wants per-vertical declarative rules driven
+  called `x7` holding a person's name comes out verbatim — from an app's table as
+  readily as from a published module's. That is why §6 gates the pull rather than trusting the
+  mask, and why open question 2 below still wants per-app declarative rules driven
   by `erasable` rather than by a regex.
 - **Deliberately left readable**, because masking them would break the copy rather than
   protect anyone: ids and `EntityRef`s (`party_ref`), enum-ish siblings a consumer
@@ -546,18 +596,18 @@ substrat dev --scope ./.substrat/<tenant>__<scope>.sqlite
 
 Mirrors `vercel env pull` / `wrangler d1 export` / `planetscale connect`.
 
-## 9. Execution topology — where the data ops run (the control-plane ↔ vertical split)
+## 9. Execution topology — where the data ops run (the control-plane ↔ app split)
 
 > **Target architecture — the target changes both ends of this hop.** The directory becomes a
 > registry and one object per tenant
 > ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)), and the control
-> plane's calls into a vertical carry a signed envelope
+> plane's calls into an app carry a signed envelope
 > ([target §3](../target-architecture.md#3-between-apps-one-door-one-envelope-one-dependency)).
 
 §3–§8 describe the primitives as if one process owned both the directory and the scope's
 SQLite. Production splits them, and that split decides where every data op executes.
 
-**The invariant.** A scope's data DO lives in the **vertical's own WfP deployment**, addressed
+**The invariant.** A scope's data DO lives in the **app's own WfP deployment**, addressed
 by its **bound version's** `deploymentRef` (each `substrat push` is a separate script = its own
 DO namespace). The control-plane worker holds the **directory** (the singleton `ControlPlaneDO`:
 scope/version/hostname rows) plus a **module-less placeholder** ScopeDO that exists only so
@@ -565,7 +615,7 @@ scope/version/hostname rows) plus a **module-less placeholder** ScopeDO that exi
 
 - **Directory tier** (control plane): scope rows (incl. `kind`/`forkedFrom`/`forkedAt`/`expiresAt`),
   `bindScopeVersion` (a pointer flip), enumerate-expired. Reached via `HostAdmin`.
-- **Data tier** (vertical deployment): the real SQLite, reachable only from inside that
+- **Data tier** (app deployment): the real SQLite, reachable only from inside that
   deployment's own `CloudflareScopeHost` (its `env.SCOPE` is the real namespace).
 
 The platform already crosses the split for exactly two things, via the deliberately tiny
@@ -576,30 +626,30 @@ every other verb "would be authority the platform holds over someone else's code
 
 **Why §3–§4's primitives are in-process only.** `exportScope`/`importScope`/`snapshotScope`/
 `deleteSnapshot` all reach the DO via `this.scopeStub` = the host's *own* `env.SCOPE`. That is
-correct inside a deployment (a vertical's own; the contract tests) but from the **control plane**
+correct inside a deployment (an app's own; the contract tests) but from the **control plane**
 resolves to the empty placeholder — so they have no production reach today. They are sound
-building blocks; production needs them **routed to the vertical deployment**, exactly as
+building blocks; production needs them **routed to the app deployment**, exactly as
 introspection is.
 
 ### The resolving observation: snapshot & GC never move data
 
-The trust worry — the platform gaining dump/clone/wipe power over a builder's vertical — mostly
+The trust worry — the platform gaining dump/clone/wipe power over a builder's app — mostly
 dissolves once you track **where the bytes go**. A **rollback snapshot** binds the fork to the
 *source's current version*, so source DO and fork DO sit in the **same** deployment: the whole
-export→import runs **inside that one vertical**, the platform only says "snapshot X → Y", and **no
+export→import runs **inside that one app**, the platform only says "snapshot X → Y", and **no
 scope bytes ever reach the control plane**. Same for `deleteSnapshot` ("wipe Y", run in Y's
 deployment). Only the local pull (§8) and a cross-version preview move a dump out — and those are
 what §6 already gates.
 
-| op | topology | bytes leave the vertical deployment? |
+| op | topology | bytes leave the app deployment? |
 |---|---|---|
-| rollback snapshot (fork bound to **source's** version) | one vertical call: local export+import | **no** |
+| rollback snapshot (fork bound to **source's** version) | one app call: local export+import | **no** |
 | auto-snapshot on migration-bind | same, before the pointer flip | **no** |
-| `deleteSnapshot` / GC reap | one vertical call to the fork's deployment | **no** |
+| `deleteSnapshot` / GC reap | one app call to the fork's deployment | **no** |
 | **cross-version preview** (fork bound to a **new** version) | export in source's deployment → dump via control plane → import in the new version's deployment | **yes** — gated (§6) |
-| `scope pull` to a laptop (§8) | export → out of the platform | **yes** — break-glass (§6) |
+| `scope pull` to a laptop (§8) | export, read a page at a time and held to 32 MiB of data per file (a larger app is backed up instead) → out of the platform | **yes** — break-glass (§6) |
 
-The first three are the safe common core: they add only "do this locally" verbs to the vertical
+The first three are the safe common core: they add only "do this locally" verbs to the app
 harness, and the platform orchestrates without seeing data. The **cross-version preview** — the
 "run a NEW version against a snapshot" killer feature (§2) — genuinely needs a cross-deployment
 dump move, because the fork's code must run in the new version's namespace; it inherits §6's
@@ -607,12 +657,12 @@ exfiltration gates and is a later, harder slice.
 
 ### What this makes the build
 
-- **New vertical-harness `/internal/*` verbs** (mirroring `provisionInstance`): `snapshot
+- **New app-harness `/internal/*` verbs** (mirroring `provisionInstance`): `snapshot
   {sourceScopeId, newScopeId}` (local export+import; returns a summary, no data) and `delete-scope
-  {scopeId}` (wipe the DO). Added to `VerticalClient` and each vertical's server harness.
+  {scopeId}` (wipe the DO). Added to `VerticalClient` and each app's server harness.
 - **Orchestration in control-plane-api** (mirroring the introspection branch): resolve the scope's
   bound-version deployment, delegate the data op, then do the directory writes (provision the fork
-  row + provenance/expiry and bind it; or delete the row + hostnames). Vertical-then-directory,
+  row + provenance/expiry and bind it; or delete the row + hostnames). App-then-directory,
   like `provisionInstance`.
 - **`bindScopeVersion`'s `opts.snapshot`** moves from an in-process `snapshotScope` to this
   orchestrated one.
@@ -623,21 +673,76 @@ exfiltration gates and is a later, harder slice.
 ### The remaining trust line
 
 Even with no data crossing the boundary, the platform gains two new lifecycle verbs over a
-vertical's scopes (`snapshot`, `delete-scope`). These are **infrastructure, not domain** — they
-touch the DO's storage lifecycle, never the vertical's operations — and they extend the authority
+app's scopes (`snapshot`, `delete-scope`). These are **infrastructure, not domain** — they
+touch the DO's storage lifecycle, never the app's operations — and they extend the authority
 `provisionInstance` already asserts (the platform creates scope DOs; now it may also snapshot and
 reap them). That is the line to ratify: the platform holds **scope-storage lifecycle** authority
-over verticals, but reads/writes domain data across the boundary only through §6's gated paths.
+over apps, but reads/writes domain data across the boundary only through §6's gated paths.
 
 ### Preview settings and external sign-in (#1704)
 
 A pushed version may set `previewCarry: true` on a declared, non-secret `envSpec` key. On
 each preview push, the control plane asks the parent deployment for only those keys through
 `/internal/preview-config` and delivers present values to the new version's preview scope
-through `/internal/configure`. The vertical implements `onReadPreviewConfig` beside
+through `/internal/configure`. The app implements `onReadPreviewConfig` beside
 `onConfigure` to read its per-scope settings. The flag is off when omitted; a secret setting
 cannot opt in. Other settings remain absent from the preview and use the new deployment's
 defaults. A clean-room preview has no parent settings to carry.
+
+A named environment also holds **connector recordings** (D-93): a scrubbed recording of a connector's
+calls per provider, in `app_environments.connector_recordings`, at most 128 KiB each and eight to an
+environment. Staff give one (`substrat environment connector-recording`, `PUT
+/verticals/:slug/environments/:name/connector-recordings/:provider`); whether the app's own builder may is
+open (#4482), and until then it is refused. One not marked `scrubbed` is refused,
+by the CLI and by the directory; one that is marked the directory scrubs again, so the mark is not taken on
+trust. The headers and bodies the connector sent are dropped, since a replay matches on method and URL alone
+(kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider, never the recording. Production holds none.
+
+A person who chooses `recorded-connections` as the environment's effects has its connector calls
+answered from those recordings, and none sent (D-93 Q4). Everything else is as with `own-connections`:
+the reach is `own`, so the same doors store, bind and dispatch. What differs is decided where a
+connection is opened. `openConnection` refuses a connection of such an environment unless the caller
+says it answers from a recording, and then hands it on with the recording (`recorded`), so a path that
+was never taught this fails instead of reaching the provider. A platform connector's `fetch` is then
+the kernel's `recordedConnectorFetch`; an app's own connector is sent the recording in the call, with no
+egress host admitted, and the app's host answers from it. An app deployed with a host from before this
+refuses the call, unread. Each call replays its recording from the start: a request is matched by method
+and scrubbed URL, answered in recorded order, the last answer again once they run out, and refused when the
+recording has no answer for it; the refusal names the method and the host, never the path, which may hold a
+credential. A credential given there is stored unchecked, since asking the provider about it would be a
+call, with only what the connector makes without one (a certificate's keypair), and no consent round is
+started. The choice is refused unless the control plane has
+`ENVIRONMENT_RECORDED_CONNECTIONS` on (the API's `environmentRecordedConnections`); leaving it never is.
+A control plane from before the choice reads the row as `none`, so a rollback leaves the environment inert.
+
+A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
+(`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A
+person sets one with `PUT /verticals/:slug/environments/:name/settings/:key` (`substrat environment
+set`), refused unless the version the environment serves declares the key and declares it no model
+choice (`environmentSettingKind`), which is priced. The admin row names the key, never the value. The value is delivered
+at once through `/internal/configure` to the environment's scope, and again on every serve, after
+the carry above, so the environment's own value wins over production's for a carried key. A key the
+version being served does not declare is held and not delivered. `DELETE` on the same path stops the
+delivery; `/internal/configure` only writes, so the running app keeps its last value until a serve
+replaces it (production's, for a carried key).
+
+A key the served version declares **secret** goes through the same door and is held apart, in
+`environment_secrets` (one row per environment and key, kernel `ENVIRONMENT_SECRETS_DDL`): the host
+seals the value with its `SecretBox` before it reaches the directory, as it does a connection's
+credential (`HostAdmin.setEnvironmentSecret`). No read answers a value: a list names the keys
+(`secrets`), and the admin row says `secret: true`. A host with no seal key refuses (`unavailable`)
+and stores nothing. A key is held one way, so setting it as one kind removes the other, and the cap
+(`ENVIRONMENT_SETTINGS_MAX`) counts both. The rows go with the environment and with the tenant.
+
+Only a delivery opens one (`HostAdmin.openEnvironmentSecrets`, which leaves an access receipt naming
+the keys; no route answers it). Secrets are delivered where the settings above are, at once and on
+every serve; production's are never carried. One that does not open under the host's key fails the
+delivery by name. The version being served decides by its own declaration: a sealed value whose key it
+declares plain is delivered, and a plain value whose key it declares secret is held back until it is
+set again. Taking a secret away stops the delivery and leaves the running app its last value, so the
+answer says to revoke it at its provider. `substrat environment set <name> <KEY>` with no value asks
+for it without echo or reads stdin; with `KEY=value` the command says the value was typed
+(`secret: false` on the body), and the plane refuses it for a secret key before storing anything.
 
 The delete-scope hook clears a preview's delivered settings from the deployment being
 deleted. After a push moves the preview to another deployment, `/internal/wipe-carried`
@@ -645,8 +750,11 @@ wipes the earlier deployment's scope data but does not clear its per-scope confi
 that call carries no tenant ID for the tenant identity store. The earlier copy is then
 settled as done, so a later reap does not visit it. Carry-specific rows left there hold
 only values declared non-secret and opted in by both versions, in the tenant's own store
-under the preview's scope ID. After reap, that ID no longer routes. A later retention
-need, or a vertical carrying sensitive but non-secret values, would justify either
+under the preview's scope ID. A named environment's own settings were delivered there too, so
+its secrets stay there as well, as the preview's own login does: an environment served from its
+own script moves once, and one served through its preview moves on each push. Nothing routes to
+that copy, and revoking the credential at its provider is what ends it. After reap, that ID no
+longer routes. Clearing those rows with the wipe would take either
 carrying the tenant ID on the wipe call or reading the scope's provision receipt through
 the host; those changes extend the wire or adapter surface respectively.
 
@@ -655,18 +763,18 @@ issuer cannot: the platform has no issuer administration integration and does no
 the parent's client for a preview. Such a preview has no platform-delivered login. For now,
 registering the preview callback and a distinct client at that issuer is a manual operator
 step; this alone does not deliver the client to the preview. Build automatic external-issuer
-registration, delivery, and reaping when a real external-issuer vertical needs previews.
+registration, delivery, and reaping when a real external-issuer app needs previews.
 
 ### Seeded previews and persona sign-in (#3108)
 
 A clean-room preview created with `seed: true` holds the version's own sample world and is
 signed into by picking a persona. The builder studio's Run asks for one, for the version it
 builds from the project's saved revision, or for the one already built from that commit when a
-recent version of the vertical was (`GET /verticals/:slug/builds/:revision`, read off the
+recent version of the app was (`GET /verticals/:slug/builds/:revision`, read off the
 `manifest.build` stamp a source build writes), so a Run with nothing changed builds nothing.
 Three parts:
 
-- **The world** is the vertical's `src/world.ts` (`SeedWorld`: personas with their roles, and a
+- **The world** is the app's `src/world.ts` (`SeedWorld`: personas with their roles, and a
   `build` that makes the records through operations), named in the worker with
   `workerDoor({ world })`. The local seed runs the same world through `seatWorld`.
 - **Seating** is `/internal/seed-world` on the version's deployment. It refuses any scope that
@@ -695,7 +803,7 @@ dashboard's and the studio's are), the plane judges that person in the app's own
 copies anything: the person must be the owner of record, or hold every role the owner holds there.
 The roster is read from the deployment that holds the scope (`/internal/members`, as the members
 routes read it), and a deployment that cannot answer refuses the fork. A team role confers nothing
-here, and "admin" is not a platform concept: a vertical names its own roles, so the owner's set
+here, and "admin" is not a platform concept: an app names its own roles, so the owner's set
 is the bar. A credential that names nobody (a CI push token, the CLI, staff) keeps the rule it
 had, because it can already push code onto the production scope itself.
 
@@ -724,11 +832,11 @@ refuses them. Linking the two is a follow-up.
    `substrat preview create/delete/ls` + the builder-reachable `/verticals/:slug/previews`
    routes (`orchestratedPreview`) compose the primitives below into a per-PR flow: a PR
    forks the tenant's prod scope, binds the pushed PR version to the fork (a private
-   vertical self-admits, so no admission relaxation — D-36), mints a non-canonical
+   app self-admits, so no admission relaxation — D-36), mints a non-canonical
    `<label>--pr-N.<base>` hostname, and is reaped on PR close (with `expiresAt` GC as the
    backstop). This is the §9 cross-version path (dump moves between deployments), so it
    carries §6's gates: `global`-only, audited export, non-public preview URL. **Private
-   verticals only**; the listed tier waits on the same admission work as everything else.
+   apps only**; the listed tier waits on the same admission work as everything else.
 1. ~~Retention/GC policy for preview vs. archive scopes~~ **Decided:** previews are
    ephemeral — reaped on PR close, and every preview carries an `expiresAt` (default 72h)
    that the platform sweep enforces as the backstop for an abandoned one. Archives remain
@@ -736,9 +844,13 @@ refuses them. Linking the two is a follow-up.
    (§4) is a rollback point, not a keepsake, so it is born with an `expiresAt` 30 days out
    (`PRE_PROMOTE_SNAPSHOT_TTL_MS`) and the same sweep reaps it. Without one they never went:
    a fleet with frequent migrating promotes had a full copy of each tenant's data for every
-   promote it ever made. Staff pin one worth keeping with `PUT …/scopes/:s/expires-at`
-   `{ "expiresAt": null }`.
-2. Masking: declarative per-vertical redaction rules, or a generic PII-column sweep?
+    promote it ever made. (Since K-79 most of those copies are backups in the platform's store, with
+    the same 30 days, and only an install pinned to a jurisdiction still gets the fork.) Staff pin
+    one worth keeping with `PUT …/scopes/:s/expires-at`
+    `{ "expiresAt": null }`. A copy made through an app's deployment carries that expiry while
+    it is half-made, whatever its caller asked for, so one that never finishes is reaped too; a
+    manual snapshot asked for without an expiry has it cleared once the copy is whole.
+2. Masking: declarative per-app redaction rules, or a generic PII-column sweep?
    **Partly answered (#1034):** the sweep stays generic and name-based, but it now
    *pseudonymizes* rather than blanks — a PII cell gets a deterministic fake value of
    the right kind (`HMAC(exportSalt, value)` → a name, an email at a reserved domain, a
@@ -750,21 +862,21 @@ refuses them. Linking the two is a follow-up.
    `[masked]` (a hash cannot invent a sentence, and a generated personnummer may belong
    to a real person). The claim that a pseudonymized dump is still a *working scope* is
    held by `demos/meridian/test/masked-round-trip.test.ts`: a real seed is exported,
-   pseudonymized, imported into a fresh scope and read back through the vertical's own
-   operations, so a fake that breaks `importScope`, throws at an engine seam, or leaves a
+   pseudonymized, imported into a fresh scope and read back through the app's own
+   operations, so a fake that breaks `importScope`, throws at a published module seam, or leaves a
    derived search index pointing at the real name is a red build rather than a discovery
    on someone's laptop. **Widened (#1369):** a person-ish role label — `party_label`,
    `signatory_label`, and the `parties[].label` a fat payload spells them as — now reads
-   as PII, which is what a masked pull was missing on the engine tables and the spine;
+   as PII, which is what a masked pull was missing on the module tables and the spine;
    §6 states the coverage and the salt's per-export default. Still open underneath:
-   per-vertical declarative rules, driven by `erasable` on `defineEntities` rather than
+   per-app declarative rules, driven by `erasable` on `defineEntities` rather than
    by a column-name regex — the standing answer to "the heuristic only knows names".
 3. Does a same-scope **code-only canary** (§2, top row) earn a `hostnames.vertical_version_id`
    override, or do we always fork? (Override reintroduces the "code B on data A" hazard unless
    guarded on `migration_digest` equality — leaning: always fork.)
 4. ~~§9 trust line~~ **Decided (2026-07-25):** platform scope-storage-lifecycle authority
    (`snapshot`/`delete-scope` over `/internal`) is accepted as an extension of
-   `provisionInstance` — infrastructure, not domain; no per-vertical opt-in.
+   `provisionInstance` — infrastructure, not domain; no per-app opt-in.
 5. Cross-version preview: the dump transits the control plane between deployments — encrypted in
    flight, never at rest? Its own residency review under §6.
 6.5. ~~Should the documented workflow ship as a generated CI file?~~ **Decided: yes** (#509

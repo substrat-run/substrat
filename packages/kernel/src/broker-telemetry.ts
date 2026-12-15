@@ -30,6 +30,7 @@
  * discarded moves the state, which the adapter settles after the call.
  */
 import type { BrokerMessage, BrokerMessageKind, BrokerStats, BrokerStore, DeliveryObserver, HandOffAnswer } from './delivery-broker.js';
+import { currentTraceparent } from './invocation-line.js';
 
 /**
  * The Analytics Engine dataset binding the broker and the scopes that hand off to it write through.
@@ -210,6 +211,18 @@ export function brokerDataPoint(record: BrokerPoint | BrokerStateReport): {
 export function traceIdOf(traceparent: string | undefined): string | null {
   const id = traceparent?.split('-')[1];
   return id && /^[0-9a-f]{32}$/.test(id) ? id : null;
+}
+
+/**
+ * §11: the trace id a call's events are stamped with. The one the caller carried on
+ * `InvokeOptions.traceId` when it carried one (a host whose scope runs behind a Durable Object
+ * call carries it, since the request's async context does not cross that call), else the trace of
+ * the request now running, else null. A carried value that is not a trace id is null, not the
+ * ambient trace: the caller said which call this is, and it is not one a reader can follow.
+ */
+export function callTraceIdOf(carried: string | undefined): string | null {
+  if (carried !== undefined) return /^[0-9a-f]{32}$/.test(carried) ? carried : null;
+  return traceIdOf(currentTraceparent());
 }
 
 const EMPTY: Omit<BrokerPoint, 'step' | 'outcome' | 'tenantId' | 'app' | 'environment'> = {

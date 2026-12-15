@@ -152,6 +152,12 @@ describe('resolveOnBehalf admits a peer-channel delegation, and nothing else', (
     expect(reasons()).toEqual(Array(5).fill('delegation-refused'));
   });
 
+  it("refuses the person's own keys: the peer door carries a key list only (#3360)", async () => {
+    const own = { scope: undefined, substrat_delegation: { stage: 'peer', host: 'scope-notes', actor: 'scope-todo', keys: 'own' } };
+    expect(await onBehalf(peer, await peerToken(own))).toBeNull();
+    expect(reasons()).toEqual(['delegation-refused']);
+  });
+
   it('keeps the signature check', async () => {
     expect(await onBehalf(peer, await peerToken({}, { key: otherKey }))).toBeNull();
     expect(reasons()).toEqual(['signature-invalid']);

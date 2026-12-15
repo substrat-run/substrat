@@ -6,6 +6,7 @@ import {
   connectLinkRelayRequest,
   connectLinkRevokeRelayRequest,
   type ConnectLink,
+  type ConnectLinkId,
   type ConnectLinkListRelayResult,
   type ConnectLinkRelayResult,
   type ConnectLinkRevokeRelayResult,
@@ -73,7 +74,7 @@ async function verticalOfPrimaryScope(
   scopeId: ScopeId,
 ): Promise<string> {
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
-  if (!rec?.vertical) throw new ConnectUrlRelayError('scope has no vertical bound', 404);
+  if (!rec?.vertical) throw new ConnectUrlRelayError('scope has no app bound', 404);
   // #2005: a preview or a fork has no connections of its own to start a round for, and
   // nothing it minted could land anywhere — the store refuses its writes too.
   if (!isPrimaryScope(rec)) throw new ConnectUrlRelayError(PREVIEW_CONNECTIONS_REFUSAL, 403);
@@ -87,31 +88,36 @@ export async function relayConnectLinkMint(
   options: ConnectUrlRelayOptions,
 ): Promise<ConnectLinkRelayResult> {
   const input = parseOr400(connectLinkRelayRequest, body, 'connect-link');
+  return mintConnectLinkUrl(host, actor, input, options);
+}
 
+/** What a link is minted for: the relay's body, or a `connect-link-send` intent read out of its scope. */
+export interface ConnectLinkMintInput {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  provider: string;
+  /** The principal whose checked act authorized the link: the caller's word on the relay, the kernel's stamp on an intent. */
+  createdBy: string;
+  returnUrl?: string;
+  subjectRef?: string;
+  ttlSeconds?: number;
+}
+
+/**
+ * The mint both doors run: the relay (whose caller names the scope and the principal) and the
+ * `connect-link-send` drain handler (which reads both from the scope's own journal). Refuses with
+ * `ConnectUrlRelayError`: 503 for a deployment that cannot run a round, 404 for a provider with none or
+ * a scope with no vertical, 403 for a preview or a fork, 400 for a return URL this scope does not answer on.
+ */
+export async function mintConnectLinkUrl(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  input: ConnectLinkMintInput,
+  options: ConnectUrlRelayOptions,
+): Promise<ConnectLinkRelayResult> {
   // Knowable at boot, so answered before the directory is read — a deployment that cannot
   // run a round says so, rather than writing a row whose URL dead-ends (#603).
-  if (!options.connectOrigin) {
-    throw new ConnectUrlRelayError(
-      'provider consent rounds are not configured on this deployment: no connect origin ' +
-        '(PLATFORM_CONNECT_URL unset on the control plane)',
-      503,
-    );
-  }
-  const keyProblem = connectStateKeyProblem(options.connectState);
-  if (keyProblem) {
-    throw new ConnectUrlRelayError(
-      `provider consent rounds are not configured on this deployment: ${keyProblem}, so no state can be signed`,
-      503,
-    );
-  }
-  const flow = options.flows[input.provider];
-  if (!flow) {
-    throw new ConnectUrlRelayError(
-      `provider '${input.provider}' has no platform-hosted consent round — its credential is ` +
-        'pasted through /internal/connections/upsert instead',
-      404,
-    );
-  }
+  const flow = roundFlowOf(input.provider, options);
 
   const vertical = await verticalOfPrimaryScope(host, actor, input.tenantId, input.scopeId);
   if (input.returnUrl) {
@@ -132,23 +138,71 @@ export async function relayConnectLinkMint(
     ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
     expiresAt: new Date(Date.now() + (input.ttlSeconds ?? CONNECT_LINK_DEFAULT_TTL_SECONDS) * 1000).toISOString(),
   });
+  return { url: await signedLinkUrl(link, flow, options), link: connectLinkViewOf(link), vertical };
+}
+
+/**
+ * The URL of a link minted earlier, signed again: for a mail whose first send failed after the mint,
+ * so a retry mails the same link rather than minting another. `null` for a link that cannot be opened
+ * any more (unknown in this scope, used, revoked or expired). The row stays what makes the link single-use.
+ */
+export async function connectLinkUrlOf(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  key: { tenantId: TenantId; scopeId: ScopeId; linkId: ConnectLinkId },
+  options: ConnectUrlRelayOptions,
+): Promise<{ url: string; link: ConnectLinkView } | null> {
+  const link = await host.admin.getConnectLink(actor, { tenantId: key.tenantId, scopeId: key.scopeId, id: key.linkId });
+  if (!link || link.status !== 'outstanding' || Date.parse(link.expiresAt) <= Date.now()) return null;
+  const flow = roundFlowOf(link.provider, options);
+  return { url: await signedLinkUrl(link, flow, options), link: connectLinkViewOf(link) };
+}
+
+/** The provider's round on this deployment, or the refusal that says why there is none. */
+function roundFlowOf(provider: string, options: ConnectUrlRelayOptions): { startPath: string } {
+  if (!options.connectOrigin) {
+    throw new ConnectUrlRelayError(
+      'provider consent rounds are not configured on this deployment: no connect origin ' +
+        '(PLATFORM_CONNECT_URL unset on the control plane)',
+      503,
+    );
+  }
+  const keyProblem = connectStateKeyProblem(options.connectState);
+  if (keyProblem) {
+    throw new ConnectUrlRelayError(
+      `provider consent rounds are not configured on this deployment: ${keyProblem}, so no state can be signed`,
+      503,
+    );
+  }
+  const flow = options.flows[provider];
+  if (!flow) {
+    throw new ConnectUrlRelayError(
+      `provider '${provider}' has no platform-hosted consent round — its credential is ` +
+        'pasted through /internal/connections/upsert instead',
+      404,
+    );
+  }
+  return flow;
+}
+
+/** The link's URL: the provider's start path on the connect origin, carrying state that names the row. */
+async function signedLinkUrl(link: ConnectLink, flow: { startPath: string }, options: ConnectUrlRelayOptions): Promise<string> {
   // The signature's life is the row's: past it the token is dead on its own, and before it
   // the row is what can still say no.
   const token = await signConnectState(options.connectState!, {
-    tenantId: input.tenantId,
-    scopeId: input.scopeId,
-    vertical,
-    provider: input.provider,
-    principal: input.createdBy,
-    ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}),
-    ...(input.subjectRef ? { subjectRef: input.subjectRef } : {}),
+    tenantId: link.tenantId,
+    scopeId: link.scopeId,
+    vertical: link.vertical,
+    provider: link.provider,
+    principal: link.createdBy,
+    ...(link.returnUrl ? { returnUrl: link.returnUrl } : {}),
+    ...(link.subjectRef ? { subjectRef: link.subjectRef } : {}),
     linkId: link.id,
     exp: Date.parse(link.expiresAt),
   });
-
-  const url = new URL(flow.startPath, options.connectOrigin.replace(/\/+$/, '') + '/');
+  const url = new URL(flow.startPath, options.connectOrigin!.replace(/\/+$/, '') + '/');
   url.searchParams.set('token', token);
-  return { url: url.toString(), link: connectLinkViewOf(link), vertical };
+  return url.toString();
 }
 
 export async function relayConnectLinkList(

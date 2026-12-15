@@ -15,6 +15,7 @@ import type {
   ConnectionSendTest,
   ConnectionSendTestResult,
   ConnectionSenders,
+  ConnectionUnbindResult,
   DeployAssets,
   DeployManifest,
   DeclaredOperationOutput,
@@ -57,6 +58,7 @@ import type {
   PrincipalId,
   PeerGrantsStatusEntry,
   PeerBinding,
+  PeopleMasterBinding,
   EdgeHealthReport,
   FindingEntry,
   FindingKind,
@@ -84,7 +86,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type ContractBindingAnswer, type ContractBindingChoice, type InstallPreflight } from '@substrat-run/control-plane-api';
 import type { DeclaredSchedule } from './flow-graph.js';
 
 /** #3221: the tenant connection an install lands through, as the control plane answers it. */
@@ -96,10 +98,10 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ExportBreak, type ManifestDelegation, type VerticalConnectorDeclaration } from '@substrat-run/contracts';
 import { z } from 'zod';
-import type { InstallReleaseNotice } from '@substrat-run/kernel';
+import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   ControlPlaneTransport,
@@ -110,6 +112,51 @@ import {
 
 // One class, owned by the package that throws it from its own client (#971).
 export { ControlPlaneError };
+
+/** A plane problem body (text) as an object, or an empty one. */
+function problemOf(body: string | undefined): { reason?: unknown; backups?: unknown } {
+  try {
+    return (JSON.parse(body ?? 'null') as { reason?: unknown; backups?: unknown } | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** The `reason` slug in a plane problem body (text), when it carries one. */
+export function problemReasonOf(body: string | undefined): string | undefined {
+  const { reason } = problemOf(body);
+  return typeof reason === 'string' ? reason : undefined;
+}
+
+/** A refused wipe that an earlier try began, whose refusal names the backup that try stored. */
+function namesEarlierBackup(e: ControlPlaneError): boolean {
+  const { reason, backups } = problemOf(e.body);
+  return e.status === 409 && reason === 'reap_started' && Array.isArray(backups) && backups.length > 0;
+}
+
+/** Why the plane refused to wipe an app that is already offline, by the `reason` its reap names. */
+const WIPE_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
+  ['backup_empty', 'The backup made before the delete came out empty, so the data was kept: it may still be in an earlier version of the app.'],
+  ['kept_copy', 'An earlier version of the app holds data that the backup does not include, so the data was kept.'],
+  ['backup_failed', 'No backup could be made before the delete, so the data was kept.'],
+  ['reap_started', 'An earlier delete stopped partway, and no complete backup of the data is stored, so what is left was kept.'],
+]);
+
+/** A refused or failed wipe of an offline app as its team reads it: why the data is kept, and what to do. The plane's own sentence speaks to staff, so it is never passed on. */
+export const wipeRefusal = (e: ControlPlaneError, scopeId: string): string => {
+  const reason = problemReasonOf(e.body);
+  // The one refusal that ends by itself, so waiting comes first.
+  if (reason === 'workspace_busy') {
+    return (
+      'A build or an agent in the builder studio was still working on this app, so its data was kept. ' +
+      `Wait until that is done and delete it again. If the app is no longer listed, contact Substrat support and quote this app id: ${scopeId}`
+    );
+  }
+  return (
+    `${WIPE_REFUSALS.get(reason) ?? 'Deleting the data did not finish.'} ` +
+    `Contact Substrat support to finish it, and quote this app id: ${scopeId}`
+  );
+};
 
 /**
  * Bytes of `&service=…` params one bucketed-metrics request may carry (#1236). A Workers
@@ -509,6 +556,31 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/platform-usage${days === undefined ? '' : `?days=${days}`}`);
   }
 
+  /** D-88: the tenant's month against its free allowance, at the platform's price: prices only. */
+  readBillingAllowance(month?: string): Promise<unknown> {
+    return this.call(`/tenants/${this.tenantId}/billing/allowance${month === undefined ? '' : `?month=${encodeURIComponent(month)}`}`);
+  }
+
+  /** D-88: whether the team has a card on file (the `payment-method` entitlement the billing app reports). */
+  readBillingCard(): Promise<unknown> {
+    return this.call(`/tenants/${this.tenantId}/billing/card`);
+  }
+
+  /** D-88: open Stripe's page that saves a card for the team; the answer carries where to send the person. */
+  openBillingCardSetup(input: { successUrl: string; cancelUrl: string; email?: string }): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card`, input);
+  }
+
+  /** D-88: open the portal where the team replaces or removes its card. */
+  openBillingCardPortal(input: { returnUrl: string }): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card/portal`, input);
+  }
+
+  /** D-88: read the team's card from Stripe now, for a return from the card page that no webhook has reported yet. */
+  refreshBillingCard(): Promise<unknown> {
+    return this.post(`/tenants/${this.tenantId}/billing/card/refresh`, {});
+  }
+
   /**
    * Write the directory row for a new scope (`provisioning`) in the pinned tenant. `install` (#3625):
    * the scope installs the app, refused while the tenant already has the app's home scope.
@@ -760,10 +832,11 @@ export class TenantNarrowedControlPlane {
    */
   scopeIntents(
     scopeId: string,
-    filter: { kind?: string; limit?: number } = {},
+    filter: { kind?: string; status?: 'pending' | 'done' | 'failed'; limit?: number } = {},
   ): Promise<PlatformRequestEntry[]> {
     const q = new URLSearchParams();
     if (filter.kind) q.set('kind', filter.kind);
+    if (filter.status) q.set('status', filter.status);
     if (filter.limit) q.set('limit', String(filter.limit));
     const qs = q.toString();
     return this.call<PlatformRequestEntry[]>(
@@ -804,6 +877,17 @@ export class TenantNarrowedControlPlane {
   /** Revoke a connection (terminal — the sealed secret is deleted, grants tombstone). */
   revokeConnection(connectionId: string): Promise<void> {
     return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}`, { method: 'DELETE' });
+  }
+
+  /**
+   * Take one app off a connection, attributed to `removedBy`: its landing key and binding there. The
+   * connection, its credential and its other apps stay, and so does what the app was delivered.
+   */
+  removeConnectionBinding(connectionId: string, scopeId: ScopeId, removedBy: string): Promise<ConnectionUnbindResult> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}?${new URLSearchParams({ removedBy })}`,
+      { method: 'DELETE' },
+    );
   }
 
   /**
@@ -888,6 +972,47 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * Refuse a removal `archiveScope` would refuse, before its first write (app-contracts §6): a live
+   * install bound to this one by a contract would be left bound to nothing. Throws the archive's own
+   * 409. A plane without the read (404) has no such guard either, so there is nothing to refuse.
+   */
+  async assertNothingBoundTo(scopeId: ScopeId): Promise<void> {
+    const answer = await this.call<{ refusal: string | null }>(
+      `/tenants/${this.tenantId}/scopes/${scopeId}/bound-installs`,
+    ).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return undefined;
+      throw e;
+    });
+    if (answer?.refusal) throw new ControlPlaneError(409, answer.refusal);
+  }
+
+  /**
+   * The host each of the tenant's plugin installs is bound to, by the plugin's scope (D-84). A plane
+   * without the read (404) binds no plugin this way, so the map is empty.
+   */
+  async pluginHosts(): Promise<Map<string, string>> {
+    const { plugins } = await this.call<{ plugins: { scopeId: string; hostScopeId: string }[] }>(`/tenants/${this.tenantId}/plugin-hosts`).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return { plugins: [] };
+      throw e;
+    });
+    return new Map(plugins.map((p) => [p.scopeId, p.hostScopeId]));
+  }
+
+  /**
+   * Clear the contract bindings other installs hold on this one, so it can be archived. Only for a
+   * caller taking all of them down: a live app loses what it is bound to. One that cannot be cleared
+   * (the plane writes a binding for an active caller only) does not stop the rest.
+   */
+  async releaseBoundTo(scopeId: ScopeId): Promise<void> {
+    const { vertical } = (await this.scopeStatus(scopeId)) ?? {};
+    if (!vertical) return;
+    const { installs } = await this.call<{ installs: ScopeId[] }>(`/tenants/${this.tenantId}/scopes/${scopeId}/bound-installs`);
+    const cleared = await Promise.allSettled(installs.map((caller) => this.setPeerBinding(caller, vertical, null)));
+    const failed = cleared.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
+  /**
    * Wipe an ARCHIVED scope's storage — the terminal, irreversible half of retiring an
    * install. The plane refuses anything not archived and anything still resolving a
    * hostname (release the names first, `unbindScopeHostnames`), so the order that keeps a
@@ -897,9 +1022,19 @@ export class TenantNarrowedControlPlane {
    * 501 and the scope stays intact, rather than the wipe quietly going ahead without the
    * recoverable copy (#493). Tenant-pinned by the path, like every scope route here — a
    * scope of another tenant reads as 404 below the seam (K-3).
+   *
+   * One an earlier try left half done takes no second backup, and the plane refuses to take one
+   * (D-71). Where that refusal names the copy the earlier try stored, the same wipe is finished
+   * without one. Where it names none, the refusal stands.
    */
-  reapScope(scopeId: ScopeId): Promise<void> {
-    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup: true });
+  async reapScope(scopeId: ScopeId): Promise<void> {
+    const reap = (backup: boolean) => this.post<void>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup });
+    try {
+      await reap(true);
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError) || !namesEarlierBackup(e)) throw e;
+      await reap(false);
+    }
   }
 
   /**
@@ -1010,18 +1145,34 @@ export class TenantNarrowedControlPlane {
     });
   }
 
+  /** Older planes ignore the projection and return ordinary registry rows. */
+  async deploymentSnapshots(): Promise<DeploymentSnapshot[] | null> {
+    const rows: DeploymentSnapshot[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.page<DeploymentSnapshot>(
+        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1`,
+        { limit: LIST_PAGE_MAX, cursor },
+      );
+      if (!('deployments' in page) || page.deployments !== true) return null;
+      rows.push(...page.entries.filter((v) => v.ownerTenant === this.tenantId));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    return rows;
+  }
+
   /**
    * The verticals this tenant OWNS (builder-plane.md Phase 4). The shared registry is
    * staff-wide over the service token, so filter to `ownerTenant === this.tenantId` here —
    * the dashboard's Deployments view shows a customer only their own pushed verticals.
    */
   async listVerticals(): Promise<
-    Array<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean }>
+    Array<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>
   > {
     // `ownerTenant` asks the plane for this tenant's slice instead of the registry. The
     // filter below STAYS: it is the narrowing this seam answers for, and a plane that
     // predates the param (the two ship separately) ignores it and returns everything.
-    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean }>(
+    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>(
       `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}`,
     );
     return all.filter((v) => v.ownerTenant === this.tenantId);
@@ -1034,9 +1185,9 @@ export class TenantNarrowedControlPlane {
    * same posture as `listVerticals` above, plus the public (`listed`) tier.
    */
   async listCatalog(): Promise<
-    Array<{ slug: string; name: string; source: string; owned: boolean; listed: boolean; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>
+    Array<{ slug: string; name: string; source: string; owned: boolean; listed: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>
   > {
-    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>(
+    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>(
       // Same posture as `listVerticals`: ask for the slice, keep the filter.
       `/verticals?visibleTo=${encodeURIComponent(this.tenantId)}`,
     );
@@ -1048,6 +1199,7 @@ export class TenantNarrowedControlPlane {
         source: v.source,
         owned: v.ownerTenant === this.tenantId,
         listed: !!v.listed,
+        builtForScope: v.builtForScope,
         entitlements: v.entitlements,
         ownerGrants: v.ownerGrants,
         // The declared env-spec rides the registry too (manifest → push → here), so
@@ -1086,7 +1238,7 @@ export class TenantNarrowedControlPlane {
   async listVersions(
     verticalSlug: string,
   ): Promise<
-    Array<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; createdAt: string }>
+    Array<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }>
   > {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/versions`);
@@ -1104,14 +1256,25 @@ export class TenantNarrowedControlPlane {
   async listVersionsPage(
     verticalSlug: string,
     page: ListPage,
+    summary = false,
   ): Promise<
-    Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; createdAt: string }>
+    Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }> &
+      { versionsTotal?: number; gitRepo?: string | null; previousDigest?: string | null }
   > {
     try {
-      return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions`, page);
+      return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions${summary ? '?summary=1' : ''}`, page);
     } catch {
       return { entries: [], nextCursor: null };
     }
+  }
+
+  async versionById(slug: string, id: string) {
+    type Version = Awaited<ReturnType<TenantNarrowedControlPlane['listVersions']>>[number];
+    const page = await this.page<Version & { previousDigest?: string | null }>(
+      `/verticals/${encodeURIComponent(slug)}/versions?id=${encodeURIComponent(id)}&limit=1`,
+    );
+    // An older plane ignores the filter.
+    return page.entries.find((v) => v.id === id);
   }
 
   /**
@@ -1323,7 +1486,7 @@ export class TenantNarrowedControlPlane {
    * which case there is nothing to pin. `[]` on any non-200 so callers can treat
    * "no version" and "not registered" the same.
    */
-  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string }>> {
+  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/channels`);
     } catch {
@@ -1756,6 +1919,25 @@ export class TenantNarrowedControlPlane {
     }));
   }
 
+  /** D-86: public reads per app and host for the pinned tenant. The plane applies the tenant predicate. */
+  async publicReads(input: { hours: number; since?: string; until?: string }): Promise<Array<{
+    app: string; host: string; reads: number; bytes: number; capped: number; overBudget: number;
+  }>> {
+    const q = new URLSearchParams({ hours: String(input.hours) });
+    if (input.since !== undefined) q.set('since', input.since);
+    if (input.until !== undefined) q.set('until', input.until);
+    const response = await this.call<{ rows: Array<Record<string, unknown>> }>(`/tenants/${this.tenantId}/public-reads?${q}`);
+    const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : 0;
+    return response.rows.map((r) => ({
+      app: String(r['app'] ?? ''),
+      host: String(r['host'] ?? ''),
+      reads: num(r['reads']),
+      bytes: num(r['bytes']),
+      capped: num(r['capped']),
+      overBudget: num(r['overBudget']),
+    }));
+  }
+
   /**
    * MY requests (#1746) — the request record's histogram, facet counts and list, same grain
    * and narrowing as `tenantLogs`. `params` are passed on as they arrived: the plane parses
@@ -1899,7 +2081,7 @@ export class TenantNarrowedControlPlane {
    * only for a PRIVATE vertical — the worker endpoint enforces that split (a listed
    * vertical's prod is staff again). Over the service token the shared plane treats this
    * as a staff promotion, so the caller's ownership of the slug must be checked FIRST
-   * (`assertOwned`). `acknowledge` carries the digest-change confirmations the registry
+   * (`assertOwnedFromCp`). `acknowledge` carries the digest-change confirmations the registry
    * demands when the permission/migration surface differs from what the channel serves.
    */
   promote(
@@ -1917,7 +2099,7 @@ export class TenantNarrowedControlPlane {
   /**
    * Delete a vertical + its versions and channels from the shared registry. Over the
    * service token this is a staff-level act, so the caller's ownership of the slug must
-   * be checked FIRST (`assertOwned`), same as `promote`. The plane refuses while any
+   * be checked FIRST (`assertOwnedFromCp`), same as `promote`. The plane refuses while any
    * scope still runs it — that refusal (naming the count) surfaces verbatim.
    */
   deleteVertical(verticalSlug: string): Promise<void> {
@@ -2087,6 +2269,12 @@ export class TenantNarrowedControlPlane {
     });
   }
 
+  /** Which repository the vertical's project builds from (#2953), read only: what a push is judged against. */
+  async projectRepository(slug: string): Promise<ProjectRepositoryStatus> {
+    const answer = await this.call<RepositoryAssociationResult>(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(slug)}/repository`);
+    return answer.status;
+  }
+
   /**
    * Mirror a member's identity link into the shared directory (tenant-pinned).
    * The builder plane — `substrat login`'s whoami and the CLI push's session
@@ -2210,6 +2398,24 @@ export class TenantNarrowedControlPlane {
    */
   async listEnvironments(verticalSlug: string): Promise<AppEnvironmentView[]> {
     return z.array(appEnvironmentView).parse(await this.call<unknown>(`/verticals/${encodeURIComponent(verticalSlug)}/environments`));
+  }
+
+  /**
+   * Give a named environment its own value for a declared setting, or stop delivering it with `null`
+   * (D-83, #3530): the plane's `PUT`/`DELETE /verticals/:slug/environments/:name/settings/:key`. The plane
+   * judges the key against the version the environment serves and answers the vertical's owner alone. A key
+   * that version declares secret is sealed there, and the answer says `secret`, never the value.
+   */
+  setEnvironmentSetting(
+    verticalSlug: string,
+    name: string,
+    key: string,
+    value: string | null,
+  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; secret?: boolean; delivered?: boolean; note?: string }> {
+    const path = `/verticals/${encodeURIComponent(verticalSlug)}/environments/${encodeURIComponent(name)}/settings/${encodeURIComponent(key)}`;
+    return value === null
+      ? this.call(path, { method: 'DELETE' })
+      : this.call(path, { method: 'PUT', body: JSON.stringify({ value }), headers: { 'content-type': 'application/json' } });
   }
 
   /**
@@ -2372,8 +2578,9 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
-   * The version a scope is ACTUALLY pinned to — what the router dispatches on
-   * (`scope.verticalVersionId`), which is NOT the same as the vertical's prod channel:
+   * The version a scope is bound to (`scope.verticalVersionId`). The router dispatches on it only
+   * for a scope with no serving script; ask `runningVersionId` for what the scope runs. It is NOT
+   * the same as the vertical's prod channel:
    * an app installed when prod was 0.0.9 stays on 0.0.9 until it is rebound, even after
    * prod moves to 0.0.12. This read is what lets the dashboard show the true running
    * version and offer an update. `null` when the scope has no pinned version (static
@@ -2393,16 +2600,32 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * The version a scope RUNS, which is not always the one it is bound to. A scope on a serving
+   * script (#286, one per major since K-65) runs what that script runs, and its bound version is only
+   * a pointer the router does not dispatch on. The two part when `prod` moves back to an older
+   * version and the pointer stays where it was, and then the pointer is the wrong thing to show as
+   * running or to offer an update against. The release notice resolves the serving script. Without
+   * one (a plane that predates it, a read that failed, or a version it could not name), this falls
+   * back to the bound version, which is what the scope runs when it has no serving script.
+   */
+  async runningVersionId(scopeId: ScopeId): Promise<string | null> {
+    const notice = await this.releaseNotice(scopeId).catch(() => null);
+    return notice?.running?.versionId ?? this.boundVersionId(scopeId);
+  }
+
+  /**
    * The DIRECTORY's status for a scope — the platform's authoritative record, read
    * for reconciling the dashboard's own install row against it (#424 case 4: a
    * retried install can leave the dashboard row at 'provisioning' forever while the
    * directory has been 'active' all along). Carries the scope's `vertical` too — a
    * rebind-vertical moves a scope onto a different lineage and only the
    * directory knows (#389); the read-path reconcile heals the row's slug from it.
-   * `null` when the scope can't be read — callers treat that as "unknown, change nothing".
+   * `null` when the scope can't be read — callers treat that as "unknown, change nothing". `strict`
+   * throws a failed read instead, so `null` is then only a scope the directory does not hold (404).
    */
   async scopeStatus(
     scopeId: ScopeId,
+    options: { strict?: boolean } = {},
   ): Promise<{ status: string; servingRef: string | null; vertical: string | null } | null> {
     try {
       const record = await this.call<
@@ -2411,7 +2634,8 @@ export class TenantNarrowedControlPlane {
       return record
         ? { status: record.status, servingRef: record.servingRef ?? null, vertical: record.vertical ?? null }
         : null;
-    } catch {
+    } catch (e) {
+      if (options.strict && !(e instanceof ControlPlaneError && e.status === 404)) throw e;
       return null;
     }
   }
@@ -2438,6 +2662,28 @@ export class TenantNarrowedControlPlane {
   }
 
   /**
+   * Every LIVE scope of this tenant (provisioning, active or suspended; not archived or reaped),
+   * whatever its vertical — what the peer panel resolves a target from (#3625): the app's home
+   * scope among several installs is judged with its suspended installs too, as the control plane
+   * judges a call, so a suspended home leaves the others ambiguous on the panel as it does there.
+   */
+  listLiveScopes(): Promise<Scope[]> {
+    const q = new URLSearchParams({ tenantId: this.tenantId });
+    for (const status of ['provisioning', 'active', 'suspended']) q.append('status', status);
+    return this.listAll<Scope>(`/scopes?${q}`);
+  }
+
+  /** One scope of this tenant, whatever its status: an archived or reaped one keeps its row. Null where there is none. */
+  async scopeRecord(scopeId: ScopeId): Promise<Scope | null> {
+    try {
+      return await this.call<Scope>(`/tenants/${this.tenantId}/scopes/${scopeId}`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  /**
    * Which of the tenant's OTHER apps may call into this scope, and where each stands
    * (#1706). Tenant-pinned like every call here, so a scope of another tenant fails closed
    * below the seam (K-3).
@@ -2461,6 +2707,41 @@ export class TenantNarrowedControlPlane {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/peer-bindings`, {
       method: 'PUT', body: JSON.stringify({ vertical, targetScopeId }),
     });
+  }
+
+  /**
+   * Bind a dependent install to its master (K-63): the control plane reads the scope's running
+   * version's `people.master` and binds the master install the tenant chose (`chosen`), or without
+   * a choice the tenant's one install of it, writing nothing when there is none, several, or a
+   * binding already held. A choice that is not a live install of the master is refused (409).
+   * Tenant-pinned like the binding it writes.
+   */
+  bindPeopleMaster(scopeId: ScopeId, chosen?: ScopeId): Promise<PeopleMasterBinding> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/people-master`, {
+      method: 'POST',
+      ...(chosen ? { body: JSON.stringify({ targetScopeId: chosen }) } : {}),
+    });
+  }
+
+  /**
+   * Bind an install's contract uses (app-contracts §6): the control plane plans them from the scope's
+   * running version and the tenant's live installs, and writes one peer binding per offering app (a
+   * plugin's one, to its host), audited. `choice` names a plugin's host or an install per use, where
+   * several fit. A plan refusal, a missing or invalid choice and a held binding to another install
+   * are refused (409), writing nothing. Tenant-pinned like the bindings it writes.
+   */
+  bindContracts(scopeId: ScopeId, choice: ContractBindingChoice = {}): Promise<ContractBindingAnswer> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/contract-bindings`, {
+      method: 'POST', body: JSON.stringify(choice),
+    });
+  }
+
+  /**
+   * #3611: the apps the version a new install of `vertical` would bind names (`calls`, `people`),
+   * and the tenant's live installs of each. Reads only; 404 for an app this tenant may not read.
+   */
+  installPreflight(vertical: string): Promise<InstallPreflight> {
+    return this.call(`/tenants/${this.tenantId}/install-preflight?${new URLSearchParams({ vertical })}`);
   }
 
   /** Move one peer's switch on a scope of this tenant (#1706). `reason` is required. */

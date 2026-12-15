@@ -20,7 +20,15 @@ and temporary repository credentials, builds it, records provenance for both the
 the toolchain, and records an **immutable version**: a `deploymentRef`, a permission digest,
 a migration digest. Promotion and rollback reuse that build output rather than building again.
 A submit refused because the builder is busy is retried with backoff for several minutes
-rather than failing at once.
+rather than failing at once. A client may also ask for the build to be accepted and answered
+later, so nothing has to hold a request open while it runs; the build then reports to GitHub as
+check runs. A project that asks for it has its own `typecheck`, `test` and layer-rule scripts run
+in the build container too, and the version records which of them passed.
+
+The build also re-emits `model.json`, `openapi.json` and `PERMISSIONS.md` from the revision's
+source and **refuses the release if one differs from the committed file by a byte**, and refuses a
+generated worker entry that is not what the pinned generator renders. What a reviewer read in the
+pull request is therefore what was built.
 
 That is all. Nothing is serving the new code. A push is cheap and reversible — it adds a
 row to a registry. The reason for the split is that "here is a new build" and "run this
@@ -36,7 +44,7 @@ was going to ship broken.
 The list of things judged before anything leaves the machine has grown:
 
 - **Your migrations are replayed through the data-loss fence** described below, using your
-  vertical's own pinned kernel, so a migration that would lose populated data is refused at
+  app's own pinned kernel, so a migration that would lose populated data is refused at
   push rather than at promote.
 - **A role or grant carrying a key reserved to the platform** is refused (chapter 6).
 - **A Worker that imports a Node builtin its compatibility flags do not give it** is refused,
@@ -44,6 +52,10 @@ The list of things judged before anything leaves the machine has grown:
   to start.
 - **Code that names a host `substrat.outbound` does not declare** is warned about, because it
   would otherwise fail as a platform refusal at run time.
+- **A connector secret with nowhere to go**, one with no `sentTo` or a host outside the outbound
+  list, is refused (chapter 5).
+- **Each container pass a job declares** is bundled into the release, with only what it uses
+  (chapter 4).
 
 The control plane then checks the build against what you declared. Your source has been
 submitted and built by this point. The control plane evaluates the built bundle in a sealed
@@ -52,7 +64,7 @@ registers. A push whose declared migrations differ from the bundle's is refused 
 bundle is uploaded to the runtime and recorded as a version.
 
 Two checks run earlier, when you write a change rather than when you push it. `substrat
-changeset` computes the semver bump from the diff of the vertical's checked-in artifacts.
+changeset` computes the semver bump from the diff of the app's checked-in artifacts.
 Removing or narrowing anything is major, adding is minor, any permission change is at least
 minor and flagged, and anything it cannot rank is major. `substrat plan` renders the concept
 delta a design review should read, and its `--approve` refuses when the model changed after
@@ -64,10 +76,10 @@ it emits and consumes, its schedules and its freshness expectations, onto the ve
 That is what lets the dashboard later draw declared behaviour against observed behaviour
 (chapter 12). It also refuses a manifest that declares a binding in the `SUBSTRAT_*` namespace,
 because the platform injects names there, such as the version id every event is stamped with,
-and a vertical must not be able to shadow them.
+and an app must not be able to shadow them.
 
 That gate is newer than it sounds, and the gap it closed is worth knowing. Until it existed,
-the mechanical rules this book has been describing ran **only in this repo's CI**. A vertical
+the mechanical rules this book has been describing ran **only in this repo's CI**. An app
 developed anywhere else was built, uploaded and admitted having been checked by nothing,
 which made the rules advisory for every real customer — the opposite of the claim made for
 them. There is an honest bound on the fix, too: this runs on the builder's own machine, not
@@ -85,7 +97,7 @@ The bundle may declare only its own durable stores — a positive binding allowl
 to quotas. Satisfy the contract and nothing else is in question.
 
 The allowlist deliberately excludes egress-shaped bindings (`send_email`, `ai`, `browser`).
-**Reaching the outside world is not a binding — it is a granted capability.** A vertical
+**Reaching the outside world is not a binding — it is a granted capability.** An app
 that needs one *declares a request* in its manifest (`substrat.sendsEmail`,
 `substrat.usesModels`, `substrat.provisions`), and something outside the bundle turns it on.
 The request is refreshed on every push and grants nothing by itself; no push can set the
@@ -94,35 +106,34 @@ flag it needs.
 What comes back differs by capability, and the difference is worth knowing:
 
 - **A relay**, for a capability that rides a credential. Email is the reference: the
-  vertical POSTs to the control plane — the one worker holding an outbound-mail credential —
-  which sends on its behalf and re-checks the grant on every call. The vertical holds no
+  app POSTs to the control plane — the one worker holding an outbound-mail credential —
+  which sends on its behalf and re-checks the grant on every call. The app holds no
   credential and reaches no third party directly.
 - **A real binding**, for models. `substrat.usesModels` is answered with an `ai` binding
-  appended *after* the allowlist check has run on the declared set, so a vertical still
+  appended *after* the allowlist check has run on the declared set, so an app still
   cannot declare it for itself — only be handed one. It takes both halves: the platform
   willing to bind at all, and this version having asked.
 
 Who must **vouch** for a version depends on who will be exposed to it:
 
-- **A private vertical** — you own it, nobody else can install it — lands **admitted
+- **A private app** — you own it, nobody else can install it — lands **admitted
   automatically**. There is no third party to protect, so the sandbox contract is the whole
   gate. An auto-admission note records that no human vouched, so the platform can still tell
   the two apart.
-- **A listed vertical** — published, so *other* tenants run it against *their* data — raises
+- **A listed app** — published, so *other* tenants run it against *their* data — raises
   a second question that no contract can answer, and its pushes land **pending** for staff
   admission.
 
 The human gate did not disappear; it moved to the boundary where it means something.
 **Publishing is the checkpoint, not every push.**
 
-## One channel, called `prod`
+## One channel, called `prod`, and environments beside it
 
 > **Target architecture.** An app is to have environments: production, which is what `prod` names
-> in this chapter, and named ones added beside it, each with scopes and data of its own. That is
-> the reasoning below taken one step further, not reversed.
+> in this chapter, and named ones added beside it, each with scopes and data of its own.
 > [What is decided and what is built](https://github.com/substrat-run/substrat/blob/main/docs/target-architecture.md#9-versions-and-releases).
 
-A vertical has exactly one channel. There is no `dev` and no `staging`.
+An app has exactly one channel. There is no `dev` and no `staging`.
 
 Those existed once and were write-only — nothing ever read or served them. The reasoning
 is worth keeping: a channel names a *pointer at code*, and an immutable version id already
@@ -141,17 +152,69 @@ the human at their own checkpoint. The acknowledgement is **bound to the review 
 answers**: it covers one specific set of pending migrations and one permission diff, and a
 different set needs a new one. The review shows each pending migration's declared moves and
 discards with their reasons, so the person is reading declarations rather than version
-numbers. A deploy from CI can read the same review without promoting, with `substrat promote
+numbers, and for an app with several scope types it names the types each migration runs on. A
+deploy from CI can read the same review without promoting, with `substrat promote
 --review-only`, which prints the diffs and the exact command line a promote needs.
+
+**An entitlement rename.** A version that renames the entitlement key its installs were granted
+under would strand every install whose tenant holds only the old key: each of its operations
+would answer `not_found` after the promote. So by default that promote is refused before anything
+moves, and the refusal names the grants that clear it:
+`substrat entitlements grant <key> --tenant <id>`, then `substrat scope provision` for each
+install. Since a builder cannot grant another
+tenant's key, `substrat promote … --ack-entitlement-change` promotes anyway. That is a deliberate
+choice to strand those installs until the new key is granted to them, and it is recorded with the
+promote's other acknowledgements.
 
 **Channel history.** Every promotion appends a row: what went live, what it replaced, who
 did it, exactly when. That history is the dashboard's rollback picker, and each timestamp is
 an instant a point-in-time rewind could restore data to.
 
+### Environments
+
+The dashboard shows an app and its installs as one object, and that object can have
+**environments**. Production is never stored: an app that runs today *is* its production
+environment, with nothing written and nothing for an owner to do. A named environment is a row
+over a tagged, pinned preview, with its own bound version and hostname, and the dashboard's
+switcher lists it after Production.
+
+An environment can **serve another version from a script of its own**:
+`substrat environment serve <name> --version <id>` uploads that version onto a fresh script and
+moves the environment's data there once, leased and fenced, with the route and the pointer
+flipped in one write. That is necessary rather than clever: a scope's Durable Object belongs to
+the script that serves it, so an environment on another version than production cannot share
+production's script. The checkpoints are judged against what *that environment* serves, not
+against production. A serve that changes its permission or migration digest is refused before
+anything is uploaded, and the refusal prints the diffs and a review token. It goes through once
+that environment's review is acknowledged: run the serve again with `--ack-permissions`,
+`--ack-migrations` or both, and `--review <token>`. Production's acknowledgement does not count.
+
+**An environment causes no outside effects unless you give it some.** It never inherits
+production's connections. `substrat environment effects <name> own-connections` lets it connect
+accounts of its own; `none` keeps it inert. Most of what an environment then does with its own
+connections, its own mail, its queued calls into the same environment of another app, its own
+lake, is built behind switches that are off.
+
+`substrat environment rm <name>` takes the name off and leaves the preview behind it, except for
+an environment that serves from a script of its own: that one keeps its name, since taking it off
+would leave the preview on a script nothing names. `substrat environment rm <name> --delete-data`
+first checks every script the environment served from, its own and any it left behind for a
+newer major. If another scope, a copy or a rollback point still needs one, the whole removal is
+refused **before any data is deleted**, with what holds it, and the environment keeps its name,
+its preview and its data; once that is cleared (a rollback
+point expires or is deleted), run the command again. Otherwise it deletes the preview and its
+data, whether or not the environment has a script of its own, and then those scripts. A script
+that still cannot go after that, for instance because storage was left behind, is kept and named
+in the answer. None of it can be undone.
+
+Everything an app does today is unchanged: `substrat push`, `push --promote prod`, `promote` and
+`preview create` take the flags they took before, and a call that names no environment means
+production.
+
 ## In place: the property everything else depends on
 
 A version update is **not** a rebind to fresh, empty storage. A promote re-uploads the
-bundle onto the vertical's one stable serving script; the scope's Durable Object and its
+bundle onto the script serving that major (below); the scope's Durable Object and its
 SQLite **stay put**.
 
 Which means:
@@ -172,11 +235,35 @@ Stragglers are not left to chance: the platform sweep reconciles migrations as i
 phase, walks scopes that are behind the frontier, and flags the ones that keep failing.
 Chapter 11 is that pass.
 
+### A breaking change is a new major
+
+Within a major, an install follows its app: every promote serves in place and every scope on it
+migrates. For an app other tenants install, a **breaking** change cannot ride that path, because it
+would break installs whose owners never chose it. So a listed app's promote is ranked by the same
+classifier `substrat changeset` writes with, over the `model.json`, `openapi.json` and
+`PERMISSIONS.md` each version recorded at push. A promote ranked major, or one the classifier
+cannot rank at all, is **refused unless its semver major is greater**. A private app's promote is
+not judged, and neither is what an app sends and receives, since no version records its
+`asyncapi.json` yet.
+
+A new major of a listed app is served from **a script of its own**, and the script it replaces is
+recorded as an earlier major with an end date at least ninety days out, never moved earlier. Its
+installs stay exactly where they are, and it can still take additive releases with
+`substrat promote <slug> --version <id> --earlier-major <n>`. New installs are born on the newest
+major. An install on an earlier one sees a release notice on its Deployments tab, and moves when
+its own tenant chooses: an export, a restore and a flip, open to staff and to that tenant and
+deliberately **not** to the publisher, who cannot move someone else's install. An app that has
+never released a breaking change keeps its one script and nothing moves. What happens to an
+install still on an old major when its end date arrives is not decided yet.
+
 ### A promote repairs its own installs
 
 Each scope records the version its provision hook last ran against. Once a scope is bound to
-a new version — by a promote or a per-scope bind, never by an upload alone — the platform
-sweep re-runs `/internal/reconcile` on every active install whose receipt is behind.
+a new version — by a promote or a per-scope bind, never by an upload alone — the scope asks for
+its reconcile on its next wake, once per version, and the platform runs `/internal/reconcile`
+for it. The platform sweep still re-runs it on every active install whose receipt is behind, as
+the backstop. Waking the installs in use straight after a promote, before a person's request
+does, is built and switched off.
 
 So whatever a new release's `onProvision` mints reaches existing installs too. Which is
 exactly why **that hook must be idempotent**: it runs more than once over a scope's life,
@@ -257,6 +344,16 @@ version leaves the prior one still runnable at its correct frontier.
 A preview or fork is barred from outward side effects and recurring schedules. Preview
 URLs are non-public: gated code running against real-shaped data.
 
+**Previews happen when you ask for one.** A fork is billed per row written, and each row copied is
+roughly five and a half rows written at the destination; preview forks turned out to be most of
+what the platform's data cost. So the generated deploy workflow now defaults to
+`previews: 'on-request'`: a pull request gets a **Build preview** link, or the `preview` label,
+instead of a build on every push. `every-pr` keeps the old behaviour, and a repository set up
+before the change keeps it too. A fork can also copy less: `--sample <n>` copies the newest *n*
+rows of each table, keeping their declared parents, and `--max-rows <n>` refuses, with the count
+and the largest tables, a copy that would move more. A snapshot taken before a promote now expires
+after thirty days unless it is pinned.
+
 **A copy of any size, even a busy one.** A copy used to move a scope as one value, one
 Durable Object message of at most 32 MiB, so a production-sized scope simply could not be
 forked. Now the export answers a few MiB at a time and the destination stages the pages and
@@ -268,7 +365,7 @@ from outside and expires by itself if the copy stops. A copy over the size limit
 before its first page.
 
 **A preview you can sign in to.** A clean-room preview, with no production data, used to
-have no login at all. Now a vertical can name a sample world, `src/world.ts`, and seat it,
+have no login at all. Now an app can name a sample world, `src/world.ts`, and seat it,
 personas included, inside a clean-room preview. The platform runs a small OpenID provider per
 preview, so a token minted for one preview names an issuer no other preview trusts. Its picker
 answers only someone signed in to Substrat who is on the preview's team, and logs each persona
@@ -318,14 +415,20 @@ when a scope outgrows one call. A restore also puts back each module table's own
 guard triggers, which it had been dropping. The directory's own backup was the case that
 mattered most. Its dump had outgrown the control plane's memory, so for two months each
 scheduled backup restarted the directory's object, failed whatever was in flight, and stored
-no copy, and the next pass tried again. It is paged now.
+no copy, and the next pass tried again. It is paged now. The directory is moving to the same
+primitive an app's scope has: staff can rewind one directory object to a bookmarked instant
+today, and an incremental export of each object that changed is built behind a switch that is
+off.
 
 ## The whole shape
 
 Push submits source and the platform builds a version from it. Admission asks whether it may
 run here, mechanically when you are the only tenant exposed and with a human when you list it. Promotion points the one channel
 and serves **in place**, so data carries forward and migrations run forward against it, each
-scope on wake. Previews rehearse a risky version against a fork. PITR rewind and
+scope on wake. A listed app's breaking change is a new major on a script of its own, and an
+install moves to it when its tenant chooses. A named environment serves another version
+beside production, with its own data and no effects it was not given. Previews rehearse a
+risky version against a fork, when you ask for one. PITR rewind and
 backup/restore are the backout.
 
 The staff gate lives at **publish** — the moment other tenants can run your code against

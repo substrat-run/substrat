@@ -13,6 +13,7 @@
  * check the person fails, and counts as a check (#2387) the same way.
  */
 import {
+  roleKey,
   substratError,
   verticalCaller,
   type Coverage,
@@ -26,8 +27,24 @@ import type { Holdings } from './permission-checker.js';
 export interface ScopeDelegation {
   /** The app acting for the person, as its issuer names it (a client id). For the record. */
   readonly actor: string;
-  /** The keys delegated to `actor`: a ceiling over what the person holds. Empty admits nothing. */
+  /**
+   * The keys delegated to `actor`: a ceiling over what the person holds. Empty admits nothing,
+   * unless `ownKeys` says the ceiling is the person's own holdings.
+   */
   readonly scope: readonly string[];
+  /**
+   * The grant named the person's OWN keys (#3360, `OWN_KEYS` in contracts): no ceiling beyond
+   * what the person holds, so the call decides exactly as the person would. `scope` is then empty,
+   * so code that predates this field reads it as a ceiling admitting nothing. Only the MCP
+   * channel carries it, where a tool with no single leading key stays refused to every delegation.
+   */
+  readonly ownKeys?: true;
+  /**
+   * The MCP client the person was using at the actor, when the call came through the person
+   * exchange (#3360). For the record (`delegationStamp.client`) and the host's client policy;
+   * it decides nothing here.
+   */
+  readonly client?: string;
   /**
    * The calling vertical, when the person's call arrives as a PEER call: the scope admits it as
    * its peer door admits that peer (`admitPeer`: declared in `peers`, switched on), on every
@@ -35,6 +52,20 @@ export interface ScopeDelegation {
    * the peer acting as itself. No operation allowlist applies: the ceiling governs what it may do.
    */
   readonly via?: VerticalCaller;
+  /**
+   * The call may only read (D-96): an app that takes a call for a person from an app its owner may
+   * not know lets it read as them and never write. The host holds it to what the operation DID, not
+   * to a declaration: one that changed a row is refused and rolled back ({@link assertDelegatedRead}).
+   * A host that honours it says so on the stub (`ScopeStub.readOnly`).
+   */
+  readonly readOnly?: true;
+  /**
+   * D-96 (#3436): this scope's roles the person holds for THIS call, as the app that called answered
+   * about them, mapped onto this app's own role keys. They are not seated: the call passes a check
+   * their keys cover as a seated role would, still under the ceiling and the read-only hold, and the
+   * next call holds only what it carries itself. Only a peer call (`via`) carries them.
+   */
+  readonly roles?: readonly string[];
 }
 
 const refused = (path: string, message: string) =>
@@ -50,15 +81,47 @@ export function parseScopeDelegation(value: unknown): ScopeDelegation | undefine
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw refused('delegation', 'expected { actor, scope }');
   }
-  const { actor, scope, via } = value as { actor?: unknown; scope?: unknown; via?: unknown };
+  const { actor, scope, via, ownKeys, client, readOnly, roles } = value as {
+    actor?: unknown;
+    scope?: unknown;
+    via?: unknown;
+    ownKeys?: unknown;
+    client?: unknown;
+    readOnly?: unknown;
+    roles?: unknown;
+  };
   if (typeof actor !== 'string' || actor.length === 0) throw refused('delegation.actor', 'expected a non-empty string');
   if (!Array.isArray(scope) || !scope.every((k): k is string => typeof k === 'string')) {
     throw refused('delegation.scope', 'expected an array of strings');
   }
-  if (via === undefined) return Object.freeze({ actor, scope: Object.freeze([...scope]) });
+  if (ownKeys !== undefined && ownKeys !== true) throw refused('delegation.ownKeys', 'expected true or absent');
+  // The person's own keys name no list: a list beside it would say two things about one ceiling.
+  if (ownKeys === true && scope.length > 0) throw refused('delegation.scope', 'expected no keys beside ownKeys');
+  if (client !== undefined && (typeof client !== 'string' || client.length === 0)) {
+    throw refused('delegation.client', 'expected a non-empty string or absent');
+  }
+  // A peer call (`via`) never carries the person's own keys: the peer door has no per-tool gate.
+  if (ownKeys === true && via !== undefined) throw refused('delegation.ownKeys', 'a peer call carries a key list');
+  if (readOnly !== undefined && readOnly !== true) throw refused('delegation.readOnly', 'expected true or absent');
+  if (roles !== undefined) {
+    if (!Array.isArray(roles) || !roles.every((r): r is string => typeof r === 'string' && roleKey.safeParse(r).success)) {
+      throw refused('delegation.roles', 'expected an array of role keys');
+    }
+    // A role answered about a person comes with a call another app made for them, and only then.
+    if (via === undefined) throw refused('delegation.roles', 'only a peer call carries roles');
+  }
+  const base = {
+    actor,
+    scope: Object.freeze([...scope]),
+    ...(ownKeys === true ? { ownKeys: true as const } : {}),
+    ...(typeof client === 'string' ? { client } : {}),
+    ...(readOnly === true ? { readOnly: true as const } : {}),
+    ...(Array.isArray(roles) ? { roles: Object.freeze([...new Set(roles as string[])]) } : {}),
+  };
+  if (via === undefined) return Object.freeze(base);
   const caller = verticalCaller.safeParse(via);
   if (!caller.success) throw refused('delegation.via', 'expected { vertical, scope }');
-  return Object.freeze({ actor, scope: Object.freeze([...scope]), via: Object.freeze(caller.data) });
+  return Object.freeze({ ...base, via: Object.freeze(caller.data) });
 }
 
 /**
@@ -66,12 +129,26 @@ export function parseScopeDelegation(value: unknown): ScopeDelegation | undefine
  * for the person, and only that. See `delegationStamp` for why the scope is not kept.
  */
 export function delegationStampOf(delegation: ScopeDelegation): DelegationStamp {
-  return { actor: delegation.actor };
+  return delegation.client === undefined ? { actor: delegation.actor } : { actor: delegation.actor, client: delegation.client };
 }
 
-/** The ceiling a delegation puts on a call, or undefined for a person acting directly. */
+/**
+ * Refuse a call that may only read (`ScopeDelegation.readOnly`) and changed `rows` rows. Both hosts
+ * ask it after the handler, inside its transaction, so the refusal takes the write back with it. It
+ * reads the connection's own count, which an emit, a grant, a link and a platform request move as a
+ * table write does (`survivingChanges`: not a row undone in `ctx.atomic`, nor a list walk's own place).
+ */
+export function assertDelegatedRead(operation: string, rows: number): void {
+  if (rows === 0) return;
+  throw substratError('forbidden', `'${operation}' changes data, and an app calling for a person may only read here`);
+}
+
+/**
+ * The ceiling a delegation puts on a call, or undefined for none: a person acting directly, or a
+ * delegation of the person's own keys (#3360), which the person's holdings already bound.
+ */
 export function delegationCeilingOf(delegation: ScopeDelegation | undefined): ReadonlySet<string> | undefined {
-  return delegation ? new Set(delegation.scope) : undefined;
+  return delegation && delegation.ownKeys !== true ? new Set(delegation.scope) : undefined;
 }
 
 /** Is `permission` above the call's ceiling? Never, for a call with none. */

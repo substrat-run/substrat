@@ -16,6 +16,6 @@ import worker from './worker.js';
 export class RelayGateway extends WorkerEntrypoint<Parameters<typeof worker.fetch>[1]> {
   override fetch(request: Request): Response | Promise<Response> {
     const served = relayGatewayRequest(request);
-    return served instanceof Response ? served : worker.fetch(served, this.env);
+    return served instanceof Response ? served : worker.fetch(served, this.env, this.ctx);
   }
 }

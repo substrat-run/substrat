@@ -161,7 +161,7 @@ Only purges count toward that. Requests from your ordinary schedules, which run 
 horizons, and from any other traffic are not the sweep's purges, and a queue they filled fails the
 first entity as before. An ordinary schedule may enqueue on every sweep, and if those requests
 counted, a horizon behind it would wait indefinitely. The next sweep normally finds the queue drained:
-the platform sweep drains the scope again straight after its schedules, and a hosted vertical's
+the platform sweep drains the scope again straight after its schedules, and a hosted app's
 scope sweeper asks the platform to drain once its pass ends. A queue still full on the next sweep
 refuses the horizon ahead as well, so that horizon enqueues nothing, and the first entity behind it
 fails as before. Have a purge enqueue at most one request per entity.

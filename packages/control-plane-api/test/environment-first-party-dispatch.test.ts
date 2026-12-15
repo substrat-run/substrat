@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { SqliteScopeHost, devConnectorNetwork } from '@substrat-run/adapter-sqlite';
 import {
   INERT_SCOPE_REASON,
   assertAllowed,
@@ -23,10 +23,13 @@ import {
   platformActorId,
   platformRequestId,
   principalId,
+  connectorRecording,
   scopeId,
+  scrubRecording,
   tenantId,
   type CommerceChange,
   type ConnectionId,
+  type EnvironmentEffects,
   type PlatformRequest,
   type ScopeId,
   type TenantId,
@@ -124,17 +127,17 @@ describe("a first-party connector's routed dispatch through an environment's own
   });
 
   /** The control plane's wiring: production's dispatch, and the one held to a scope's own. */
-  const handler = (own = true): PlatformRequestHandler =>
+  const handler = (own = true, fetch: FetchLike = fetchFor()): PlatformRequestHandler =>
     connectorDispatchHandler({
       host,
       connector: keyedDispatch(SPEC, { host, fetch: fetchFor() }),
-      ...(own ? { ownConnector: keyedDispatch(SPEC, { host, fetch: fetchFor() }, { own: true }) } : {}),
+      ...(own ? { ownConnector: keyedDispatch(SPEC, { host, fetch }, { own: true }) } : {}),
     });
   const fetchFor = (): FetchLike =>
     (async (input: string, init?: unknown) => (input.startsWith(sandbox.storeUrl) ? sandbox.fetch : production.fetch)(input, init as never)) as unknown as FetchLike;
 
   /** One drain of `s` as the control plane runs it: the reach read from the directory for a non-install. */
-  const drain = async (s: ScopeId, pending: PlatformRequest[], opts: { own?: boolean } = {}) => {
+  const drain = async (s: ScopeId, pending: PlatformRequest[], opts: { own?: boolean; fetch?: FetchLike } = {}) => {
     const rec = (await host.admin.getScopeRecord(actor, t, s))!;
     const reach = isPrimaryScope(rec) ? undefined : await host.admin.connectionReach(actor, t, s);
     const settled = new Map<string, { status: string; lastError?: string | null }>();
@@ -147,13 +150,13 @@ describe("a first-party connector's routed dispatch through an environment's own
         tenantId: t, scopeId: s, vertical: SLUG, scope: { kind: rec.kind, forkedFrom: rec.forkedFrom },
         lifecycle: { scope: 'active', tenant: 'active' }, ...(reach ? { reach } : {}),
       },
-      { [KIND]: handler(opts.own ?? true) },
+      { [KIND]: handler(opts.own ?? true, opts.fetch) },
       { ownConnectionKind: (k) => k === KIND },
     );
     return pending.map((p) => settled.get(p.id));
   };
   const into = (s: ScopeId) => landed.filter((l) => l.scopeId === s).map((l) => l.change);
-  const choose = (value: 'none' | 'own-connections') => host.admin.setEnvironmentEffects(actor, { tenantId: t, vertical: SLUG, name: ENV }, value);
+  const choose = (value: EnvironmentEffects) => host.admin.setEnvironmentEffects(actor, { tenantId: t, vertical: SLUG, name: ENV }, value);
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'environment-first-party-dispatch-'));
@@ -257,5 +260,39 @@ describe("a first-party connector's routed dispatch through an environment's own
     expect(sandbox.writes).toHaveLength(1);
     expect(production.requests).toEqual([]);
     expect(into(install)).toEqual([]);
+  });
+
+  it("answers an environment's write-back from its recording, landing what the provider once said and asking no shop (D-93 Q4)", async () => {
+    const own = await connect(sandbox, 'sandbox.example.com', env, env);
+    // Recorded once against the sandbox shop, as `substrat dev --connectors record` records, and scrubbed.
+    await choose('own-connections');
+    // The recorder reads an answer's bytes, which the mock shop's partial response has none of.
+    const shop: FetchLike = async (input, init) => {
+      const answer = await fetchFor()(input, init);
+      return new Response(await answer.text(), { status: answer.status });
+    };
+    const network = devConnectorNetwork({ dataDir: dir, mode: 'record', fetch: shop });
+    expect(await drain(env, [intent(env, own)], { fetch: network.fetch })).toEqual([expect.objectContaining({ status: 'done' })]);
+    const recording = scrubRecording(connectorRecording.parse(JSON.parse(readFileSync(network.file!, 'utf8'))), { secrets: ['ck_2', 'cs_2'] });
+    const asked = sandbox.requests.length;
+    const first = into(env);
+    expect(first).toHaveLength(1);
+    landed = [];
+
+    // Chosen with no recording: refused for good, and no shop is asked.
+    await choose('recorded-connections');
+    expect(await drain(env, [intent(env, own)])).toEqual([
+      expect.objectContaining({ status: 'failed', lastError: expect.stringContaining("the environment 'sandbox' holds no recording for woocommerce") }),
+    ]);
+
+    await host.admin.setEnvironmentConnectorRecording(actor, { tenantId: t, vertical: SLUG, name: ENV }, 'woocommerce', recording);
+    expect(await drain(env, [intent(env, own)])).toEqual([expect.objectContaining({ status: 'done' })]);
+    expect(into(env)).toEqual([expect.objectContaining({ record: 'order', orderId: '10', providerStatus: 'completed', connectionId: own })]);
+    // An order the recording never saw.
+    const other = intent(env, own);
+    (other.payload as { event: { payload: { orderId: string } } }).event.payload.orderId = '11';
+    expect(await drain(env, [other])).toEqual([expect.objectContaining({ status: 'failed', lastError: expect.stringContaining('has no recorded answer for') })]);
+    expect(sandbox.requests).toHaveLength(asked);
+    expect(production.requests).toEqual([]);
   });
 });

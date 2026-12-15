@@ -39,6 +39,7 @@
 
 import { SWEEP_RUNS_KIND, upstreamReferenceMarker, withoutUpstreamReference } from '@substrat-run/contracts';
 import type { ModuleErasureCounts } from './module-erasure.js';
+import { PROCESS_LEDGER_PREFIX } from './process.js';
 
 /**
  * The one key a redacted intent payload carries, and nothing else in the system does.
@@ -441,7 +442,31 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
   }
   // A run reached only through a step is still rewritten: its note and its status are
   // what stop the tombstoned memo being replayed.
+  // Process: the rows the kernel writes into a process's ledger name a person outright, with no
+  // classified envelope for the read above to match — an approval's approver (`by`), a
+  // compensation's starter (`onBehalfOf`). Tombstoned, and the run settled like any other a step
+  // reached: an erased approver's answer must not open their door for the approved step. A process
+  // that ends done keeps exactly these rows (§6 row 30), so this reaches a done run's as well as a failed one's;
+  // the copies its end wrote to the outbox (`job.step-recorded`) carry the person as their subject and
+  // are blanked by the outbox's own predicate, like any classified event.
+  const reserved = sql(
+    'SELECT run_id, step, result FROM _substrat_job_steps WHERE substr(step, 1, 1) = ? AND instr(result, ?) > 0',
+    [PROCESS_LEDGER_PREFIX, needle],
+  ) as { run_id: string; step: string; result: string }[];
+  for (const s of reserved) {
+    if (!processLedgerNames(s.result, subjectId)) continue;
+    sql(JOB_STEP_REDACTION_SQL, [tombstone, REDACTED_JOB_NOTE, s.run_id, s.step]);
+    runs.add(s.run_id);
+  }
   for (const id of runs) if (!hits.has(id)) hits.set(id, { payload: false, cursor: false });
+
+  // Process v0: a process the person started names them as its starter, and would go on acting as
+  // them. The name goes, and a live one ends `failed` here, which ends its hold with it.
+  const started = sql('SELECT id FROM _substrat_job_runs WHERE started_by = ?', [subjectId]) as { id: string }[];
+  for (const r of started) {
+    sql(PROCESS_STARTER_REDACTION_SQL, [CANCELLED_JOB_NOTE, at, at, r.id]);
+    runs.add(r.id);
+  }
 
   for (const [id, hit] of hits) {
     sql(JOB_RUN_REDACTION_SQL, [
@@ -460,6 +485,21 @@ export function redactSubjectJobRuns(sql: RedactionSql, subjectId: string, at: s
   return runs.size;
 }
 
+/**
+ * Process v0: one run the erased person started — the starter and the hold cleared, a running run
+ * failed with the cancellation note. `CASE` reads the status as it was, as below.
+ *
+ * Params: cancelled-note, at (ended_at), at (updated_at), id.
+ */
+const PROCESS_STARTER_REDACTION_SQL = `UPDATE _substrat_job_runs
+     SET started_by = NULL, hold_entity_type = NULL, hold_entity_id = NULL, hold_until = NULL,
+         last_error = CASE WHEN status = 'running' THEN ? ELSE last_error END,
+         next_attempt_at = CASE WHEN status = 'running' THEN NULL ELSE next_attempt_at END,
+         ended_at = CASE WHEN status = 'running' THEN COALESCE(ended_at, ?) ELSE ended_at END,
+         updated_at = ?,
+         status = CASE WHEN status = 'running' THEN 'failed' ELSE status END
+   WHERE id = ?`;
+
 /** Recognise a previous complete payload tombstone without relying on its timestamp. */
 function isRedactedPayloadText(text: string, subjectId: string): boolean {
   try {
@@ -474,6 +514,16 @@ function isRedactedPayloadText(text: string, subjectId: string): boolean {
  *
  * Params: tombstone, note, run_id, step.
  */
+/** Whether a process ledger row (`process.ts`) names `subjectId` as its approver or the starter it acted for. */
+function processLedgerNames(result: string, subjectId: string): boolean {
+  try {
+    const row = JSON.parse(result) as { by?: unknown; onBehalfOf?: unknown };
+    return row.by === subjectId || row.onBehalfOf === subjectId;
+  } catch {
+    return false;
+  }
+}
+
 const JOB_STEP_REDACTION_SQL = `UPDATE _substrat_job_steps
      SET result = ?, last_error = ?
    WHERE run_id = ? AND step = ?`;
@@ -712,25 +762,33 @@ export const ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL = `UPDATE _substrat_issues
  * Rows for another tenant are never touched. Free text that names the person but not their
  * id, on a row with no intent link, is not reached. Idempotent: the note names neither an
  * intent nor the subject.
+ *
+ * `part` splits it for a directory that keeps a tenant's rows in another store: `tenant` is the
+ * tenant's own failure and sweep rows, run there, `platform` the platform's rows and the issues, run
+ * beside them. `wrote` is told each failure and sweep row rewritten, by id.
  */
-export function redactSubjectDirectoryText(sql: RedactionSql, target: SubjectTextTarget): void {
+export function redactSubjectDirectoryText(
+  sql: RedactionSql,
+  target: SubjectTextTarget,
+  { part = 'all', wrote }: { part?: 'all' | 'tenant' | 'platform'; wrote?: (table: string, id: string) => void } = {},
+): void {
   const needle = subjectNeedle(target.subjectId);
-  sql(
-    `UPDATE _substrat_ops_failures SET message = ?
-      WHERE instr(message, ?) > 0 AND (tenant_id IS NULL OR tenant_id = ?)`,
-    [REDACTED_FAILURE_NOTE, needle, target.tenantId],
-  );
-  sql(
+  const [owned, owner] =
+    part === 'platform'
+      ? ['tenant_id IS NULL', []]
+      : [part === 'tenant' ? 'tenant_id = ?' : '(tenant_id IS NULL OR tenant_id = ?)', [target.tenantId]];
+  const rewrite = (table: string, text: string, where: string, params: string[]) => {
+    const rows = sql(`UPDATE ${table} SET ${text} = ? WHERE ${where}${wrote ? ' RETURNING id' : ''}`, [REDACTED_FAILURE_NOTE, ...params]) as { id: string }[];
+    if (wrote) for (const row of rows) wrote(table, row.id);
+  };
+  rewrite('_substrat_ops_failures', 'message', `instr(message, ?) > 0 AND ${owned}`, [needle, ...owner]);
+  if (part !== 'tenant') sql(
     `UPDATE _substrat_issues SET last_message = ?
       WHERE instr(last_message, ?) > 0
         AND ((last_owner_kind = 'tenant' AND last_tenant_id = ?) OR last_owner_kind = 'platform')`,
     [REDACTED_FAILURE_NOTE, needle, target.tenantId],
   );
-  sql(
-    `UPDATE _substrat_sweep_runs SET error = ?
-      WHERE instr(error, ?) > 0 AND (tenant_id IS NULL OR tenant_id = ?)`,
-    [REDACTED_FAILURE_NOTE, needle, target.tenantId],
-  );
+  rewrite('_substrat_sweep_runs', 'error', `instr(error, ?) > 0 AND ${owned}`, [needle, ...owner]);
   if (target.intentIds.length === 0) return;
   const intents = new Set(target.intentIds);
   // Rows whose text the drain wrote about one of those intents — read back by the grammar it
@@ -745,16 +803,15 @@ export function redactSubjectDirectoryText(sql: RedactionSql, target: SubjectTex
       const id = intentIdOfFailureMessage(row.text);
       if (id !== null && intents.has(id)) {
         sql(`UPDATE ${table} SET ${text} = ? WHERE ${key} = ?`, [REDACTED_FAILURE_NOTE, row.key]);
+        wrote?.(table, row.key);
       }
     }
   };
   // #2554: the drain files an intent's failure as a pair, and staff's row (no tenant, the same
   // scope) carries the error, as does the issue sample it becomes (the platform's). An intent id is
   // a ulid this scope's own erasure tombstoned, so the link reaches those as well.
-  redactLinked('_substrat_ops_failures', 'id', 'message', '(tenant_id = ? OR tenant_id IS NULL) AND scope_id = ? AND ', [
-    target.tenantId,
-    target.scopeId,
-  ]);
+  redactLinked('_substrat_ops_failures', 'id', 'message', `${owned} AND scope_id = ? AND `, [...owner, target.scopeId]);
+  if (part === 'tenant') return;
   redactLinked(
     '_substrat_issues',
     'fingerprint',

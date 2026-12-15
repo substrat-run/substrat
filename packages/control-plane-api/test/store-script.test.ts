@@ -180,10 +180,9 @@ describe('a store script is put in place before the vertical (#2210, D-63)', () 
     expect([...put.parts.keys()]).toEqual([STORE_ENTRY_PYTHON_MODULE, STORE_VERIFIER_MODULE, 'driver_counter/store.py', 'driver_counter/blob.py']);
     const entry = new TextDecoder().decode(put.parts.get(STORE_ENTRY_PYTHON_MODULE)!.bytes);
     expect(entry).toContain('from driver_counter.store import Store as StoreDriver');
-    expect(put.parts.get(STORE_VERIFIER_MODULE)).toEqual({
-      type: 'application/javascript+module',
-      bytes: bytes(STORE_ENTRY_PYTHON_VERIFIER_SOURCE),
-    });
+    const verifier = put.parts.get(STORE_VERIFIER_MODULE)!;
+    expect(verifier.type).toBe('application/javascript+module');
+    expect(new TextDecoder().decode(verifier.bytes)).toBe(STORE_ENTRY_PYTHON_VERIFIER_SOURCE);
     expect(put.parts.get('driver_counter/blob.py')).toEqual({ type: 'text/x-python', bytes: v1.modules[1]!.content });
   });
 

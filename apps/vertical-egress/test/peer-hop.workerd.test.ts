@@ -17,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
  * passes it beside the caller, the router records its hops under that id and continues it onto the
  * target, which hands it back. The phases:
  *
- * - **off**: `PEER_READ_MODEL` off, the directory on every call (before).
+ * - **off**: no `ROUTES` namespace bound, the directory on every call (before the read model).
  * - **on, first ask**: the answer is not published yet, so the directory answers and is asked to
  *   publish it.
  * - **on, cold isolate**: the workers restarted (storage kept), so the router's memory is empty and

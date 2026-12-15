@@ -14,7 +14,7 @@
  * what already serves asks nothing. The registry's gate stays the authority, and the `--review`
  * token printed binds an acknowledgement to exactly these diffs (#2333).
  */
-import { diffRegistries, hasRegistryChange, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
+import { diffRegistries, hasRegistryChange, isPrereleaseVersion, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
 import type { ExportBreaks, PromoteReviewBinding } from '@substrat-run/control-plane-client';
 import { exportBreakLines, formatMigrationDiff, formatRegistryDiff, idOf, reviewToken } from './promote.js';
 import { planeFor, viaPlane, walkAll } from './plane.js';
@@ -42,16 +42,22 @@ export interface PromoteReview {
   command: string;
 }
 
-/** The versions a review may be read for: the newest admitted one, when none is named. */
+/** The versions a review may be read for: the newest admitted release, when none is named. */
 interface VersionLike {
   id: string;
   version: string;
   admission: string;
 }
 
-/** The newest admitted version (ULIDs sort by time), or undefined when none is admitted. */
+/**
+ * The newest admitted RELEASE (ULIDs sort by time), or undefined when none is admitted. Production
+ * moves to releases alone, so a prerelease (a PR preview's `0.23.1-pr-1048.2`) is never the
+ * version a review or `status` offers; naming one with `--version` still reads its review.
+ */
 export function newestAdmitted(versions: readonly VersionLike[]): VersionLike | undefined {
-  return [...versions].filter((v) => v.admission === 'admitted').sort((a, b) => (a.id < b.id ? 1 : -1))[0];
+  return [...versions]
+    .filter((v) => v.admission === 'admitted' && !isPrereleaseVersion(v.version))
+    .sort((a, b) => (a.id < b.id ? 1 : -1))[0];
 }
 
 /** Which acknowledgements the review asks for — the dialog's `planPermission`/`planMigration`/`planExportBreak`. */
@@ -88,7 +94,7 @@ export async function readPromoteReview(opts: {
     throw new Error(
       opts.versionId
         ? `no version ${opts.versionId} of ${opts.slug} — \`substrat versions ${opts.slug}\` lists them`
-        : `${opts.slug} has no admitted version to promote — \`substrat versions ${opts.slug}\` lists them`,
+        : `${opts.slug} has no admitted release to promote — \`substrat versions ${opts.slug}\` lists them`,
     );
   }
   const labelOf = (id: string) => versions.find((v) => v.id === id)?.version ?? null;

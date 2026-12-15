@@ -40,14 +40,21 @@ export interface AuthSubject {
    * app, a ceiling over what the user may do rather than a grant. Absent means the user is
    * acting directly. A provider admits a delegated token only when the host opted in
    * (`OidcConfig.delegation`), so a caller that never reads this field never sees one.
+   *
+   * `ownKeys` (#3360): the grant named the person's OWN keys, so there is no ceiling beyond what
+   * the person holds, and `scope` is empty — a caller that does not know the field reads that as a
+   * ceiling admitting nothing. Only an MCP endpoint's channel admits one. `client`: the MCP client
+   * the person was using at the actor, when the actor called through the person exchange.
    */
-  delegation?: { actor: string; scope: string[] };
+  delegation?: { actor: string; scope: string[]; ownKeys?: true; client?: string };
   /**
    * The MCP client this credential was issued to (#3705, `docs/rfc/mcp-code-mode.md` §6): the
    * bearer's authorized party (`azp`, else `client_id`), present only when the bearer was admitted
    * as an access token for an MCP endpoint of this app — its `aud` names one of this origin's MCP
    * resources, or the channel the request is served through (`ResolveOptions.delegated`). For a
-   * delegated token it is the actor, which the exchange made the authorized party.
+   * delegated token it is the actor, which the exchange made the authorized party — or, when the
+   * actor called through the person exchange (#3360), the MCP client the person was using at the
+   * actor, which the issuer carried (`delegation.client`), so that client's policy holds here too.
    *
    * Absent on a cookie session, on this app's own `id_token`, on a peer call, and on a token whose
    * `azp` and `client_id` disagree. An MCP mount reads it to hold a request to the deployment's

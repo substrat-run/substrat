@@ -89,14 +89,18 @@ import {
   mcpEndpointPath,
   mcpResourceOf,
   errorCodeOf,
+  WAIT_DEFAULT_SECONDS,
+  WAIT_MAX_SECONDS,
 } from '@substrat-run/contracts';
 import { externalInput, externalResult } from './wire.js';
-import { PermissionDenied, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
+import { globalFetch, PermissionDenied, type FetchLike, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
+import { appsCall, appsSearch, MCP_APPS_CALL_TOOL, MCP_APPS_SEARCH_TOOL, MCP_APPS_TOOL_NAMES, type McpAppRoute, type McpAppsLine } from './mcp-apps.js';
 import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
 import { assertDistinctToolNames, assertMcpPathFree, bearerClaims, carriesAct } from './mcp-guard.js';
 import { liftImages, type ImageBudget, type LiftedImages } from './mcp-images.js';
+import { UNREAD, waitForRun, WAIT_POLL_MS } from './run-wait.js';
 import {
   keywordToolIndex,
   MCP_SEARCH_LIMIT_DEFAULT,
@@ -125,6 +129,11 @@ interface McpInvocation {
   clientPolicy?: McpClientPolicy;
   /** The endpoint's `instructions` for this request, resolved only when it carries `initialize`. */
   instructions?: string;
+  /**
+   * #3360: the person's other apps, on `/api/mcp` when the mount is given `apps` and the caller is
+   * not itself delegated. Absent: neither `apps_search` nor `apps_call` is listed or answered.
+   */
+  apps?: McpAppsLine;
 }
 
 /**
@@ -154,7 +163,9 @@ interface McpDecl {
   readonly input?: z.ZodObject<z.ZodRawShape>;
   readonly output?: z.ZodType;
   readonly http?: { readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; readonly path: string };
-  readonly paged?: { readonly sortKey?: string; readonly order?: 'asc' | 'desc'; readonly total?: boolean };
+  readonly paged?: { readonly sortKey?: string; readonly order?: 'asc' | 'desc'; readonly total?: boolean; readonly position?: boolean };
+  /** D-90: the operation's call waits for the process it starts (`declared-wait.ts`). */
+  readonly waits?: { readonly job: string };
   /** `false` ⇒ never a tool. An object may enrich what the model is told, name image fields, or hint what a write does. */
   readonly mcp?:
     | false
@@ -198,6 +209,8 @@ export interface McpTool {
   readonly selectable?: readonly string[];
   /** The output fields answered as MCP image content (`mcp.images`, #3459). */
   readonly images?: readonly string[];
+  /** D-90 (K-77): the job whose process a call waits for, as the operation's route does. */
+  readonly waits?: string;
 }
 
 /**
@@ -413,10 +426,33 @@ export function mcpToolsOf(operations: Readonly<Record<string, object>>): McpToo
       ...(outputWalk ? { outputWalk } : {}),
       ...(selectable ? { selectable } : {}),
       ...(op.mcp?.images?.length ? { images: op.mcp.images } : {}),
+      ...(op.waits ? { waits: op.waits.job } : {}),
     });
   }
   return tools;
 }
+
+/**
+ * D-90 (K-77): the tool an agent follows a process with, listed beside the tools of operations declared
+ * to wait. Such a call answers as its route does, `{ outcome: 'done', result, run }` once the process has
+ * ended within the wait, and `{ outcome: 'accepted', handle, result }` while it is still going: the
+ * route's 202 carries a status address, and here the handle is what this tool takes. The address itself
+ * answers no delegated token, which this endpoint does, so the status is read here.
+ */
+export const MCP_RUN_STATUS_TOOL = {
+  name: 'run_status',
+  description:
+    'Read where a process stands that an earlier tool call started and answered with `outcome: "accepted"`: pass its ' +
+    '`handle`. Answers the run\'s `status` (`running`, `done` or `failed`) and when it started and ended. Call it again ' +
+    'later while it is `running`.',
+  inputSchema: {
+    type: 'object',
+    properties: { handle: { type: 'string', minLength: 1, description: 'The `handle` the earlier call answered with.' } },
+    required: ['handle'],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+} as const;
 
 /**
  * The JSON Schema of what a tool answers, for `search`'s output signature (#3705), or `undefined`
@@ -433,8 +469,11 @@ function answerSchemaOf(op: McpDecl): Record<string, unknown> | undefined {
       entries: { type: 'array', items: declared },
       nextCursor: { type: ['string', 'null'] },
       ...(op.paged.total ? { total: { type: 'integer' } } : {}),
+      ...(op.paged.position
+        ? { position: { type: ['string', 'null'] }, rowSequences: { type: 'array', items: { type: 'integer', minimum: 0 } } }
+        : {}),
     },
-    required: ['entries', 'nextCursor', ...(op.paged.total ? ['total'] : [])],
+    required: ['entries', 'nextCursor', ...(op.paged.total ? ['total'] : []), ...(op.paged.position ? ['position', 'rowSequences'] : [])],
   };
 }
 
@@ -531,6 +570,32 @@ export interface MountMcpOptions {
    * (`code.instructions`).
    */
   readonly instructions?: McpInstructions;
+  /**
+   * D-90 (K-77): the most a tool call to an operation declared to wait waits for its process, in
+   * milliseconds. A tool call names no preference, so it waits `WAIT_DEFAULT_SECONDS`, held to this.
+   * Default `WAIT_MAX_SECONDS`; `mountOperations` passes its own `maxWaitMs`.
+   */
+  readonly maxWaitMs?: number;
+  /** D-90: how often such a call reads its process's status, in milliseconds. Default 250. */
+  readonly waitPollMs?: number;
+  /**
+   * The person's other apps through this endpoint (#3360, decision 3), **off unless given**. With
+   * it, `/api/mcp` lists `apps_search` and `apps_call` beside this app's own tools, and serves them
+   * over the platform's internal MCP line (`mcp-apps.ts`). Only to a caller acting as themselves:
+   * a delegated caller is offered neither.
+   *
+   * `routes` is this app's register, read per request: the apps the caller reaches, each with its
+   * MCP resource. `token` gets a token for one of those resources as the caller, typically
+   * vertical-auth's `personToken` with the request's bearer. The app named in a call must be one of
+   * `routes`, and its resource is the route's, never the caller's. No operation of this app may
+   * take either tool's name.
+   */
+  readonly apps?: {
+    readonly routes: (c: Context) => readonly McpAppRoute[] | Promise<readonly McpAppRoute[]>;
+    readonly token: (c: Context, resource: string) => Promise<string>;
+    /** The runtime's fetch. Defaults to `globalFetch`; in a worker, the platform's egress delivers the line. */
+    readonly fetch?: FetchLike;
+  };
   /**
    * The code-mode endpoint (#3705, `docs/rfc/mcp-code-mode.md`), **off unless given**. Mounted
    * beside this one, it lists a single tool, `search`, which finds the app's reads the caller may
@@ -689,6 +754,14 @@ function audienceRefusal(authorization: string | undefined, resource: string): s
 export interface McpDelegation {
   readonly actor: string;
   readonly scope: readonly string[];
+  /**
+   * The grant named the person's OWN keys (#3360): no ceiling beyond what the person holds, and
+   * `scope` is empty. A tool with no single leading key stays refused under it, as under every
+   * delegation, until a review says such tools are safe for a delegated call to reach.
+   */
+  readonly ownKeys?: true;
+  /** The MCP client the person was using at the actor, when the actor called through the person exchange (#3360). */
+  readonly client?: string;
 }
 
 /** The per-request store key `setMcpDelegation` parks a delegation under. */
@@ -706,6 +779,7 @@ export function setMcpDelegation(c: Context, delegation: McpDelegation | undefin
   (c as unknown as { set(key: string, value: McpDelegation): void }).set(MCP_DELEGATION_KEY, {
     actor: delegation.actor,
     scope: [...delegation.scope],
+    ...(delegation.ownKeys === true ? { ownKeys: true as const } : {}),
   });
 }
 
@@ -728,7 +802,14 @@ export function mcpScopeOptions(
   const delegation = subject?.delegation;
   if (!delegation) return {};
   setMcpDelegation(c, delegation);
-  return { delegation: { actor: delegation.actor, scope: [...delegation.scope] } };
+  return {
+    delegation: {
+      actor: delegation.actor,
+      scope: [...delegation.scope],
+      ...(delegation.ownKeys === true ? { ownKeys: true as const } : {}),
+      ...(typeof delegation.client === 'string' ? { client: delegation.client } : {}),
+    },
+  };
 }
 
 /** The per-request store key `setMcpClient` parks a client id under. */
@@ -828,14 +909,16 @@ export function mcpChannelOf(c: Context): McpChannel | null {
 
 /**
  * What a request's tool calls are held to. `undefined`: nothing, a user acting directly.
- * `'unhanded'`: the bearer carries `act` and the vertical handed no delegation over.
+ * `'unhanded'`: the bearer carries `act` and the vertical handed no delegation over. `'own'`: a
+ * delegation of the person's own keys (#3360), which reaches every tool with a single leading key.
  */
-type McpCeiling = { readonly scope: ReadonlySet<string> } | 'unhanded' | undefined;
+type McpCeiling = { readonly scope: ReadonlySet<string> } | 'own' | 'unhanded' | undefined;
 
 /** Read once per request, after `resolveStub` (which is where the delegation is handed over). */
 function ceilingOf(c: Context): McpCeiling {
   const handed = (c as { get?: (k: string) => unknown }).get?.(MCP_DELEGATION_KEY);
   if (handed !== undefined) {
+    if ((handed as { ownKeys?: unknown } | null)?.ownKeys === true) return 'own';
     // Malformed is an empty scope, which reaches nothing.
     const scope = (handed as { scope?: unknown } | null)?.scope;
     return { scope: new Set(Array.isArray(scope) ? scope.filter((s): s is string => typeof s === 'string') : []) };
@@ -850,6 +933,8 @@ function ceilingRefusal(ceiling: McpCeiling, tool: McpTool): string | null {
   if (tool.permission === undefined) {
     return `this delegation does not reach ${tool.name}: it declares no single permission a delegated scope could name`;
   }
+  // The person's own keys: the kernel's checks are the person's, so the single key is all this gate asks for.
+  if (ceiling === 'own') return null;
   if (!ceiling.scope.has(tool.permission)) {
     return `this delegation does not reach ${tool.name}: it needs ${tool.permission}, which is outside the delegated scope`;
   }
@@ -958,6 +1043,17 @@ export function mountMcp(
     assertMcpPathFree(app, codePath, 'mountMcp');
   }
   const byName = new Map(tools.map((t) => [t.name, t]));
+  if (options.apps) {
+    const taken = MCP_APPS_TOOL_NAMES.filter((n) => byName.has(n));
+    if (taken.length > 0) throw new Error(`mountMcp: an operation's tool is named ${taken.join(', ')}, which \`apps\` lists`);
+  }
+  // D-90 (K-77): the tools whose call waits for a process, and the one that follows it.
+  const waiting = tools.filter((t) => t.waits !== undefined);
+  if (waiting.length > 0 && byName.has(MCP_RUN_STATUS_TOOL.name)) {
+    throw new Error(`mountMcp: an operation's tool is named ${MCP_RUN_STATUS_TOOL.name}, which follows the operations declared to wait`);
+  }
+  const waitMs = Math.min(WAIT_DEFAULT_SECONDS * 1000, options.maxWaitMs ?? WAIT_MAX_SECONDS * 1000);
+  const pollMs = options.waitPollMs ?? WAIT_POLL_MS;
   const serverInfo = {
     name: options.serverInfo?.name ?? serverNameOf(tools),
     version: options.serverInfo?.version ?? '0',
@@ -1057,9 +1153,12 @@ export function mountMcp(
       // denial, so the agent and the record read it exactly as they would one from `ctx.check`.
       const outside = ceilingRefusal(ceiling, tool);
       if (outside) throw new PermissionDenied(outside);
+      // D-90: the process runs the call started, for an operation declared to wait for one.
+      const started: { job: string; runId: string }[] = [];
       const result = await stub.invoke(tool.operation, externalInput(payloadOf(tool, args)), {
         // #1237: the same stamp the HTTP mount gives an operation's events.
         ...(invocationId === undefined ? {} : { invocationId }),
+        ...(tool.waits === undefined ? {} : { onProcessStarted: (run: { job: string; runId: string }) => started.push(run) }),
         ...(record
           ? {
               onEmitted: (report: NonNullable<InvocationRecord['emitted']>) => {
@@ -1079,10 +1178,23 @@ export function mountMcp(
         const observed = observeOutputFields(result, tool.outputWalk);
         if (observed) record.outputFields = observed;
       }
+      // D-90 (K-77): an operation declared to wait answers as its route does, with the run's end or
+      // with the handle `run_status` follows it by. `done` is never said on a guess: a run still going,
+      // or one this call started and cannot read the end of, is `accepted`.
+      let answered: unknown = result;
+      if (tool.waits !== undefined) {
+        const runId = started.find((run) => run.job === tool.waits)?.runId;
+        const run = runId === undefined ? null : await waitForRun(stub, runId, waitMs, pollMs);
+        answered =
+          runId !== undefined && (run === UNREAD || run?.status === 'running')
+            ? { outcome: 'accepted', handle: runId, result }
+            : { outcome: 'done', result, run: run === UNREAD ? null : run };
+      }
+      // A projection and image fields name the operation's own result, which a wait wraps.
       const answer = toolResult(
-        result,
-        select,
-        tool.images ? { fields: tool.images, budget: invocation.imageBudget } : undefined,
+        answered,
+        tool.waits === undefined ? select : undefined,
+        tool.images && tool.waits === undefined ? { fields: tool.images, budget: invocation.imageBudget } : undefined,
       );
       // #3459: an image the vertical declared and the mount cannot send is the vertical's
       // fault, and the line says the call failed, with no fields as for any failed call.
@@ -1112,11 +1224,40 @@ export function mountMcp(
   };
 
   /**
+   * D-90 (K-77): `run_status`, a process run as the stub's person reads it (`ScopeStub.runStatus`,
+   * which answers nothing for a run that is not theirs to read). A delegated caller follows only a run
+   * of a job an operation it reaches waits for; to it any other run reads as one that is not there.
+   */
+  const runStatusOf = async (params: Record<string, unknown> | undefined, stub: ScopeStub, ceiling: McpCeiling) => {
+    if (ceiling === 'unhanded') return toolError('delegated calls are not accepted at this endpoint');
+    const args = params?.['arguments'];
+    const handle =
+      args !== null && typeof args === 'object' && typeof (args as Record<string, unknown>)['handle'] === 'string'
+        ? ((args as Record<string, unknown>)['handle'] as string)
+        : '';
+    if (handle.length === 0) return toolError('Invalid "handle": expected the handle an earlier call answered with');
+    const notFound = toolError('no process run of yours by that handle');
+    try {
+      const run = stub.runStatus ? await stub.runStatus(handle) : null;
+      if (run === null) return notFound;
+      if (ceiling !== undefined && ceiling !== 'own') {
+        const reached = waiting.some((t) => t.waits === run.job && t.permission !== undefined && ceiling.scope.has(t.permission));
+        if (!reached) return notFound;
+      }
+      return toolResult(run, undefined, undefined);
+    } catch (err) {
+      if (statusOf(err) === 401) throw err;
+      const seen = classifyError(err);
+      return toolError(seen ? seen.message : messageOf(err));
+    }
+  };
+
+  /**
    * One endpoint's JSON-RPC dispatch: the handshake and `ping` are the same on both, and each
    * endpoint brings its own tool list and tool call.
    */
   const handlerFor = (
-    listTools: (stub: ScopeStub, ceiling: McpCeiling) => Promise<readonly object[]>,
+    listTools: (stub: ScopeStub, ceiling: McpCeiling, invocation: McpInvocation) => Promise<readonly object[]>,
     callTool: typeof call,
   ): McpHandler => async (msg, stub, invocation, ceiling) => {
     const id = msg.id ?? null;
@@ -1144,7 +1285,7 @@ export function mountMcp(
       case 'ping':
         return isNotification ? null : rpcResult(id, {});
       case 'tools/list':
-        return rpcResult(id, { tools: await listTools(stub, ceiling) });
+        return rpcResult(id, { tools: await listTools(stub, ceiling, invocation) });
       case 'tools/call':
         return await callTool(id, msg.params, stub, invocation, ceiling);
       default:
@@ -1153,14 +1294,25 @@ export function mountMcp(
   };
 
   const handle = handlerFor(
-    async (stub, ceiling) =>
-      (await visibleTools(tools, stub, ceiling)).map((t) => ({
+    async (stub, ceiling, invocation) => [
+      ...(await visibleTools(tools, stub, ceiling)).map((t) => ({
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema,
         annotations: t.annotations,
       })),
-    call,
+      // #3360: the person's other apps, only where this request was given them.
+      ...(invocation.apps ? [MCP_APPS_SEARCH_TOOL, MCP_APPS_CALL_TOOL] : []),
+      // D-90 (K-77): only where an operation declared to wait is a tool here.
+      ...(waiting.length > 0 && ceiling !== 'unhanded' ? [MCP_RUN_STATUS_TOOL] : []),
+    ],
+    async (id, params, stub, invocation, ceiling) => {
+      const name = params?.['name'];
+      if (waiting.length > 0 && name === MCP_RUN_STATUS_TOOL.name) return rpcResult(id, await runStatusOf(params, stub, ceiling));
+      if (invocation.apps && name === MCP_APPS_SEARCH_TOOL.name) return rpcResult(id, await appsSearch(invocation.apps, params));
+      if (invocation.apps && name === MCP_APPS_CALL_TOOL.name) return rpcResult(id, await appsCall(invocation.apps, params));
+      return call(id, params, stub, invocation, ceiling);
+    },
   );
 
   /**
@@ -1244,6 +1396,7 @@ export function mountMcp(
     root: boolean,
     instructions: McpInstructions | undefined,
     clientPolicy?: NonNullable<MountMcpOptions['code']>['clientPolicy'],
+    apps?: MountMcpOptions['apps'],
   ): void => {
     const wellKnown = wellKnownOf(path);
     /**
@@ -1402,6 +1555,18 @@ export function mountMcp(
         if (invocation.record && stub.subjectKind !== undefined) invocation.record.principalKind = stub.subjectKind;
         // #1824: after `resolveStub`, which is where a vertical hands its delegation over.
         const ceiling = ceilingOf(c);
+        // #3360: only to a caller acting as themselves. A delegated token is never exchanged again,
+        // and the issuer would refuse it, so a delegated caller is not offered the tools at all.
+        if (apps !== undefined && ceiling === undefined) {
+          let routes: Promise<readonly McpAppRoute[]> | undefined;
+          invocation.apps = {
+            // Read once per request, however many calls a batch makes.
+            routes: () => (routes ??= Promise.resolve(apps.routes(c))),
+            token: (resource) => apps.token(c, resource),
+            fetch: apps.fetch ?? globalFetch,
+            protocolVersion: pinned ?? MCP_PROTOCOL_VERSIONS[0],
+          };
+        }
         for (const msg of messages) {
           if (!msg || typeof msg !== 'object') {
             replies.push(rpcError(null, -32600, 'Invalid Request'));
@@ -1466,7 +1631,7 @@ export function mountMcp(
     });
   };
 
-  serve(path, pr.resource, handle, true, options.instructions);
+  serve(path, pr.resource, handle, true, options.instructions, undefined, options.apps);
   if (codePath !== undefined && options.code) {
     serve(codePath, options.code.resource, codeHandler(), false, options.code.instructions, options.code.clientPolicy);
   }

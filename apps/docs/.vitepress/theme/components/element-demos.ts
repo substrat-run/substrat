@@ -269,7 +269,7 @@ function userMenuDemo(host: HTMLElement, log: (line: string) => void) {
   for (const type of ['sub-sign-out', 'sub-switch-user']) {
     menu.addEventListener(type, (e) => {
       e.preventDefault();
-      log(`${type} (cancelled here; in a vertical it goes to the auth endpoint)`);
+      log(`${type} (cancelled here; in an app it goes to the auth endpoint)`);
     });
   }
   menu.addEventListener('wa-select', (e) => log(`wa-select ${(e as CustomEvent<{ item: { value: string } }>).detail.item.value}`));
@@ -301,7 +301,7 @@ function assistantDemo(host: HTMLElement) {
         answer(
           /kanban|board/i.test(text)
             ? 'The board is `<sub-kanban>`: give it `columns` and `cards`, and `canDrop` for which states a card may move to.'
-            : `This demo answers from a script rather than a model. You asked: "${text}". In a vertical the source is the engine-assistant's stream.`,
+            : `This demo answers from a script rather than a model. You asked: "${text}". In an app the source is the engine-assistant's stream.`,
         ),
       { delayMs: 25 },
     ),

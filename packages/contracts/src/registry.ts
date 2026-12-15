@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { instant, permissionKey, tenantId, verticalSlug } from './ids.js';
+import { instant, permissionKey, scopeId, tenantId, verticalSlug } from './ids.js';
 import { envVarSpec, capability, lifecycleHold } from './manifest.js';
 import { declaredSurface } from './routing.js';
 import { platformScriptCollision, platformScriptRefusal } from './script-names.js';
@@ -229,6 +229,13 @@ export const vertical = z.object({
    * app that never released a second major, which keeps its one script and name.
    */
   earlierMajors: earlierMajors.optional(),
+  /**
+   * D-94: the scope this app was built for, when a person the app holding that scope let build in
+   * the studio pushed it (a plugin). Written at the app's registration by that push and never
+   * changed by a later one; absent for every other app. A later push by such a builder is
+   * admitted only for the scope recorded here, and an install into any other scope is refused.
+   */
+  builtForScope: scopeId.nullish(),
   createdAt: instant,
 });
 export type Vertical = z.infer<typeof vertical>;
@@ -293,7 +300,7 @@ export function effectiveTraceSampling(asked: number, platformDefault: number | 
 }
 
 export const registerVerticalInput = vertical
-  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, surfaces: true, listed: true })
+  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, surfaces: true, listed: true, builtForScope: true })
   .extend({
   /**
    * #1923: a slug that would deploy under one of the platform's own script names is refused
@@ -333,6 +340,7 @@ export type AdmissionStatus = z.infer<typeof admissionStatus>;
  * points at a version whose admission is only this note, and a staff `admitVersion`
  * clears it (the human vouch, recorded).
  */
+// outward-words-allow: a value stored in vertical_versions.admission_note and compared by equality
 export const AUTO_ADMISSION_NOTE = 'auto-admitted: private vertical';
 
 /**
@@ -456,9 +464,27 @@ export const verticalVersion = z.object({
    * absent = pushed before the control plane took it.
    */
   bundleDigest: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
+  /**
+   * #3374 decision (c): the date this version stops being served, set by staff for a version that
+   * holds the withdrawal of the shared credentials (K-58 step 7) back, and shown to the app's owner
+   * and to every install that runs it. At least `VERSION_RETIREMENT_MIN_DAYS` out when set, and never
+   * moved earlier (`versionRetirementJudgement` in the kernel). Nothing is done at the date yet. Null
+   * or absent = no retirement is set.
+   */
+  retiresAt: instant.nullish(),
   createdAt: instant,
 });
 export type VerticalVersion = z.infer<typeof verticalVersion>;
+
+/**
+ * #3374 decision (c): the shortest notice a version's retirement date gives, in days from the
+ * moment staff set it. K-65's 90 days, the same an earlier major is served for after a new one.
+ */
+export const VERSION_RETIREMENT_MIN_DAYS = 90;
+
+/** The body of the staff route that sets a version's retirement date. */
+export const versionRetirementInput = z.object({ retiresAt: instant }).strict();
+export type VersionRetirementInput = z.infer<typeof versionRetirementInput>;
 
 export const publishVersionInput = verticalVersion
   .pick({
@@ -587,6 +613,13 @@ export const promotionAcknowledgement = z.object({
    */
   entitlementChange: z.boolean().optional(),
   /**
+   * K-79: release a version that changes the database without the safety copy of the data it
+   * migrates. The copy is taken before the new code is served, and one that fails refuses the
+   * promote with nothing changed; this is how the person releasing it goes on anyway. Nothing is
+   * copied, and the promote's audit row records it with the other acknowledgements.
+   */
+  withoutCopy: z.boolean().optional(),
+  /**
    * #2333: the review these acknowledgements were given against. A promote review is computed
    * from the version being promoted over the channel's CURRENT version, and a concurrent promote
    * between showing it and acknowledging it changes that base — so a bare flag would acknowledge
@@ -610,6 +643,30 @@ export const promotionAcknowledgement = z.object({
 });
 export type PromotionAcknowledgement = z.infer<typeof promotionAcknowledgement>;
 export type PromotionReviewBinding = NonNullable<PromotionAcknowledgement['review']>;
+
+/**
+ * K-79: the `reason` on a promote refused because the safety copy of an app it would migrate could
+ * not be taken (`precondition_failed`). Nothing was changed. The problem document carries `scopeId`,
+ * the install whose copy failed, so a client can offer `acknowledge.withoutCopy`.
+ */
+export const PRE_PROMOTE_COPY_REASON = 'pre_promote_copy_failed' as const;
+
+/** Whether a problem body (a transport's raw text, or parsed) is the refusal above. */
+export function isPrePromoteCopyRefusal(body: unknown): boolean {
+  return reasonIn(body, { copy: PRE_PROMOTE_COPY_REASON }) !== undefined;
+}
+
+/**
+ * K-79: one safety copy a promote took before it served the new code. A `backup` is addressed by its
+ * `capturedAt` among the scope's backups. Where the platform's backup store may not hold the data (a
+ * scope pinned to a jurisdiction, or a control plane with no store) the copy is a `snapshot`, a fork
+ * of the scope in its own deployment.
+ */
+export const promoteSafetyCopy = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('backup'), scopeId: z.string().min(1), capturedAt: z.string().min(1), expiresAt: instant }),
+  z.object({ kind: z.literal('snapshot'), scopeId: z.string().min(1), snapshotScopeId: z.string().min(1), expiresAt: instant }),
+]);
+export type PromoteSafetyCopy = z.infer<typeof promoteSafetyCopy>;
 
 /**
  * #1756: what a scope bind may acknowledge. Only `exportBreak` — a bind has no digest
@@ -641,7 +698,7 @@ export function promoteReviewReasonIn(body: unknown): PromoteReviewReason | unde
 }
 
 /** A problem body's `reason`, when it is one of `reasons`. Text (a transport's raw body) or parsed. */
-function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<'stale' | 'unbound', R>>): R | undefined {
+function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<string, R>>): R | undefined {
   let parsed = body;
   if (typeof body === 'string') {
     try {
@@ -651,7 +708,7 @@ function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<'sta
     }
   }
   const reason = (parsed as { reason?: unknown } | null)?.reason;
-  return reason === reasons.stale || reason === reasons.unbound ? (reason as R) : undefined;
+  return (Object.values(reasons) as unknown[]).includes(reason) ? (reason as R) : undefined;
 }
 
 /**
@@ -679,4 +736,27 @@ export type RebindReviewReason = (typeof REBIND_REVIEW_REASONS)[keyof typeof REB
 /** Which rebind review refusal a problem body is, as `promoteReviewReasonIn` reads a promote's. */
 export function rebindReviewReasonIn(body: unknown): RebindReviewReason | undefined {
   return reasonIn(body, REBIND_REVIEW_REASONS);
+}
+
+/**
+ * #3613: what a staff admission of a listed app's version carries when it was made on the version's
+ * install review (`GET /verticals/:slug/versions/:id/install-review`): the review's digest. A
+ * published app is reviewed and approved before it is listed (owner decision 2026-12-09), and this
+ * ties the approval to what was read. Optional: an admission that carries none is judged as before.
+ */
+export const admissionReview = z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
+export type AdmissionReview = z.infer<typeof admissionReview>;
+
+/**
+ * #3613: the `reason` on an admission's refusal of its review (`precondition_failed`): the stored
+ * rows of the version no longer give the digest the review was read with. Read the review again.
+ */
+export const INSTALL_REVIEW_REASONS = {
+  stale: 'install_review_stale',
+} as const;
+export type InstallReviewReason = (typeof INSTALL_REVIEW_REASONS)[keyof typeof INSTALL_REVIEW_REASONS];
+
+/** Which install review refusal a problem body is, as `promoteReviewReasonIn` reads a promote's. */
+export function installReviewReasonIn(body: unknown): InstallReviewReason | undefined {
+  return reasonIn(body, INSTALL_REVIEW_REASONS);
 }

@@ -3,7 +3,7 @@ id: D-77
 date: 2026-11-25
 layer: plan
 title: "Routing changes and suspension are designed to take effect within five minutes, through the edge read model; five minutes is the read models' target, and they are placed for latency and cost"
-status: proposed
+status: accepted
 aliases: []
 amends: ["D-41", "K-26"]
 tracking: ["#3395", "#3397"]
@@ -11,7 +11,7 @@ tracking: ["#3395", "#3397"]
 
 # D-77 — Routing changes and suspension are designed to take effect within five minutes, through the edge read model; five minutes is the read models' target, and they are placed for latency and cost
 
-> **Proposed 2026-11-25, not ratified.** The owner set the bound on 2026-11-25: a suspension and
+> **Proposed 2026-11-25, ratified 2026-12-09.** The owner set the bound on 2026-11-25: a suspension and
 > any other routing change may take up to five minutes to take effect, and performance and cost
 > matter more than freshness. The reasoning is in [rfc/tenant-scale.md](../rfc/tenant-scale.md)
 > (§2.1, §9). This record states the bound and the principle only. The mechanism that meets it on
@@ -20,6 +20,8 @@ tracking: ["#3395", "#3397"]
 > [#3397](https://github.com/substrat-run/substrat/pull/3397) with its own record, "The router reads
 > routes from a KV read model the directory publishes"). #3397 chooses a split of about four minutes
 > (180 s in the router's memory, KV's 60 s `cacheTtl`) inside this target.
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **Five minutes is the freshness target every read model the platform serves from is designed and
 measured against.** A routing change, a suspension or its lifting, a deleted or new hostname, a

@@ -16,6 +16,11 @@ RUN npm install -g pnpm@10.10.0
 WORKDIR /workspace/substrat
 COPY . .
 
+# The held files (#4196): every file of this checkout kept by content at /workspace/held, before
+# install and build can change one, so a push names a file the image holds instead of sending it.
+# The deploy writes the index of the same checkout beside the worker (apps/builder cf:deploy).
+RUN node apps/builder/src/held-store.mjs store /workspace/substrat /workspace/held
+
 # Warm everything: node_modules (native modules built for linux/amd64 here —
 # the one thing mode A can never verify, §3.1) and every package's dist, so the
 # tier-1 gates and the generated apps' dev servers start instantly.

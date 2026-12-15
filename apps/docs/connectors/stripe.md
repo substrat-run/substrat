@@ -193,8 +193,42 @@ because it may have been paid. Charging the order under a new `reference` is out
 guard against paying twice, so do that only after you have confirmed in Stripe that the order was
 not paid.
 
+## Saving a card
+
+The platform's own billing uses this connector to keep a card on file for each team (D-88). It is
+not yet something your app can ask for: the platform opens the page, on the connection of its own
+billing app.
+
+- **One Stripe customer per card holder.** The first setup creates it, with metadata naming the
+  connection, the scope and the holder, and every later setup and portal visit reuses it.
+- **A hosted setup page and a portal.** Stripe Checkout in setup mode saves a card, and Stripe's
+  customer portal replaces or removes it. Neither the platform nor the app ever sees the number.
+  The portal needs its settings saved once in the Stripe dashboard, in each mode, or Stripe refuses
+  to open it and the refusal says so.
+- **What lands is the whole standing.** A completed setup, a card attached or detached, and a
+  customer updated in the portal are hints. The customer and its cards are read back from Stripe,
+  and the landing operation receives a `paymentCardChange` (`@substrat-run/contracts`): the holder,
+  whether they have a card now, and the card's brand, last four digits and expiry. Each landing
+  replaces the last; `observedAt` orders two that arrive out of order.
+- **The card invoices are charged to is set for you.** A holder with cards and no default gets the
+  newest one made the default before the standing lands.
+- **The key needs more.** Besides the permissions above: Customers: Write, PaymentMethods: Read and
+  Customer portal: Write. An endpoint registered before cards existed keeps the events it was
+  registered with, so its card standings arrive only when they are asked for.
+- **A month past the free allowance is one invoice.** The platform charges a holder's overage as a
+  draft invoice, finalized so Stripe charges the default card. A team that pays for tenants it
+  manages reads a line for its own usage, one for each managed tenant and one taking off the free
+  allowance; any other team reads one line. Other pending lines on the customer are left out, and
+  each step carries an idempotency key for that holder and month, so asking again finishes a charge
+  that stopped half-way and never charges a month twice. An invoice keeps the lines it was opened
+  with: a retry adds the ones still missing, never a different split. A month is the holder's, not
+  the connection's: before charging, the platform reads what its other Stripe connections recorded
+  for the month, so moving to another connection never charges a month again. Move off a connection
+  rather than deleting it while it holds a month, since its record goes with it. The key also needs
+  Invoices: Write.
+
 ## Not in this release
 
-Refunds, disputes, subscriptions, saved customers, and Stripe Connect (onboarding a business
+Refunds, disputes, subscriptions, saved customers for your own app, and Stripe Connect (onboarding a business
 through Stripe's own flow, with a platform fee). Checkouts opened outside the platform (in your
 Stripe dashboard, or by another integration) never land.

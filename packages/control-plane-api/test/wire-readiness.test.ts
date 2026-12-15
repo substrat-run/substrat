@@ -12,10 +12,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, platformActorId, tenantId, type DeploymentWireAuth } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, platformActorId, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
-import { WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { createWfpUploader, deploymentRefFor, DEV_ACTOR_HEADER, stableDeploymentRefFor, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import {
@@ -30,9 +30,14 @@ import {
 } from '../src/wire-readiness.js';
 import type { ScriptBinding, WireSettingsApi } from '../src/wire-settings.js';
 import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
-import type { WireUploadSettings } from '../src/wire-upload.js';
+import { WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUploadSettings } from '../src/wire-upload.js';
+import { wireScriptWindow, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow } from '../src/wire-down-channel.js';
+import type { ObservabilityReader } from '../src/observability.js';
 import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
+
+/** What a bundle whose scope host keeps nonces carries (RFC §4): the claim the entry asks for, and the table. */
+const NONCE = " class Host { claimWireNonceLocal() {} } const ddl = 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonces (nonce TEXT)';";
 
 const T0 = '2026-10-01T10:00:00.000Z';
 const T1 = '2026-10-01T10:01:00.000Z';
@@ -130,7 +135,7 @@ describe('the readiness report', () => {
     scripts = new Map();
     settingsCalls = 0;
     moduleFetches = 0;
-    pushedWorker = 'export default {}';
+    pushedWorker = `export default {};${NONCE}`;
     tenants.length = 0;
     const pairs = await Promise.all([1, 2, 3, 4, 5].map(() => generateScopeStoreKeyPair()));
     keys = { router: [pairs[0]!.publicKey, pairs[1]!.publicKey, pairs[4]!.publicKey], platform: [pairs[2]!.publicKey, pairs[3]!.publicKey] };
@@ -147,6 +152,7 @@ describe('the readiness report', () => {
     );
   });
   afterEach(async () => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     await host.close();
@@ -164,8 +170,9 @@ describe('the readiness report', () => {
       scripts.set(script, [...body.bindings.map((b) => ({ ...b })), ...kept]);
     },
   };
-  const appWith = (wireUpload: WireUploadSettings) =>
+  const appWith = (wireUpload: WireUploadSettings, observability?: ObservabilityReader) =>
     createControlPlaneApi({
+      ...(observability ? { observability } : {}),
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
@@ -184,7 +191,18 @@ describe('the readiness report', () => {
   /** The lists as given: the key in use and its standby for each issuer. */
   const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ rollout: 'fleet', routerKeys: router.join(','), platformKeys: platform.join(',') });
 
-  const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = 'export default {}') => {
+  /** Moves the clock on, so a version pushed before it has run that long. */
+  const hoursPass = (hours: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + hours * 3_600_000 + 1_000 });
+
+  /** A live scope bound to a version, as a preview of it is: what makes that version's script live. */
+  const bindTo = async (tenant: TenantId, vertical: string, versionId: string, tag = ulid().toLowerCase()) => {
+    const id = scopeId.parse(ulid());
+    await host.provisionScope(person, { tenantId: tenant, scopeId: id, vertical, kind: 'preview', slug: previewScopeSlug(vertical, tag) });
+    await host.admin.activateScope(person, tenant, id);
+    await host.admin.bindScopeVersion(person, tenant, id, versionId);
+    return id;
+  };
+  const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = `export default {};${NONCE}`, everyMinutes?: number) => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
     await host.admin.createTenant(person, { id, slug, name: slug });
@@ -195,28 +213,36 @@ describe('the readiness report', () => {
         version: `0.1.${ulid().toLowerCase()}`,
         entry: 'worker.js',
         compatibilityDate: '2025-01-01',
-        doClasses: ['ScopeDO'],
-        bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+        doClasses: ['ScopeDO', ...(everyMinutes ? ['SweeperDO'] : [])],
+        bindings: ['SCOPE:ScopeDO', ...(everyMinutes ? ['SWEEPER:SweeperDO'] : [])].map((b) => ({ type: 'durable_object_namespace', name: b.split(':')[0]!, class_name: b.split(':')[1]! })),
         digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
         registry: { permissions: [], roles: [], entityGrants: [] },
+        ...(everyMinutes ? { schedules: [{ moduleId: '@acme/jobs', operation: 'jobs/run', cadence: { everyMinutes } }], sweeperClasses: ['SweeperDO'] } : {}),
       });
       fd.set('manifest', JSON.stringify(manifest));
       fd.set('tenant', slug);
       fd.set('worker.js', new Blob([worker], { type: 'application/javascript+module' }), 'worker.js');
       const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person }, body: fd });
       expect(res.status, await res.clone().text()).toBe(201);
-      return (await res.json()) as { id: string; verticalSlug: string };
+      const pushed = (await res.json()) as { id: string; verticalSlug: string };
+      await bindTo(id, pushed.verticalSlug, pushed.id);
+      return pushed;
     };
-    const served = await push();
-    const res = await app.request(`/verticals/${encodeURIComponent(served.verticalSlug)}/channels/prod/promote`, {
-      method: 'POST',
-      headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' },
-      body: JSON.stringify({ versionId: served.id }),
-    });
-    expect(res.status, await res.clone().text()).toBe(200);
+    /** A push and its promote: the serving script, uploaded again. */
+    const release = async () => {
+      const served = await push();
+      const res = await app.request(`/verticals/${encodeURIComponent(served.verticalSlug)}/channels/prod/promote`, {
+        method: 'POST',
+        headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' },
+        body: JSON.stringify({ versionId: served.id }),
+      });
+      expect(res.status, await res.clone().text()).toBe(200);
+      return served;
+    };
+    const served = await release();
     const preview = await push();
     const s = served.verticalSlug;
-    return { slug: s, scripts: [stableDeploymentRefFor(s), deploymentRefFor(s, served.id), deploymentRefFor(s, preview.id)] };
+    return { slug: s, release, scripts: [stableDeploymentRefFor(s), deploymentRefFor(s, served.id), deploymentRefFor(s, preview.id)] };
   };
   const post = (app: ReturnType<typeof createControlPlaneApi>, path: string, body: unknown, headers: Record<string, string> = { [DEV_ACTOR_HEADER]: person }) =>
     app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
@@ -265,7 +291,7 @@ describe('the readiness report', () => {
     for (const value of [...keys.router, ...keys.platform, ...kids.router, ...kids.platform, ...tenants]) expect(reasons).not.toContain(value);
   };
 
-  it('over a clean, confirmed fleet: only the standing blockers, the unsigned upload route named with its reason; advisory, read-only, writing nothing', async () => {
+  it('over a clean, confirmed fleet: only what is fleet-wide, the unread counts and the down-channel not flipped; read-only, writing nothing', async () => {
     const app = appWith(fleet());
     const v = await vertical(app, 'ready-clean');
     await confirmWalk(app);
@@ -273,21 +299,22 @@ describe('the readiness report', () => {
     const [calls, fetches] = [settingsCalls, moduleFetches];
     const r = await report(app);
     expect(r.first.advisory).toBe(WIRE_READINESS_ADVISORY);
-    expect(r.first.advisory).toMatch(/no tooling enforces it yet \(follow-on 7\)/);
+    expect(r.first.advisory).toMatch(/^the signed-only gate is enforced: .* \(follow-on 7\)/);
+    expect(r.first.downChannel).toEqual({ asked: 'dual', admitted: false, give: 'dual', held: [] });
+    expect(r.first.counts).toEqual({ unread: F.noReader });
+    expect(r.first.traffic).toEqual({ unread: R.trafficNoReader });
+    expect(r.first.upCallCounts).toEqual({ unread: R.upCallsNoReader });
     expect(r.first.confirmation).toMatchObject({ status: 'confirmed' });
     expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.state, s.confirmed])).toEqual(v.scripts.map((s) => [s, 'verifies', 'dual', true]));
     expect([r.signedOnly, r.withdrawal, r.version2]).toEqual([[], [], []]);
     // Version 2 has no standing blocker: every entry here verifies both versions.
     expect(r.fleetWide((p) => p.blockers.version2)).toEqual([]);
-    // The standing blockers of signed-only: every unsigned route by method, path and reason, the
-    // counters, and the nonce store no record can show yet (RFC §4).
-    expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toEqual([
-      ...WIRE_UNSIGNED_ROUTES.map((u) => `${u.method} ${u.path}: ${u.reason}`),
-      R.counters,
-      R.nonceStore,
-    ]);
-    expect(r.fleetWide((p) => p.blockers.signedOnly)[0]!.reason).toMatch(/^POST \/internal\/connector-attachment-stream: /);
-    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([R.notSignedOnly, R.perDeployment]);
+    // No standing blocker of signed-only is left: the streamed upload is signed with a stream marker and
+    // each record says whether its bundle keeps nonces (RFC §3.6, §4). What is left is fleet-wide: no
+    // counts to judge here (no reader, cutover or per deployment), and, for the withdrawal, a
+    // down-channel nobody flipped.
+    expect(r.fleetWide((p) => p.blockers.signedOnly).map((b) => [b.kind, b.reason])).toEqual([['counters', F.noReader], ['counters', R.trafficNoReader]]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual([F.noReader, R.trafficNoReader, R.notSignedOnly, R.upCallsNoReader]);
     // Each upload recorded what its bundle can call: nothing, here.
     expect(r.scripts.map((s) => s.upCalls)).toEqual([[], [], []]);
     // Read-only: no admin row, no settings call, no module read.
@@ -310,8 +337,21 @@ describe('the readiness report', () => {
     expect(wireVersion2Preflight([r.pages[0]!, { failed: 'HTTP 502' }])).toEqual({ recommend: 'hold', reasons: [H.failed] });
     // An entry that verifies version 1 only holds it, by name, with the report's own sentence.
     const [, served] = v.scripts as [string, string];
-    await rewrite(await recordOf(v.slug, served), { envelope: 1 });
+    await rewrite(await recordOf(v.slug, served), { envelope: 1, mcpLineCaller: undefined });
     expect(wireVersion2Preflight((await report(app)).pages)).toEqual({ recommend: 'hold', reasons: [`${v.slug} (${served}): ${R.versionOneOnly}`] });
+  });
+
+  it('the MCP line caller row (#4159): an upload records that its entry admits it; one recorded before the row holds that switch and not version 2', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'ready-mcp-line');
+    await confirmWalk(app);
+    const r = await report(app);
+    expect(wireVersion2Preflight(r.pages, 'mcpLineCaller')).toMatchObject({ recommend: 'activate', scripts: 3 });
+    const [, served] = v.scripts as [string, string];
+    await rewrite(await recordOf(v.slug, served), { mcpLineCaller: undefined });
+    const after = await report(app);
+    expect(wireVersion2Preflight(after.pages)).toMatchObject({ recommend: 'activate' });
+    expect(wireVersion2Preflight(after.pages, 'mcpLineCaller')).toEqual({ recommend: 'hold', reasons: [`${v.slug} (${served}): ${R.noMcpLineCaller}`] });
   });
 
   it('a script the walk holds, one it could not verify, and one with no record are unknown, and block every gate', async () => {
@@ -344,7 +384,7 @@ describe('the readiness report', () => {
 
   it('names each script whose bundle can make an up-call with the shared credential on the withdrawal alone, and one whose record predates the reading as unknown', async () => {
     const app = appWith(fleet());
-    const worker = "export default { fetch: () => fetch(`${base}/internal/email/send`) }; const m = '/internal/mail-in/address';";
+    const worker = `export default { fetch: () => fetch(\`\${base}/internal/email/send\`) }; const m = '/internal/mail-in/address';${NONCE}`;
     const v = await vertical(app, 'ready-up-calls', worker);
     // The walk changes no code, so it carries what the upload read.
     await confirmWalk(app);
@@ -357,6 +397,9 @@ describe('the readiness report', () => {
     // Not a down-channel matter: signed-only is untouched.
     expect(r.signedOnly).toEqual([]);
     expectNothingSecret(r.pages);
+    // #3374 (c), Q10: a script whose record holds per-deployment values makes its up-calls with them.
+    await rewrite(await recordOf(v.slug, served), { perDeployment: { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) } });
+    expect(reasonsFor((await report(app)).withdrawal, served)).toEqual([]);
   });
 
   it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only, a key drop and version 2', async () => {
@@ -438,7 +481,7 @@ describe('the readiness report', () => {
     const r = await report(app);
     for (const s of v.scripts) expect(reasonsFor(r.signedOnly, s), s).toEqual([R.noRouterStandby, R.noPlatformStandby]);
     const [serving] = v.scripts as [string];
-    await rewrite(await recordOf(v.slug, serving), { envelope: null, entrySkipped: 'it writes its own invocation line' });
+    await rewrite(await recordOf(v.slug, serving), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined, nonceStore: undefined, mcpLineCaller: undefined });
     const unwrapped = await report(app);
     expect(unwrapped.scripts.find((s) => s.deploymentRef === serving)).toMatchObject({ status: 'not-verifying' });
     expect(reasonsFor(unwrapped.signedOnly, serving)).toEqual([R.noEntry]);
@@ -447,11 +490,16 @@ describe('the readiness report', () => {
     expect(reasonsFor(unwrapped.version2, serving)).toEqual([]);
     // One uploaded before version 2 existed still verifies version 1, so only the switch waits on it.
     const [, served] = v.scripts as [string, string];
-    await rewrite(await recordOf(v.slug, served), { envelope: 1 });
+    await rewrite(await recordOf(v.slug, served), { envelope: 1, mcpLineCaller: undefined });
     const older = await report(app);
     expect(older.scripts.find((s) => s.deploymentRef === served)).toMatchObject({ status: 'verifies' });
     expect(reasonsFor(older.version2, served)).toEqual([R.versionOneOnly]);
     expect(reasonsFor(older.signedOnly, served)).toEqual([R.noRouterStandby, R.noPlatformStandby]);
+    // An entry built before the stream marker refuses the signed streamed upload, so it blocks signed-only by name.
+    await rewrite(await recordOf(v.slug, served), { streamMarker: undefined });
+    const unmarked = await report(app);
+    expect(reasonsFor(unmarked.signedOnly, served)).toEqual([R.noStreamMarker, R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(unmarked.withdrawal, served)).toContain(R.noStreamMarker);
   });
 
   it('a rollout that is not fleet-wide, or refused settings, block at the settings', async () => {
@@ -526,6 +574,291 @@ describe('the readiness report', () => {
     expect(WIRE_READINESS_AS_OF).toMatch(/not live: run the confirming pass immediately before any flip or drop, and run the report after it/);
   });
 
+  it('the flip: a walk gives signed-only script by script, on each one’s own counts; an upload follows the walk, a bundle without the nonce store stays dual, and dual reverts', async () => {
+    let rows: WireCountRow[] = [];
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => ({ since, until, rows, sampled: false, complete: true }),
+    } as unknown as ObservabilityReader;
+    const asked: WireUploadSettings = { ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1' };
+    const app = appWith(asked, observability);
+    const stateOf = async (slug: string, ref: string) => [(await recordOf(slug, ref)).record.state, scripts.get(ref)?.find((b) => b.name === WIRE_STATE_VAR)?.text];
+    const statesOf = (v: { slug: string; scripts: readonly string[] }) => Promise.all(v.scripts.map(async (s) => (await stateOf(v.slug, s)).join()));
+    const lastRow = async () => (await host.admin.auditLog(person, { action: 'walkWireAuth', order: 'desc', limit: 1 }))[0]?.after as Record<string, unknown>;
+    const [dual, signed] = ['dual,dual', 'signed-only,signed-only'];
+    // Asked, but no walk admitted it: an upload gives dual, and reads no count.
+    const v = await vertical(app, 'flip-a');
+    expect(await statesOf(v)).toEqual([dual, dual, dual]);
+    // No signed traffic at all shows nothing yet: the whole flip is held, and the walk's row says why.
+    await walkAll(app, { apply: true, confirm: true });
+    expect(await lastRow()).toMatchObject({ downChannel: 'dual', downChannelHeld: [F.noSigned] });
+    expect(await statesOf(v)).toEqual([dual, dual, dual]);
+    // The serving script's own lines hold it. The served version's are another version's (the other
+    // environment's, say), and the preview wrote none: neither is held.
+    const [serving, served, preview] = v.scripts as [string, string, string];
+    const running = (await recordOf(v.slug, serving)).versionId;
+    const line = (deploymentRef: string, versionId: string | null, outcome: string, legacy: string, count: number, reason: string | null = null): WireCountRow => ({ deploymentRef, versionId, outcome, reason, fault: null, legacy, count });
+    rows = [
+      line(serving, running, 'signed-accepted', 'valid', 40),
+      line(serving, running, 'legacy-accepted', 'valid', 2, 'missing'),
+      line(served, 'another-version', 'fault', 'valid', 9),
+    ];
+    // Pushed just now, no script has run for the window: a walk holds each on that alone.
+    const young = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+    expect(young.scripts.map((s) => s.signedOnlyHeld)).toEqual([expect.arrayContaining([WIRE_SCRIPT_WINDOW_HOLDS.young]), [WIRE_SCRIPT_WINDOW_HOLDS.young], [WIRE_SCRIPT_WINDOW_HOLDS.young]]);
+    hoursPass(1);
+    const unflipped = await report(app);
+    expect(unflipped.first.counts).toMatchObject({ tally: { signedAccepted: 40, legacyAccepted: 2, refused: 2, fault: 9 } });
+    const ownLines = [expect.stringMatching(/^2 legacy acceptances/), expect.stringMatching(/^2 refused envelopes/)];
+    // The other two are due for the walk that gives it to them.
+    expect([serving, served, preview].map((s) => reasonsFor(unflipped.signedOnly, s))).toEqual([ownLines, [R.stale], [R.stale]]);
+    // Only the per-deployment counts this reader does not read are left for the fleet.
+    expect(unflipped.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'counters').map((b) => b.reason)).toEqual([R.trafficNoReader]);
+    const dry = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+    expect(dry.scripts.map((s) => s.signedOnlyHeld)).toEqual([ownLines, undefined, undefined]);
+    await walkAll(app, { apply: true, confirm: true });
+    expect(await lastRow()).toMatchObject({ downChannel: 'signed-only' });
+    expect(await statesOf(v)).toEqual([dual, signed, signed]);
+    // Pushed again, it starts from no lines, but an upload reads no counts: it waits for the walk.
+    await v.release();
+    expect(await statesOf(v)).toEqual([dual, signed, signed]);
+    hoursPass(1);
+    await walkAll(app, { apply: true, confirm: true });
+    expect(await statesOf(v)).toEqual([signed, signed, signed]);
+    // Flipped: its counts are not judged again, by a walk or an upload, and nor is a new app's.
+    rows = v.scripts.map((s) => line(s, null, 'legacy-accepted', 'valid', 3));
+    rows.push(line(serving, (await recordOf(v.slug, serving)).versionId, 'fault', 'valid', 3));
+    await walkAll(app, { apply: true, confirm: true });
+    await v.release();
+    expect(await statesOf(v)).toEqual([signed, signed, signed]);
+    const late = await vertical(app, 'flip-b');
+    expect(await statesOf(late)).toEqual([signed, signed, signed]);
+    // Nor is the window: a refused one holds a flip not yet given, never one a walk already gave.
+    const typo = appWith({ ...asked, cutoverWindowHours: '24h' }, observability);
+    const kept = await vertical(typo, 'flip-e');
+    for (const s of kept.scripts) expect(await stateOf(kept.slug, s), s).toEqual(['signed-only', 'signed-only']);
+    const typoed = await report(typo);
+    expect(typoed.first.downChannel).toEqual({ asked: 'signed-only', admitted: true, give: 'signed-only', held: [] });
+    expect(typoed.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).not.toContainEqual(expect.stringContaining('WIRE_CUTOVER_WINDOW_HOURS'));
+    // A bundle whose scope host keeps no nonces cannot serve it, and is given dual, by name.
+    const bare = await vertical(app, 'flip-c', 'export default {}');
+    for (const s of bare.scripts) expect(await stateOf(bare.slug, s), s).toEqual(['dual', 'dual']);
+    // Past the window, so its age holds nothing and the bundle is what is left.
+    hoursPass(1);
+    const flipped = await report(app);
+    expect(flipped.first.downChannel).toEqual({ asked: 'signed-only', admitted: true, give: 'signed-only', held: [] });
+    for (const s of bare.scripts) {
+      expect(reasonsFor(flipped.signedOnly, s), s).toEqual([R.noNonceStore]);
+      expect(reasonsFor(flipped.withdrawal, s), s).toEqual([R.noNonceStore, R.stillDual]);
+    }
+    for (const s of v.scripts) expect(reasonsFor(flipped.withdrawal, s), s).toEqual([]);
+    expect(flipped.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).not.toContain(R.notSignedOnly);
+    const pass = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+    for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore]);
+    // The revert is the setting: an upload gives dual at once, and a walk takes every script back.
+    const reverted = appWith(fleet(), observability);
+    const after = await vertical(reverted, 'flip-d');
+    for (const s of after.scripts) expect(await stateOf(after.slug, s), s).toEqual(['dual', 'dual']);
+    await walkAll(reverted, { apply: true });
+    expect(await lastRow()).toMatchObject({ downChannel: 'dual' });
+    for (const [slug, s] of [...v.scripts.map((s) => [v.slug, s] as const), ...late.scripts.map((s) => [late.slug, s] as const)]) {
+      expect(await stateOf(slug, s), s).toEqual(['dual', 'dual']);
+    }
+  });
+
+  it('an app with a schedule slower than the window is held by name, and goes over a window that holds a run of it', async () => {
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => ({
+        since,
+        until,
+        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        sampled: false,
+        complete: true,
+      }),
+    } as unknown as ObservabilityReader;
+    const over = (hours: string) => appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: hours }, observability);
+    const v = await vertical(over('2'), 'flip-slow', undefined, 180);
+    hoursPass(3);
+    const held = async (hours: string) => ((await (await post(over(hours), '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass).scripts.map((s) => s.signedOnlyHeld);
+    expect(await held('2')).toEqual(v.scripts.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.schedule]));
+    expect(await held('3')).toEqual(v.scripts.map(() => undefined));
+  });
+
+  it('a version is as old on a script as the serve that put it there, however long ago it was pushed or promoted', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'flip-served');
+    const [servingRef, servedRef] = v.scripts as [string, string];
+    const versionId = (await recordOf(v.slug, servingRef)).versionId!;
+    const environment = { tenantId: tenants.at(-1)!, vertical: v.slug, name: 'staging' };
+    await bindTo(environment.tenantId, v.slug, versionId, 'staging');
+    await host.admin.defineEnvironment(person, environment);
+    const own = { vertical: v.slug, versionId, kind: 'serving' } as const;
+    const all = [{ ...own, deploymentRef: servingRef }, { ...own, deploymentRef: `${servingRef}_e1`, tenantId: environment.tenantId }, { ...own, deploymentRef: servedRef, kind: 'version' as const }];
+    const held = async () => {
+      const windowOf = wireScriptWindow(host.admin, person, new Date(), 2);
+      return Promise.all(all.map((script) => windowOf(script)));
+    };
+    // Ten hours on, the version is served again into both: no promote, and a push long past.
+    hoursPass(10);
+    const state = { versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' };
+    await host.admin.setEnvironmentServing(person, environment, { ...state, ref: `${servingRef}_e1` }, null);
+    await host.admin.setVerticalServing(person, v.slug, { ...state, ref: servingRef });
+    hoursPass(1);
+    expect(await held()).toEqual([[WIRE_SCRIPT_WINDOW_HOLDS.young], [WIRE_SCRIPT_WINDOW_HOLDS.young], []]);
+    hoursPass(1);
+    expect(await held()).toEqual([[], [], []]);
+    // A stored manifest that does not parse holds its scripts by name, and fails no page.
+    vi.spyOn(host.admin, 'versionManifest').mockResolvedValue('{');
+    expect(await held()).toEqual(all.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.manifest]));
+  });
+
+  it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {
+    const windows: number[] = [];
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), {
+        since,
+        until,
+        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        sampled: false,
+        complete: true,
+      }),
+    } as unknown as ObservabilityReader;
+    const v = await vertical(appWith(fleet()), 'flip-settings');
+    const held = async (settings: WireUploadSettings) => {
+      await walkAll(appWith(settings, observability), { apply: true });
+      for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).not.toBe('signed-only');
+      return ((await host.admin.auditLog(person, { action: 'walkWireAuth', order: 'desc', limit: 1 }))[0]?.after as { downChannelHeld?: string[] }).downChannelHeld;
+    };
+    expect(await held({ ...fleet(keys.router.slice(0, 1)), downChannel: 'signed-only' })).toEqual([F.noRouterStandby]);
+    expect(await held({ ...fleet(), downChannel: 'signedonly' })).toEqual(['WIRE_DOWN_CHANNEL is `dual` or `signed-only`']);
+    // The canary's vertical is given lists, and the rollout still holds the flip.
+    expect(await held({ ...fleet(), rollout: `canary:${v.slug}`, downChannel: 'signed-only' })).toEqual([F.notFleet]);
+    // A window it cannot read holds the flip, and the counts are read over the week meanwhile.
+    windows.length = 0;
+    expect(await held({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1h' })).toEqual(['WIRE_CUTOVER_WINDOW_HOURS is a whole number of hours from 1 to 168']);
+    expect(windows.reduce((sum, w) => sum + w, 0) % (168 * 3_600_000)).toBe(0);
+    // Its twin: the same settings fleet-wide flip it, judged over the hour the setting names.
+    windows.length = 0;
+    hoursPass(1);
+    await walkAll(appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1' }, observability), { apply: true });
+    expect(new Set(windows)).toEqual(new Set([3_600_000]));
+    for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).toBe('signed-only');
+  });
+
+  it('names a script the router dispatched to whose entry wrote no wire line, from the page’s own per-deployment counts; unread or partial counts hold signed-only', async () => {
+    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; routed: number; judged: number }[]; complete?: boolean; sampled?: boolean } = () => ({ rows: [] });
+    const asked: string[][] = [];
+    const observability = {
+      wireDeploymentCounts: async ({ since, until, deploymentRefs }: { since: string; until: string; deploymentRefs: readonly string[] }) => {
+        asked.push([...deploymentRefs]);
+        const { rows, complete = true, sampled = false } = answer(deploymentRefs);
+        return { since, until, rows, sampled, complete };
+      },
+    } as unknown as ObservabilityReader;
+    const app = appWith(fleet(), observability);
+    const v = await vertical(app, 'ready-traffic');
+    await confirmWalk(app);
+    const [serving, served, preview] = v.scripts as [string, string, string];
+    const counts: Record<string, [routed: number, judged: number]> = { [serving]: [12, 12], [served]: [5, 0] };
+    answer = (refs) => ({ rows: refs.flatMap((ref) => (counts[ref] ? [{ deploymentRef: ref, routed: counts[ref]![0], judged: counts[ref]![1] }] : [])) });
+    const r = await report(app);
+    // Asked once per page, for that page's scripts alone.
+    expect(asked).toEqual([[serving, served], [preview]]);
+    expect(r.first.traffic).toEqual({ since: expect.any(String), until: expect.any(String), sampled: false, complete: true });
+    expect(r.scripts.map((s) => [s.deploymentRef, s.traffic])).toEqual([
+      [serving, { routed: 12, judged: 12 }],
+      [served, { routed: 5, judged: 0 }],
+      [preview, { routed: 0, judged: 0 }],
+    ]);
+    const unjudged = `${R.unjudged} (5 routed in the last ${WIRE_CUTOVER_WINDOW_DAYS} days)`;
+    expect([reasonsFor(r.signedOnly, serving), reasonsFor(r.signedOnly, served), reasonsFor(r.signedOnly, preview)]).toEqual([[], [unjudged], []]);
+    expect(reasonsFor(r.withdrawal, served)).toEqual([unjudged]);
+    // Nothing fleet-wide but the cutover counts this reader does not read.
+    expect(r.pages.flatMap((p) => p.blockers.signedOnly.filter((b) => b.kind === 'counters').map((b) => b.reason))).toEqual([F.noReader, F.noReader]);
+    expectNothingSecret(r.pages);
+    // A script that verifies nothing writes no line by design: it is not asked about.
+    await rewrite(await recordOf(v.slug, served), { envelope: null, entrySkipped: 'it writes its own invocation line', streamMarker: undefined, nonceStore: undefined, mcpLineCaller: undefined });
+    asked.length = 0;
+    const unwrapped = await report(app);
+    expect(asked).toEqual([[serving], [preview]]);
+    expect(reasonsFor(unwrapped.signedOnly, served)).toEqual([R.noEntry]);
+    // Counts estimated from sampled lines can miss an entry's few lines: shown, held, and nobody named.
+    answer = (refs) => ({ rows: refs.map((ref) => ({ deploymentRef: ref, routed: 40, judged: 0 })), sampled: true });
+    const sampled = await report(app);
+    expect(sampled.first.traffic).toMatchObject({ sampled: true, complete: true });
+    expect(sampled.scripts.find((s) => s.deploymentRef === serving)?.traffic).toEqual({ routed: 40, judged: 0 });
+    expect(sampled.first.blockers.signedOnly.map((b) => b.reason)).toContain(R.trafficSampled);
+    expect(sampled.signedOnly.map((b) => b.reason)).not.toContainEqual(expect.stringContaining(R.unjudged));
+    // Counts that do not hold the whole page, or that cannot be read, hold signed-only and name nobody.
+    answer = () => ({ rows: [], complete: false });
+    const partial = await report(app);
+    expect(partial.first.traffic).toMatchObject({ complete: false });
+    expect(partial.first.blockers.signedOnly.map((b) => b.reason)).toContain(R.trafficIncomplete);
+    expect(partial.scripts.every((s) => s.traffic === undefined)).toBe(true);
+    answer = () => {
+      throw new Error('the log store answered 504: upstream detail');
+    };
+    const unread = await report(app);
+    expect(unread.first.traffic).toEqual({ unread: R.trafficUnread });
+    expect(unread.first.blockers.signedOnly.map((b) => b.reason)).toContain(R.trafficUnread);
+    expect(JSON.stringify(unread.pages)).not.toContain('upstream detail');
+  });
+
+  it('W3: names the up-calls that arrived on the shared credential beside each script’s text, from the page’s own counts; unattributed, sampled or unread counts hold the withdrawal', async () => {
+    let answer: (refs: readonly string[]) => { rows: { deploymentRef: string; path: string; count: number }[]; unattributed?: number; sampled?: boolean } = () => ({ rows: [] });
+    const asked: string[][] = [];
+    const observability = {
+      wireUpCallCounts: async ({ since, until, deploymentRefs }: { since: string; until: string; deploymentRefs: readonly string[] }) => {
+        asked.push([...deploymentRefs]);
+        const { rows, unattributed = 0, sampled = false } = answer(deploymentRefs);
+        return { since, until, rows, unattributed, sampled, complete: true };
+      },
+    } as unknown as ObservabilityReader;
+    const app = appWith(fleet(), observability);
+    const v = await vertical(app, 'ready-up-calls');
+    await confirmWalk(app);
+    const [serving, served, preview] = v.scripts as [string, string, string];
+    // The serving script's text names two families; only one of them arrives. The preview's names none.
+    await rewrite(await recordOf(v.slug, serving), { upCalls: ['drain-prompt', 'consent'] });
+    const counts: Record<string, { path: string; count: number }[]> = {
+      [serving]: [{ path: '/internal/drain-scope', count: 3 }],
+      [preview]: [{ path: '/internal/connections/connect-url', count: 1 }, { path: '/internal/connections/connect-links', count: 1 }, { path: '/internal/unlisted', count: 1 }],
+    };
+    answer = (refs) => ({ rows: refs.flatMap((ref) => (counts[ref] ?? []).map((c) => ({ deploymentRef: ref, ...c }))), unattributed: 4 });
+    const r = await report(app);
+    // Asked once per page, for that page's scripts alone.
+    expect(asked).toEqual([[serving, served], [preview]]);
+    expect(r.first.upCallCounts).toEqual({ since: expect.any(String), until: expect.any(String), unattributed: 4, sampled: false, complete: true });
+    expect(r.scripts.map((s) => [s.deploymentRef, s.upCallsArrived])).toEqual([
+      [serving, { 'drain-prompt': 3 }],
+      [served, {}],
+      [preview, { consent: 2, '/internal/unlisted': 1 }],
+    ]);
+    const week = `in the last ${WIRE_CUTOVER_WINDOW_DAYS} days`;
+    expect([reasonsFor(r.withdrawal, serving), reasonsFor(r.withdrawal, served), reasonsFor(r.withdrawal, preview)]).toEqual([
+      [`${R.upCalls} (drain-prompt, consent); arrived ${week}: drain-prompt 3; named, not called: consent`],
+      [],
+      [`${R.upCallsArrived} (${week}: consent 2, /internal/unlisted 1)`],
+    ]);
+    expect(r.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toContain(`${R.upCallsUnattributed} (4 ${week})`);
+    // The up-call counts block the withdrawal only: signed-only does not read them.
+    expect(r.signedOnly.map((b) => b.reason)).toEqual([]);
+    expectNothingSecret(r.pages);
+    // Sampled counts can miss a call and read it as none: held, and nobody named on them.
+    answer = (refs) => ({ rows: refs.map((ref) => ({ deploymentRef: ref, path: '/internal/drain-scope', count: 9 })), sampled: true });
+    const sampled = await report(app);
+    expect(sampled.first.blockers.credentialWithdrawal.map((b) => b.reason)).toContain(R.upCallsSampled);
+    expect(sampled.scripts.every((s) => s.upCallsArrived === undefined)).toBe(true);
+    expect(reasonsFor(sampled.withdrawal, serving)).toEqual([`${R.upCalls} (drain-prompt, consent)`]);
+    expect(reasonsFor(sampled.withdrawal, preview)).toEqual([]);
+    answer = () => {
+      throw new Error('the log store answered 504: upstream detail');
+    };
+    const unread = await report(app);
+    expect(unread.first.upCallCounts).toEqual({ unread: R.upCallsUnread });
+    expect(unread.first.blockers.credentialWithdrawal.map((b) => b.reason)).toContain(R.upCallsUnread);
+    expect(JSON.stringify(unread.pages)).not.toContain('upstream detail');
+  });
+
   it('answers 501 on a host that keeps no capability records', async () => {
     const admin = { ...host.admin, listWireAuth: undefined };
     const bare = new Proxy(host, { get: (target, key) => (key === 'admin' ? admin : Reflect.get(target, key, target)) });
@@ -557,8 +890,8 @@ describe('the readiness report', () => {
     expect(one.pages.map((p) => p.scripts.length)).toEqual(one.pages.map(() => 1));
     expect(one.scripts.map((s) => s.deploymentRef).sort()).toEqual([...a.scripts, ...b.scripts].sort());
     expect(one.pages.at(-1)!.next).toBeNull();
-    // The standing blockers ride every page.
-    for (const p of one.pages) expect(p.blockers.signedOnly.filter((x) => x.kind === 'standing').length).toBe(WIRE_UNSIGNED_ROUTES.length + 2);
+    // What is fleet-wide rides every page: here, the counts no reader gave.
+    for (const p of one.pages) expect(p.blockers.signedOnly.filter((x) => x.kind === 'counters').map((x) => x.reason)).toEqual([F.noReader, R.trafficNoReader]);
   });
 
   it('a key drop’s since is refused missing, unreadable or in the future, with its fixed sentence; staff only, never a service token', async () => {

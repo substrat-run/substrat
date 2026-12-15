@@ -104,7 +104,7 @@ export function nextStepsMessage(slug: string, release: ReleaseMode, previews: P
     '  1. Add the push token as a repository secret named SUBSTRAT_SERVICE_TOKEN',
     '     (Settings → Secrets and variables → Actions). The dashboard mints one under',
     '     Deployments → CI setup; it is the `spt1.…` tenant-scoped credential.',
-    '  2. Commit the workflow. The first push to the deploy branch registers the vertical —',
+    '  2. Commit the workflow. The first push to the deploy branch registers the app —',
     `     until then there is no '${slug}' in the dashboard to hang an error off, so a failed`,
     '     first run shows up in the repository Actions tab, not in Deployments.',
     '',

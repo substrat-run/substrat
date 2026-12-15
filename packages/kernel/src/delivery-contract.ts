@@ -228,7 +228,7 @@ export function deliveryContractOf(input: {
       title: `${input.title} events`,
       version: input.version,
       description:
-        'The events this vertical sends and receives, and the delivery policy each travels under (K-74). ' +
+        'The events this app sends and receives, and the delivery policy each travels under (K-74). ' +
         'Delivery is effectively once inside the platform (a repeat is dropped by message id at every hop) ' +
         'and at least once toward the internet, with an Idempotency-Key the kernel sets.',
     },

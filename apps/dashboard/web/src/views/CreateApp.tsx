@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { signInSetupOf } from '@substrat-run/contracts';
 import { RequestIdNote, requestIdOf } from '../components/RequestIdNote';
 import { Button, Input, RequestView, Select, Skeleton, SkeletonRegion, mapOk, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { type AppAuthChoice, type AppRow, type CatalogEntry, type EnvVarSpec, type ModelCatalogOption } from '../lib/api';
+import { type AppAuthChoice, type AppRow, type CatalogEntry, type ContractChoice, type ContractChoices, type EnvVarSpec, type ModelCatalogOption, type PeopleMasterChoices } from '../lib/api';
+import { PeopleMasterPicker, peopleChoiceOwed } from '../components/PeopleMasterPicker';
+import { ContractPicker, contractChoiceComplete, contractChoiceSent, peopleFromHost } from '../components/ContractPicker';
 import { ModelSettingPicker } from './ModelSettingPicker';
 import { ENV_OPTS, verticalMeta } from '../lib/demo';
 import { Ic } from '../lib/icons';
@@ -10,6 +12,19 @@ import { slugify } from '../lib/format';
 import { navigate, teamPath } from '../lib/router';
 import { Page } from '../components/layout';
 import { card, Pill } from '../components/ui';
+
+/**
+ * What the form posts: `peopleMaster` (K-63) only when the person chose among several masters, and
+ * `contracts` only when the person chose among several installs for the app's contract uses.
+ */
+export interface CreateAppInput {
+  verticalSlug: string;
+  name: string;
+  auth?: AppAuthChoice;
+  config?: Record<string, string>;
+  peopleMaster?: string;
+  contracts?: ContractChoice;
+}
 
 interface Source {
   /** Display name of the picked vertical. */
@@ -53,6 +68,8 @@ export function CreateApp({
   onCancel,
   onCreate,
   loadModelCatalog,
+  loadPeopleChoices,
+  loadContractChoices,
 }: {
   /** A request, not an array (#3244): "Nothing is published" waits for an answer. */
   catalog: RequestState<CatalogEntry[]>;
@@ -62,16 +79,20 @@ export function CreateApp({
   /** The team's ACTIVE Auth Server apps — offered as one-click issuers in the Identity section. */
   authServers: AppRow[];
   onCancel: () => void;
-  onCreate: (input: { verticalSlug: string; name: string; auth?: AppAuthChoice; config?: Record<string, string> }) => Promise<void>;
+  onCreate: (input: CreateAppInput) => Promise<void>;
   /** The models a `kind: 'model'` setting may hold (#1054) — read only when the picked vertical declares one. */
   loadModelCatalog?: () => Promise<ModelCatalogOption[]>;
+  /** K-63: where an install of the picked vertical would take its people from, and the team's installs of that app. */
+  loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>;
+  /** App-contracts guard 2: what an install of the picked vertical would bind its contract uses to. */
+  loadContractChoices?: (verticalSlug: string) => Promise<ContractChoices>;
 }) {
   const [source, setSource] = useState<Source | null>(null);
 
   if (!source) {
     return <ChooseVertical catalog={catalog} onRetry={onRetryCatalog} onCancel={onCancel} onPick={setSource} />;
   }
-  return <Configure source={source} teamName={teamName} authServers={authServers} onBack={() => setSource(null)} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} disabled={valueOr(catalog, []).length === 0} />;
+  return <Configure source={source} teamName={teamName} authServers={authServers} onBack={() => setSource(null)} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} disabled={valueOr(catalog, []).length === 0} />;
 }
 
 function Stepper({ step }: { step: 1 | 2 }) {
@@ -218,7 +239,7 @@ function ChooseVertical({
   );
 }
 
-function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, loadModelCatalog, disabled }: { source: Source; teamName?: string; authServers: AppRow[]; onBack: () => void; onCancel: () => void; onCreate: (i: { verticalSlug: string; name: string; auth?: AppAuthChoice; config?: Record<string, string> }) => Promise<void>; loadModelCatalog?: () => Promise<ModelCatalogOption[]>; disabled: boolean }) {
+function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, loadModelCatalog, loadPeopleChoices, loadContractChoices, disabled }: { source: Source; teamName?: string; authServers: AppRow[]; onBack: () => void; onCancel: () => void; onCreate: (i: CreateAppInput) => Promise<void>; loadModelCatalog?: () => Promise<ModelCatalogOption[]>; loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>; loadContractChoices?: (verticalSlug: string) => Promise<ContractChoices>; disabled: boolean }) {
   const [name, setName] = useState(source.defaultName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -256,6 +277,40 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
       live = false;
     };
   }, [declaresModel, loadModelCatalog, source.envSpec]);
+  // K-63: an app that takes its people from another, in a team with several installs of that one,
+  // asks which. Unread or unreadable, the form offers no choice and the install binds as it would
+  // without one (the one install, or none and a step saying what to do).
+  const [peopleChoices, setPeopleChoices] = useState<PeopleMasterChoices | null>(null);
+  const [peopleMaster, setPeopleMaster] = useState('');
+  useEffect(() => {
+    if (!loadPeopleChoices) return;
+    let live = true;
+    loadPeopleChoices(source.verticalSlug)
+      .then((choices) => live && setPeopleChoices(choices))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [loadPeopleChoices, source.verticalSlug]);
+  // App-contracts guard 2: an app whose contract uses several installs could serve asks which, and
+  // one the install would refuse says why before the person fills in anything else. Unread or
+  // unreadable, the form asks nothing and the install route judges the plan itself.
+  const [contractChoices, setContractChoices] = useState<ContractChoices | null>(null);
+  const [contracts, setContracts] = useState<ContractChoice>({});
+  useEffect(() => {
+    if (!loadContractChoices) return;
+    let live = true;
+    loadContractChoices(source.verticalSlug)
+      .then((choices) => live && setContractChoices(choices))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [loadContractChoices, source.verticalSlug]);
+  const contractsBlocked = contractChoices?.refusal != null || !contractChoiceComplete(contractChoices, contracts);
+  const contractsSent = contractChoiceSent(contractChoices, contracts);
+  // A plugin whose host its people can come from is asked once: the host answers both.
+  const hostPeople = peopleFromHost(contractChoices, contracts, peopleChoices);
   const requiredMissing = source.envSpec.filter((s) => s.required && !(config[s.key] ?? '').trim());
   const configGroups = new Map<string, EnvVarSpec[]>();
   for (const s of source.envSpec) {
@@ -322,6 +377,8 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
         name: name.trim() || source.defaultName,
         auth: authChoice(),
         ...(Object.keys(filled).length > 0 ? { config: filled } : {}),
+        ...(peopleChoiceOwed(peopleChoices) && (hostPeople ?? peopleMaster) ? { peopleMaster: hostPeople ?? peopleMaster } : {}),
+        ...(contractsSent ? { contracts: contractsSent } : {}),
       });
     } catch (e) {
       setError((e as Error).message);
@@ -425,11 +482,17 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
           </div>
         )}
 
+        {peopleChoiceOwed(peopleChoices) && hostPeople === null && (
+          <PeopleMasterPicker choices={peopleChoices} value={peopleMaster} onChange={setPeopleMaster} />
+        )}
+
+        {contractChoices && <ContractPicker choices={contractChoices} value={contracts} onChange={setContracts} />}
+
         {error && <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{error}</div>}
         <RequestIdNote id={errorRequestId} />
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
-          <Button onClick={submit} disabled={busy || disabled || externalIncomplete || requiredMissing.length > 0}>{busy ? 'Creating…' : 'Create app'}</Button>
+          <Button onClick={submit} disabled={busy || disabled || externalIncomplete || requiredMissing.length > 0 || contractsBlocked}>{busy ? 'Creating…' : 'Create app'}</Button>
           {requiredMissing.length > 0 && !busy && (
             <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
               Fill {requiredMissing.map((s) => s.label ?? s.key).join(', ')} to continue.

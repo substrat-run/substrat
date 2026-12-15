@@ -1,5 +1,5 @@
-import { RELAY_CALLER_HEADER, relayCaller, scopeId, type RelayCaller, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
+import { PLATFORM_SECRET_HEADER, RELAY_CALLER_HEADER, relayCaller, scopeId, type RelayCaller, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { assertPlatformCall, deploymentCredentialDigest, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import { refuse } from './problem.js';
 
 /**
@@ -79,6 +79,149 @@ export function platformCallRefusal(
   }
 }
 
+/** A script holding Q10's per-deployment values, as its capability record names it. */
+export interface DeploymentScript {
+  readonly vertical: string;
+  readonly deploymentRef: string;
+}
+
+/**
+ * The per-deployment platform digests the capability records hold, with the script holding each.
+ * `truncated` when the read stopped at its page cap with records left unread: a digest missing from
+ * such a set may still be held, so a miss is not a refusal on its own (`platformCallAdmissionFor`).
+ */
+export type HeldDigests = ReadonlyMap<string, DeploymentScript> & { readonly truncated?: true };
+
+/**
+ * Q10 (#3374 decision (c), K-58 step 7): the directory reads the control plane's half of the
+ * re-wrap's bridge makes. `held` answers every per-deployment platform digest the capability records
+ * hold, with the script holding each, as far as its page cap reaches; `servingScript` answers the
+ * script that serves a scope, or `undefined` for one unknown, inactive, vertical-less or another
+ * tenant's; `platformDigestOf` answers the platform digest one script's record holds, read alone.
+ */
+export interface DeploymentValues {
+  held(): Promise<HeldDigests>;
+  servingScript(named: { tenantId: string; scopeId: string }): Promise<DeploymentScript | undefined>;
+  platformDigestOf?(script: DeploymentScript): Promise<string | undefined>;
+}
+
+/**
+ * How long one isolate keeps what it read: the set of held digests, and each value it accepted. A
+ * value is therefore accepted up to this long after a later upload drops it (on an isolate that
+ * accepted it). One an upload gives is accepted once the set is read again on a miss
+ * (`HELD_REREAD_FLOOR_MS`).
+ */
+const HELD_FOR_MS = 60_000;
+/**
+ * W6: how old the held set must be before a miss reads it again. A serving upload of an app
+ * `WIRE_CREDENTIAL_WITHDRAW` names mints new values, and the record naming their digests is written
+ * just after the script takes them, so an isolate that read the set shortly before would otherwise
+ * refuse that script's up-calls for up to `HELD_FOR_MS`. A miss reads again once the set is this old,
+ * so the window is this floor plus the record write, and an isolate still reads the directory at most
+ * once per floor however many unknown values arrive.
+ */
+const HELD_REREAD_FLOOR_MS = 5_000;
+const ACCEPTED_MAX = 1_000;
+const accepted = new Map<string, number>();
+let held: { readonly readAt: number; readonly digests: Promise<HeldDigests> } | null = null;
+
+/**
+ * The held digests, read at most once per `HELD_FOR_MS` per isolate however many calls ask, and
+ * after a `missed` lookup at most once per `HELD_REREAD_FLOOR_MS`.
+ */
+function heldDigests(values: DeploymentValues, nowMs: number, missed = false): Promise<HeldDigests> {
+  const age = held ? nowMs - held.readAt : Infinity;
+  if (!held || age >= HELD_FOR_MS || (missed && age >= HELD_REREAD_FLOOR_MS)) {
+    const digests = values.held().catch((): HeldDigests => new Map<string, DeploymentScript>());
+    held = { readAt: nowMs, digests };
+  }
+  return held.digests;
+}
+
+/**
+ * The relay's platform check with Q10's per-deployment values beside the shared credential.
+ *
+ * A version never rebuilt calls up with the shared credential under its old header. The owner's
+ * bridge for it (decision (c), Q2 = A) re-uploads its script with a value minted for that script
+ * alone in the same place, and records only the value's digest on the script's capability record.
+ * This accepts such a value **only for a scope the script serves**: the presented value's digest must
+ * be one a record holds, and the scope the body names must be served by that record's script
+ * (`servingRef`, else its bound version's script). A value is therefore never accepted for another
+ * deployment's scope, nor for another tenant's, and the route still holds the named scope to
+ * `checkRelayCaller` as before.
+ *
+ * **No per-call read for an unknown value.** The held digests are read at most once a minute per
+ * isolate, however many calls ask, and once more on a miss at most every `HELD_REREAD_FLOOR_MS`, so a
+ * value an upload has just given is accepted within seconds. Beyond that, a digest outside them is refused with no directory read: the
+ * routes are on the public origin, and a caller with no credential must not make the directory work.
+ * The scope is read only for a digest a record holds, which takes holding the value.
+ *
+ * Everything else is `platformCallRefusal` unchanged: a proof where the route lets it suffice, then
+ * the shared credential.
+ */
+export async function platformCallRefusalFor(
+  request: Request,
+  env: { PLATFORM_SECRET?: string },
+  { proofSuffices }: { proofSuffices: boolean },
+  named: { tenantId: string; scopeId: string },
+  values: DeploymentValues,
+  nowMs: number = Date.now(),
+): Promise<Response | undefined> {
+  const admission = await platformCallAdmissionFor(request, env, { proofSuffices }, named, values, nowMs);
+  return 'refusal' in admission ? admission.refusal : undefined;
+}
+
+/**
+ * How `platformCallRefusalFor` let a call in (K-58 step 7, W3): on the gateway's `proof`, on the
+ * shared `credential`, or on a `per-deployment` value, with the script holding it. What an up-call
+ * line counts (`up-call-line.ts`); it decides nothing.
+ */
+export type PlatformCallAdmission =
+  | { readonly refusal: Response }
+  | { readonly admitted: 'proof'; readonly caller: RelayCaller }
+  | { readonly admitted: 'credential' }
+  | { readonly admitted: 'per-deployment'; readonly holder: DeploymentScript };
+
+/** `platformCallRefusalFor`, answering how the call was let in, or the refusal. */
+export async function platformCallAdmissionFor(
+  request: Request,
+  env: { PLATFORM_SECRET?: string },
+  { proofSuffices }: { proofSuffices: boolean },
+  named: { tenantId: string; scopeId: string },
+  values: DeploymentValues,
+  nowMs: number = Date.now(),
+): Promise<PlatformCallAdmission> {
+  const caller = proofSuffices ? relayCallerOf(request) : undefined;
+  if (caller) return { admitted: 'proof', caller };
+  const refusal = platformCallRefusal(request, env, { proofSuffices: false });
+  if (!refusal) return { admitted: 'credential' };
+  const presented = request.headers.get(PLATFORM_SECRET_HEADER);
+  if (!presented) return { refusal };
+  const digest = await deploymentCredentialDigest(presented);
+  let holder = (await heldDigests(values, nowMs)).get(digest);
+  if (!holder) {
+    const reread = await heldDigests(values, nowMs, true);
+    holder = reread.get(digest);
+    // Row 11 step 1: every pushed version's script may hold values, so the set can outgrow the read's
+    // page cap. Past it a miss proves nothing, and the one script that could hold the value for the
+    // named scope is read alone: the scope's serving script and its record. Below the cap a value no
+    // record holds still costs no scope read.
+    if (!holder && reread.truncated && values.platformDigestOf) {
+      const serving = await values.servingScript(named);
+      if (serving && (await values.platformDigestOf(serving)) === digest) holder = serving;
+    }
+  }
+  if (!holder) return { refusal };
+  const key = `${named.tenantId}/${named.scopeId}/${digest}`;
+  const until = accepted.get(key);
+  if (until !== undefined && until > nowMs) return { admitted: 'per-deployment', holder };
+  const serving = await values.servingScript(named);
+  if (!serving || serving.vertical !== holder.vertical || serving.deploymentRef !== holder.deploymentRef) return { refusal };
+  if (accepted.size >= ACCEPTED_MAX) accepted.clear();
+  accepted.set(key, nowMs + HELD_FOR_MS);
+  return { admitted: 'per-deployment', holder };
+}
+
 export interface RelayCallerEnv {
   /**
    * `'true'` refuses a relay call that arrives without a proven caller. Unset lets it through
@@ -124,7 +267,7 @@ export async function checkRelayCaller(
   const caller = relayCallerOf(request);
   if (!caller) {
     return env.RELAY_REQUIRE_CALLER === 'true'
-      ? { ok: false, error: 'relay refused: this call carries no proven caller (it must come from a dispatched vertical)' }
+      ? { ok: false, error: 'relay refused: this call carries no proven caller (it must come from a dispatched app)' }
       : { ok: true, proven: false };
   }
   const refused: RelayCallerVerdict = { ok: false, error: `relay refused: '${caller.vertical}' may only act for its own scope` };

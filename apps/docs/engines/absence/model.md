@@ -50,11 +50,11 @@ absence_requests (
 Three deliberate shapes:
 
 - **The subject is a stored pair** (`subject_type`, `subject_id`) — an `EntityRef` the
-  engine can never dereference. Two subjects with the same id but different types (an
+  module can never dereference. Two subjects with the same id but different types (an
   `employee` and a `resource`) hold fully independent ledgers.
 - **`data_subject_id` is denormalized onto every row** so a later transition (decide,
   cancel, expire) can emit a correctly-keyed pseudonymous event without the caller
-  re-supplying it. The vertical decides what that id shreds to.
+  re-supplying it. The app decides what that id shreds to.
 - **Money-style decimals** (`delta`, `days`, `floor`) are strings folded with
   `addDecimal`/`compareDecimal` — never floats.
 
@@ -74,7 +74,7 @@ ledger" from a convention into a construction.
 
 ## The invariants
 
-- **Append-only** — nothing in the engine issues `UPDATE` or `DELETE` against
+- **Append-only** — nothing in the module issues `UPDATE` or `DELETE` against
   `absence_ledger`. Corrections compensate; history survives.
 - **Balance is a fold**: `balanceAsOf` = Σ `delta` over entries with
   `effective_date <= asOf`. Pure, deterministic, no stored aggregate.
@@ -105,8 +105,8 @@ passes rather than blowing one invoke.
 
 ## Days, not instants
 
-Requests span **inclusive calendar dates** and carry a **vertical-computed** `days`
-decimal. The engine never counts days from the date range — a Swedish vertical excludes
+Requests span **inclusive calendar dates** and carry an **app-computed** `days`
+decimal. The module never counts days from the date range — a Swedish app excludes
 red days, a Spanish one counts differently, and half-days are decimals — so the range
 answers *when* and the decimal answers *how much*. `availability()` expands approved
 ranges to per-date coverage; hours-granular absence is deliberately out of v0.

@@ -8,8 +8,9 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { abandonedRecord, ACCEPTED_PREFIX, AcceptedBuilds, handedOverRecord, publishedOf, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
+import { abandonedRecord, ACCEPTED_EXPIRY_MS, ACCEPTED_PREFIX, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
 import type { BuildRecord } from '../src/build-log.js';
+import { BUILD_WAIT_MS } from '../src/build-queue.js';
 
 const revision = 'a'.repeat(40);
 const request = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
@@ -57,6 +58,8 @@ describe('a build accepted without a waiting client', () => {
 		expect(runs.starts).toHaveLength(0);
 		expect(stored(storage)).toMatchObject({ buildId: 'b1', tenant: 't1', attempts: 0 });
 		expect(storage.alarms).toEqual([1_000]);
+		// The removal of a whole workspace asks this, before the build starts and until it has ended (D-94).
+		expect((await builds.first())?.slug).toBe('acme/crm');
 
 		await builds.tick();
 		expect(runs.starts.map((s) => s.build.attempts)).toEqual([1]);
@@ -68,6 +71,7 @@ describe('a build accepted without a waiting client', () => {
 		runs.starts[0]!.end('finished');
 		await settle();
 		expect(stored(storage)).toBeUndefined();
+		expect(await builds.first()).toBeUndefined();
 		const alarms = storage.alarms.length;
 		await builds.tick();
 		expect(storage.alarms).toHaveLength(alarms);
@@ -105,6 +109,30 @@ describe('a build accepted without a waiting client', () => {
 		expect(abandon).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b1' }), 'expired');
 		expect(runs.starts).toHaveLength(2);
 		expect(stored(storage)).toBeUndefined();
+	});
+
+	it('starts a build for one scope no later than a waited-for one may wait, a lost start included (D-94)', async () => {
+		expect(ACCEPTED_SCOPE_EXPIRY_MS).toBe(BUILD_WAIT_MS);
+		expect([startWindowMs({ builtForScope: 'scp_1' }), startWindowMs({})]).toEqual([ACCEPTED_SCOPE_EXPIRY_MS, ACCEPTED_EXPIRY_MS]);
+		// What is left of the window is all a start may wait for its vertical.
+		expect([queueWaitMs(500_000, 0), queueWaitMs(500_000, 470_000), queueWaitMs(500_000, 500_001)]).toEqual([BUILD_WAIT_MS, 30_000, 0]);
+
+		const { storage, runs, abandon, isolate, advance } = setup();
+		const builds = isolate();
+		for (const [buildId, builtForScope] of [['waited', 'scp_1'], ['lost', 'scp_1'], ['team', undefined]] as const) {
+			await builds.accept({ buildId, tenant: 't1', slug: 'acme/crm', ...(builtForScope ? { builtForScope } : {}), request });
+		}
+		advance(ACCEPTED_SCOPE_EXPIRY_MS - 1);
+		await builds.tick();
+		expect(runs.starts.map((s) => s.build.buildId)).toEqual(['waited', 'lost', 'team']);
+		runs.starts[0]!.end('requeue');
+		await settle();
+		advance(1);
+		// A reset: nothing is running in the next isolate, and only the team's build is started again.
+		await isolate().tick();
+		expect(abandon.mock.calls.map(([b, reason]) => [b.buildId, b.attempts, reason])).toEqual([['waited', 0, 'expired'], ['lost', 1, 'expired']]);
+		expect(runs.starts.slice(3).map((s) => s.build.buildId)).toEqual(['team']);
+		expect([...storage.data.keys()]).toEqual([`${ACCEPTED_PREFIX}team`]);
 	});
 
 	it('keeps a build whose run threw, and counts the throw as a start', async () => {
@@ -186,12 +214,47 @@ describe('a build accepted without a waiting client', () => {
 
 		it('keeps the snapshot before the build is stored, and stores the build without it', async () => {
 			const source = kept();
-			const { storage, runs, isolate } = setup({ source });
+			const { storage, runs, isolate, advance } = setup({ source });
+			source.keep.mockImplementation(async (buildId, tree) => { advance(60_000); source.sources.set(buildId, structuredClone(tree)); });
 			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted });
 			expect(source.sources.get('b1')).toEqual(snapshot);
-			expect(stored(storage)).toMatchObject({ submitted: { directory: 'app' }, attempts: 0 });
+			// Accepted once the source is here: what its arrival took is not taken from the build.
+			expect(stored(storage)).toMatchObject({ submitted: { directory: 'app' }, acceptedAt: 61_000, attempts: 0 });
 			expect(stored(storage)!.request).not.toHaveProperty('snapshot');
 			expect(runs.starts).toHaveLength(0);
+		});
+
+		it('keeps one that streams in to its end before the build is stored, and stores nothing of one cut short', async () => {
+			const source = kept();
+			const { storage, runs, isolate } = setup({ source });
+			async function* arriving(...pieces: string[]) {
+				for (const piece of pieces) {
+					expect(stored(storage)).toBeUndefined();
+					yield piece;
+				}
+			}
+			const collect = async (buildId: string, tree: unknown) => {
+				let text = '';
+				for await (const piece of tree as AsyncIterable<string>) source.sources.set(buildId, text += piece);
+			};
+			source.keep.mockImplementation(collect);
+			const scalars = { ...request, revision: undefined };
+			const build = { buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: scalars };
+			await isolate().accept(build, arriving('{"files":', '[]}'));
+			expect(source.sources.get('b1')).toBe('{"files":[]}');
+			// A submitted build whose directory nobody here has read: the start reads it once staged.
+			expect(stored(storage)!.submitted).toEqual({ directory: undefined });
+			await isolate().tick();
+			expect(runs.starts[0]!.build.submitted).toBeDefined();
+
+			const cut = setup({ source });
+			async function* ended() {
+				yield '{"files":';
+				throw new Error('ended before it was whole');
+			}
+			await expect(cut.isolate().accept({ ...build, buildId: 'b2' }, ended())).rejects.toThrow(/before it was whole/);
+			expect(source.sources.has('b2')).toBe(false);
+			expect(cut.storage.data.size).toBe(0);
 		});
 
 		it('keeps the snapshot through a reset and a queue wait, and drops it once the build has built', async () => {
@@ -276,6 +339,20 @@ describe('the record of an accepted build given up', () => {
 		});
 	});
 
+	it('tells the pusher of a build for one scope to push again, and keeps an outcome it already has', () => {
+		const scoped = { ...build, builtForScope: 'scp_1' };
+		expect(abandonedRecord(kept, { ...scoped, attempts: 0 }, 'expired')).toEqual({
+			...kept, outcome: 'failed',
+			detail: 'the build could not start within 2 minutes of the push, because something else was being done on the same app; push again (build b1)',
+		});
+		expect(abandonedRecord(kept, { ...scoped, attempts: 1 }, 'expired')).toEqual({
+			...kept, outcome: 'failed',
+			detail: 'the build stopped before it finished, and was not started again because more than 2 minutes had passed since the push; push again (build b1)',
+		});
+		const ended = { ...kept, outcome: 'failed' as const, detail: 'install and build failed' };
+		expect(abandonedRecord(ended, { ...scoped, attempts: 1 }, 'expired')).toEqual(ended);
+	});
+
 	it('ends with the control plane\'s answer to the hand-over: the version it published, or its refusal', () => {
 		vi.spyOn(console, 'log').mockImplementationOnce(() => {}).mockImplementationOnce(() => {});
 		expect(handedOverRecord(kept, build, { published: { versionId: 'v1', admission: 'admitted' } })).toEqual({ ...kept, outcome: 'built', published: { versionId: 'v1', admission: 'admitted' } });
@@ -294,6 +371,17 @@ describe('the record of an accepted build given up', () => {
 		expect(publishedOf({ admission: 'admitted' })).toBeNull();
 		expect(publishedOf(null)).toBeNull();
 	});
+
+	it('ends on a refusal the control plane decided, and hands over again what was only held', () => {
+		const held = { type: 'about:blank', detail: 'scope store driver is being rolled out; try again in a few minutes' };
+		expect([
+			refusedForGood(400, { code: 'validation_failed' }),
+			refusedForGood(422, { type: 'about:blank' }),
+			refusedForGood(409, { code: 'conflict', detail: 'this push would CREATE a new app' }),
+		]).toEqual([true, true, true]);
+		expect([refusedForGood(409, held), refusedForGood(409, null), refusedForGood(429, null), refusedForGood(503, { code: 'unavailable' })])
+			.toEqual([false, false, false, false]);
+	});
 });
 
 describe('the agent runs accepted builds from its alarm', () => {
@@ -302,14 +390,25 @@ describe('the agent runs accepted builds from its alarm', () => {
 	it('queues a build that waited out its vertical again rather than failing it', () => {
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired && accepted\?\.requeueOnWait\) throw error;/);
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired\) return 'requeue';/);
+		// Its wait ends with the time it may still be started in, which is short for one scope's build (D-94).
+		expect(agent).toMatch(/startBy: build\.acceptedAt \+ startWindowMs\(build\),/);
+		expect(agent).toMatch(/\}, accepted && queueWaitMs\(accepted\.startBy, Date\.now\(\)\)\);/);
 		expect(agent).toMatch(/override async alarm\(\): Promise<void> \{\s*await this\.#accepted\.tick\(\);/);
 	});
 
 	it('stages an accepted build\'s kept snapshot on every start, and keeps it before answering', () => {
 		expect(agent).toMatch(/\} else if \(accepted\?\.submitted !== undefined\) \{[\s\S]*?if \(!await stageKeptSource\(this\.ctx\.storage, buildId, sb, '\/build\/snapshot\.json'\)\) \{\s*throw new SourceBuildError\(/);
-		expect(agent).toMatch(/source: \{\s*keep: async \(buildId, snapshot\) => void \(await keepSource\(this\.ctx\.storage, buildId, snapshot\)\),\s*drop: \(buildId\) => dropSource\(this\.ctx\.storage, buildId\),/);
+		// Staged: one that streamed in unread names where it builds from only there.
+		expect(agent).toMatch(/submittedDirectory \?\?= await stagedDirectory\(sb, '\/build\/snapshot\.json'\);/);
+		expect(agent).toMatch(/source: \{\s*keep: async \(buildId, snapshot\) => \{[\s\S]*?await dropUnfinished\(this\.ctx\.storage, this\.#keeping\);\s*this\.#keeping\.add\(buildId\);\s*try \{\s*await keepSource\(this\.ctx\.storage, buildId, snapshot\);\s*\} finally \{\s*this\.#keeping\.delete\(buildId\);/);
+		expect(agent).toMatch(/drop: \(buildId\) => dropSource\(this\.ctx\.storage, buildId\),/);
 		// Kept before the 202, so the answer means the tree is durable.
-		expect(agent).toMatch(/await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, slug, request: parsed\.data \}\);[\s\S]{0,1200}return json\(202, \{ buildId \}\);/);
+		expect(agent).toMatch(/await this\.#accepted\.accept\(\{ buildId[\s\S]{0,1300}return json\(202, \{ buildId \}\);/);
+	});
+
+	it('keeps whose push a build is, and its scope, and names both at the hand-over, where they are judged and recorded (D-94)', () => {
+		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.build \}, streamed\);/);
+		expect(agent).toMatch(/\.\.\.\(build\.builtForScope \? \{ \[BUILT_FOR_SCOPE_HEADER\]: build\.builtForScope \} : \{\}\),\s*\.\.\.\(build\.pushedBy \? \{ \[PUSHED_BY_HEADER\]: build\.pushedBy \} : \{\}\),/);
 	});
 
 	it('keeps a built release and leaves the record building until the control plane answers', () => {

@@ -52,7 +52,7 @@ describe.runIf(built && kernelBuilt)('push refuses a migration that would lose d
     const r = pushRun(dir);
     expect(r.status).toBe(0);
     expect(uploaded(r.stdout)).toBe(true);
-    expect(r.stderr).toContain('⚠ data-loss check: SKIPPED (no @substrat-run/kernel resolves from the vertical)');
+    expect(r.stderr).toContain('⚠ data-loss check: SKIPPED (no @substrat-run/kernel resolves from the app)');
     const strict = pushRun(dir, { requireDataLossCheck: true });
     expect(strict.status).not.toBe(0);
     expect(uploaded(strict.stdout)).toBe(false);

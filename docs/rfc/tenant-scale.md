@@ -88,7 +88,7 @@ against the code and the numbers.
    is sharper than stated.* The fixed part of the directory, one row set per tenant, is about
    25 KB per tenant, so 2.4 GB at 100,000 tenants (§5.2). That would fit under a 10 GB cap. What
    breaks the cap is the growing part: three billing rollups kept forever by default
-   (`BILLING_ROLLUP_RETENTION_MONTHS = null`), the admin log (never pruned, by design), and the
+   (`BILLING_ROLLUP_RETENTION_MONTHS = null`), the admin log (never pruned today), and the
    daily backup, which doubles the stored bytes while it runs, so the usable cap is about 5 GB.
 4. **Fleet-wide changes are lazy or queue-driven, with visible progress.** *Holds.* The measured
    bottleneck is concrete: a listed vertical's promote reconciles at most
@@ -166,7 +166,7 @@ read model); and **retention** today → proposed.
 | `_substrat_identities` | external login → principal | T × people | sign-in resolution, dashboard `/api/me` | `linkIdentity`, `unlinkIdentity` | **D**; the cross-tenant "which tenants does this person belong to" read to **X** (§8.6) | kept → kept |
 | `_substrat_access_log` | staff reads (K-24) | **T×t** (staff and sweep reads) | console | inserts on every audited read; `markAccessLogDrained`, `pruneAccessLog` | written in the object read (**D** or **G**), shipped to **L** | until drained (8 days behind, #3326) → hours |
 | `_substrat_subject_keys` | per-subject DEKs for erasure (#37) | S × subjects exported | export, shred | export and shred paths | **D** (never beside the scope's own data, per the table's rule) | tombstones kept → same |
-| `_substrat_admin_log` | the compliance witness of every change | **T×t** | console, dashboard Activity | `recordAdmin` inside `writeAndAudit` and the RDW sites | written in the object that changes (**D** or **G**), shipped to **L**; recent window kept in the object | never pruned → kept forever in L, a window in the object (K-70, tenants × time data leaves the objects) |
+| `_substrat_admin_log` | the compliance witness of every change | **T×t** | console, dashboard Activity | `recordAdmin` inside `writeAndAudit` and the RDW sites | written in the object that changes (**D** or **G**), shipped to **L**; every row kept in the object | never pruned → not pruned while L holds only a projected copy, not a whole archive (owner decision 2026-12-08, K-70); a window after that is not decided |
 | `_substrat_ops_failures` | what the platform could not do | **T×t** | console, failure digest | `recordOpsFailure` | **L** (+ recent window in **D**, platform-level rows in **G**) | 90 days → 90 days in L, 14 days in the object |
 | `_substrat_issues` | grouped failure classes (#1233) | failure classes | console | `setIssueStatus`, ingest | **G** (platform operations), fed from L | 180 days → same |
 | `_substrat_sweep_runs` | one row per unit outcome per pass | **T×t** (S × passes) | console Sweeps, cadence guards | `recordSweepRun` | the cadence guard's last row in **D**; history to **L** | 14 days → last outcome per unit in D, history in L |
@@ -421,7 +421,8 @@ walked by a schedule.
 is the tenant's: its status and name, scopes, the binding half of its hostnames, roles, tuples,
 orgs, entitlements, identities, connections and their sealed secrets, keys, grants and connector
 state, connect links, impersonations, switches, fences, findings, tenant and blob store refs,
-subject keys, lifecycle receipts and revisions, and a recent window of its admin log, access log,
+subject keys, lifecycle receipts and revisions, its admin log (every row, while the lake holds only a
+projection of it: owner decision 2026-12-08), and a recent window of its access log,
 ops failures, sweep outcomes, usage and meters (K-70, tenants × time data leaves the objects). Every read-decide-write in today's
 directory that concerns one tenant stays one transaction, because it stays in one object.
 
@@ -589,9 +590,10 @@ only for the directory-only writes that run through `writeAndAudit`; many `HostA
 `packages/adapter-cloudflare/src/host.ts` write their admin row in a separate `recordAdmin` call after
 the change returns, which is the window #1292 recorded. Moving each admin row into the deciding
 object's transaction is what closes it for every write. Each object ships its rows to
-the lake through an outbox, the way scopes already ship events, and keeps a 35-day window. A
-tenant's Activity page reads its own object; history beyond the window and every staff-wide query
-reads the lake. A crossing change writes a row in each object it touches, linked by the intent id.
+the lake through an outbox, the way scopes already ship events, and keeps every row for now: the lake's copy
+is a projection, not a whole archive, and the owner decided on 2026-12-08 not to window the admin log
+on a projection. Whether it gets a window once the lake holds a whole archive is not decided (K-70). A tenant's Activity page reads its own object; every staff-wide
+query reads the lake. A crossing change writes a row in each object it touches, linked by the intent id.
 
 The staff access log (K-24) follows the same rule, and #3326's policy question becomes easier to
 answer: an access-log row records a person reading a tenant's data, written in that tenant's
@@ -770,7 +772,8 @@ entry from a source's own rows, so step 3 changes where the rows come from and n
 
 **Step 2. Logs and meters out.** The admin log, access log, ops failures, sweep runs, model and
 build usage, cost, request and meter days ship to the lake through an outbox in the directory (the
-same shipping the scope outbox uses), and the directory keeps a 35-day window. Reads beyond the
+same shipping the scope outbox uses), and the directory keeps a 35-day window of each but the admin
+log, which it keeps whole while the lake holds only a projection of it (owner decision 2026-12-08). Reads beyond the
 window move to the lake first, then the prune is switched on. This is where most of the directory's
 bytes and most of its rows written go. *Revert:* switch the prune off. Rows it has already pruned
 are not restored: history older than the window is served from the lake from then on, and the lake's
@@ -859,7 +862,7 @@ tenant costs storage only. A renumber changes the number and the file name and l
 |---|---|---|---|
 | [K-68 (directory split)](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md) | The directory is a small global registry and one directory object per tenant; a change across them commits its intent first | applies K-64's boundary rule to the platform's objects; keeps D-75's words; K-26's router reads neither | registry holds tenant status or only a projection; due index in the registry or D1; per-tenant flag cut-over period |
 | [K-69 (no scheduled walk over tenants)](../decisions/K-069-nothing-iterates-over-every-tenant-on-a-schedule-work-starts-from-an-event-or-the-owning-object-s-alarm.md) | Nothing iterates over every tenant on a schedule; work starts from an event or the owning object's alarm; fleet-wide changes are lazy, warmed by a queue and counted | amends K-33 (the reconcile half of a promote); builds on scheduler.md's Design B; Queues and Workflows stay #3367 and #3369's | safety-net cadence; whether a version may be retired while idle scopes still run it; Queues for warm-up now or later |
-| [K-70 (tenants × time data leaves the objects)](../decisions/K-070-data-that-grows-with-tenants-times-time-leaves-the-sqlite-objects-each-object-keeps-a-bounded-recent-window.md) | Data that grows with tenants × time leaves the SQLite objects; each keeps a bounded recent window; the admin log is written where the change is made and shipped | K-24 (access log), #1232, #2501, #3316 | window length (35 days proposed); whether the sweep's own reads write access-log rows (#3326); retention in the lake |
+| [K-70 (tenants × time data leaves the objects)](../decisions/K-070-data-that-grows-with-tenants-times-time-leaves-the-sqlite-objects-each-object-keeps-a-bounded-recent-window.md) | Data that grows with tenants × time leaves the SQLite objects; each keeps a bounded recent window; the admin log is written where the change is made and shipped | K-24 (access log), #1232, #2501, #3316 | window length (35 days proposed); whether the admin log gets a window once the lake holds a whole archive of it; whether the sweep's own reads write access-log rows (#3326); retention in the lake |
 | [K-71 (shared issuer partitioned by person)](../decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) | A shared issuer partitions its people by person and prunes what expires | D-72; K-63 | partition count and key; whether D-72's manager issuer is per provisioner or per managed tenant instead |
 | [D-77 (five-minute bound)](../decisions/D-077-routing-changes-and-suspension-take-effect-within-five-minutes-through-the-edge-read-model.md) | Routing changes and suspension are designed to take effect within five minutes through the edge read model, a target rather than a guaranteed maximum; read models are placed for latency and cost; no per-request status read | amends D-41 and K-26; mechanism in #3395 | whether five minutes must be a hard maximum (a bounded fallback in #3395's mechanism); whether the scopes' existing lifecycle refusal stays a second lever; whether a suspended owner may still export |
 | [D-78 (PITR and incremental export)](../decisions/D-078-a-directory-object-recovers-by-point-in-time-restore-and-an-incremental-export-not-a-daily-whole-copy.md) | A directory object recovers by PITR and an incremental export, not a daily whole copy | #40, #2870, #3325; K-33's bookmark | export cadence; whether the registry also keeps a daily full export; retention of exports |

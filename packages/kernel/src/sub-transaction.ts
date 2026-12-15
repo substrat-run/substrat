@@ -24,6 +24,7 @@
  * wraps savepoints trivially; the reverse is not true.
  */
 import type { EventAuthorization } from '@substrat-run/contracts';
+import type { ProcessAnswerTally } from './process.js';
 import type { TransitionTally } from './transition-notes.js';
 
 /**
@@ -60,6 +61,21 @@ export interface AtomicMarks {
    * `ctx.noteTransition` noted, so a rolled-back sub-transaction's moves are not reported.
    */
   signals?: { platformRequests: number } & TransitionTally;
+  /**
+   * The invocation's changed-row tally (`ProcessAnswerTally`), and the connection's `total_changes()`.
+   * A rollback does not take back a row `total_changes()` counted, so a rolled-back sub-transaction adds
+   * the rows it changed to `tally.discarded`, and restores the answer rows it counted: a held entity's
+   * watch then sees only the writes the operation kept (`survivingChanges`). Absent where nothing
+   * watches (consumer dispatch).
+   */
+  changes?: { tally: ProcessAnswerTally; total(): number };
+  /**
+   * D-90: the process runs this invocation has heard start (`onProcessStarted`), read when the
+   * sub-transaction begins. A rolled-back one's starts are gone with its rows, so the list is cut back
+   * to where it stood: a route declared to wait would otherwise follow a run that never existed, and a
+   * keyed call record it. Null or absent = nobody is listening.
+   */
+  started?: () => unknown[] | null | undefined;
 }
 
 /**
@@ -92,6 +108,12 @@ export function createAtomic(
     const passedMark = marks.passed.length;
     const platformRequestMark = marks.signals?.platformRequests ?? 0;
     const transitionMark = marks.signals?.transitions?.length ?? 0;
+    const changes = marks.changes;
+    const totalMark = changes?.total();
+    const discardedMark = changes?.tally.discarded ?? 0;
+    const answeredMark = changes?.tally.rows ?? 0;
+    const started = marks.started?.();
+    const startedMark = started?.length ?? 0;
     const token = {};
     stack.push(token);
     const depth = stack.length;
@@ -104,6 +126,16 @@ export function createAtomic(
       marks.passed.length = passedMark;
       if (marks.signals) marks.signals.platformRequests = platformRequestMark;
       if (marks.signals?.transitions) marks.signals.transitions.length = transitionMark;
+      if (started) started.length = startedMark;
+      if (changes && totalMark !== undefined) {
+        // Set, not added: a nested sub-transaction that rolled back first is inside this span already.
+        try {
+          changes.tally.discarded = discardedMark + (changes.total() - totalMark);
+        } catch {
+          /* the transaction itself is gone, and the operation with it; the original error is the useful one */
+        }
+        changes.tally.rows = answeredMark;
+      }
       unwind(token);
       throw err;
     }

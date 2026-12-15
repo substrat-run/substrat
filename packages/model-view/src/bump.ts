@@ -59,6 +59,7 @@
  * it from here, which is why it lives in this Apache-2.0 package and not in the CLI. It is its own
  * subpath (`@substrat-run/model-view/bump`), so a host importing it pulls in none of the renderer.
  */
+import { oneSchemaShape } from '@substrat-run/contracts';
 import {
   operationsTableProblem,
   operationsUnknownFor,
@@ -198,8 +199,11 @@ export function resolveRefs(node: unknown, root: unknown = node, seen: readonly 
  * Which way a schema's values travel. An `input` is what a caller SENDS: requiring more of it
  * breaks the caller, accepting more does not. An `output` is what a caller READS (a response, a
  * stored row, an event payload): promising less of it breaks the reader, promising more does not.
+ * A `matched` schema is an output read through a contract: the match (contracts'
+ * `contractOperationFits`) refuses an offer that may send a value the use does not list, so there
+ * an added enum value breaks too.
  */
-export type Direction = 'input' | 'output';
+export type Direction = 'input' | 'output' | 'matched';
 
 /**
  * Numeric limits, and which way is tighter. A lower bound rising or an upper bound falling
@@ -266,7 +270,7 @@ function compareSchema(
       const removed = [...b].filter((v) => !h.has(v));
       const added = [...h].filter((v) => !b.has(v));
       if (removed.length) push('major', path, `enum value(s) removed: ${removed.join(', ')}`);
-      if (added.length) push('minor', path, `enum value(s) added: ${added.join(', ')}`);
+      if (added.length) push(dir === 'matched' ? 'major' : 'minor', path, `enum value(s) added: ${added.join(', ')}`);
     }
   }
 
@@ -323,7 +327,7 @@ function compareSchema(
   // (output). The reverse flip, or a flip in the direction that does not use the field, is minor.
   for (const [k, narrows] of [['readOnly', 'input'], ['writeOnly', 'output']] as const) {
     if (!!base[k] === !!head[k]) continue;
-    push(dir === narrows && head[k] ? 'major' : 'minor', path, head[k] ? `became ${k}` : `is no longer ${k}`);
+    push((dir === 'input' ? 'input' : 'output') === narrows && head[k] ? 'major' : 'minor', path, head[k] ? `became ${k}` : `is no longer ${k}`);
   }
 
   for (const k of [...LOWER_BOUNDS, ...UPPER_BOUNDS]) {
@@ -469,15 +473,16 @@ function compareBranches(
   }
 
   // 3. Different counts: what is left over was removed or added.
+  const way = dir === 'input' ? 'input' : 'output';
   const anyway = k === 'allOf' ? { removed: 'output', added: 'input' } : { removed: 'input', added: 'output' };
   for (const b of baseLeft) {
     const level: Level =
-      dir === anyway.removed || (oneOf && !alone(b, base)) ? 'major' : 'minor';
+      way === anyway.removed || (oneOf && !alone(b, base)) ? 'major' : 'minor';
     push(level, at(b), `'${k}' alternative removed: ${b.key}`);
   }
   for (const h of headLeft) {
     const level: Level =
-      dir === anyway.added || (oneOf && !alone(h, head)) ? 'major' : 'minor';
+      way === anyway.added || (oneOf && !alone(h, head)) ? 'major' : 'minor';
     push(level, at(h), `'${k}' alternative added: ${h.key}`);
   }
 }
@@ -528,7 +533,8 @@ function parseJson(text: string | null, what: string): Record<string, unknown> |
     throw new Error(`${what} does not parse as JSON: ${(err as Error).message}`);
   }
   if (!isRecord(parsed)) throw new Error(`${what} is not a JSON object`);
-  return parsed;
+  // A lockfile that moved zod may respell a union of plain types (`oneSchemaShape`): not a change.
+  return oneSchemaShape(parsed);
 }
 
 /**
@@ -552,7 +558,7 @@ function presence(artifact: Artifact, base: unknown, head: unknown, out: Change[
 // ─── model.json ───────────────────────────────────────────────────────────────────────────────
 
 /** Top-level `model.json` keys this classifier reads. Any other key changing is judged major. */
-const MODEL_KEYS = new Set(['entities', 'lifecycles', 'handlers', 'exports', 'version']);
+const MODEL_KEYS = new Set(['entities', 'lifecycles', 'handlers', 'exports', 'version', 'contracts', 'offers', 'uses', 'plugin']);
 /** Entity keys read on their meaning. */
 const ENTITY_KEYS = new Set([
   'table', 'fields', 'erasable', 'erasure', 'parents', 'key', 'primaryKey', 'archive', 'trash', 'stamps', 'outsideText',
@@ -616,11 +622,90 @@ export function classifyModel(baseText: string | null, headText: string | null):
     },
   });
 
+  classifyAppContracts(push, b, h);
+
   // `version` is an engine's manifest version: the RESULT of a bump, never a reason for one.
   for (const k of [...new Set([...Object.keys(b), ...Object.keys(h)])].sort()) {
     if (!MODEL_KEYS.has(k)) wholeValue(push, k, b[k], h[k]);
   }
   return classification(out);
+}
+
+/**
+ * An app's contracts (app-contracts §3–§4), ranked by who relies on each. An OFFER is relied on by
+ * every install bound to it, so it is ranked as an operation or an exported event is: a contract or
+ * member gained is minor, one lost or a shape narrowed is major. A USE is relied on by this app's own
+ * installs: one added has no binding on an install made before it, so it is major; one dropped
+ * relies on less. The plugin marker changes how the app is installed. A definition is what another
+ * app copies a use from; a match never reads it (§3), so any change to one is minor.
+ */
+function classifyAppContracts(push: Push, b: Record<string, unknown>, h: Record<string, unknown>): void {
+  keyed(recordOf(b.offers), recordOf(h.offers), {
+    removed: (name) => push('major', `offers.${name}`, 'offered contract removed — an install bound for it is refused its calls'),
+    added: (name) => push('minor', `offers.${name}`, 'offered contract added'),
+    both: (name, bo, ho) => {
+      const path = `offers.${name}`;
+      keyed(recordOf(recordOf(bo).operations), recordOf(recordOf(ho).operations), {
+        removed: (m) => push('major', `${path}.operations.${m}`, 'member no longer offered'),
+        added: (m) => push('minor', `${path}.operations.${m}`, 'member offered'),
+        both: (m, bm, hm) => {
+          const [be, he] = [recordOf(bm), recordOf(hm)];
+          compareSchema(push, 'input', `${path}.operations.${m}.input`, resolveRefs(be.input), resolveRefs(he.input));
+          compareSchema(push, 'matched', `${path}.operations.${m}.output`, resolveRefs(be.output), resolveRefs(he.output));
+          if (be.operation !== he.operation) push('minor', `${path}.operations.${m}`, `served by ${String(he.operation)} in place of ${String(be.operation)}`);
+        },
+      });
+      keyed(recordOf(recordOf(bo).events), recordOf(recordOf(ho).events), {
+        removed: (m) => push('major', `${path}.events.${m}`, 'member no longer offered'),
+        added: (m) => push('minor', `${path}.events.${m}`, 'member offered'),
+        both: (m, bm, hm) => {
+          const [be, he] = [recordOf(bm), recordOf(hm)];
+          if (be.type !== he.type) push('major', `${path}.events.${m}`, `carried by ${String(he.type)} in place of ${String(be.type)}`);
+          compareSchema(push, 'matched', `${path}.events.${m}.payload`, resolveRefs(be.payload), resolveRefs(he.payload));
+        },
+      });
+      keyed(recordOf(recordOf(bo).entities), recordOf(recordOf(ho).entities), {
+        removed: (m) => push('major', `${path}.entities.${m}`, 'entity no longer offered — the copies other apps keep of it stop'),
+        added: (m) => push('minor', `${path}.entities.${m}`, 'entity offered'),
+        both: (m, bm, hm) => classifyOfferedEntity(push, `${path}.entities.${m}`, recordOf(bm), recordOf(hm)),
+      });
+    },
+  });
+  keyed(recordOf(b.uses), recordOf(h.uses), {
+    removed: (name) => push('minor', `uses.${name}`, 'contract no longer used'),
+    added: (name) => push('major', `uses.${name}`, 'contract used — an install made before has no binding for it'),
+    both: (name, bu, hu) => {
+      if (canon(bu, false) !== canon(hu, false)) push('major', `uses.${name}`, 'what the use relies on changed — a bound install is judged against it again');
+    },
+  });
+  if (b.plugin !== h.plugin) push('major', 'plugin', h.plugin ? 'now a plugin: installed under a host it binds to' : 'no longer a plugin');
+  keyed(recordOf(b.contracts), recordOf(h.contracts), {
+    removed: (name) => push('minor', `contracts.${name}`, 'definition removed'),
+    added: (name) => push('minor', `contracts.${name}`, 'definition added'),
+    both: (name, bd, hd) => {
+      if (canon(bd, false) !== canon(hd, false)) push('minor', `contracts.${name}`, 'definition changed');
+    },
+  });
+}
+
+/**
+ * An entity other apps keep copies of (K-75). A copying app imports its events by type, so a type
+ * gained is as major as one lost: the copies made before it do not hear it.
+ */
+function classifyOfferedEntity(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
+  for (const k of ['entity', 'identity'] as const) {
+    if (b[k] !== h[k]) push('major', `${path}.${k}`, `${k} changed from ${String(b[k])} to ${String(h[k])}`);
+  }
+  const [bl, hl] = [recordOf(b.list), recordOf(h.list)];
+  if (bl.operation !== hl.operation) push('minor', `${path}.list`, `served by ${String(hl.operation)} in place of ${String(bl.operation)}`);
+  compareSchema(push, 'matched', `${path}.list.row`, resolveRefs(bl.row), resolveRefs(hl.row));
+  const typesOf = (events: unknown) =>
+    Object.fromEntries(Object.entries(recordOf(events)).flatMap(([kind, list]) => (list as { type: string; payload: unknown }[]).map((e) => [`${kind}.${e.type}`, e.payload])));
+  keyed(typesOf(b.events), typesOf(h.events), {
+    removed: (t) => push('major', `${path}.events.${t}`, 'event no longer part of the entity'),
+    added: (t) => push('major', `${path}.events.${t}`, 'event joined the entity — a copy kept by an install made before does not hear it'),
+    both: (t, bp, hp) => compareSchema(push, 'matched', `${path}.events.${t}.payload`, resolveRefs(bp), resolveRefs(hp)),
+  });
 }
 
 function classifyEntity(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
@@ -862,6 +947,8 @@ export interface PermissionSnapshot {
   readonly schedules: Record<string, { keys: string[]; terms: string[] }>;
   /** Peer vertical and its declaring module (#1706) → the keys it holds here, then what it may invoke. */
   readonly peers: Record<string, { keys: string[]; terms: string[] }>;
+  /** App contracts step 5: an offered contract and its declaring module → the keys a bound install holds, then what it may invoke. */
+  readonly offers: Record<string, { keys: string[]; terms: string[] }>;
   /** #3161: an app that may act for a person here, and its declaring module → the keys it may act with, and its channels. */
   readonly delegations: Record<string, { keys: string[]; channels: string[] }>;
   /**
@@ -921,18 +1008,22 @@ function tableOf(section: string): string[][] {
 
 const rowsOf = (section: string): string[][] => tableOf(section).slice(1); // the header row
 
-/** One scope type as §"Scope types" lists it (#3649). `accepts` is `direct`/`parent`, as declared. */
+/** One scope type as §"Scope types" lists it (#3649). `accepts` is `direct`/`parent`/`app`, as declared. */
 export interface ScopeTypeRow {
   readonly modules: string[];
   readonly roles: string[];
   readonly stores: string[];
   readonly children: string[];
   readonly accepts: string[];
+  /** #3962: the role its owner is seated in, or `null` for the app's one owner role (no column, or `—`). */
+  readonly ownerRole: string | null;
 }
 
 const SCOPE_TYPES_HEADER = ['Type', 'Modules', 'Roles', 'Stores', 'Children', 'Reached'];
+/** #3962: the column `lint:permissions` adds once a type names its owner role. */
+const OWNER_ROLE_COLUMN = 'Owner role';
 const SCOPE_TYPE_KEYS_HEADER = ['Key', 'Exists on'];
-const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent' };
+const REACHED: Record<string, string> = { directly: 'direct', 'through its parent': 'parent', 'as the app through its parent': 'app' };
 
 /** A list cell as the emitter writes it: `—`, or code spans joined by `, `. Anything else is `undefined`. */
 function listCell(cell: string): string[] | undefined {
@@ -951,17 +1042,28 @@ function readScopeTypes(
   keysBody: string | undefined,
 ): { types: Record<string, ScopeTypeRow>; keys: Record<string, string[]> } | { unreadable: string } {
   const [header = [], ...rows] = tableOf(body);
-  if (header.join('|') !== SCOPE_TYPES_HEADER.join('|')) return { unreadable: `its header is not | ${SCOPE_TYPES_HEADER.join(' | ')} |` };
+  const owners = header.length === SCOPE_TYPES_HEADER.length + 1 && header[header.length - 1] === OWNER_ROLE_COLUMN;
+  const columns = owners ? header.slice(0, -1) : header;
+  if (columns.join('|') !== SCOPE_TYPES_HEADER.join('|')) return { unreadable: `its header is not | ${SCOPE_TYPES_HEADER.join(' | ')} |` };
   if (rows.length === 0) return { unreadable: 'its table has no rows' };
   const types: Record<string, ScopeTypeRow> = {};
   for (const cells of rows) {
-    if (cells.length !== SCOPE_TYPES_HEADER.length) return { unreadable: `a row has ${cells.length} cells, not ${SCOPE_TYPES_HEADER.length}` };
+    if (cells.length !== header.length) return { unreadable: `a row has ${cells.length} cells, not ${header.length}` };
     const [name, ...lists] = cells.slice(0, 5).map(listCell);
     if (name?.length !== 1 || lists.some((l) => l === undefined)) return { unreadable: `the row ${cells[0]} is not a type and its lists` };
     const accepts = cells[5]!.split(', ').map((w) => REACHED[w]);
     if (accepts.some((a) => a === undefined)) return { unreadable: `the type ${name[0]} is reached in a way this classifier does not know (${cells[5]})` };
     const [modules, roles, stores, children] = lists as string[][];
-    types[name[0]!] = { modules: modules!, roles: roles!, stores: stores!, children: children!, accepts: (accepts as string[]).sort() };
+    const owner = owners ? listCell(cells[6]!) : [];
+    if (owner === undefined || owner.length > 1) return { unreadable: `the type ${name[0]}'s owner role is not one role or — (${cells[6]})` };
+    types[name[0]!] = {
+      modules: modules!,
+      roles: roles!,
+      stores: stores!,
+      children: children!,
+      accepts: (accepts as string[]).sort(),
+      ownerRole: owner[0] ?? null,
+    };
   }
   if (keysBody === undefined) return { unreadable: 'it has no Keys by scope type table' };
   const [keysHeader = [], ...keyRows] = tableOf(keysBody);
@@ -976,6 +1078,33 @@ function readScopeTypes(
 }
 
 /**
+ * The words an earlier emitter wrote where a heading is matched or a section is compared as text
+ * (D-75). A version pushed before the emitter said app keeps its file, and the base of a diff may
+ * be one: read in today's words, the same surface is the same snapshot, never a renamed section
+ * ranked as breaking. Prose inside a section read by its table is never compared, so it is not here.
+ */
+const EARLIER_WORDS: readonly (readonly [string, string])[] = [
+  // outward-words-allow: the heading an earlier emitter wrote, read as today's
+  ['Other verticals — what each may do here', 'Other apps — what each may do here'],
+  // outward-words-allow: the heading an earlier emitter wrote, read as today's
+  ['Exported events — what leaves this vertical', 'Exported events — what leaves this app'],
+  // outward-words-allow: an earlier emitter's line of a section compared as text
+  ['Another vertical of the SAME tenant receives', 'Another app of the SAME tenant receives'],
+  // outward-words-allow: the heading an earlier emitter wrote, read as today's
+  ['Imported events — what this vertical receives from others', 'Imported events — what this app receives from others'],
+  // outward-words-allow: an earlier emitter's line of a section compared as text
+  ["Delivered from the named vertical's one instance", "Delivered from the named app's one instance"],
+  // outward-words-allow: an earlier emitter's line of a section compared as text
+  ['its grant to this vertical decides', 'its grant to this app decides'],
+  // outward-words-allow: an earlier emitter's line of a section compared as text
+  ['in a tenant where this vertical is installed is', 'in a tenant where this app is installed is'],
+];
+
+/** `text` with each of `EARLIER_WORDS` in today's. */
+export const inTodaysWords = (text: string): string =>
+  EARLIER_WORDS.reduce((t, [earlier, today]) => t.split(earlier).join(today), text);
+
+/**
  * Parse a `PERMISSIONS.md` that `tools/permission-diff.mts` emitted. Sections are found by
  * their heading's words, not their number: the numbering shifts with which sections a vertical
  * has (§4 is grant shapes in one file and "not covered" in another). They are split by
@@ -983,6 +1112,7 @@ function readScopeTypes(
  * same heading; a sub-section no branch below claims is judged whole, like an unknown section.
  */
 export function parsePermissions(text: string): PermissionSnapshot {
+  text = inTodaysWords(text);
   const snap = {
     registry: {} as PermissionSnapshot['registry'],
     roles: {} as Record<string, string[]>,
@@ -990,6 +1120,7 @@ export function parsePermissions(text: string): PermissionSnapshot {
     grantShapes: {} as Record<string, { keys: string[]; terms: string[] }>,
     schedules: {} as Record<string, { keys: string[]; terms: string[] }>,
     peers: {} as Record<string, { keys: string[]; terms: string[] }>,
+    offers: {} as Record<string, { keys: string[]; terms: string[] }>,
     delegations: {} as Record<string, { keys: string[]; channels: string[] }>,
     unread: {} as Record<string, string>,
   } as PermissionSnapshot;
@@ -1014,11 +1145,19 @@ export function parsePermissions(text: string): PermissionSnapshot {
       for (const cells of rowsOf(body)) {
         snap.schedules[firstKey(cells)] = { keys: codesIn(cells[cells.length - 1] ?? ''), terms: cells.slice(0, -1) };
       }
-    } else if (/^Other verticals\b/.test(heading)) {
-      // | Vertical | Declared by | May invoke | Holds | — one row per declaring module, so the
-      // entry is named by both: two modules naming one vertical are two declarations.
+    } else if (/^Other apps\b/.test(heading)) {
+      // | App | Declared by | May invoke | Holds | — one row per declaring module, so the
+      // entry is named by both: two modules naming one app are two declarations.
       for (const cells of rowsOf(body)) {
         snap.peers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
+          keys: codesIn(cells[cells.length - 1] ?? ''),
+          terms: cells.slice(2, -1),
+        };
+      }
+    } else if (/^Offered to bound installs\b/.test(heading)) {
+      // | Contract | Declared by | May invoke | Holds | — named by both, as a peer's row is.
+      for (const cells of rowsOf(body)) {
+        snap.offers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
           keys: codesIn(cells[cells.length - 1] ?? ''),
           terms: cells.slice(2, -1),
         };
@@ -1110,12 +1249,16 @@ export function classifyPermissions(baseText: string | null, headText: string | 
   const keysOf = (m: Record<string, { keys: string[] }>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.keys]));
   holders('entity grant shape', keysOf(b.grantShapes), keysOf(h.grantShapes));
   holders('scheduled operation', keysOf(b.schedules), keysOf(h.schedules));
-  // Another vertical of the tenant is ranked as a role is: what it may do here is the keys shown.
-  holders('peer vertical', keysOf(b.peers), keysOf(h.peers));
+  // Another app of the tenant is ranked as a role is: what it may do here is the keys shown.
+  holders('peer app', keysOf(b.peers), keysOf(h.peers));
+  // An offered contract is ranked as a peer app is: what any install bound for it may do here is the
+  // keys shown. Taking one away from a bound install is refused at push (app-contracts step 4).
+  holders('offered contract', keysOf(b.offers), keysOf(h.offers));
   for (const [what, bm, hm] of [
     ['entity grant shape', b.grantShapes, h.grantShapes],
     ['scheduled operation', b.schedules, h.schedules],
-    ['peer vertical', b.peers, h.peers],
+    ['peer app', b.peers, h.peers],
+    ['offered contract', b.offers, h.offers],
   ] as const) {
     for (const name of Object.keys(bm)) {
       if (name in hm && canon(bm[name]!.terms, false) !== canon(hm[name]!.terms, false)) {
@@ -1131,12 +1274,26 @@ export function classifyPermissions(baseText: string | null, headText: string | 
     removed: (name, d) => push('major', `delegation ${name}`, `removed (acted with: ${d.keys.join(', ')}) — the acting app's calls are refused`, true),
     added: (name, d) => flag(`delegation ${name}`, `added (may act with: ${d.keys.join(', ')}; over ${d.channels.join(', ')}) — widening`),
     both: (name, bd, hd) => {
-      const keys = setDiff(bd.keys, hd.keys);
+      // #3360: `own` (the person's own keys) is a form, not a key. Moving onto it widens the
+      // ceiling to everything the person holds; moving off it narrows it to the listed keys.
+      const own = (keys: string[]) => keys.length === 1 && keys[0] === 'own';
+      if (own(bd.keys) !== own(hd.keys)) {
+        if (own(hd.keys)) flag(`delegation ${name}`, `may now act with the person's own keys, in place of ${bd.keys.join(', ')} — widening`);
+        else push('major', `delegation ${name}`, `may no longer act with the person's own keys, only with ${hd.keys.join(', ')} — the acting app's calls with any other key are refused`, true);
+      }
+      const keys = own(bd.keys) !== own(hd.keys) ? { removed: [], added: [] } : setDiff(bd.keys, hd.keys);
       const channels = setDiff(bd.channels, hd.channels);
       if (keys.removed.length) push('major', `delegation ${name}`, `may no longer act with ${keys.removed.join(', ')} — the acting app's calls with it are refused`, true);
       if (channels.removed.length) push('major', `delegation ${name}`, `no longer over ${channels.removed.join(', ')} — the acting app's calls over it are refused`, true);
       if (keys.added.length) flag(`delegation ${name}`, `may now act with ${keys.added.join(', ')} — widening`);
       if (channels.added.length) flag(`delegation ${name}`, `now over ${channels.added.join(', ')} — widening`);
+      // #3360: the person's own keys reach no peer call (every peer door refuses the form; `peer`
+      // beside it admits only the person exchange), so with `peer` declared on both sides a move
+      // onto them ends the acting app's peer calls, and a move off them starts them again.
+      if (own(bd.keys) !== own(hd.keys) && bd.channels.includes('peer') && hd.channels.includes('peer')) {
+        if (own(hd.keys)) push('major', `delegation ${name}`, `its peer calls are refused: the person's own keys reach none — the acting app's peer calls are refused`, true);
+        else flag(`delegation ${name}`, `its peer calls are admitted again, with ${hd.keys.join(', ')} — widening`);
+      }
     },
   });
 
@@ -1185,7 +1342,9 @@ export function classifyPermissions(baseText: string | null, headText: string | 
  * or way in, is a flagged minor (a widening the checkpoint reads). A type removed, or one losing any
  * of those, is major: a scope's type is fixed for its life, so a scope of it loses what it was
  * provisioned with, and a type that may no longer hold a child, or be reached a way it was, refuses
- * what an app did against it. A key no longer existing on a type is the same narrowing.
+ * what an app did against it. A key no longer existing on a type is the same narrowing. The role a
+ * type seats its owner in moving (#3962) is a flagged minor: no seat is taken back, and a reconcile
+ * seats the owner in the new role beside the old one.
  *
  * A vertical that declares no types has one implicit `home` type running every module and role,
  * and its artifact has no section. Declaring types for the first time is ranked against that: below
@@ -1203,7 +1362,8 @@ function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseTe
     breaks('scope types', `section cannot be read ${side} (${h.scopeTypesUnreadable ?? b.scopeTypesUnreadable}) — judged as breaking`);
     return;
   }
-  const reach = (a: readonly string[]) => a.map((x) => (x === 'direct' ? 'directly' : 'through its parent')).join(', ');
+  const reach = (a: readonly string[]) =>
+    a.map((x) => Object.keys(REACHED).find((words) => REACHED[words] === x) ?? x).join(', ');
   const listed = (xs: readonly string[]) => xs.join(', ') || 'nothing';
 
   if (b.scopeTypes === undefined && h.scopeTypes !== undefined) {
@@ -1270,6 +1430,11 @@ function classifyScopeTypes(b: PermissionSnapshot, h: PermissionSnapshot, baseTe
       const parents = setDiff(parentsOf(b.scopeTypes!, name), parentsOf(h.scopeTypes!, name));
       if (parents.removed.length) breaks(`scope type ${name}`, `may no longer be a child of ${parents.removed.join(', ')} — narrowing its parent`);
       if (parents.added.length) flag(`scope type ${name}`, `may now be a child of ${parents.added.join(', ')} — widening`);
+      // #3962: who the platform seats as a new scope's owner, and in what, moving is a permission change.
+      if (bt.ownerRole !== ht.ownerRole) {
+        const said = (r: string | null) => r ?? "the app's owner role";
+        flag(`scope type ${name}`, `seats its owner in ${said(ht.ownerRole)}, was ${said(bt.ownerRole)}`);
+      }
     },
   });
   // A key moving between types without a module doing so (its declaring module changed).
@@ -1363,7 +1528,7 @@ export function classifyAsyncApi(baseText: string | null, headText: string | nul
   });
 
   if (!same(b['x-substrat-platform'], h['x-substrat-platform'])) {
-    push('patch', 'x-substrat-platform', "the platform's defaults, restated: nothing this vertical declares");
+    push('patch', 'x-substrat-platform', "the platform's defaults, restated: nothing this app declares");
   }
   if (!same(b.info, h.info)) push('patch', 'info', 'documentation only');
   for (const k of [...new Set([...Object.keys(b), ...Object.keys(h)])].sort()) {

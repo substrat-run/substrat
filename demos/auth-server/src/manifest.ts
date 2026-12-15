@@ -170,6 +170,18 @@ export const AUTH_SERVER_ENV: EnvVarSpec[] = [
     secret: false,
     group: 'Maintenance',
   },
+  // #3360 (one-model §5.6): the person exchange. Off until an operator turns it on, because it is
+  // the one exchange that takes a bearer an MCP CLIENT holds, not one issued to the app itself.
+  {
+    key: 'MCP_PERSON_EXCHANGE',
+    label: 'Let an app call another app\'s MCP endpoint as the person',
+    description:
+      'When `on`, an app of this team that a person reached through its own MCP endpoint may trade that person\'s token for a five-minute token for another app\'s MCP endpoint, as the same person, where that app delegates to it on both the `mcp` and the `peer` channel. A stolen token for the first app\'s endpoint then reaches every app that delegates to it, for as long as the stolen token lives. `off` (the default) refuses every such exchange.',
+    placeholder: 'off',
+    required: false,
+    secret: false,
+    group: 'Delegation',
+  },
 ];
 
 /**

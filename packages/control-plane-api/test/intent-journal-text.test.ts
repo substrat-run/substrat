@@ -305,7 +305,7 @@ describe('the journal withholds text from beyond the drained scope (#2556)', () 
         intent(PEER_INVOKE_KIND, { vertical: 'acme/absent', operation: 'x/y' }),
         throwing('never reached'),
       );
-      expect(settled).toMatchObject({ status: 'failed', lastError: "vertical 'acme/absent' is not installed in this tenant" });
+      expect(settled).toMatchObject({ status: 'failed', lastError: "app 'acme/absent' is not installed in this tenant" });
     });
   });
 

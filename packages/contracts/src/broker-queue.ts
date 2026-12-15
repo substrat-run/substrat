@@ -153,13 +153,21 @@ export function queuedWithoutContent(entry: BrokerQueuedDelivery): BrokerQueuedD
  * message. Parsed, so a field the schema does not name never rides through.
  */
 export function queueView(answer: unknown, content: boolean, environment?: string): BrokerQueuePage {
-  const queue = brokerQueue.parse(answer);
+  // A deployment answers the page its own `queueView` made, so its `content` and `environment` are
+  // dropped before the strict parse: this reader decides both, never the deployment.
+  const queue = brokerQueue.parse(withoutPageFields(answer));
   return {
     ...queue,
     deliveries: content ? queue.deliveries : queue.deliveries.map(queuedWithoutContent),
     content,
     ...(environment ? { environment } : {}),
   };
+}
+
+function withoutPageFields(answer: unknown): unknown {
+  if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) return answer;
+  const { content: _content, environment: _environment, ...queue } = answer as Record<string, unknown>;
+  return queue;
 }
 
 /** Epoch ms as the wire's instant, or null. */

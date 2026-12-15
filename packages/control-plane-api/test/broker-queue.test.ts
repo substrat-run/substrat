@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, queueView, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
   mintTenantToken,
@@ -70,9 +70,10 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/queue (#3877)', () => {
       moves.push(`${move.verb} ${Object.values(move.target).join(' ')}`);
       return broker ? { moved: move.verb === 'resume' ? 1 : 0 } : null;
     },
+    // As vertical-host answers: the page its own `queueView` makes, `content` key and all.
     brokerQueue: async (_t: string, _q: unknown, content: boolean) => {
       asked.push(content);
-      return broker ? queue : null;
+      return broker ? { ...queueView(queue, true), content } : null;
     },
   } as unknown as VerticalClient;
 

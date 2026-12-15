@@ -1,5 +1,157 @@
 # @substrat-run/builder-generator
 
+## 0.12.78
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.42
+
+## 0.12.77
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.41
+
+## 0.12.76
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.40
+
+## 0.12.75
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.39
+
+## 0.12.74
+
+### Patch Changes
+
+- Updated dependencies [befc484]
+  - @substrat-run/builder-workspace@0.14.38
+
+## 0.12.73
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.37
+
+## 0.12.72
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.36
+
+## 0.12.71
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.35
+
+## 0.12.70
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.34
+
+## 0.12.69
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.33
+
+## 0.12.68
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.32
+
+## 0.12.67
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.31
+
+## 0.12.66
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.30
+
+## 0.12.65
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.29
+
+## 0.12.64
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.28
+
+## 0.12.63
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.27
+
+## 0.12.62
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.26
+
+## 0.12.61
+
+### Patch Changes
+
+- f669f0a: The builder's model prompt, tool descriptions and skills say app, module, scope, store and dependency.
+  - @substrat-run/builder-workspace@0.14.25
+
+## 0.12.60
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.24
+
+## 0.12.59
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.23
+
+## 0.12.58
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.22
+
+## 0.12.57
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.21
+
+## 0.12.56
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.20
+
+## 0.12.55
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.19
+
+## 0.12.54
+
+### Patch Changes
+
+- @substrat-run/builder-workspace@0.14.18
+
 ## 0.12.53
 
 ### Patch Changes

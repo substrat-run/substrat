@@ -34,8 +34,8 @@ what a signed document referred to.
 
 1. **Freeze freezes.** Content is writable only while an instance is `open`. Freezing happens
    either at in-app signature or at `requestSignatures`, and from that moment fills and
-   rebinds fail at the engine.
-2. **Verifiable content hash.** At freeze time the engine computes a SHA-256 and stores it as
+   rebinds fail at the module.
+2. **Verifiable content hash.** At freeze time the module computes a SHA-256 and stores it as
    the instance's `frozen_hash`. Every signature must match it. The recipe is the contract —
    anyone can replay it against the stored rows and compare. One recipe per content kind:
 
@@ -48,7 +48,7 @@ what a signed document referred to.
    made before the document kind existed still verify. The hash is Web Crypto
    (`globalThis.crypto`), so the same code runs in Node, Workers, and the browser.
 3. **Counter-signature on frozen content.** A counter-signature (the customer at pickup) is a
-   *second signature row* on the **same** frozen content — the engine recomputes the hash and
+   *second signature row* on the **same** frozen content — the module recomputes the hash and
    it must equal the primary's, so a counter-sign can never silently attach to changed
    content. A principal never counter-signs what they primary-signed, and never counter-signs
    twice.
@@ -60,7 +60,7 @@ what a signed document referred to.
 
 ## Two content kinds
 
-The attestation half of this engine — the hash, the freeze, the signatures, the guards — was
+The attestation half of this module — the hash, the freeze, the signatures, the guards — was
 always content-agnostic. Only `fill` and the template shape were checklist-specific. That seam
 is exposed as a discriminated `kind`:
 
@@ -69,21 +69,21 @@ is exposed as a discriminated `kind`:
   `text`. Templates written before the discriminant existed carry no `kind` and parse as
   `checklist`; their stored `content_json` is never rewritten, because the hash covers that
   string verbatim.
-- **`document`** — content the engine **never sees**. A priced avtal, a styrelserapport, a
-  PDF: the vertical owns the rows, computes their hash, and binds `(contentRef, contentHash)`
+- **`document`** — content the module **never sees**. A priced avtal, a styrelserapport, a
+  PDF: the app owns the rows, computes their hash, and binds `(contentRef, contentHash)`
   to the instance with `bindDocument`. Rebinding is allowed while open — an avtal's price
   moves during negotiation — and each rebind moves what a signature will attest to.
 
 ::: tip Why not model a contract as a one-item checklist?
-Because the engine would then attest to the sentence "I accept this contract" and nothing
+Because the module would then attest to the sentence "I accept this contract" and nothing
 else. The hash covers template content plus responses; if the real content lives in your
-vertical, a degenerate checklist produces a signature that looks like evidence and is not.
+app, a degenerate checklist produces a signature that looks like evidence and is not.
 The `document` kind says out loud what is actually true: the signature is over a hash the
-vertical computed. `documentContent.hashRecipe` is a **required** field for exactly that
+app computed. `documentContent.hashRecipe` is a **required** field for exactly that
 reason — a signature over an unreproducible hash is worth nothing, so the method for
 reproducing it has to be written where an auditor will find it.
 
-What the engine proves for a document: this signature was made over exactly this hash, at
+What the module proves for a document: this signature was made over exactly this hash, at
 this time, by this signatory, and the hash has not changed since. What it cannot prove: that
 your rows still hash to it. That check is yours — see Meridian's `hr/verify-contract` for
 what owning it looks like.
@@ -94,7 +94,7 @@ what owning it looks like.
 A signature records its signatory + `method` + `content_hash` + optional `evidence_ref`.
 
 The **`in-app`** method is the everyday field case: the authenticated principal taps sign, and
-integrity comes from the engine itself — the hash, the immutability, the spine event. No third
+integrity comes from the module itself — the hash, the immutability, the spine event. No third
 party, works self-hosted. Freezing and signing coincide, which is sound precisely *because* it
 is synchronous: there is no window between what the signer saw and what was hashed.
 
@@ -125,7 +125,7 @@ in `evidence_ref`. This follows `engines/booking`'s `partyRef` for the same reas
 :::
 
 eIDAS advanced/qualified levels *are* an evidence-quality upgrade — but only once the flow
-that produces them exists. The engine never imports a vendor SDK. (See
+that produces them exists. The module never imports a vendor SDK. (See
 [Composing](./composing#reaching-the-outside-world) for what is and is not built.)
 
 ## The lifecycle

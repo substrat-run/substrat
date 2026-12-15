@@ -11,8 +11,9 @@
  * A declared route is in neither `openapi.json` nor the generated client, because the model does
  * not describe it. Keep a route here only when an operation cannot say what it answers.
  *
- * The Notes plugin's notepad is reached here too, AS the person signed in (#3161): Todo keeps each
- * session's refresh token (`substrat.entry.refreshTokens`), and `door.peerAs` trades it at the
+ * The Notes plugin is reached here too, AS the person signed in (#3161): its notepad and the notes
+ * on this app's items, which the app's own screens draw (`src/notes-plugin-routes.ts`). Todo keeps
+ * each session's refresh token (`substrat.entry.refreshTokens`), and `door.peerAs` trades it at the
  * issuer for a token addressed to Notes, which verifies it itself and caps the call to the keys its
  * `delegations` give Todo. Nothing here names a principal: the person is whoever the session is.
  *
@@ -20,13 +21,9 @@
  * compiled with the entry (`tsconfig.worker.json`) and left out of the node program.
  */
 import type { Hono } from 'hono';
-import { HTTPException } from 'hono/http-exception';
-import { z } from 'zod';
 import type { EntryRoutes, Env } from './worker.generated.js';
 import { listChecklist } from './list-export.js';
-
-/** The Notes plugin's notepad, read and written as the person signed in here. */
-const NOTES_VIA_TODO = '/api/plugins/notes/notes';
+import { mountNotesPlugin } from './notes-plugin-routes.js';
 
 export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub }: EntryRoutes): void {
   app.get('/api/lists/:listId/export.md', async (c) => {
@@ -39,13 +36,5 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub }: EntryR
     });
   });
 
-  /** The notepad, read as the person: `{ entries, nextCursor }`, one page. */
-  app.get(NOTES_VIA_TODO, async (c) => c.json(await door.peerAs(c, 'notes', 'notes/list-notes', {})));
-
-  /** A note written as the person: Notes records them as its author. */
-  app.post(NOTES_VIA_TODO, async (c) => {
-    const body = z.object({ text: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
-    if (!body.success) throw new HTTPException(400, { message: 'text is required' });
-    return c.json(await door.peerAs(c, 'notes', 'notes/add-note', { text: body.data.text }));
-  });
+  mountNotesPlugin(app, { notes: (c, operation, input) => door.peerAs(c, 'notes', operation, input), scope: stub });
 }

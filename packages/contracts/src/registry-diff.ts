@@ -25,7 +25,13 @@ export interface RegistryLike {
    * #3161: which apps may act for a person here, with which keys, on which channels (absent:
    * `mcp` alone). Optional, as on the registry: a version stored before the field has none.
    */
-  delegations?: ReadonlyArray<{ actor: string; permissions: readonly string[]; channels?: readonly string[] }>;
+  delegations?: ReadonlyArray<{ actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }>;
+  /**
+   * App contracts §6: the contracts offered to an app a tenant binds for one, with the operations it
+   * may call and the keys it holds here. Optional, as on the registry: a version stored before the
+   * field has none.
+   */
+  offers?: ReadonlyArray<{ contract: string; operations: readonly string[]; permissions: readonly string[] }>;
   /** #2993 part 4: the declared scope types. Optional, as on the registry: absent is none declared. */
   scopeTypes?: readonly RegistryScopeTypeLike[];
 }
@@ -103,6 +109,35 @@ export interface RegistryDiff {
     removed: string[];
     addedChannels: string[];
     removedChannels: string[];
+    isNew: boolean;
+    isGone: boolean;
+    /**
+     * #3360: the delegation moved to the person's own keys (`gained`: no ceiling past what the
+     * person holds here, the widest it can be) or off them (`lost`), with `listed` the key list on
+     * the other side of the move, if there is one. `added` and `removed` stay empty for such a
+     * move, since no key was listed on one side. Absent when neither side is the own form.
+     */
+    ownKeys?: 'gained' | 'lost';
+    listed?: string[];
+    /**
+     * #3360: the delegation's direct peer calls, when a move between the forms changed them while
+     * `peer` stayed declared. The person's own keys reach no peer call (every peer door refuses the
+     * form, and `peer` beside it admits only the person exchange), so a key list naming `peer`
+     * moving onto them has `lost` its peer calls, and the reverse has `gained` them.
+     */
+    peerCalls?: 'gained' | 'lost';
+  }>;
+  /**
+   * App contracts §6: the offered contracts whose offer changed — operations or keys it gained or
+   * lost, or the offer appearing or vanishing. An operation or a key gained widens what an app a
+   * tenant binds for the contract may do here, as a key a delegation gains does.
+   */
+  offerChanges: Array<{
+    contract: string;
+    addedOperations: string[];
+    removedOperations: string[];
+    added: string[];
+    removed: string[];
     isNew: boolean;
     isGone: boolean;
   }>;
@@ -207,20 +242,51 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
   const fromDelegations = new Map((from.delegations ?? []).map((d) => [d.actor, d]));
   const toDelegations = new Map((to.delegations ?? []).map((d) => [d.actor, d]));
   const delegationChanges: RegistryDiff['delegationChanges'] = [];
+  // #3360: the person's own keys (`'own'`, contracts' `OWN_KEYS`) are a form, not a key list.
+  const isOwn = (d?: { permissions: readonly string[] | 'own' }) => d?.permissions === 'own';
+  const listOf = (d?: { permissions: readonly string[] | 'own' }) => (d && d.permissions !== 'own' ? [...d.permissions] : undefined);
   for (const actor of new Set([...fromDelegations.keys(), ...toDelegations.keys()])) {
     const before = fromDelegations.get(actor);
     const after = toDelegations.get(actor);
+    const moved = !!before && !!after && isOwn(before) !== isOwn(after);
+    // A new own-form delegation has `gained` them; a vanishing one is `isGone`, never `lost`.
+    const ownKeys = isOwn(after) && !isOwn(before) ? 'gained' : moved ? 'lost' : undefined;
+    const listed = moved ? (isOwn(after) ? listOf(before) : listOf(after)) : undefined;
+    // `peer` on both sides: the channel diff is empty, but whether it reaches a peer call moved.
+    const peerCalls = moved && channelsOf(before).includes('peer') && channelsOf(after).includes('peer') ? (isOwn(after) ? 'lost' : 'gained') : undefined;
     const change = {
       actor,
-      added: gained(before?.permissions, after?.permissions),
-      removed: gained(after?.permissions, before?.permissions),
+      added: moved ? [] : gained(listOf(before), listOf(after)),
+      removed: moved ? [] : gained(listOf(after), listOf(before)),
       addedChannels: gained(channelsOf(before), channelsOf(after)),
       removedChannels: gained(channelsOf(after), channelsOf(before)),
       isNew: !before && !!after,
       isGone: !!before && !after,
-    };
-    if (change.added.length || change.removed.length || change.addedChannels.length || change.removedChannels.length || change.isNew || change.isGone) {
+      ...(ownKeys ? { ownKeys } : {}),
+      ...(listed ? { listed } : {}),
+      ...(peerCalls ? { peerCalls } : {}),
+    } as RegistryDiff['delegationChanges'][number];
+    if (change.added.length || change.removed.length || change.addedChannels.length || change.removedChannels.length || change.isNew || change.isGone || moved) {
       delegationChanges.push(change);
+    }
+  }
+  const fromOffers = new Map((from.offers ?? []).map((o) => [o.contract, o]));
+  const toOffers = new Map((to.offers ?? []).map((o) => [o.contract, o]));
+  const offerChanges: RegistryDiff['offerChanges'] = [];
+  for (const contract of new Set([...fromOffers.keys(), ...toOffers.keys()])) {
+    const before = fromOffers.get(contract);
+    const after = toOffers.get(contract);
+    const change = {
+      contract,
+      addedOperations: gained(before?.operations, after?.operations),
+      removedOperations: gained(after?.operations, before?.operations),
+      added: gained(before?.permissions, after?.permissions),
+      removed: gained(after?.permissions, before?.permissions),
+      isNew: !before && !!after,
+      isGone: !!before && !after,
+    };
+    if (change.addedOperations.length || change.removedOperations.length || change.added.length || change.removed.length || change.isNew || change.isGone) {
+      offerChanges.push(change);
     }
   }
   const addedKeys = [...toKeys.keys()].filter((k) => !fromKeys.has(k));
@@ -233,6 +299,7 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
     roleChanges,
     grantChanges,
     delegationChanges,
+    offerChanges,
     scopeTypeChanges: scopeTypeChanges(from.scopeTypes, to.scopeTypes),
   };
 }
@@ -244,14 +311,40 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
 export function delegationNote(c: RegistryDiff['delegationChanges'][number]): string {
   if (c.isGone) return `${c.actor} may no longer act for a person here`;
   const ceiling = "a ceiling over the person's own keys, never a grant";
+  const own = "the person's own keys (every key they hold here)";
+  if (c.isNew && c.ownKeys === 'gained') return `${c.actor} may now act for a person here with ${own} over ${c.addedChannels.join(', ')}`;
   if (c.isNew) return `${c.actor} may now act for a person here with ${c.added.join(', ')} over ${c.addedChannels.join(', ')} (${ceiling})`;
   const parts = [
+    ...(c.ownKeys === 'gained' ? [`now with ${own}, in place of ${(c.listed ?? []).join(', ')}`] : []),
+    ...(c.ownKeys === 'lost' ? [`no longer with ${own}, only with ${(c.listed ?? []).join(', ')}`] : []),
     ...(c.added.length ? [`now also with ${c.added.join(', ')}`] : []),
     ...(c.removed.length ? [`no longer with ${c.removed.join(', ')}`] : []),
     ...(c.addedChannels.length ? [`now also over ${c.addedChannels.join(', ')}`] : []),
     ...(c.removedChannels.length ? [`no longer over ${c.removedChannels.join(', ')}`] : []),
+    ...(c.peerCalls === 'lost' ? [`its peer calls are refused, since the person's own keys reach none (\`peer\` stays for the person exchange)`] : []),
+    ...(c.peerCalls === 'gained' ? ['its peer calls are admitted again, with the listed keys'] : []),
   ];
   return `${c.actor} acting for a person here: ${parts.join('; ')} (${ceiling})`;
+}
+
+/**
+ * App contracts §6: an offer change as one sentence, for every reader of the diff to show as
+ * written. The caller is whichever install a tenant binds for the contract, so the sentence names
+ * the contract, never an app.
+ */
+export function offerNote(c: RegistryDiff['offerChanges'][number]): string {
+  const holding = (keys: readonly string[]) => (keys.length ? `holding ${keys.join(', ')}` : 'holding no key');
+  if (c.isGone) return `${c.contract} is no longer offered: an app bound for it may no longer call here`;
+  // An events-only offer names no operation: it says the app may call nothing, rather than an empty list.
+  const calls = c.addedOperations.length ? `may call ${c.addedOperations.join(', ')} here` : 'may call nothing here';
+  if (c.isNew) return `${c.contract} is now offered: an app a tenant binds for it ${calls}, ${holding(c.added)}`;
+  const parts = [
+    ...(c.addedOperations.length ? [`now also calls ${c.addedOperations.join(', ')}`] : []),
+    ...(c.removedOperations.length ? [`no longer calls ${c.removedOperations.join(', ')}`] : []),
+    ...(c.added.length ? [`now also holds ${c.added.join(', ')}`] : []),
+    ...(c.removed.length ? [`no longer holds ${c.removed.join(', ')}`] : []),
+  ];
+  return `an app bound for ${c.contract}: ${parts.join('; ')}`;
 }
 
 /**
@@ -403,6 +496,7 @@ export function hasRegistryChange(d: RegistryDiff): boolean {
     d.roleChanges.length > 0 ||
     d.grantChanges.length > 0 ||
     d.delegationChanges.length > 0 ||
+    d.offerChanges.length > 0 ||
     d.scopeTypeChanges.length > 0
   );
 }
@@ -422,7 +516,9 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     d.roleChanges.some((r) => r.isNew || r.added.length > 0) ||
     d.grantChanges.some((g) => g.isNew || g.added.length > 0 || !!g.bind?.to) ||
     // #3161: another app gaining a key or a channel to act for the people here.
-    d.delegationChanges.some((c) => c.isNew || c.added.length > 0 || c.addedChannels.length > 0) ||
+    d.delegationChanges.some((c) => c.isNew || c.added.length > 0 || c.addedChannels.length > 0 || c.ownKeys === 'gained' || c.peerCalls === 'gained') ||
+    // App contracts §6: a bound app gaining an operation or a key here.
+    d.offerChanges.some((c) => c.isNew || c.added.length > 0 || c.addedOperations.length > 0) ||
     // #2993 part 4: a type, or a role or store on one, arriving.
     d.scopeTypeChanges.some((t) => t.isNew || t.addedRoles.length > 0 || t.addedStores.length > 0 || t.addedModules.length > 0);
   const removes =
@@ -430,16 +526,20 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     d.reservationChanges.some((c) => c.reserved) ||
     d.roleChanges.some((r) => r.isGone || r.removed.length > 0) ||
     d.grantChanges.some((g) => g.isGone || g.removed.length > 0 || g.retired.length > 0 || !!g.bind?.from) ||
-    d.delegationChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedChannels.length > 0) ||
+    d.delegationChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedChannels.length > 0 || c.ownKeys === 'lost' || c.peerCalls === 'lost') ||
+    d.offerChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedOperations.length > 0) ||
     d.scopeTypeChanges.some((t) => t.isGone || t.removedRoles.length > 0 || t.removedStores.length > 0 || t.removedModules.length > 0);
   // A description re-worded, or a holder moved (a grant shape's or a role's), is a change that is
   // neither: it keeps a diff from being "only".
-  // #2993 part 4: a type's children or how it is reached moving is neither, likewise.
+  // #2993 part 4: a type's children or how it is reached moving is neither, likewise, and so is
+  // the role its owner is seated in (#3962).
   const other =
     d.changedKeys.length > 0 ||
     d.grantChanges.some((g) => !!g.holder) ||
     d.roleChanges.some((r) => !!r.holder) ||
-    d.scopeTypeChanges.some((t) => t.addedChildren.length + t.removedChildren.length + t.addedAccepts.length + t.removedAccepts.length > 0);
+    d.scopeTypeChanges.some(
+      (t) => t.addedChildren.length + t.removedChildren.length + t.addedAccepts.length + t.removedAccepts.length > 0 || (!!t.ownerRole && !t.isNew),
+    );
   if (!hasRegistryChange(d)) return 'none';
   if (adds && !removes && !other) return 'adds';
   if (removes && !adds && !other) return 'removes';
@@ -478,6 +578,8 @@ export function unitemisedRegistryChanges(
     entityGrants: diff.grantChanges.length > 0,
     // #3161: itemised by actor, keys and channels. A move in `declaredBy` alone is not, so it is named.
     delegations: diff.delegationChanges.length > 0,
+    // App contracts §6: itemised by contract, operations and keys. A move in `declaredBy` alone is not.
+    offers: diff.offerChanges.length > 0,
     // #2993 part 4: itemised per type.
     scopeTypes: diff.scopeTypeChanges.length > 0,
   };

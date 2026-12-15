@@ -97,7 +97,7 @@ async def _verified(request, env):
 def _driver_request(url, body, envelope):
     """The driver's request: the verified body, and the headers the verifier names for this envelope.
 
-    storeDriverHeaders gives the content type and, for a version 2 call, the signed actor (K-67), so the
+    storeDriverHeaders gives the content type and the signed actor (K-67), so the
     header's name and the rule live in the verifier module alone. No header of the caller's is copied.
     """
     names = import_from_javascript(VERIFIER_MODULE).storeDriverHeaders(envelope)

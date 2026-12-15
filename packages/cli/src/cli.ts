@@ -3,6 +3,7 @@
  * substrat — authenticated deploy tooling for the platform.
  *
  *   substrat login  [--cp <url>] [--token <serviceToken>] [--workspace <slug>]
+ *   substrat login  --list | --use <url>        substrat logout [--cp <url>]
  *   substrat push   [dir]  [--slug <slug>] [--version <v>] [--name <name>]
  *                   [--cp <url>] [--token <serviceToken>]
  *   substrat push   [dir] --check [--json]   the local gate: layer rules + the declared
@@ -14,8 +15,9 @@
  * SUBSTRAT_TENANT), never the machine-wide login default — see cmdPush.
  *
  * Auth is a service token (the control plane's SERVICE_TOKEN), sent as x-service-token
- * and resolved to the platform's service actor. `login` stores it in ~/.substrat/config.json
- * so `push` just works; any command also accepts --cp/--token or SUBSTRAT_CP_URL /
+ * and resolved to the platform's service actor. `login` stores it in ~/.substrat/config.json,
+ * one login per control plane (`login --list`, `login --use <url>`, `logout`), so `push`
+ * just works; any command also accepts --cp/--token or SUBSTRAT_CP_URL /
  * SUBSTRAT_SERVICE_TOKEN. A push is not a deploy — the version lands PENDING; admission
  * (in the console) still gates serving.
  *
@@ -24,12 +26,26 @@
  * the stored one or the public plane, and several workspaces with no --workspace leave the
  * session saved with no new default and a hint printed.
  */
-import { bindConnectionScope, listConnectionBindings } from './connections.js';
+import { bindConnectionScope, listConnectionBindings, removeConnectionBinding } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
-import { rmSync } from 'node:fs';
-import { ask } from './prompt.js';
+import { readFileSync, rmSync } from 'node:fs';
+import { ask, readHidden } from './prompt.js';
 import { doctor } from './doctor.js';
-import { loadConfig, saveConfig, resolveAuth } from './config.js';
+import { commandUsage, helpRequested } from './help.js';
+import {
+  currentEnvironment,
+  DEFAULT_CONTROL_PLANE_URL,
+  environmentFor,
+  environmentKey,
+  formatStoredLogins,
+  loadConfig,
+  resolveAuth,
+  resolveControlPlaneUrl,
+  saveConfig,
+  withEnvironment,
+  withoutEnvironment,
+  type EnvironmentLogin,
+} from './config.js';
 import { browserLogin, LOGIN_HOW_TO_SET, loginWorkspace } from './login.js';
 import {
   push,
@@ -51,11 +67,14 @@ import {
   formatPermissionSurface,
   readDeclaredModel,
   asyncBuildAsked,
+  followSourceBuild,
+  followTarget,
+  type PushedRelease,
 } from './push.js';
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
-import { exportBreakLines, parseReviewToken, promote, type PromoteResult } from './promote.js';
+import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
 import { dashboardUrlFor, readDashboard } from './dashboard.js';
@@ -73,7 +92,7 @@ import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentEffects } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -87,11 +106,12 @@ import {
   generatedEntryRequired,
 } from './entry.js';
 import { checkSurface, formatSurfaceReport, formatSurfaceWrite, writeSurface } from './surface.js';
+import { ClientRendererMissing, declaresClient, emitClients, formatClientResult } from './client.js';
 import { planCommand } from './plan.js';
 import { dev } from './dev.js';
 import { DEFAULT_SERVE_PORT, parsePeerSpec, serve } from './serve.js';
 import { scrubRecordingFile } from './recording.js';
-import { devConnectorMode } from '@substrat-run/contracts';
+import { connectorRecording, devConnectorMode, isPrereleaseVersion, peerRecording, scrubPeerRecording, type ConnectorRecording, type PeerRecording } from '@substrat-run/contracts';
 import {
   listVerticalHostnames,
   bindSurfaceHostname,
@@ -160,8 +180,16 @@ Usage:
                                               (slug or id) instead of asking. With no
                                               terminal (agent, pipe, CI) nothing is
                                               asked: the URL is --cp, else the stored
-                                              one, else console.substrat.net
+                                              one, else console.substrat.net. One login
+                                              per control plane: --cp <url> adds or
+                                              replaces that one, the others stay, and it
+                                              becomes the one used without --cp
   substrat login    --token <serviceToken>    store a service credential (CI)
+  substrat login    --list                    the control planes you are signed in to
+                                              (* = used without --cp); prints no token
+  substrat login    --use <url>               use a stored control plane without --cp
+  substrat logout   [--cp <url>]              remove one control plane's stored login:
+                                              --cp, else SUBSTRAT_CP_URL, else the current
   substrat doctor   [dir] [--fix]             is this machine and project ready to push:
                                               Node, the project's wrangler, and on Windows
                                               long paths. --fix turns long paths on (Windows
@@ -172,19 +200,21 @@ Usage:
   substrat review upload [dir] [--base <ref>] [--slug <s>] [--json]
                                                upload a committed branch for review; the plane's
                                                reader half reads it (no gates run yet). A builder
-                                               names a vertical its workspace owns (--slug, default
+                                               names an app its workspace owns (--slug, default
                                                the project's); staff grant the workspace the
                                                \`review\` entitlement first. 5 in progress at once
   substrat review <id> [--wait]                print your review in the checklist's report
                                                shape; --wait polls until it has run (10 min)
   substrat review list                         list your reviews (a builder: its workspace's)
-  substrat dev      [dir] [--no-trace] [--no-models] [--tenant <slug>] [--connectors live|record|replay]
+  substrat dev      [dir] [--no-trace] [--no-models] [--any-outbound] [--tenant <slug>] [--connectors live|record|replay]
                                                run the project's dev script with local request traces;
                                                a project with substrat.usesModels reaches Workers AI
                                                through your login's workspace (no Cloudflare token);
                                                --connectors records a local connector run's calls or
-                                               answers them from the recording
-  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--tenant <slug>]
+                                               answers them from the recording; the app's own calls
+                                               are refused a host package.json substrat.outbound
+                                               does not declare, as hosted: --any-outbound sends them
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--peer-query-only] [--tenant <slug>]
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
@@ -192,13 +222,17 @@ Usage:
                                                Workers AI through your login's workspace, as with dev.
                                                --port defaults to $PORT, else 8891;
                                                --issuer to $OIDC_ISSUER, else localhost:$ISSUER_PORT (8879);
-                                               --peer serves another vertical beside it, and carries
+                                               --peer serves another app beside it, and carries
                                                peer calls between them as the platform does; with
-                                               peers, each signs in as the OIDC client named by its slug
+                                               peers, each signs in as the OIDC client named by its slug;
+                                               outbound calls are held as with dev;
+                                               --peer-query-only lets a peer call made as the
+                                               calling app reach only declared queries (D-90),
+                                               as PEER_CALLS_QUERY_ONLY=on does hosted
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
-  substrat push     [dir] [--promote prod]     push a vertical (slug/name/version default
+  substrat push     [dir] [--promote prod]     push an app (slug/name/version default
                                                from package.json; version auto-bumps);
                                                --promote prod points the serving channel at
                                                it in the same run (merge-to-main deploys
@@ -214,13 +248,13 @@ Usage:
                                                refuses the push; --skip-lint deploys
                                                ungated code deliberately.
                                                Declared schedules (yours or a composed
-                                               engine's) with no exported, bound
+                                               published module's) with no exported, bound
                                                defineScopeSweeperDO are refused — they
                                                would never fire; --allow-unswept-schedules
                                                pushes them anyway
                                                Authored migrations are replayed against a
                                                populated in-memory scope through the
-                                               vertical's own kernel's data-loss fence;
+                                               app's own kernel's data-loss fence;
                                                one that would lose undeclared data is
                                                refused (declare it: moves / discards).
                                                A check skipped (no node:sqlite, Node
@@ -232,15 +266,22 @@ Usage:
                                                makes it a refusal
                                                --require-generated-entry (or
                                                SUBSTRAT_REQUIRE_GENERATED_ENTRY=1/true/yes)
-                                               refuses a vertical whose worker entry is
+                                               refuses an app whose worker entry is
                                                written by hand (no substrat.entry), naming
                                                the remedy; off by default, so a
                                                hand-written entry still pushes
-                                               --async-build (or SUBSTRAT_ASYNC_BUILD=1)
-                                               has the platform accept the build and
-                                               answer at once; the push follows it to
-                                               the version and prints the same. A
-                                               platform that cannot builds while it waits
+                                               The platform accepts the build and answers
+                                               at once, and the push follows it to the
+                                               version, so one that stops first loses
+                                               nothing. A platform that cannot builds
+                                               while the push waits, and so does one told
+                                               to with SUBSTRAT_ASYNC_BUILD=0
+                                               --follow <buildId> picks up a build the
+                                               platform accepted, when the push that asked
+                                               stopped following it: builds and uploads
+                                               nothing, follows it to the version, prints
+                                               what that push would have, and --promote
+                                               still promotes it
                                                A host the code names as a literal that
                                                package.json substrat.outbound does not
                                                declare is warned about with the line to add
@@ -253,8 +294,8 @@ Usage:
                                                "substrat": { "permissions" }, import it,
                                                derive the registry, print it with the
                                                digest promotion compares. No login, no
-                                               network; non-zero exit on any failure, so a
-                                               vertical's CI gates its surface with the CLI
+                                               network; non-zero exit on any failure, so an
+                                               app's CI gates its surface with the CLI
                                                instead of the CLI's internals. --json prints
                                                the registry as data instead of prose
                                                --store-drivers <file.json> judges scope stores
@@ -264,6 +305,9 @@ Usage:
   substrat promote  <slug> --version <versionId>
                     [--ack-permissions] [--ack-migrations] [--ack-export-break]  (prod is the only channel)
                     [--ack-entitlement-change]
+                    [--without-copy]             a version that changes the database is released
+                                                 after its data is copied, and refused when the
+                                                 copy fails; this releases it without one (K-79)
                     [--review <token>]           the review the acks answer, as the refusal printed it
                     [--earlier-major-ends <date>] releasing a listed app's new major: when the
                                                  major it supersedes stops being served (at
@@ -277,13 +321,14 @@ Usage:
                                               breaks, the acks it needs and its --review
                                               token. --version defaults to the newest
                                               admitted version, the slug to this project's
-  substrat status   [slug] [--json]           one vertical at a glance: what prod serves,
+  substrat status   [slug] [--json]           one app at a glance: what prod serves,
                                               the promote waiting for a person and what it
                                               needs, recent versions, live previews, recent
                                               failures. The slug defaults to this project's
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat dashboard deployments [--versions <all|count>]
   substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
                                               one of the dashboard's team reads as JSON, with
                                               your browser login: \`apps\`, \`apps/<appId>/members\`,
@@ -313,8 +358,8 @@ Usage:
                                               --deploy-finished attests no control-plane
                                               deploy is rolling out
   substrat unpublish <slug>                   remove from the public marketplace (staff)
-  substrat versions <slug>                    list a vertical's versions + channels
-  substrat installs <slug>                    list this workspace's installs of a vertical
+  substrat versions <slug>                    list an app's versions + channels
+  substrat installs <slug>                    list this workspace's installs of an app
                                               (directory status + served hostname; #424)
   substrat scope status <scopeId>             one scope's directory truth: status, bound
                                               version, serving script, role health
@@ -329,12 +374,15 @@ Usage:
                                               Planima: --organization-id <id|null>, --currency,
                                               --horizon-years, --from-year and --to-year.
                                               Microsoft 365: --folder <channel folder's drive path>.
+  substrat connection unbind <id> --scope <id>
+                                              take one scope off a connection: the connection,
+                                              its other bindings and what landed all stay
   substrat connection bindings <id>          read the connection's configured landing targets
   substrat scope restore <scopeId> --file <backup>
                                               load a backup into an existing hosted scope,
                                               REPLACING its data (a pull's .sqlite, a local
                                               adapter-sqlite scope file, or a .dump.json)
-  substrat scope adopt-serving <scopeId>      migrate a legacy scope onto its vertical's
+  substrat scope adopt-serving <scopeId>      migrate a legacy scope onto its app's
                                               stable serving script so promotes stop
                                               stranding its data (idempotent). The old
                                               copy is deleted once the move is confirmed:
@@ -344,7 +392,7 @@ Usage:
                                               served drops an export another app imports
   substrat scope bind <scopeId> --version <id> [--snapshot] [--ack-export-break]
                                               pin ONE scope to a version of the same
-                                              vertical — the per-scope rollout primitive
+                                              app — the per-scope rollout primitive
                                               (canary a tenant, pin a tenant behind the
                                               fleet). --snapshot archives the pre-migration
                                               data first when the bind crosses a migration
@@ -358,7 +406,7 @@ Usage:
                                               issuance; --canonical makes it the surface's
                                               primary URL (default: an additive alias)
   substrat scope rebind <scopeId> --to <vertical>
-                                              move a scope onto a DIFFERENT vertical
+                                              move a scope onto a DIFFERENT app
                                               lineage's serving script, data carried;
                                               the old copy is deleted once the move is
                                               confirmed, so snapshot first to keep a way
@@ -382,15 +430,15 @@ Usage:
   substrat entitlements list                  a workspace's entitlement keys
   substrat entitlements grant <key> [--plan <name>] [--expires <iso>] [--quota <n>]
                                               grant a key (a workspace credential may grant
-                                              only keys a vertical declares, without plan
+                                              only keys an app declares, without plan
                                               fields; the plane's refusal is printed as-is)
   substrat entitlements revoke <key>          withdraw a key (staff only). All three take
                                               --tenant <id-or-slug> and print the key list
   substrat preview create [dir] --tag <tag>   push this tree and run it against a FORK of
                     [--source-scope <id>] [--empty] [--ttl 72h|none] [--surface app] [--refresh]
                                               prod on its own --<tag> URL (private
-                                              verticals only). --empty provisions a clean-room
-                                              scope instead of forking prod (a vertical's first
+                                              apps only). --empty provisions a clean-room
+                                              scope instead of forking prod (an app's first
                                               environment, before any prod scope exists).
                                               Re-running the same --tag rebinds the new push
                                               onto the same scope and renews its TTL; --refresh
@@ -403,8 +451,8 @@ Usage:
                                               rows (estimated first); --sample-over-cap <n>
                                               copies that sample instead of being refused.
                                               Takes push's own overrides too: --skip-lint,
-                                              --allow-unserved-ui, --allow-unswept-schedules,
-                                              --require-data-loss-check and --async-build
+                                              --allow-unserved-ui, --allow-unswept-schedules
+                                              and --require-data-loss-check
                     [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>]
                                               a push to a named environment is judged by the
                                               permission and migration checkpoints against the
@@ -413,7 +461,7 @@ Usage:
                                               already pushed instead of pushing again, so the
                                               acknowledgement answers the review it printed
   substrat preview delete --tag <tag> [--slug <s>]  reap a preview (idempotent)
-  substrat preview ls [--slug <s>]            list a vertical's active previews
+  substrat preview ls [--slug <s>]            list an app's active previews
   substrat environment ls [--slug <s>]        list the app's environments: production, which
                                               is what runs, then each named one
   substrat environment add <name> [--slug <s>]  name the app's pinned preview tagged <name>
@@ -421,7 +469,8 @@ Usage:
                                               'substrat preview create --tag <name> --ttl none')
   substrat environment rm <name> [--slug <s>]  take the name off; the preview stays
                     [--delete-data]           with --delete-data, reap the preview first: the
-                                              way to remove one serving from its own script
+                                              way to remove one serving from its own script,
+                                              which is then deleted too
   substrat environment serve <name> --version <id> [--slug <s>]
                     [--ack-permissions] [--ack-migrations] [--review <token>]
                                               serve a version on the environment's own script,
@@ -431,10 +480,35 @@ Usage:
                                               change against what the environment serves is
                                               refused until acknowledged here; production's
                                               acknowledgement does not count
-  substrat environment effects <name> own-connections|none [--slug <s>]
+  substrat environment effects <name> own-connections|recorded-connections|none [--slug <s>]
                                               give the environment connections of its own (a
                                               provider's sandbox, say) or take that back. It never
                                               uses production's; without its own it is inert
+  substrat environment record <name> <app> <file>|--remove [--slug <s>]
+                                              answer the environment's calls to <app> from a
+                                              recording while <app> has no environment <name>;
+                                              scrubbed before it is sent. Answered only while the
+                                              router is switched to (D-83)
+  substrat environment connector-recording <name> <provider> <file>|--remove [--slug <s>]
+                                              keep a recording of a connector's calls for the
+                                              environment. Scrub it first ('substrat recording
+                                              scrub'): one that was not is refused. Its
+                                              connections answer from it once its effects are
+                                              recorded-connections (D-93)
+  substrat environment pair <name> <app> <env>|--remove [--slug <s>]
+                                              send the environment's calls to <app> to <app>'s
+                                              environment <env> in place of the one named <name>,
+                                              or pair it by name again. Never production (D-83)
+  substrat environment set <name> <KEY>[=<value>] [--slug <s>]
+                                              give the environment its own value for a setting
+                                              the app declares (not a model choice). Delivered
+                                              now and on every serve, over the value the app
+                                              carries from production. A secret is given with no
+                                              =<value>: it is asked for without echo, or read
+                                              from stdin, stored sealed and never shown again
+  substrat environment unset <name> <KEY> [--slug <s>]
+                                              stop delivering it; the app keeps its last value
+                                              until a serve carries production's or none
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -460,12 +534,19 @@ Usage:
                                               declares, rendered by the @substrat-run/model-emit
                                               the project pins. Offline; --check writes nothing
                                               and exits 1 when the checked-in entry has drifted
+  substrat client [dir] [--check]             emit the typed browser client substrat.client
+                                              declares, rendered by the @substrat-run/model-emit
+                                              the project pins. Offline; --check writes nothing
+                                              and exits 1 when the checked-in file has drifted
+                                              or is missing
   substrat surface [dir] [--check]            re-emit model.json, openapi.json and PERMISSIONS.md
                                               from the source, PERMISSIONS.md with the
                                               @substrat-run/model-emit the project pins. --check
                                               writes nothing and exits 1 when one differs, is
                                               missing, or has no renderer pinned: the check
                                               the platform build refuses a release on (D-76)
+                                              A declared substrat.client is emitted and
+                                              held here too
   substrat plan [dir] [--base <ref>]          the concept delta the design gate shows: entities
                     [--why <text>] [--json]   added/changed/removed (Mermaid before and after),
                                               lifecycle changes, the permission-diff table, the
@@ -487,7 +568,7 @@ Usage:
                                               labelled 'preview' gets one; every-pr previews
                                               every push to every PR
 
-'substrat push' defaults everything from the vertical's package.json — run it from inside the
+'substrat push' defaults everything from the app's package.json — run it from inside the
 directory with no flags. Override any of: --slug, --name, --version. The slug/name come from a
 "substrat": { "slug", "name" } block (else derived from the package name); --version omitted
 means "the registry's latest, patch-bumped".
@@ -503,8 +584,8 @@ Options (any command):
                    commands fall back to the workspace stored at login.
 
 A builder pushes a BARE --slug; the control plane forms '<tenantSlug>/<slug>' (§5). A
-PRIVATE vertical's push lands ADMITTED and prod (the one serving channel) is self-serve,
-so '--promote prod' is a complete deploy. Once a vertical is LISTED on the marketplace its
+PRIVATE app's push lands ADMITTED and prod (the one serving channel) is self-serve,
+so '--promote prod' is a complete deploy. Once an app is LISTED on the marketplace its
 pushes land PENDING and prod promotion + admission are a staff decision again. A promotion
 that changes the permission or migration surface is refused until the change is
 acknowledged (--ack-permissions / --ack-migrations) — the refusal prints the permission
@@ -513,8 +594,10 @@ acknowledgement answers that review, and is refused if prod moved since it was r
 permission or migration acknowledgement is refused without one). For a non-prod environment, run the version against a copy of the data with 'substrat preview
 create' — dev/staging channels were retired (#509).
 
-Auth resolves: explicit --token/SUBSTRAT_SERVICE_TOKEN → stored browser session →
-stored service token. URL resolves flag → SUBSTRAT_CP_URL → ~/.substrat/config.json.
+URL resolves flag → SUBSTRAT_CP_URL → the current stored environment. Auth resolves:
+explicit --token/SUBSTRAT_SERVICE_TOKEN → the browser session stored for that URL's
+control plane → its stored service token; a login for one control plane is never sent to
+another. Logins live in ~/.substrat/config.json, one per control-plane origin.
 
 The control plane advertises the CLI's minimum-supported and latest versions on every
 authenticated response; an out-of-date CLI prints a one-line upgrade nudge to stderr
@@ -522,10 +605,17 @@ authenticated response; an out-of-date CLI prints a one-line upgrade nudge to st
 `;
 
 async function cmdLogin(): Promise<void> {
-  const existing = loadConfig();
-  const cpDefault = existing.controlPlaneUrl ?? 'https://console.substrat.net/api';
+  // `--list` and `--use` read and switch the stored environments; neither signs anyone in.
+  if (argv.includes('--list')) {
+    for (const line of formatStoredLogins(loadConfig())) console.log(line);
+    return;
+  }
+  if (argv.includes('--use')) return useEnvironment(optionValue('use'));
+
+  const cfg = loadConfig();
+  const cpDefault = currentEnvironment(cfg)?.controlPlaneUrl ?? DEFAULT_CONTROL_PLANE_URL;
   // No TTY (an agent, piped stdin, CI, some Windows terminals): nobody can answer a prompt,
-  // so the URL is --cp, else the stored one, else the public plane — said out loud.
+  // so the URL is --cp, else the current environment's, else the public plane — said out loud.
   const interactive = Boolean(process.stdin.isTTY);
   let cpInput = flag('cp');
   if (cpInput === undefined && interactive) {
@@ -536,13 +626,18 @@ async function cmdLogin(): Promise<void> {
   }
   const cp = (cpInput || cpDefault).replace(/\/$/, '');
   const wanted = flag('workspace');
+  // Only this environment's login is replaced; every other one stays as it was. This one
+  // becomes the current environment, as a login always made it the one commands use.
+  const existing = environmentFor(cfg, cp);
+  const save = (login: Omit<EnvironmentLogin, 'controlPlaneUrl'>): string =>
+    saveConfig(withEnvironment(cfg, { ...existing, ...login, controlPlaneUrl: cp }));
 
   // CI path: a service credential, no browser. There is no account to check --workspace
   // against, so it is stored as given — the control plane resolves it per request, as --tenant.
   const serviceToken = flag('token');
   if (serviceToken) {
-    const path = saveConfig({ ...existing, controlPlaneUrl: cp, serviceToken, ...(wanted ? { defaultTenant: wanted } : {}) });
-    console.log(`✓ saved service credential → ${path}`);
+    const path = save({ serviceToken, ...(wanted ? { defaultTenant: wanted } : {}) });
+    console.log(`✓ saved service credential for ${cp} → ${path}`);
     return;
   }
 
@@ -560,16 +655,63 @@ async function cmdLogin(): Promise<void> {
     wanted,
     tenants,
     signedIn: Boolean(user),
-    storedDefault: existing.defaultTenant,
+    storedDefault: existing?.defaultTenant,
     // Without a TTY the question would go unanswered (see `ask`) — do not ask it.
     pick: interactive ? (count) => ask(`  default workspace [1-${count}, or a slug]: `) : undefined,
     log: (line) => console.log(line),
   });
-  const path = saveConfig({ ...existing, controlPlaneUrl: cp, bearerToken, defaultTenant });
-  console.log(`✓ signed in${user?.email ? ` as ${user.email}` : ''}. session saved to ${path}`);
+  const path = save({ bearerToken, defaultTenant });
+  console.log(`✓ signed in to ${cp}${user?.email ? ` as ${user.email}` : ''}. session saved to ${path}`);
+  const others = Object.keys(cfg.environments).filter((key) => key !== environmentKey(cp)).length;
+  if (others > 0) console.log(`  ${others} other environment${others === 1 ? '' : 's'} still signed in — \`substrat login --list\``);
   if (refused) {
     console.log(LOGIN_HOW_TO_SET);
     throw new Error(refused); // main() prints it and exits non-zero — a script must not read this as success
+  }
+}
+
+/**
+ * The workspace a non-push command acts for: --tenant → SUBSTRAT_TENANT → the default stored
+ * with the login for this control plane (a workspace on one environment is not one on another).
+ */
+function defaultWorkspace(controlPlaneUrl: string): string | undefined {
+  return flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? environmentFor(loadConfig(), controlPlaneUrl)?.defaultTenant;
+}
+
+/** `substrat login --use <url>`: make a stored environment the one commands use without --cp. */
+function useEnvironment(url: string | undefined): void {
+  if (!url) throw new Error('usage: substrat login --use <url>   (`substrat login --list` shows the stored environments)');
+  const cfg = loadConfig();
+  const login = environmentFor(cfg, url);
+  if (!login) {
+    throw new Error(`not signed in to ${environmentKey(url)} — run \`substrat login --cp <url>\` first (\`substrat login --list\` shows the stored environments)`);
+  }
+  saveConfig(withEnvironment(cfg, login));
+  console.log(`✓ commands now use ${login.controlPlaneUrl} when no --cp is given`);
+}
+
+/**
+ * `substrat logout [--cp <url>]`: forget one environment's stored login — the one `--cp`
+ * names, else SUBSTRAT_CP_URL's, else the current one. Local only: the session token is
+ * deleted from this machine, and the others stay.
+ */
+function cmdLogout(): void {
+  const cfg = loadConfig();
+  const url = resolveControlPlaneUrl(flag('cp'), cfg);
+  if (!url) {
+    console.log('not signed in to any environment');
+    return;
+  }
+  const key = environmentKey(url);
+  if (!cfg.environments[key]) {
+    console.log(`not signed in to ${key} — nothing to remove`);
+    return;
+  }
+  const next = withoutEnvironment(cfg, key);
+  saveConfig(next);
+  console.log(`✓ signed out of ${key} (the stored login is removed from this machine)`);
+  if (cfg.current === key && Object.keys(next.environments).length > 0) {
+    console.log('  no default environment now — choose one with `substrat login --use <url>` (`substrat login --list`)');
   }
 }
 
@@ -595,7 +737,7 @@ async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<str
   } else {
     console.log('this project has no pinned workspace. you belong to:');
     tenants.forEach((t, i) => console.log(`  ${i + 1}. ${t.name}  [${t.slug}]`));
-    const suggested = loadConfig().defaultTenant;
+    const suggested = environmentFor(loadConfig(), auth.controlPlaneUrl)?.defaultTenant;
     const def = tenants.findIndex((t) => t.slug === suggested) + 1; // 0 = no login default among them
     const pick = await ask(`push as [1-${tenants.length}${def ? `, enter = ${def}` : ''}]: `);
     if (pick === undefined) throw new Error(`no workspace selected — ${hint}`);
@@ -628,6 +770,7 @@ function reportOutbound(dir: string, outbound: readonly unknown[] | undefined, l
 async function cmdPush(): Promise<void> {
   // Directory defaults to '.' — run `substrat push` from inside the vertical.
   const dir = argv[1] && !argv[1].startsWith('--') ? argv[1] : '.';
+  if (argv.includes('--follow')) return cmdPushFollow(dir);
 
   // Slug + name default from the vertical's package.json (`substrat` block, else derived);
   // a flag still wins. So `cd demos/meridian && substrat push` needs no --slug/--name.
@@ -791,7 +934,7 @@ async function cmdPush(): Promise<void> {
     storeDrivers,
     // A data-loss replay (#2321) that was skipped or incomplete is a loud warning; this makes it a refusal.
     requireDataLossCheck: dataLossCheckRequired(argv),
-    // The platform accepts the build and the push follows it, rather than holding the request (#2951).
+    // The platform accepts the build and the push follows it, unless told to hold the request (#2951).
     asyncBuild: asyncBuildAsked(argv),
     envSpec: meta.envSpec,
     ownerGrants: meta.ownerGrants,
@@ -804,12 +947,50 @@ async function cmdPush(): Promise<void> {
     usesModels: meta.usesModels,
     surfaces: meta.surfaces,
     outbound: meta.outbound,
+    publicRead: meta.publicRead,
     calls: meta.calls,
     people: meta.people,
+    dependencies: meta.dependencies,
     issuerScopes: meta.issuerScopes,
     controlPlaneUrl, authHeader: header,
   });
-  console.log(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id} (${version}) is ${v.admission}; deploymentRef=${v.deploymentRef}`);
+  await reportPushed({ controlPlaneUrl, header, slug, label: version }, v);
+}
+
+/**
+ * `substrat push --follow <buildId>` (D-66): pick up a build the platform accepted for this app and
+ * follow it as the push that asked for it would have, to the version it published, then promote it
+ * as that push would have. Nothing is built or uploaded again: a push whose terminal closed or whose
+ * network went, after the platform accepted its build, has lost nothing the platform keeps.
+ */
+async function cmdPushFollow(dir: string): Promise<void> {
+  const ref = optionValue('follow');
+  if (!ref) throw new Error('--follow takes the build id a push printed when the platform accepted its build');
+  const meta = readVerticalMeta(dir);
+  const slug = flag('slug') ?? meta.slug;
+  const target = followTarget(ref, slug);
+  // The workspace the session acts for, as the push resolved it: the project's, never the machine's default.
+  // An unpinned session is asked which workspace, as the push asked it (its pick may not have been saved).
+  let tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
+  let auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
+  if (auth.kind === 'session' && !tenant) {
+    tenant = await pickWorkspace(auth, dir);
+    auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
+  }
+  const { controlPlaneUrl, header, as } = auth;
+  console.log(`authenticating with ${as}`);
+  const v = await followSourceBuild({ controlPlaneUrl, authHeader: header }, target);
+  await reportPushed({ controlPlaneUrl, header, slug, label: v.version }, v);
+}
+
+/** What a push prints once its version is published, and the `--promote` that completes it. */
+async function reportPushed(
+  at: { controlPlaneUrl: string; header: Record<string, string>; slug: string; label: string | undefined },
+  v: PushedRelease,
+): Promise<void> {
+  const { controlPlaneUrl, header, slug } = at;
+  const version = at.label ?? v.id;
+  console.log(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
   console.log(`  ${formatDataLossCheck(v.dataLoss)}`);
   // Advisory, same spirit as the permission-surface gate: a bound surface the new
   // version stopped declaring keeps serving, but probably not what its users expect.
@@ -824,9 +1005,15 @@ async function cmdPush(): Promise<void> {
   if (promoteTo) {
     const ch = await promote({ controlPlaneUrl, header, slug: v.verticalSlug ?? slug, channel: promoteTo, versionId: v.id });
     console.log(`✓ ${v.verticalSlug ?? slug} → ${ch.channel} now points at ${version}`);
+    for (const line of safetyCopyLines(ch)) console.log(line);
     reportStoreBackfill(ch);
   } else if (v.admission === 'admitted') {
-    console.log('  promote it to a channel to go live (or push with --promote prod).');
+    // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
+    console.log(
+      isPrereleaseVersion(version)
+        ? '  a prerelease is a preview or test build, never promoted to prod — push a release version to go live.'
+        : '  promote it to a channel to go live (or push with --promote prod).',
+    );
   } else {
     console.log('  admit it in the console to let a scope bind it.');
   }
@@ -860,7 +1047,7 @@ async function cmdInstalls(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(controlPlaneUrl),
   );
   await printInstalls(controlPlaneUrl, header, tenantId, slug);
 }
@@ -870,7 +1057,7 @@ function projectSlug(): string {
   const named = argv[1] && !argv[1].startsWith('--') ? argv[1] : undefined;
   const slug = named ?? readVerticalMeta('.').slug;
   if (!slug) {
-    console.error(`usage: substrat ${argv[0]} <slug> — or run it in a vertical's directory`);
+    console.error(`usage: substrat ${argv[0]} <slug> — or run it in an app's directory`);
     process.exit(1);
   }
   return slug;
@@ -904,7 +1091,7 @@ async function cmdDashboard(): Promise<void> {
     process.exit(1);
   }
   const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const bearerToken = loadConfig().bearerToken;
+  const bearerToken = environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken;
   if (auth.kind !== 'session' || !bearerToken) {
     throw new Error('the dashboard reads with your browser login, not a service token — run `substrat login`');
   }
@@ -915,9 +1102,11 @@ async function cmdDashboard(): Promise<void> {
   const teamId = await resolveTenantId(
     auth.controlPlaneUrl,
     auth.header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(auth.controlPlaneUrl),
   );
-  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path }), null, 2));
+  const versions = optionValue('versions');
+  const route = path === 'deployments' && versions ? `deployments?versions=${encodeURIComponent(versions)}` : path;
+  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path: route }), null, 2));
 }
 
 /** `substrat changes [slug]` — the open pull requests or chat branches, checks and previews. */
@@ -937,7 +1126,7 @@ async function cmdPromote(): Promise<void> {
   const version = flag('version');
   if (!slug || slug.startsWith('--') || !version) {
     console.error(
-      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
+      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--without-copy] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
     );
     process.exit(1);
   }
@@ -952,13 +1141,15 @@ async function cmdPromote(): Promise<void> {
   console.log(`authenticating with ${as}`);
   const acknowledge =
     argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || argv.includes('--ack-export-break') ||
-    argv.includes('--ack-entitlement-change')
+    argv.includes('--ack-entitlement-change') || argv.includes('--without-copy')
       ? {
           ...(argv.includes('--ack-permissions') ? { permissionChange: true } : {}),
           ...(argv.includes('--ack-migrations') ? { migrationChange: true } : {}),
           ...(argv.includes('--ack-export-break') ? { exportBreak: true } : {}),
           // #3721: move installs whose tenant holds only a renamed entitlement key anyway.
           ...(argv.includes('--ack-entitlement-change') ? { entitlementChange: true } : {}),
+          // K-79: release it without the safety copy of the data it migrates.
+          ...(argv.includes('--without-copy') ? { withoutCopy: true } : {}),
           ...(review ? { review } : {}),
         }
       : review
@@ -981,6 +1172,7 @@ async function cmdPromote(): Promise<void> {
   console.log(ch.earlierMajor
     ? `✓ ${slug} → major ${ch.earlierMajor.major} now runs ${ch.earlierMajor.versionId}; ${ch.channel} still points at ${ch.versionId}`
     : `✓ ${slug} → ${ch.channel} now points at ${ch.versionId}`);
+  for (const line of safetyCopyLines(ch)) console.log(line);
   if (ch.exportBreaks) {
     console.error(
       `\n⚠ acknowledged: this version drops or re-versions an export these apps import — their edges stop delivering it:\n` +
@@ -1124,8 +1316,8 @@ async function cmdStoreDriver(): Promise<void> {
     sub === 'rollback'
       ? await rollBackStoreDriver(plane)
       : await rollOutStoreDriver({ ...plane, sha256: sha256! });
-  console.log(`✓ ${driver} ${result.rollout.action} to ${result.rollout.sha256}: ${result.rollout.state} (${result.moved.length} vertical(s) this run)`);
-  if (!result.complete) console.log('  verticals remain: run the same command again to continue');
+  console.log(`✓ ${driver} ${result.rollout.action} to ${result.rollout.sha256}: ${result.rollout.state} (${result.moved.length} app(s) this run)`);
+  if (!result.complete) console.log('  apps remain: run the same command again to continue');
 }
 
 
@@ -1156,14 +1348,20 @@ async function cmdUnpublish(): Promise<void> {
 async function cmdConnection(): Promise<void> {
   const sub = argv[1];
   const connectionId = argv[2];
-  if (!connectionId || connectionId.startsWith('--') || !['bind', 'bindings'].includes(sub ?? '')) {
-    throw new Error('usage: substrat connection bind <id> --scope <id> --operation <module/operation> --permission <key> [--organization-id <id|null>] [--currency SEK] [--horizon-years 50] [--from-year <year> --to-year <year>] [--folder <drive path>] [--tenant <id-or-slug>]\n       substrat connection bindings <id> [--tenant <id-or-slug>]');
+  if (!connectionId || connectionId.startsWith('--') || !['bind', 'unbind', 'bindings'].includes(sub ?? '')) {
+    throw new Error('usage: substrat connection bind <id> --scope <id> --operation <module/operation> --permission <key> [--organization-id <id|null>] [--currency SEK] [--horizon-years 50] [--from-year <year> --to-year <year>] [--folder <drive path>] [--tenant <id-or-slug>]\n       substrat connection unbind <id> --scope <id> [--tenant <id-or-slug>]\n       substrat connection bindings <id> [--tenant <id-or-slug>]');
   }
   const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const tenantId = await resolveTenantId(controlPlaneUrl, header, flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant);
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
   const opts = { controlPlaneUrl, header, tenantId, connectionId };
   if (sub === 'bindings') {
     console.log(JSON.stringify(await listConnectionBindings(opts), null, 2));
+    return;
+  }
+  if (sub === 'unbind') {
+    const scopeId = flag('scope');
+    if (!scopeId) throw new Error('connection unbind requires --scope');
+    console.log(JSON.stringify(await removeConnectionBinding({ ...opts, scopeId }), null, 2));
     return;
   }
   const scopeId = flag('scope'), operation = flag('operation'), permission = flag('permission');
@@ -1227,7 +1425,7 @@ async function cmdScope(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(controlPlaneUrl),
   );
   if (sub === 'status') {
     await scopeStatus({ controlPlaneUrl, header, tenantId, scopeId: scope });
@@ -1336,7 +1534,7 @@ async function cmdEntitlements(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(controlPlaneUrl),
   );
   const target = { controlPlaneUrl, header, tenantId };
   const rows =
@@ -1402,7 +1600,7 @@ async function cmdHostnames(): Promise<void> {
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
-    flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? loadConfig().defaultTenant,
+    defaultWorkspace(controlPlaneUrl),
   );
 
   if (sub === 'bind') {
@@ -1544,7 +1742,7 @@ async function cmdPreview(): Promise<void> {
         allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
         // …and the same data-loss replay (#2321), which a preview's migrations meet too.
         requireDataLossCheck: dataLossCheckRequired(argv),
-        // …and may follow an accepted build as a push does (#2951).
+        // …and follows an accepted build as a push does (#2951).
         asyncBuild: asyncBuildAsked(argv),
         linted: lintReceipt,
         preparedWorker,
@@ -1559,8 +1757,10 @@ async function cmdPreview(): Promise<void> {
         usesModels: meta.usesModels,
         surfaces: meta.surfaces,
         outbound: meta.outbound,
+        publicRead: meta.publicRead,
         calls: meta.calls,
         people: meta.people,
+        dependencies: meta.dependencies,
         issuerScopes: meta.issuerScopes,
         controlPlaneUrl, authHeader: header,
       });
@@ -1633,14 +1833,24 @@ async function cmdEnvironment(): Promise<void> {
     '       substrat environment add <name> [--slug <slug>]\n' +
     '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
-    '       substrat environment effects <name> own-connections|none [--slug <slug>]';
+    '       substrat environment effects <name> own-connections|recorded-connections|none [--slug <slug>]\n' +
+    '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
+    '       substrat environment connector-recording <name> <provider> <file>|--remove [--slug <slug>]\n' +
+    '       substrat environment pair <name> <app> <env>|--remove [--slug <slug>]\n' +
+    '       substrat environment set <name> <KEY>[=<value>] [--slug <slug>]\n' +
+    '       substrat environment unset <name> <KEY> [--slug <slug>]';
   const isList = sub === 'ls' || sub === 'list';
   const isAdd = sub === 'add' || sub === 'create';
   const isRemove = sub === 'rm' || sub === 'remove' || sub === 'delete';
   const isServe = sub === 'serve';
   const isEffects = sub === 'effects';
+  const isRecord = sub === 'record';
+  const isConnectorRecording = sub === 'connector-recording';
+  const isPair = sub === 'pair';
+  const isSet = sub === 'set';
+  const isUnset = sub === 'unset';
   const name = argv[2] && !argv[2].startsWith('--') ? argv[2] : undefined;
-  if (!isList && !isAdd && !isRemove && !isServe && !isEffects) {
+  if (!isList && !isAdd && !isRemove && !isServe && !isEffects && !isRecord && !isConnectorRecording && !isPair && !isSet && !isUnset) {
     console.error(usage);
     process.exit(1);
   }
@@ -1666,17 +1876,129 @@ async function cmdEnvironment(): Promise<void> {
   if (isEffects) {
     // #3530 step 6: a choice a person makes per environment, never a default.
     const effects = argv[3];
-    if (effects !== 'own-connections' && effects !== 'none') {
+    if (effects !== 'own-connections' && effects !== 'recorded-connections' && effects !== 'none') {
       console.error(usage);
       process.exit(1);
     }
     const r = await setEnvironmentEffects({ controlPlaneUrl, header, slug, name, effects });
     console.log(
       !r.changed
-        ? `'${name}' already had ${effects === 'none' ? 'no connections of its own' : 'connections of its own'}`
+        ? `'${name}' already had ${effects === 'none' ? 'no connections of its own' : effects === 'own-connections' ? 'connections of its own' : 'connections answered from its recordings'}`
         : effects === 'none'
           ? `✓ '${name}' causes no outside effects again; its own connections stay, unused`
-          : `✓ '${name}' may make, bind and use connections of its own; it never uses production's`,
+          : effects === 'own-connections'
+            ? `✓ '${name}' may make, bind and use connections of its own; it never uses production's`
+            : `✓ '${name}' answers its own connections' calls from its recordings; nothing is sent to a provider`,
+    );
+    return;
+  }
+  if (isRecord) {
+    // D-83 (#3530): a recording a person gives one environment, scrubbed here before it leaves.
+    const target = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const remove = argv.includes('--remove');
+    const file = argv[4] && !argv[4].startsWith('--') ? argv[4] : undefined;
+    if (!target || (remove ? file !== undefined : file === undefined)) {
+      console.error(usage);
+      process.exit(1);
+    }
+    let recording: PeerRecording | null = null;
+    if (file !== undefined) {
+      const parsed = peerRecording.safeParse(JSON.parse(readFileSync(file, 'utf8')));
+      if (!parsed.success) {
+        console.error(`${file} is not a peer recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+        process.exit(1);
+      }
+      recording = await scrubPeerRecording(parsed.data);
+    }
+    const r = await setEnvironmentPeerRecording({ controlPlaneUrl, header, slug, name, target, recording });
+    console.log(
+      !r.changed
+        ? `'${name}' already held ${remove ? 'no recording' : 'this recording'} for '${target}'`
+        : remove
+          ? `✓ '${name}''s calls to '${target}' are no longer answered from a recording`
+          : `✓ '${name}''s calls to '${target}' are answered from ${recording!.calls.length} recorded call(s) while '${target}' has no ` +
+            `environment '${name}'. The scrub removed credentials and e-mail addresses only: read what you recorded.`,
+    );
+    return;
+  }
+  if (isConnectorRecording) {
+    // D-93 Q3: a recording leaves the laptop only as `recording scrub` wrote it, which was told the credential.
+    const provider = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const remove = argv.includes('--remove');
+    const file = argv[4] && !argv[4].startsWith('--') ? argv[4] : undefined;
+    if (!provider || (remove ? file !== undefined : file === undefined)) {
+      console.error(usage);
+      process.exit(1);
+    }
+    let recording: ConnectorRecording | null = null;
+    if (file !== undefined) {
+      const parsed = connectorRecording.safeParse(JSON.parse(readFileSync(file, 'utf8')));
+      if (!parsed.success) {
+        console.error(`${file} is not a connector recording: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
+        process.exit(1);
+      }
+      if (!parsed.data.scrubbed) {
+        console.error(`${file} was not scrubbed: it holds the credential and the provider's data. Run \`substrat recording scrub ${file} <out> --secret-env <NAME>\`, read the result, and give that.`);
+        process.exit(1);
+      }
+      recording = parsed.data;
+    }
+    const r = await setEnvironmentConnectorRecording({ controlPlaneUrl, header, slug, name, provider, recording });
+    console.log(
+      !r.changed
+        ? `'${name}' already held ${remove ? 'no recording' : 'this recording'} for the connector '${provider}'`
+        : remove
+          ? `✓ '${name}' no longer holds a recording for the connector '${provider}'`
+          : `✓ '${name}' holds ${recording!.calls.length} recorded call(s) for the connector '${provider}'`,
+    );
+    return;
+  }
+  if (isSet || isUnset) {
+    // D-83 (#3530): a setting the environment holds of its own, never production's.
+    const arg = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const eq = isSet && arg ? arg.indexOf('=') : -1;
+    const key = eq >= 0 ? arg!.slice(0, eq) : arg;
+    if (!key) {
+      console.error(usage);
+      process.exit(1);
+    }
+    // With no '=<value>' the value is asked for, so a secret reaches neither the screen nor the history.
+    const value = isUnset ? null : eq >= 0 ? arg!.slice(eq + 1) : await readHidden(`${key} (not shown): `);
+    if (value === undefined) {
+      console.error(`no value given for '${key}': nothing was changed`);
+      process.exit(1);
+    }
+    const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value, typed: eq >= 0 });
+    console.log(
+      isUnset
+        ? r.changed
+          ? r.secret
+            ? `✓ '${name}' no longer has its own secret '${key}'. ${r.note ?? ''}`.trimEnd()
+            : `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
+          : `'${name}' had no '${key}' of its own`
+        : `${r.changed ? '✓' : '='} '${name}' holds its own ${r.secret ? 'secret ' : ''}'${key}'${r.secret ? ', sealed and never shown again' : ''}` +
+          (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
+    );
+    return;
+  }
+  if (isPair) {
+    // D-83 (#3530): a pairing a person makes per environment; never production at either end.
+    const target = argv[3] && !argv[3].startsWith('--') ? argv[3] : undefined;
+    const remove = argv.includes('--remove');
+    const pair = argv[4] && !argv[4].startsWith('--') ? argv[4] : undefined;
+    if (!target || (remove ? pair !== undefined : pair === undefined)) {
+      console.error(usage);
+      process.exit(1);
+    }
+    const r = await setEnvironmentPeerPair({ controlPlaneUrl, header, slug, name, target, pair: pair ?? null });
+    console.log(
+      !r.changed
+        ? remove
+          ? `'${name}' was already paired with '${target}' by name`
+          : `'${name}' was already paired with '${target}''s environment '${pair}'`
+        : remove
+          ? `✓ '${name}''s calls to '${target}' reach its environment '${name}' again`
+          : `✓ '${name}''s calls to '${target}' reach its environment '${pair}', and never its environment '${name}'`,
     );
     return;
   }
@@ -1712,6 +2034,10 @@ async function cmdEnvironment(): Promise<void> {
       ? `✓ '${name}' is no longer an environment, and its preview${r.deleted ? ` (${r.deleted})` : ''} was deleted with its data` +
         (r.storageStranded ? '; some of its storage could not be reached and was recorded for staff' : '')
       : `'${name}' was not an environment of ${slug}`);
+    if (r.scriptDeleted) console.log(`  its own script (${r.scriptDeleted}) was deleted`);
+    if (r.scriptKept) console.log(`  ${r.scriptKept}`);
+    for (const ref of r.earlierScripts?.deleted ?? []) console.log(`  the script it left for a newer major (${ref}) was deleted`);
+    for (const ref of r.earlierScripts?.kept ?? []) console.log(`  the script it left for a newer major (${ref}) is kept`);
     return;
   }
   console.log(r.removed ? `✓ '${name}' is no longer an environment; its preview stays (substrat preview delete --tag ${name} reaps it)` : `'${name}' was not an environment of ${slug}`);
@@ -1761,7 +2087,7 @@ async function cmdInit(): Promise<void> {
     process.exit(1);
   }
   const branch = flag('branch') ?? detectDefaultBranch(dir);
-  const cpUrl = (flag('cp') ?? loadConfig().controlPlaneUrl ?? 'https://console.substrat.net/api').replace(/\/$/, '');
+  const cpUrl = (flag('cp') ?? currentEnvironment(loadConfig())?.controlPlaneUrl ?? DEFAULT_CONTROL_PLANE_URL).replace(/\/$/, '');
 
   const { file, overwritten } = writeCiWorkflow({
     dir, slug, branch, cpUrl,
@@ -1883,8 +2209,44 @@ async function cmdEntry(): Promise<void> {
 }
 
 /**
+ * `substrat client [dir] [--check]` — the app's typed browser client (#4361), emitted by the
+ * project's own model-emit. Offline. Exit 1 is a file to re-emit, exit 2 a setup to fix.
+ */
+async function cmdClient(): Promise<void> {
+  try {
+    const result = await emitClients(positional(0, ['check']) ?? '.', { check: argv.includes('--check') });
+    (result.code === 0 ? console.log : console.error)(formatClientResult(result));
+    if (result.code !== 0) process.exit(result.code);
+  } catch (err) {
+    if (err instanceof CannotRun) {
+      console.error(`error: ${err.message}`);
+      process.exit(2);
+    }
+    throw err;
+  }
+}
+
+/**
+ * The client half of `substrat surface`: 0 when there is nothing to say against it. A model-emit too
+ * old to render one is said here, not refused, as the platform's build says it (`clientVerdict`).
+ */
+async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
+  if (!declaresClient(dir)) return 0;
+  try {
+    const result = await emitClients(dir, { check });
+    (result.code === 0 ? console.log : console.error)(formatClientResult(result));
+    return result.code;
+  } catch (err) {
+    if (!(err instanceof ClientRendererMissing)) throw err;
+    console.log(`– substrat.client was not looked at: ${err.message}`);
+    return 0;
+  }
+}
+
+/**
  * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
  * the check the platform build runs before it assembles a release, and the fix it names. Offline.
+ * An app that declares a browser client has it held here too, as the platform build holds it (D-95).
  */
 async function cmdSurface(): Promise<void> {
   const dir = positional(0, ['check']) ?? '.';
@@ -1892,10 +2254,12 @@ async function cmdSurface(): Promise<void> {
     if (argv.includes('--check')) {
       const report = await checkSurface(dir);
       (report.refused ? console.error : console.log)(formatSurfaceReport(report));
-      if (report.refused) process.exit(1);
+      const client = await surfaceClient(dir, true);
+      if (report.refused || client !== 0) process.exit(1);
       return;
     }
     console.log(formatSurfaceWrite(await writeSurface(dir)));
+    await surfaceClient(dir, false);
   } catch (err) {
     if (err instanceof CannotRun) {
       console.error(`error: ${err.message}`);
@@ -2021,12 +2385,19 @@ async function main(): Promise<void> {
   // build is older than src, so a stale-build failure is never chased as a real one.
   warnIfDistStale();
   const command = argv[0];
+  // #4205: decided before any command runs, so `substrat push --help` prints the usage
+  // instead of pushing with the stored credential.
+  if (helpRequested(argv)) {
+    process.stdout.write(commandUsage(USAGE, command === 'help' ? argv[1] : command));
+    return;
+  }
   switch (command) {
     case 'dev':
       process.exitCode = await dev({
-        dir: positional(0, ['no-trace', 'no-models']),
+        dir: positional(0, ['no-trace', 'no-models', 'any-outbound']),
         trace: !argv.includes('--no-trace'),
         models: !argv.includes('--no-models'),
+        anyOutbound: argv.includes('--any-outbound'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
         ...(flag('connectors') ? { connectors: devConnectorMode.parse(flag('connectors')) } : {}),
       });
@@ -2035,11 +2406,13 @@ async function main(): Promise<void> {
       // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
       const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
-        dir: positional(0, ['no-models']),
+        dir: positional(0, ['no-models', 'any-outbound', 'peer-query-only']),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
         peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
         models: !argv.includes('--no-models'),
+        anyOutbound: argv.includes('--any-outbound'),
+        peerQueryOnly: argv.includes('--peer-query-only'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
       });
       return;
@@ -2053,6 +2426,8 @@ async function main(): Promise<void> {
     }
     case 'login':
       return cmdLogin();
+    case 'logout':
+      return cmdLogout();
     case 'doctor':
       return cmdDoctor();
     case 'versions':
@@ -2110,6 +2485,8 @@ async function main(): Promise<void> {
       return cmdPlan();
     case 'entry':
       return cmdEntry();
+    case 'client':
+      return cmdClient();
     case 'surface':
       return cmdSurface();
     case 'version':
@@ -2118,8 +2495,8 @@ async function main(): Promise<void> {
       console.log(`substrat ${cliVersion()}`);
       return;
     case 'help':
-    case '--help':
-    case '-h':
+      process.stdout.write(commandUsage(USAGE, argv[1]));
+      return;
     case undefined:
       process.stdout.write(USAGE);
       return;

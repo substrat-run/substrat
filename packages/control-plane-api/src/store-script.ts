@@ -161,14 +161,15 @@ export interface ScopeStoreEnsurerOptions {
  * changes (a key added, dropped or revoked, an entry or verifier fix) and never when a driver's
  * release does. The fleet rebuild converges every script on it.
  */
-export async function storePlatformFingerprint(keys: Pick<ScopeStoreEnsurerOptions, 'callerPublicKeys' | 'platformPublicKeys'>): Promise<string> {
+export async function storePlatformFingerprint(
+  keys: Pick<ScopeStoreEnsurerOptions, 'callerPublicKeys' | 'platformPublicKeys'>,
+): Promise<string> {
   const probe = 'driver_substrat_probe/probe.py';
-  return buildDigest(
-    withPythonStoreEntry(
-      { entry: probe, modules: [{ name: probe, content: new Uint8Array() }] },
-      { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
-    ),
+  const built = withPythonStoreEntry(
+    { entry: probe, modules: [{ name: probe, content: new Uint8Array() }] },
+    { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
   );
+  return buildDigest(built);
 }
 
 /** Everything the upload sends, as one digest, so a script built from anything else differs. */

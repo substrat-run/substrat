@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { eventType } from './events.js';
 import { auditOperationId, instant, permissionKey, platformActorId, scopeId, tenantId, verticalSlug } from './ids.js';
 
 /**
@@ -35,6 +36,16 @@ export const verticalCaller = z.object({
   vertical: verticalSlug,
   scope: scopeId,
   tenantSlug: z.string().min(1).optional(),
+  /**
+   * D-96 (#3436): this call is a dependent asking the install whose call it is serving who a person
+   * is. The router sets it, from the caller it verified and the install that caller is serving, never
+   * from anything the dependent sends. The door admits such a call to the person contract's questions
+   * this app offers and nothing more, with that offer's keys for this one call, and seats nothing.
+   * Never on the wire inside a caller: the router sends it as a field of the strict invoke body, which a
+   * door that predates it refuses whole, and the door sets it here. One read inside a caller would be
+   * dropped by such a door, and the call judged by its `peers` entry instead.
+   */
+  asks: z.literal('person').optional(),
 });
 export type VerticalCaller = z.infer<typeof verticalCaller>;
 
@@ -78,6 +89,35 @@ export const peerSpec = z.object({
 });
 export type PeerSpec = z.infer<typeof peerSpec>;
 
+/**
+ * One contract a module offers (app-contracts §6, build step 5), as a module manifest's `offers`
+ * entry: the operations that serve its members and the keys they check. Where a `peers` entry names
+ * the caller app, an offer names none: the caller is any install a tenant's admin has bound to this
+ * one for `contract`, and the binding is what the door reads (`admitPeer`). It is the door's
+ * allowlist for that caller and the keys `vertical:<caller>` may hold here, so PERMISSIONS.md renders
+ * it, and a widened offer shows in the permission diff of the pull request that widens it.
+ *
+ * `contract` is held to the canonical `@<owner>/<name>@<major>` spelling by the module manifest.
+ * An offer that serves events only admits no call, so it carries no entry.
+ *
+ * `copied` is the event types that carry an offered entity on (K-75). The module manifest holds each to
+ * the entity as its ordering key, so a receiver that asks for order gets one entity's events in order.
+ */
+export const offerSpec = z.object({
+  contract: z.string().min(1),
+  operations: z
+    .array(z.string().min(1))
+    .min(1, { message: 'an offer entry names at least one operation' })
+    .max(PEER_OPERATIONS_MAX)
+    .refine(noDuplicates, { message: 'an offer lists each operation at most once' }),
+  permissions: z
+    .array(permissionKey)
+    .max(PEER_PERMISSIONS_MAX)
+    .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
+  copied: z.array(eventType).min(1).optional(),
+});
+export type OfferSpec = z.infer<typeof offerSpec>;
+
 /** One instance of a vertical, as the directory resolves it for a tenant. */
 export const verticalInstance = z.object({ tenantId, scopeId, vertical: verticalSlug });
 export type VerticalInstance = z.infer<typeof verticalInstance>;
@@ -87,17 +127,34 @@ export type VerticalInstance = z.infer<typeof verticalInstance>;
  * everywhere it is asked (the control plane's directory, the pure host, the local broker), because
  * all of them apply `resolveVerticalInstanceFrom` from the kernel.
  *
- * Only a PRIMARY (neither a fork nor a preview) and ACTIVE scope of that tenant is a candidate:
- * - `resolved` — exactly one.
+ * Only a PRIMARY (neither a fork nor a preview), ACTIVE and parentless scope of that tenant is a
+ * candidate (a child scope, K-64, is reached through its parent's door):
+ * - `resolved` — exactly one, or, of several, the app's home scope in the tenant (K-64, #3625): the
+ *   earliest live install, the one `homeScopeOf` names, with `among` saying how many there are.
+ *   That is the rule, not a tie-break: what concerns the whole tenant within the app is the home
+ *   scope's.
  * - `not-installed` — none. The tenant has not installed Y, or only a preview/fork of it, or its
  *   instance is suspended or archived. One answer, deliberately: which of those it is belongs to
  *   the tenant's console, not to another app's error message.
- * - `ambiguous` — more than one. Refused rather than guessed: a tenant may run two instances of
- *   one vertical, and picking one would route one app's data into the other. A binding that names
- *   the instance is what settles it (the auth-server pick's shape), not a tie-break rule.
+ * - `ambiguous` — several, and the home scope is not one of them (it is suspended). Refused rather
+ *   than guessed: another install never stands in for the home scope. A binding that names the
+ *   instance is what settles it (the auth-server pick's shape).
  */
 export const verticalResolution = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('resolved'), instance: verticalInstance }),
+  z.object({
+    outcome: z.literal('resolved'),
+    instance: verticalInstance,
+    /**
+     * Present only when the home scope was chosen among several live installs: how many there are
+     * (#3625). An event edge's ends and its replay lever take the home scope as a peer call does.
+     */
+    among: z.number().int().min(2).optional(),
+    /**
+     * D-96 (#3436): reached as the install whose call the caller is serving, which the caller may ask
+     * the person contract's questions and nothing more, whatever install it is bound to.
+     */
+    via: z.literal('serving').optional(),
+  }),
   z.object({ outcome: z.literal('not-installed'), tenantId, vertical: verticalSlug }),
   z.object({
     outcome: z.literal('ambiguous'),
@@ -115,8 +172,60 @@ export const peerBinding = z.object({
   vertical: verticalSlug,
   targetScopeId: scopeId,
   invalidated: z.boolean(),
+  /**
+   * App contracts step 5: the contracts a contract binding was made for, sorted. Absent on a peer or
+   * people binding, which admits by the target's `peers` declaration instead.
+   */
+  contracts: z.array(z.string().min(1)).optional(),
 });
 export type PeerBinding = z.infer<typeof peerBinding>;
+
+/**
+ * App contracts step 5b: one live contract binding to a target scope, as the platform's directory
+ * reads it and a reconcile delivers it to the target's deployment — the caller install's scope, its
+ * app, and the contracts it is bound for there. The target writes one bound marker per contract and
+ * seats each one's offered keys for `vertical:<app>`; a marker the list no longer names is tombstoned.
+ */
+export const contractBindingTo = z.object({
+  callerScopeId: scopeId,
+  vertical: verticalSlug,
+  /** The tenant's slug, by which the target reads a pinned caller's name as its `peers` spells it. */
+  tenantSlug: z.string().min(1).optional(),
+  contracts: z.array(z.string().min(1)).min(1),
+});
+
+/** What a target's deployment did with the delivered list: markers written new, markers tombstoned. */
+export const contractBindingsApplied = z.object({
+  bound: z.number().int().nonnegative(),
+  unbound: z.number().int().nonnegative(),
+});
+
+/**
+ * K-63, target §4: what an install's binding of a dependent to its master found or did.
+ *
+ * A dependent's master is always an app it calls (`substrat push` refuses a `people.master` its
+ * `calls` does not name), so the person question rides the peer call, and the binding is the
+ * dependent scope's `peerBinding` for the master's app: the router's peer resolution then asks
+ * that one install, and a binding whose install goes away refuses (`bound-unavailable`) rather
+ * than moving to another master's people.
+ *
+ * - `no-version`: the scope runs no version whose manifest can be read, so nothing is known.
+ * - `no-master`: its running version declares no master. Nothing to bind.
+ * - `bound`: the tenant's one live install of the master was bound (`changed: false` on a repeat).
+ * - `kept`: the scope already holds a live binding for the master, the tenant's choice; untouched.
+ * - `bound-unavailable`: it holds one whose install went away; untouched, the tenant chooses again.
+ * - `not-installed` and `ambiguous`: no binding is written, and the tenant installs or chooses one.
+ */
+export const peopleMasterBinding = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('no-version') }),
+  z.object({ outcome: z.literal('no-master') }),
+  z.object({ outcome: z.literal('bound'), master: verticalSlug, targetScopeId: scopeId, changed: z.boolean() }),
+  z.object({ outcome: z.literal('kept'), master: verticalSlug, targetScopeId: scopeId }),
+  z.object({ outcome: z.literal('bound-unavailable'), master: verticalSlug, targetScopeId: scopeId }),
+  z.object({ outcome: z.literal('not-installed'), master: verticalSlug }),
+  z.object({ outcome: z.literal('ambiguous'), master: verticalSlug, candidates: z.array(scopeId).min(2) }),
+]);
+export type PeopleMasterBinding = z.infer<typeof peopleMasterBinding>;
 
 /** A stale explicit choice refuses the call, even if another instance is now the only live one. */
 export const peerInstanceResolution = z.discriminatedUnion('outcome', [

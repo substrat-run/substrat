@@ -1,6 +1,6 @@
 # Environments & previews
 
-A vertical you own has exactly **one channel — `prod`** ([the deploy model](/concepts/deploying#the-one-channel-prod)).
+An app you own has exactly **one channel — `prod`** ([the deploy model](/concepts/deploying#the-one-channel-prod)).
 There is no `dev`, no `staging`. That is not a missing feature; it is the point. On most
 platforms an *environment* is a second deployment — another machine running other code. Substrat
 inverted both halves: code is shared and nearly free (one hibernating Durable Object class per
@@ -35,7 +35,7 @@ are the *same shape* — a stable scope + a stable hostname whose binding moves.
 differs is **what triggers the rebind, and how gated it is**:
 
 - **prod** — the binding moves on an explicit, acknowledged [promote](/guide/deploying#promote-to-prod);
-  across a shared vertical's tenants it cascades.
+  across a shared app's tenants it cascades.
 - **test** — the binding moves through an explicit preview push or scope bind. CI can run
   that step on every merge to `main`; production promotion does not do it.
 
@@ -53,7 +53,7 @@ substrat preview ls
 substrat preview delete --tag pr-42            # reap it (idempotent)
 ```
 
-`create` pushes the working tree (so the bound version is exactly this code), forks the vertical's
+`create` pushes the working tree (so the bound version is exactly this code), forks the app's
 prod scope, binds the pushed version to the fork, and mints a non-canonical `--<tag>` hostname. Two
 properties do the heavy lifting:
 
@@ -118,13 +118,13 @@ by pushes made before the wipe existed, are not removed yet
 
 Every preview carries a TTL (`--ttl 72h` by default) so an abandoned one is garbage-collected even
 if never deleted — and reuse **renews** the deadline, so an actively-pushed preview never dies under
-you. `--ttl none` **pins** it until you delete it (see [the test environment](#a-long-lived-test-environment) below).
+you. `--ttl none` **pins** it until you delete it (see [the test environment](#tracking-main) below).
 
-::: tip Previews are for a vertical you own
-A preview forks *your own tenant's* scope and serves no install, so a builder may preview a vertical
+::: tip Previews are for an app you own
+A preview forks *your own tenant's* scope and serves no install, so a builder may preview an app
 they own whether it is **private or listed** — publishing widens who may *install*, not who may
 preview their own pending code (#513). What a preview will not do is fork a scope pinned tighter than
-`global`-jurisdiction, or fork a first-party vertical you don't own.
+`global`-jurisdiction, or fork a first-party app you don't own.
 :::
 
 ### What a fork carries over, and what it doesn't
@@ -196,6 +196,41 @@ off for every app:
   reaches its pair, as described above.
 - **A connection the environment stores itself**, such as a Scrive account, takes effect at
   once. Until this is on, run `substrat scope provision` on the environment's scope after storing it.
+- **Connector calls answered from a recording.** Give the environment a scrubbed recording of a
+  connector's calls, and its connections answer from it instead of the provider:
+
+  ```bash
+  substrat environment connector-recording test planima planima.json
+  substrat environment effects test recorded-connections
+  ```
+
+  The environment still connects an account. Any value serves as its key or token, since nothing is
+  sent with it; an address, such as a shop's, has to be the recorded one. A request the recording has no answer for fails and says which one. A provider you
+  connect by signing in to it (Fortnox) has to be connected before you choose `recorded-connections`.
+- **Calls answered from a recording.** When the other app has no environment of the same name, you
+  can give your environment a recording of that app's answers instead:
+
+  ```sh
+  substrat environment record test ledger ./ledger-calls.json   # scrubbed before it is sent
+  substrat environment record test ledger --remove
+  ```
+
+  The file is `{ "version": 1, "scrubbed": false, "calls": [{ "operation", "input", "result" }] }`.
+  A call is answered with the `result` of the entry whose operation and input match it exactly.
+  A call the recording does not hold is refused, and nothing is ever sent to the other app's
+  production. The scrub removes credential fields and e-mail addresses only, so read the file
+  before you send it. Until this is on, such a call is refused as described above.
+- **Pairing with an environment of another name.** Your environment can call another
+  environment of the other app, whatever it is named, in place of the one with the same name:
+
+  ```sh
+  substrat environment pair test ledger staging   # test's calls to ledger reach ledger's staging
+  substrat environment pair test ledger --remove  # back to ledger's test
+  ```
+
+  It is never the other app's production, and when the other app has no environment of that
+  name the call is refused, never sent to the one of the same name. Until this is on, a pairing
+  cannot be made, and every environment calls the one of its own name.
 
 ### Copying less than all of prod
 
@@ -209,7 +244,7 @@ substrat preview create . --tag pr-42 --max-rows 200000        # refuse a copy l
 substrat preview create . --tag pr-42 --max-rows 200000 --sample-over-cap 1000   # whole while small, a sample once not
 ```
 
-- **`--sample <n>`** copies the newest `n` rows of each of your tables (and your engines'), among
+- **`--sample <n>`** copies the newest `n` rows of each of your tables (and your published modules'), among
   the rows whose parents it copied. A parent is what a column's `REFERENCES` names, so a message
   is copied only with its conversation, and a conversation only with its contact. The spine
   follows: an event, an attachment, a grant or a link about a row the sample left behind is left
@@ -231,9 +266,9 @@ In the [generated workflow](#sticky-per-pr-and-per-build-urls), the repository v
 `SUBSTRAT_PREVIEW_SAMPLE`, `SUBSTRAT_PREVIEW_MAX_ROWS` and `SUBSTRAT_PREVIEW_SAMPLE_OVER_CAP` pass
 these to the preview step. Unset, a preview copies prod whole.
 
-### A vertical's *first* environment — the clean room
+### An app's *first* environment — the clean room
 
-A fork needs something to fork. A brand-new vertical has no prod scope yet — exactly when a
+A fork needs something to fork. A brand-new app has no prod scope yet — exactly when a
 throwaway environment is most useful. `--empty` provisions a **clean-room** scope instead of forking:
 module tables migrated, version bound, hostname minted, no data.
 
@@ -303,8 +338,8 @@ that is a snapshot of the sticky preview, not a per-build one.
 
 ## Which pull requests get a preview
 
-Hosted builds run **one at a time per vertical**: a preview build, a deploy from `main` and a
-builder-studio turn for the same vertical queue behind each other. A preview of every push to every PR
+Hosted builds run **one at a time per app**: a preview build, a deploy from `main` and a
+builder-studio turn for the same app queue behind each other. A preview of every push to every PR
 puts every one of those builds in front of the merge that deploys prod, and each preview forks prod's
 data, which is billed per row written. So the generated workflow has two modes:
 
@@ -313,7 +348,7 @@ data, which is billed per row written. So the generated workflow has two modes:
 | **On request** (`on-request`) | only a PR carrying the `preview` label | press **Build preview** in the PR comment, or add the label on GitHub |
 | **Every PR** (`every-pr`) | every PR, on every push | nothing to ask: opening the PR is enough |
 
-**Previews are on request unless you ask for every PR.** Choose where the repo is set up (Verticals →
+**Previews are on request unless you ask for every PR.** Choose where the repo is set up (Apps →
 **Deploy from GitHub**, pick the repo, **Preview every PR**): updating the deployment commits the workflow
 again in the chosen mode. A workflow committed before on-request became the default keeps previewing every
 PR until then, and updating it without ticking the box turns that off. `substrat init --ci github` writes
@@ -322,11 +357,11 @@ PR until then, and updating it without ticking the box turns that off. `substrat
 On request, it works like this:
 
 1. **A PR opens.** The platform comments on it: *no preview yet*, with a **Build preview** link. In a
-   monorepo, only a PR that changes the vertical's directory, a workflow, or the root `package.json` or
+   monorepo, only a PR that changes the app's directory, a workflow, or the root `package.json` or
    `pnpm-lock.yaml` gets the comment: the workflow is filtered to those paths, so any other PR could never
    build a preview, label or not.
 2. **Build preview.** The link opens a dashboard page that shows the PR and a button; opening the page
-   changes nothing. Pressing the button checks you may deploy this vertical (the same role that promotes
+   changes nothing. Pressing the button checks you may deploy this app (the same role that promotes
    it), then the GitHub App adds the `preview` label to the PR, creating the label in the repo if it has
    none. The page says *building…*.
 3. **CI builds it.** The label starts the workflow's preview job. When the preview exists, the comment
@@ -340,55 +375,145 @@ Adding the label by hand does the same thing, and is the only way in for a repo 
 last build until the PR closes or its TTL lapses, and adding the label again rebuilds it. **Closing the
 PR reaps the preview**, labelled or not.
 
-## A long-lived test environment
+## Named environments
 
-A "test environment that always runs the latest `main`" is just a **pinned preview whose binding is
-rebound on every merge**, fronted by a custom domain. Nothing new — three primitives you already have:
+Production is the environment every app has, and it is never stored: an app that runs today *is*
+its production environment, with nothing to set up. A **named environment** (`test`, `staging`) is
+a name over a pinned preview you keep:
 
-1. **A durable scope.** Create it pinned so the GC sweep never reaps it:
+```bash
+substrat preview create . --tag test --ttl none   # the pinned preview (forks prod; or --empty)
+substrat environment add test                     # name it an environment
+substrat environment ls                           # production, then each named one, with its version and URL
+```
+
+The dashboard shows them too: named environments follow Production in the app's environment
+switcher, with the version each serves, its tables, its dead letters and its logs.
+
+**An environment can serve another version than production, from a script of its own.**
+
+```bash
+substrat environment serve test --version <versionId>
+```
+
+A scope's data belongs to the script that serves it, so an environment on a different version
+cannot share production's script. The first serve uploads the version onto a fresh script and moves
+the environment's data there once; later serves (and `substrat preview create --tag test`) move
+only the version. The [checkpoints](/concepts/deploying) are judged against **what that environment
+serves**, not against production: a permission or migration change is refused until you
+acknowledge it on this command (`--ack-permissions`, `--ack-migrations`, with the `--review` token
+the refusal prints), and production's acknowledgement does not count.
+
+**An environment has settings of its own.** A setting your app declares in its `envSpec`, other than
+a model choice, can be given a value for one environment:
+
+```bash
+substrat environment set test SUPPORT_EMAIL=qa@example.com   # delivered now, and on every serve
+substrat environment set test API_TOKEN                      # a secret: asked for, not shown
+substrat environment set test API_TOKEN < token.txt          # from a file: needed for a value of several lines
+substrat environment unset test SUPPORT_EMAIL                # no longer delivered
+```
+
+It is never production's value, and production never sees it. On every serve the environment gets
+it after anything your app carries from production (`previewCarry`), so its own value wins. A key
+the version being served does not declare is kept but not delivered, and `substrat environment ls`
+lists the keys an environment holds. Unsetting stops the delivery. The running app keeps the value
+it was last given until a serve replaces it: with production's value for a key your app carries,
+otherwise with nothing.
+
+A setting your app declares **secret** is given without `=value`, so it stays out of your shell's
+history; written as `API_TOKEN=…` it is refused and nothing is stored. It is stored encrypted and no
+command or page shows it again: `substrat environment ls` lists its name. Give an environment a
+credential made for testing. Production's secrets are never carried to an environment. Unsetting one
+stops the delivery, but the running app keeps the value it has, so revoke it at its provider if it
+must stop working now.
+
+In the dashboard, pick the environment in the app's switcher and open **Settings**: each setting it
+can hold is listed with production's value beside it. **Save** gives the environment its own value,
+and **Follow production** stops delivering it: as with unsetting, the running app keeps the value
+until another delivery replaces it, which a serve does only for a key your app carries from production.
+A secret is shown as set or not set, with a field that replaces it and **Remove**, which stops
+delivering it.
+
+**Removing one.** `substrat environment rm test` takes the name off and leaves the preview. An
+environment that serves from its own script keeps its name until you remove it with its data:
+`substrat environment rm test --delete-data` reaps the preview and then **deletes the environment's
+own script**. That cannot be undone. If another scope or a copy still needs that script, or a script
+the environment left for a newer major still holds a rollback point, the whole removal is refused
+*before* anything is reaped: nothing is deleted, and you run it again once what holds the script is
+gone (a rollback point once it has expired or been deleted). A script that cannot go even after the
+reap, because some of the preview's storage could not be wiped, is kept, and the answer names it.
+
+Everything else is unchanged: `substrat push`, `push --promote prod`, `promote` and `preview create`
+take the flags they took before, and a call that names no environment means production.
+
+<a id="a-long-lived-test-environment"></a>
+
+### Tracking `main`
+
+A test environment that always runs the latest `main` is a named environment rebound on every
+merge, fronted by a custom domain if you want one:
+
+1. **A durable scope**, created pinned so the GC sweep never reaps it, and named:
 
    ```bash
-   substrat preview create . --tag test --ttl none      # forks prod; or --empty for a fresh one
+   substrat preview create . --tag test --ttl none
+   substrat environment add test
    ```
 
-2. **A custom domain on it.** A hostname binds to *any* scope you own, not just prod — attach one
-   with [`substrat scope domain`](/reference/cli#scope-domain):
+2. **A custom domain on it**, if you want one. A hostname binds to *any* scope you own, not just
+   prod. Attach one with [`substrat scope domain`](/reference/cli#scope-domain):
 
    ```bash
-   substrat scope domain <testScopeId> --domain crm-test.ahero.se
+   substrat scope domain <testScopeId> --domain test.app.example.com
    # → verifying — publish the CNAME/TXT it prints; live when active
    ```
 
    The scope is now protected from reaping while that domain resolves, exactly like a prod scope
    ([the reap guard](/concepts/tenancy) counts any bound hostname).
 
-3. **A rebind on every merge.** In the merge-to-`main` job, after the build, pin the test scope to the
-   version you just pushed:
+3. **A serve on every merge.** In the merge-to-`main` job, after the push, serve the version you
+   just pushed. This is a step of your own: the generated workflow's `SUBSTRAT_TEST_SCOPE_ID` step
+   runs `scope bind` on one scope, not this serve.
 
    ```bash
-   substrat scope bind <testScopeId> --version <justPushedId> --snapshot
+   substrat environment serve test --version <justPushedId>
    ```
 
-   The bind moves the test scope's data into the version it binds, the same way a push to a preview
-   does, with the same caveat: a write made to the test environment while the bind runs may be lost.
+   The serve moves the environment's data into the version it serves, the same way a push to a
+   preview does, with the same caveat: a write made to the environment while it moves may be lost.
 
-For a preview without an existing production serving pin, each successful merge-job bind makes
-`crm-test.ahero.se` serve that pushed version; migrations roll forward
-on its accumulated data, rehearsing every prod migration a merge earlier; and prod stays behind its
-gated promote. All of it is manageable from the [dashboard](/platform/dashboard#previews-environments)
-too — pin a preview, attach a domain, and (per app) bind a version — no CLI required.
+   **A merge that adds a migration or changes the permission surface stops here.** The
+   environment has its own checkpoints, judged against the version *it* serves, and production's
+   acknowledgement does not count for them. The bare serve is refused, the job fails, and the
+   environment keeps serving its old version. The refusal prints the diff and a `--review <token>`
+   to answer it with. Once someone has read the diff, run the same serve again with the token and
+   the acknowledgement for each change it names:
+
+   ```bash
+   substrat environment serve test --version <justPushedId> \
+     --ack-migrations --review <token-from-the-refusal>   # --ack-permissions for a permission change
+   ```
+
+   That is where the migration is rehearsed. Do not put the flags in the merge job itself: an
+   acknowledgement written into the job answers every future change unread.
+
+Each merge then makes the environment serve that version; migrations roll forward on its
+accumulated data, rehearsing every prod migration a merge earlier; and prod stays behind its gated
+promote. Previews, pins and domains are manageable from the
+[dashboard](/platform/dashboard#previews-environments) too.
 
 ::: info Why "tracks main" stays a CI step, not a platform setting
-Substrat *enables* this workflow; it deliberately does not *encode* it. A "this scope auto-tracks tag
-X" toggle would be a new environment noun — the same temptation the retired `dev`/`staging` channels
-gave in to, re-buried one layer down. A one-line `scope bind` in your merge job is more legible and
-composes with any branching model. Revisit only if you have many test slots wanting a shared rule.
+Substrat *enables* this workflow; it deliberately does not *encode* it. An environment is a name and
+the version it serves, and moving that version is your merge job's one line. That composes with any
+branching model, and a rule like "this environment follows tag X" would hide the step that changes
+what it runs.
 :::
 
 ## Canary & pinned tenants — per-scope rollout
 
 The same [`scope bind`](/reference/cli#scope-bind) primitive is the whole rollout axis for a **shared**
-vertical with many tenant scopes. A prod promote cascades every tenant to the new version (for a
+app with many tenant scopes. A prod promote cascades every tenant to the new version (for a
 listed app, every install on the same major version; an install on an earlier major keeps that
 major's own serving script). When you want *tenant A first*, bind that one scope ahead:
 
@@ -412,7 +537,7 @@ onto the primitives above:
 | Moment | Version label | What runs | Where |
 |---|---|---|---|
 | **PR opened / pushed** | `<next>-pr-<n>.<k>` | `preview create --tag pr-<n>` | sticky `…--pr-<n>`, a fork of prod |
-| **Merge to `main`** (changeset lands; version does **not** move) | `<pkg>-test.<run>` | `push`, then `scope bind <testScope>` | `crm-test.ahero.se`, the long-lived test env |
+| **Merge to `main`** (changeset lands; version does **not** move) | `<pkg>-test.<run>` | `push`, then `environment serve test` | `test.app.example.com`, the long-lived test env |
 | **Version PR** ("chore(release): version packages") | `<next>-pr-<n>.<k>` | nothing special — it is a PR, so it gets a PR preview | that preview **is** the release candidate: the code that is about to become prod, on a fork of prod data, while rejecting it is still free |
 | **Version PR merges** (version moves) | `<pkg>` exactly | `push --version <pkg>`, then a tip-guarded `promote` — skipped if `main` already declares a newer version, so a queue that resumes out of order can never point prod at older code | prod |
 
@@ -442,14 +567,14 @@ substrat init --ci github --release changesets
 [one-click CI setup](/guide/deploying#deploy-from-ci) render the **same** workflow from the same
 generator — merge-to-main release, the test-env rebind, and the PR previews with their comment. The
 label discipline and the two-`preview`-per-push recipe are not something you should have to re-derive
-per vertical, and the reason this command exists is that the first workflow we shipped got the label
+per app, and the reason this command exists is that the first workflow we shipped got the label
 part wrong: it pushed `--version 0.1.<run number>` on every run, claiming a real registry coordinate
 each time and punching holes in the version sequence.
 :::
 
 ## See also
 
-- [Deploying a vertical](/guide/deploying) — push, admission, promote prod, serve-in-place.
+- [Deploying an app](/guide/deploying) — push, admission, promote prod, serve-in-place.
 - [The deploy model](/concepts/deploying) — the concepts behind the one channel and in-place serving.
 - [Snapshots & test copies](/concepts/snapshots) — the data-fork machinery a preview is built on.
 - [`@substrat-run/cli`](/reference/cli) — `preview`, `scope bind`, `scope domain`, `promote`.

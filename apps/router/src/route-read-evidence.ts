@@ -1,8 +1,9 @@
 /**
  * #3707: what the router's own datapoints say about the route read model, judged over a bounded
- * window. `ROUTE_READ_MODEL` is a secret nobody can read back, so the mode production runs, and
- * how much of its traffic the edge answers, is established from `routeMode` and `routeSource`
- * (`ROUTER_REQUEST_POINT`, #3744) and from nothing else.
+ * window. How much of the router's traffic the edge answers is established from `routeMode` and
+ * `routeSource` (`ROUTER_REQUEST_POINT`, #3744) and from nothing else. The router now reads the read
+ * model wherever `ROUTES` is bound (K-72), so it writes `on`, or `off` where the namespace is unbound;
+ * `compare` is still judged, since a window from before the modes were removed carries it.
  *
  * Two halves, both pure and both read-only:
  *

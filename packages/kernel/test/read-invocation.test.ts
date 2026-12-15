@@ -26,7 +26,8 @@ const DDL = `
     operation TEXT,
     version TEXT,
     caused_by TEXT,
-    invocation_id TEXT
+    invocation_id TEXT,
+    entity_seq INTEGER
   )`;
 
 const id = (n: number) => eventId.parse(`01J${String(n).padStart(23, '0')}`);

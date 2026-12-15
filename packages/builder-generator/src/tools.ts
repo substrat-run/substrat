@@ -220,7 +220,7 @@ export function workspaceTools(opts: WorkspaceToolOptions) {
 		return {
 			read_reference: tool({
 				description:
-					`Read a file from a REFERENCE vertical (${names.join(', ')}) — complete, working Substrat projects compiled against the platform on every change, so their code is correct for the platform version you build on. The skills say which reference shows what. Read the matching file BEFORE writing one you have not written this session, and copy its shape with your domain's names. Never grep node_modules type declarations for an API a reference already shows in use. Read-only.`,
+					`Read a file from a REFERENCE app (${names.join(', ')}) — complete, working Substrat projects compiled against the platform on every change, so their code is correct for the platform version you build on. The skills say which reference shows what. Read the matching file BEFORE writing one you have not written this session, and copy its shape with your domain's names. Never grep node_modules type declarations for an API a reference already shows in use. Read-only.`,
 				inputSchema: z.object({
 					reference: which,
 					path: z.string().describe('Path inside that reference, e.g. src/seed.ts'),
@@ -279,7 +279,7 @@ export function workspaceTools(opts: WorkspaceToolOptions) {
 				},
 			}),
 			list_reference: tool({
-				description: 'List a directory of a REFERENCE vertical (see read_reference). Start with "." and "src".',
+				description: 'List a directory of a REFERENCE app (see read_reference). Start with "." and "src".',
 				inputSchema: z.object({
 					reference: which,
 					path: z.string().describe('Directory inside that reference'),
@@ -354,7 +354,7 @@ export function workspaceTools(opts: WorkspaceToolOptions) {
 
 		propose_plan: tool({
 			description:
-				'Declare the build plan BEFORE writing any file, on substantial build turns only (initial scaffold, a new feature — never a trivial edit). List every file you intend to create or edit, packages you will add, and 3-4 assumptions the plan commits to, each phrased as assumption + one-shot alternative and ordered by reversal cost (surface shape and permission model first; styling never). The concept interview handles domain questions — assumptions cover BUILD defaults only: UI-or-API-only, app skin (React+Vite served by the API is the platform default), portal surface, seed world, engine selection.',
+				'Declare the build plan BEFORE writing any file, on substantial build turns only (initial scaffold, a new feature — never a trivial edit). List every file you intend to create or edit, packages you will add, and 3-4 assumptions the plan commits to, each phrased as assumption + one-shot alternative and ordered by reversal cost (surface shape and permission model first; styling never). The concept interview handles domain questions — assumptions cover BUILD defaults only: UI-or-API-only, app skin (React+Vite served by the API is the platform default), portal surface, seed world, which published modules to compose.',
 			inputSchema: z.object({
 				summary: z.string().describe('One sentence: what this turn builds'),
 				files: z
@@ -365,7 +365,9 @@ export function workspaceTools(opts: WorkspaceToolOptions) {
 					.array(
 						z.object({
 							id: z.string().describe('short-kebab id, e.g. "app-skin"'),
-							category: z.enum(['surface', 'roles', 'seed', 'engines', 'stack', 'other']),
+							category: z
+								.enum(['surface', 'roles', 'seed', 'engines', 'stack', 'other'])
+								.describe('"engines" is the category for which published modules to compose'),
 							assumption: z.string().describe('What you assumed, stated as a commitment'),
 							alternative: z.string().describe('The one-shot reversal the builder can queue'),
 							reversalCost: z.enum(['high', 'medium', 'low']),

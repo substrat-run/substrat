@@ -14,14 +14,43 @@ import type { HostAdmin } from '@substrat-run/kernel';
 
 /** Every status but `reaped`: the children a parent's reap must reap first. */
 const UNREAPED: ScopeStatus[] = ['provisioning', 'active', 'suspended', 'archived'];
+/**
+ * K-64: the children that follow a parent onto another script. An archived child is on its way to
+ * its reap, which reaches it on the script it was left on: that script is kept while a scope that is
+ * not reaped is served from it (`environmentScriptDeleteRefusal`, and an earlier major's retirement).
+ */
+const FOLLOWING: ScopeStatus[] = ['provisioning', 'active', 'suspended'];
 const PAGE = 100;
 
 /** A scope's children that are not reaped yet, oldest first, read a page at a time. */
-export async function unreapedChildrenOf(
+export function unreapedChildrenOf(
   admin: Pick<HostAdmin, 'listScopes'>,
   actor: PlatformActorId,
   tenantId: TenantId,
   scopeId: ScopeId,
+): Promise<Scope[]> {
+  return childrenOf(admin, actor, tenantId, scopeId, UNREAPED);
+}
+
+/**
+ * K-64: a scope's children that follow it onto another script (`FOLLOWING`), oldest first. A move
+ * judges every one before anything moves, so one that is provisioning or suspended refuses it.
+ */
+export function followingChildrenOf(
+  admin: Pick<HostAdmin, 'listScopes'>,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+): Promise<Scope[]> {
+  return childrenOf(admin, actor, tenantId, scopeId, FOLLOWING);
+}
+
+async function childrenOf(
+  admin: Pick<HostAdmin, 'listScopes'>,
+  actor: PlatformActorId,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  status: ScopeStatus[],
 ): Promise<Scope[]> {
   const children: Scope[] = [];
   let cursor: string | undefined;
@@ -29,7 +58,7 @@ export async function unreapedChildrenOf(
     const page = await admin.listScopes(actor, {
       tenantId,
       parentScopeId: scopeId,
-      status: UNREAPED,
+      status,
       limit: PAGE,
       ...(cursor ? { cursor } : {}),
     });

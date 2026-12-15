@@ -7,21 +7,16 @@
 //
 // Every string it renders lives in ./ScopeDrain.content.mts, because llms.mts flattens
 // that module into the page's markdown twin. Put facts there, not here.
-import {
-  aria,
-  caption,
-  commit,
-  events,
-  fromKick,
-  fromSweep,
-  intents,
-  kick,
-  platform,
-  sweep,
-  toEvents,
-  toIntents,
-  toKick,
-} from './ScopeDrain.content.mjs';
+//
+// A book page passes `words="edition"`, and the figure draws in the words that edition
+// printed (./words.mts); every other page gets D-75's words.
+import * as content from './ScopeDrain.content.mjs';
+import { inWords, wordsOf } from './words.mjs';
+
+const props = defineProps<{ words?: string }>();
+const {
+  aria, caption, commit, events, fromKick, fromSweep, intents, kick, platform, sweep, toEvents, toIntents, toKick,
+} = inWords(content, wordsOf(props), content.EDITION);
 
 const H = 96;
 // Two columns share one centre line each, so every arrow is a straight vertical —

@@ -15,15 +15,23 @@ import { promotionAcknowledgement } from './registry.js';
  *
  * A named environment causes no outside effects unless a person gives it connections of its own
  * (#3530 step 6, `effects: 'own-connections'`): then it may make, bind and use connections owned by
- * its own scope, and never the tenant's, which are production's. Without that choice it is inert, as
- * every preview is, whatever it serves from.
+ * its own scope, and never the tenant's, which are production's. With `recorded-connections` (D-93 Q4)
+ * the same holds and every call is answered from a recording the environment was given, never sent.
+ * Without either choice it is inert, as every preview is, whatever it serves from.
  *
  * A serve into a named environment is judged by the two checkpoints against what THAT environment
  * serves (#3638, D-83's third position): a permission or migration change is refused until it is
  * acknowledged in that environment, and the acknowledgement is recorded with that environment's
  * serve. One given in another environment, or production's on a promote, never counts for it.
  *
- * Not here yet (D-83 step 5): edges between two apps' environments.
+ * An edge between two apps is bound per environment (D-83, #3530 step 5): a named environment's peer
+ * call reaches the same environment of the app it calls, or the environment of it a person paired it
+ * with (`setEnvironmentPeerPair`), which may have another name and is never production. One whose
+ * target app has no such environment is answered from a recording the environment was given
+ * (`peer-recording.ts`), or refused.
+ *
+ * A named environment has settings of its own (D-83, #3530): a value a person gives it for a setting
+ * the app declares, held on its row and delivered to its scope on every serve, never production's.
  */
 
 /** The production environment's identifier. It is never stored: production is what runs. */
@@ -52,6 +60,33 @@ export const environmentServing = z.object({
 export type EnvironmentServing = z.infer<typeof environmentServing>;
 
 /**
+ * A script a named environment of a LISTED app was served from before a newer major (D-83 with K-65,
+ * owner decision 2026-12-06). A listed app's environment serves a newer semver major from a fresh
+ * script of its own, as production does, and its scope moves there once; the script it left is kept,
+ * holding the scope's rollback point (a snapshot) until that expires, and is then deleted. A private
+ * app's environment serves every version in place on its one script and never has one.
+ */
+export const environmentEarlierMajor = z.object({
+  major: z.number().int().nonnegative(),
+  ref: z.string().min(1),
+  /** The version that script last ran. */
+  versionId: z.string().min(1),
+  /** When the newer major's serve left it. */
+  supersededAt: z.string().min(1),
+});
+export type EnvironmentEarlierMajor = z.infer<typeof environmentEarlierMajor>;
+
+/**
+ * What a serve's record write changes beside the serving record itself (D-83 with K-65):
+ * `supersede` moves the environment onto a fresh script for a newer major and keeps the script it
+ * leaves as an earlier major; `forget` drops earlier majors whose scripts were deleted.
+ */
+export interface EnvironmentServeChange {
+  supersede?: { earlierMajor: number; at: string };
+  forget?: readonly string[];
+}
+
+/**
  * What a named environment may cause outside the platform (D-83, #3530 step 6), a choice a person
  * makes per environment:
  *
@@ -59,8 +94,11 @@ export type EnvironmentServing = z.infer<typeof environmentServing>;
  * - `own-connections`: its outside effects go through connections owned by its own scope, and only
  *   those. It never reaches the tenant's connections, which are production's, and it is still never
  *   an end of an edge, never sends mail through the platform and runs no schedule.
+ * - `recorded-connections`: as `own-connections`, with every call to a provider answered from the
+ *   connector recording the environment holds for it and none sent (D-93 Q4). A call its recording has
+ *   no answer for is refused, and so is every call to a provider it holds no recording for.
  */
-export const environmentEffects = z.enum(['none', 'own-connections']);
+export const environmentEffects = z.enum(['none', 'own-connections', 'recorded-connections']);
 export type EnvironmentEffects = z.infer<typeof environmentEffects>;
 
 /**
@@ -98,8 +136,73 @@ export const appEnvironment = z.object({
   serving: environmentServing.nullable().optional(),
   /** #3530 step 6: a named environment's choice of outside effects. Absent on production, which has every effect. */
   effects: environmentEffects.optional(),
+  /** D-83 with K-65: the scripts a listed app's named environment left for a newer major, oldest first. Absent on production. */
+  earlierMajors: z.array(environmentEarlierMajor).optional(),
+  /**
+   * D-83 (#3530): the apps a named environment's calls are answered from a recording for, while that app
+   * has no environment of its name (`setEnvironmentPeerRecording`), by name. Absent on production, which
+   * is never answered from one.
+   */
+  peerRecordings: z.array(z.string()).optional(),
+  /**
+   * D-93 Q3: the connectors a named environment holds a recording for (`setEnvironmentConnectorRecording`),
+   * by provider. Absent on production, which is never answered from one.
+   */
+  connectorRecordings: z.array(z.string()).optional(),
+  /**
+   * D-83 (#3530): the environment of each target app a named environment's calls reach in place of the
+   * one of its own name (`setEnvironmentPeerPair`), by target app. Absent on production, which is
+   * paired with production alone, and on an environment paired by name only.
+   */
+  peerPairs: z.record(z.string(), z.string()).optional(),
+  /**
+   * D-83 (#3530): the settings a person gave a named environment of its own (`setEnvironmentSetting`),
+   * by declared key. Delivered to its scope at once and again on every serve, after anything the app
+   * carries from production (`previewCarry`), so its own value wins. Never a secret, which `secrets`
+   * names, or a model choice. Absent on production, whose settings are each install's, and on an
+   * environment given none.
+   */
+  settings: z.record(z.string(), z.string()).optional(),
+  /**
+   * D-83 (#3530): the declared keys of the secret settings a person gave a named environment of its own.
+   * Names only: the values are held sealed and no read answers one. Delivered as `settings` are. Absent on
+   * production and on an environment given none.
+   */
+  secrets: z.array(z.string()).optional(),
 });
 export type AppEnvironment = z.infer<typeof appEnvironment>;
+
+/** The most settings one named environment holds of its own, plain and secret counted together. */
+export const ENVIRONMENT_SETTINGS_MAX = 64;
+
+/** The longest value an environment's own setting may hold, in characters. */
+export const ENVIRONMENT_SETTING_VALUE_MAX = 4096;
+
+/**
+ * `PUT /verticals/:slug/environments/:name/settings/:key`: the named environment's own value for a
+ * setting the app declares (D-83, #3530), never a model choice. A setting the served version declares
+ * secret is sealed before it is stored, and the answer says `secret: true`; no read answers its value.
+ * `secret: false` says the caller took the key for a plain setting (a command line whose value the shell
+ * keeps in its history): a key declared secret is then refused, and nothing is stored. `DELETE` on the
+ * same path stops delivering it.
+ */
+export const setEnvironmentSettingBody = z.object({
+  value: z.string().max(ENVIRONMENT_SETTING_VALUE_MAX),
+  secret: z.literal(false).optional(),
+});
+export type SetEnvironmentSettingBody = z.infer<typeof setEnvironmentSettingBody>;
+
+/** The most target apps one environment is paired with an environment of another name for. */
+export const PEER_PAIRS_PER_ENVIRONMENT_MAX = 16;
+
+/**
+ * `PUT /verticals/:slug/environments/:name/peer-pairs/:target`: the environment's calls to `target`
+ * reach `target`'s environment `environment` (D-83, #3530), whatever its name. Never production: a name
+ * that is not an environment's is refused, and nothing but production calls production. `DELETE` on the
+ * same path pairs it by name again.
+ */
+export const setEnvironmentPeerPairBody = z.object({ environment: environmentName });
+export type SetEnvironmentPeerPairBody = z.infer<typeof setEnvironmentPeerPairBody>;
 
 /**
  * One environment as the control plane's API answers it (`GET /verticals/:slug/environments`):

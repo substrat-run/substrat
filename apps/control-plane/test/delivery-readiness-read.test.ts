@@ -49,11 +49,15 @@ interface World {
   switches?: ReadinessReadDeps['switches'];
   /** Scopes whose any-kind read (no `kind` filter) fails while the `provision-reconcile` read works. */
   kindReadDown?: string[];
+  /** K-74: the control plane's word on an issuer scope's mail; absent, the dependency is not given. */
+  issuerMail?: boolean;
+  /** K-74: each issuer scope's own word on its mode; absent, its deployment is from before the read (null). */
+  issuerModes?: Record<string, { on: boolean; issuerMailLive: boolean } | Error>;
 }
 
 /** The deps over a world, and how many reads each scope's journal and each version took. */
 function depsOf(w: World) {
-  const reads = { journal: [] as string[], filters: [] as unknown[], manifest: [] as string[] };
+  const reads = { journal: [] as string[], filters: [] as unknown[], manifest: [] as string[], issuerModes: [] as string[] };
   const deps: ReadinessReadDeps = {
     actor,
     switches: w.switches ?? { DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: a },
@@ -86,7 +90,14 @@ function depsOf(w: World) {
         // As the journal's SQL would: an exact kind, a status. A row whose identity does not decode is handed back as is.
         return j.filter((r) => isUndecodablePlatformRequest(r) || ((!f?.kind || r.kind === f.kind) && (!f?.status || r.status === f.status)));
       },
+      issuerDeliveryMode: async (_t, id) => {
+        reads.issuerModes.push(id);
+        const m = w.issuerModes?.[id];
+        if (m instanceof Error) throw m;
+        return m ?? null;
+      },
     }),
+    ...(w.issuerMail !== undefined ? { issuerMailFor: async () => w.issuerMail! } : {}),
   };
   return { deps, reads };
 }
@@ -249,6 +260,26 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(reads.journal).toEqual([live.id, live.id]);
   });
 
+  it('reads `all` as the drain does: live only for an install whose version hands everything to the broker', async () => {
+    const install = scope({ tenantId: a });
+    const staging = scope({ tenantId: a, kind: 'preview', slug: 'crm--staging' });
+    const read = async (manifest: object, also: object = {}) => {
+      const { deps } = depsOf({
+        scopes: [install, staging],
+        reach: { [staging.id]: 'own' },
+        switches: { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_SHADOW: 'all', ...also },
+        manifests: { 'v-new': JSON.stringify(manifest) },
+      });
+      const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+      return [install, staging].map((s) => r.scopes.find((x) => x.scopeId === s.id)?.mode);
+    };
+    expect(await read({ platformBroker: true })).toEqual(['shadow', 'live']);
+    // An additional tenant's environment stays live too; its install needs only the broker.
+    expect(await read({}, { DELIVERY_BROKER_LIVE_TENANTS: a })).toEqual(['shadow', 'live']);
+    expect(await read({ platformBroker: true }, { DELIVERY_BROKER_LIVE_TENANTS: a })).toEqual(['live', 'live']);
+    expect(await read({ platformBroker: true, platformBrokerSweepHandOff: true })).toEqual(['live', 'live']);
+  });
+
   it('reads only a primary issuer’s settled mail receipts and keeps its configuration verdict', async () => {
     const issuer = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in' });
     const archive = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in-snapshot', kind: 'archive', forkedFrom: issuer.id });
@@ -285,6 +316,28 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(JSON.stringify(r)).not.toContain('private-provider-reference');
     expect(reads.journal).toEqual([issuer.id]);
     expect(reads.filters).toEqual([{ kind: 'send-email', status: 'done', limit: READINESS_KIND_ROWS }]);
+  });
+
+  // K-74: issuer mail is the broker's only when the control plane routes it there AND the issuer says it holds the live fence.
+  it.each<[string, Partial<World>, unknown, string]>([
+    ['configured and acknowledged', { issuerMail: true, issuerModes: { ISSUER_SCOPE: { on: true, issuerMailLive: true } } }, { path: 'broker' }, 'broker-configured'],
+    ['configured, the issuer still in shadow', { issuerMail: true, issuerModes: { ISSUER_SCOPE: { on: true, issuerMailLive: false } } }, { path: 'unsupported', why: 'issuer-mail-not-acknowledged' }, 'unsupported'],
+    ['configured, an issuer from before the read', { issuerMail: true }, { path: 'unsupported', why: 'issuer-mail-not-acknowledged' }, 'unsupported'],
+    ['not configured: the issuer is not asked', { issuerMail: false, issuerModes: { ISSUER_SCOPE: { on: true, issuerMailLive: true } } }, { path: 'unsupported', why: 'issuer-mail-shadow-only' }, 'unsupported'],
+  ])('issuer mail %s', async (_name, world, intents, verdict) => {
+    const issuer = scope({ tenantId: a, vertical: ISSUER });
+    const modes = world.issuerModes ? { [issuer.id]: world.issuerModes.ISSUER_SCOPE! } : undefined;
+    const { deps, reads } = depsOf({ scopes: [issuer], ...world, ...(modes ? { issuerModes: modes } : { issuerModes: {} }) });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: ISSUER });
+    expect([r.verdict, r.scopes[0]?.configured?.intents]).toEqual([verdict, intents]);
+    expect(reads.issuerModes).toEqual(world.issuerMail ? [issuer.id] : []);
+  });
+
+  it('counts an issuer mode that cannot be read as a configured gap, never as acknowledged', async () => {
+    const issuer = scope({ tenantId: a, vertical: ISSUER });
+    const { deps } = depsOf({ scopes: [issuer], issuerMail: true, issuerModes: { [issuer.id]: new Error('issuer 503') } });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: ISSUER });
+    expect([r.verdict, r.scopes[0]?.configured, r.coverage.configured]).toEqual(['unsupported', null, [`scope ${issuer.id}: issuer mail: issuer 503`]]);
   });
 
   it('reports an unreadable issuer journal without claiming reconcile evidence is missing', async () => {

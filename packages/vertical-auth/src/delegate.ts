@@ -23,6 +23,9 @@
  * Nothing kept outlives the session's row: a hit reads it, so a logout (or a `reauth` in another
  * isolate) ends every use of the tokens kept for that session.
  *
+ * The first half alone is {@link sessionToken} (K-67): the session's own live `id_token`, for a call
+ * this app makes for the person under its own client, a store call through the router among them.
+ *
  * Nothing here logs, and no error carries a token: a failure says which step and the OAuth error
  * code, never what was sent.
  *
@@ -122,51 +125,63 @@ function keepFor(key: string): SessionTokens {
   return session;
 }
 
-/** A delegated access token for `request.audience`, as the person whose session is `request.sid`. */
-export async function delegatedToken(deps: DelegatedTokenDeps, request: DelegatedTokenRequest): Promise<DelegatedToken> {
-  const clock = () => (deps.now ?? (() => new Date()))().getTime();
-  const key = JSON.stringify([deps.issuer, deps.clientId, request.sid]);
-  const target = JSON.stringify([request.audience, [...new Set(request.scope ?? [])].sort()]);
+const clockOf = (deps: Pick<DelegatedTokenDeps, 'now'>) => () => (deps.now ?? (() => new Date()))().getTime();
+const sessionKey = (deps: Pick<DelegatedTokenDeps, 'issuer' | 'clientId'>, sid: string) => JSON.stringify([deps.issuer, deps.clientId, sid]);
 
-  let session = kept.get(key);
-  // A logout, or a reauth in another isolate, deletes the row: nothing kept for it is used after.
-  if (session && !(await deps.store.get(request.sid))) {
+/** What is kept for the session, unless a logout, or a reauth in another isolate, deleted its row: then nothing is used after. */
+async function keptSession(deps: DelegatedTokenDeps, key: string, sid: string): Promise<SessionTokens | undefined> {
+  const session = kept.get(key);
+  if (session && !(await deps.store.get(sid))) {
     kept.delete(key);
-    session = undefined;
+    return undefined;
   }
-  const hit = session?.delegated.get(target);
-  if (hit && clock() < hit.until) return { ...hit.token, scope: [...hit.token.scope] };
+  return session;
+}
 
+async function tokenEndpointOf(issuer: string): Promise<string> {
   let tokenEndpoint: string;
   try {
-    tokenEndpoint = (await discoverIssuer(deps.issuer)).token_endpoint;
+    tokenEndpoint = (await discoverIssuer(issuer)).token_endpoint;
   } catch {
     throw new DelegatedTokenError('unavailable', 'refresh', null, 'delegated token: the issuer could not be discovered');
   }
   if (typeof tokenEndpoint !== 'string') {
     throw new DelegatedTokenError('unavailable', 'refresh', null, 'delegated token: the issuer names no token endpoint');
   }
+  return tokenEndpoint;
+}
 
-  const keptIdToken = session?.idToken;
-  let idToken: string;
-  if (keptIdToken && clock() < keptIdToken.until) {
-    idToken = keptIdToken.token;
-  } else {
-    let pending = refreshing.get(key);
-    if (!pending) {
-      pending = freshIdToken(deps, tokenEndpoint, request.sid).finally(() => refreshing.delete(key));
-      refreshing.set(key, pending);
-    }
-    let fresh: FreshIdToken;
-    try {
-      fresh = await pending;
-    } catch (err) {
-      if (err instanceof DelegatedTokenError && err.kind === 'reauth') kept.delete(key);
-      throw err;
-    }
-    idToken = fresh.token;
-    if (fresh.expiresAt !== null) keepFor(key).idToken = { token: fresh.token, until: fresh.expiresAt - EXPIRY_MARGIN_MS };
+/** A fresh `id_token` by the session's refresh token, sharing a refresh in flight, and kept until 30 s before it expires. */
+async function refreshedIdToken(deps: DelegatedTokenDeps, tokenEndpoint: string, key: string, sid: string): Promise<FreshIdToken> {
+  let pending = refreshing.get(key);
+  if (!pending) {
+    pending = freshIdToken(deps, tokenEndpoint, sid).finally(() => refreshing.delete(key));
+    refreshing.set(key, pending);
   }
+  let fresh: FreshIdToken;
+  try {
+    fresh = await pending;
+  } catch (err) {
+    if (err instanceof DelegatedTokenError && err.kind === 'reauth') kept.delete(key);
+    throw err;
+  }
+  if (fresh.expiresAt !== null) keepFor(key).idToken = { token: fresh.token, until: fresh.expiresAt - EXPIRY_MARGIN_MS };
+  return fresh;
+}
+
+/** A delegated access token for `request.audience`, as the person whose session is `request.sid`. */
+export async function delegatedToken(deps: DelegatedTokenDeps, request: DelegatedTokenRequest): Promise<DelegatedToken> {
+  const clock = clockOf(deps);
+  const key = sessionKey(deps, request.sid);
+  const target = JSON.stringify([request.audience, [...new Set(request.scope ?? [])].sort()]);
+
+  const session = await keptSession(deps, key, request.sid);
+  const hit = session?.delegated.get(target);
+  if (hit && clock() < hit.until) return { ...hit.token, scope: [...hit.token.scope] };
+
+  const tokenEndpoint = await tokenEndpointOf(deps.issuer);
+  const keptIdToken = session?.idToken;
+  const idToken = keptIdToken && clock() < keptIdToken.until ? keptIdToken.token : (await refreshedIdToken(deps, tokenEndpoint, key, request.sid)).token;
 
   const answer = await post(deps, tokenEndpoint, 'exchange', {
     grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
@@ -211,6 +226,100 @@ export async function delegatedToken(deps: DelegatedTokenDeps, request: Delegate
   if (delegated.size >= MAX_DELEGATED_PER_SESSION) delegated.clear();
   delegated.set(target, { token: result, until: expiresAt - EXPIRY_MARGIN_MS });
   return { ...result, scope: [...result.scope] };
+}
+
+/** What {@link personToken} needs: this app's own client at the team issuer, and no session store. */
+export type PersonTokenDeps = Omit<DelegatedTokenDeps, 'store'>;
+
+export interface PersonTokenRequest {
+  /**
+   * The person's bearer at THIS app's MCP endpoint, as the request carried it (the compact JWT,
+   * without `Bearer `). The issuer holds it to a resource registered to this app, to one client and
+   * to no `act`, so a bearer for another endpoint, or one that is already delegated, is refused.
+   */
+  bearer: string;
+  /** The target app's MCP resource, from this app's own register of what the person reaches. */
+  resource: string;
+  /** The target's permission keys to ask for. Absent asks for everything granted. */
+  scope?: readonly string[];
+}
+
+/**
+ * A token to call another app's MCP endpoint as the person (#3360, exchange C's MCP form): this
+ * app, authenticated as its own client, trades the person's live bearer at its own MCP endpoint
+ * for an access token whose `aud` is the target's resource, `sub` the person and `act` this app.
+ * The issuer answers only with its person exchange switched on and a grant from the target naming
+ * both `mcp` and `peer`.
+ *
+ * Nothing is kept: each call costs one exchange, and the token is the caller's to use for that
+ * call and drop. It lives at most 5 minutes and never past the bearer it came from. Fails as
+ * {@link delegatedToken} does, always at the `exchange` step; no error carries a token.
+ */
+export async function personToken(deps: PersonTokenDeps, request: PersonTokenRequest): Promise<DelegatedToken> {
+  const clock = clockOf(deps);
+  const tokenEndpoint = await tokenEndpointOf(deps.issuer);
+  const answer = await post(deps, tokenEndpoint, 'exchange', {
+    grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+    subject_token: request.bearer,
+    subject_token_type: TOKEN_TYPE.accessToken,
+    requested_token_type: TOKEN_TYPE.accessToken,
+    resource: request.resource,
+    ...(request.scope && request.scope.length > 0 ? { scope: request.scope.join(' ') } : {}),
+  });
+  if (!answer.ok) throw new DelegatedTokenError('refused', 'exchange', answer.code, `person token: the exchange was refused (${answer.code})`);
+  const body = answer.body;
+  const token = body['access_token'];
+  if (
+    typeof token !== 'string' ||
+    token.length === 0 ||
+    body['issued_token_type'] !== TOKEN_TYPE.accessToken ||
+    typeof body['token_type'] !== 'string' ||
+    body['token_type'].toLowerCase() !== 'bearer'
+  ) {
+    throw new DelegatedTokenError('unavailable', 'exchange', null, 'person token: the exchange answered without a bearer access token');
+  }
+  const granted = typeof body['scope'] === 'string' ? body['scope'] : (request.scope ?? []).join(' ');
+  const expiresIn = typeof body['expires_in'] === 'number' && body['expires_in'] > 0 ? body['expires_in'] : DELEGATED_TOKEN_MAX_LIFETIME_SECONDS;
+  return {
+    token,
+    scope: [...new Set(granted.split(' ').filter((k) => k.length > 0))],
+    expiresAt: new Date(clock() + Math.min(expiresIn, DELEGATED_TOKEN_MAX_LIFETIME_SECONDS) * 1000).toISOString(),
+  };
+}
+
+/** The signed-in person's own live token at this app, for {@link sessionToken}. */
+export interface SessionToken {
+  /** The session's `id_token`: issued by the app's issuer to the app's own client, for the person, with no `act`. */
+  token: string;
+  /** ISO 8601: its `exp`. */
+  expiresAt: string;
+}
+
+/**
+ * The person's own live token for the session `sid` (K-67): the `id_token` this app's client holds
+ * for them, kept or bought fresh with the session's refresh token, exactly as the first half of
+ * {@link delegatedToken} buys it, sharing its cache and its one refresh in flight. Nothing is
+ * exchanged: the token names this app's own client, so a verifier that holds a call to the app's own
+ * token (the router's person check, vertical-auth's bearer rule) admits it, and one that wants a
+ * delegation does not. Fails as `delegatedToken` does, always at the `refresh` step; an `id_token`
+ * that states no expiry is `unavailable`, since nothing would bound its use.
+ */
+export async function sessionToken(deps: DelegatedTokenDeps, request: { sid: string }): Promise<SessionToken> {
+  const clock = clockOf(deps);
+  const key = sessionKey(deps, request.sid);
+  const keptIdToken = (await keptSession(deps, key, request.sid))?.idToken;
+  if (keptIdToken && clock() < keptIdToken.until) {
+    return { token: keptIdToken.token, expiresAt: new Date(keptIdToken.until + EXPIRY_MARGIN_MS).toISOString() };
+  }
+  // A session that keeps no refresh token signs in again, whether or not the issuer answers now.
+  if (!(await deps.store.get(request.sid))) {
+    throw new DelegatedTokenError('reauth', 'refresh', null, 'session token: this session keeps no refresh token');
+  }
+  const fresh = await refreshedIdToken(deps, await tokenEndpointOf(deps.issuer), key, request.sid);
+  if (fresh.expiresAt === null) {
+    throw new DelegatedTokenError('unavailable', 'refresh', null, 'session token: the refreshed id_token states no expiry');
+  }
+  return { token: fresh.token, expiresAt: new Date(fresh.expiresAt).toISOString() };
 }
 
 interface FreshIdToken {
@@ -284,7 +393,7 @@ type Answer = { ok: true; body: Record<string, unknown> } | { ok: false; code: s
  * issuer's refusal; anything else that is not a 2xx JSON object is `unavailable`.
  */
 async function post(
-  deps: DelegatedTokenDeps,
+  deps: Pick<DelegatedTokenDeps, 'clientId' | 'clientSecret' | 'tokenEndpointAuth' | 'fetch'>,
   tokenEndpoint: string,
   step: 'refresh' | 'exchange',
   form: Record<string, string>,

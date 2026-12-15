@@ -62,11 +62,36 @@ describe('the reviewed surface (D-76)', () => {
     ]);
     expect(surfaceRefusal(report)).toBe(
       "the release's reviewed surface is not what its source emits (D-76). PERMISSIONS.md is not what the source emits, " +
-        'first at line 3: the revision has nothing there where re-emitting gives "- agent". Fix: in the vertical\'s directory run ' +
+        'first at line 3: the revision has nothing there where re-emitting gives "- agent". Fix: in the app\'s directory run ' +
         '`substrat surface`, which re-emits model.json, openapi.json and PERMISSIONS.md from the source with the ' +
-        '@substrat-run/model-emit the vertical pins. Commit the result and push again. PERMISSIONS.md is a human ' +
+        '@substrat-run/model-emit the app pins. Commit the result and push again. PERMISSIONS.md is a human ' +
         'checkpoint: read its diff before committing it.',
     );
+  });
+
+  it('passes a model.json in either spelling zod has for a union of plain types, and still names a real change', async () => {
+    const older = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+    const newer = { type: ['string', 'null'] };
+    const model = (note: object, more: object = {}) => ({
+      entities: { ticket: { table: 'desk_tickets', fields: { type: 'object', properties: { note, ...more } } } },
+    });
+    const file = (m: object) => `${JSON.stringify(m, null, 2)}\n`;
+    const judged = async (committed: string, source: object) => {
+      write(root, 'spec/model.ts', `export const model = ${JSON.stringify(source)};\n`);
+      await writeSurface(root);
+      write(root, 'model.json', committed);
+      return (await checkSurface(root)).verdicts[0];
+    };
+    expect(await judged(file(model(older)), model(newer))).toEqual({ file: 'model.json', status: 'clean' });
+    expect(await judged(file(model(newer)), model(older))).toEqual({ file: 'model.json', status: 'clean' });
+
+    // A field the file lacks is refused at its own line, not at the spelling above it.
+    const lacking = file(model(older, { size: { type: 'string' } }));
+    const refused = await judged(lacking, model(newer, { size: { type: 'number' } }));
+    expect(refused).toMatchObject({ status: 'differs', emitted: expect.stringContaining('"type": "number"') });
+    expect(lacking.split('\n')[refused!.line! - 1]).toBe(refused!.committed);
+    // Not a file the emitter wrote.
+    expect(await judged(JSON.stringify(model(older)), model(newer))).toMatchObject({ status: 'differs' });
   });
 
   it('refuses a file the source declares and the revision lacks, a file nothing emits, and a vertical pinning no renderer', async () => {
@@ -94,11 +119,11 @@ describe('the reviewed surface (D-76)', () => {
     });
     expect(surfaceRefusal(missing)).toBe(
       "the release's reviewed surface is not what its source emits (D-76). model.json is not in the revision, and spec/model.ts " +
-        'declares what it would describe: a missing file is a difference (D-76). PERMISSIONS.md cannot be judged: this vertical ' +
+        'declares what it would describe: a missing file is a difference (D-76). PERMISSIONS.md cannot be judged: this app ' +
         'pins no @substrat-run/model-emit, so nothing renders PERMISSIONS.md at a version it chose: the file cannot be held to ' +
-        "its source. Fix: in the vertical's " +
+        "its source. Fix: in the app's " +
         'directory first pin @substrat-run/model-emit ^0.14.0 or later as a devDependency and install; then run `substrat surface`, ' +
-        'which re-emits model.json, openapi.json and PERMISSIONS.md from the source with the @substrat-run/model-emit the vertical ' +
+        'which re-emits model.json, openapi.json and PERMISSIONS.md from the source with the @substrat-run/model-emit the app ' +
         'pins. Commit the result and push again. PERMISSIONS.md is a human checkpoint: read its diff before committing it.',
     );
 

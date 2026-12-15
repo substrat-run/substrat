@@ -73,6 +73,7 @@ import {
   assertAllowed,
   operationsFor,
   ulid,
+  type JobDeclarations,
   type ModuleRegistration,
   type OperationContext,
 } from '@substrat-run/kernel';
@@ -81,9 +82,13 @@ import { emitAssistantEvent, assistantEmitDeclarations } from './events.js';
 import { assistantOperations } from './operations.js';
 import { columnsOf, returns } from './seam.js';
 import {
+  APPROVED_CALL_HOLD_MS,
+  APPROVED_CALL_JOB,
   MAX_EVENT_BYTES,
   acquireRunInput,
   appendEventsInput,
+  approvedCallPayload,
+  claimApprovedInput,
   claimExecutionInput,
   createThreadInput,
   listThreadsInput,
@@ -96,7 +101,9 @@ import {
   type AcquireRunInput,
   type AppendEventsInput,
   type AppendedEvents,
+  type ClaimApprovedInput,
   type ClaimExecutionInput,
+  type ClaimedApproved,
   type CreateThreadInput,
   type EventsPage,
   type ListThreadsInput,
@@ -110,12 +117,15 @@ import {
   utf8Length,
 } from './shapes.js';
 
-export { MAX_EVENT_BYTES, MAX_MESSAGE_BYTES } from './shapes.js';
+export { APPROVED_CALL_HOLD_MS, APPROVED_CALL_JOB, MAX_EVENT_BYTES, MAX_MESSAGE_BYTES } from './shapes.js';
 export type {
   AcquireRunInput,
   AppendEventsInput,
   AppendedEvents,
+  ApprovedCallPayload,
+  ClaimApprovedInput,
   ClaimExecutionInput,
+  ClaimedApproved,
   CreateThreadInput,
   EventsPage,
   ListThreadsInput,
@@ -605,11 +615,12 @@ export async function resolveApproval(ctx: OperationContext, rawInput: ResolveAp
   if (call.state !== 'awaiting-approval' || !gate) {
     throw conflict('call_state', `tool call ${input.callId} is not waiting for approval (it is ${call.state})`);
   }
+  let request: ReturnType<typeof requestEvent> | undefined;
   if (input.approved) {
     if (expired(ctx, gate.expiresAt)) {
       throw conflict('approval_expired', `the approval request for ${input.callId} expired at ${gate.expiresAt}`);
     }
-    const request = requestEvent(ctx, row.id, gate.requestSeq, input.callId);
+    request = requestEvent(ctx, row.id, gate.requestSeq, input.callId);
     const expected = await digestOrRefuse(
       bindingOf(row, call.call_id, gate, { approver: String(ctx.principal), version: input.version, operation: gate.operation, input: request.input }),
     );
@@ -641,6 +652,17 @@ export async function resolveApproval(ctx: OperationContext, rawInput: ResolveAp
     entity: threadRef(row.id),
     payload: { threadId: row.id, callId: input.callId, tool: call.tool, approved: input.approved },
   });
+  if (request) {
+    // Track C: the approved call is a process, started by the person who approved it. It holds the
+    // entity the call's operation addresses until it has run, and runs that operation as them,
+    // re-checked (`process.ts`). Taking the hold checks the operation's key on that entity for
+    // them now, so approving a write they could not make is refused here, not at run time.
+    await ctx.jobs.start(APPROVED_CALL_JOB, {
+      instance: `${row.id}:${input.callId}`,
+      payload: { threadId: row.id, callId: input.callId },
+      holdFor: { operation: gate.operation, input: request.input },
+    });
+  }
   return { seq: event.id };
 }
 
@@ -912,6 +934,25 @@ export async function claimExecution(ctx: OperationContext, rawInput: ClaimExecu
   return { claimed: true };
 }
 
+/**
+ * `claimExecution` with what the call's request stored — its operation and the input the user
+ * approved — for a host that keeps no copy of its own: the approved call's process. Answers what to
+ * run. Every rule of `claimExecution` holds, the deployed version included: a call approved under
+ * another deploy runs nothing.
+ */
+export async function claimApproved(ctx: OperationContext, rawInput: ClaimApprovedInput): Promise<ClaimedApproved> {
+  const input = claimApprovedInput.parse(rawInput);
+  const row = openThreadRow(getThreadRow(ctx, input.threadId));
+  fence(ctx, row.id, input.runId);
+  const call = callRow(ctx, row.id, input.callId);
+  if (!call) throw substratError('not_found', `no tool call ${input.callId} on thread ${row.id}`);
+  const gate = gateOf(call);
+  if (!gate) throw conflict('call_state', `tool call ${input.callId} is not gated; there is nothing to claim`);
+  const request = requestEvent(ctx, row.id, gate.requestSeq, input.callId);
+  await claimExecution(ctx, { ...input, operation: gate.operation, input: request.input });
+  return { tool: call.tool, operation: gate.operation, input: request.input };
+}
+
 // ---------------------------------------------------------------------------
 // Default operation bindings — each starts with the permission check.
 // ---------------------------------------------------------------------------
@@ -989,9 +1030,31 @@ const claimExecutionOp: Handlers['assistant/claim-execution'] = async (ctx, inpu
   return claimExecution(ctx, input);
 };
 
+const claimApprovedOp: Handlers['assistant/claim-approved'] = async (ctx, input) => {
+  assertAllowed(await ctx.check(ASSISTANT_PERM.run));
+  return claimApproved(ctx, input);
+};
+
+/**
+ * The approved call's process (`resolveApproval` starts it; a host runs it with `assistantToolCallJob`
+ * from `@substrat-run/engine-assistant/process`). Started under `assistant:use` by the person who
+ * approved; its bookkeeping (the claim, the outcome, the lease) is the engine's system principal's,
+ * which is why the pass holds `assistant:run` — a key no person holds.
+ */
+export const assistantJobs: JobDeclarations = {
+  [APPROVED_CALL_JOB]: {
+    version: 1,
+    start: { permission: ASSISTANT_PERM.use },
+    payload: approvedCallPayload,
+    permissions: [ASSISTANT_PERM.run],
+    process: { holdMs: APPROVED_CALL_HOLD_MS },
+  },
+};
+
 export const assistantModule: ModuleRegistration = {
   manifest: assistantManifest,
   migrations: assistantMigrations,
+  jobs: assistantJobs,
   ...operationsFor(assistantOperations)({
     'assistant/create-thread': createThreadOp,
     'assistant/list-threads': listThreadsOp,
@@ -1005,5 +1068,6 @@ export const assistantModule: ModuleRegistration = {
     'assistant/release-run': releaseRunOp,
     'assistant/append-events': appendEventsOp,
     'assistant/claim-execution': claimExecutionOp,
+    'assistant/claim-approved': claimApprovedOp,
   }),
 };

@@ -44,6 +44,16 @@ const RELEASE = [
   ...['envelopeChecked', 'noModuleStateChecked', 'reservedOperationsChecked'].map((k) => `isolationReview.${k}.checked`),
   ...['envelopeVerifiedOutsideDriver', 'noOutboundAccess', 'separateScriptPerTenant'].map((k) => `isolationReview.${k}.met`),
 ] as const;
+/**
+ * An outside connector's release (#2614): the provider, the digest, the approval's id and the
+ * manifest's platform vocabulary (protocol major, roles, permission keys). Never a reason, the review's
+ * evidence, a repository, the hosts it declares, or the package name and version the uploader typed.
+ */
+const OUTSIDE_RELEASE = [
+  'provider', 'digest', 'approvalId', 'emergency', 'sourceReferences.commit',
+  'manifest.protocolMajor', 'manifest.roles', 'manifest.grants',
+  ...['egressLimitedToDeclaredHosts', 'credentialBehindRelay', 'resourceLimitsEnforced'].map((k) => `isolationReview.${k}.met`),
+] as const;
 /** A rollout or rollback of a store driver: never its detail text. */
 const ROLLOUT = [...DRIVER, 'actor', 'state', 'startedAt', 'endedAt', 'fromSha256', 'previousGoodSha256'] as const;
 
@@ -71,12 +81,20 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   reassertPeerSwitch: after(...SWITCH_PEER, 'inUnit'),
   restoreToPeer: after(...SWITCH_PEER),
   revokeFromPeer: after(...SWITCH_PEER),
-  setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId'),
+  setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId', 'contracts'),
   // D-83: an environment's app and its preview's scope; never its name, which a person typed.
   defineEnvironment: after('vertical', 'scopeId'),
   removeEnvironment: both(['vertical', 'scopeId'], []),
-  setEnvironmentServing: both(['ref', 'versionId'], ['vertical', 'scopeId', 'ref', 'versionId', 'acknowledged']),
+  setEnvironmentServing: both(['ref', 'versionId'], ['vertical', 'scopeId', 'ref', 'versionId', 'acknowledged', 'supersededMajor', 'forgotten']),
   setEnvironmentEffects: both(['effects'], ['vertical', 'scopeId', 'effects']),
+  // D-83 (#3530): the target app's slug and whether a recording is held; never the recording, which holds its data.
+  setEnvironmentPeerRecording: both(['recorded'], ['vertical', 'scopeId', 'target', 'recorded']),
+  // D-83 (#3530): the target app's slug and whether a pairing is held; never the pair's name, which a person typed.
+  setEnvironmentPeerPair: both(['paired'], ['vertical', 'scopeId', 'target', 'paired']),
+  // D-93 Q3: the provider's slug and whether a recording is held; never the recording.
+  setEnvironmentConnectorRecording: both(['recorded'], ['vertical', 'scopeId', 'provider', 'recorded']),
+  // D-83 (#3530): the declared key, whether a value is held and whether as a secret; never the value, which a person typed.
+  setEnvironmentSetting: both(['set', 'secret'], ['vertical', 'scopeId', 'key', 'set', 'secret']),
   // Capabilities (#1672): never the label a sharer typed. The secret and its hash are never written.
   mintCapability: after(...PHASE, 'mode', 'principal', 'expiresAt', 'maxUses', 'capabilityId'),
   revokeCapability: both(
@@ -90,6 +108,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   createTenant: after('id', 'status', 'createdAt', 'deletingAt', 'provisionedByTenant'),
   setTenantStatus: STATUS,
   setTenantName: NONE,
+  // D-88: the hold's lapse instant and how many tenants it covers; the payer is the row's subject.
+  setServingHold: both(['until'], ['until', 'tenants']),
   reapTenant: STATUS,
   // Scopes: never the scope's name or slug.
   provisionScope: after('kind', 'vertical', 'storageShape', 'jurisdiction', 'forkedFrom', 'forkedAt', 'expiresAt'),
@@ -100,6 +120,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   unarchiveScope: STATUS,
   reapScope: both(['status'], ['status', 'backupRef']),
   setScopeExpiresAt: both(['expiresAt'], ['expiresAt']),
+  // K-67: an issuer is a hostname and a client id is the issuer's, so the lake keeps neither.
+  recordScopeSignIn: NONE,
   setScopeServingRef: both(['servingRef'], ['servingRef', 'acknowledged']),
   bindScopeVersion: both(
     ['servingRef', 'version', 'versionId'],
@@ -119,6 +141,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     'sourceScopeId', 'tables', 'capturedAt', 'moduleObjects.carried', 'storeErasureIncomplete', 'storeErasuresReplayed', 'storeErasureSourceUnknown',
   ),
   rewindScope: after('bookmark', 'force', 'delegated'),
+  rewindDirectoryObject: after('object', 'bookmark', 'at', 'force'),
+  restoreDirectoryObject: after('object', 'key', 'force'),
   deleteSnapshot: after('forkedFrom', 'forkedAt', 'expiresAt', 'kind'),
   provisionTenantStore: after('binding', 'kind', 'ref'),
   provisionBlobStore: after('binding', 'kind', 'ref'),
@@ -150,6 +174,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   requestPublish: after('slug'),
   admitVersion: both(['admission'], ['admission']),
   rejectVersion: both(['admission'], ['admission']),
+  setVersionRetirement: both(['retiresAt'], ['versionId', 'retiresAt']),
   promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged']),
   setVerticalServing: both(['ref', 'versionId'], ['vertical', 'ref', 'versionId']),
   setVerticalListed: both(['listed'], ['listed']),
@@ -158,6 +183,9 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setVerticalEmailSender: both(['emailSender'], ['emailSender']),
   setVerticalTraceSampling: both(['serving', 'previews'], ['serving', 'previews']),
   recordMigrationsExtracted: after('vertical', 'versionId', 'digest'),
+  // D-94: never the login's issuer or subject, which name a person's account at an issuer.
+  admitStudioBuilder: after('vertical', 'versionId'),
+  confirmStudioInstall: after('vertical', 'versionId', 'installScopeId', 'reviewDigest'),
   recordWireAuth: after(
     'vertical', 'deploymentRef', 'versionId', 'record.envelope', 'record.state', 'record.audience', 'record.routerKids',
     'record.platformKids', 'record.withheld', 'record.walkHold.at', 'record.walkHold.bindings', 'record.walkHold.more',
@@ -173,6 +201,10 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   rollOutStoreDriver: after(...ROLLOUT),
   rollBackStoreDriver: after(...ROLLOUT),
   rebuildStoreDriver: after('driver', 'outcome', 'uploaded', 'walked', 'deployFinished'),
+  // Outside connector releases.
+  uploadOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
+  approveOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
+  revokeOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
   uploadStoreKindRelease: NONE,
   rollOutStoreKind: NONE,
   rollBackStoreKind: NONE,
@@ -250,7 +282,7 @@ const FILTER: LakeKeep = [
   'operation', 'code', 'fingerprint', 'unit', 'finding', 'dataset', 'table', 'entityType', 'entityTypes', 'entityId', 'eventId',
   'invocationId', 'consumer', 'subjectId', 'subjects', 'type', 'groupBy', 'reach', 'active', 'latest', 'includeRevoked',
   'entity', 'permission', 'source', 'attribution', 'position', 'moduleIds',
-  'outstandingOnly', 'ownerScopeId', 'countOnly', 'referenceInText', 'withheldPersonal', 'withheldReason', 'drained',
+  'outstandingOnly', 'ownerScopeId', 'provisionedByTenant', 'countOnly', 'referenceInText', 'withheldPersonal', 'withheldReason', 'drained',
   'drainedBefore', 'since', 'until', 'after', 'limit', 'offset', 'order', 'operations', 'paged', 'byReference',
 ];
 
@@ -261,9 +293,12 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   bindingImpact: FILTER,
   brokerDeadLetters: FILTER,
   brokerQueue: FILTER,
+  contractBindingTargets: FILTER,
+  contractBindingsTo: FILTER,
   deadLetters: FILTER,
   directoryLakeBackfill: FILTER,
   directoryLakeCapture: FILTER,
+  directoryLakeCensus: FILTER,
   directoryOutbox: FILTER,
   dueDependentErasures: FILTER,
   entityHistory: FILTER,
@@ -315,6 +350,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listOpsFailures: FILTER,
   listOrgs: FILTER,
   listRefusals: FILTER,
+  listRegistryTenants: FILTER,
   listRequestDays: FILTER,
   listRequestMeterDays: FILTER,
   listRequestRollupDays: FILTER,
@@ -341,6 +377,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listVerticals: FILTER,
   listWireAuth: FILTER,
   liveStoreDriverApproval: FILTER,
+  // D-83 (#3530): its params are the app and the declared keys opened; the lake keeps the method, actor and count alone.
+  openEnvironmentSecrets: FILTER,
   openSubjectPayloads: FILTER,
   operationSeries: FILTER,
   peerBinding: FILTER,
@@ -351,6 +389,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   // The SQL staff ran against a scope: a literal in it is recorded verbatim, so none of it ships.
   queryScope: [],
   readExportedEvents: FILTER,
+  readHostnameClaim: FILTER,
   readMeters: FILTER,
   readScopeTable: FILTER,
   readSubject: FILTER,

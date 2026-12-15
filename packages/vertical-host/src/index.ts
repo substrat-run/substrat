@@ -39,6 +39,8 @@ import {
   type AppliedMigration,
   type SwitchedOff,
   type UndrainedEvents,
+  undrainedReadOf,
+  UNDRAINED_MAX_OFFSET,
   pruneInputOf,
   type ScopeRoleHolder,
   type SubjectRedactionCounts,
@@ -76,6 +78,8 @@ import {
   instant,
   entitlementGrant,
   projectedConnectionGrant,
+  contractBindingTo,
+  contractBindingsApplied,
   projectedConnectionKey,
   projectedIdentityLink,
   ownerSeat,
@@ -147,6 +151,10 @@ import {
   scopeDumpObject,
   errorCodeOf,
   PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_HOLD_HEADER,
+  PEER_CALL_HOLD_QUERY,
+  PEER_CALL_ONE_OWNER,
+  PEER_CALL_OWNER_HEADER,
   TRACEPARENT_HEADER,
   type ScopeId,
   type TenantId,
@@ -174,6 +182,7 @@ import {
   type OwnerTransferRecord,
   type OwnerTransferResult,
   type PlatformRequestEntry,
+  type PlatformRequestPage,
   type PlatformRequestFilter,
   type PlatformRequestId,
   type PlatformRequestStatus,
@@ -263,7 +272,13 @@ import {
   type RelayEnvelope,
   personErasure,
   personErasureRequest,
+  personLogins,
+  personLoginsRequest,
+  PERSON_LOGINS_MAX,
   type PersonErasure,
+  STORE_PROOF_CONFIRM_PATH,
+  storeProofConfirmBody,
+  PLATFORM_CALLED_CONTRACTS,
 } from '@substrat-run/contracts';
 
 /**
@@ -320,6 +335,10 @@ export interface VerticalScopeHost {
     scopeType?: string;
     /** #2995: the scope's parent, when the platform provisions it as a child; fixed once, absent keeps the one held. */
     parentScopeId?: ScopeId;
+    /** App contracts step 5b: the directory's live contract bindings to this scope. The host writes
+     *  their bound markers, tombstones every other, and seats each bound contract's offered keys.
+     *  Absent leaves the markers as they are. A host built before it ignores the field and answers none. */
+    contractBindings?: readonly z.infer<typeof contractBindingTo>[];
   }): Promise<void | {
     /** #2993 part 3: the type the scope holds, when the call named one. A host built before it answers none. */
     scopeType?: string;
@@ -337,6 +356,8 @@ export interface VerticalScopeHost {
     /** #2430: delivered connection grants not seated because they name a key reserved to a system
      *  principal here, reported rather than failing the provision. A host built before it seats them. */
     skippedConnectionGrants?: { connectionId: string; permission: string }[];
+    /** App contracts step 5b: with `contractBindings`, the markers written new and tombstoned. */
+    contractBindings?: { bound: number; unbound: number };
   }>;
   /**
    * #2263: the ownerless reconcile — seat what this deployment's code declares (schedule grants,
@@ -358,7 +379,18 @@ export interface VerticalScopeHost {
     /** #3721: the tenant's entitlements, refreshed only where the scope already enforces them.
      *  A host built before it ignores the field and leaves them as they were. */
     entitlements?: EntitlementGrant[];
-  }): Promise<void | { switchedOff?: SwitchedOff[]; skippedConnectionGrants?: { connectionId: string; permission: string }[] }>;
+    /** App contracts step 5b: as on `provisionScopeLocal`. */
+    contractBindings?: readonly z.infer<typeof contractBindingTo>[];
+    /** D-83: a named environment's sealing keys, in place of what the scope holds. Passed for an
+     *  environment alone; a host built before it ignores the field and answers no `sealingKeys`. */
+    connectionKeys?: ProjectedConnectionKey[];
+  }): Promise<void | {
+    switchedOff?: SwitchedOff[];
+    skippedConnectionGrants?: { connectionId: string; permission: string }[];
+    contractBindings?: { bound: number; unbound: number };
+    /** D-83: how many of `connectionKeys` the scope now holds. */
+    sealingKeys?: number;
+  }>;
   /** `opts.switchedOff` (#1742): as on `provisionScopeLocal`, applied in the restore's own event.
    *  `opts.sourceScopeId` (#1869): the scope the dump was captured from, whose grants move, and
    *  `opts.exact`: the platform exported the dump itself, so the re-point never falls back. */
@@ -449,6 +481,14 @@ export interface VerticalScopeHost {
    * before the read and moves unjudged, as it does one without the route.
    */
   roleStateLocal?(tenantId: TenantId, scopeId: ScopeId): Promise<RoleState>;
+  /**
+   * B5 (owner decision 2026-12-08): whether a store call's proof is one the scope's door spent for that
+   * binding and operation, inside its minute, confirmed once; throws the door's `store_proof_refused`
+   * otherwise. The router asks it before it signs a store call.
+   * Optional: a host without it answers the route 501, which that router counts as a scope it cannot
+   * ask, and refuses the call.
+   */
+  storeProofConfirmLocal?(scopeId: ScopeId, input: { proof: string; binding: string; operation: string }): Promise<void>;
   exportScopeLocal(scopeId: ScopeId): Promise<ScopeDumpTable[]>;
   /** #2450: one page of the stamped export, for a scope too large to cross in one call. Optional,
    *  like `exportScopeStampedLocal`: the route answers 501 without it, and the platform then
@@ -507,7 +547,7 @@ export interface VerticalScopeHost {
    * The read's optional `skipped` says what it stepped over because it would not decode
    * (#1636).
    */
-  undrainedEventsLocal(scopeId: ScopeId, limit: number): Promise<UndrainedEvents>;
+  undrainedEventsLocal(scopeId: ScopeId, limit: number, offset?: number): Promise<UndrainedEvents>;
   markEventsDrainedLocal(scopeId: ScopeId, eventIds: readonly string[], drainedAt: string): Promise<number>;
   /** Reopen rows stamped before an instant so they ship again (#1334) — the stamp's inverse. */
   redrainEventsLocal(scopeId: ScopeId, drainedBefore: string): Promise<number>;
@@ -542,6 +582,11 @@ export interface VerticalScopeHost {
    * built before it satisfies this interface without it, and the route answers 501.
    */
   scopeObjectIdLocal?(scopeId: ScopeId): string | Promise<string>;
+  /**
+   * The id of the scope's object in the supervisor's class (#3466), where this deployment runs both
+   * scope classes, or null where it runs one. A scope served from either is billed for both.
+   */
+  supervisedScopeObjectIdLocal?(scopeId: ScopeId): string | null;
   /**
    * One orphan-attachment pass over a scope this deployment holds (#2314). OPTIONAL for the reason
    * `databaseSizeLocal` is: a host built before it satisfies this interface without it, and the
@@ -609,6 +654,10 @@ export interface VerticalScopeHost {
   /** The far end of the operator's revoke (#1686): the record as it stood before, or null. */
   revokeCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<CapabilityRecord | null>;
   listPlatformRequests(tenantId: TenantId, scopeId: ScopeId): Promise<PlatformRequestEntry[]>;
+  /** #4183: one bounded page of the same read; what the control plane's drain asks for. */
+  listPlatformRequestPage(tenantId: TenantId, scopeId: ScopeId, after: string | null): Promise<PlatformRequestPage>;
+  /** One pending intent by id, or null: what the control plane's connect doors read. */
+  getPendingPlatformRequest(tenantId: TenantId, scopeId: ScopeId, id: string): Promise<PlatformRequestEntry | null>;
   listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -696,6 +745,14 @@ export interface VerticalScopeHost {
    */
   connectorRevokeLocal?(connectionId: ConnectionId, scopeId: ScopeId, permission: PermissionKey): Promise<boolean>;
   /**
+   * The far end of the streamed upload's guard (RFC wire-signing §3.6, Q5): take an attachment the
+   * connection landed back out, record and bytes, under the same gate a removal takes (the target's
+   * write key, or its `removePermission`), checked against the connection's delivered tuple. The
+   * removed record, or null for an id this scope does not know. Optional so a host built before it
+   * still satisfies this interface; `/internal/connector-attachment-discard` then answers 501.
+   */
+  connectorAttachmentRemoveLocal?(connectionId: ConnectionId, tenantId: TenantId, scopeId: ScopeId, attachmentId: string): Promise<unknown | null>;
+  /**
    * The far end of the schedule kill switch (#1666): move one module's switch in the
    * scope's own storage. OPTIONAL for the reason `redrainCountLocal` is — a host built
    * before it satisfies this interface without it — and the route answers 501, which the
@@ -762,6 +819,25 @@ export interface VerticalScopeHost {
     signedPeer?: SignedRelayProof,
   ): Promise<unknown>;
   /**
+   * D-90: whether this deployment declares `operation` a query, or undefined for one it does not
+   * bind. OPTIONAL: a host built before it cannot say, and its calls are answered as they were.
+   */
+  servesQuery?(operation: string): boolean | undefined;
+  /**
+   * D-94: the far end of a contract the PLATFORM calls (`PLATFORM_CALLED_CONTRACTS`, today
+   * `@substrat/studio.builder@1`): one operation, run as the system principal of the module that
+   * offers the contract, with the keys that offer seated. OPTIONAL like the rest: a host built
+   * before it answers 501, which the control plane reports as "redeploy".
+   */
+  answerPlatformContractLocal?(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    contract: string,
+    operation: string,
+    input?: unknown,
+    options?: InvokeOptions,
+  ): Promise<unknown>;
+  /**
    * A person's stub (#3161): what a peer call made FOR a person runs through, once
    * `PlatformSurfaceDeps.delegatedPeer` admitted them, with the token's scope as the ceiling.
    */
@@ -805,6 +881,18 @@ export interface VerticalScopeHost {
    */
   scopeRoleRefusal?(scopeId: ScopeId, roleKey: string, door: 'person' | 'platform'): Promise<string | null>;
   revokeScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
+  /**
+   * #3962: the role the owner of `scopeId` is seated in: its scope type's declared `ownerRole`, or
+   * `fallback` (`ownerRoleKey`). The hand-over seats and revokes this one, the role provisioning
+   * seated. Optional: a host without it predates owner roles per type, and seats `ownerRoleKey`.
+   */
+  ownerRoleOf?(scopeId: ScopeId, fallback: string): Promise<string>;
+  /**
+   * #2993: whether `roleKey` exists on `scopeId`'s type — true on a host that declares no types. A
+   * vertical's service accounts are seated only in the roles it has. Optional: a host without it seats
+   * every service role, as it did before scope types.
+   */
+  scopeTypeHasRole?(scopeId: ScopeId, roleKey: string): Promise<boolean>;
   /** Does `principal` hold a role the scope can expand? The hand-over's check on `to` (#1665). */
   hasScopeRoleLocal?(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<boolean>;
   /**
@@ -890,6 +978,9 @@ const denialQuery = (c: { req: { query: (k: string) => string | undefined } }): 
     groupBy: c.req.query('groupBy'),
   });
 
+/** The most contract bindings one delivery carries: one per install that may call this scope. */
+const PEER_BINDINGS_WIRE_MAX = 1000;
+
 /** `/internal/provision` body. `slug`/`name` ride along so `onProvision` can register a site (M2). */
 const provisionBody = z.object({
   tenantId: tenantIdOf,
@@ -920,6 +1011,11 @@ const provisionBody = z.object({
    * which names the scope that asked, not a link.
    */
   childOf: scopeIdOf.optional(),
+  /**
+   * App contracts step 5b: the directory's live contract bindings to this scope. Absent leaves its
+   * bound markers as they are; an empty list tombstones every one.
+   */
+  contractBindings: z.array(contractBindingTo).max(PEER_BINDINGS_WIRE_MAX).optional(),
 });
 /** The parsed provision body handed to `onProvision`. */
 export type ProvisionBody = z.infer<typeof provisionBody>;
@@ -963,15 +1059,28 @@ const reconcileBody = z.object({
    */
   entityGrants: z.array(entityGrantShape).optional(),
   /**
+   * App contracts step 5b: the directory's live contract bindings to this scope. Absent leaves its
+   * bound markers as they are; an empty list tombstones every one.
+   */
+  contractBindings: z.array(contractBindingTo).max(PEER_BINDINGS_WIRE_MAX).optional(),
+  /**
    * #2263: the caller accepts the OWNERLESS reconcile when the vertical keeps no owner of record
    * (no `resolveOwner` at all): the declared tuples seated, the recorded-off positions
    * re-applied, the entitlements refreshed where the scope already enforces them (#3721), and
    * nothing else (`seatScopeLocal`). Answered with `owner: null` and no
    * retirement or bound-shape report, which the platform's receipt reads as not finished. A caller
    * that needs the projection itself (an entitlements delivery) omits it and keeps the 501. A
-   * vertical that keeps an owner of record and finds none for the scope answers 409 either way.
+   * vertical that keeps an owner of record and finds none for the scope answers 409 either way,
+   * unless the scope is an environment's (`environment`).
    */
   ownerless: z.literal('seat').optional(),
+  /**
+   * D-83: the platform read this scope as a named environment's, given connections of its own. Beside
+   * production, such a scope runs on a script whose owner record nobody wrote, so with `ownerless` a
+   * record that is missing is no refusal here: the scope is seated ownerless, with its own connection's
+   * sealing keys, and no owner is invented. Never sent for an install, whose missing record stays a 409.
+   */
+  environment: z.literal(true).optional(),
 });
 
 /**
@@ -1011,6 +1120,12 @@ const boundShapesAnswer = (types: string[] | undefined) => {
  * reserved to a system principal, parsed on the way OUT like the others and left out when empty, so
  * the platform reads the report where it reads the rest of the answer.
  */
+/** App contracts step 5b: how many bound markers the host wrote and tombstoned, when it said. */
+const contractBindingsAnswer = (applied: { bound: number; unbound: number } | undefined) => {
+  const parsed = applied ? contractBindingsApplied.safeParse(applied) : undefined;
+  return parsed?.success ? { contractBindings: parsed.data } : {};
+};
+
 const skippedConnectionGrantsAnswer = (skipped: { connectionId: string; permission: string }[] | undefined) => {
   const parsed = skipped?.length ? z.array(z.object({ connectionId: z.string().min(1), permission: z.string().min(1) })).safeParse(skipped) : undefined;
   return parsed?.success ? { skippedConnectionGrants: parsed.data } : {};
@@ -1375,18 +1490,47 @@ const lifecycleBody = z.object({
  * nothing else. The body names no principal, session or capability, and one that tries is
  * refused. The only way a peer call runs as a person is `onBehalf` (#3161): a delegated token
  * the caller obtained at the issuer, which THIS app verifies itself (`delegatedPeer`) — its
- * audience must be this app and its actor the app this one takes its people from. Nothing in the
+ * audience must be this app and its actor an app this one takes such calls from. Nothing in the
  * body is believed for identity; a token that does not verify runs nothing.
  */
 const verticalInvokeBody = z
   .object({
-    caller: verticalCaller,
+    // `asks` is not read from here: a caller's own `asks` is dropped, and the body's below is the one.
+    caller: verticalCaller.omit({ asks: true }),
+    /**
+     * D-96 (#3436): the router reached this install only as the one whose call the caller is serving,
+     * so the caller asks the person contract's questions and nothing else. A field of the strict body
+     * rather than of `caller`, so a door from before it refuses the call whole instead of judging it
+     * by `peers`.
+     */
+    asks: z.literal('person').optional(),
     tenantId: tenantIdOf,
     scopeId: scopeIdOf,
     operation: z.string().min(1),
     input: z.unknown().optional(),
     idempotencyKey: z.string().min(1).optional(),
     onBehalf: peerOnBehalf.optional(),
+  })
+  .strict();
+
+/** What a synchronous call to an operation that is no query is told (D-90): both remedies, the caller's and this app's. */
+const peerCommandRefused = (operation: string): string =>
+  `'${operation}' is not declared a query, and a synchronous call from another app may only read. Nothing ran. ` +
+  `Queue the request instead (ctx.requestPlatform with a 'peer-invoke' intent), or declare \`query: true\` on the operation if it only reads.`;
+
+/**
+ * `/internal/platform-contract` body (D-94) — one operation of a contract the platform itself calls,
+ * named by the member the control plane resolved from this deployment's model. STRICT, as the peer
+ * body is: it names no principal, and the answer runs as the offering module's system principal.
+ */
+const platformContractBody = z
+  .object({
+    tenantId: tenantIdOf,
+    scopeId: scopeIdOf,
+    contract: z.string().min(1),
+    member: z.string().min(1),
+    operation: z.string().min(1),
+    input: z.unknown().optional(),
   })
   .strict();
 
@@ -1429,6 +1573,14 @@ const connectorGrantBody = z.object({
 /** `/internal/connector-revoke` body (#2732) — the delivery half of `revokeFromConnection`. */
 const connectorRevokeBody = connectorGrantBody.omit({ expiresAt: true });
 
+/** `/internal/connector-attachment-discard`: the attachment a streamed upload landed, named as the connection that landed it. */
+const connectorAttachmentDiscardBody = z.object({
+  connectionId: connectionIdOf,
+  tenantId: tenantIdOf,
+  scopeId: scopeIdOf,
+  attachmentId: z.string().min(1).max(255),
+});
+
 /**
  * K-74: this deployment's delivery broker for one tenant, as the platform's doors reach it: the
  * relay's door (#3469), and the dead letter's (#3474: read, resend, discard, which
@@ -1467,7 +1619,10 @@ export interface PlatformSurfaceDeps<Env> {
   hostFor: (env: Env) => VerticalScopeHost;
   /** The vertical's own role definitions — re-projected after BOTH provision and restore. */
   roles: RoleDefinition[];
-  /** The role the installing owner is granted, at scope level (`hr-admin`, `admin`, …). */
+  /**
+   * The role the installing owner is granted, at scope level (`hr-admin`, `admin`, …). A scope type
+   * that declares its own `ownerRole` (#3962) seats that one instead, at provisioning and hand-over.
+   */
   ownerRoleKey: string;
 
   /**
@@ -1562,6 +1717,13 @@ export interface PlatformSurfaceDeps<Env> {
    */
   erasePerson?: (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, principal: PrincipalId) => Promise<PersonErasure>;
   /**
+   * K-67: the logins (`sub`s) the app's identity directory binds to a person in one scope, at most
+   * `limit`, read and never removed, at `/internal/people/logins`. An erasure turns each into the
+   * store actor the router signed for it. `workerDoor` supplies it. Omit ⇒ that route answers 501,
+   * and an erasure that needs it names the person's sign-ins itself.
+   */
+  loginsOf?: (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, principal: PrincipalId, limit: number) => Promise<string[]>;
+  /**
    * Vertical-specific delete-scope side effect — e.g. drop the scope from a deployment
    * sweep roster (#461) so its alarm never wakes a reaped scope. Runs after the host has
    * wiped the scope's storage. The tenant is supplied by current control planes;
@@ -1577,12 +1739,13 @@ export interface PlatformSurfaceDeps<Env> {
   /**
    * K-74 (#3469): this deployment's delivery broker for a tenant, which takes what another app's
    * broker relays here through the router (`/internal/broker-relay`). Omitted, or answering null,
-   * the door answers 404, which the router reads as `no-broker`: the sender settles it and the
-   * existing path still carries the message. No vertical passes one yet.
+   * the doors reach the platform's broker the upload supplies (`SUBSTRAT_DELIVERY_BROKER`). With
+   * neither, the relay door answers 404, which the router reads as `no-broker`: the sender settles
+   * it and the existing path still carries the message. No vertical passes one yet.
    *
-   * #3639 (D-83): `environment` names a named environment's broker for the dead-letter doors; absent
-   * is production's, which is the only one the relay door reaches (edges per environment are #3530
-   * step 5).
+   * #3639 (D-83): `environment` names a named environment's broker, for the dead-letter doors and for
+   * a relay between two environments' brokers (#3530), which the router carries only while switched
+   * to; absent is production's.
    */
   deliveryBroker?: (env: Env, tenantId: string, environment?: string) => DeploymentBroker | null;
 
@@ -1602,15 +1765,17 @@ export interface PlatformSurfaceDeps<Env> {
   peerClient?: (env: Env, node: { tenantId: TenantId; scopeId: ScopeId }) => Promise<PeerClientAnswer>;
   /**
    * Who a peer call carrying `onBehalf` is made for (#3161): the token verified by this app, and
-   * the person it names admitted as their own sign-in would be. `workerDoor`'s `platform`
-   * supplies it when the worker names `people`. Omit ⇒ every such call is refused (403): this
-   * app takes no calls for a person. The caller is the platform's, never the body's.
+   * the person it names admitted as their own sign-in would be, or found bound here by an app that
+   * owns its people (D-96). `workerDoor`'s `platform` supplies it when the worker names `people` or
+   * `delegations`. Omit ⇒ every such call is refused (403): this app takes no calls for a person.
+   * The caller is the platform's, never the body's, and so is `facts`.
    */
   delegatedPeer?: (
     env: Env,
     node: { tenantId: TenantId; scopeId: ScopeId },
     caller: VerticalCaller,
     token: string,
+    facts?: DelegatedPeerFacts,
   ) => Promise<DelegatedPeerAnswer>;
 
   /**
@@ -1622,12 +1787,25 @@ export interface PlatformSurfaceDeps<Env> {
 }
 
 /**
+ * What the router says about a call for a person beside it, read off its request (D-96). `oneOwner`:
+ * the registry says one owner holds the calling app and this one (`PEER_CALL_OWNER_HEADER`), so an
+ * app that owns its people may let the call write. Absent from a router from before: the call reads.
+ */
+export interface DelegatedPeerFacts {
+  oneOwner?: true;
+}
+
+/**
  * `PlatformSurfaceDeps.delegatedPeer`'s answer: the person, the keys the token delegates (a
  * ceiling over what they hold, never a grant), and the app acting for them — or why not.
+ * `readOnly` holds the call to reads (D-96). `not-delegated`: no delegation of an app that owns its
+ * people names the caller on the `peer` channel. `caller-conflict`: the platform cannot tell which
+ * instance of the caller to ask for its client.
  */
 export type DelegatedPeerAnswer =
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string }
-  | { admitted: false; reason: DelegatedRefusal };
+  /** `roles` (D-96): this app's roles the person holds for this one call, as the calling install answered. Seated nowhere. */
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[] }
+  | { admitted: false; reason: DelegatedRefusal | 'not-delegated' | 'caller-conflict' };
 
 /** What a refused call for a person is told, whatever the reason: the reason is the operator's. */
 const ON_BEHALF_REFUSED = 'this call for a person was refused';
@@ -1745,7 +1923,7 @@ export function mountPlatformSurface<Env extends object>(
     // names that scope as the one holding them.
     if (roleRefusal) {
       throw new HTTPException(409, {
-        message: `scope ${body.scopeId}: the vertical's roles cannot be defined here: ${roleRefusal}.${loadedFromScopeNote(body.scopeId, body.sourceScopeId)} Nothing was restored.`,
+        message: `scope ${body.scopeId}: the app's roles cannot be defined here: ${roleRefusal}.${loadedFromScopeNote(body.scopeId, body.sourceScopeId)} Nothing was restored.`,
       });
     }
     const result = await host.restoreScopeLocal(body.scopeId, body.tables, {
@@ -1858,7 +2036,7 @@ export function mountPlatformSurface<Env extends object>(
     // pages are already in the scope, not in hand, so the set is judged alone here. #2531: the load
     // judges it again in its own transaction, on the seats the staged rows bring, and projects it.
     const roleRefusal = (await host.roleSetRefusalLocal?.(body.scopeId, deps.roles)) ?? null;
-    if (roleRefusal) throw new HTTPException(409, { message: `scope ${body.scopeId}: the vertical's roles cannot be defined here: ${roleRefusal}. Nothing was restored.` });
+    if (roleRefusal) throw new HTTPException(409, { message: `scope ${body.scopeId}: the app's roles cannot be defined here: ${roleRefusal}. Nothing was restored.` });
     const result = await host.restoreStagedScopeLocal(body.scopeId, body.stageId, {
       switchedOff: body.switchedOff,
       tenantHeld: body.tenantHeld,
@@ -2135,15 +2313,19 @@ export function mountPlatformSurface<Env extends object>(
   // survive `c.json`. Opt-in by the CALLER, so a platform that predates it still gets the
   // array it parses, and a platform that asks a vertical predating it gets the array too
   // and reads it as "nothing said".
+  //
+  // `offset` (#4479) starts the read further in, for a drain stepping past a batch the lake refused;
+  // the answer echoes it, which is how the platform tells this deployment from one that predates it.
   app.get('/internal/undrained-events', async (c) => {
     const events = await deps
       .hostFor(c.env)
       .undrainedEventsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         z.coerce.number().int().min(1).max(1000).default(200).parse(c.req.query('limit') ?? undefined),
+        z.coerce.number().int().min(0).max(UNDRAINED_MAX_OFFSET).default(0).parse(c.req.query('offset') ?? undefined),
       );
     if (c.req.query('withSkipped') !== '1') return c.json(events);
-    return c.json({ events: [...events], ...(events.skipped ? { skipped: events.skipped } : {}) });
+    return c.json(undrainedReadOf(events));
   });
   app.post('/internal/mark-drained', async (c) => {
     const body = markDrainedBody.parse(await c.req.json());
@@ -2204,6 +2386,19 @@ export function mountPlatformSurface<Env extends object>(
   app.get('/internal/migrations', async (c) =>
     c.json(await deps.hostFor(c.env).appliedMigrationsLocal(scopeIdOf.parse(c.req.query('scopeId')))),
   );
+
+  // B5 (owner decision 2026-12-08): the router's ask whether a store call's proof was spent by this
+  // scope's door, before it signs the call to the store. Behind the platform secret, as every route
+  // here; the router signs it as its own call. A refused proof is the host's 403.
+  app.post(STORE_PROOF_CONFIRM_PATH, async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.storeProofConfirmLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot confirm a store proof (B5): its scope host predates storeProofConfirmLocal — upgrade the adapter beside vertical-host and redeploy it');
+    }
+    const body = storeProofConfirmBody.parse(await c.req.json());
+    await host.storeProofConfirmLocal(body.scopeId, { proof: body.proof, binding: body.binding, operation: body.operation });
+    return c.json({ confirmed: true });
+  });
 
   // #2446: the roles this scope stores for the tenant and the role keys seated there — what this
   // deployment's reconcile judges a role set against. A promote reads it to judge the incoming
@@ -2273,7 +2468,8 @@ export function mountPlatformSurface<Env extends object>(
     if (!host.scopeObjectIdLocal) {
       return refuseStatus(c, 501, "this deployment cannot name a scope's object (#3316). Redeploy it");
     }
-    return c.json({ objectId: await host.scopeObjectIdLocal(scope) });
+    const supervisedObjectId = host.supervisedScopeObjectIdLocal?.(scope) ?? null;
+    return c.json({ objectId: await host.scopeObjectIdLocal(scope), ...(supervisedObjectId !== null ? { supervisedObjectId } : {}) });
   });
 
   // #2501: what one scope's attachment rows sum to, for the storage gauge. Metadata only, like the
@@ -2389,9 +2585,22 @@ export function mountPlatformSurface<Env extends object>(
   // their rows in one scope and answers what it removed, for the erasure's receipt. Safe to repeat.
   app.post('/internal/people/erase', async (c) => {
     const body = personErasureRequest.parse(await c.req.json());
-    if (!deps.erasePerson) return refuseStatus(c, 501, 'this vertical takes no people from another app');
+    if (!deps.erasePerson) return refuseStatus(c, 501, 'this app takes no people from another app');
     const removed = await deps.erasePerson(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }, principalIdOf.parse(body.principal));
     return c.json(personErasure.parse(removed));
+  });
+
+  // K-67: the logins a person signs in with in one scope, for an erasure to find the store actor the
+  // router signed for each. Read, never removed. More than an erasure can name is refused, never cut
+  // short: a list missing one would leave that login's sessions in a store.
+  app.post('/internal/people/logins', async (c) => {
+    const body = personLoginsRequest.parse(await c.req.json());
+    if (!deps.loginsOf) return refuseStatus(c, 501, 'this app keeps no identity directory the platform can read');
+    const subs = await deps.loginsOf(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }, principalIdOf.parse(body.principal), PERSON_LOGINS_MAX + 1);
+    if (subs.length > PERSON_LOGINS_MAX) {
+      return refuseStatus(c, 409, `the person signs in with more than ${PERSON_LOGINS_MAX} logins in this scope, more than one erasure finds`);
+    }
+    return c.json(personLogins.parse({ subs }));
   });
 
   app.post('/internal/redact-subject', async (c) => {
@@ -2525,6 +2734,21 @@ export function mountPlatformSurface<Env extends object>(
   app.get('/internal/platform-requests', async (c) => {
     const t = tenantIdOf.parse(c.req.query('tenantId'));
     const s = scopeIdOf.parse(c.req.query('scopeId'));
+    // #4183: a drain that pages asks for one page (`page=1`, then `after` the page's `next`) and is
+    // answered `{ requests, next, pending }`. Without `page` the whole list, as a deployment from
+    // before pages answers it, so a control plane from before still drains this one.
+    if (c.req.query('page') !== undefined) {
+      const after = c.req.query('after');
+      return c.json(await deps.hostFor(c.env).listPlatformRequestPage(t, s, after === undefined || after === '' ? null : after));
+    }
+    // A caller after one request (`id`) is answered the list with that request alone, or empty: the
+    // same shape as the whole list, so a control plane that asks this of a deployment from before,
+    // which ignores `id`, still finds it in the whole list it is answered.
+    const id = c.req.query('id');
+    if (id !== undefined) {
+      const one = await deps.hostFor(c.env).getPendingPlatformRequest(t, s, id);
+      return c.json(one ? [one] : []);
+    }
     return c.json(await deps.hostFor(c.env).listPlatformRequests(t, s));
   });
 
@@ -2649,6 +2873,21 @@ export function mountPlatformSurface<Env extends object>(
       },
     );
     return c.json(record as Record<string, unknown>, 201);
+  });
+
+  // The streamed upload's guard (RFC wire-signing §3.6, Q5): the envelope on the stream route binds its
+  // size and metadata but not its bytes, so the platform hashes what it sent and compares it with the
+  // record the route answered. On a mismatch it asks this route to take that attachment back out, as
+  // the same connection, through the gate a removal takes. A deployment built before this answers a
+  // route miss, and the platform can then only alert.
+  app.post('/internal/connector-attachment-discard', async (c) => {
+    const body = connectorAttachmentDiscardBody.parse(await c.req.json());
+    const host = deps.hostFor(c.env);
+    if (!host.connectorAttachmentRemoveLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot discard a connector attachment — redeploy it');
+    }
+    const removed = await host.connectorAttachmentRemoveLocal(body.connectionId, body.tenantId, body.scopeId, body.attachmentId);
+    return c.json({ removed: removed !== null });
   });
 
   // The bytes leg, OUTBOUND (#711): the platform runs this vertical's signing
@@ -2806,6 +3045,19 @@ export function mountPlatformSurface<Env extends object>(
     return c.json(await host.peerGrantsStatusLocal(scopeId));
   });
 
+  // The deployment's broker for a tenant: the one `deliveryBroker` names, else the one the upload
+  // supplies as `SUBSTRAT_DELIVERY_BROKER` (A5, #3471), reached as the comparison door reaches it.
+  // #3639 (D-83): of the environment named, production's when none is.
+  const brokerFor = (env: Env, tenantId: string, environment?: string): DeploymentBroker | null => {
+    const given = environment === undefined ? deps.deliveryBroker?.(env, tenantId) : deps.deliveryBroker?.(env, tenantId, environment);
+    if (given) return given;
+    const e = env as Record<string, unknown>;
+    const ns = e[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
+    if (!ns || typeof ns.idFromName !== 'function') return null;
+    const appName = typeof e.SUBSTRAT_VERTICAL === 'string' ? e.SUBSTRAT_VERTICAL : 'vertical';
+    return ns.get(ns.idFromName(brokerName(tenantId, appName, environment))) as DeploymentBroker;
+  };
+
   // The peer door's far end (#1706). The platform — the router, at the hop a calling
   // deployment cannot forge — identified the caller and resolved THIS scope as the instance
   // of this vertical in the caller's tenant; it reaches here behind the platform secret like
@@ -2867,7 +3119,10 @@ export function mountPlatformSurface<Env extends object>(
       console.warn(JSON.stringify({ host: 'broker-relay-signed-caller-refused', tenantId: envelope.tenantId, caller: envelope.caller.app }));
       throw substratError('forbidden', SIGNED_CALLER_REFUSED);
     }
-    const broker = deps.deliveryBroker?.(c.env, envelope.tenantId) ?? null;
+    // D-83 (#3530): a relay between two environments' brokers names the receiving environment, whose
+    // broker takes it; none names production's, as before.
+    const environment = envelope.target.environment;
+    const broker = brokerFor(c.env, envelope.tenantId, environment);
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
     return externalJson(c, relayAnswer.parse(await broker.acceptRelayed(envelope)));
   });
@@ -2877,19 +3132,6 @@ export function mountPlatformSurface<Env extends object>(
   // in `content`; without it, the message's body and the receiver's error text are left behind here,
   // so they never leave this script. 404 with no broker, as the relay door; 501 for one built before.
   // The broker is the deployment's own (`deliveryBroker`) or the platform's the upload supplies.
-  // The deployment's broker for a tenant: the one `deliveryBroker` names, else the one the upload
-  // supplies as `SUBSTRAT_DELIVERY_BROKER` (A5, #3471), reached as the comparison door reaches it.
-  // #3639 (D-83): of the environment named, production's when none is.
-  const brokerFor = (env: Env, tenantId: string, environment?: string): DeploymentBroker | null => {
-    const given = environment === undefined ? deps.deliveryBroker?.(env, tenantId) : deps.deliveryBroker?.(env, tenantId, environment);
-    if (given) return given;
-    const e = env as Record<string, unknown>;
-    const ns = e[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
-    if (!ns || typeof ns.idFromName !== 'function') return null;
-    const appName = typeof e.SUBSTRAT_VERTICAL === 'string' ? e.SUBSTRAT_VERTICAL : 'vertical';
-    return ns.get(ns.idFromName(brokerName(tenantId, appName, environment))) as DeploymentBroker;
-  };
-
   app.post(BROKER_DEAD_LETTERS_PATH, async (c) => {
     const body = brokerDeadLettersRequest.parse(await c.req.json());
     const broker = brokerFor(c.env, body.tenantId, body.environment);
@@ -2963,10 +3205,35 @@ export function mountPlatformSurface<Env extends object>(
     const body = brokerDeadLetterActionRequest.parse(await c.req.json());
     const broker = brokerFor(c.env, body.tenantId, body.environment);
     if (!broker) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
-    const move = broker[verb];
-    if (!move) return refuseStatus(c, 501, `this deployment's broker cannot ${verb} a dead letter (#3474) — redeploy it. Nothing was moved.`);
-    return externalJson(c, { moved: await move.call(broker, body.messageId, body.receiver) });
+    if (!broker[verb]) return refuseStatus(c, 501, `this deployment's broker cannot ${verb} a dead letter (#3474) — redeploy it. Nothing was moved.`);
+    // Called on the broker itself: a hosted one is an RPC stub, where `.call` on a method names a remote method `call`.
+    return externalJson(c, { moved: await broker[verb](body.messageId, body.receiver) });
   }
+
+  // D-94: the platform asks this app a question of a contract only the platform calls. The gate
+  // above admitted the platform secret; the contract must be one the platform calls, and the host
+  // runs the operation as the module that offers it. The answer is the operation's output, parsed by
+  // the caller against the contract, never believed here.
+  app.post('/internal/platform-contract', async (c) => {
+    const body = platformContractBody.parse(await c.req.json());
+    if (!PLATFORM_CALLED_CONTRACTS.includes(body.contract)) {
+      return refuseStatus(c, 403, `${body.contract} is not a contract the platform calls`);
+    }
+    const host = deps.hostFor(c.env);
+    if (!host.answerPlatformContractLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot answer a platform contract (D-94) — redeploy it');
+    }
+    const invocationId = requestIdOf(c);
+    const result = await host.answerPlatformContractLocal(
+      body.tenantId,
+      body.scopeId,
+      body.contract,
+      body.operation,
+      externalInput(body.input),
+      invocationId !== undefined ? { invocationId } : {},
+    );
+    return externalJson(c, { result: result ?? null });
+  });
 
   app.post('/internal/vertical-invoke', async (c) => {
     // #3466 (broker RFC §6.2): with the switch on, the door also hands the router's two wire headers
@@ -2998,6 +3265,13 @@ export function mountPlatformSurface<Env extends object>(
       console.warn(JSON.stringify({ host: 'peer-signed-caller-refused', ...node, caller: body.caller.vertical, mismatch }));
       throw substratError('forbidden', SIGNED_CALLER_REFUSED);
     }
+    // D-96 (#3436): a person question is the dependent's own, asked as itself. A call for a person
+    // reaches this install only through a binding, so the two together are never admitted, not even
+    // to the client this app signs in with.
+    if (body.asks === 'person' && body.onBehalf !== undefined) {
+      throw substratError('forbidden', 'a question about a person is asked as the app, never for a person (D-96)');
+    }
+    const caller: VerticalCaller = body.asks === 'person' ? { ...body.caller, asks: 'person' } : body.caller;
     if (body.operation === PEER_CLIENT_OPERATION) {
       const answer = deps.peerClient ? peerClientAnswer.parse(await deps.peerClient(c.env, node)) : { clientId: null };
       return externalJson(c, { result: answer });
@@ -3006,6 +3280,9 @@ export function mountPlatformSurface<Env extends object>(
     if (onBehalf === undefined && !host.verticalInvokeLocal) {
       return refuseStatus(c, 501, 'this deployment cannot take peer calls (#1706) — redeploy it');
     }
+    // D-90: a synchronous call made as the calling app reads. Judged inside the `try` below, so the
+    // refusal is on the call's line under its operation.
+    const heldToQueries = onBehalf === undefined && c.req.header(PEER_CALL_HOLD_HEADER) === PEER_CALL_HOLD_QUERY;
     // #2192: the call runs under this request's own id, so its events are stamped, and is
     // written as one line naming the calling request. The tenant is the body's, which the gate
     // above admitted behind the platform secret; the parent is the caller's claim, passed on by
@@ -3025,11 +3302,16 @@ export function mountPlatformSurface<Env extends object>(
         onLogLines: (count) => (logLines = count),
       };
       let result: unknown;
+      if (heldToQueries && host.servesQuery?.(body.operation) === false) {
+        throw substratError('forbidden', peerCommandRefused(body.operation));
+      }
       if (onBehalf === undefined) {
-        result = await host.verticalInvokeLocal!(body.caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
+        result = await host.verticalInvokeLocal!(caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
       } else {
         if (!deps.delegatedPeer) throw substratError('forbidden', 'this app does not take calls for a person');
-        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token);
+        // D-96: the router's word, on the request it built; only `one` is a fact, anything else none.
+        const oneOwner = c.req.header(PEER_CALL_OWNER_HEADER) === PEER_CALL_ONE_OWNER;
+        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token, oneOwner ? { oneOwner: true } : {});
         if (!admitted.admitted) {
           // The reason is for the operator, on this line; the caller learns only that it was refused.
           console.warn(JSON.stringify({ host: 'peer-on-behalf-refused', ...node, caller: body.caller.vertical, reason: admitted.reason }));
@@ -3043,8 +3325,18 @@ export function mountPlatformSurface<Env extends object>(
         // `via`: the calling vertical must also pass this scope's peer admission (declared in
         // `peers`, switched on), so the operator's peer switch stops calls made for people too.
         const stub = await host.getScope(admitted.principal, body.tenantId, body.scopeId, {
-          delegation: { actor: admitted.actor, scope: admitted.scope, via: body.caller },
+          delegation: {
+            actor: admitted.actor,
+            scope: admitted.scope,
+            via: body.caller,
+            ...(admitted.readOnly ? { readOnly: true as const } : {}),
+            ...(admitted.roles !== undefined && admitted.roles.length > 0 ? { roles: admitted.roles } : {}),
+          },
         });
+        // A host older than the field would run the call with no such hold (D-96).
+        if (admitted.readOnly && stub.readOnly !== true) {
+          throw substratError('unavailable', 'this deployment cannot hold a call for a person to reads (D-96) — redeploy it');
+        }
         principalKind = stub.subjectKind ?? principalKind;
         result = await stub.invoke(body.operation, externalInput(body.input), options);
       }
@@ -3111,7 +3403,7 @@ export function mountPlatformSurface<Env extends object>(
     const body = exportedEventsBody.parse(await c.req.json());
     const host = deps.hostFor(c.env);
     if (!host.exportedEventsLocal) {
-      return refuseStatus(c, 501, 'this deployment cannot export events to other verticals (#1705) — redeploy it');
+      return refuseStatus(c, 501, 'this deployment cannot export events to other apps (#1705) — redeploy it');
     }
     return externalJson(c, await host.exportedEventsLocal(body.tenantId, body.scopeId, body.input));
   });
@@ -3120,7 +3412,7 @@ export function mountPlatformSurface<Env extends object>(
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
     const host = deps.hostFor(c.env);
     if (!host.importStateLocal) {
-      return refuseStatus(c, 501, 'this deployment cannot import events from other verticals (#1705) — redeploy it');
+      return refuseStatus(c, 501, 'this deployment cannot import events from other apps (#1705) — redeploy it');
     }
     return c.json(await host.importStateLocal(tenantId, scopeId));
   });
@@ -3128,7 +3420,7 @@ export function mountPlatformSurface<Env extends object>(
     const body = importEventsBody.parse(await c.req.json());
     const host = deps.hostFor(c.env);
     if (!host.importEventsLocal) {
-      return refuseStatus(c, 501, 'this deployment cannot import events from other verticals (#1705) — redeploy it');
+      return refuseStatus(c, 501, 'this deployment cannot import events from other apps (#1705) — redeploy it');
     }
     return c.json(await host.importEventsLocal(body.tenantId, body.scopeId, body.batch));
   });
@@ -3195,7 +3487,7 @@ export function mountPlatformSurface<Env extends object>(
     const body = provisionBody.parse(await c.req.json());
     // #3202: with no hook, nothing here can reserve the seat for an address, so refuse before any write.
     if (body.ownerEmail !== undefined && !deps.onProvision) {
-      throw new HTTPException(501, { message: 'this vertical keeps no owner seat to reserve for an address' });
+      throw new HTTPException(501, { message: 'this app keeps no owner seat to reserve for an address' });
     }
     // The owner the seat (and its lockout repair) is for: the vertical's owner of record once it
     // has one (#1665). The platform re-sends the principal it minted at install on every re-run,
@@ -3222,6 +3514,7 @@ export function mountPlatformSurface<Env extends object>(
       switchFences: body.switchFences,
       ...(body.scopeType === undefined ? {} : { scopeType: body.scopeType }),
       ...(body.childOf === undefined ? {} : { parentScopeId: body.childOf }),
+      ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
     });
     const hooked = await deps.onProvision?.(c.env, body);
     // #3202: a manager provisioned this tenant for one person's address, and only the hook can say
@@ -3230,7 +3523,7 @@ export function mountPlatformSurface<Env extends object>(
     const ownerAddressReserved = body.ownerEmail !== undefined && hooked?.ownerAddressReserved === true;
     if (body.ownerEmail !== undefined && !ownerAddressReserved) {
       throw new HTTPException(501, {
-        message: `this vertical did not reserve scope ${body.scopeId}'s owner seat for the requested address — its onProvision hook must pass ownerEmail on`,
+        message: `this app did not reserve scope ${body.scopeId}'s owner seat for the requested address — its onProvision hook must pass ownerEmail on`,
       });
     }
     // #1902: onto the platform-supplied sweeper's roster, so the scope's schedules run. Last, so
@@ -3250,6 +3543,7 @@ export function mountPlatformSurface<Env extends object>(
         ...(body.childOf !== undefined && provisioned?.parentScopeId ? { childOf: provisioned.parentScopeId } : {}),
         ...switchedOffAnswer(provisioned?.switchedOff),
         ...skippedConnectionGrantsAnswer(provisioned?.skippedConnectionGrants),
+        ...contractBindingsAnswer(provisioned?.contractBindings),
       },
       201,
     );
@@ -3264,17 +3558,19 @@ export function mountPlatformSurface<Env extends object>(
   // revoked stays revoked — except the owner's seat on a scope no one else can act in.
   app.post('/internal/reconcile', async (c) => {
     const body = reconcileBody.parse(await c.req.json());
-    if (!deps.resolveOwner) {
+    const owner = deps.resolveOwner ? await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }) : null;
+    if (!owner) {
       // #2263: a vertical that keeps NO owner of record can never have a full reconcile, so a caller
       // that accepts it gets the ownerless one — what this version declares, seated — rather than
       // nothing at all, which left every scope provisioned before a declaration without it for
       // good. `owner: null` says no owner was re-sourced, so no lockout was repaired.
       //
-      // Only here. A vertical that keeps one and found none for this scope (an unclaimed seat, say)
-      // stays the 409 below: it is owed the FULL reconcile once the record exists, and a seat
-      // answered as a success would let the platform record the version as reconciled.
+      // A vertical that keeps one and found none for an INSTALL (an unclaimed seat, say) stays the 409
+      // below: it is owed the FULL reconcile once the record exists, and a seat answered as a success
+      // would let the platform record the version as reconciled. D-83: a named environment's scope is
+      // not owed one. Its script never ran the install that writes the record, so it is seated too.
       const host = deps.hostFor(c.env);
-      if (body.ownerless === 'seat' && host.seatScopeLocal) {
+      if (body.ownerless === 'seat' && (!deps.resolveOwner || body.environment) && host.seatScopeLocal) {
         const seated = await host.seatScopeLocal({
           tenantId: body.tenantId,
           scopeId: body.scopeId,
@@ -3286,6 +3582,9 @@ export function mountPlatformSurface<Env extends object>(
           switchFences: body.switchFences,
           // #3721: a key granted after provision reaches the scope here, or nowhere.
           ...(body.entitlements ? { entitlements: body.entitlements } : {}),
+          ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
+          // D-83: what the environment's own connection seals with. An install's keys stay as they are.
+          ...(body.environment && body.connectionKeys ? { connectionKeys: body.connectionKeys } : {}),
         });
         await platformSweeperOf(c.env)?.noteScope(body.tenantId, body.scopeId);
         return c.json({
@@ -3294,12 +3593,11 @@ export function mountPlatformSurface<Env extends object>(
           owner: null,
           ...switchedOffAnswer(seated?.switchedOff),
           ...skippedConnectionGrantsAnswer(seated?.skippedConnectionGrants),
+          ...contractBindingsAnswer(seated?.contractBindings),
+          ...(seated?.sealingKeys === undefined ? {} : { sealingKeys: seated.sealingKeys }),
         });
       }
-      throw new HTTPException(501, { message: 'this vertical keeps no owner-of-record to reconcile from' });
-    }
-    const owner = await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId });
-    if (!owner) {
+      if (!deps.resolveOwner) throw new HTTPException(501, { message: 'this app keeps no owner-of-record to reconcile from' });
       throw new HTTPException(409, {
         message: `no owner of record for scope ${body.scopeId} — cannot reconcile; re-run the full install`,
       });
@@ -3322,6 +3620,7 @@ export function mountPlatformSurface<Env extends object>(
       switchFences: body.switchFences,
       // #2071: from the platform's body — the reviewed registry — never from this vertical's code.
       entityGrants: body.entityGrants,
+      ...(body.contractBindings === undefined ? {} : { contractBindings: body.contractBindings }),
     });
     /**
      * The VERTICAL's half of a provision runs here too — and it did not, which made this
@@ -3364,6 +3663,7 @@ export function mountPlatformSurface<Env extends object>(
       ...boundShapesAnswer(reconciled?.boundShapeTypes),
       // #2430: and any delivered connection grant it did not seat, naming a reserved key.
       ...skippedConnectionGrantsAnswer(reconciled?.skippedConnectionGrants),
+      ...contractBindingsAnswer(reconciled?.contractBindings),
     });
   });
 
@@ -3372,7 +3672,7 @@ export function mountPlatformSurface<Env extends object>(
   // issuer choice arrives. Idempotent upserts; keyed by scope.
   app.post('/internal/configure', async (c) => {
     if (!deps.onConfigure) {
-      throw new HTTPException(501, { message: 'this vertical stores no per-instance config' });
+      throw new HTTPException(501, { message: 'this app stores no per-instance config' });
     }
     const body = configureBody.parse(await c.req.json());
     await deps.onConfigure(c.env, body);
@@ -3381,7 +3681,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/preview-config', async (c) => {
     if (!deps.onReadPreviewConfig) {
-      throw new HTTPException(501, { message: 'this vertical cannot read settings for a preview' });
+      throw new HTTPException(501, { message: 'this app cannot read settings for a preview' });
     }
     const body = readPreviewConfigBody.parse(await c.req.json());
     const values = await deps.onReadPreviewConfig(c.env, body);
@@ -3399,7 +3699,7 @@ export function mountPlatformSurface<Env extends object>(
   // — a hook returning the wrong shape is a 400 here, never a half-rendered seat upstream.
   app.get('/internal/owner-seat', async (c) => {
     if (!deps.ownerSeat) {
-      throw new HTTPException(501, { message: 'this vertical keeps no owner seat' });
+      throw new HTTPException(501, { message: 'this app keeps no owner seat' });
     }
     const ref = {
       tenantId: tenantIdOf.parse(c.req.query('tenantId')),
@@ -3410,7 +3710,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/owner-claim', async (c) => {
     if (!deps.mintOwnerClaim) {
-      throw new HTTPException(501, { message: 'this vertical keeps no owner seat' });
+      throw new HTTPException(501, { message: 'this app keeps no owner seat' });
     }
     const body = ownerClaimBody.parse(await c.req.json());
     const link = await deps.mintOwnerClaim(
@@ -3460,7 +3760,7 @@ export function mountPlatformSurface<Env extends object>(
     if (body.abandon) {
       const roles = deps.hostFor(c.env);
       if (!deps.abandonOwnerTransfer || !roles.hasScopeRoleLocal) {
-        throw new HTTPException(501, { message: 'this vertical cannot abandon a hand-over' });
+        throw new HTTPException(501, { message: 'this app cannot abandon a hand-over' });
       }
       const toHoldsRole = await roles.hasScopeRoleLocal(body.tenantId, body.scopeId, body.to);
       const closed = ownerTransferAbandon.parse(await deps.abandonOwnerTransfer(c.env, ref, { ...pair, toHoldsRole }));
@@ -3484,7 +3784,7 @@ export function mountPlatformSurface<Env extends object>(
       return c.json(abandoned);
     }
     if (!deps.transferOwner || !deps.completeOwnerTransfer) {
-      throw new HTTPException(501, { message: 'this vertical keeps no owner seat' });
+      throw new HTTPException(501, { message: 'this app keeps no owner seat' });
     }
     const served = deps.hostFor(c.env);
     if (!served.assignScopeRole || !served.revokeScopeRole || !served.hasScopeRoleLocal) {
@@ -3511,7 +3811,9 @@ export function mountPlatformSurface<Env extends object>(
     // writes nothing and the owner of record stays who it was. A 409, the status the platform audits
     // as "refused, nothing written". When the record already names `to` (a finished hand-over's
     // repeat, or a resend of an open one), the record's own answer decides first, below.
-    const seatRefusal = await host.scopeRoleRefusal(body.scopeId, deps.ownerRoleKey, 'person');
+    // #3962: the role this scope's type seats its owner in, which is what provisioning seated.
+    const ownerRoleKey = host.ownerRoleOf ? await host.ownerRoleOf(body.scopeId, deps.ownerRoleKey) : deps.ownerRoleKey;
+    const seatRefusal = await host.scopeRoleRefusal(body.scopeId, ownerRoleKey, 'person');
     const recorded = seatRefusal && deps.resolveOwner ? await deps.resolveOwner(c.env, ref) : null;
     if (seatRefusal && recorded !== body.to) {
       throw new HTTPException(409, { message: `scope ${body.scopeId}: the owner role cannot be handed to a person: ${seatRefusal}. Nothing was moved.` });
@@ -3539,8 +3841,14 @@ export function mountPlatformSurface<Env extends object>(
         `It cannot be abandoned while ${body.to} still holds a role here; take that role back first to abandon it.`;
       throw new HTTPException(record.outcome === 'already' ? 409 : 500, { message });
     }
-    await host.assignScopeRole(body.scopeId, body.to, deps.ownerRoleKey, 'person');
-    const fromRevoked = await host.revokeScopeRole(body.scopeId, body.from, deps.ownerRoleKey);
+    await host.assignScopeRole(body.scopeId, body.to, ownerRoleKey, 'person');
+    // #3962: a scope provisioned before its type named an owner role seated its owner in the app's
+    // one owner role, and a reconcile only adds the type's beside it. So the hand-over takes back
+    // both: the outgoing owner keeps neither. A revoke of a seat `from` does not hold is a no-op.
+    const revokedTypeRole = await host.revokeScopeRole(body.scopeId, body.from, ownerRoleKey);
+    const revokedAppRole =
+      ownerRoleKey !== deps.ownerRoleKey ? await host.revokeScopeRole(body.scopeId, body.from, deps.ownerRoleKey) : false;
+    const fromRevoked = revokedTypeRole || revokedAppRole;
     if (!(await deps.completeOwnerTransfer(c.env, ref, pair))) {
       // Seated and revoked, but the hand-over was no longer the open one to close: it was
       // abandoned (or closed) while this ran. Not a success to report quietly, and not a 409
@@ -3577,7 +3885,7 @@ export function mountPlatformSurface<Env extends object>(
   /** The hook, the host's member verbs and the vertical's directory every member route needs, or a 501. */
   const memberSurface = (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }) => {
     const members = deps.members;
-    if (!members) throw new HTTPException(501, { message: 'this vertical declares no member roles' });
+    if (!members) throw new HTTPException(501, { message: 'this app declares no member roles' });
     const host = deps.hostFor(env);
     const verbs: (keyof MemberVerbs)[] = [
       'assignScopeRoleBounded', 'listScopeRoleHolders', 'changeScopeRoleBounded', 'revokeScopeRolesBounded', 'revokeScopeRole',
@@ -3622,7 +3930,7 @@ export function mountPlatformSurface<Env extends object>(
     const foreign = held.filter((r) => !surface.members.roles.includes(r));
     if (foreign.length > 0) {
       throw new HTTPException(409, {
-        message: `${body.principal} holds ${foreign.join(', ')}, which this vertical does not let the dashboard manage`,
+        message: `${body.principal} holds ${foreign.join(', ')}, which this app does not let the dashboard manage`,
       });
     }
     return held;
@@ -3685,7 +3993,7 @@ export function mountPlatformSurface<Env extends object>(
     const body = memberInviteBody.parse(await c.req.json());
     const surface = memberSurface(c.env, body);
     if (!surface.members.roles.includes(body.roleKey)) {
-      throw new HTTPException(400, { message: `'${body.roleKey}' is not a role this vertical lets a person be invited at` });
+      throw new HTTPException(400, { message: `'${body.roleKey}' is not a role this app lets a person be invited at` });
     }
     const minted = await surface.members.mint(
       {
@@ -3707,7 +4015,7 @@ export function mountPlatformSurface<Env extends object>(
     const body = memberRoleBody.parse(await c.req.json());
     const surface = memberSurface(c.env, body);
     if (!surface.members.roles.includes(body.to)) {
-      throw new HTTPException(400, { message: `'${body.to}' is not a role this vertical lets the dashboard assign` });
+      throw new HTTPException(400, { message: `'${body.to}' is not a role this app lets the dashboard assign` });
     }
     const [, invite] = await Promise.all([
       manageableRoles(surface, body),
@@ -3812,11 +4120,14 @@ export function mountPlatformSurface<Env extends object>(
 }
 
 export * from './operations-routes.js';
+export { READS_VERSION, type MountReadsOptions, type ReadsAnswer } from './reads-route.js';
 // #3691: the event contract the reference offers beside the HTTP one.
 export { eventContractOf, type EventContractModule } from './api-docs.js';
 export { requestConnectUrl, ConnectUrlRequestError } from './connect-url.js';
 // K-58 step 6 (#3374): the platform's page for a consent round the operation asked for by writing.
 export { connectRequestUrl } from '@substrat-run/contracts';
+// #3374 (b), #3476: and the platform's form for a pasted credential, the write-only door.
+export { connectCredentialUrl } from '@substrat-run/contracts';
 export type { ConnectUrlRequest } from './connect-url.js';
 export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';
@@ -3840,6 +4151,8 @@ export type {
 export * from './mcp.js';
 // #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.
 export * from './mcp-search.js';
+// #3360 decision 3: the master's `apps_search` and `apps_call`, over the internal MCP line.
+export * from './mcp-apps.js';
 export { externalInput, externalJson, externalResult } from './wire.js';
 export * from './public-surface.js';
 // #1672: the link-share exchange — a capability's secret traded for an HttpOnly session.

@@ -29,14 +29,14 @@ permissions: [
 ],
 ```
 
-A vertical built from its model reserves a key of its own the same way, in
+An app built from its model reserves a key of its own the same way, in
 `manifestOperations`: `{ 'list:reap': { description: 'Reap abandoned lists', holder: 'system' } }`
 in place of the plain description.
 
 Such a key is never given to a person. `lint:permissions` refuses it in any role a person
 can hold and in any entity grant shape. It may appear only in a schedule's or a peer's
-`permissions`, or in a role declared `holder: 'system'`. A vertical that composes the
-engine inherits the reservation with the manifest, and the permission snapshot marks the key
+`permissions`, or in a role declared `holder: 'system'`. An app that composes the
+published module inherits the reservation with the manifest, and the permission snapshot marks the key
 so that removing `holder: 'system'` shows in the reviewed diff. Leave `holder` out and the
 key may be held by anyone it is granted to, which is what every key meant before the field.
 
@@ -56,7 +56,7 @@ the key rows from those declarations and refuses a registry that disagrees about
 descriptions, declaring modules or `holder` marks. A CLI too old to send `modules` remains
 accepted without this consistency check; its registry is still checked by the older row rules.
 This check compares two claims shipped by the same builder. The next step of #2446 will verify
-known engine manifests against a platform catalog; third-party modules remain author-asserted.
+known published module manifests against a platform catalog; third-party modules remain author-asserted.
 
 At runtime, a host reads the reservations off the modules it registers and the modules its
 `permissions` lists, and refuses at these doors:
@@ -109,7 +109,7 @@ Roles a host defines and seats itself are held to the same rule:
   refuse every role a module-less host is given. Push is where your whole surface is judged. A
   key reserved only through a schedule's `permissions`, which no system-held role holds, is
   therefore not caught on a host that does not register its module; the control plane checking
-  the registry's marks against the engines it knows is #2446.
+  the registry's marks against the published modules it knows is #2446.
 - **A release that makes a person's role system-held while people hold it passes push**, because
   push cannot see who holds a role, **and its promote is refused.** When a release declares a
   system-held role, promoting it to prod first asks every scope the promote would move onto it for
@@ -144,8 +144,8 @@ Roles a host defines and seats itself are held to the same rule:
   its host principal holds a seat: no seat can be told to be a system principal's. A reconcile is
   refused on every pass until you take that seat back, reconcile, and seat it again. A restore of
   such a dump is refused (409, nothing restored), and since a seat inside a dump cannot be taken
-  back first, the only way is a new role key. No vertical in this repository uses a system-held
-  role. A row like this was never a system-held role at all if the vertical's roles predate
+  back first, the only way is a new role key. No app in this repository uses a system-held
+  role. A row like this was never a system-held role at all if the app's roles predate
   `holder`: a role its own provision hook seats a host principal in is stored exactly like a
   person's, and the platform does not tell the two apart. The refusal says so, and offers taking
   the seat back or a new key.
@@ -179,7 +179,7 @@ On Cloudflare, where the control plane projects permissions into its scopes, a s
 import also lands with the directory's **current** permission state. As its last step, inside the
 load's own transaction, it writes what a fan-out sends: the tenant's roles, its tenant-level grants
 and memberships (connection grants included), its entitlements and identity links, and the
-vertical's connection keys. Anything the directory has revoked since the backup was taken stays
+app's connection keys. Anything the directory has revoked since the backup was taken stays
 revoked, without waiting for the next fan-out. The scope's own seats are the dump's, and nothing
 revokes them. The role set is judged there, against the seats the dump has just brought, so the
 roles that land are the roles that were judged. A refusal leaves every row of the scope as it was.
@@ -234,7 +234,7 @@ Not covered yet:
   seat rule still holds);
 - on Cloudflare, a scope archived straight from provisioning whose record shows no migration
   applied is not read (reading would create its storage), so a definition that scope could decide
-  is refused, naming it. The migration count is not proof the scope was never used: a vertical
+  is refused, naming it. The migration count is not proof the scope was never used: an app
   with no migrations of its own records none and can still hold a seat there. While it is the
   tenant's only scope, every role definition is refused until you unarchive or reap it (both work;
   a reap needs no hostname). No product path reaches this today;
@@ -244,9 +244,9 @@ Not covered yet:
   refuses it at delivery and skips it at every re-seat, but it stays listed until revoked;
 - grants and shape bindings recorded before these checks existed, or before the key was
   reserved, and what reaches a person through them later (such as an org membership or a
-  binding link), including what an older build of your vertical seats again after a rollback.
+  binding link), including what an older build of your app seats again after a rollback.
 
-Push and the lint hold what a vertical declares there.
+Push and the lint hold what an app declares there.
 
 Those modules have to be the ones the lint and the push read, which are your permission
 entry's `modules`. Give the host the same `permissions` and it refuses to register a module
@@ -332,8 +332,8 @@ connector (an external provider acting through a connection) can hold a capabili
 without pretending to be a person: `host.admin.grantToConnection(...)`, and a check's
 subject is polymorphic (`{ kind: 'principal' | 'connection' | 'system', id }`). A
 connection is keyed `(tenant, vertical, provider)`, so granting it one permission reaches
-only that tenant's scopes running that vertical — the blast radius of a leaked provider
-token is one permission on one vertical's data, readable in a diff. A key reserved to a
+only that tenant's scopes running that app — the blast radius of a leaked provider
+token is one permission on one app's data, readable in a diff. A key reserved to a
 system principal is never granted to a connection, and `lint:connector-grants` refuses a
 connector whose standing grants name one.
 
@@ -420,7 +420,7 @@ derivation algebra**:
    grant there, or at the node, by a role or a scope-level grant.
 4. **Org/group membership** — grants to an organization reach its members.
 
-No negation, no configurable rewrite rules. Verticals never see or author tuples — roles
+No negation, no configurable rewrite rules. Apps never see or author tuples — roles
 and grants remain the only authored surface.
 
 **Where tuples live — a scope reads only its own state.** Scope and entity tuples (rules 2
@@ -438,7 +438,7 @@ Cost moves from the read path (every request) to the write path (rare role/grant
 the correct direction for a read-heavy multi-tenant system, and what makes a scope genuinely
 isolated: it can run as its own Cloudflare Worker with *no* control-plane binding at all. (For
 the earlier per-request model and why it was replaced — scaling, isolation, and the
-untrusted-vertical requirement — see the
+untrusted-app requirement — see the
 [scope-local permissions design note](https://github.com/substrat-run/substrat/blob/main/docs/architecture/scope-local-permissions.md).)
 
 The consistency consequence is small and one-directional. Scope-level grants/roles stay
@@ -609,7 +609,7 @@ The kernel holds the shape of the graph, not who may change it:
 - The move is one `entity.relinked` event (`{ child, from, to }`), stamped with the
   operation and actor like any event it emits. It goes on the moved entity's timeline
   **only**: `from` and `to` get no event, so a folder's own history does not show what moved
-  in or out of it. A vertical that wants that emits its own event on the folder. That event is the lasting
+  in or out of it. An app that wants that emits its own event on the folder. That event is the lasting
   record: linking back to the old parent later brings the old edge back in place, and records
   that as an `entity.linked` event.
 - It is transactional with the operation: if the operation throws, the entity never moved.
@@ -617,7 +617,7 @@ The kernel holds the shape of the graph, not who may change it:
 ### The screen outlives the grant
 
 A revoke has a client-side half. The app follows three rules, and the first two are the
-ones every vertical here already keeps: it **never filters for access** — a list nobody
+ones every app here already keeps: it **never filters for access** — a list nobody
 shared is not hidden, it never comes back from the server at all — and it **renders what
 the server returned**, so a 403 is a wall with the server's own message, never an empty
 list. The third is the one a permission-centric app cannot skip: it **re-asks**. Someone
@@ -850,7 +850,7 @@ connections: [
 Reviewing role *definitions* protects nothing on its own. Nothing in a checkpoint over
 `defineRole` stops an `admin` from assigning someone — or themselves — to `owner`: no
 role was widened, no `defineRole` was called, and no permission diff shows anything. The
-moment a vertical defines any role carrying role-assignment permission, assignment
+moment an app defines any role carrying role-assignment permission, assignment
 becomes an escalation path.
 
 So there is a bound, and it is a mechanism rather than a convention:
@@ -885,7 +885,7 @@ Membership does expand: authority held through an org is authority that can be c
 **One resolution, not N checks.** `ctx.check` answers about one permission and walks the
 tuples to do it, so asking it twenty times for a twenty-permission role walks them twenty
 times on every invite acceptance. The kernel resolves the effective set once and compares
-— which is also why the comparison lives in the kernel rather than in each vertical:
+— which is also why the comparison lives in the kernel rather than in each app:
 enumerating "who can do what" is the kernel's job, and this is that enumeration turned
 inward.
 
@@ -897,10 +897,10 @@ member.
 **Outside an operation, the host asks it.** A harness route that grants a role without an
 operation around it asks the host instead: `host.canAssign(tenantId, scopeId, principal,
 roleKey)` gives the answer `ctx.canAssign` would give that principal, from the same role
-table and the same comparison, narrowing included. The member invite routes a vertical mounts
-from `@substrat-run/vertical-auth/invite-routes` do exactly that: after the vertical's own
+table and the same comparison, narrowing included. The member invite routes an app mounts
+from `@substrat-run/vertical-auth/invite-routes` do exactly that: after the app's own
 admin gate, an invite is created only at a role the inviter already covers, and revoked only
-at one — the role the stored invite confers. A vertical offering two invitable roles no longer
+at one — the role the stored invite confers. An app offering two invitable roles no longer
 lets every admin its gate admits confer the higher one.
 
 ## Defaults

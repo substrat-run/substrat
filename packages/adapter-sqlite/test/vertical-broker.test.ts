@@ -222,12 +222,29 @@ describe('the local peer broker (#1706)', () => {
       await strangers.close();
     });
 
-    it('two live instances of the target in one tenant: a conflict, never a guess', async () => {
+    it('two live instances of the target in one tenant: the earlier, its home scope, is reached (#3625)', async () => {
       crmSecond = await scopeOn(target, t, TARGET);
-      expect(errorCodeOf(await refusal(call(caller)))).toBe('conflict');
+      const id = ulid();
+      await expect(call(caller, t, id)).resolves.toEqual({ id });
+      expect((await outbox(t, crm)).some((row) => row.entity_id === id)).toBe(true);
     });
 
-    it('binds across the two hosts, calls the chosen target, then clears back to ambiguity', async () => {
+    it('a call that names a scope reaches it, and a scope the caller may not name is never answered by another (D-96)', async () => {
+      const from = { vertical: PEER_CALLER, tenantId: t, scopeId: caller };
+      const at = (scopeId: ScopeId, id: string) => broker.clientFor(from).invoke(TARGET, 'peer/note', { id, body: 'named' }, { scopeId });
+      const wrote = async (scope: ScopeId, id: string) => (await outbox(t, scope)).some((r) => r.entity_id === id);
+      const [named, foreign, outside] = [ulid(), ulid(), ulid()];
+      await at(crmSecond, named);
+      expect([await wrote(crmSecond, named), await wrote(crm, named)]).toEqual([true, false]);
+      expect(errorCodeOf(await refusal(at(crmElsewhere, foreign)))).toBe('not_found');
+      // Bound to one install, it may not name the other.
+      await broker.setBinding(from, TARGET, crmSecond);
+      expect(errorCodeOf(await refusal(at(crm, outside)))).toBe('not_found');
+      await broker.setBinding(from, TARGET, null);
+      expect([await wrote(crm, foreign), await wrote(crm, outside), await wrote(crmSecond, outside)]).toEqual([false, false, false]);
+    });
+
+    it('binds across the two hosts, calls the chosen target, then clears back to the home scope', async () => {
       const from = { vertical: PEER_CALLER, tenantId: t, scopeId: caller };
       expect(errorCodeOf(await refusal(broker.setBinding(from, TARGET, crmElsewhere)))).toBe('not_found');
       await broker.setBinding(from, TARGET, crmSecond);
@@ -236,7 +253,9 @@ describe('the local peer broker (#1706)', () => {
       expect((await outbox(t, crmSecond)).some((row) => row.entity_id === id)).toBe(true);
       expect((await outbox(t, crm)).some((row) => row.entity_id === id)).toBe(false);
       await broker.setBinding(from, TARGET, null);
-      expect(errorCodeOf(await refusal(call(caller)))).toBe('conflict');
+      const home = ulid();
+      await call(caller, t, home);
+      expect((await outbox(t, crm)).some((row) => row.entity_id === home)).toBe(true);
     });
 
     it('refuses a suspended choice temporarily and an observed archived choice until rebound', async () => {
@@ -266,9 +285,11 @@ describe('the local peer broker (#1706)', () => {
 
     it('a recreated local broker starts without its earlier in-memory choice', async () => {
       const fresh = createLocalVerticalBroker({ [TARGET]: target, [PEER_CALLER]: callers });
-      const result = fresh.clientFor({ vertical: PEER_CALLER, tenantId: t, scopeId: caller })
-        .invoke(TARGET, 'peer/note', { id: ulid(), body: 'fresh broker' });
-      expect(errorCodeOf(await refusal(result))).toBe('conflict');
+      const id = ulid();
+      await fresh.clientFor({ vertical: PEER_CALLER, tenantId: t, scopeId: caller })
+        .invoke(TARGET, 'peer/note', { id, body: 'fresh broker' });
+      // Not the bound second install: the home scope, as with no choice at all.
+      expect((await outbox(t, crm)).some((row) => row.entity_id === id)).toBe(true);
     });
 
   });

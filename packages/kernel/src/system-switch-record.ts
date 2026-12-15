@@ -133,7 +133,7 @@ const RECORDS = {
     positionField: 'calls',
     notFound: (scopeId: string, key: string, to: string) =>
       `scope ${scopeId} holds no grant for peer '${key}' — nothing to switch ${to} ` +
-      `(check the slug: it is the calling vertical's registry id, as the target's \`peers\` names it)`,
+      `(check the slug: it is the calling app's registry id, as the target's \`peers\` names it)`,
   },
 } as const;
 

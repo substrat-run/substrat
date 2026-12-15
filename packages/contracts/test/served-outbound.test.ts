@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SERVED_OUTBOUND_BINDING, servedOutboundOfBinding, servedOutboundText } from '../src/index.js';
+import { EGRESS_GATE_BINDING, SERVED_OUTBOUND_BINDING, egressGateBindingProps, servedOutboundOfBinding, servedOutboundText } from '../src/index.js';
 
 /**
  * The served version's outbound hosts as a platform binding (#3476 M2). The writer reads a version's
@@ -33,5 +33,16 @@ describe('the served outbound binding (#3476 M2)', () => {
     ['not a string', ['api.example.com']],
   ])('reads a value the uploader never writes as invalid: %s', (_what, raw) => {
     expect(servedOutboundOfBinding(raw)).toEqual({ kind: 'invalid' });
+  });
+
+  it.each([
+    ['declared hosts', '["api.example.com"]', { app: 'acme/shop', version: '01V', hosts: ['api.example.com'] }],
+    ['no hosts declared', '[]', { app: 'acme/shop', version: '01V', hosts: [] }],
+    ['a version from before the declaration', 'null', { app: 'acme/shop', version: '01V', hosts: null }],
+    ['no carrier', undefined, null],
+    ['a carrier the uploader never writes', '{"hosts":[]}', null],
+  ])('gives the egress gate its props from the carrier, or none: %s', (_what, raw, props) => {
+    expect(EGRESS_GATE_BINDING).toBe('SUBSTRAT_EGRESS_GATE');
+    expect(egressGateBindingProps('acme/shop', '01V', raw)).toEqual(props);
   });
 });

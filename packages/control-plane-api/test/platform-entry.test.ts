@@ -9,7 +9,9 @@ import type { VerticalBundle } from '../src/deploy.js';
 import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PASS_PUBLIC_READS_BINDING,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASS_DOOR_ENTRYPOINT,
   PLATFORM_PASS_EGRESS_ENTRYPOINT,
@@ -43,6 +45,7 @@ import {
   TEXT_MODULE,
   platformEntryFlags,
   platformBrokerDecision,
+  platformBrokerSweepHandOffDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformEntrySkipReason,
@@ -334,6 +337,17 @@ describe('the platform supplies the delivery broker (K-74, A5)', () => {
     }
   });
 
+  it("records that a version's scopes hand a sweeper's report to the broker only where the bundle carries #4281 (G)", () => {
+    const handsOff = js('worker.js', `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => B; class S { async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}(w) {} } export default {}`);
+    expect(platformBrokerSweepHandOffDecision({ supply: true }, bundle([handsOff]))).toEqual({ supply: true });
+    // An adapter from before #4281: its sweeper's reports reach no broker, so the version keeps the drain.
+    expect(platformBrokerSweepHandOffDecision({ supply: true }, bundle([registers]))).toEqual({ supply: false });
+    // No platform broker, nothing to hand to.
+    expect(platformBrokerSweepHandOffDecision({ supply: false }, bundle([handsOff]))).toEqual({ supply: false });
+    // The name in a platform module is not the vertical's scope object.
+    expect(platformBrokerSweepHandOffDecision({ supply: true }, bundle([registers, js(PLATFORM_BROKER_MODULE, PLATFORM_BROKER_SWEEP_HANDOFF_MARK)]))).toEqual({ supply: false });
+  });
+
   it('adds the module, the re-export, the class and the binding when the version records it, beside the sweeper', () => {
     const out = withPlatformEntry(vertical({ supplyBroker: true, supplySweeper: true }));
     expect(out.modules.map((m) => m.name)).toEqual([PLATFORM_ENTRY_MODULE, PLATFORM_SWEEPER_MODULE, PLATFORM_BROKER_MODULE, 'worker.js']);
@@ -376,6 +390,7 @@ describe('the platform supplies the pass box (D-85, #3752)', () => {
       PLATFORM_PASS_EGRESS_ENTRYPOINT,
       PLATFORM_DOMAINS_VAR,
       CONTAINER_PASS_DOOR_HOST,
+      PASS_PUBLIC_READS_BINDING,
     ]) {
       expect(PLATFORM_PASS_BOX_SOURCE).toContain(JSON.stringify(name));
     }

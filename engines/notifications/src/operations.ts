@@ -127,7 +127,7 @@ export const notificationsOperations = defineOperations(notificationsEntities, N
 
   'notifications/send-digests': {
     summary: 'Send each person whose digest is due one mail of what was held for it',
-    // The digest schedule's key, held by the engine's system principal: no person needs it.
+    // The digest schedule's key, held by the module's system principal: no person needs it.
     permission: 'notifications:send-digests',
     input: z.object({}),
     inputOptional: true,

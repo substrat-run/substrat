@@ -31,6 +31,7 @@ import {
   unbindSubject as unbindSubjectRow,
   unbindPrincipal as unbindPrincipalRow,
   subjectsOf as subjectsOfRows,
+  loginsOfPrincipal as loginsOfPrincipalRows,
   transferOwner as transferOwnerRow,
   completeOwnerTransfer as completeOwnerTransferRow,
   abandonOwnerTransfer as abandonOwnerTransferRow,
@@ -58,8 +59,8 @@ import {
   type MemberBinding,
 } from './member-directory.js';
 export type { InviteRow, MemberBinding } from './member-directory.js';
-import { PEOPLE_DDL, sqlPeopleStore, type LoginCopy } from './people.js';
-import type { PersonErasure } from '@substrat-run/contracts';
+import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type CallLoginCopy, type LoginCopy } from './people.js';
+import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
 
 /**
@@ -95,7 +96,8 @@ const SCHEMA_STATEMENTS: string[] = [
   // table/queries live in `site-registry.ts` so they are unit-testable without a DO.
   ...SITE_REGISTRY_DDL,
   // A plugin's copies of the people its master app answers for (`people.ts`, #3161): per login,
-  // who the master said it is and until when, and per person, the roles seated for them here.
+  // who the master said it is and until when, and per person, the roles seated for them here and
+  // the platform's copy of their name (K-63).
   ...PEOPLE_DDL,
   // A master app's refresh tokens, keyed by the session that holds them (`session-refresh.ts`):
   // what lets it obtain a live token of a signed-in person to call a plugin as them.
@@ -111,9 +113,10 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     ctx.blockConcurrencyWhile(async () => {
       for (const stmt of SCHEMA_STATEMENTS) ctx.storage.sql.exec(stmt);
       // Columns the DDL cannot add to a table that already exists (#925's `claim_until`,
-      // #1686's `invite.capability_id`).
+      // #1686's `invite.capability_id`, K-63's `person_profile.email`).
       migrateOwnerSeat(ctx.storage.sql as unknown as RegistrySql);
       migrateInvites(ctx.storage.sql as unknown as RegistrySql);
+      migratePeople(ctx.storage.sql as unknown as RegistrySql);
     });
   }
 
@@ -456,6 +459,11 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
     return subjectsOfRows(this.registrySql, scopeId, limit);
   }
 
+  /** The subjects bound to `principal` in this scope, at most `limit`, left bound (K-67): what an erasure reads. */
+  async loginsOf(scopeId: string, principal: string, limit: number): Promise<string[]> {
+    return loginsOfPrincipalRows(this.registrySql, scopeId, principal, limit);
+  }
+
   /**
    * Who this directory knows at the scope, by principal (#1150): how many subjects are bound to
    * each, and the address an invite to it named — the identity half of the dashboard's member
@@ -473,6 +481,16 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   /** `PeopleStore.saveLogin`. */
   async savePersonLogin(scopeId: string, sub: string, copy: LoginCopy): Promise<void> {
     return sqlPeopleStore(this.registrySql).saveLogin(scopeId, sub, copy);
+  }
+
+  /** D-96: what one install of the master answered for its calls — `PeopleStore.callLogin`. */
+  async personCallLogin(scopeId: string, install: string, sub: string): Promise<CallLoginCopy | null> {
+    return sqlPeopleStore(this.registrySql).callLogin(scopeId, install, sub);
+  }
+
+  /** `PeopleStore.saveCallLogin`. */
+  async savePersonCallLogin(scopeId: string, install: string, sub: string, copy: CallLoginCopy): Promise<void> {
+    return sqlPeopleStore(this.registrySql).saveCallLogin(scopeId, install, sub, copy);
   }
 
   /** `PeopleStore.seated`: the roles seated here for a person the master answers for. */
@@ -498,6 +516,19 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   /** `PeopleStore.isErased`. */
   async personErased(scopeId: string, principal: string): Promise<boolean> {
     return sqlPeopleStore(this.registrySql).isErased(scopeId, principal);
+  }
+
+  /**
+   * `PeopleStore.profile` (K-63): the platform's copy of a person's name and address, as the master
+   * last answered it. Also what a scope's `ctx.personProfile` reads, through the generated entry.
+   */
+  async personProfile(scopeId: string, principal: string): Promise<PersonProfile | null> {
+    return sqlPeopleStore(this.registrySql).profile(scopeId, principal);
+  }
+
+  /** `PeopleStore.saveProfile`. */
+  async savePersonProfile(scopeId: string, principal: string, profile: PersonProfile | null): Promise<void> {
+    return sqlPeopleStore(this.registrySql).saveProfile(scopeId, principal, profile);
   }
 
   /** The refresh token a session keeps (#3161) — `RefreshStore.get`, for `identityRefreshStore`. */
@@ -564,14 +595,19 @@ export type IdentityStub = {
   unbind(scopeId: string, sub: string): Promise<boolean>;
   unbindPrincipal(scopeId: string, principal: string): Promise<string[]>;
   subjectsOf(scopeId: string, limit: number): Promise<string[]>;
+  loginsOf(scopeId: string, principal: string, limit: number): Promise<string[]>;
   listMemberBindings(scopeId: string): Promise<MemberBinding[]>;
   personLogin(scopeId: string, sub: string): Promise<LoginCopy | null>;
   savePersonLogin(scopeId: string, sub: string, copy: LoginCopy): Promise<void>;
+  personCallLogin(scopeId: string, install: string, sub: string): Promise<CallLoginCopy | null>;
+  savePersonCallLogin(scopeId: string, install: string, sub: string, copy: CallLoginCopy): Promise<void>;
   personSeated(scopeId: string, principal: string): Promise<string[]>;
   savePersonSeated(scopeId: string, principal: string, roles: string[]): Promise<void>;
   forgetPerson(scopeId: string, principal: string): Promise<PersonErasure>;
   markPersonErased(scopeId: string, principal: string): Promise<void>;
   personErased(scopeId: string, principal: string): Promise<boolean>;
+  personProfile(scopeId: string, principal: string): Promise<PersonProfile | null>;
+  savePersonProfile(scopeId: string, principal: string, profile: PersonProfile | null): Promise<void>;
   sessionRefresh(sid: string): Promise<RefreshEntry | null>;
   putSessionRefresh(sid: string, entry: RefreshEntry): Promise<void>;
   deleteSessionRefresh(sid: string): Promise<void>;

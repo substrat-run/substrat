@@ -6,50 +6,50 @@ description: The approved-absence ledger.
 
 # `engine-absence` — the approved-absence ledger
 
-Status: **built** — the engine ships on npm
+Status: **built** — the module ships on npm
 
-> Surface sketch for the absence engine, extracted from Meridian per the plan its spec
+> Surface sketch for the absence module, extracted from Meridian per the plan its spec
 > already carries. Companion to
 > [demos/meridian/spec/concept.md §5–5.1](../../demos/meridian/spec/concept.md) (the
-> seeding vertical and the invariant surface, quoted throughout),
-> [master-plan.md §3](../master-plan.md) (engines are *extracted, not designed*), and
+> seeding app and the invariant surface, quoted throughout),
+> [master-plan.md §3](../master-plan.md) (published modules are *extracted, not designed*), and
 > issue [#634](https://github.com/substrat-run/substrat/issues/634) (consumer #2:
 > resource planning on a live route-planning surface). The extraction template is
 > `engine-protocol` out of Callout — including the one-time R5 data-handoff migration
 > (`0003-protocols-to-engine`, in the since-removed Callout demo's `src/migrations.ts`).
 >
-> **Scope guard, stated once:** this engine answers *"is this subject covered by an
+> **Scope guard, stated once:** this module answers *"is this subject covered by an
 > approved absence on this date, per an append-only ledger"*. It is **not** the
-> scheduling engine — shift/rota planning, double-booking, and working-time invariants
+> scheduling published module — shift/rota planning, double-booking, and working-time invariants
 > are a different seam (`engine-booking` owns interval capacity; a future scheduling
-> engine owns rotas). Conflating them is how both stay unbuilt (#634).
+> published module owns rotas). Conflating them is how both stay unbuilt (#634).
 
 ## 0. Settled decisions
 
-### D-A: the entry ledger is engine-private — no kernel primitive
+### D-A: the entry ledger is module-private — no kernel primitive
 
 Meridian §5 left an open question for the second consumer: the generic
 append-only-entries-against-a-ref shape *smells kernel* (a contract like
-documents/timeline), while accrual, approval, and floors are clearly engine. Settled:
-**engine**, for v0 and until proven otherwise.
+documents/timeline), while accrual, approval, and floors are clearly published module. Settled:
+**published module**, for v0 and until proven otherwise.
 
 - The master plan calls building shared machinery before a consumer exists *unconsumed
   generality* — the thing §3 exists to avoid. A kernel ledger primitive would need its
   own contract surface, permission story, and migration story, all speculative.
 - The valuable invariants are the domain ones (only an approved request books, floors
-  rejected by the engine, corrections are compensating entries). Append-only-ness alone
-  is a discipline one engine keeps in its private tables — `engine-workorder` already
+  rejected by the module, corrections are compensating entries). Append-only-ness alone
+  is a discipline one module keeps in its private tables — `engine-workorder` already
   does exactly that for `workorder_time_entries`, unassisted.
 - If a *non-absence* consumer ever wants the raw ledger shape, extracting a kernel
-  primitive **from** this engine is the normal path — the same doctrine, one level down.
+  primitive **from** this module is the normal path — the same doctrine, one level down.
 
 The cheap insurance: the entry row stays honestly generic (opaque subject ref, entry
 kind, signed delta, effective date). Absence policy lives in the operations and the
 adjacent tables, never entangled into the entry row.
 
-### D-B: the subject is an opaque `EntityRef` + a vertical-supplied `DataSubjectId`
+### D-B: the subject is an opaque `EntityRef` + an app-supplied `DataSubjectId`
 
-The engine **never owns a directory** (Meridian §5.1's line, drawn before the code
+The module **never owns a directory** (Meridian §5.1's line, drawn before the code
 moves). Every write takes a `subject`:
 
 ```ts
@@ -63,18 +63,18 @@ subject: {
 - **The route-planning consumer** supplies `{ entityType: 'resource', entityId }` from `vertical_resource` —
   a *plannable unit, not an identity* (one human is two resources; some resources have
   no login). The resource stays the planning noun; the principal stays the human; the
-  absence hangs on the ref the vertical hands the engine.
+  absence hangs on the ref the app hands the module.
 
 Consequences:
 
-- **Existence is the vertical's problem.** The engine cannot dereference the ref, so it
+- **Existence is the app's problem.** The module cannot dereference the ref, so it
   never checks the subject exists (Meridian's `getEmployee` guard stays in Meridian's
-  operation, before the engine call). Same posture as `engine-workorder`'s
+  operation, before the module call). Same posture as `engine-workorder`'s
   `facility`/`customer` refs.
 - **`dataSubjectId` is stored on the request and on every entry**, so a later
   transition (decide, cancel, expire) can emit `piiClass: 'pseudonymous'` events keyed
   to the right subject without the caller re-supplying it. A resource with no login is
-  still usually a person; the vertical decides what the id shreds to.
+  still usually a person; the app decides what the id shreds to.
 - Per-entity permission checks (`ctx.check(perm, subjectRef)`) carry the self-service
   walk: an employee reaches their *own* requests through an entity-narrowed grant,
   holding no role — Meridian's existing pattern, unchanged.
@@ -89,31 +89,31 @@ availability(ctx, { subject, from, to })    // inclusive date range
 ```
 
 Every calendar day in an **approved** request's inclusive `[start_date, end_date]` is
-reported as covered. The engine deliberately does **not** know weekends, red days, or
-holiday calendars — those stay vertical (Meridian §5's country-divergence table; VAB is
-Swedish law, not an engine concept). "Is Hugo actually unavailable Monday?" is the
-vertical composing this verdict with its own holiday calendar. Stated honestly: the
+reported as covered. The module deliberately does **not** know weekends, red days, or
+holiday calendars — those stay app (Meridian §5's country-divergence table; VAB is
+Swedish law, not a published module concept). "Is Hugo actually unavailable Monday?" is the
+app composing this verdict with its own holiday calendar. Stated honestly: the
 verdict is *"an approved absence covers this date"*, never *"this many hours free"*.
 
 Dates are **calendar days, inclusive** — absence is day-shaped (Meridian's model:
 `start_date`, `end_date`, decimal `days`). This is deliberately unlike
 `engine-booking`'s half-open instants: booking allocates physical time, absence covers
-human days. The `days` decimal is **vertical-computed** (a Mon–Fri request may be `5`
-or, excluding a red day, `4`) — the engine folds it, it does not derive it.
+human days. The `days` decimal is **app-computed** (a Mon–Fri request may be `5`
+or, excluding a red day, `4`) — the module folds it, it does not derive it.
 
-### D-D: leave-type *policy* rows are engine-owned; vocabulary stays vertical
+### D-D: leave-type *policy* rows are module-owned; vocabulary stays the app's
 
-The `protocol_templates` precedent: the engine owns a small registration table so its
-invariants have something to bind to, while all meaning stays with the vertical.
+The `protocol_templates` precedent: the module owns a small registration table so its
+invariants have something to bind to, while all meaning stays with the app.
 
 `absence_leave_types` carries **key, floor, active** — nothing else. Display names,
 VAB/karensavdrag semantics, accrual formulas, carryover caps, and per-country rules are
-vertical tables and vertical code, forever (Meridian §5's "what stays vertical" list is
-this engine's non-goals list).
+app tables and app code, forever (Meridian §5's "what stays app" list is
+this module's non-goals list).
 
 `floor` generalizes Meridian's hardcoded `0`: a booking that would take the fold below
-the type's floor is rejected by the engine, not the UI. A negative floor is how a
-vertical models *förskottssemester* (advance vacation) without touching engine code.
+the type's floor is rejected by the module, not the UI. A negative floor is how a
+app models *förskottssemester* (advance vacation) without touching published module code.
 
 ### D-E: cancelling an approved absence is a named transition with a compensating entry
 
@@ -122,7 +122,7 @@ consumer needs the other arrow — "Hugo came back Wednesday" — and the ledger
 already dictated by the append-only invariant: `cancelAbsence` on an **approved**
 request writes a **compensating reversal entry** (same magnitude, opposite sign) and
 moves the request to `cancelled`, in one transaction. Never an edit, never a delete.
-(Partial returns — cancelled from Wednesday only — are v0-deferred; the vertical can
+(Partial returns — cancelled from Wednesday only — are v0-deferred; the app can
 model them today as a manual `correction` entry, open question 2.)
 
 ## 1. Tables
@@ -170,14 +170,14 @@ absence_requests (
 )
 ```
 
-## 2. The invariants (Meridian §5, now engine-enforced)
+## 2. The invariants (Meridian §5, now module-enforced)
 
 - The **ledger is append-only** — accrual, booking, correction, carryover, reversal are
   new entries, never edits. A mistake is corrected by a compensating entry.
 - **Balance is a pure fold**: `balanceAsOf(subject, leaveTypeKey, asOf)` sums `delta`
   over entries with `effective_date <= asOf`. No stored mutable counter exists.
 - **No fold below the floor** — a booking that would breach the leave type's floor is
-  rejected by the engine (D-D), not by UI.
+  rejected by the module (D-D), not by UI.
 - **Only the booking of an approved request touches the ledger**; only the reversal of
   a cancelled-after-approval request touches it again (D-E).
 - **Every mutation emits a fat event; every operation checks a permission.**
@@ -193,24 +193,24 @@ requested ──approve──▶ approved ──cancel──▶ cancelled   (+ r
 
 - No skips: only a `requested` row can be decided; only `requested` or `approved` can
   be cancelled.
-- **Expiry** is #383's date-triggered rule, engine-shipped: a request still `requested`
+- **Expiry** is #383's date-triggered rule, module-shipped: a request still `requested`
   past its `start_date` is cancelled by the platform sweep — attributed to
   `{ system }`, never to a manager who never touched it. Idempotent and paged
-  (Meridian's `expireStaleRequestsOp`, lifted as-is). The engine's manifest declares
-  the schedule; the #461 CP-less path already drives it on hosted verticals.
+  (Meridian's `expireStaleRequestsOp`, lifted as-is). The module's manifest declares
+  the schedule; the #461 CP-less path already drives it on hosted apps.
 
 ## 4. In-scope exports (the composable surface)
 
-Engine logic lives in plain exports; the engine's own operations are thin
-(`assertAllowed(await ctx.check(PERM))` + one call), and a vertical composing these
+Published module logic lives in plain exports; the module's own operations are thin
+(`assertAllowed(await ctx.check(PERM))` + one call), and an app composing these
 inside its own operations does the permission check itself — same transaction, same
-rule as every engine.
+rule as every published module.
 
 **The signatures live in one place, and it is not here:**
 [`apps/docs/engines/absence/surface.md`](../../apps/docs/engines/absence/surface.md),
 published at [substrat.net/engines/absence/surface](https://substrat.net/engines/absence/surface).
 This page restated them until the copy named ten of the twelve — `listLeaveTypes` and
-`entriesInWindow` never reached it — and gave the ledger row as `Entry` where the engine
+`entriesInWindow` never reached it — and gave the ledger row as `Entry` where the module
 publishes `AbsenceEntry`. That is what [`docs/README.md`](../README.md) means by *nothing
 belongs in both*. What stays here is the reasoning the published page does not carry:
 
@@ -242,8 +242,8 @@ All six — each with what it announces, its `piiClass` and what its payload car
 The decisions below are what belongs here.
 
 - Every subject-bearing event is `piiClass: 'pseudonymous'` with `subjectId` = the stored
-  `data_subject_id`, which is D-B paying off: the vertical's erasure key is what the
-  platform erases on, and the engine never learns a name.
+  `data_subject_id`, which is D-B paying off: the app's erasure key is what the
+  platform erases on, and the module never learns a name.
 - `absence.decided` carries `decision` and, on approval, the `booking` entry id and
   delta; `absence.cancelled` carries the `reversal` entry id when one was written.
   One transition, one event — no separate `absence.booked` (engine-booking's
@@ -253,10 +253,10 @@ The decisions below are what belongs here.
 
 ### Meridian (adoption — part of this work, not deferred)
 
-Meridian is the test bed; leaving it vertical-first would recreate the two-ledger
+Meridian is the test bed; leaving it app-first would recreate the two-ledger
 divergence #634 was filed to prevent. The Callout `0003-protocols-to-engine` playbook:
 
-1. Install the engine module alongside the vertical.
+1. Install the module alongside the app.
 2. One-time R5 extraction-handoff migration (explicit `boundary-lint-allow R5` block):
    copy `hr_absence_ledger` → `absence_ledger` and `hr_leave_requests` →
    `absence_requests` by explicit column list (`data_subject_id` backfills from
@@ -264,16 +264,16 @@ divergence #634 was filed to prevent. The Callout `0003-protocols-to-engine` pla
    scope's leave-type keys + floors into `absence_leave_types`.
 3. Meridian's operations swap `hr_*` SQL for the in-scope exports; `hr_leave_types`
    stays as the vocabulary table (names, country semantics), now keyed to registered
-   engine types. `hr_time_entries` is **untouched** — time reporting was never absence.
+   published module types. `hr_time_entries` is **untouched** — time reporting was never absence.
 4. The old `hr_absence_ledger`/`hr_leave_requests` tables are dropped in the same
-   migration series once the scenario test passes against the engine.
+   migration series once the scenario test passes against the module.
 
-### Consumer #2 — the route-planning vertical (the consumer that forced this)
+### Consumer #2 — the route-planning app (the consumer that forced this)
 
-The second consumer is a live pushed vertical that plans routed field work; it is the
-reason this engine exists at all, rather than staying Meridian's `hr_*` tables. Subject =
+The second consumer is a live pushed app that plans routed field work; it is the
+reason this module exists at all, rather than staying Meridian's `hr_*` tables. Subject =
 `vertical_resource` ids (D-B). The planning slice is read-heavy — `availability` per
-resource over the route window, composed with the vertical's red-day calendar — plus one
+resource over the route window, composed with the app's red-day calendar — plus one
 approval flow so a field worker books leave in the same app they report work-order time
 (the §5.1 sentence, discharged). The leave-type module list that triggered the extraction
 (sick / vacation / VAB / red days) is on the record in
@@ -288,9 +288,9 @@ lives; anything more specific about that install belongs in its own repo, not th
 2. **Partial cancellation** of an approved absence (came back early) — expressible today
    as `cancelAbsence` + a manual `correction`, or a `recordEntry` correction alone;
    a named `shortenAbsence` transition waits for a real caller.
-3. **Carryover automation** — year-end sweeps are vertical policy (formulas, caps), but
-   the *trigger* is #383-shaped; likely a vertical-declared schedule composing
-   `recordEntry`, no engine change.
+3. **Carryover automation** — year-end sweeps are app policy (formulas, caps), but
+   the *trigger* is #383-shaped; likely an app-declared schedule composing
+   `recordEntry`, no published module change.
 4. **Overlap policy** — v0 does not reject overlapping approved requests for one
    subject (two half-day types on one date is legal in Sweden). Is a per-type overlap
-   guard wanted, or is that forever vertical validation?
+   guard wanted, or is that forever app validation?

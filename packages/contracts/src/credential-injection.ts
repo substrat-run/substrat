@@ -105,22 +105,39 @@ export function injectedHeader(scheme: CredentialInjectionScheme, value: string)
   return scheme.as === 'bearer' ? { name: 'authorization', value: `Bearer ${value}` } : { name: scheme.name, value };
 }
 
-/** Who is asking, as the router set it on the dispatch. */
-export const credentialResolutionCaller = z
-  .object({
-    vertical: z.string().min(1).max(200),
-    tenantId: z.string().min(1).max(200),
-    scopeId: z.string().min(1).max(200),
-  })
-  .strict();
+/**
+ * The most a sealed candidate ({@link credentialResolutionCaller}) may hold. It rides in the dispatch's
+ * parameters, so it is bounded; a credential that seals longer is not tried, and the tenant is told.
+ */
+export const CREDENTIAL_CANDIDATE_MAX_LENGTH = 32_768;
+
+/** A credential a person typed and nobody stored, sealed by the control plane: opaque to everyone else. */
+export const credentialCandidateToken = z.string().min(1).max(CREDENTIAL_CANDIDATE_MAX_LENGTH);
+
+/**
+ * Who is asking, as the router set it on the dispatch: a scope of the app, or, for a connection-level
+ * connector call (`probe`, `sweep-connection`), which serves no scope, the one connection the call was
+ * made for, or, for the trial of a typed credential (`probe-candidate`), which no connection holds yet,
+ * that credential sealed. Exactly one of the three: a caller naming two is refused.
+ */
+export const credentialResolutionCaller = z.union([
+  z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), scopeId: z.string().min(1).max(200) }).strict(),
+  z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), connectionId: z.string().min(1).max(200) }).strict(),
+  z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), candidate: credentialCandidateToken }).strict(),
+]);
 export type CredentialResolutionCaller = z.infer<typeof credentialResolutionCaller>;
 
-/** No control character: a value that could end a header line is never sent. */
+/**
+ * No control character, so a value that could end a header line is never sent; and no leading or
+ * trailing space, which a header's value loses on the way (`Headers.set` strips it), so the value
+ * sent would not be the value stored. Refused, never trimmed.
+ */
 const injectableValue = z
   .string()
   .min(1)
   .max(8192)
-  .regex(/^[^\u0000-\u001f\u007f]+$/, 'a credential to inject holds no control character');
+  .regex(/^[^\u0000-\u001f\u007f]+$/, 'a credential to inject holds no control character')
+  .refine((v) => !v.startsWith(' ') && !v.endsWith(' '), 'a credential to inject has no leading or trailing space, which a header would drop');
 
 /**
  * The resolver's answer. `ok`: the value, the field's D-81 binding and how to inject it. Otherwise

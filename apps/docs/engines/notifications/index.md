@@ -1,6 +1,6 @@
-# Notifications engine
+# Notifications module
 
-`@substrat-run/engine-notifications` turns an occasion your vertical names into email to the
+`@substrat-run/engine-notifications` turns an occasion your app names into email to the
 people it concerns. It applies per-person preferences, renders escaped templates, and tracks
 one delivery per occasion, topic and person.
 

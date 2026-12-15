@@ -197,12 +197,21 @@ export interface InstallReleaseNotice {
    * at the new major's release; what happens then is not decided (K-65). Null on the newest major.
    */
   readonly newerMajor: (NoticeVersion & { readonly major: number | null; readonly endsAt: string }) | null;
+  /**
+   * #3374 decision (c): the version the install runs stops being served at `retiresAt`, a date staff
+   * set (at least 90 days out, never moved earlier) because it holds the withdrawal of the shared
+   * credentials (K-58 step 7) back. Its publisher is shown the same date. What happens at the date is
+   * not decided. Null when the version the install runs has none, or nothing can be named.
+   */
+  readonly retirement: (NoticeVersion & { readonly retiresAt: string }) | null;
 }
 
 /** A version as the notice reads it: its label and its migration digest. */
 export interface NoticeVersionFacts {
   readonly version: string;
   readonly migrationDigest: string;
+  /** #3374 (c): the version's retirement date, when staff set one. */
+  readonly retiresAt?: string | null | undefined;
 }
 
 /** One move of the vertical's `prod` channel, as `listChannelHistory` answers it. */
@@ -218,6 +227,23 @@ export interface NoticeScope {
   readonly servingRef?: string | null | undefined;
   /** When the install was created: a release that landed before it was not an update to it. */
   readonly createdAt?: string | null | undefined;
+}
+
+const RELEASE = /^v?(\d+)\.(\d+)\.(\d+)/;
+
+/**
+ * Whether `label` is a strictly older release than `than` by major, minor and patch. False when either
+ * label is not semver, since nothing then says which came first.
+ */
+function isOlderRelease(label: string, than: string): boolean {
+  const a = RELEASE.exec(label.trim());
+  const b = RELEASE.exec(than.trim());
+  if (!a || !b) return false;
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(a[i]) - Number(b[i]);
+    if (d !== 0) return d < 0;
+  }
+  return false;
 }
 
 /** The release that last landed on the install's script, before its major and the install's age are judged. */
@@ -278,6 +304,9 @@ export function installReleaseNoticeOf(input: {
     const fromFacts = versions.get(fromId);
     if (!running || !runningFacts || !fromFacts || fromId === running.versionId) return null;
     if (majorOf(fromFacts.version) !== running.major) return null;
+    // A move back to an older release (`prod` rolled back, or a pointer left ahead of its script)
+    // is no update the install was given, and the notice must not word it as one.
+    if (isOlderRelease(running.version, fromFacts.version)) return null;
     return {
       from: { versionId: fromId, version: fromFacts.version },
       to: { versionId: running.versionId, version: running.version },
@@ -305,5 +334,8 @@ export function installReleaseNoticeOf(input: {
       endsAt: on.entry.endsAt,
     };
   }
-  return { running, update, newerMajor };
+  const retirement = running && runningFacts?.retiresAt
+    ? { versionId: running.versionId, version: running.version, retiresAt: runningFacts.retiresAt }
+    : null;
+  return { running, update, newerMajor, retirement };
 }

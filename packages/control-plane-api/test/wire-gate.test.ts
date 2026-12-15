@@ -12,12 +12,14 @@ import {
   importWireSigningKey,
   signWireEnvelope,
   WIRE_AUDIENCE_VAR,
+  WIRE_ENVELOPE_MIN_VAR,
   WIRE_ENVELOPE_HEADER,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_SIGNATURE_HEADER,
   WIRE_REPLAY_FREE_CALLS,
   WIRE_STATE_VAR,
+  WIRE_STREAM_CALLS,
   wireEndpoint,
   wireRequestBinding,
   wireVerifiedCallerOf,
@@ -378,7 +380,7 @@ describe('dual, a call to the internal surface', () => {
     expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', reason: null, legacy: 'valid' });
   });
 
-  it('the same call with no valid legacy credential beside it goes on as it came, and the vertical’s own gate refuses it', async () => {
+  it('the same call with no valid legacy credential beside it reaches the vertical as the envelope proved it, still counted as the fault (K-58 step 7)', async () => {
     for (const [legacy, credential] of [
       [{}, 'absent'],
       [{ [PLATFORM_SECRET_HEADER]: 'wrong' }, 'invalid'],
@@ -387,10 +389,14 @@ describe('dual, a call to the internal surface', () => {
       const body = JSON.stringify({ scopeId: SCOPE });
       const headers = { ...legacy, ...(await callEnvelope(PROVISION, body, { tenantId: TENANT, scopeId: SCOPE })) };
       const res = await g.fetch(new Request(PROVISION, { method: 'POST', headers, body }), envOf('dual'));
-      expect(res.status).toBe(403);
-      expect(await res.text()).toBe('not a platform call');
-      expect(g.seen).toHaveLength(1);
-      expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', legacy: credential });
+      expect(res.status, credential).toBe(200);
+      expect(await bodyOf(res)).toBe(body);
+      // Handed the script's own value, never the one it came with.
+      expect(g.seen[0]!.headers.get(PLATFORM_SECRET_HEADER)).toBe(CALL_VALUE);
+      expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', legacy: credential, tenantId: TENANT, scopeId: SCOPE });
+      const signedOnly = gated();
+      expect((await signedOnly.fetch(new Request(PROVISION, { method: 'POST', headers, body }), envOf('signed-only'))).status).toBe(503);
+      expect(signedOnly.seen).toEqual([]);
     }
   });
 
@@ -565,42 +571,39 @@ describe('dual, a call to the internal surface', () => {
       expect(g.wire()[0]).toMatchObject({ outcome: 'legacy-accepted', reason: 'replay' });
     });
 
-    it('a store that throws is the platform’s fault in every state: the fixed 503, never the legacy path', async () => {
-      for (const state of ['dual', 'signed-only']) {
-        const { res, g } = await scopedCall(envOf(state), {
-          nonceCache: () => ({
-            claim() {
-              throw new Error(`store detail ${CALL_VALUE}`);
-            },
-          }),
-        });
-        expect(res.status).toBe(503);
-        expect(await res.text()).toBe(WIRE_FAULT_BODY);
-        expect(g.seen).toEqual([]);
-        expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-        expect(g.lines.join('\n')).not.toContain('store detail');
-      }
+    const failingStores: [string, Partial<WireGateOptions<Env>>][] = [
+      ['throws', { nonceCache: () => ({ claim: () => { throw new Error(`store detail ${CALL_VALUE}`); } }) }],
+      ['never answers', { nonceCache: () => ({ claim: () => new Promise<boolean>(() => {}) }), claimTimeoutMs: 20 }],
+      ['cannot be reached', { nonceCache: () => { throw new Error('store detail: no binding'); } }],
+    ];
+
+    it.each(failingStores)('a store that %s: dual counts it and serves a valid legacy credential, signed-only answers the fixed 503', async (_, options) => {
+      const dual = await scopedCall(envOf('dual'), options);
+      expect(dual.res.status).toBe(200);
+      expect(await bodyOf(dual.res)).toBe('{"x":1}');
+      expect(dual.g.wire()).toEqual([
+        expect.objectContaining({ outcome: 'fault', fault: 'nonce-store', reason: null, legacy: 'valid', issuer: 'platform', tenantId: TENANT, scopeId: SCOPE }),
+      ]);
+      const signedOnly = await scopedCall(envOf('signed-only'), options);
+      expect(signedOnly.res.status).toBe(503);
+      expect(await signedOnly.res.text()).toBe(WIRE_FAULT_BODY);
+      expect(signedOnly.g.seen).toEqual([]);
+      expect(signedOnly.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
+      expect([...dual.g.lines, ...signedOnly.g.lines].join('\n')).not.toContain('store detail');
     });
 
-    it('a claim that never settles times out as the store’s failure', async () => {
-      const { res, g } = await scopedCall(envOf('dual'), { nonceCache: () => ({ claim: () => new Promise<boolean>(() => {}) }), claimTimeoutMs: 20 });
+    it.each([
+      ['invalid', { [PLATFORM_SECRET_HEADER]: 'wrong' }],
+      ['absent', {}],
+    ])('a failing store beside an %s legacy credential is the 503 in dual: an unproven envelope is never served', async (legacy, credential) => {
+      const g = gated(failingStores[0]![1]);
+      const body = '{"x":1}';
+      const headers = { ...credential, ...(await callEnvelope(PROVISION, body, { tenantId: TENANT, scopeId: SCOPE })) };
+      const res = await g.fetch(new Request(PROVISION, { method: 'POST', headers, body }), envOf('dual'));
       expect(res.status).toBe(503);
-      expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-      expect(WIRE_CLAIM_TIMEOUT_MS).toBe(1000);
-    });
-
-    it('a store that cannot even be reached, for an envelope that passed every other check, is the store’s failure in every state', async () => {
-      for (const state of ['dual', 'signed-only']) {
-        const { res, g } = await scopedCall(envOf(state), {
-          nonceCache: () => {
-            throw new Error('no binding');
-          },
-        });
-        expect(res.status).toBe(503);
-        expect(await res.text()).toBe(WIRE_FAULT_BODY);
-        expect(g.seen).toEqual([]);
-        expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-      }
+      expect(await res.text()).toBe(WIRE_FAULT_BODY);
+      expect(g.seen).toEqual([]);
+      expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store', legacy });
     });
 
     it.each([
@@ -625,15 +628,20 @@ describe('dual, a call to the internal surface', () => {
       expect(signedOnly.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store' });
     });
 
-    it('a seam with no store, beside no valid legacy credential, hands the call on as it came, to the vertical’s own gate', async () => {
+    it('a script holding values of its own whose record claims a store but whose bundle registers no host (an app with no kernel scope host) is still reached on a proven call', async () => {
+      // The seam answers no store, as it does for a bundle that carries the host's code and never registers it.
       const g = gated({ nonceCache: () => undefined });
       const body = '{"x":1}';
-      const headers = { [PLATFORM_SECRET_HEADER]: 'wrong', ...(await callEnvelope(PROVISION, body, { tenantId: TENANT, scopeId: SCOPE })) };
-      const request = new Request(PROVISION, { method: 'POST', headers, body });
-      const res = await g.fetch(request, envOf('dual'));
-      expect(res.status).toBe(403);
-      expect(await res.text()).toBe('not a platform call');
+      // The control plane presents the shared value; the script holds a value of its own.
+      const headers = { [PLATFORM_SECRET_HEADER]: 'shared-value', ...(await callEnvelope(PROVISION, body, { tenantId: TENANT, scopeId: SCOPE })) };
+      const res = await g.fetch(new Request(PROVISION, { method: 'POST', headers, body }), envOf('dual'));
+      expect(res.status).toBe(200);
+      expect(g.seen[0]!.headers.get(PLATFORM_SECRET_HEADER)).toBe(CALL_VALUE);
       expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', legacy: 'invalid' });
+      // Without an envelope it proved, the shared value alone reaches nothing.
+      const bare = gated({ nonceCache: () => undefined });
+      const refused = await bare.fetch(new Request(PROVISION, { method: 'POST', headers: { [PLATFORM_SECRET_HEADER]: 'shared-value' }, body }), envOf('dual'));
+      expect(refused.status).toBe(403);
     });
   });
 
@@ -683,6 +691,21 @@ describe('signed-only: the envelope alone decides', () => {
       expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason });
     }
     expect([...answers]).toEqual([`401 ${PROBLEM_CONTENT_TYPE} ${WIRE_REFUSAL_BODY}`]);
+  });
+
+  it('set to refuse version 1, a validly signed version 1 envelope is the one refusal; version 2 is served, and dual still serves the legacy credential', async () => {
+    const refusing = (state: string) => envOf(state, { [WIRE_ENVELOPE_MIN_VAR]: '2' });
+    const g = gated();
+    const res = await g.fetch(new Request(URL_ROUTE, { headers: { ...legacyRoute(), ...(await routeEnvelope()) } }), refusing('signed-only'));
+    expect(res.status).toBe(401);
+    expect(g.seen).toEqual([]);
+    expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason: 'version', envelope: null });
+    const v2 = gated();
+    expect((await v2.fetch(new Request(URL_ROUTE, { headers: await routeEnvelope({ v: 2 }) }), refusing('signed-only'))).status).toBe(200);
+    expect(v2.wire()[0]).toMatchObject({ outcome: 'signed-accepted', envelope: 2 });
+    const dual = gated();
+    expect((await dual.fetch(new Request(URL_ROUTE, { headers: { ...legacyRoute(), ...(await routeEnvelope()) } }), refusing('dual'))).status).toBe(200);
+    expect(dual.wire()[0]).toMatchObject({ outcome: 'legacy-accepted', reason: 'version' });
   });
 
   it('a call that needs a nonce store this version lacks is the fixed 503; one that changes nothing is served', async () => {
@@ -784,6 +807,15 @@ describe('the router’s prefix, as the vertical sees it', () => {
       expect(seen.headers.get('x-substrat-field-coverage')).toBe(COVERAGE);
       // The parent id rides a call, never a route, and a header nobody listed is still dropped.
       expect(prefixed(seen)).toEqual([...IDENTITY, 'x-substrat-field-coverage'].sort());
+    });
+
+    it('signed-only, a route admitted on its envelope alone: the router’s geo codes are handed on, a value it would not write is dropped', async () => {
+      const g = gated();
+      const headers = new Headers({ ...(await routeEnvelope()), 'X-Substrat-Geo-Country': 'SE', 'x-substrat-geo-region': 'SE-AB', 'x-substrat-geo-continent': 'Europe' });
+      await g.fetch(new Request(URL_ROUTE, { headers }), envOf('signed-only'));
+      const seen = g.seen[0]!;
+      expect([seen.headers.get('x-substrat-geo-country'), seen.headers.get('x-substrat-geo-region')]).toEqual(['SE', 'SE-AB']);
+      expect(prefixed(seen)).toEqual([...IDENTITY, 'x-substrat-geo-country', 'x-substrat-geo-region'].sort());
     });
 
     it.each([
@@ -911,14 +943,14 @@ describe('time, and the counter, as the gate holds them', () => {
     expect(noSeam.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'no-nonce-store', reason: null });
   });
 
-  it('gives a nonce claim one second by default, and no longer', async () => {
+  it('gives a nonce claim five seconds by default, and no longer', async () => {
     let reached!: () => void;
     const claimed = new Promise<void>((resolve) => (reached = resolve));
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const g = gated({ nonceCache: () => ({ claim: () => (reached(), new Promise<boolean>(() => {})) }) });
       let settled = false;
-      const pending = g.fetch(new Request(PROVISION, { method: 'POST', headers: await scopedHeaders(), body: '{}' }), envOf('dual'));
+      const pending = g.fetch(new Request(PROVISION, { method: 'POST', headers: await scopedHeaders(), body: '{}' }), envOf('signed-only'));
       void pending.then(() => (settled = true));
       await claimed;
       await vi.advanceTimersByTimeAsync(WIRE_CLAIM_TIMEOUT_MS - 1);
@@ -927,7 +959,7 @@ describe('time, and the counter, as the gate holds them', () => {
       expect(settled).toBe(true);
       expect((await pending).status).toBe(503);
       expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-      expect(WIRE_CLAIM_TIMEOUT_MS).toBe(1000);
+      expect(WIRE_CLAIM_TIMEOUT_MS).toBe(5000);
     } finally {
       vi.useRealTimers();
     }
@@ -1257,7 +1289,7 @@ describe('the nonce store the entry claims in (RFC wire-signing §4)', () => {
         throw new Error('no host here');
       }),
     });
-    const res = await g.fetch(call({ ...callHeaders(true), ...(await signed()) }), envOf('dual'));
+    const res = await g.fetch(call({ ...callHeaders(true), ...(await signed()) }), envOf('signed-only'));
     expect(res.status).toBe(503);
     expect(g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
   });
@@ -1321,5 +1353,48 @@ describe('both envelope versions (K-66)', () => {
     await g.fetch(invoke(forged, true), envOf('dual'));
     expect(g.seen).toHaveLength(2);
     for (const seen of g.seen) expect(wireVerifiedCallerOf(seen)).toBeNull();
+  });
+});
+
+describe('a streamed call: its marker is verified and its body never read (RFC §3.6, Q5)', () => {
+  const STREAM = WIRE_STREAM_CALLS[0]!;
+  const URL_STREAM = `https://vertical${STREAM.path}`;
+  const META = encodeURIComponent(JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, size: 5 }));
+  /** A nonce store that spends each nonce once, so the call is judged in full. */
+  const nonces = (): Partial<WireGateOptions<Env>> => {
+    const spent = new Set<string>();
+    return { nonceCache: () => ({ claim: (nonce) => !spent.has(nonce) && !!spent.add(nonce) }) };
+  };
+  /** The streamed call, its body a stream that records whether anything pulled it. */
+  async function streamedCall(over: Record<string, string> = {}, stream = { length: 5, header: META }) {
+    const asked = { pulled: false };
+    const body = new ReadableStream<Uint8Array>({ pull: () => ((asked.pulled = true), new Promise<void>(() => {})) }, { highWaterMark: 0 });
+    const envelope = await sign(platform, { iss: 'platform', kind: 'call', aud: AUD, method: 'POST', url: URL_STREAM, tenantId: TENANT, scopeId: SCOPE, stream });
+    const headers = { 'content-length': '5', [STREAM.header]: META, ...envelope, ...over };
+    return { asked, request: new Request(URL_STREAM, { method: 'POST', headers, body, duplex: 'half' } as RequestInit) };
+  }
+
+  it('signed-only serves it on the envelope alone, unread, with the bound header and the platform credential handed on', async () => {
+    const g = gated(nonces(), unreading());
+    const call = await streamedCall();
+    // The body's pull never settles, so a gate that read it would never answer. Node's `new Request(request,
+    // { headers })` proxies the body through a stream that pulls one chunk, so `pulled` is not asserted here:
+    // what the vertical is handed is the body unconsumed.
+    expect((await g.fetch(call.request, envOf('signed-only'))).status).toBe(202);
+    expect(g.seen[0]!.bodyUsed).toBe(false);
+    expect(g.seen[0]!.headers.get(STREAM.header)).toBe(META);
+    expect(g.seen[0]!.headers.get(PLATFORM_SECRET_HEADER)).toBe(CALL_VALUE);
+    expect(g.wire()[0]).toMatchObject({ state: 'signed-only', outcome: 'signed-accepted', legacy: 'absent', scopeId: SCOPE });
+  });
+
+  it('a length or header other than the marker binds is refused as the body, unread', async () => {
+    for (const over of [{ 'content-length': '6' }, { [STREAM.header]: `${META}x` }]) {
+      const g = gated(nonces(), unreading());
+      const call = await streamedCall(over);
+      expect((await g.fetch(call.request, envOf('signed-only'))).status, JSON.stringify(over)).toBe(401);
+      expect(call.asked.pulled).toBe(false);
+      expect(g.seen).toEqual([]);
+      expect(g.wire()[0]).toMatchObject({ outcome: 'refused', reason: 'body' });
+    }
   });
 });

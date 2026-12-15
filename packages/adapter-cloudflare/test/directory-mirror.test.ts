@@ -1,9 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { durableDirectoryObjects, durableMirrorSender, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
+import { durableDirectoryObjects, durableMirrorSender, durableRegistryReads, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { DIRECTORY_PLACEMENT } from '../src/directory-placement.js';
-import { MIRRORED_TABLES, mirrorKeyColumns, mirrorTargetsSql, type MirrorBatch } from '../src/directory-mirror.js';
+import { MIRRORED_TABLES, mirrorKeyColumns, mirrorKeySql, mirrorTargetsSql, type MirrorBatch } from '../src/directory-mirror.js';
 
 /**
  * K-68 (directory split), step 3b: the directory's dual-write to the registry and the tenant
@@ -39,7 +39,7 @@ describe('directory dual-write (K-68 step 3b)', () => {
         const keys = mirrorKeyColumns(state.storage.sql, table);
         const targets = mirrorTargetsSql(table, 't');
         // Prepared against the built table, so a column a route or key names that is not there throws here.
-        state.storage.sql.exec(`SELECT json_array(${keys.map((k) => `t."${k}"`).join(', ')}), ${targets.join(', ')} FROM "${table}" t LIMIT 0`);
+        state.storage.sql.exec(`SELECT ${mirrorKeySql(keys, 't')}, ${targets.join(', ')} FROM "${table}" t LIMIT 0`);
         const to = DIRECTORY_PLACEMENT[table]!.to;
         const text = targets.join(' ');
         if (text.includes(`'registry'`)) expect({ table, to }).toEqual({ table, to: expect.stringMatching(/^(registry|both)$/) });
@@ -175,6 +175,8 @@ describe('directory dual-write (K-68 step 3b)', () => {
     for (const [namespace, key] of [['tenant-id', t], ['tenant-slug', slug], ['hostname', hostname]] as const) {
       expect(await registry.readClaim(namespace, key)).toMatchObject({ holder: t, state: 'confirmed' });
     }
+    // The staff read of a hostname's tenant, over the claim as the dual-write makes it.
+    expect(await durableRegistryReads(env)!.hostnameClaim(hostname)).toMatchObject({ hostname, tenantId: t, state: 'confirmed' });
     await sqlIn(directory, `DELETE FROM hostnames WHERE hostname = ?`, hostname);
     await directory.settleDirectoryMirror();
     expect(await registry.readClaim('hostname', hostname)).toBeNull();

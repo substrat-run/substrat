@@ -39,7 +39,7 @@ describe('the sweep reaches a serving-pinned store, and never skips one silently
     }
   });
 
-  it('a serving-pinned install is fenced and sized with the enabled platform envelope for its script', async () => {
+  it('a serving-pinned install is fenced and sized with the platform’s version 2 envelope for its script', async () => {
     // The shared vector's PKCS8 key (packages/contracts/test/vectors/scope-store-envelope.json).
     const key = 'MC4CAQAwBQYDK2VwBCIEIOPA7a30FgDjM6aB-oV3_tRs_eDbRaDFHMxNOY5aAiZJ';
     const { publicKey } = await scopeStoreSignerPublicKey(key);
@@ -63,15 +63,12 @@ describe('the sweep reaches a serving-pinned store, and never skips one silently
         }),
       },
     } as unknown as Parameters<typeof platformStoresFor>[0];
-    const selected = { ...routed, STORE_PLATFORM_ENVELOPE_V2_SCRIPT: ` ${scriptName} ` };
     const s = scope('graphy-stable');
-    await fence(selected, s, [driver]);
-    expect(await declaredStoreSizes(selected, admin, s, [driver])).toEqual([{ binding: 'GRAPH', bytes: 7 }]);
     await fence(routed, s, [driver]);
+    expect(await declaredStoreSizes(routed, admin, s, [driver])).toEqual([{ binding: 'GRAPH', bytes: 7 }]);
     expect(asked).toEqual([
       { script: scriptName, op: 'substrat.fence', v: 2, actor: 'platform' },
       { script: scriptName, op: 'substrat.size', v: 2, actor: 'platform' },
-      { script: scriptName, op: 'substrat.fence', v: 1, actor: undefined },
     ]);
   });
 

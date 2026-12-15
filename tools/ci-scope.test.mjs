@@ -271,14 +271,15 @@ test('decide: a wrangler config selects contracts, the router source selects the
   assert.deepEqual(ask(['apps/router/src/worker.ts']), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane']);
   assert.deepEqual(ask(['demos/todo/wrangler.jsonc', 'apps/router/test/a.test.ts', 'apps/router/src2/x.ts']), []);
 });
-test('decide: the adapter\'s scope DO selects the kernel, other adapter source does not', () => {
+test('decide: the adapter\'s scope DO selects the kernel and the store hops, other adapter source neither', () => {
   const ask = (files) => {
     let asked;
     decide({ event: 'pull_request', base: 'B', files, lockfile: () => assert.fail('not read'), all, selectChanged: (extra) => ((asked = extra), [all[1]]) });
     return asked;
   };
-  assert.deepEqual(ask(['packages/adapter-cloudflare/src/scope-do.ts']), ['@substrat-run/kernel']);
-  assert.deepEqual(ask(['packages/adapter-cloudflare/src/control-plane-do.ts']), []);
+  assert.deepEqual(ask(['packages/adapter-cloudflare/src/scope-do.ts']), ['@substrat-run/kernel', '@substrat-run/vertical-egress']);
+  assert.deepEqual(ask(['packages/adapter-cloudflare/src/control-plane-do.ts']), ['@substrat-run/vertical-egress']);
+  assert.deepEqual(ask(['packages/adapter-cloudflare/src/index.ts']), []);
   // adapter-sqlite's own scope DO is not the kernel's to read (the CLI's push suite reads it: below).
   assert.deepEqual(ask(['packages/adapter-sqlite/src/scope-do.ts']), ['@substrat-run/cli']);
 });

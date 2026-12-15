@@ -330,6 +330,8 @@ const processNoteInput = z.object({
 const githubRepo = z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'repo is owner/name');
 /** Which PRs of a repo preview (`PreviewMode` in contracts' ci.ts). */
 const previewMode = z.enum(PREVIEW_MODES);
+/** The team owner's consent to building on push (D-66): the branch, who gave it, and when. */
+const pushBuildConsent = z.object({ branch: z.string(), by: z.string(), at: z.string() });
 
 /** A suppress rule (contracts `findingRuleEntry`). Its `kind` and `code` are the plane's, as on a finding. */
 export const findingRuleRow = findingRuleEntry.extend({ kind: z.string().nullable(), code: z.string().nullable() });
@@ -347,6 +349,11 @@ const findingRuleIn = z
     message: 'a suppress rule names at least one of kind, operation, code or subject',
   });
 
+/** An install's contract choice, as the control plane's contract-bindings route takes it. */
+const contractChoice = z
+  .object({ host: z.string().min(1).optional(), uses: z.record(z.string(), z.string().min(1)).optional() })
+  .strict();
+
 /** What the install form posts. */
 export const installAppInput = z.object({
   verticalSlug,
@@ -359,6 +366,41 @@ export const installAppInput = z.object({
    * `resolveScopedEnvSpec` reads) — an undeclared key is dropped, not delivered.
    */
   config: z.record(z.string(), z.string()).optional(),
+  /**
+   * K-63: the install of the app this one takes its people from, when the team has several
+   * (`dashboard/people-master-choices` lists them). Absent ⇒ bound only when there is exactly one.
+   */
+  peopleMaster: z.string().min(1).optional(),
+  /**
+   * The app's contract choice (app-contracts §6): a plugin's host, or the install each of an app's uses
+   * binds to, where several of the team's installs fit. Absent ⇒ bound only where one fits; an install
+   * the binding would refuse is refused before anything is made.
+   */
+  contracts: contractChoice.optional(),
+});
+
+/**
+ * K-63: where a new install of an app would take its people from. `master` is the app the version an
+ * install binds names as its `people.master` (null when it names none, or when that cannot be read),
+ * and `candidates` the team's live installs of it, any one of which the install may be bound to.
+ */
+export const peopleMasterChoices = z.object({
+  master: z.string().nullable(),
+  candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+});
+
+/**
+ * App-contracts §5 guard 2: what a new install of an app would bind its contract uses to, for the
+ * install form to ask. `hosts` are a plugin's possible hosts, `uses` an app's uses with the installs
+ * whose offer fits each, and `refusal` why the install would be refused whatever is chosen (no
+ * install offers a use, a plugin with no one host), or null. An app that uses no contract answers
+ * `plugin: false` and nothing to choose.
+ */
+export const contractChoices = z.object({
+  plugin: z.boolean(),
+  hosts: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+  uses: z.array(z.object({ contract: z.string(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
+  refusal: z.string().nullable(),
 });
 
 /** One custom domain, as the team's Domains view lists it. */
@@ -413,10 +455,17 @@ export const appEnvironmentRow = z.object({
   versionId: z.string().nullable(),
   hostname: z.string().nullable(),
   url: z.string().nullable(),
-  /** What a named environment may cause outside: `none` or `own-connections`; null for production, which causes everything. */
+  /** What a named environment may cause outside: `none`, `own-connections` or `recorded-connections`; null for production, which causes everything. */
   effects: z.string().nullable(),
   /** Whether a named environment serves from a script of its own (`substrat environment serve`). */
   ownScript: z.boolean(),
+  /**
+   * A named environment's own values for declared, non-secret settings (#3530), by key: delivered over
+   * what production carries onto it. Empty for production, and for an environment that holds none.
+   */
+  settings: z.record(z.string(), z.string()),
+  /** The declared keys of the secrets a named environment holds of its own: names only, a value is never read back. */
+  secrets: z.array(z.string()),
   createdAt: z.string().nullable(),
 });
 
@@ -445,6 +494,8 @@ export const deploymentVersion = z.object({
   /** Where the push came from; null for a push from before origin tracking. */
   // A push origin this dashboard cannot read is shown as an unknown one, not a failed list.
   origin: orNull(versionOrigin, 'deployments.versions.origin'),
+  /** #3374 (c): when the platform stops serving this version (K-58 step 7); null when no date is set. */
+  retiresAt: z.string().nullable(),
   createdAt: z.string(),
 });
 
@@ -483,7 +534,7 @@ export const catalogRow = z.object({
 });
 
 /** A vertical this team pushed: its versions and where the `prod` channel points. */
-export const deploymentRow = z.object({
+const deploymentBase = z.object({
   /** The full registry id, e.g. `acme-co/helpdesk` — what the routes below take. */
   slug: z.string(),
   displaySlug: z.string(),
@@ -494,6 +545,11 @@ export const deploymentRow = z.object({
   versions: z.array(deploymentVersion),
   /** `servingVersionId` is what prod's serving script actually runs (#321); it trails `versionId` after a failed serve. */
   channels: z.array(z.object({ channel: z.string(), versionId: z.string(), servingVersionId: z.string().nullish() })),
+});
+
+export const deploymentRow = deploymentBase.extend({
+  versionsTotal: z.number().int().nonnegative(),
+  gitRepo: z.string().nullable(),
 });
 
 /** The binding an acknowledgement carries to the review it answers (#2333): the base version and the digest read with it. */
@@ -543,8 +599,8 @@ const exportBreakOut = z.object({
  * acknowledgement of THIS review carries. A `null` is "cannot show", never "no change".
  */
 export const promotionReviewRow = z.object({
-  serving: z.object({ versionId: z.string() }).nullable(),
-  incoming: z.object({ versionId: z.string() }),
+  serving: z.object({ versionId: z.string(), version: z.string().optional() }).nullable(),
+  incoming: z.object({ versionId: z.string(), version: z.string().optional() }),
   // A registry or SQL diff this dashboard cannot parse reads as "cannot show": the dialog then
   // asks for the acknowledgement it would ask for anyway, instead of the review failing to open.
   servingRegistry: orNull(permissionRegistry, 'promotionReview.servingRegistry'),
@@ -685,6 +741,8 @@ export const appFailuresView = z.object({
   entries: z.array(z.object({ id: z.string(), at: z.string(), kind: z.enum(['sweep', 'operation']), operation: z.string(),
     stage: z.string().nullable(), message: z.string().nullable(), code: z.string().nullable() })),
   unavailableSources: z.array(z.string()), incompleteSources: z.array(z.string()),
+  /** #4374: the app's mails waiting for the platform's daily mail quota to come back; null when unread. */
+  quotaWaiting: z.number().nullable().optional(),
 });
 export const appOverlaysView = z.object({
   unavailableSources: z.array(z.string()).optional(), incompleteSources: z.array(z.string()).optional(),
@@ -723,6 +781,16 @@ export const connectorCallsView = z.object({
     provider: z.string(), start: z.string(), bucketMinutes: z.number(), calls: z.number(), errors: z.number(),
     ok: z.number(), class4xx: z.number(), class5xx: z.number(), timeouts: z.number(), failed: z.number(),
     durationP50: z.number(), durationP95: z.number(),
+  })),
+});
+/**
+ * D-86: this team's public reads per app and host. `available: false` when the plane has no egress
+ * dataset to read (the route 501s there), which the screen shows as nothing rather than as "no reads".
+ */
+export const publicReadsView = z.object({
+  available: z.boolean(),
+  rows: z.array(z.object({
+    app: z.string(), host: z.string(), reads: z.number(), bytes: z.number(), capped: z.number(), overBudget: z.number(),
   })),
 });
 export const businessVolumesView = z.object({
@@ -884,9 +952,16 @@ const appReleaseSide = z.object({
 const planeDocument = z.unknown();
 
 /** The per-app Deployments tab: one page of versions, plus what THIS scope runs and whether the team pushed it. */
-export const appDeploymentsView = deploymentRow.extend({
+export const appDeploymentsView = deploymentBase.extend({
   owned: z.boolean(),
+  /** The version this scope is bound to: a pointer, which the router dispatches on only for a scope with no serving script. */
   boundVersionId: z.string().nullable(),
+  /**
+   * The version this scope RUNS: what its serving script runs, which the bound version can lag or
+   * lead (a `prod` rolled back), else the bound version. Optional, so a client older than the field
+   * reads `boundVersionId` as it did.
+   */
+  runningVersionId: z.string().nullable().optional(),
   nextCursor: z.string().nullable(),
 });
 
@@ -906,6 +981,9 @@ export const appReleaseNoticeView = z.object({
   // a plane that predates it.
   update: z.object({ from: noticeVersion, to: noticeVersion, badge: z.string(), at: z.string().nullish() }).nullable(),
   newerMajor: noticeVersion.extend({ major: z.number().nullable(), endsAt: z.string() }).nullable(),
+  // #3374 (c): the version the app runs stops being served at `retiresAt` (K-58 step 7). Null when
+  // it has no date, and from a plane that predates it.
+  retirement: noticeVersion.extend({ retiresAt: z.string() }).nullable(),
 });
 
 /** The running version and an available update's, each with one document the plane holds for it. */
@@ -1026,6 +1104,9 @@ const platformQuantitiesOut = z.object({
   // Containers (#3316): a plane from before them answers none, which is none used.
   containerMemory: z.string().default('0'), containerCpu: z.string().default('0'),
   containerDisk: z.string().default('0'), containerEgress: z.string().default('0'),
+  // K-69: the rows a fixed cadence ran, carved out of the two rows figures, written and read together.
+  // Absent where the plane did not count them (`scheduledWakesCounted`), and then the rows hold them.
+  scheduledWakes: z.string().optional(),
 });
 const platformAppOut = { vertical: z.string().nullable(), kind: z.string(), wouldCostUsd: z.string() };
 // What each dimension's quantities would cost at the platform's price, keyed like the quantities: the
@@ -1045,7 +1126,28 @@ export const platformUsageOut = z.object({
     byApp: z.array(z.object({ ...platformAppOut, wouldCostByDimension: platformPricesOut.optional() })),
   })),
   truncated: z.boolean(),
+  scheduledWakesCounted: z.boolean().optional(),
 });
+// D-88: contracts' `teamBillingAllowance`, with the vocabulary the plane owns (`state`) open, as #2401
+// asks of a declared output. Price only.
+export const billingAllowanceOut = z.object({
+  month: z.string(), readAt: z.string(),
+  allowanceUsd: z.string().nullable(), usedUsd: z.string(), remainingUsd: z.string().nullable(), overUsd: z.string().nullable(),
+  lowerBound: z.boolean(),
+  platform: z.object({
+    usedUsd: z.string(), liveUsd: z.string(), previewUsd: z.string(),
+    closedDays: z.number().int(), readDays: z.number().int(), through: z.string().nullable(), state: z.string(),
+    byDimension: platformPricesOut, truncated: z.boolean(),
+  }),
+  models: z.object({
+    usedUsd: z.string(), calls: z.number().int(), unpriced: z.number().int(), zeroRatedCalls: z.number().int(), until: z.string(),
+  }),
+  // D-88's serving ceiling (#3186): present while the plane runs it and it applies to this team.
+  servingCeiling: z.object({ ceilingUsd: z.string(), heldUntil: z.string().nullable() }).optional(),
+});
+export const billingCardOut = z.object({ hasCard: z.boolean() });
+/** A path on this dashboard to come back to (`/acme-x1y2z3/billing`): never another origin. */
+export const dashboardReturnPath = z.string().max(512).regex(/^\/(?![/\\])[^\s]*$/, 'a path on this dashboard');
 interface EventEffectsOut {
   event: z.infer<typeof historyEntryOut>;
   deliveries: z.infer<typeof eventDeliveryOut>[];
@@ -1070,6 +1172,8 @@ const dashboardTraceView = traceView.extend({
   sources: z.object({ logs: openTraceSource, lake: openTraceSource, broker: openTraceSource, deliveries: openTraceSource.optional() }),
 });
 
+const studioApproval = z.object({ slug: z.string(), name: z.string(), entitlements: z.array(z.string()) });
+
 export const dashboardRoutes = defineRoutes({
   'dashboard/list-entitlements': {
     summary: "Read this team's entitlement grants (owner or admin)",
@@ -1086,10 +1190,40 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'GET', path: '/metered-usage' },
   },
   'dashboard/read-platform-usage': {
-    summary: "What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only, never charged yet",
+    summary: "What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027",
     input: z.object({ days: z.number().int().min(1).max(92).optional() }),
     output: platformUsageOut,
     http: { method: 'GET', path: '/platform-usage' },
+  },
+  'dashboard/read-billing-allowance': {
+    summary: "This team's month against its free allowance, at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027",
+    input: z.object({ month: z.string().regex(/^\d{4}-\d{2}$/).optional() }),
+    output: billingAllowanceOut,
+    http: { method: 'GET', path: '/billing/allowance' },
+  },
+  // D-88: a team's card on file, saved on the platform's Stripe account through the billing app. The
+  // browser names only the page to come back to, a path on this dashboard; the worker makes the URLs.
+  'dashboard/read-billing-card': {
+    summary: 'Whether this team has a card on file (owner or admin)',
+    output: billingCardOut,
+    http: { method: 'GET', path: '/billing/card' },
+  },
+  'dashboard/add-billing-card': {
+    summary: "Open Stripe's page that saves a card for this team (owner or admin). Answers where to send the person",
+    input: z.object({ returnPath: dashboardReturnPath }),
+    output: z.object({ url: z.string(), live: z.boolean() }),
+    http: { method: 'POST', path: '/billing/card' },
+  },
+  'dashboard/manage-billing-card': {
+    summary: "Open the portal where this team replaces or removes its card (owner or admin). Answers where to send the person",
+    input: z.object({ returnPath: dashboardReturnPath }),
+    output: z.object({ url: z.string() }),
+    http: { method: 'POST', path: '/billing/card/portal' },
+  },
+  'dashboard/refresh-billing-card': {
+    summary: "Read this team's card from Stripe now, for a return from the card page (owner or admin)",
+    output: z.object({ saved: z.boolean(), hasCard: z.boolean() }),
+    http: { method: 'POST', path: '/billing/card/refresh' },
   },
   // -- apps: the read side (#2170) --------------------------------------------
   'dashboard/list-apps': {
@@ -1322,6 +1456,8 @@ export const dashboardRoutes = defineRoutes({
       lastSweepAt: z.string().nullable(),
       // #3462: a setting the app cannot run without and does not have, beside the verdict.
       setup: z.object({ setting: z.enum(['sign-in']), reason: z.string(), remedy: z.string() }).nullable(),
+      // D-84: the app this one is a plugin of, which the list shows it under.
+      hostScopeId: z.string().nullable(),
     })) }),
     http: { method: 'GET', path: '/fleet-health' },
   },
@@ -1387,6 +1523,19 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'GET', path: '/apps/{scopeId}/scopes' },
   },
 
+  // -- plugins built in the studio that wait for this team's owner (D-94) -----
+  'dashboard/list-studio-approvals': {
+    summary: "The plugins built in the studio for this team's apps that need an entitlement the team does not have (owner)",
+    output: z.array(studioApproval),
+    http: { method: 'GET', path: '/studio-approvals' },
+  },
+  'dashboard/approve-studio-plugin': {
+    summary: 'Add the entitlements a plugin built in the studio needs, as they were shown (owner; 409 when they changed). Installs nothing',
+    input: z.object({ vertical: z.string().min(1), entitlements: z.array(z.string().min(1)).min(1) }),
+    output: z.object({ approved: z.array(z.string()) }),
+    http: { method: 'POST', path: '/studio-approvals' },
+  },
+
   // -- apps: the lifecycle writes (#2170) -------------------------------------
   // Each is gated in the dashboard scope by `dashboard:provision-app` (the operations the
   // provisioning helpers invoke), exactly as the cookie routes they replace were.
@@ -1402,19 +1551,23 @@ export const dashboardRoutes = defineRoutes({
     // `id` is the app's row id (`appRow.id`), as the cookie route took it — not its scope id.
     input: z.object({ id: z.string().min(1) }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
-    output: z.object({ removed: z.literal(true) }),
+    // `dataKept`: the app is gone from the team, but its data is not wiped — why, and what to do.
+    output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
   'dashboard/retry-app': {
     summary: 'Re-provision a failed app under a fresh scope (409 unless it failed)',
-    input: z.object({ scopeId: z.string().min(1) }),
+    // Both choices as the install takes them: the failed attempt's are not kept, and a retry whose
+    // contract uses cannot be bound is refused (409) with the failed app left as it is.
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional(), contracts: contractChoice.optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/retry' },
     status: 201,
   },
   'dashboard/resume-app': {
     summary: 'Finish the install of an app stuck provisioning, in place (409 unless it is)',
-    input: z.object({ scopeId: z.string().min(1) }),
+    // `peopleMaster`: as the install takes it (K-63), for an app that takes its people from another.
+    input: z.object({ scopeId: z.string().min(1), peopleMaster: z.string().min(1).optional(), contracts: contractChoice.optional() }),
     output: appRow,
     http: { method: 'POST', path: '/apps/{scopeId}/resume' },
   },
@@ -1730,6 +1883,12 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({ disconnected: z.string() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}' },
   },
+  'dashboard/remove-app-connection': {
+    summary: "Take this app off one of the team's connections; the connection, its other apps and what this app received stay",
+    input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1) }),
+    output: z.object({ removed: z.string() }),
+    http: { method: 'DELETE', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}/binding' },
+  },
   'dashboard/verify-app-integration': {
     summary: 'Verify the current connection against its provider',
     input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1) }),
@@ -1830,6 +1989,28 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1) }),
     output: z.array(appEnvironmentRow),
     http: { method: 'GET', path: '/apps/{scopeId}/environments' },
+  },
+  // #3530: a named environment's own value for one declared setting, saved by the vertical's owner
+  // and delivered to the environment at once. Gated like the app's other owner settings (email
+  // sender, trace rates): whoever may manage apps, on a vertical this team owns. The plane judges
+  // the key against the version the environment serves, seals one it declares secret, and refuses a
+  // model setting.
+  'dashboard/set-app-environment-setting': {
+    summary: "Give a named environment its own value for one declared setting, delivered over production's at once",
+    input: z.object({
+      scopeId: z.string().min(1),
+      name: z.string().min(1),
+      key: z.string().min(1),
+      value: z.string(),
+    }),
+    output: z.object({ key: z.string(), changed: z.boolean(), secret: z.boolean().optional(), delivered: z.boolean(), note: z.string().optional() }),
+    http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
+  },
+  'dashboard/delete-app-environment-setting': {
+    summary: "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
+    input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
+    output: z.object({ key: z.string(), changed: z.boolean(), note: z.string().optional() }),
+    http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/list-app-hostnames': {
     summary: "An app's hostname bindings, the surfaces its vertical declares, and its untouchable default",
@@ -1980,6 +2161,12 @@ export const dashboardRoutes = defineRoutes({
     output: connectorCallsView,
     http: { method: 'GET', path: '/observability/connector-calls' },
   },
+  'dashboard/public-reads': {
+    summary: "This team's public reads per app and host (D-86)",
+    input: z.object({ hours: z.string().optional(), since: z.string().optional(), until: z.string().optional() }),
+    output: publicReadsView,
+    http: { method: 'GET', path: '/observability/public-reads' },
+  },
   'dashboard/business-volumes': {
     summary: "Lifecycle move volumes for this team's installed apps",
     input: z.object({ scopeId: repeated, hours: z.string().optional(), since: z.string().optional(), until: z.string().optional() }),
@@ -2050,6 +2237,21 @@ export const dashboardRoutes = defineRoutes({
     output: z.array(catalogRow),
     http: { method: 'GET', path: '/catalog' },
   },
+  // K-63: the install form's choice of master, for an app that takes its people from another and a
+  // team with several installs of that app. Resume asks the same question of a stuck install.
+  'dashboard/people-master-choices': {
+    summary: 'Where a new install of an app would take its people from: the app it names as its master, and this team’s installs of it',
+    input: z.object({ verticalSlug: z.string().min(1) }),
+    output: peopleMasterChoices,
+    http: { method: 'GET', path: '/install/people-master' },
+  },
+  // App-contracts §5 guard 2: the install form's choice of a plugin's host, or of an install per use.
+  'dashboard/contract-choices': {
+    summary: 'What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use',
+    input: z.object({ verticalSlug: z.string().min(1) }),
+    output: contractChoices,
+    http: { method: 'GET', path: '/install/contracts' },
+  },
   // The models a `kind: 'model'` setting may hold, for the install form's picker: an app that does
   // not exist yet has no Environment read to carry them (#1054). The same for every team.
   'dashboard/model-catalog': {
@@ -2065,7 +2267,10 @@ export const dashboardRoutes = defineRoutes({
   // cookie routes they replace did. Every route below resolves the slug against the TEAM'S OWN
   // verticals, so a slug another team pushed answers as an unknown one.
   'dashboard/list-deployments': {
-    summary: 'The verticals this team pushed, with their versions and where the prod channel points',
+    summary: 'Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions.',
+    input: z.object({
+      versions: z.string().regex(/^(all|[1-9][0-9]*)$/).optional(),
+    }),
     output: z.array(deploymentRow),
     http: { method: 'GET', path: '/deployments' },
   },
@@ -2288,8 +2493,21 @@ export const dashboardRoutes = defineRoutes({
     // `previews` is what setup would commit unless told otherwise: the link's explicit choice,
     // else `on-request`.
     input: z.object({ repo: githubRepo }),
-    output: z.object({ linked: z.boolean(), slug: z.string().nullable(), previews: previewMode }),
+    // `pushBuilds` (D-66): the team owner's consent to have pushes to `branch` build the app, null
+    // when none was given; a repo not linked to this team reads as none.
+    output: z.object({ linked: z.boolean(), slug: z.string().nullable(), previews: previewMode, pushBuilds: pushBuildConsent.nullable() }),
     http: { method: 'GET', path: '/github/repo-link' },
+  },
+  'dashboard/set-github-push-builds': {
+    summary: "Turn building on push on or off for a repo this team linked: the team owner's consent, stored with the link",
+    // D-66: only the team owner (403 otherwise), only on a repo this team linked (404 otherwise).
+    // `on` names the branch whose pushes build; turning it on again for that branch keeps the
+    // consent as first given. Stored only: nothing starts a build from a push yet (#2955).
+    // A flat object rather than a union on `on`, so the generated client can type it; turning
+    // it on without a branch is refused with a 400 by the handler.
+    input: z.object({ repo: githubRepo, on: z.boolean(), branch: z.string().min(1).max(200).optional() }),
+    output: z.object({ pushBuilds: pushBuildConsent.nullable() }),
+    http: { method: 'POST', path: '/github/push-builds' },
   },
   'dashboard/github-preview-request': {
     summary: "One PR of a linked repo and its preview: what the Build preview page shows",

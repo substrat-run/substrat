@@ -73,6 +73,12 @@ export interface OidcRpConfig {
    */
   refreshStore?: RefreshStore;
   /**
+   * `false`, with `refreshStore`: ask for and keep nothing new, exactly as with no store, while logout
+   * still deletes the row a session kept earlier (K-67: a switch that stops keeping tokens leaves
+   * none behind a sign-out). Absent: the store keeps, as above.
+   */
+  keepRefreshTokens?: false;
+  /**
    * Share the login across every surface under this parent domain (`acme.se` covers
    * `crm.` and `eka.` alike) — the session cookie is set with `Domain=…` instead of
    * host-only. Delivered per scope (`substrat:auth`), validated against the request host
@@ -233,6 +239,8 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
   const env = envOf(cfg);
   const framed = isPersonaIssuer(cfg.issuer);
   const store = cfg.refreshStore;
+  /** Whether sign-in asks for and keeps a refresh token now; logout deletes one whenever a store is wired. */
+  const keeps = store !== undefined && cfg.keepRefreshTokens !== false;
 
   /**
    * Forget the refresh token a session cookie names, if it names one. Never throws: the cookies
@@ -278,7 +286,7 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
         loginHint: url.searchParams.get('login_hint') || undefined,
         screenHint: screen === 'signup' || screen === 'login' ? screen : undefined,
         prompt: forwardedPrompt(prompt),
-        ...(store ? { offlineAccess: true } : {}),
+        ...(keeps ? { offlineAccess: true } : {}),
       });
       return redirectWith(location, [cookie(FLOW_COOKIE, flow, origin, FLOW_MAXAGE, null, '/', 'Lax', framed), ...cleanup]);
     }
@@ -292,9 +300,9 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
           origin,
           url,
           flow,
-          store ? { keepRefreshToken: true } : {},
+          keeps ? { keepRefreshToken: true } : {},
         );
-        if (store && sid && refreshToken) {
+        if (keeps && store && sid && refreshToken) {
           // A store that fails costs this person delegated calls (the `sid` names no row, so
           // `delegatedToken` asks them to sign in again), never the sign-in itself.
           try {

@@ -3,7 +3,7 @@ id: K-71
 date: 2026-11-25
 layer: kernel
 title: "A shared hosted issuer partitions its people by person, and prunes the sessions and tokens that expire"
-status: proposed
+status: accepted
 aliases: []
 amends: []
 tracking: []
@@ -11,8 +11,10 @@ tracking: []
 
 # K-71 — A shared hosted issuer partitions its people by person, and prunes the sessions and tokens that expire
 
-> **Proposed 2026-11-25, not ratified.** The reasoning is in
+> **Proposed 2026-11-25, ratified 2026-12-09.** The reasoning is in
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§10). Nothing in it is built.
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **An issuer that serves many tenants' people keeps them in partitions, not in one object.** The
 hosted auth server (`demos/auth-server`) keeps one Durable Object per issuer today, holding every

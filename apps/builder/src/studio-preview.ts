@@ -31,7 +31,7 @@
  * Not a PR either: a per-PR preview is a GitHub Actions flow and exists only for GitHub
  * projects. That stays the separate "Create preview PR" step.
  */
-import { RESPOND_ASYNC, sourceDeployAccepted, sourceDeployProgress, verticalSlug } from '@substrat-run/contracts';
+import { DEPLOY_CLIENT_HEADER, RESPOND_ASYNC, deployClientHeader, sourceDeployAccepted, sourceDeployProgress, verticalSlug } from '@substrat-run/contracts';
 import { FLOW_COOKIE } from '@substrat-run/oidc-rp';
 import { z } from 'zod';
 import { isBuildId } from './build-log.js';
@@ -112,7 +112,7 @@ export async function releaseRevision(
 ): Promise<Response> {
 	return await cp(`/verticals/${encodeURIComponent(project.slug)}/deploy`, {
 		method: 'POST',
-		headers: { 'content-type': 'application/json', ...(opts.async ? { prefer: RESPOND_ASYNC } : {}) },
+		headers: { 'content-type': 'application/json', [DEPLOY_CLIENT_HEADER]: deployClientHeader('studio'), ...(opts.async ? { prefer: RESPOND_ASYNC } : {}) },
 		body: JSON.stringify({ version, revision: project.revision, tenant: tenantId }),
 	});
 }

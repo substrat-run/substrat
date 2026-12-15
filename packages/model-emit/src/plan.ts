@@ -395,7 +395,7 @@ export function planMigration<T extends Record<string, EntityDef>>(
   if (opts?.journals && created.length > 0 && opts.surface === undefined) {
     const names = Object.keys(opts.journals);
     refusals.push(
-      `${created.map((t) => `'${t}'`).join(', ')} would be created, and this vertical runs ` +
+      `${created.map((t) => `'${t}'`).join(', ')} would be created, and this app runs ` +
         `${names.length} journals (${names.join(', ')}) — which one an entry goes into IS the ` +
         'execution order, and a generator that guessed could put a table before the parent it ' +
         "REFERENCES. State it: `planMigration(entities, journal, { journals, surface: '…' })`",
@@ -406,7 +406,7 @@ export function planMigration<T extends Record<string, EntityDef>>(
   // loud — and then name a journal `Object.keys` does not list.
   if (opts?.journals && opts.surface !== undefined && !Object.hasOwn(opts.journals, opts.surface)) {
     refusals.push(
-      `surface '${opts.surface}' is not one of this vertical's journals ` +
+      `surface '${opts.surface}' is not one of this app's journals ` +
         `(${Object.keys(opts.journals).join(', ') || 'none'}) — a surface you are starting is ` +
         'still one of them, so give it an empty journal rather than leaving it out: the set has ' +
         'to name every journal for a typo to be loud',

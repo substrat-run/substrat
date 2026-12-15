@@ -62,6 +62,9 @@ export type { PlanimaBindingDoor, PlanimaCallBinding, PlanimaSweepContext } from
 export {
   runPlanimaCall,
   planimaCallConfig,
+  planimaSyncOfPages,
+  PLANIMA_RATE_WINDOW_KEY,
+  PLANIMA_SCRIPT_ROLES,
   type PlanimaCallAnswer,
   type PlanimaCallDeps,
   type PlanimaConnectionSweepResult,

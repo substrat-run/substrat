@@ -108,7 +108,7 @@ function verticalOf(vertical: string | null | undefined, source: 'input' | 'copy
   if (vertical === undefined || vertical === null) return null;
   if (source === 'copy') return vertical.length > 0 ? vertical : refuse('vertical', 'must not be empty');
   if (verticalSlug.safeParse(vertical).success) return vertical;
-  return refuse('vertical', 'must be a vertical slug: lowercase letters, digits and hyphens, optionally prefixed by an owner slug and one /');
+  return refuse('vertical', 'must be an app slug: lowercase letters, digits and hyphens, optionally prefixed by an owner slug and one /');
 }
 
 /** The standard refusal for one provisioning field, naming it. */

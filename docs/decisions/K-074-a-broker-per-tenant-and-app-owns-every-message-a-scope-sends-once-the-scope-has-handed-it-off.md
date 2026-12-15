@@ -14,6 +14,8 @@ tracking: ["#3463", "#3467", "#3468", "#3469", "#3470", "#3471", "#3472", "#3473
 > **Proposed and ratified 2026-11-27** by the owner, as Track A of [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md)
 > (§4, §9.2, §11). Nothing in it is built: #3467–#3474 build it. Tracks B, C and D of
 > that RFC are not decided here.
+>
+> **Owner decision 2026-12-08 ([#3473](https://github.com/substrat-run/substrat/issues/3473)).** The pending-intent caps stop refusing for an app that is broker-live, app by app, before the whole fleet has switched: the drain they protect is no longer that app's path. Not built.
 
 **Every message a scope sends leaves through a broker, one Durable Object per (tenant, app).** That
 covers a scope's platform intents, its events to other apps, its connector deliveries, the replies it

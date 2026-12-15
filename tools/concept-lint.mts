@@ -22,7 +22,9 @@
  * base's, not that a line was added: rewording an old entry satisfies it, and a human reviewer
  * reads that diff. And it compares `model.json` and `PERMISSIONS.md` as bytes, so a platform PR
  * that only changes how they are emitted needs one entry per vertical ("re-emitted by <change>,
- * no change to the model"); parsing them would hide a real change behind a format one.
+ * no change to the model"); parsing them would hide a real change behind a format one. The scaffold
+ * template is the one exception, and only for a re-emit that changed nothing in its `PERMISSIONS.md`
+ * but D-75's outward words outside code spans: its log ships to every new project.
  *
  * The rendering is `@substrat-run/model-view`'s `syncConcept`, imported by path like the other
  * tools import the pure core of what they inspect — the gate and `substrat concept sync` are
@@ -90,25 +92,55 @@ export function lintVertical(root: string, dir: string): Offence[] {
   return out;
 }
 
-/** The base half: the model or the permissions moved, so the decisions log must have too. */
-export function lintAgainstBase(root: string, dir: string, commit: string): Offence[] {
+/**
+ * `text` with D-75's outward words folded onto one token each (a vertical or an app; an engine, a
+ * module or a published module, with the article in front), outside code spans only. A key, a role
+ * or a name in backticks is compared as written, so a renamed key still moves.
+ */
+export function foldOutwardWords(text: string): string {
+  return text
+    .split('`')
+    .map((part, i) =>
+      i % 2 === 1
+        ? part
+        : part
+            .replace(/\b(?:an? )?(?:published modules?|modules?|engines?)('s)?\b/gi, '<module$1>')
+            .replace(/\b(?:an? )?(?:apps?|verticals?)('s)?\b/gi, '<app$1>'),
+    )
+    .join('`');
+}
+
+/**
+ * The base half: the model or the permissions moved, so the decisions log must have too. With
+ * `wordsOnly`, a `PERMISSIONS.md` whose only change is D-75's outward words has not moved; its
+ * `model.json` is still compared as bytes.
+ */
+export function lintAgainstBase(root: string, dir: string, commit: string, options: { wordsOnly?: boolean } = {}): Offence[] {
   const baseConcept = atBase(commit, `${dir}/spec/concept.md`, root);
   const baseLog = baseConcept === null ? undefined : decisionsLog(baseConcept);
   // A document the base did not have, or had no log in, is being introduced: nothing to compare.
   if (baseLog === undefined) return [];
   const nowLog = decisionsLog(read(join(root, dir, 'spec/concept.md')) ?? '');
   if (nowLog !== undefined && nowLog !== baseLog) return [];
-  const moved = ['model.json', 'PERMISSIONS.md'].filter((f) => atBase(commit, `${dir}/${f}`, root) !== (read(join(root, dir, f)) ?? null));
+  const same = (f: string, base: string | null, now: string | null): boolean =>
+    base === now || (options.wordsOnly === true && f === 'PERMISSIONS.md' && base !== null && now !== null && foldOutwardWords(base) === foldOutwardWords(now));
+  const moved = ['model.json', 'PERMISSIONS.md'].filter((f) => !same(f, atBase(commit, `${dir}/${f}`, root), read(join(root, dir, f)) ?? null));
   if (moved.length === 0) return [];
   return [{ dir, rule: 'undocumented-change', detail: `${moved.join(' and ')} changed against the base, but the Decisions log in spec/concept.md did not — add an entry saying what changed and why` }];
 }
+
+/** The scaffold template: a re-emit in D-75's words alone needs no entry in its Decisions log. */
+export const SCAFFOLD = 'packages/create-substrat/template';
 
 export function run(root: string, base?: string): Offence[] {
   const dirs = conceptDirs(root);
   const out = dirs.flatMap((d) => lintVertical(root, d));
   if (base !== undefined) {
     const commit = baseCommit(base, root);
-    for (const d of dirs) out.push(...lintAgainstBase(root, d, commit));
+    // The scaffold's Decisions log is its owner's from the first day ("replace this entry with your
+    // own"), so an entry recording only that the platform reworded its PERMISSIONS.md would ship to
+    // every new project. That one change is let through; a moved model, key or role still needs an entry.
+    for (const d of dirs) out.push(...lintAgainstBase(root, d, commit, { wordsOnly: d === SCAFFOLD }));
   }
   return out;
 }

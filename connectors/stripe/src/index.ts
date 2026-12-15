@@ -27,6 +27,7 @@ import {
   type StripeCheckoutSession,
   type StripeSecret,
 } from './api.js';
+import { cardCustomerOf, cardEventMaker, reconcileStripeCard } from './card.js';
 import { currencyOf, fromMinorUnits, StripeMoneyError, toMinorUnits } from './money.js';
 import { verifyStripeSignature } from './signature.js';
 
@@ -41,6 +42,7 @@ export {
   STRIPE_API_BASE,
   STRIPE_API_VERSION,
   STRIPE_KEY_PERMISSIONS,
+  STRIPE_CARD_KEY_PERMISSIONS,
   type FormValue,
   type StripeAccountMemo,
   type StripeApiOptions,
@@ -50,16 +52,36 @@ export {
 export { currencyOf, fromMinorUnits, stripeExponent, StripeMoneyError, STRIPE_MAX_AMOUNT, toMinorUnits } from './money.js';
 export { stripeSignatureHeader, verifyStripeSignature, STRIPE_SIGNATURE_TOLERANCE_SECONDS } from './signature.js';
 export { StripeMock, type StripeMockOptions } from './mock.js';
+export {
+  cardCustomerOf,
+  cardEventMaker,
+  chargeStripeOverage,
+  createStripeCardSetup,
+  openStripeCardPortal,
+  reconcileStripeCard,
+  refreshStripeCard,
+  stripeOverageRecords,
+  type StripeCardSetup,
+  type StripeCardSetupRequest,
+  type StripeCustomerRow,
+  type StripeOverageCharge,
+  type StripeOverageCharged,
+  type StripeOverageRecord,
+  type StripeOverageLine,
+  STRIPE_OVERAGE_LINES_MAX,
+  type StripeOverageRow,
+} from './card.js';
 export type { StripeConnection, StripeConnectionDoor, StripeReturnDoor, StripeScopeDoor, StripeState, StripeSweepDoor } from './connection.js';
 export {
   runStripeCall,
   stripeCallOptionsOf,
-  stripeFailureOf,
+  stripeCheckoutCalls,
   stripeReturnCalls,
   STRIPE_PROBE_TIMEOUT_MS,
   STRIPE_CHECKOUT_TIMEOUT_MS,
   STRIPE_CALLBACK_TIMEOUT_MS,
   STRIPE_SWEEP_TIMEOUT_MS,
+  type StripeCallCheckout,
   type StripeCallDeps,
   type StripeCallLanding,
 } from './call.js';
@@ -156,12 +178,19 @@ export const STRIPE_CONNECTION_GRANTS = [] as const;
 export const STRIPE_CALLBACK_ROUTE = '/hooks/stripe/:connectionId/:token';
 export const stripeCallbackPath = (connectionId: string, token: string): string => `/hooks/stripe/${connectionId}/${token}`;
 
-/** The events the registered endpoint asks for: every way a Checkout Session's outcome moves. */
+/**
+ * The events the registered endpoint asks for: every way a Checkout Session's outcome moves, and every
+ * way a saved card's standing moves (D-88: a card added, removed, or made the one invoices charge). An
+ * endpoint registered before the card events were added keeps the list it was registered with.
+ */
 export const STRIPE_WEBHOOK_EVENTS = [
   'checkout.session.completed',
   'checkout.session.async_payment_succeeded',
   'checkout.session.async_payment_failed',
   'checkout.session.expired',
+  'payment_method.attached',
+  'payment_method.detached',
+  'customer.updated',
 ] as const;
 
 /** How many open or settling checkouts one sweep re-reads at most. */
@@ -193,6 +222,19 @@ const SWEEP_CURSOR_KEY = 'stripe:sweep-cursor';
 const bindingKey = (scope: string): string => `${BINDING_PREFIX}${scope}`;
 const checkoutKey = (checkoutId: string): string => `${CHECKOUT_PREFIX}${checkoutId}`;
 const referenceKey = async (scope: string, reference: string): Promise<string> => `${REFERENCE_PREFIX}${scope}:${await sha256Hex(reference)}`;
+
+/**
+ * The rows one `reconcile` call carries when the platform carries its state in the call (#3377, D-73's
+ * state half): the checkout row the call names and the binding of the scope it lands in, whole, by key.
+ * No lease: the reconcile writes its row by compare and swap over what it was carried (the answer's
+ * `swaps`), which the platform applies only while the row still holds it, as a swap in process is.
+ */
+export function stripeCallState(call: { role: string; record?: string; scopeId?: string }): { keys: string[] } {
+  if (call.role !== 'reconcile' || call.record === undefined || call.scopeId === undefined) {
+    throw new Error(`a Stripe ${call.role} call carries no connector state`);
+  }
+  return { keys: [checkoutKey(call.record), bindingKey(call.scopeId)] };
+}
 
 export interface StripeBinding {
   scopeId: string;
@@ -612,9 +654,7 @@ export async function reconcileStripeCheckout(
   } catch (err) {
     // Asked of its own account and mode, a not-found is Stripe no longer having it.
     if (!(err instanceof StripeApiError) || err.status !== 404) throw err;
-    const held = (await checkoutRowOf(state, row.checkoutId)) ?? row;
-    // Lost to a concurrent writer: the next read marks it.
-    if (held.missingAt === undefined) await state.swap(checkoutKey(row.checkoutId), held, { ...held, missingAt: iso(nowOf(options)) });
+    await markMissing(state, row, options);
     throw new StripeCheckoutMissing(row.checkoutId);
   }
   const status = checkoutStatusOf(session);
@@ -633,6 +673,16 @@ export async function reconcileStripeCheckout(
   // Lost to a concurrent writer: it read at least what this did, so its row stands.
   await state.swap(checkoutKey(current.checkoutId), current, next);
   return { status, landed: true };
+}
+
+/**
+ * Hold a checkout Stripe no longer has as missing, so it is not asked about again. By compare and swap
+ * over the row as it now stands; lost to a concurrent writer, the next read marks it. Idempotent: a row
+ * already marked is left as it is.
+ */
+async function markMissing(state: StripeState, row: StripeCheckoutRow, options: { now?: () => number }): Promise<void> {
+  const held = (await checkoutRowOf(state, row.checkoutId)) ?? row;
+  if (held.missingAt === undefined) await state.swap(checkoutKey(row.checkoutId), held, { ...held, missingAt: iso(nowOf(options)) });
 }
 
 /** What a `reconcile` call of the contract is served with in process: the call's half, and the doors beside it. */
@@ -741,6 +791,16 @@ export async function sweepStripe(door: StripeSweepDoor, options: StripeCallOpti
     } catch (err) {
       const error = maskKeys(err instanceof Error ? err.message : String(err));
       if (err instanceof StripeCheckoutMissing) {
+        // Marked by the call when it was handed the ledger live; a call carried its row answers no write
+        // when it throws, so the pass marks it over its own live state. A mark that fails to be written
+        // is this checkout's alone: it is asked about again next pass, and the batch goes on.
+        try {
+          await markMissing(state, row, options);
+        } catch (markErr) {
+          const why = maskKeys(markErr instanceof Error ? markErr.message : String(markErr));
+          result.failed.push({ scopeId: row.scopeId, error: `checkout ${row.checkoutId}: ${why}`, said: `Stripe no longer has the payment for '${row.reference}', and that could not be recorded; it is tried again on the next pass` });
+          continue;
+        }
         result.missing += 1;
         result.failed.push({ scopeId: row.scopeId, error, said: `Stripe no longer has the payment for '${row.reference}'; its outcome is unknown, and nothing lands for it` });
         continue;
@@ -859,6 +919,12 @@ export async function handleStripeCallback(
   const conn = await door.open({ tenantId: held.tenantId, vertical: held.vertical, externalAccountRef: held.account });
   const api = new StripeApi(conn, { apiBase: options.apiBase, sleep: options.sleep });
   const event = await api.event(eventId);
+  // A saved card's standing (D-88): read back from the customer the event names, never from the event.
+  const cardCustomer = cardCustomerOf(event);
+  if (cardCustomer) {
+    const { landed } = await reconcileStripeCard(conn, api, cardCustomer, { ...options, madeBy: cardEventMaker(event) });
+    return { accepted: true, result: { eventId, type: event.type, checkoutId: null, status: null, landed } };
+  }
   const checkoutId = event.type.startsWith('checkout.session.') && event.data.object.object === 'checkout.session' ? (event.data.object.id ?? null) : null;
   if (!checkoutId) return { accepted: true, result: { eventId, type: event.type, checkoutId: null, status: null, landed: false } };
 

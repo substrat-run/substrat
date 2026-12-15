@@ -12,7 +12,7 @@ description: "Outside connector packages can be uploaded as versioned worker bun
 > ([target §8](../target-architecture.md#8-egress-credentials-and-connectors)). What is decided and
 > what is built is in [target-architecture.md](../target-architecture.md) and only there.
 
-**Status: proposed.** This is a design for [#2614](https://github.com/substrat-run/substrat/issues/2614), not an implemented upload or execution path. The questions in §6 need a maintainer decision before the contracts or runtime change.
+**Status: proposed.** This is a design for [#2614](https://github.com/substrat-run/substrat/issues/2614). Which of its parts are built is stated in the target architecture's §8 row, and only there. The questions in §6 need a maintainer decision before the contracts or runtime change.
 
 ## 1. Boundary and release
 
@@ -52,9 +52,9 @@ The first slice is **one outside file-bearing connector end to end**: upload its
 
 ## 6. Questions for the maintainer
 
-1. **Execution boundary?** Recommend a separate worker and narrow relay (§4). The in-isolate route is smaller, but its isolation claim is limited to review of the exact bytes and dynamic loading is unproved.
-2. **How is a connection pinned?** Recommend an approved digest stored on the connection, with a staff-set current digest only as the default for new connections. This makes upgrades and rollback explicit and keeps retries on the selected release.
-3. **Can approval record an unmet isolation condition?** Recommend recording it but refusing activation until the required egress, credential and resource controls are demonstrated. This makes the status honest without treating review prose as enforcement.
+1. **Execution boundary?** Recommend a separate worker and narrow relay (§4). The in-isolate route is smaller, but its isolation claim is limited to review of the exact bytes and dynamic loading is unproved. **Decided, owner decision 2026-12-08 ([#2614](https://github.com/substrat-run/substrat/issues/2614)):** a separate worker per approved digest, behind a narrow relay.
+2. **How is a connection pinned?** Recommend an approved digest stored on the connection, with a staff-set current digest only as the default for new connections. This makes upgrades and rollback explicit and keeps retries on the selected release. **Decided, owner decision 2026-12-08:** a connection selects its digest and moves between approved digests explicitly.
+3. **Can approval record an unmet isolation condition?** Recommend recording it but refusing activation until the required egress, credential and resource controls are demonstrated. This makes the status honest without treating review prose as enforcement. **Decided, owner decision 2026-12-08:** recorded, and an unmet condition blocks activation.
 4. **Who may approve?** Recommend a staff sign-in, recording uploader and approver without a two-person rule in the first slice, as the store-driver RFC decided. A later two-person rule can use those records.
 5. **What does emergency revoke do?** Recommend a reasoned staff override of the reference guard that stops new invocations, while reporting selected connections as unavailable until moved. It cannot cancel work already running.
 6. **How much of `ConnectorRegistration` is in v1?** Recommend probe, bind, sweep and dispatch with declarative grants and options. Define callback, consent and mail worker protocols when an outside connector needs them.

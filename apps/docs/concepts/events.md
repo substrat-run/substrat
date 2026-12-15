@@ -1,7 +1,7 @@
 # Events & audit
 
 Every mutation in a Substrat system emits a **domain event**. Events are the audit trail,
-the integration surface between engines, and the feed for reporting — one mechanism,
+the integration surface between published modules, and the feed for reporting — one mechanism,
 three jobs.
 
 ## What module code writes
@@ -54,13 +54,13 @@ is not persisted — `explain` re-derives chains on demand; what re-derivation c
 once tuples have changed is *which* permission and grant were consulted at write time, and
 that pointer is what the envelope keeps.
 
-A vertical cannot mislabel an event's origin, backdate it, attribute it to someone else,
-or skip emitting where an engine emits — because the fields aren't parameters and the
-emit sits inside the engine's operation, below anything the calling code controls.
+An app cannot mislabel an event's origin, backdate it, attribute it to someone else,
+or skip emitting where a published module emits — because the fields aren't parameters and the
+emit sits inside the published module's operation, below anything the calling code controls.
 
 ## Impersonation: two actors on one record {#impersonation}
 
-Supporting a customer's live vertical means seeing what a named person sees. The version
+Supporting a customer's live app means seeing what a named person sees. The version
 of that which grows by itself is a session swap — the staff member *becomes* the user, and
 the trail says the user did it — and that is the version an audit fails. So an operation
 run under an impersonation session (K-42) carries **two** actors, and every record the
@@ -75,7 +75,7 @@ scope writes about who did what keeps both:
 
 Stamped kernel-side on the `authorization` pattern: it is not on `DomainEventInput`, so
 module code can neither claim a session it is not in nor drop the one it is — and it
-cannot *read* it either, which `authorization` did not need: a vertical that could see the
+cannot *read* it either, which `authorization` did not need: an app that could see the
 session could hide rows from it. It is **absent** on every ordinary event. That absence is
 the honest reading — nobody was impersonating — not an unrecorded field, and reads that
 decode the envelope (`readHistory`, the denial log) return it as `null` for the same reason.
@@ -119,10 +119,10 @@ unreadable.
 
 ## Events cross boundaries, queries don't
 
-The composition rule for the whole system: engines and scopes integrate by **reacting to
+The composition rule for the whole system: published modules and scopes integrate by **reacting to
 each other's events**, never by querying each other's tables.
 
-The [invoicing engine](/engines/invoicing/) demonstrates the pattern. It declares in its
+The [invoicing module](/engines/invoicing/) demonstrates the pattern. It declares in its
 manifest:
 
 ```ts
@@ -149,7 +149,7 @@ moment the event happened — which is exactly what an invoice wants.
 
 The following describes consumers **inside one scope**. Delivery into another app uses
 export/import declarations, the producing app's identity, and a consumer-owned watermark.
-See [Cross-vertical communication](/concepts/cross-vertical) for that path and its diagrams.
+See [Cross-app communication](/concepts/cross-vertical) for that path and its diagrams.
 
 - Consumers run as ordinary in-scope operations under a **system actor**
   (`{ system: '@substrat-run/engine-invoicing' }` — visible as such in the audit trail).
@@ -242,7 +242,7 @@ tenant, a joiner other than the one who accepted, a role the invitation was not 
 or an invitation somebody else accepted first. The admin rows record the service actor as
 executing, `onBehalfOf` the inviter, `causedBy` the event.
 
-Removal goes through the same seam: a vertical emits `member.remove-requested` on
+Removal goes through the same seam: an app emits `member.remove-requested` on
 `membership:<principal>`, and the executor takes the role away, bounded by the **remover's**
 own authority, asked inside the unit as the inviter's is. **Removal wins.** Every tenant-level `unassignRole` and every `removeMember`,
 a staff member's or the executor's, raises the person's removal fence in the same directory
@@ -267,7 +267,7 @@ admin can read.
 :::
 
 Consumers run inside the scope. Two kinds of work cannot: a **platform intent** needs
-authority the vertical does not hold, and an **event bound for the long-term lake** has to
+authority the app does not hold, and an **event bound for the long-term lake** has to
 leave the scope's storage. Both are written in the operation's own transaction, and both
 are carried out later by the control plane, which is the only thing that acts on them.
 
@@ -275,7 +275,7 @@ are carried out later by the control plane, which is the only thing that acts on
 
 The control plane learns there is work in two ways, and it needs both:
 
-- **The kick is the fast path.** When an operation queued an intent, the vertical flags its
+- **The kick is the fast path.** When an operation queued an intent, the app flags its
   response. The router, the one hop that already knows which tenant and scope it served,
   returns the response first and then asks the control plane to drain that scope. Intents
   settle in seconds instead of waiting for the next sweep.
@@ -284,9 +284,9 @@ The control plane learns there is work in two ways, and it needs both:
   costs a wait, never a missed intent or event.
 
 **A kick carries no data.** It names a scope, and the control plane reads that scope's
-rows itself, re-deriving the tenant and vertical from its own directory. So a kick can only
+rows itself, re-deriving the tenant and app from its own directory. So a kick can only
 make a scope's *own* pending work happen sooner. It cannot put anything into the scope or
-the lake, which is what makes a flag any vertical can set safe to act on.
+the lake, which is what makes a flag any app can set safe to act on.
 
 **Events leave through the sweep.** Each pass reads a scope's unshipped events, sends them
 to the platform's Tier-2 event lake, and marks them shipped only once the lake has confirmed
@@ -305,11 +305,11 @@ emitted, in bounded batches, once nothing in the scope still needs it. An event 
 
 - a consumer or executor registered for its type has not finished with it. Not delivered yet,
   still retrying, dead-lettered and refused all count;
-- its type is exported to another vertical, whose readers keep their own cursors elsewhere;
+- its type is exported to another app, whose readers keep their own cursors elsewhere;
 - nothing newer has been emitted about its entity, apart from a kernel state move such as an
   archive, because an entity's version is read from that event;
 - it is the newest event of its type, which is how "when did this last happen" is answered;
-- its cause chain reaches an event imported from another vertical, because an export's hop count
+- its cause chain reaches an event imported from another app, because an export's hop count
   walks that chain.
 
 A deployment with no lake never marks anything shipped, so it never prunes.

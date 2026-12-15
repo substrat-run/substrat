@@ -47,6 +47,8 @@ import {
   type BrokerStateReport,
   type BrokerTelemetrySink,
   RELAY_SUBSCRIPTION,
+  importSubscriptionsOf,
+  type BrokerSubscriptionSpec,
   runDeliveryPass,
   type BrokerCountDay,
   type BrokerLakeSink,
@@ -67,6 +69,7 @@ import {
   type RelayReply,
   type RelayRequest,
   type WaitRecord,
+  type RelaySubscription,
 } from '@substrat-run/kernel';
 import { relayEnvelope, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
 import { assertDistinctEdges, assertEdgesInMemory, relayEdgeReceiver, relayEdgeSubscription, routerWithout, type RelayEdge } from './relay-edges.js';
@@ -97,8 +100,17 @@ export interface InProcessDeliveryBrokerOptions {
    * subscription (`relayEdgeSubscription`) under the `delivery` it declares, over the platform's.
    * Fixed for the broker's life, so only on an in-memory broker (no `file`); an app no edge names
    * goes by the relay, under `policy`.
+   *
+   * `imports` (K-74's receiver's half): the imports this app declares, each with its receiver policy.
+   * An event another app's broker relays here is taken into this store under a subscription per (from
+   * app, type) (`importSubscriptionsOf`), under that policy over `importPolicy` (the platform's when
+   * omitted); one no import declares, under `importPolicy` alone.
    */
-  relay?: Omit<BrokerRelayOptions, 'now'> & { policy?: DeliveryPolicyInput; edges?: readonly RelayEdge[] };
+  relay?: Omit<BrokerRelayOptions, 'now' | 'store'> & {
+    policy?: DeliveryPolicyInput;
+    edges?: readonly RelayEdge[];
+    importPolicy?: DeliveryPolicyInput;
+  };
   /** A5: record every message owed under `SHADOW_RECEIVER`, and answer `deliveryComparison`. */
   shadow?: boolean;
   /** A5: the real receiver for intents handed off live (`LIVE_RECEIVER`). */
@@ -119,15 +131,12 @@ export interface InProcessDeliveryBrokerOptions {
   lake?: { sink: BrokerLakeSink; app: string; environment?: string };
 }
 
-/** One receiver of an in-process broker. */
-export interface InProcessSubscription {
-  name: string;
+/**
+ * One receiver of an in-process broker, with the store's terms for it (`BrokerSubscriptionSpec`): a
+ * relay edge's `eventTypes` and `tenantLanes`, an import subscription's `explicit` and `adopts`.
+ */
+export interface InProcessSubscription extends BrokerSubscriptionSpec {
   receiver: DeliveryReceiver;
-  policy?: DeliveryPolicyInput;
-  /** Only events of these types are owed to it (`BrokerSubscriptionSpec.eventTypes`); a relay edge's one type. */
-  eventTypes?: readonly string[];
-  /** Its ordered lanes are per (tenant, key) (`BrokerSubscriptionSpec.tenantLanes`); a relay edge's. */
-  tenantLanes?: boolean;
 }
 
 export class InProcessDeliveryBroker implements DeliveryBroker {
@@ -156,11 +165,13 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
       all: <T>(q: string, ...params: unknown[]) => this.db.prepare(q).all(...params) as T[],
       transaction: <T>(fn: () => T): T => this.db.transaction(fn)(),
     };
-    const { policy: relayPolicy, edges = [], ...relay } = options.relay ?? {};
+    const { policy: relayPolicy, edges = [], importPolicy, ...relay } = options.relay ?? {};
     try {
       assertDistinctEdges(edges);
-      const seams = relay as BrokerRelayOptions;
-      this.relay = options.relay ? new BrokerRelay(sql, { ...seams, router: routerWithout(seams.router, edges), now: this.now }) : null;
+      const seams = relay as Omit<BrokerRelayOptions, 'store'>;
+      this.relay = options.relay
+        ? new BrokerRelay(sql, { ...seams, router: routerWithout(seams.router, edges), store: () => this.store, now: this.now })
+        : null;
       const edgeSubscriptions: InProcessSubscription[] = this.relay
         ? edges.map((e) => ({
             name: relayEdgeSubscription(e),
@@ -185,15 +196,13 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
         ...(options.subscriptions ?? []),
         ...(this.relay ? [{ name: RELAY_SUBSCRIPTION, receiver: this.relay.receiver(), ...(relayPolicy ? { policy: relayPolicy } : {}) }] : []),
         ...edgeSubscriptions,
+        ...(this.relay
+          ? importSubscriptionsOf(seams.imports ?? [], importPolicy).map((spec) => ({ ...spec, receiver: this.relay!.importReceiver() }))
+          : []),
       ];
       this.receivers = Object.fromEntries(subscriptions.map((s) => [s.name, s.receiver]));
       this.store = new BrokerStore(sql, {
-        subscriptions: subscriptions.map((s) => ({
-          name: s.name,
-          ...(s.policy ? { policy: s.policy } : {}),
-          ...(s.eventTypes ? { eventTypes: s.eventTypes } : {}),
-          ...(s.tenantLanes ? { tenantLanes: true } : {}),
-        })),
+        subscriptions: subscriptions.map(({ receiver: _receiver, ...spec }) => spec),
         ...(options.timing ? { timing: options.timing } : {}),
         ...(options.random ? { random: options.random } : {}),
         now: this.now,
@@ -204,7 +213,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
       throw err;
     }
     this.edges = this.relay ? edges : [];
-    this.edgeRouter = this.relay ? (relay as BrokerRelayOptions).router : null;
+    this.edgeRouter = this.relay ? (relay as Omit<BrokerRelayOptions, 'store'>).router : null;
     this.lake = options.lake ?? null;
     const t = options.telemetry;
     this.telemetry = t
@@ -303,7 +312,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private async judgeEdgeEligibility(): Promise<void> {
     if (!this.edgeRouter || this.edges.length === 0) return;
     const now = this.now();
-    const answers = new Map<string, Promise<readonly string[]>>();
+    const answers = new Map<string, Promise<readonly RelaySubscription[]>>();
     for (const edge of this.edges) {
       const receiver = relayEdgeSubscription(edge);
       for (const tenantId of this.store.eligibilityTenants(receiver)) {
@@ -311,7 +320,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
         if (hold && hold.retryAt > now) continue;
         const asked = JSON.stringify([tenantId, edge.type]);
         if (!answers.has(asked)) answers.set(asked, this.edgeRouter.subscribers({ tenantId, type: edge.type }));
-        let apps: readonly string[];
+        let apps: readonly RelaySubscription[];
         try {
           apps = await answers.get(asked)!;
         } catch {
@@ -319,7 +328,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
           continue;
         }
         this.store.releaseEligibility(receiver, tenantId);
-        if (!apps.includes(edge.app)) this.store.settleIneligible(receiver, tenantId, now);
+        if (!apps.some((s) => s.app === edge.app)) this.store.settleIneligible(receiver, tenantId, now);
       }
     }
   }

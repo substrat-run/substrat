@@ -3,9 +3,11 @@
  * network is the gate, the caller in the gate's props as its loader set them (`fixture/worker.ts`).
  *
  * What it holds: a declared host and a version with no declaration are handed on unchanged, a
- * credential reference unresolved; an undeclared host, a platform-denied one, and a gate reached with
- * no caller are refused with a problem document, with nothing sent and the body unread; and every log
- * line carries the verdict, the caller, the host and the method, and nothing else.
+ * credential reference unresolved; an undeclared host, a platform-denied one, an address literal, and
+ * a gate reached with no caller are refused with a problem document, with nothing sent and the body
+ * unread; and every log line carries the verdict, the caller, the host and the method, and nothing
+ * else. The packaged gate is fed the platform's deny list from its env (§8 row 39), and refuses
+ * everything when its env names no platform domain.
  */
 import { SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
@@ -52,6 +54,8 @@ describe('the egress gate entry (#3476)', () => {
       { hosts: null, url: 'http://metadata.internal/latest', code: 'platform-denied' },
       // The same host, fully qualified: a trailing dot does not get it past the deny list (#3956).
       { hosts: null, url: 'http://metadata.internal./latest', code: 'platform-denied' },
+      // An address on no list: the gate refuses every address literal, as a public read does (D-86).
+      { hosts: null, url: 'http://10.0.0.1/latest', code: 'platform-denied' },
       { hosts: 'none' as const, url: 'https://api.example.com/', code: 'no-caller' },
     ];
     for (const c of cases) {
@@ -68,32 +72,53 @@ describe('the egress gate entry (#3476)', () => {
   });
 
   // #3476 M3: the module the platform packages (control-plane-api's PLATFORM_EGRESS_GATE_SOURCE), not
-  // the source: the bytes a later upload would carry admit and refuse as the source does.
-  it('the packaged gate admits a declared host unchanged and refuses the rest, as the source does', async () => {
-    const runPackaged = async (hosts: string[] | null | 'none', url: string) => {
-      const props = hosts === 'none' ? null : { ...caller, hosts };
-      const res = await SELF.fetch('https://fixture.internal/run', {
-        method: 'POST',
-        body: JSON.stringify({ packaged: true, props, call: { url, method: 'POST', body: 'secret-body', headers: { [CREDENTIAL_REF_HEADER]: REF } } }),
-      });
-      return (await res.json()) as { facet: Run['facet']; lines: Record<string, unknown>[] };
-    };
+  // the source: the bytes a later upload would carry admit and refuse as the source does. Defined with
+  // no deny list, they are fed the platform's from the domains the gate's env names (§8 row 39).
+  const runPackaged = async (hosts: string[] | null | 'none', url: string, domains: string | null = ' Substrat.Example ,') => {
+    const props = hosts === 'none' ? null : { ...caller, hosts };
+    const res = await SELF.fetch('https://fixture.internal/run', {
+      method: 'POST',
+      body: JSON.stringify({ packaged: true, domains, props, call: { url, method: 'POST', body: 'secret-body', headers: { [CREDENTIAL_REF_HEADER]: REF } } }),
+    });
+    return (await res.json()) as { facet: Run['facet']; lines: Record<string, unknown>[] };
+  };
+
+  it('the packaged gate admits a declared host unchanged and refuses the rest, the platform deny list fed in', async () => {
     const admitted = await runPackaged(['api.example.com'], 'https://api.example.com/v1/items');
     expect(admitted.facet.status).toBe(200);
     expect(JSON.parse(admitted.facet.body)).toEqual({
       forwarded: { method: 'POST', url: 'https://api.example.com/v1/items', credentialRef: REF, body: 'secret-body' },
     });
     expect(admitted.lines).toEqual([line('allowed', 'api.example.com', 'POST')]);
-    for (const [hosts, url, code] of [
+    for (const [hosts, url, code, domains] of [
       [['api.example.com'], 'https://evil.example.net/steal', 'undeclared'],
       [null, 'http://metadata.internal./latest', 'platform-denied'],
+      // Fed from the env: the platform's own domain and its names, and a metadata address.
+      [null, 'https://app.substrat.example/', 'platform-denied'],
+      [['*.substrat.example'], 'https://api.substrat.example/', 'platform-denied'],
+      [null, 'http://169.254.169.254/latest', 'platform-denied'],
+      // On no list: an address literal, in a spelling a URL parser reads as one.
+      [null, 'http://0x7f.1/', 'platform-denied'],
+      [null, 'http://[::1]/', 'platform-denied'],
       ['none', 'https://api.example.com/', 'no-caller'],
+      // A platform domain configured in Unicode is denied in the punycode form the facet's URL carries.
+      [null, 'https://app.exämple.test/', 'platform-denied', 'Substrat.Example, Exämple.Test'],
     ] as const) {
-      const r = await runPackaged(hosts as string[] | null | 'none', url);
+      const r = await runPackaged(hosts as string[] | null | 'none', url, domains);
       expect(r.facet.status).toBe(403);
       expect(JSON.parse(r.facet.body)).toMatchObject({ status: 403, code });
       expect(r.facet.body).not.toContain('forwarded');
       expect(r.lines.map((l) => l.verdict)).toEqual([code]);
+    }
+  });
+
+  it('refuses every call, sending nothing, when its env names none of the platform’s domains', async () => {
+    for (const domains of [null, ' , ']) {
+      const r = await runPackaged(['api.example.com'], 'https://api.example.com/v1/items', domains);
+      expect(r.facet.status).toBe(403);
+      expect(JSON.parse(r.facet.body)).toMatchObject({ status: 403, code: 'no-deny-list' });
+      expect(r.facet.body).not.toContain('forwarded');
+      expect(r.lines).toEqual([line('no-deny-list', 'api.example.com', 'POST')]);
     }
   });
 });

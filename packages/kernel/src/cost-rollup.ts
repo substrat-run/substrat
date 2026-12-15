@@ -2,6 +2,7 @@ import {
   CONNECTOR_SCRIPT_PREFIX,
   PLATFORM_SCRIPT_NAMES,
   SCOPE_STORE_SCRIPT_PREFIX,
+  SUPERVISED_SCOPE_CLASS,
   ULID_PATTERN,
   addDecimal,
   cloudflareUsageDay,
@@ -51,7 +52,8 @@ import { assertUtcDay, pruneBillingDays, pushDayWindow } from './billing-retenti
  * it. Rows stored `unmapped` before the ledger could be read are attributed by the same rule with
  * every day the rollup records, so history since the rollup began reaches the tenant too.
  *
- * `_substrat_scope_objects` is the directory's record of each scope's Durable Object id: the hex id
+ * `_substrat_scope_objects` is the directory's record of each scope's Durable Object ids (one, or
+ * two in an app that runs both scope classes, #3466, both billed to the scope): the hex id
  * Cloudflare reports, which is `SCOPE.idFromName(scopeId)` inside the script that holds the scope's
  * data and cannot be computed anywhere else. It keeps the scope's tenant, vertical and kind beside
  * the id, so an object stays attributable after its scope is reaped. `_substrat_scope_object_reads`
@@ -590,7 +592,8 @@ export function recordCostContainerRows(sql: RedactionSql, input: CostContainers
   return { recorded: rows.length };
 }
 
-interface CostDayRow {
+/** A cost-day row as the directory stores it, and as the lake's copy of it reads. */
+export interface CostDayRow {
   day: string;
   script: string;
   scope_id: string;
@@ -631,26 +634,27 @@ export function listCostDayRows(sql: RedactionSql, filter: CostDayFilter = {}): 
       ORDER BY day, script, scope_id, object_class, object_id, dimension LIMIT ?`,
     params,
   ) as CostDayRow[];
-  return rows.map((r) =>
-    costDay.parse({
-      day: r.day,
-      script: r.script,
-      scopeId: r.scope_id === '' ? null : r.scope_id,
-      objectClass: r.object_class === '' ? null : r.object_class,
-      objectId: r.object_id === '' ? null : r.object_id,
-      dimension: r.dimension,
-      attribution: r.attribution,
-      tenantId: r.tenant_id,
-      vertical: r.vertical,
-      kind: r.kind,
-      versionId: r.version_id,
-      previewTag: r.preview_tag,
-      quantity: r.quantity,
-      lower: r.lower,
-      upper: r.upper,
-    }),
-  );
+  return rows.map(costDayOfRow);
 }
+
+export const costDayOfRow = (r: CostDayRow): CostDay =>
+  costDay.parse({
+    day: r.day,
+    script: r.script,
+    scopeId: r.scope_id === '' ? null : r.scope_id,
+    objectClass: r.object_class === '' ? null : r.object_class,
+    objectId: r.object_id === '' ? null : r.object_id,
+    dimension: r.dimension,
+    attribution: r.attribution,
+    tenantId: r.tenant_id,
+    vertical: r.vertical,
+    kind: r.kind,
+    versionId: r.version_id,
+    previewTag: r.preview_tag,
+    quantity: r.quantity,
+    lower: r.lower,
+    upper: r.upper,
+  });
 
 /** Filter for `sumCostDays`: an inclusive window of UTC days, optionally one tenant's rows. */
 export interface CostDayTotalsFilter {
@@ -683,6 +687,52 @@ export interface CostDayTotals {
   scopes: CostScope[];
 }
 
+/** The columns a sum reads, as stored. */
+export type CostTotalRow = {
+  day: string;
+  tenant_id: string | null;
+  attribution: CostAttribution;
+  vertical: string | null;
+  kind: 'live' | 'preview';
+  dimension: CostDimension;
+  quantity: string;
+};
+
+/**
+ * The fold `sumCostDays` answers with, a row at a time: what is held is the groups, never the rows, so
+ * a window read from the lake page by page (K-70) is summed as the directory sums its own.
+ */
+export function costDayTotaller(): { add(row: CostTotalRow): void; done(): CostDayTotal[] } {
+  const groups = new Map<string, CostDayTotal>();
+  return {
+    add: (r) => {
+      const key = JSON.stringify([r.day, r.tenant_id, r.attribution, r.vertical, r.kind, r.dimension]);
+      const held = groups.get(key);
+      if (held) held.quantity = addDecimal(held.quantity, r.quantity);
+      else
+        groups.set(key, {
+          day: r.day,
+          tenantId: r.tenant_id,
+          attribution: r.attribution,
+          vertical: r.vertical,
+          kind: r.kind,
+          dimension: r.dimension,
+          quantity: r.quantity,
+        });
+    },
+    done: () =>
+      [...groups.values()].sort(
+        (a, b) =>
+          a.day.localeCompare(b.day) ||
+          (a.tenantId ?? '').localeCompare(b.tenantId ?? '') ||
+          a.attribution.localeCompare(b.attribution) ||
+          (a.vertical ?? '').localeCompare(b.vertical ?? '') ||
+          a.kind.localeCompare(b.kind) ||
+          a.dimension.localeCompare(b.dimension),
+      ),
+  };
+}
+
 /**
  * The stored cost rows of a window, summed per (day, tenant, attribution, vertical, kind,
  * dimension) with `addDecimal` (#3316): what a priced read needs, without carrying every
@@ -702,37 +752,14 @@ export function sumCostDayRows(sql: RedactionSql, filter: CostDayTotalsFilter): 
   const rows = sql(
     `SELECT day, tenant_id, attribution, vertical, kind, dimension, quantity FROM _substrat_cost_days ${clause}`,
     params,
-  ) as { day: string; tenant_id: string | null; attribution: CostAttribution; vertical: string | null; kind: 'live' | 'preview'; dimension: CostDimension; quantity: string }[];
-  const groups = new Map<string, CostDayTotal>();
-  for (const r of rows) {
-    const key = JSON.stringify([r.day, r.tenant_id, r.attribution, r.vertical, r.kind, r.dimension]);
-    const held = groups.get(key);
-    if (held) held.quantity = addDecimal(held.quantity, r.quantity);
-    else
-      groups.set(key, {
-        day: r.day,
-        tenantId: r.tenant_id,
-        attribution: r.attribution,
-        vertical: r.vertical,
-        kind: r.kind,
-        dimension: r.dimension,
-        quantity: r.quantity,
-      });
-  }
+  ) as CostTotalRow[];
+  const totals = costDayTotaller();
+  for (const r of rows) totals.add(r);
   const scopes = sql(
     `SELECT scope_id, MAX(vertical) AS vertical, MAX(kind) AS kind FROM _substrat_cost_days ${clause} AND scope_id <> '' GROUP BY scope_id ORDER BY scope_id`,
     params,
   ) as { scope_id: string; vertical: string | null; kind: 'live' | 'preview' }[];
-  const totals = [...groups.values()].sort(
-    (a, b) =>
-      a.day.localeCompare(b.day) ||
-      (a.tenantId ?? '').localeCompare(b.tenantId ?? '') ||
-      a.attribution.localeCompare(b.attribution) ||
-      (a.vertical ?? '').localeCompare(b.vertical ?? '') ||
-      a.kind.localeCompare(b.kind) ||
-      a.dimension.localeCompare(b.dimension),
-  );
-  return { totals, scopes: scopes.map((s) => ({ scopeId: s.scope_id, vertical: s.vertical, kind: s.kind })) };
+  return { totals: totals.done(), scopes: scopes.map((s) => ({ scopeId: s.scope_id, vertical: s.vertical, kind: s.kind })) };
 }
 
 /** The rollup's record of each day it tried, in day order, in the request rollup's shape (never saturated). */
@@ -800,6 +827,10 @@ const OBJECT_ID = /^[0-9a-f]{64}$/;
  * thing to lose): every scope with a vertical and a data script that has no object recorded for
  * that script, and no failed attempt within `retryMs`. A scope whose data moved to another script
  * is due again, because the new script holds a new object.
+ *
+ * An app that runs both scope classes (#3466) has two objects per scope in one script. A scope asked
+ * before its app ran the second was recorded with one, so it is due again, once per `retryMs`, while
+ * the newest day read bills an object of that class in its script to nobody.
  */
 export function scopeObjectsDueRows(sql: RedactionSql, input: { nowMs: number; retryMs: number; limit: number }): ScopeObjectTarget[] {
   const retryBefore = new Date(input.nowMs - input.retryMs).toISOString();
@@ -810,11 +841,16 @@ export function scopeObjectsDueRows(sql: RedactionSql, input: { nowMs: number; r
          FROM scopes s LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
         WHERE s.vertical IS NOT NULL) t
       WHERE t.script IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM _substrat_scope_objects o WHERE o.scope_id = t.scope_id AND o.script = t.script)
+        AND (NOT EXISTS (SELECT 1 FROM _substrat_scope_objects o WHERE o.scope_id = t.scope_id AND o.script = t.script)
+          OR (t.script IN (SELECT script FROM _substrat_cost_days
+                            WHERE day = (SELECT MAX(day) FROM _substrat_cost_day_reads WHERE read_at IS NOT NULL)
+                              AND object_class = ? AND attribution = 'unmapped')
+            AND (SELECT COUNT(*) FROM _substrat_scope_objects o
+                  WHERE o.scope_id = t.scope_id AND o.script = t.script AND o.recorded_at <= ?) = 1))
         AND NOT EXISTS (SELECT 1 FROM _substrat_scope_object_reads r
                          WHERE r.scope_id = t.scope_id AND r.script = t.script AND r.attempted_at > ?)
       ORDER BY t.created_at DESC, t.scope_id LIMIT ?`,
-    [retryBefore, assertRowLimit('limit', input.limit)],
+    [SUPERVISED_SCOPE_CLASS, retryBefore, retryBefore, assertRowLimit('limit', input.limit)],
   ) as {
     scope_id: string;
     tenant_id: string;
@@ -847,6 +883,12 @@ export function scopeObjectsDueRows(sql: RedactionSql, input: { nowMs: number; r
  * that is not Cloudflare's 64-hex shape is refused.
  */
 export function recordScopeObjectRow(sql: RedactionSql, input: ScopeObjectReadInput): void {
+  recordScopeObjectIdRow(sql, input);
+  attributeScopeObjectCost(sql, input);
+}
+
+/** `recordScopeObjectRow`'s own rows: the id, or the failed attempt. */
+export function recordScopeObjectIdRow(sql: RedactionSql, input: ScopeObjectReadInput): void {
   const attemptedAt = new Date(input.attemptedAt).toISOString();
   if ('error' in input) {
     sql(
@@ -868,6 +910,11 @@ export function recordScopeObjectRow(sql: RedactionSql, input: ScopeObjectReadIn
     [input.objectId, input.scopeId, input.tenantId, input.script, input.vertical, input.kind, input.versionId, input.previewTag, attemptedAt],
   );
   sql('DELETE FROM _substrat_scope_object_reads WHERE scope_id = ? AND script = ?', [input.scopeId, input.script]);
+}
+
+/** Its other half: the cost days stored for an object before its scope was known. */
+export function attributeScopeObjectCost(sql: RedactionSql, input: ScopeObjectReadInput): void {
+  if ('error' in input) return;
   sql(
     `UPDATE _substrat_cost_days
         SET attribution = 'scope', scope_id = ?, tenant_id = ?, vertical = ?, kind = ?, version_id = ?, preview_tag = ?

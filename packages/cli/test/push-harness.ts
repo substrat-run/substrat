@@ -35,6 +35,7 @@ export type ModuleSpec = {
   attachmentTargets?: unknown[];
   /** Connection landings, as its manifest declares them (#2732). */
   connections?: unknown[];
+  delegations?: unknown[];
 };
 
 /** The workspace kernel, linked into a fixture the way a vertical's node_modules has it. */
@@ -79,6 +80,7 @@ export function vertical(
       ...(m.lists ? { lists: m.lists } : {}),
       ...(m.attachmentTargets ? { attachmentTargets: m.attachmentTargets } : {}),
       ...(m.connections ? { connections: m.connections } : {}),
+      ...(m.delegations ? { delegations: m.delegations } : {}),
     },
     ...(m.migrations ? { migrations: m.migrations } : {}),
   }));

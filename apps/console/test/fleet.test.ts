@@ -184,6 +184,6 @@ describe('reprovisionedDetail (#2263)', () => {
   });
 
   it('twin: an answer with an owner says what the full reconcile re-delivered', () => {
-    expect(reprovisionedDetail('acme', { owner: 'p-1' })).toMatch(/entitlements, identity links and the vertical's own provision hook re-delivered/);
+    expect(reprovisionedDetail('acme', { owner: 'p-1' })).toMatch(/entitlements, identity links and the app's own provision hook re-delivered/);
   });
 });

@@ -27,8 +27,8 @@ entity-narrowed grant reaches their own booking and no one else's.
 
 ## In-scope functions
 
-The composable surface. A vertical calls these **inside its own operation and its own
-permission check**, in one transaction — this is how you extend the engine without forking
+The composable surface. An app calls these **inside its own operation and its own
+permission check**, in one transaction — this is how you extend the module without forking
 it.
 
 ```ts
@@ -58,11 +58,11 @@ availabilityPage(ctx, { resourceId, from, to,
                         limit?, cursor? })         → Page<FreeInterval>   // cursor is a segment's startsAt
 ```
 
-**What they return is parsed, not asserted.** Every value crossing back out of this engine
-goes through the schema the engine publishes in `src/schemas.ts` — `resource`,
+**What they return is parsed, not asserted.** Every value crossing back out of this module
+goes through the schema the module publishes in `src/schemas.ts` — `resource`,
 `reservation`, `participant`, `freeInterval` — the same schema the matching operation points
-its `output` at. Engine surfaces evolve additively (D-28), but that rule is held by review;
-the parse is what makes the failure it prevents *loud*. A vertical compiled against 0.3 and
+its `output` at. Module surfaces evolve additively (D-28), but that rule is held by review;
+the parse is what makes the failure it prevents *loud*. An app compiled against 0.3 and
 running against 0.4, whose row shape moved, used to read a field that had become `null` and
 render it — now the read throws at the seam. The reads name their columns for the same
 reason: the SELECT list is derived from the row schema (`columnsOf`), where `SELECT *` would
@@ -81,8 +81,8 @@ themselves live in `@substrat-run/contracts`.
 
 Each list operation answers with a `Page<T>` — `{ entries, nextCursor }` — and the function
 behind it is the `…Page` twin, not the array-returning fold above it. Both stay exported on
-purpose: `listResources(ctx, kind?)` and `listReservations(ctx, window)` are in-scope folds a
-vertical calls inside its own transaction, where the bound is the vertical's (a club has eight
+purpose: `listResources(ctx, kind?)` and `listReservations(ctx, window)` are in-scope folds an
+app calls inside its own transaction, where the bound is the app's (a club has eight
 courts, not eight thousand). The unbounded read that paging was introduced against is the
 invocable *endpoint*, and that is what the twins back.
 
@@ -109,15 +109,15 @@ reservation's identity, roster and payments. Passing `startsAt` alone *shifts* i
 duration — what dragging a calendar cell means.
 
 It is explicitly not cancel-then-rebook, which would lose all three. And there is no generic
-`updateReservation`: engines model named transitions, participants are an append-only log
+`updateReservation`: modules model named transitions, participants are an append-only log
 rather than a patchable field, and `booking.moved` carrying from/to is worth more to a
 consumer than a permanent diff blob.
 
 ### `open` — a reservation can be put on offer after the fact
 
-`fillTarget` is engine state: it drives the auto-confirm in `joinReservation`. So a
-booking cannot be opened to others by a vertical keeping its own counter beside the
-engine's and hoping the two stay in step — `openReservation` sets it, and `null`
+`fillTarget` is module state: it drives the auto-confirm in `joinReservation`. So a
+booking cannot be opened to others by an app keeping its own counter beside the
+module's and hoping the two stay in step — `openReservation` sets it, and `null`
 closes it again into a private booking.
 
 Additive: reservations made without a target are unaffected. A target below the
@@ -133,7 +133,7 @@ opening a booking they already hold.
 `FreeInterval[]` — `{ startsAt, endsAt, available }`, merged, with `available` a **number**
 because capacity may exceed 1. It reports raw gaps between reservations and knows nothing of
 opening hours: left alone it will happily call 03:00 free. Intersecting with the venue's
-bookable window is the vertical's job.
+bookable window is the app's job.
 
 This shape is deliberate. With mixed durations there is no canonical slot list — "does 90
 fit at 19:00? does 120?" is a question about gaps, and a fixed slot list cannot answer it.

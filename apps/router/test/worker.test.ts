@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PROBLEM_CONTENT_TYPE, RESPONSE_SIZE, ROUTER_REQUEST_POINT, SCOPE_GATE_REASONS, substratError } from '@substrat-run/contracts';
+import { PROBLEM_CONTENT_TYPE, RESPONSE_SIZE, ROUTER_REQUEST_POINT, SCOPE_GATE_REASONS, SERVING_HELD_DETAIL, substratError } from '@substrat-run/contracts';
 import { problemFor } from '@substrat-run/vertical-host';
 import worker, { type Env } from '../src/worker.js';
 
@@ -23,8 +23,12 @@ interface Row {
   status: string;
   deployment_ref?: string | null;
   outbound_json?: string | null;
+  public_read_json?: string | null;
   primary?: boolean;
   scope_hostnames?: string[];
+  sign_in_issuer?: string | null;
+  sign_in_client_id?: string | null;
+  serving_held_until?: string | null;
 }
 
 const row = (over: Partial<Row> = {}): Row => ({
@@ -242,13 +246,22 @@ describe('router', () => {
       CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
       DISPATCH,
     } as unknown as Env;
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
 
-    const res = await worker.fetch(get('https://acme.example.com/api/x'), env);
-    expect(res.status).toBe(200);
-    // It dispatched on the deploymentRef, not the slug.
-    expect(dispatched).toBe('fsm-01ky535a');
-    expect(fsm.seen().headers.get('x-substrat-tenant')).toBe(T);
-    expect(fsm.seen().headers.get('x-substrat-scope')).toBe(S);
+    try {
+      const res = await worker.fetch(get('https://acme.example.com/api/x'), env);
+      expect(res.status).toBe(200);
+      // It dispatched on the deploymentRef, not the slug.
+      expect(dispatched).toBe('fsm-01ky535a');
+      expect(fsm.seen().headers.get('x-substrat-tenant')).toBe(T);
+      expect(fsm.seen().headers.get('x-substrat-scope')).toBe(S);
+      // K-58, #3373: its line names the script it was handed to, which the readiness report compares
+      // with the `wire` lines that script's entry wrote.
+      expect(JSON.parse(logs.find((l) => l.includes('"router":"request"'))!)).toMatchObject({ deploymentRef: 'fsm-01ky535a', status: 200 });
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   // -- the outbound policy rides the dispatch (#303, D-46) -------------------
@@ -271,6 +284,7 @@ describe('router', () => {
         'acme.example.com': row({
           deployment_ref: 'fsm-01ky535a',
           outbound_json: JSON.stringify(['api.scrive.com', '*.googleapis.com']),
+          public_read_json: JSON.stringify({ maxBytes: 4096 }),
         }),
       }),
       DISPATCH,
@@ -282,6 +296,8 @@ describe('router', () => {
       slug: 'fsm',
       tenant: T,
       hosts: ['api.scrive.com', '*.googleapis.com'],
+      // D-86: the version's public read, from the same read as its hosts.
+      publicRead: { maxBytes: 4096 },
       // #1706: the rest of the caller's identity, for a peer call this dispatch might make.
       // A request off the internet starts a chain, so its depth is 0.
       scope: S,
@@ -296,7 +312,73 @@ describe('router', () => {
       // non-primary scope may write to. A pre-field directory row carries no set.
       hostname: 'acme.example.com',
       hostnames: [],
+      // K-67: a row that records no sign-in (or predates the columns) carries none.
+      signIn: null,
+      // B5: the deployment dispatched, so a store call it makes can be confirmed with its scope.
+      deploymentRef: 'fsm-01ky535a',
     });
+  });
+
+  it("hands the scope's recorded sign-in to the egress worker, which a person's token is verified against (K-67)", async () => {
+    let options: { outbound?: Record<string, unknown> } | undefined;
+    const fsm = spyVertical();
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({
+        'acme.example.com': row({
+          deployment_ref: 'fsm-01ky535a',
+          sign_in_issuer: 'https://auth.acme.example.com',
+          sign_in_client_id: 'fsm-client',
+        }),
+      }),
+      DISPATCH: {
+        get: (_name: string, _args?: unknown, opts?: { outbound?: Record<string, unknown> }) => {
+          options = opts;
+          return fsm.binding;
+        },
+      },
+    } as unknown as Env;
+
+    await worker.fetch(get('https://acme.example.com/api/x'), env);
+
+    expect(options?.outbound?.OUTBOUND_POLICY).toMatchObject({
+      signIn: { issuer: 'https://auth.acme.example.com', clientId: 'fsm-client' },
+    });
+  });
+
+  it("answers a held team's route with a neutral 503 until the hold's end, recorded under the tenant as serving_held, and serves once it lapses (D-88)", async () => {
+    const points: Array<{ indexes?: string[]; blobs?: string[] }> = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const fsm = spyVertical();
+    const hosts = {
+      'held.example.com': row({ serving_held_until: until }),
+      'lapsed.example.com': row({ serving_held_until: '2000-01-01T00:00:00.000Z' }),
+    };
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory(hosts),
+      VERTICAL_FSM: fsm.binding,
+      ANALYTICS: { writeDataPoint: (p: (typeof points)[number]) => points.push(p) },
+    } as unknown as Env;
+
+    try {
+      const res = await worker.fetch(get('https://held.example.com/api/repairs'), env);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('content-type')).toContain('application/problem+json');
+      const retry = Number(res.headers.get('retry-after'));
+      expect(Number.isInteger(retry) && retry > 3_500 && retry <= 3_600, `retry-after ${retry}`).toBe(true);
+      // Neutral to whoever asked: no reason, no tenant, no amount.
+      expect(await res.json()).toMatchObject({ status: 503, detail: SERVING_HELD_DETAIL });
+      expect(() => fsm.seen()).toThrow(/never called/);
+      expect(points).toHaveLength(1);
+      expect(points[0]!.indexes).toEqual([T]);
+      expect(points[0]!.blobs).toContain('serving_held');
+
+      expect((await worker.fetch(get('https://lapsed.example.com/api/repairs'), env)).status).toBe(200);
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   // #2005: the egress worker refuses a non-primary scope's third-party subrequests, so the
@@ -552,6 +634,33 @@ describe('router', () => {
     expect(fsm.attempts()).toBe(1);
   });
 
+  // K-58, #3373: the request line names the deployment only when an attempt reached it, so the
+  // readiness report never counts the propagation gap as traffic its entry should have judged.
+  it.each([
+    ['a retry that reaches it', 1, 'GET', 'fsm-01ky535a'],
+    ['both attempts not found', 99, 'GET', undefined],
+    ['a request with a body, not retried', 1, 'POST', undefined],
+  ] as const)('a namespace dispatch through the propagation gap: %s', async (_case, failures, method, named) => {
+    const fsm = flakyVertical(failures);
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({ 'acme.example.com': row({ deployment_ref: 'fsm-01ky535a' }) }),
+      DISPATCH: { get: () => fsm.binding },
+    } as unknown as Env;
+    try {
+      const request = new Request('https://acme.example.com/api/orders', method === 'POST' ? { method, body: '{}' } : {});
+      await worker.fetch(request, env).catch(() => undefined);
+      const line = JSON.parse(logs.find((l) => l.includes('"router":"request"'))!) as Record<string, unknown>;
+      expect(line['deploymentRef']).toBe(named);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
   it('re-asserts the node on the retry, rather than reusing a consumed request', async () => {
     let seen: Request | undefined;
     let attempts = 0;
@@ -637,6 +746,8 @@ describe('router', () => {
         routeMode: 'off',
         routeSource: 'directory',
       });
+      // A static binding is no namespace script: the line names no deployment.
+      expect(line).not.toHaveProperty('deploymentRef');
     } finally {
       logSpy.mockRestore();
     }
@@ -681,7 +792,7 @@ describe('router', () => {
         entityTypes: 'repair,visit',
         route: 'POST /api/repairs/:id',
         processStates: 'repair:closed,visit:done',
-        // #3707: no ROUTE_READ_MODEL, so the directory answered, read in `off`.
+        // #3707: no ROUTES namespace bound, so the directory answered, recorded as `off`.
         routeMode: 'off',
         routeSource: 'directory',
         durationMs: expect.any(Number),
@@ -818,6 +929,39 @@ describe('router', () => {
 });
 
 /**
+ * A routed request's body. workerd neuters an incoming body once the response to it is sent, so a
+ * body the vertical answered without reading (a scanner's POST to a path the app does not serve) can
+ * no longer be read by anyone. Handed on as it came, the runtime's pump into the dispatch read it
+ * anyway, and production charged the router's trace an uncaught `TypeError: Can't read from request
+ * stream after response has been sent.` on requests that ended ok. The router pumps the body itself
+ * and holds that pump, so the end is its to let go of. `request-body/` holds the same in workerd.
+ */
+describe('a routed request body', () => {
+  it('is pumped by the router, which lets a body the vertical never read end quietly', async () => {
+    // node has neither of workerd's native streams; a plain TransformStream stands in for both.
+    vi.stubGlobal('IdentityTransformStream', TransformStream);
+    vi.stubGlobal('FixedLengthStream', TransformStream);
+    try {
+      let incoming!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({ start: (controller) => void (incoming = controller) });
+      const tasks: Promise<unknown>[] = [];
+      const ctx = { waitUntil: (p: Promise<unknown>) => void tasks.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+      const unread = { fetch: async () => new Response('not here', { status: 404 }) } as unknown as Fetcher;
+      const env = { ROUTER_SECRET: SECRET, CONTROL_PLANE: directory({ 'acme.example.com': row() }), VERTICAL_FSM: unread } as unknown as Env;
+      const post = new Request('https://acme.example.com/wp-json/batch/v1', { method: 'POST', body, duplex: 'half' } as RequestInit);
+
+      expect((await worker.fetch(post, env, ctx)).status).toBe(404);
+      expect(tasks).toHaveLength(1);
+      // The response is sent: workerd fails the next read of the incoming body.
+      incoming.error(new TypeError("Can't read from request stream after response has been sent."));
+      await expect(Promise.all(tasks)).resolves.toEqual([undefined]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/**
  * The router kick (platform-intents.md §"router kick"). A vertical that just enqueued a
  * platform intent flags its response with `x-substrat-platform-request`; the router — the
  * one hop that already knows the resolved (tenant, scope) — pings the control plane to
@@ -949,6 +1093,30 @@ describe('router kick (platform-intents)', () => {
     for (const value of [S, '1', 'not-a-scope']) {
       expect(await kicked(value)).toEqual({ tenantId: T, scopeId: S, platformRequests: true, exports: false });
     }
+  });
+
+  it('kicks with no credential over the binding that names the router, and the old way while the control plane has no such entrypoint', async () => {
+    const kicked = async (routerKicks: Fetcher) => {
+      const kick = kickSpy();
+      const { ctx, settle } = collectingCtx();
+      const env = {
+        ROUTER_SECRET: SECRET,
+        CONTROL_PLANE: directory({ 'acme.example.com': row() }),
+        VERTICAL_FSM: verticalFlaggingIntent(),
+        CONTROL_PLANE_KICK: kick.binding,
+        ROUTER_KICKS: routerKicks,
+        PLATFORM_SECRET: 'sekret',
+      } as unknown as Env;
+      await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx);
+      await settle();
+      return kick.calls();
+    };
+    const named = kickSpy();
+    const body = { tenantId: T, scopeId: S, platformRequests: true, exports: false };
+    expect(await kicked(named.binding)).toEqual([]);
+    expect(named.calls()).toEqual([{ url: 'https://control-plane/internal/drain-scope', secret: null, body }]);
+    const older = { fetch: async () => Promise.reject(new TypeError('no such entrypoint')) } as unknown as Fetcher;
+    expect(await kicked(older)).toMatchObject([{ secret: 'sekret', body }]);
   });
 
   it('does NOT kick when the response carries no platform-intent flag', async () => {

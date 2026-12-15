@@ -12,6 +12,7 @@ import {
   installsReconciledOf,
   type InstallsReconciled,
 } from '../src/install-receipts.js';
+import { UNDRAINED_SCAN_FACTOR } from '../src/outbox-event.js';
 import { outboxPruneDue } from '../src/outbox-prune.js';
 import { isPrimaryScope, runningVersionOf } from '../src/scope-identity.js';
 import { exportBreakRefusal, exportBreaksOf, isExportBreakRefusal, isExportBreakUnjudged } from '../src/export-break.js';
@@ -49,7 +50,7 @@ const T = tenantId.parse(genId());
 
 /** A ScopeHost with only the three methods the driver touches; the rest throws if reached. */
 function fakeHost(opts: {
-  scopes?: { id: ReturnType<typeof sid>; tenantId: typeof T }[];
+  scopes?: { id: ReturnType<typeof sid>; tenantId: typeof T; vertical?: string }[];
   connections?: { id: ReturnType<typeof cid>; provider: string; revokedAt: string | null }[];
   drainDue?: ScopeHost['drainDue'];
   sweepRuns?: (outcome?: 'ok' | 'failed' | 'skipped') => Promise<{ at: string; outcome: 'ok' | 'failed' | 'skipped' }[]>;
@@ -161,13 +162,13 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
   const sweep = (
     host: ScopeHost,
     fn: (t: unknown, s: unknown, expected?: unknown) => Promise<Answer>,
-    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'concurrency'> = {},
+    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'provisionReconcileOwner' | 'concurrency'> = {},
   ) => sweepAs(host, async (t, s, e) => (await fn(t, s, e)) ?? DONE, extra);
 
   const sweepAs = (
     host: ScopeHost,
     fn: (t: unknown, s: unknown, expected?: unknown) => Promise<Answer>,
-    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'concurrency'> = {},
+    extra: Pick<PlatformSweepOptions, 'provisionReconcileBatch' | 'provisionReconcileRng' | 'provisionReconcileWakeOnly' | 'provisionReconcileOwner' | 'concurrency'> = {},
   ) =>
     runPlatformSweep(host, {
       actor: ACTOR,
@@ -347,6 +348,30 @@ describe('runPlatformSweep · provision reconcile (#1172)', () => {
     const restored = await sweep(host, async () => undefined);
     expect(marked.slice(3)).toEqual([{ id: left.id, versionId: 'v2' }]);
     expect(restored.provisionReconcile).toEqual(tally({ behind: 1, reconciled: 1, failed: 0 }));
+  });
+
+  it('hands its window to the owner when one is set, reconciling nothing, and reports a handoff that failed', async () => {
+    const behind: FakeScope[] = [1, 2, 3].map(() => ({ id: sid(), tenantId: T, vertical: 'acme', verticalVersionId: 'v2', provisionedVersionId: 'v1' }));
+    const { host, marked } = hostWithScopes(behind);
+    const never = async () => {
+      throw new Error('the pass must not reconcile what it handed over');
+    };
+    const handed: string[] = [];
+    const report = await sweep(host, never, {
+      provisionReconcileBatch: 2,
+      provisionReconcileOwner: { handOver: async (installs) => (handed.push(...installs.map((i) => i.scopeId)), 0) },
+    });
+    expect(handed).toHaveLength(2);
+    expect(report.provisionReconcile).toEqual({ ...tally({ behind: 3, reconciled: 0, failed: 0 }), deferred: 1, handedOver: 2 });
+
+    const failed = await sweep(host, never, { provisionReconcileOwner: { handOver: async () => { throw new Error('unreachable'); } } });
+    expect(failed.errors).toEqual([expect.objectContaining({ kind: 'provision-reconcile', error: 'unreachable' })]);
+    expect(failed.provisionReconcile).toMatchObject({ handedOver: 0, failed: 3 });
+    // One tenant's object out of reach: the rest still count as handed over.
+    const partly = await sweep(host, never, { provisionReconcileOwner: { handOver: async () => 1 } });
+    expect(partly.provisionReconcile).toEqual({ ...tally({ behind: 3, reconciled: 0, failed: 1 }), handedOver: 2 });
+    expect(partly.errors).toHaveLength(1);
+    expect(marked).toEqual([]);
   });
 
   /**
@@ -796,8 +821,8 @@ describe('runPlatformSweep', () => {
   it('drains active scopes and sweeps live connections, summing drain totals', async () => {
     const scopes = [{ id: sid(), tenantId: T }, { id: sid(), tenantId: T }];
     const conns = [
-      { id: cid(), provider: 'scrive', revokedAt: null },
-      { id: cid(), provider: 'scrive', revokedAt: null },
+      { id: cid(), tenantId: T, provider: 'scrive', revokedAt: null },
+      { id: cid(), tenantId: T, provider: 'scrive', revokedAt: null },
     ];
     const drained: string[] = [];
     const swept: string[] = [];
@@ -809,7 +834,9 @@ describe('runPlatformSweep', () => {
         return { attempted: 2, delivered: 1, retrying: 1, deadLettered: 0 };
       },
     });
-    const sweeper: ConnectorSweeper = async (_h, id) => {
+    const sweeper: ConnectorSweeper = async (_h, id, opts) => {
+      // K-68: the sweeper is told whose connection it is, off the row the pass read.
+      expect(opts.of).toEqual({ tenantId: T });
       swept.push(id);
     };
 
@@ -837,6 +864,24 @@ describe('runPlatformSweep', () => {
     });
     expect(drained.sort()).toEqual(scopes.map((s) => s.id).sort());
     expect(report.platformRequestTotals).toEqual({ scopes: 2, drained: 4, done: 2, failed: 0, pending: 2, skipped: 0, unreachable: 0, unsettleable: 0 });
+  });
+
+  it('#1343: a scope of a vertical served elsewhere is met by no phase', async () => {
+    const app = { id: sid(), tenantId: T, vertical: 'acme-app' };
+    const dashboard = { id: sid(), tenantId: T, vertical: 'dashboard' };
+    const reached: string[] = [];
+    const report = await runPlatformSweep(
+      fakeHost({ scopes: [app, dashboard], drainDue: async (_t, s) => (reached.push(`due:${s}`), { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }) }),
+      {
+        actor: ACTOR,
+        fetch: FETCH,
+        sweepers: {},
+        servedElsewhere: ['dashboard'],
+        drainPlatformRequestsFn: async (_t, s) => (reached.push(`intents:${s}`), { drained: 0, done: 0, failed: 0, pending: 0, attempted: [] }),
+      },
+    );
+    expect(reached.sort()).toEqual([`due:${app.id}`, `intents:${app.id}`]);
+    expect(report.scopesDrained).toBe(1);
   });
 
   it('skips the platform-intent phase entirely when no drain fn is supplied', async () => {
@@ -2370,6 +2415,21 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(report.errors).toEqual([]);
   });
 
+  it('stamps every event but the one the sink refused, and counts it as skipped', async () => {
+    const scope = sid();
+    const [first, unfit, behind] = [drained(scope), drained(scope), drained(scope)];
+    const h = eventHost(scope, () => [first, unfit, behind]);
+    const sinkRefusing = (refused: string[]) => ({ ...h, eventSink: { ship: async () => ({ ref: 'lake', refused }) } });
+    const skipped = (...eventIds: string[]) => [{ tenantId: T, scopeId: scope, count: eventIds.length, eventIds }];
+
+    expect((await sweep(sinkRefusing([unfit!.id]))).eventDrain).toMatchObject({ shipped: 2, skipped: skipped(unfit!.id) });
+    expect(h.marked).toEqual([[first!.id, behind!.id]]);
+
+    const all = [first!.id, unfit!.id, behind!.id];
+    expect((await sweep(sinkRefusing(all))).eventDrain).toMatchObject({ shipped: 0, skipped: skipped(...all) });
+    expect(h.marked).toHaveLength(1);
+  });
+
   it('K-69 check mode: leaves a young batch to its scope, ships one its wake missed', async () => {
     const scope = sid();
     const graceMs = 60 * 60_000;
@@ -2388,6 +2448,109 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     batch = [young, old];
     expect((await check(h)).eventDrain).toEqual({ scopes: 1, shipped: 2, incomplete: 0, check: { held: 0, heldEvents: 0, rescued: 1 } });
     expect(h.shipped).toEqual([[young, old]]);
+  });
+
+  it('#4364: hands over the rest of a full batch once it is stamped, and leaves a scope alone while it is', async () => {
+    const scope = sid();
+    const at = (n: number) => `2026-09-01T00:0${n}:00.000Z`;
+    const batch = [drained(scope, { occurredAt: at(1) }), drained(scope, { occurredAt: at(2) })];
+    let reads = batch;
+    const h = eventHost(scope, () => [...reads]);
+    const calls: string[] = [];
+    let running = false;
+    const run = (eventDrainBatch: number, events = batch) => {
+      calls.length = 0;
+      reads = events;
+      return runPlatformSweep(h.host, {
+        actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, eventDrainBatch,
+        eventDrainBacklog: {
+          handOver: async (s) => void calls.push(`handOver ${s.id === scope} stamped=${h.marked.length}`),
+          resume: async (s) => (calls.push(`resume ${s.id === scope}`), running),
+        },
+      }).then((report) => report.eventDrain);
+    };
+
+    expect(await run(2)).toEqual({ scopes: 1, shipped: 2, incomplete: 1, behindSince: at(2) });
+    expect(calls).toEqual(['resume true', 'handOver true stamped=1']);
+    // Caught up: asked, shipped, and nothing to hand over.
+    expect(await run(3)).toEqual({ scopes: 1, shipped: 2, incomplete: 0 });
+    expect(calls).toEqual(['resume true']);
+
+    // Still a full batch when the sink refuses one event of it: the rest behind it is handed over.
+    const ship = h.eventSink.ship;
+    h.eventSink.ship = (async (...args: Parameters<typeof ship>) => ({ ...(await ship(...args)), refused: [batch[0]!.id] })) as never;
+    expect(await run(2)).toMatchObject({ scopes: 1, shipped: 1, incomplete: 1, behindSince: at(2), skipped: [{ count: 1 }] });
+    expect(calls).toEqual(['resume true', 'handOver true stamped=3']);
+    h.eventSink.ship = ship;
+
+    running = true;
+    expect(await run(2)).toEqual({ scopes: 0, shipped: 0, incomplete: 0, backlogRunning: 1, behindSince: at(1) });
+    expect(calls).toEqual(['resume true']);
+    expect([h.shipped.length, h.marked.length]).toEqual([3, 3]);
+    // A scope with no events is never asked about.
+    expect(await run(2, [])).toEqual({ scopes: 0, shipped: 0, incomplete: 0 });
+    expect(calls).toEqual([]);
+  });
+
+  describe('#4479: a full batch the lake refused is stepped past, not stood on', () => {
+    /** An outbox the read pages by offset, echoing it unless `echo` is off (a host that predates it). */
+    function outboxHost(scope: ReturnType<typeof sid>, outbox: Record<string, unknown>[], unfit: Set<unknown>, echo = true) {
+      const h = eventHost(scope, () => []);
+      const offsets: number[] = [];
+      const admin = (h.host as unknown as { admin: Record<string, unknown> }).admin;
+      admin.readUndrainedEvents = async (_a: unknown, _t: unknown, _s: unknown, limit: number, options?: { offset?: number }) => {
+        const from = echo ? (options?.offset ?? 0) : 0;
+        offsets.push(options?.offset ?? 0);
+        return Object.assign(outbox.slice(from, from + limit), echo && from > 0 ? { offset: from } : {});
+      };
+      h.eventSink.ship = (async (_scope: unknown, events: { id: string }[]) => {
+        h.shipped.push(events);
+        const refused = events.filter((e) => unfit.has(e.id)).map((e) => e.id);
+        return { ref: 'lake', ...(refused.length > 0 ? { refused } : {}) };
+      }) as never;
+      return { ...h, offsets };
+    }
+    const run = (h: ReturnType<typeof outboxHost>) =>
+      runPlatformSweep(h.host, { actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, eventDrainBatch: 2 }).then(
+        (r) => ({ drain: r.eventDrain, errors: r.errors }),
+      );
+
+    it('ships and stamps the event behind a batch the schema and the sink refused, and counts both', async () => {
+      const scope = sid();
+      const [schemaRefused, sinkRefused, behind] = [drained(scope, { version: '' }), drained(scope), drained(scope)];
+      const h = outboxHost(scope, [schemaRefused, sinkRefused, behind], new Set([sinkRefused.id]));
+
+      const { drain, errors } = await run(h);
+      expect(drain).toEqual({
+        scopes: 1, shipped: 1, incomplete: 0,
+        skipped: [{ tenantId: T, scopeId: scope, count: 2, eventIds: [schemaRefused.id, sinkRefused.id] }],
+      });
+      expect(h.offsets).toEqual([0, 2]);
+      expect(h.marked).toEqual([[behind.id]]);
+      expect(errors).toEqual([]);
+    });
+
+    it('stops at the read depth when every batch is refused, and reports the count', async () => {
+      const scope = sid();
+      const outbox = Array.from({ length: 2 * UNDRAINED_SCAN_FACTOR + 2 }, () => drained(scope));
+      const h = outboxHost(scope, outbox, new Set(outbox.map((e) => e.id)));
+
+      const { drain, errors } = await run(h);
+      expect(drain).toMatchObject({ scopes: 0, shipped: 0, skipped: [{ count: 2 * UNDRAINED_SCAN_FACTOR }] });
+      expect(h.offsets).toHaveLength(UNDRAINED_SCAN_FACTOR);
+      expect(h.marked).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it('a host that does not take the offset is read once more and never counted twice', async () => {
+      const scope = sid();
+      const outbox = [drained(scope), drained(scope), drained(scope)];
+      const h = outboxHost(scope, outbox, new Set(outbox.slice(0, 2).map((e) => e.id)), false);
+
+      expect((await run(h)).drain).toMatchObject({ shipped: 0, skipped: [{ count: 2 }] });
+      expect(h.offsets).toEqual([0, 2]);
+      expect(h.marked).toEqual([]);
+    });
   });
 
   it('A6: ships nothing for a scope its broker owns the lake of, and ships the rest as before', async () => {
@@ -2868,7 +3031,8 @@ describe('runCrossVerticalFrom (#1705 PR 2)', () => {
   it('runs only the named producer\'s edges, reading only its tenant', async () => {
     const { host, reach, listed, reads } = setup(all);
     const out = await runCrossVerticalFrom(host, { actor: ACTOR, crossVertical: { reach } }, { tenantId: T, scopeId: crm.id });
-    expect(listed).toEqual([{ status: 'active', tenantId: T }]);
+    // Every live status: a suspended home scope keeps its role, so the pass has to see it (K-64).
+    expect(listed).toEqual([{ status: ['provisioning', 'active', 'suspended', 'archiving'], tenantId: T }]);
     // Asked for consumers of acme/crm, and read crm, never acme/other.
     expect(reads).toEqual(['candidates:acme/crm', `read:${crm.id}`]);
     expect(out.crossVertical.edges).toEqual([
@@ -3112,7 +3276,7 @@ describe('installs judged from their receipt and retirements (#2185)', () => {
   it('names what an unfinished group waits for, and what a vertical built on packages that cannot report must do', () => {
     expect(installsReconciledNote({ versionId: 'v3', runningVersionId: null, retirementsFinished: false, boundShapes: [], installs: 2, example: 's1' })).toBe(
       '2 install(s) that reconciled v3 with its retirements not finished (one is s1); the drop waits for their retirements to finish: ' +
-        "the sweep reconciles them again each pass. An install whose vertical's @substrat-run/adapter-cloudflare or " +
+        "the sweep reconciles them again each pass. An install whose app's @substrat-run/adapter-cloudflare or " +
         '@substrat-run/vertical-host predates the retirement report (#2185) stays here: push a version built on current ' +
         'releases of both packages',
     );
@@ -3173,6 +3337,9 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
     expect(boundShapesColumn('v2', [])).toBe('{"version":"v2","types":[]}');
     expect(boundShapesColumn(null, ['contact'])).toBeNull();
     expect(boundShapesColumn('v2', undefined)).toBeNull();
+    // App contracts step 5b: the delivered bindings ride the same value, and none is nothing.
+    expect(boundShapesColumn('v2', [], [])).toBe('{"version":"v2","types":[]}');
+    expect(boundShapesOfColumn(boundShapesColumn('v2', [], ['notes S a']))).toEqual({ versionId: 'v2', types: [], contracts: ['notes S a'] });
     expect(boundShapesOfColumn(boundShapesColumn('v2', ['contact']))).toEqual({ versionId: 'v2', types: ['contact'] });
     for (const bad of [null, undefined, '', 'not json', '{"types":[]}', '{"version":"v2","types":[7]}']) expect(boundShapesOfColumn(bad)).toBeNull();
   });
@@ -3180,7 +3347,7 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
   it('names the types a group bound, ids only', () => {
     expect(installsReconciledNote(group({ boundShapes: ['contact', 'ticket'] }))).toBe(
       '2 install(s) that last reconciled v3, where links have bound people to contact, ticket (one is s1); the drop waits for their reconcile. ' +
-        "If that install's reconcile keeps failing or answers 'unsupported' (a vertical built on a vertical-host that cannot reconcile), " +
+        "If that install's reconcile keeps failing or answers 'unsupported' (an app built on a vertical-host that cannot reconcile), " +
         'no sweep writes its receipt: fix the reconcile or push a version built on a current vertical-host, so the retirement reaches it',
     );
   });
@@ -3189,13 +3356,13 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
     expect(installsReconciledNote(group({ boundShapes: null }))).toBe(
       '2 install(s) that reconciled v3 without reporting which binding shapes links have bound (one is s1), so every bootstrap ' +
         'shape of v3 with a table holder counts as bound; the drop waits for their report: the sweep reconciles them again each ' +
-        "pass. An install whose vertical's @substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the binding " +
+        "pass. An install whose app's @substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the binding " +
         'report (#2184) stays here: push a version built on current releases of both packages',
     );
     expect(installsReconciledNote(group({ boundShapes: null, retirementsFinished: false }))).toBe(
       '2 install(s) that reconciled v3 with its retirements not finished and without reporting which binding shapes links have ' +
         'bound (one is s1), so every bootstrap shape of v3 with a table holder counts as bound; the drop waits for their ' +
-        'retirements to finish and their report: the sweep reconciles them again each pass. An install whose vertical\'s ' +
+        'retirements to finish and their report: the sweep reconciles them again each pass. An install whose app\'s ' +
         '@substrat-run/adapter-cloudflare or @substrat-run/vertical-host predates the retirement and binding reports (#2185, ' +
         '#2184) stays here: push a version built on current releases of both packages',
     );
@@ -3247,7 +3414,7 @@ describe('installs judged from the binding shapes they reported bound (#2184)', 
       expect(installsReconciledNote(group({ versionId: 'v1', runningVersionId: 'v3', boundShapes: [] }))).toBe(
         '2 install(s) that last reconciled v1 (one is s1), and run v3, which that receipt does not speak for: every bootstrap shape ' +
           'of v3 with a table holder counts as bound and its retirements as not run; the drop waits for their reconcile. ' +
-          "If that install's reconcile keeps failing or answers 'unsupported' (a vertical built on a vertical-host that cannot reconcile), " +
+          "If that install's reconcile keeps failing or answers 'unsupported' (an app built on a vertical-host that cannot reconcile), " +
           'no sweep writes its receipt: fix the reconcile or push a version built on a current vertical-host, so the retirement reaches it',
       );
     });

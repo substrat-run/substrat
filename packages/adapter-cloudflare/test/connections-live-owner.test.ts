@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { ControlPlaneDO } from '../src/control-plane-do.js';
+import { ControlPlaneDO, type ConnectionDoRow } from '../src/control-plane-do.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -37,12 +37,14 @@ describe('#2732: a directory DO carrying the account-only live-connection index'
       const sql = (state.storage.sql
         .exec("SELECT sql FROM sqlite_master WHERE name = '_substrat_connections_live_account'")
         .toArray()[0] as { sql: string }).sql;
+      // No tenant is cut over on this directory (K-68 step 3e), so each call answers here, synchronously.
       const connect = (ownerScopeId: string | null) =>
         cp.insertConnection({
           id: ulid(), tenantId: tenant, vertical: 'acme-crm', provider: 'planima', label: 'planima',
           externalAccountRef: null, scopes: '[]', expiresAt: null, createdBy: 'staff',
           createdAt: '2026-01-02T00:00:00.000Z', keyId: 'k', ciphertext: 'c', ownerScopeId,
-        });
+        }) as void;
+      const list = (filter: Parameters<ControlPlaneDO['listConnections']>[0]) => cp.listConnections(filter) as ConnectionDoRow[];
       let tenantRefused = '';
       try {
         connect(null);
@@ -52,8 +54,8 @@ describe('#2732: a directory DO carrying the account-only live-connection index'
       connect(ulid());
       return {
         sql,
-        rows: cp.listConnections({ tenantId: tenant }).map((r) => [r.id, r.owner_scope_id]),
-        tenantOwned: cp.listConnections({ tenantId: tenant, ownerScopeId: null }).length,
+        rows: list({ tenantId: tenant }).map((r) => [r.id, r.owner_scope_id]),
+        tenantOwned: list({ tenantId: tenant, ownerScopeId: null }).length,
         tenantRefused,
       };
     });

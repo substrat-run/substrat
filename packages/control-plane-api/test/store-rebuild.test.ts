@@ -201,6 +201,12 @@ describe('the fleet rebuild (#2309)', () => {
         sourceReferences: [{ repository: STORE_DRIVER_PLATFORM_REPOSITORY, commit: COMMIT }],
       });
     }
+    // The first rollout waits for a person's attestation that the registering deploy finished
+    // (approval RFC §5 step 5); this suite's subject is the rebuild, so it starts attested, as staff.
+    // The staff route's audit assertions below read the rows the route wrote, as `person`.
+    await host.admin.recordStoreDriverRebuildRun(staff, {
+      driver: 'graph', outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest: await storeDriverRegistrationDigest(registration),
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
@@ -604,7 +610,7 @@ describe('the fleet rebuild (#2309)', () => {
       // Every script rebuilt; within the hour the new lists appeared it reads as settling, not current.
       expect(await ran.json()).toMatchObject({ pass: { outcome: 'done', uploaded: ['-canary', 'va', 'vb'] }, rebuild: { current: false, pending: [], settling: expect.any(String) } });
       expect(binding(scriptOf('vb'), CALLER_KEYS)).toBe(keysB.caller);
-      const audit = await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' });
+      const audit = (await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).filter((e) => e.actor === person);
       expect(audit).toEqual([expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'done' }) })]);
       // Again, once the deploy has surely rolled out: a person's run re-walks a driver that is done,
       // reads every script, uploads none, and now proves it current.
@@ -651,7 +657,7 @@ describe('the fleet rebuild (#2309)', () => {
       expect(await attested.json()).toMatchObject({ pass: { outcome: 'done', walked: ['-canary', 'va', 'vb'] }, rebuild: { current: true, walk: { attestedBy: person } } });
       // The attestation names the registration it was made under, which the first-rollout gate matches;
       // a run without it names none, and the response carries none either way.
-      const audit = await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' });
+      const audit = (await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).filter((e) => e.actor === person);
       const registrationDigest = await storeDriverRegistrationDigest(registration);
       expect(audit).toEqual(
         expect.arrayContaining([expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'done', deployFinished: true, registrationDigest }) })]),
@@ -681,7 +687,7 @@ describe('the fleet rebuild (#2309)', () => {
         },
       });
       expect((await call(app, 'POST', '/store-drivers/graph/rebuild', person)).status).toBe(503);
-      expect(await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).toEqual([
+      expect((await host.admin.auditLog(staff, { action: 'rebuildStoreDriver' })).filter((e) => e.actor === person)).toEqual([
         expect.objectContaining({ actor: person, after: expect.objectContaining({ driver: 'graph', outcome: 'error', error: 'the store public keys are not usable' }) }),
       ]);
     });

@@ -12,6 +12,8 @@
  * from the twin, with nothing failing.
  */
 
+import { type Edition, inEdition, wordsOf } from './words.mjs';
+
 /** A chip: a named thing with a one-line gloss. */
 export type Chip = readonly [name: string, sub: string];
 
@@ -24,7 +26,7 @@ export interface Layer {
 }
 
 export const verticals: Layer = {
-  name: 'Verticals',
+  name: 'Apps',
   role: 'Everything a user touches — the businesses themselves.',
   owner: 'own vocabulary · screens · pricing · roles',
   chips: [
@@ -36,7 +38,7 @@ export const verticals: Layer = {
 };
 
 export const engines: Layer = {
-  name: 'Engines',
+  name: 'Published modules',
   role: 'Headless domain machinery that owns invariants. Star topology — they talk to the kernel, never to each other.',
   owner: 'own invariants · versioned · never forked',
   chips: [
@@ -82,7 +84,7 @@ export const kernel = {
   ],
   ctxLabel: 'Every operation runs inside',
   ctx: ['ctx.sql', 'ctx.check', 'ctx.emit', 'ctx.link'],
-  note: 'No customer table, no work-order table. It offers attachment contracts that bind to opaque (entityType, entityId) refs the vertical defines.',
+  note: 'No customer table, no work-order table. It offers attachment contracts that bind to opaque (entityType, entityId) refs the app defines.',
 } as const;
 
 /** The dashed rule between "mistakes are cosmetic" and "mistakes are catastrophic". */
@@ -94,7 +96,7 @@ export const theLine = {
 
 /** The joins between bands, in stack order. */
 export const seams = {
-  verticalToEngine: 'composes engines in-scope, same transaction',
+  verticalToEngine: 'composes published modules in-scope, same transaction',
   engineToKernel: '<b>&darr;</b> ctx (sql · check · emit · link) &nbsp;·&nbsp; events + audit <b>&uarr;</b>',
   kernelToAdapter: 'same kernel semantics on any ground — one contract-test suite gates them all',
 } as const;
@@ -102,10 +104,10 @@ export const seams = {
 export const lawsHead = 'The four rules that hold it together';
 
 export const laws: readonly Chip[] = [
-  ['Kernel owns no domain entities.', 'It provides the spine; verticals define what the entities mean.'],
-  ['Star topology.', 'Engines cooperate through fat events and opaque refs — never by importing each other. N contracts, not N².'],
+  ['Kernel owns no domain entities.', 'It provides the spine; apps define what the entities mean.'],
+  ['Star topology.', 'Published modules cooperate through fat events and opaque refs — never by importing each other. N contracts, not N².'],
   ['Enforced at runtime.', 'Guarantees are defaults of the substrate, not config a builder — human or AI — can get wrong.'],
-  ['No forking.', 'If a vertical ever needs to fork an engine, the engine drew its line wrong.'],
+  ['No forking.', 'If an app ever needs to fork a published module, the published module drew its line wrong.'],
 ];
 
 /** Markup and entities the diagram wants and the twin does not. */
@@ -127,16 +129,16 @@ const band = (layer: Layer) =>
  * Add an engine to `engines.chips` and it appears here; there is no second list
  * to update and no way for the two to drift.
  */
-export function alt(): string {
-  return [
-    '**Diagram — the three-layer stack.** Six bands, top to bottom: verticals, ' +
-      'the line, engines, the kernel, the adapters under it, and connectors at the edge.',
+export function alt(props: Record<string, string> = {}): string {
+  const text = [
+    '**Diagram — the three-layer stack.** Six bands, top to bottom: apps, ' +
+      'the line, published modules, the kernel, the adapters under it, and connectors at the edge.',
     '',
     band(verticals),
     `- **The line.** Above: ${theLine.above}. Below: ${theLine.below}.`,
-    `  - Verticals meet engines by: ${plain(seams.verticalToEngine)}.`,
+    `  - Apps meet published modules by: ${plain(seams.verticalToEngine)}.`,
     band(engines),
-    `  - Engines meet the kernel by: ${plain(seams.engineToKernel)}.`,
+    `  - Published modules meet the kernel by: ${plain(seams.engineToKernel)}.`,
     `- **${kernel.name}** — ${plain(kernel.role)} *(${kernel.owner})*\n` +
       `  - Provides: ${kernel.bits.join(', ')}.\n` +
       `  - ${kernel.ctxLabel}: ${kernel.ctx.map((c) => `\`${c}\``).join(', ')}.\n` +
@@ -149,4 +151,24 @@ export function alt(): string {
     '',
     laws.map(([head, body], i) => `${i + 1}. **${head}** ${body}`).join('\n'),
   ].join('\n');
+  return wordsOf(props) === 'edition' ? inEdition(text, EDITION) : text;
 }
+
+/**
+ * The book's edition prints this figure in the words it was written in (`./words.mts`):
+ * what this module renders now, and what the edition printed.
+ */
+export const EDITION: Edition = [
+  ['Apps', 'Verticals'],
+  ['Published modules', 'Engines'],
+  ['**Apps** —', '**Verticals** —'],
+  ['**Published modules** —', '**Engines** —'],
+  ['top to bottom: apps, the line, published modules,', 'top to bottom: verticals, the line, engines,'],
+  ['Apps meet published modules by', 'Verticals meet engines by'],
+  ['Published modules meet the kernel by', 'Engines meet the kernel by'],
+  ['composes published modules in-scope', 'composes engines in-scope'],
+  ['apps define what the entities mean', 'verticals define what the entities mean'],
+  ['Published modules cooperate through', 'Engines cooperate through'],
+  ['If an app ever needs to fork a published module, the published module drew its line wrong.', 'If a vertical ever needs to fork an engine, the engine drew its line wrong.'],
+  ['refs the app defines', 'refs the vertical defines'],
+];

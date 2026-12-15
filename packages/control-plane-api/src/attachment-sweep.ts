@@ -2,14 +2,15 @@ import type { PlatformActorId, ScopeId, TenantId } from '@substrat-run/contracts
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ORPHAN_SWEEP_UNLICENSED, isPrimaryScope, runningVersionOf, unsettledCopyRefusal, type HostAdmin, type OrphanAttachmentOutcome } from '@substrat-run/kernel';
 import { listAllScopeScriptCopies, routeOfScope } from './scope-copy-cleanup.js';
+import type { ClientScope } from './platform-wire.js';
 import { isRouteMiss, type VerticalClient } from './vertical-client.js';
 
 /** What the platform's orphan-attachment reach needs (#2314). */
 export interface AttachmentSweepReach {
   admin: HostAdmin;
   actor: PlatformActorId;
-  /** The client for one dispatch script, by its name. */
-  resolveRef: (scriptRef: string) => Promise<Pick<VerticalClient, 'sweepOrphanAttachments'> | undefined>;
+  /** The client for one dispatch script, by its name, for one scope's calls. */
+  resolveRef: (scriptRef: string, on: ClientScope | null) => Promise<Pick<VerticalClient, 'sweepOrphanAttachments'> | undefined>;
 }
 
 /**
@@ -38,7 +39,7 @@ export async function sweepScopeAttachments(
   if (!scope) return { refused: `scope ${scopeId} is not on record in tenant ${tenantId}` };
   if (scope.status !== 'active') return { refused: `scope ${scopeId} is ${scope.status}` };
   if (!isPrimaryScope(scope)) return { refused: `scope ${scopeId} is a copy` };
-  if (!scope.vertical) return { refused: `scope ${scopeId} is bound to no vertical` };
+  if (!scope.vertical) return { refused: `scope ${scopeId} is bound to no app` };
   const tenant = await reach.admin.getTenant(reach.actor, tenantId);
   if (!tenant || tenant.status !== 'active') return { refused: `tenant ${tenantId} is ${tenant?.status ?? 'not on record'}` };
   const unsettled = unsettledCopyRefusal(scopeId, await listAllScopeScriptCopies(reach.admin, reach.actor, tenantId, scopeId));
@@ -51,7 +52,7 @@ export async function sweepScopeAttachments(
   const serving = scope.servingRef ? await reach.admin.verticalServing(reach.actor, scope.vertical) : null;
   const expectedVersionId = runningVersionOf(scope, serving);
   if (!expectedVersionId) return { refused: `no version is known to run on scope ${scopeId}` };
-  const client = await reach.resolveRef(route);
+  const client = await reach.resolveRef(route, scope);
   if (!client) return { refused: `the script serving scope ${scopeId} cannot be reached` };
   try {
     return { swept: await client.sweepOrphanAttachments({ tenantId, scopeId, dryRun: opts.dryRun, copiesSettled: true, expectedVersionId }) };

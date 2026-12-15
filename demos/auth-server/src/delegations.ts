@@ -1,12 +1,14 @@
 import {
   DELEGATION_CHANNELS,
   DELEGATIONS_CONFIG_PREFIX,
+  OWN_KEYS,
   channelsOf,
   delegationChannels,
   delegationGrants,
   scopeId as scopeIdSchema,
   type DelegationChannel,
   type DelegationGrant,
+  type OwnKeys,
 } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
 
@@ -64,7 +66,8 @@ export interface DelegationsSync {
 
 /** One live grant, as an exchange reads it. */
 export interface ActiveGrant {
-  permissions: string[];
+  /** The keys delegated, or `OWN_KEYS`: whatever the person holds in the host (#3360). */
+  permissions: string[] | OwnKeys;
   /** The exchanges it admits (#3161), with `channelsOf`'s default applied. */
   channels: DelegationChannel[];
 }
@@ -105,7 +108,8 @@ export function syncDelegations(sql: SqlExec, delivery: DelegationsDelivery, now
   );
   const wanted = new Map(
     grants.map((g) => {
-      const permissions = JSON.stringify([...new Set(g.permissions)]);
+      // `OWN_KEYS` is stored as the JSON string it is, beside the list form, in the same column.
+      const permissions = JSON.stringify(g.permissions === OWN_KEYS ? OWN_KEYS : [...new Set(g.permissions)]);
       const channels = storedChannels(channelsOf(g));
       return [g.actor as string, { permissions, channels, key: keyOf(permissions, channels) }];
     }),
@@ -146,7 +150,7 @@ export function syncDelegations(sql: SqlExec, delivery: DelegationsDelivery, now
 
 /**
  * The grant from `host` to `actor`, or undefined when there is none. A row whose permissions
- * do not read back as a non-empty list of strings, or whose channels do not read back as a
+ * do not read back as a non-empty list of strings or as `OWN_KEYS`, or whose channels do not read back as a
  * list `delegationChannels` accepts, answers undefined too: only the delivery writes the
  * columns, so that row is damage, and damage grants nothing. A NULL `channels` is not damage
  * but a row delivered before the column existed, and reads as `mcp` alone.
@@ -170,9 +174,10 @@ export function grantFor(sql: SqlExec, hostAppScopeId: string, actorAppScopeId: 
   } catch {
     return undefined;
   }
-  if (!Array.isArray(permissions) || permissions.length === 0) return undefined;
-  if (!permissions.every((p): p is string => typeof p === 'string' && p.length > 0)) return undefined;
   const channels = named === undefined ? undefined : delegationChannels.safeParse(named);
   if (channels && !channels.success) return undefined;
+  if (permissions === OWN_KEYS) return { permissions: OWN_KEYS, channels: channelsOf({ channels: channels?.data }) };
+  if (!Array.isArray(permissions) || permissions.length === 0) return undefined;
+  if (!permissions.every((p): p is string => typeof p === 'string' && p.length > 0)) return undefined;
   return { permissions, channels: channelsOf({ channels: channels?.data }) };
 }

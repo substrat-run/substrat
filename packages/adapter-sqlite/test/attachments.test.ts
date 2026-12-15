@@ -448,7 +448,7 @@ describe('attachment surface (pure adapter)', () => {
     await host.provisionScope(staff, { tenantId: t, scopeId: otherScope, vertical: 'other' });
     await host.admin.activateScope(staff, t, otherScope);
     await expect(host.getConnectorAttachments(connId as never, otherScope)).rejects.toThrow(
-      /vertical|unknown scope/,
+      /is for app|unknown scope/,
     );
   });
 

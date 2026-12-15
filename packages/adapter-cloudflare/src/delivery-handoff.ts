@@ -124,6 +124,11 @@ export interface DeliveryModeState {
    * so its events handed off live are also owed the lake receiver. Only ever beside `live`.
    */
   lake?: true;
+  /**
+   * K-74: the control plane said the scope's events go to its app's relay as well
+   * (`wake.brokerRelay`), so its events handed off live are also owed the relay. Only ever beside `live`.
+   */
+  relay?: true;
 }
 
 /**
@@ -139,13 +144,20 @@ export function deliveryModeAfter(
   environment?: string,
   /** A6 (#3472): the answer said the lake is the broker's (`wake.brokerLake`). Kept only beside live. */
   lake?: boolean,
+  /** K-74: the answer said the relay is owed the scope's events (`wake.brokerRelay`). Kept only beside live. */
+  relay?: boolean,
 ): { next: DeliveryModeState | null; seeded: HandoffMarks | null } {
   if (mode === 'off') return { next: null, seeded: null };
   const env = environment ? { environment } : {};
-  const owned = mode === 'live' && lake === true ? { lake: true as const } : {};
+  const owned = {
+    ...(mode === 'live' && lake === true ? { lake: true as const } : {}),
+    ...(mode === 'live' && relay === true ? { relay: true as const } : {}),
+  };
   if (prior) {
-    if (prior.mode === mode && prior.environment === environment && prior.lake === owned.lake) return { next: prior, seeded: null };
-    const { environment: _was, lake: _had, ...rest } = prior;
+    if (prior.mode === mode && prior.environment === environment && prior.lake === owned.lake && prior.relay === owned.relay) {
+      return { next: prior, seeded: null };
+    }
+    const { environment: _was, lake: _had, relay: _relayed, ...rest } = prior;
     return { next: { ...rest, mode, ...env, ...owned }, seeded: null };
   }
   const start = seed();

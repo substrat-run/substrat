@@ -12,7 +12,9 @@ import { matchesOutboundHost } from './outbound-match.js';
  * as it came: the request it lets out is the request it was given.
  *
  * Order, first refusal wins:
- * 1. the platform's deny list, which holds for every app, a version with no declared surface included;
+ * 1. the platform's rules, which hold for every app, a version with no declared surface included: its
+ *    deny list (`platformEgressDeny`), then no address literal at all (`isEgressAddressLiteral`), as a
+ *    public read names its host by DNS (D-86) — a list of names cannot hold that rule;
  * 2. the hosts the app's version declares (D-46); `null` is a version pushed before the declaration,
  *    passed as `unenforced` exactly as the fence passes it today;
  * 3. the tenant's own policy, which narrows and never widens: a host it denies is refused, and when it
@@ -24,6 +26,20 @@ import { matchesOutboundHost } from './outbound-match.js';
  * a worker's calls reach the fence directly, judged as they are today. Hosts use the outbound grammar
  * (D-46); the target is judged as its canonical name, lowercased with no trailing dot.
  */
+
+/**
+ * Whether `host`, canonical (lowercased, no trailing dot), is an address rather than a name: an IPv6
+ * literal (as a URL spells it, in brackets, or bare with its colons), or a name whose last label is a
+ * number, decimal or `0x` hex, which a URL parser reads as an IPv4 address in every spelling it takes
+ * (`10.0.0.1`, `127.1`, `2130706433`, `0x7f.1`, `0177.0.0.1`). What a public read refuses as an
+ * address (D-86), and what no declared host can be: D-46's grammar ends a host in a label that starts
+ * with a letter, so the rule refuses nothing an app may declare.
+ */
+export function isEgressAddressLiteral(host: string): boolean {
+  if (host.startsWith('[') || host.includes(':')) return true;
+  const last = host.slice(host.lastIndexOf('.') + 1);
+  return /^\d+$/.test(last) || /^0x[0-9a-f]*$/i.test(last);
+}
 
 /** What the gate judges: where the call goes and how. Deliberately no headers, body or credential. */
 export interface EgressGateTarget {
@@ -80,6 +96,9 @@ export function judgeEgress(
   const host = target.hostname.toLowerCase().replace(/\.$/, '');
   if (matchesOutboundHost(host, rules.platformDeny)) {
     return { allowed: false, verdict: 'platform-denied', detail: `'${host}' is on the platform's deny list, and no app may call it` };
+  }
+  if (isEgressAddressLiteral(host)) {
+    return { allowed: false, verdict: 'platform-denied', detail: `'${host}' is an address, and a call leaves only for a host named by DNS` };
   }
   const declared = rules.appHosts !== null;
   if (declared && !matchesOutboundHost(host, rules.appHosts!)) {

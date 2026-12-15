@@ -15,19 +15,18 @@ function withBroker(production: unknown, test?: unknown) {
   return brokerDatasetFindings(configs);
 }
 
-test('the committed configs pass, reporting each environment unset', () => {
+test('the committed configs pass, each environment naming its own dataset (§11)', () => {
   const { findings, report } = brokerDatasetFindings(readAppConfigs(ROOT));
   assert.deepEqual(findings, []);
   assert.deepEqual(report.map((l) => l.split(':')[0]), ['production', 'test']);
-  assert.ok(report.every((l) => l.includes('not configured')));
-});
-
-test('the documented turn-on values pass, each environment its own; blank stays unset', () => {
-  const { findings, report } = withBroker('substrat_broker', 'substrat_broker_test');
-  assert.deepEqual(findings, []);
   assert.match(report[0]!, /^production: substrat_broker /);
   assert.match(report[1]!, /^test: substrat_broker_test /);
-  assert.deepEqual(withBroker('  ').findings, []);
+});
+
+test('a blank name is unset: a pass, reported as not configured', () => {
+  const { findings, report } = withBroker('  ');
+  assert.deepEqual(findings, []);
+  assert.match(report[0]!, /^production: not configured/);
 });
 
 test('refuses a name the reader could not splice, and a value that is not a string', () => {

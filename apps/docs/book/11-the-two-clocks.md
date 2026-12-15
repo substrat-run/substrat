@@ -12,7 +12,7 @@ them straight is most of understanding how Substrat behaves when nobody is looki
 Both clocks ship as Durable Object **alarms**. Three reasons, and the first one is
 decisive:
 
-**A dispatch-namespace script gets no crons.** A hosted vertical pushed into
+**A dispatch-namespace script gets no crons.** A hosted app pushed into
 Workers-for-Platforms does not honour `triggers.crons`. A DO alarm is the only timer such a
 deployment can own. Everything else follows from needing a mechanism that works there.
 
@@ -25,7 +25,7 @@ pass delays the next one rather than racing it.
 forget in one environment and remember in another.
 
 The first reason is also the limit of the argument, and it is worth being exact about which
-clock it binds. Clock one runs inside a dispatched vertical, so the alarm is the only timer
+clock it binds. Clock one runs inside a dispatched app, so the alarm is the only timer
 available to it and there is no choice to make. Clock two runs on the platform's own
 deployment, which is an ordinary worker and *can* hold a cron — and the hosted control
 plane uses one, firing the same pass every fifteen minutes. So the no-overlap property
@@ -43,11 +43,11 @@ recovers a lost alarm, never a second thing that runs passes.
 
 ## Clock one: the scope sweeper
 
-**Where:** inside the vertical's own deployment, where its modules and its scopes' data are.
+**Where:** inside the app's own deployment, where its modules and its scopes' data are.
 **Singleton name:** `scope-sweeper`.
 **What it holds:** a roster in its own storage — `scope:<scopeId>` → `tenantId`.
 
-This is the clock a vertical cannot do without, and the one most people mean when they ask
+This is the clock an app cannot do without, and the one most people mean when they ask
 "what retries my failed delivery?".
 
 One pass walks the roster, eight scopes at a time by default, and does two things per scope:
@@ -74,15 +74,47 @@ properties make that safe to run unattended:
 `cadence` is a **floor, not a promise**: a schedule fires no more often than `everyMinutes`,
 and the sweep is what actually runs it, so sub-sweep cadences round up.
 
+A sweeper can drive one more thing, the **job runs** of chapter 4: each pass advances every due
+run by one bounded pass. It does that only when the deployment opts in with `runJobs`, so an app
+that starts jobs and has no `due: 'event'` schedule (below) wires its own sweeper with it on.
+
+### Work due by event runs from the scope's own alarm
+
+A cadence is a guess about when work might be due. Much of it is caused by an event: a binned
+row falls due for purging the number of days its entity declares after it was binned, a leave request goes stale on its
+start date. Such work can say when it is due, and then the **scope's own alarm** runs it, with
+no sweeper in between.
+
+- **Purges.** A trashed row's own bin time plus the declared horizon is its due date, so a
+  restore cancels it and a row binned earlier needs nothing done.
+- **A schedule declared `due: 'event'`**, beside the `cadence` that stays required. An operation
+  writes when it is due in its own transaction, and every run clears that date and writes the
+  next:
+
+  ```ts
+  ctx.scheduleDue?.('absence/expire-stale', `${dayAfter(startDate)}T00:00:00.000Z`);
+  ```
+
+  Until the schedule has run once in that form its cadence decides, so nothing from before
+  needs a backfill. Two published modules declare it, the stale-request expiry of absence and
+  the digests of notifications.
+- **Job runs**, in a scope that has at least one such schedule.
+
+The scope's alarm is armed for the earliest due row, and it runs the work through the app's own
+host. The sweeper's pass then runs none of it and only re-arms the alarm, so a piece of work is
+never run by both. It is still the net, and it still runs cadence schedules and executor retries.
+The hosted platform turns this on for every app it uploads, so an app gets it from its next push;
+on the pure host it is the `purgeDue: 'event'` option.
+
 ### The platform can supply the sweeper
 
 For a hosted version declaring schedules, the uploader supplies a sweeper when the
 worker exports none. It adds the class, binding and migration, and runs the pass on the
-vertical's registered host, with that host's own options and connectors. The decision
+app's registered host, with that host's own options and connectors. The decision
 is stored with the version; promote and rollback use that recorded wiring.
 
-A vertical exporting its own sweeper keeps it, and a missing binding is refused at
-push. The supplied path is for **declared schedules**. A vertical relying only on
+An app exporting its own sweeper keeps it, and a missing binding is refused at
+push. The supplied path is for **declared schedules**. An app relying only on
 executor retries or resumable jobs still needs its own sweeper. A missing supplied
 sweeper feature on an older platform is reported by the CLI before upload.
 
@@ -91,11 +123,11 @@ sweeper feature on an older platform is reported by the CLI before upload.
 The sweeper does not enumerate anything. `/internal/provision` and `/internal/reconcile` call
 `noteScope`, `/internal/delete-scope` calls `forgetScope`.
 
-That is what lets a **CP-less vertical** — one with no control-plane binding at all — have
+That is what lets a **CP-less app** — one with no control-plane binding at all — have
 recurring work despite having no directory to read. It knows its scopes because it was told.
 
 And the alarm follows the roster: **it lapses on an empty roster**, and `noteScope` restarts
-the loop when the first scope arrives. A vertical with no scopes burns no alarms.
+the loop when the first scope arrives. An app with no scopes burns no alarms.
 
 ## Clock two: the platform sweeper
 
@@ -127,18 +159,20 @@ same migration error as noise.
 makes, here for deployments the platform drives.
 
 **3. Platform-intent drain.** Pull and execute each active scope's pending intents from
-chapter 5. Injected, because the kernel cannot reach a vertical's DO — the control plane
-supplies a function that goes over the vertical's `/internal` surface.
+chapter 5. Injected, because the kernel cannot reach an app's DO — the control plane
+supplies a function that goes over the app's `/internal` surface.
 
 **4. Provision reconcile.** The phase chapter 10 described: re-run `/internal/reconcile` on
-every active install whose provision receipt is behind the version it now serves.
+every active install whose provision receipt is behind the version it now serves, at most
+fifty a pass. Each scope also asks for its own on wake, once per version, so this phase is
+the backstop until the two have been watched agreeing.
 
-**5. Recurring schedules.** For each vertical that declares them, enumerate live scopes and
+**5. Recurring schedules.** For each app that declares them, enumerate live scopes and
 invoke each due operation. A fork or a snapshot is **skipped**, so a test copy never runs
 real recurring side effects. In a pass that runs both this phase and phase 3, a scope whose
 schedules just enqueued intents is drained once more right after them, so a scheduled send does
 not wait a whole interval for phase 3 to come round again. No hosted pass does both today.
-The control plane's pass drains intents, but its host runs no schedules. A hosted vertical's
+The control plane's pass drains intents, but its host runs no schedules. A hosted app's
 schedules run on clock one, which kicks that same per-scope drain after its pass enqueues
 intents. A failed kick leaves the control plane's next pass as the backstop.
 
@@ -161,20 +195,42 @@ to hold it is judged against the directory rather than read as "nothing to ship"
 it silently looked like before.
 
 **11. Access-log drain and prune.** Ship staff access rows to durable storage, stamp them
-drained, then prune what was shipped. The sink must be **durable before it resolves** —
+drained, then prune what was shipped. The pass's own bookkeeping reads write **one** access row
+per pass, not one per read: one per read was enough rows to put this drain past its limit at
+about two hundred scopes. The sink must be **durable before it resolves** —
 everything downstream treats a resolved ship as proof the evidence survives outside the
 directory, so a sink that buffers and returns early turns a retention policy into data loss.
 
-Two newer phases matter to this book. **Cross-vertical event delivery** reads imports
+Two newer phases matter to this book. **Cross-app event delivery** reads imports
 and their consumer-held watermarks, resolves both apps, and transfers permitted exports
 (chapter 8). Its state is visible per edge. A router kick runs a narrowed pass sooner;
 an absent kick leaves this sweep responsible for progress.
+
+**Connector sweeps** run last, after everything else in the pass, each connection with its own
+budget of time and bytes read. A connection whose sweep the pass died inside is waited out with
+a growing delay rather than swept again at once, and staff can pause one connection.
 
 The **storage gauge** runs just after the drains, sampling eligible scope databases
 already reached in that pass and retained non-serving scopes, within its budget. It
 keeps dated measurements and their coverage, rather than presenting a partial sum as
 a total (chapter 14). Maintenance also prunes bounded telemetry and resolves quiet
-Findings as stale. These phases are separate from the vertical's business schedules.
+Findings as stale. These phases are separate from the app's business schedules.
+
+### The pass is becoming a check
+
+Measured against a hundred thousand tenants, this pass fails in a known order: the access-log
+drain first (fixed, phase 11 above), its own fifteen-minute wall at about a thousand scopes, and
+the directory's request limit after that. So each phase is moving to the object that owns its work, with the pass left
+to check that nothing was missed. Due-by-event work above is the part that is on. The rest is
+built and switched off:
+
+- **A scope wakes itself**: it asks for its platform intents to be drained two seconds after
+  the commit that queued them, and ships its events to the lake within five minutes. With that
+  on, the pass's drains only rescue work older than an hour.
+- **A connection sweeps itself** from an alarm of its own. That is piloted on one connection,
+  and the pass sweeps every other.
+- **Reaps and copy clean-up** move to an alarm the tenant owns, with the pass checking the
+  handoff.
 
 ### A failure is news once, not noise every pass
 

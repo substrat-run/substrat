@@ -3,7 +3,7 @@ id: D-81
 date: 2026-11-28
 layer: plan
 title: "A connection's credential is bound to the host its connector declares, and is never sent to another"
-status: proposed
+status: accepted
 aliases: []
 amends: ["D-64"]
 tracking: ["#3465", "#3463"]
@@ -11,9 +11,13 @@ tracking: ["#3465", "#3463"]
 
 # D-81 — A connection's credential is bound to the host its connector declares, and is never sent to another
 
-> **Proposed 2026-11-28**, from [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md)
-> §8.3. It waits for the owner. It is decided now because it holds whoever injects a credential
+> **Proposed 2026-11-28, ratified 2026-12-09**, from [rfc/broker-and-tenant-isolation.md](../rfc/broker-and-tenant-isolation.md)
+> §8.3. It is decided now because it holds whoever injects a credential
 > later. The injection itself (Track D, #3476) is not decided here.
+>
+> **Owner decision 2026-12-08: enforcing a binding inside a connector's own script across mixed deploys.** A rebuilt script is handed the binding in the call and enforces it there, and the call is to be signed with the router's envelope (K-58). For every other script, an enforced provider keeps its calls in the control plane's process. Carrying and enforcing the binding are built behind switches that are off in every environment ([target-architecture.md](../target-architecture.md)). Signing the call is not built: the call to a connector script is not signed today ([rfc/connector-scripts.md](../rfc/connector-scripts.md) §3.5).
+>
+> **Ratified 2026-12-09 by the owner.**
 
 **A connector declares, per credential field, the host it is sent to, and the platform sends it to
 that host only.** The declaration sits beside the connector's `fields` (`docs/architecture/vertical-connectors.md`

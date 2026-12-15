@@ -75,7 +75,7 @@ describe('VerticalClient — the cross-vertical verbs (#1705 PR 2)', () => {
       const err = await failure(call(answering(res)));
       expect(err).toBeInstanceOf(ControlPlaneError);
       expect(err!.status).toBe(501);
-      expect(err!.message).toMatch(/predates cross-vertical events \(#1705\) — redeploy the vertical/);
+      expect(err!.message).toMatch(/predates cross-app events \(#1705\) — redeploy the app/);
     });
 
     it("the far end's own 501 (a host without the verb) passes through verbatim", async () => {

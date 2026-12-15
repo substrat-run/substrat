@@ -16,6 +16,7 @@ import { KNOWN_SKUS } from '../lib/skus';
 import { d1DatabaseUrl, r2BucketUrl, type PlatformRuntime, type TenantStores } from '../lib/cf-links';
 import type { Api } from '../lib/api';
 import { StorageCard } from './StorageCard';
+import { RoleAssignmentCard } from './RoleAssignmentCard';
 
 /** One row of the store inventory below — the two ledgers flattened into the one
  *  question staff actually ask: what holds this tenant's bytes, and where is it? */
@@ -416,13 +417,15 @@ export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, run
         )}
       </Card>
 
+      <RoleAssignmentCard api={api} tenantId={tenant.id} onToast={onToast} />
+
       {/* The tenant's platform-minted stores. Provisioning mints these per (tenant,
           vertical, binding) and they are invisible everywhere else in the console — an
           operator chasing "which database is this tenant's" had only the ledger, which no
           surface exposed. Read-only by construction: nothing here mints or drops a store. */}
       <Card
         title="Stores"
-        description="Per-tenant databases and buckets, minted at provisioning from what each vertical declared."
+        description="Per-tenant databases and buckets, minted at provisioning from what each app declared."
         padding={0}
         footer={
           runtime
@@ -436,7 +439,7 @@ export function TenantDetail({ api, tenant, scopes, entitlements, hostnames, run
           emptyText={
             stores === null
               ? 'Loading…'
-              : 'No stores minted — this tenant’s verticals declare none (scope data lives in Durable Objects).'
+              : 'No stores minted — this tenant’s apps declare none (scope data lives in Durable Objects).'
           }
         />
       </Card>

@@ -47,6 +47,8 @@ brokerShadowContractSuite('adapter-sqlite', async () => {
     dir,
     deliveryBroker: ({ tenantId: t, environment }) => brokerOf(t, environment),
     deliveryHandoff: 'by-mode',
+    // B18: the suite holds the lifted cap on a live scope and the kept one everywhere else.
+    intentCaps: 'broker',
     // #3639: the environment's erasure case destroys a subject's key, which a host seals under its SecretBox.
     secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(5)),
   });

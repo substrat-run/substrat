@@ -70,6 +70,8 @@ describe('vertical-defined connectors — the platform side', () => {
   let calls: { target: VerticalConnectorTarget; request: ConnectorCallRequest }[];
   let answer: (request: ConnectorCallRequest, target: VerticalConnectorTarget) => Promise<{ status: number; body: unknown }>;
   let landedInputs: { scopeId: unknown; input: unknown }[] = [];
+  /** The scopes whose data is on the serving script; any other resolves to a deployment of its own. */
+  let onServing: Set<ScopeId | null>;
 
   const docs: ModuleRegistration = {
     manifest: moduleManifest.parse({
@@ -110,7 +112,7 @@ describe('vertical-defined connectors — the platform side', () => {
     now: () => NOW,
     resolve: async ({ scopeId: scope }) => ({
       declaration,
-      target: { deploymentRef: `ref-${scope ?? 'serving'}`, slug: SLUG, tenantId: t, scopeId: scope, hosts: ['box.example'] },
+      target: { deploymentRef: scope === null || onServing.has(scope) ? 'ref-serving' : `ref-${scope}`, slug: SLUG, tenantId: t, scopeId: scope, hosts: ['box.example'] },
     }),
     call: async (target, request) => {
       calls.push({ target, request });
@@ -130,6 +132,7 @@ describe('vertical-defined connectors — the platform side', () => {
     b = scopeId.parse(ulid());
     calls = [];
     landedInputs = [];
+    onServing = new Set();
     declaration = declare();
     answer = async () => ok();
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
@@ -178,7 +181,9 @@ describe('vertical-defined connectors — the platform side', () => {
   });
 
   describe('a whole connection in one call (#3376)', () => {
-    const whole = (): VerticalConnectorDeps => ({ ...deps(), connectionSweep: true });
+    beforeEach(() => {
+      onServing = new Set([a, b]);
+    });
 
     it('reads the provider once for every bound scope, lands each answer in its own scope, and moves only a landed scope\'s cursor', async () => {
       declaration = declare({ sweepsConnection: true });
@@ -199,7 +204,7 @@ describe('vertical-defined connectors — the platform side', () => {
           uses: [{ ok: true, status: 200 }],
         });
 
-      const result = await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH });
+      const result = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
 
       expect(calls).toHaveLength(1);
       expect(calls[0]!.target.scopeId).toBeNull();
@@ -213,29 +218,52 @@ describe('vertical-defined connectors — the platform side', () => {
       expect(await host.admin.getConnectorState(row.id, 'vc:sweep:-')).toBeNull(); // given back
     });
 
-    it.each([
-      ['the switch is off', false, true],
-      ['the serving version does not sweep whole connections', true, false],
-    ])('sweeps per binding as before when %s', async (_, on, declared) => {
-      declaration = declare(declared ? { sweepsConnection: true } : {});
+    it('sweeps per binding when the serving version does not sweep whole connections', async () => {
       await bind(a);
       await bind(b);
       answer = async () => ok({ result: { landed: 1, more: false } });
-      const d = on ? whole() : deps();
-      expect(await verticalConnectorSweeper(d, row)(host, row.id, { fetch: FETCH })).toEqual({ found: 2, failed: [], landed: 2 });
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 2, failed: [], landed: 2 });
       expect(calls.map((c) => c.request.role)).toEqual(['sweep', 'sweep']);
+    });
+
+    it('carries only the scopes on the serving script, and sweeps an install on an earlier major through its own (K-65)', async () => {
+      declaration = declare({ sweepsConnection: true });
+      onServing = new Set([a]);
+      await bind(a);
+      await bind(b);
+      answer = async (request) =>
+        request.role === 'sweep-connection'
+          ? ok({ result: { scopes: [{ scopeId: a, land: [{ n: 1 }], state: [] }], more: false } })
+          : ok({ result: { landed: 1, more: false } });
+
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 2, failed: [], landed: 2 });
+      expect(calls).toMatchObject([
+        { target: { deploymentRef: 'ref-serving', scopeId: null }, request: { role: 'sweep-connection', bindings: [{ scopeId: a }] } },
+        { target: { deploymentRef: `ref-${b}`, scopeId: b }, request: { role: 'sweep', binding: { scopeId: b } } },
+      ]);
+    });
+
+    it("sweeps a connection a scope owns through that scope's own deployment, never the serving version", async () => {
+      declaration = declare({ sweepsConnection: true });
+      const id = connectionId.parse(ulid());
+      await host.admin.createConnection(staff, { id, tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'Box', scopes: [], secret: { token: 'own' }, ownerScopeId: b });
+      const own = (await host.admin.listConnections(staff, { tenantId: t })).find((c) => c.id === id)!;
+      await host.admin.putConnectorState(id, verticalConnectorBindingKey(b), { scopeId: b, operation: 'docs/land', permission: LAND, options: {}, declared: {}, boundAt: NOW });
+      answer = async () => ok({ result: { landed: 1, more: false } });
+      expect(await verticalConnectorSweeper(deps(), own)(host, id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 1 });
+      expect(calls).toMatchObject([{ request: { role: 'sweep', connection: { secret: { token: 'own' } } }, target: { scopeId: b } }]);
     });
 
     it('stands back while another sweep holds the connection, and lands nothing for a scope the call did not carry', async () => {
       declaration = declare({ sweepsConnection: true });
       await bind(a);
       await host.admin.putConnectorState(row.id, 'vc:sweep:-', { holder: 'other', until: new Date(Date.parse(NOW) + 60_000).toISOString() });
-      expect(await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 0 });
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({ found: 1, failed: [], landed: 0 });
       expect(calls).toEqual([]);
 
       await host.admin.putConnectorState(row.id, 'vc:sweep:-', null);
       answer = async () => ok({ result: { scopes: [{ scopeId: b, land: [{ n: 9 }], state: [{ key: 'cursor', value: 'x' }] }], more: false } });
-      expect(await verticalConnectorSweeper(whole(), row)(host, row.id, { fetch: FETCH })).toEqual({
+      expect(await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })).toEqual({
         found: 1,
         failed: [{ scopeId: b, error: expect.stringMatching(/did not carry/) }],
         landed: 0,
@@ -347,6 +375,22 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await host.admin.getConnectorState(row.id, 'vc:sweep:' + a)).toMatchObject({ holder: 'taker' }); // not released from under the taker
   });
 
+  it('names the connection\'s tenant on every state and use call of a sweep, its unbind included (K-68)', async () => {
+    await bind(a);
+    answer = async () => ok({ result: { landed: 1, more: false }, state: [{ key: 'cursor', value: 'a2' }], uses: [{ ok: true, status: 200 }] });
+    const ofTenant = (method: 'listConnectorState' | 'getConnectorState' | 'putConnectorState' | 'swapConnectorState' | 'putConnectorStateFenced' | 'recordConnectionUse') => {
+      const spy = vi.spyOn(host.admin, method);
+      return () => ({ method, calls: spy.mock.calls.length, unnamed: spy.mock.calls.filter((args) => (args.at(-1) as { tenantId?: string } | null)?.tenantId !== t).length });
+    };
+    const read = (['listConnectorState', 'getConnectorState', 'putConnectorState', 'swapConnectorState', 'putConnectorStateFenced', 'recordConnectionUse'] as const).map(ofTenant);
+    await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
+    await verticalConnectorInspector(deps(), PROVIDER, { tenantId: t, vertical: SLUG, scopeId: null }).unbindScope(host, row, a);
+    for (const seen of read.map((r) => r())) {
+      expect(seen).toMatchObject({ unnamed: 0 });
+      expect(seen.calls, seen.method).toBeGreaterThan(0);
+    }
+  });
+
   it('answers not-bound for a scope the connection is not bound to, or whose connector sweeps nothing', async () => {
     const sync = verticalConnectorScopeSync(deps());
     expect(await sync(host, row, a)).toEqual({ outcome: 'not-bound', pending: false, errors: [] });
@@ -364,7 +408,7 @@ describe('vertical-defined connectors — the platform side', () => {
     };
     expect(await inspector.probe(host, row)).toMatchObject({ ok: false, refused: false, error: expect.stringContaining('router unreachable') });
     answer = async () => ({ status: 502, body: 'bad gateway' });
-    expect(await inspector.probe(host, row)).toMatchObject({ ok: false, refused: false, error: "the vertical's connector answered HTTP 502" });
+    expect(await inspector.probe(host, row)).toMatchObject({ ok: false, refused: false, error: "the app's connector answered HTTP 502" });
     expect(uses.mock.calls.map(([, use]) => use.ok)).toEqual([false, false]);
 
     const probe = { ok: true, refused: false, accountRef: 'acct-1', accountLabel: 'Acme AB', facts: [], error: null };
@@ -373,6 +417,44 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(calls.at(-1)!.target.scopeId).toBeNull();
     expect(await stateAt(null, 'token-age')).toBe(3);
     expect(uses.mock.calls.at(-1)![1]).toEqual({ ok: true });
+  });
+
+  it('sends no call a field its version has injected, and tries a typed one sealed instead of handing it over (D-91, #3476)', async () => {
+    const context = { tenantId: t, vertical: SLUG, scopeId: null };
+    const PROBED = { ok: true, refused: false, accountRef: 'acct-1', accountLabel: null, facts: [], error: null };
+    const typed = { token: 'typed-secret-9c1', region: 'eu' };
+    declaration = declare({
+      binds: true,
+      fields: [
+        { key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['box.example'] }, injectAs: { as: 'bearer' } },
+        { key: 'region', label: 'Region', secret: false },
+      ],
+    });
+    const sealed: unknown[] = [];
+    const sealing = { ...deps(), sealCandidate: async (candidate: unknown) => (sealed.push(candidate), 'sealed-token') };
+
+    // The stored credential: on a connection-level call and on a scoped one.
+    answer = async () => ok({ result: PROBED });
+    await verticalConnectorInspector(sealing, PROVIDER, context).probe(host, row);
+    answer = async () => ok({ result: { options: {} } });
+    await verticalConnectorBinder(deps()).bind(host, row, { tenantId: t, scopeId: a, vertical: SLUG, operation: 'docs/land', permission: LAND });
+    expect(calls).toMatchObject([{ request: { role: 'probe' } }, { request: { role: 'bind' } }]);
+    expect(calls.map((c) => (c.request as { connection: { secret: unknown } }).connection.secret)).toEqual([{}, {}]);
+
+    // The typed one.
+    answer = async () => ok({ result: PROBED });
+    expect(await verticalConnectorInspector(sealing, PROVIDER, context).probeCandidate(typed)).toEqual(PROBED);
+    expect(calls.at(-1)).toMatchObject({ target: { candidate: 'sealed-token' }, request: { role: 'probe-candidate', secret: { region: 'eu' } } });
+    expect(JSON.stringify(calls)).not.toContain(typed.token);
+    expect(sealed).toEqual([{ tenantId: t, vertical: SLUG, provider: PROVIDER, secret: typed }]);
+
+    // Nothing to inject it with, or a credential that cannot be sealed: not called, and never the tenant's fault.
+    const before = calls.length;
+    const refusing = { ...deps(), sealCandidate: () => Promise.reject(new Error('too long')) };
+    for (const [d, error] of [[deps(), /cannot do yet; the credential was not checked/], [refusing, /could not run: too long/]] as const) {
+      expect(await verticalConnectorInspector(d, PROVIDER, context).probeCandidate(typed)).toMatchObject({ ok: false, refused: false, error: expect.stringMatching(error) });
+    }
+    expect(calls).toHaveLength(before);
   });
 
   it('refuses to send a credential when the live connection is not the row the call is for', async () => {
@@ -651,6 +733,50 @@ describe('vertical-defined connectors — the platform side', () => {
       expect([...bare.values()]).toEqual([expect.objectContaining({ status: 'failed', lastError: `no handler for platform-request kind '${kind}'` })]);
     });
 
+    // #3377: a vertical's failed answer may carry the status and who refused (vertical-host's runner
+    // fills them). Behind `failureFacts` the status settles the event as a first-party dispatch's does
+    // (#618); who refused is never taken from the vertical. Off, today's path exactly.
+    describe('a failure the vertical answers, with its status (#3377)', () => {
+      const kind = `connector:${PROVIDER}`;
+      const failing = (facts: Record<string, unknown>, error = 'box said no') => async () => ({ status: 200, body: { ok: false, refused: false, error, uses: [], ...facts } });
+      const dispatchWith = (failureFacts: boolean) =>
+        verticalConnectorDispatchHandler({ ...deps(), ...(failureFacts ? { failureFacts: true } : {}) })(
+          { tenantId: t, scopeId: a, vertical: SLUG } as never,
+          intent(kind, { executorId: PROVIDER, event: event('x') }),
+        );
+
+      it("settles a non-retryable 4xx final and the provider's, and retries a 5xx, behind the switch", async () => {
+        await bind(a);
+        answer = failing({ status: 409, origin: 'provider' });
+        expect(await dispatchWith(true)).toMatchObject({
+          status: 'failed',
+          error: expect.stringMatching(/box said no — a client error acme\.box will refuse identically on retry/),
+          failure: { origin: 'provider', code: null, permission: null },
+        });
+        answer = failing({ status: 503, origin: 'provider' });
+        await expect(dispatchWith(true)).rejects.toMatchObject({ name: 'ConnectorCallFailed', status: 503 });
+      });
+
+      it('never lets a vertical make the operator view say the platform refused', async () => {
+        await bind(a);
+        answer = failing({ status: 403, origin: 'platform', code: 'permission_denied', permission: 'docs:land' }, 'permission denied: docs:land');
+        const settled = await dispatchWith(true);
+        expect(settled).toMatchObject({ status: 'failed', failure: { origin: 'unknown', code: null, permission: null } });
+        expect((settled as { error: string }).error).not.toMatch(/refused by this platform/);
+      });
+
+      it('is off by default, and off settles exactly as before: a failure that is no refusal is retried', async () => {
+        await bind(a);
+        answer = failing({ status: 409, origin: 'provider' });
+        const thrown = await dispatchWith(false).then(() => null, (e: unknown) => e);
+        expect(thrown).toBeInstanceOf(Error);
+        expect(thrown).toMatchObject({ name: 'Error', message: 'box said no' });
+        expect(thrown).not.toHaveProperty('status');
+        const pending = intent(kind, { executorId: PROVIDER, event: event('x') });
+        expect((await drain([pending], true)).get(pending.id)).toMatchObject({ status: 'pending', lastError: 'box said no' });
+      });
+    });
+
     it("defers a dispatch while a sweep holds the scope's state lease, settling nothing, and delivers it once the lease is free", async () => {
       await bind(a);
       const lease = 'vc:sweep:' + a;
@@ -722,6 +848,17 @@ describe('vertical-defined connectors — the platform side', () => {
       await host.admin.putConnectorState(ofB, verticalConnectorBindingKey(b), { scopeId: b, operation: 'docs/land', permission: LAND, options: {}, declared: {}, boundAt: NOW });
       expect(await fromB('own')).toEqual([expect.objectContaining({ status: 'done' })]);
       expect(calls.map((c) => (c.request as { connection: { id: string; secret: unknown } }).connection)).toEqual([expect.objectContaining({ id: ofB, secret: { token: 'sandbox' } })]);
+
+      // D-93 Q4: answered from a recording, the call carries it and is admitted no egress host.
+      const recorded = { environment: 'sandbox', recording: { version: 1 as const, scrubbed: true, calls: [] } };
+      const openConnection = host.admin.openConnection;
+      vi.spyOn(host.admin, 'openConnection').mockImplementation(async (tenant, vertical, provider, account, owner, options) => {
+        const open = await openConnection(tenant, vertical, provider, account, owner, options);
+        return open && options?.recorded ? { ...open, recorded } : open;
+      });
+      expect(await fromB('own')).toEqual([expect.objectContaining({ status: 'done' })]);
+      expect(calls[1]).toMatchObject({ target: { hosts: [] }, request: { role: 'dispatch', connection: { id: ofB, recorded } } });
+      expect((calls[0] as { target: { hosts: string[] } }).target.hosts).toEqual(['box.example']);
 
       // Every other kind it raises stays inert, a first-party connector's dispatch included.
       expect(await fromB('own', ['connector:scrive', 'send-email'])).toEqual([

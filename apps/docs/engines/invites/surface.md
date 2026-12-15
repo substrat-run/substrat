@@ -17,18 +17,18 @@ invites/list    { orgId, limit?, cursor? }              → Page<Invitation>
 invites/revoke  { invitationId }                        → void
 ```
 
-Each is the thin binding the engine convention requires: a permission check plus one
+Each is the thin binding the module convention requires: a permission check plus one
 exported in-scope function.
 
 `invites/list` answers a **page**, newest first, walked by `id` — a ULID, so it carries
 the same instant `created_at` does and is unique, which a cursor must be. The in-scope
-`listInvites` stays unpaged: a vertical composing it is reading one org's invitations to
+`listInvites` stays unpaged: an app composing it is reading one org's invitations to
 decide something, not rendering a table.
 
 ## In-scope functions
 
-The composable surface. A vertical calls these **inside its own operation**, in one
-transaction — this is how you extend the engine without forking it. For every one of them
+The composable surface. An app calls these **inside its own operation**, in one
+transaction — this is how you extend the module without forking it. For every one of them
 except `acceptInvite`, the caller owns the permission check; **`acceptInvite` must not be
 gated**, for the reason below, and putting it behind a permission key is how you lock out
 the invitees the invitation was issued to.
@@ -53,7 +53,7 @@ Notes worth knowing:
   before — that uniformity is what keeps the surface non-enumerable.
 - `acceptInvite` checks no permission (below) and re-hashes the presented identifier to
   compare. It emits `member.add-requested`; it does **not** write the membership.
-- `expireOverdue` is called on the **write** paths inside the engine — `sendInvite`, and
+- `expireOverdue` is called on the **write** paths inside the module — `sendInvite`, and
   the accept that refuses an overdue invitation — so an overdue invitation is never
   acceptable even if no sweep has run. It is exported for a host that wants to run it on a
   schedule as well.
@@ -64,8 +64,8 @@ Notes worth knowing:
 - `readInvitation` is the one-invitation twin of that read: the same rendered state, nothing
   written, no rate limit applied, no event emitted, `null` for an unknown id. Use it to ask
   "is this invitation still open, and until when?" without going through `sendInvite`.
-- `effectiveStateOf(state, expiresAt, now)` is that one comparison, exported so a vertical
-  folding `listInvites` into its own read asks the engine's question rather than
+- `effectiveStateOf(state, expiresAt, now)` is that one comparison, exported so an app
+  folding `listInvites` into its own read asks the module's question rather than
   re-deriving it. It touches `invited` rows only: an `accepted`, `revoked` or already-swept
   `expired` invitation comes back exactly as stored, `settled_at` included, however long
   ago its deadline passed.
@@ -93,7 +93,7 @@ invitation id alone is not enough, so a leaked id is not a bearer token.
 ## What comes back
 
 `Invitation` is the row **minus the identifier hash**. The hash never crosses the
-engine boundary, because a leaked hash lets its holder confirm an address offline —
+module boundary, because a leaked hash lets its holder confirm an address offline —
 which is the enumeration the whole design exists to prevent.
 
 ```ts

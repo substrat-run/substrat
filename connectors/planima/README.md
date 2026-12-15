@@ -85,3 +85,17 @@ PLANIMA_TOKEN=… pnpm --filter @substrat-run/connector-planima test
 
 It is read-only and creates nothing, so it is safe against a real account — but it does
 spend requests against a 10-per-10-second budget.
+
+## As its own script (a pilot)
+
+`src/script.ts` serves the sweep as its own Worker script, `substrat-connector-planima`, the
+second pilot of [connector-scripts.md](../../docs/rfc/connector-scripts.md) §4. It declares no
+binding (`wrangler.jsonc`): each call carries the credential, ONE binding, the row holding its
+cursor, the token's rate window and the provider host, and answers the pages to land and the
+writes, which the control plane makes. The control plane sends a sweep there only with
+`planima` in `REMOTE_CONNECTORS`, which no environment sets, and the script is deployed
+nowhere. Uploading it to the test environment's dispatch namespace is a person's step:
+
+```sh
+pnpm --filter @substrat-run/connector-planima cf:deploy:test
+```

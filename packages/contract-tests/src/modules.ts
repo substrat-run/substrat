@@ -37,9 +37,12 @@ import { purgeRequestMod } from './schedule-purge-request-module.js';
 import { purgeTwoMod } from './schedule-purge-two-module.js';
 import { derivedMod } from './derived-module.js';
 import { checkTallyMod, undeclaredTallyMod } from './check-tally-module.js';
+import { readTogetherMod } from './read-together-module.js';
 import { delegationCeilingMod } from './delegation-ceiling-module.js';
 import { stampsMod } from './stamps-module.js';
 import { jobStartMod } from './job-start-module.js';
+import { platformContractMod } from './platform-contract-module.js';
+import { processMod } from './process-module.js';
 import { containerPassMod } from './container-pass-module.js';
 import { erasureMod, erasureOtherMod } from './erasure-module.js';
 import { bindMod } from './bind-module.js';
@@ -2078,7 +2081,7 @@ export const listModManifest = moduleManifest.parse({
   version: '1.0.0',
   kernelContract: '^0.0.1',
   permissions: [{ key: 'list:use', description: 'page the things' }],
-  events: { emits: [], consumes: [] },
+  events: { emits: [{ type: 'list.changed', schemaVersion: 1 }], consumes: [] },
   migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
   attachmentTargets: [],
   entitlementKey: 'list',
@@ -2131,6 +2134,26 @@ export const listMod: ModuleRegistration = {
       ]);
       return { id: i.id };
     }) as OperationHandler<never, unknown>,
+    // K-75: one row written, renamed or (`number: null`) deleted, with the fat event a copy needs.
+    'list/set': (async (ctx, input) => {
+      const { id, number } = input as { id: string; number: string | null };
+      if (number === null) ctx.sql.exec('DELETE FROM list_orders WHERE id = ?', [id]);
+      else {
+        ctx.sql.exec(
+          `INSERT INTO list_orders (id, number, status, kind) VALUES (?, ?, 'open', 'k75')
+           ON CONFLICT (id) DO UPDATE SET number = excluded.number`,
+          [id, number],
+        );
+      }
+      ctx.emit({
+        type: 'list.changed',
+        schemaVersion: 1,
+        entity: { entityType: 'listorder', entityId: id },
+        piiClass: 'none',
+        payload: { number },
+      });
+    }) as OperationHandler<never, unknown>,
+    'list/events': ((ctx, input: ScopeWalkPage) => readScopeHistory(ctx, input)) as OperationHandler<never, unknown>,
     'list/add-hidden-batch': (async (ctx, input) => {
       const { first, count } = input as { first: number; count: number };
       // One bounded SQL statement makes a >2,000-row workerd test affordable.
@@ -2173,6 +2196,7 @@ export const listMod: ModuleRegistration = {
         cursor?: string;
         filters?: Record<string, unknown>;
         total?: boolean;
+        position?: boolean;
       };
       return ctx.page<Record<string, unknown>>('listorder', i);
     }) as OperationHandler<never, unknown>,
@@ -2816,6 +2840,8 @@ export const PEER_LISTENER = 'acme/listener';
 /** #2252: a peer declared by its BARE slug, which a caller pushed pinned to its tenant
  *  (`<tenantSlug>/board-room`) meets at the door only with the platform's slug for that tenant. */
 export const PEER_BARE = 'board-room';
+/** App contracts step 5: the contract `peerMod` offers to an install bound for it. */
+export const PEER_OFFERED_CONTRACT = '@acme/peer.board@1';
 
 export const peerModManifest = moduleManifest.parse({
   id: '@test/peer',
@@ -2839,6 +2865,9 @@ export const peerModManifest = moduleManifest.parse({
     { vertical: PEER_LISTENER, operations: [], permissions: ['peer:read'] },
     { vertical: PEER_BARE, operations: ['peer/list'], permissions: ['peer:read'] },
   ],
+  // App contracts step 5: what an install bound here for the contract may call, holding `peer:read`.
+  // No caller holds a bound marker until a binding is delivered, so every peer suite is unchanged.
+  offers: [{ contract: PEER_OFFERED_CONTRACT, operations: ['peer/list'], permissions: ['peer:read'] }],
 });
 
 const PEER_READ = permissionKey.parse('peer:read');
@@ -3065,6 +3094,8 @@ export const addressMod: ModuleRegistration = {
     }) as OperationHandler<never, unknown>,
     'address/consumer-saw': ((ctx) =>
       ctx.sql.query<{ seen: string | null }>('SELECT seen FROM address_seen').map((r) => r.seen)) as OperationHandler<never, unknown>,
+    // K-63: the platform's profile copy of a person, as module code reads it (`personProfileContractSuite`).
+    'address/profile': ((ctx, input: { principal: PrincipalId }) => ctx.personProfile(input.principal)) as OperationHandler<never, unknown>,
   }),
   consumers: {
     'address.acted': ((ctx) => {
@@ -3233,6 +3264,12 @@ export const contractTestModules: ModuleRegistration[] = [
   // D-85: the module that declares jobs and starts them with `ctx.jobs.start`. Inert for every other
   // suite — nothing else invokes a `js/*` operation or starts its jobs.
   jobStartMod,
+  // D-94: the module offering a contract the platform calls. Inert for every other suite — nothing
+  // else invokes a `pc/*` operation or grants its entitlement.
+  platformContractMod,
+  // Track C process v0: two process jobs and the document they hold. Inert for every other suite —
+  // nothing else invokes a `proc/*` operation, starts its jobs or grants its entitlement.
+  processMod,
   // D-85 (#3752): a job placed in a container, for `containerPassContractSuite`. Inert for every other
   // suite — nothing else invokes a `cp/*` operation, starts its job or grants its entitlement.
   containerPassMod,
@@ -3308,6 +3345,7 @@ export const contractTestModules: ModuleRegistration[] = [
   // #2387: the check-tally suite's modules. Inert for every other suite — nothing else reads
   // `tally_rows` or invokes a `tally/*` operation.
   checkTallyMod,
+  readTogetherMod,
   undeclaredTallyMod,
   // #3161: the delegated-call ceiling suite's module. Inert for every other suite — nothing else
   // reads `ceiling_rows` or invokes a `ceiling/*` operation.

@@ -5,7 +5,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { RelayAnswer, RelayEnvelope, RelayHandoff } from '@substrat-run/contracts';
-import { BrokerRelay, exportOneVia, idJustBefore, RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
+import { BrokerRelay, exportOneVia, idJustBefore, importSubscriptionsOf, RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
 import { relayScopeEnds, type RelayScopeDoors } from '../src/broker-relay-scope.js';
 import { BrokerStore, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
 import { REDACTED_FAILURE_NOTE, redactedIntentPayload } from '../src/subject-redaction.js';
@@ -46,7 +46,7 @@ describe('exportOneVia', () => {
       return { ...quiet, events: [{ id, type: 'order.placed', schemaVersion: 2, occurredAt: 'x', entity: { entityType: 'order', entityId: 'o' }, payload: {}, hops: 1 }] } as never;
     });
     expect(await exportOne({ tenantId: 't', scopeId: 's', consumer: 'billing', message: message(id) })).toMatchObject({ outcome: 'released', event: { id } });
-    expect(asked).toEqual([{ tenantId: 't', scopeId: 's', consumer: 'billing', after: idJustBefore(id), wants: [{ type: 'order.placed', schemaVersion: 2 }] }]);
+    expect(asked).toEqual([{ tenantId: 't', scopeId: 's', consumer: 'billing', after: idJustBefore(id), wants: [{ type: 'order.placed', schemaVersion: 2 }], due: null }]);
   });
 
   it('passes on a pause, an unexported type and a withheld row; refuses an answer about another row', async () => {
@@ -130,12 +130,13 @@ describe('subject erasure in the relay’s tables (#3484 for #3469)', () => {
         }
       },
     };
-    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }], now: () => NOW });
+    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }, ...importSubscriptionsOf([])], now: () => NOW });
     const forwarded: RelayHandoff[] = [];
     const delivered: RelayEnvelope[] = [];
     let failing = true;
     const failure = (what: unknown) => new Error(`failed for ${JSON.stringify(what)}`);
     const relay = new BrokerRelay(sql, {
+      store: () => store,
       now: () => NOW,
       retryMs: [0],
       log: () => {},
@@ -249,19 +250,21 @@ describe('the relay under a moving clock and an erasure that lands mid-pass (#34
       },
     };
     const clock = { now: START };
-    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }], now: () => clock.now });
+    const exported: (readonly string[] | undefined)[] = [];
+    const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }, ...importSubscriptionsOf([])], now: () => clock.now });
     const relay = new BrokerRelay(sql, {
+      store: () => store,
       now: () => clock.now,
       retryMs: [0],
       log: () => {},
       ...(opts.retentionMs === undefined ? {} : { retentionMs: opts.retentionMs }),
-      router: { subscribers: async () => ['billing'], forward: (_t, h) => (seams.forward ? seams.forward(h) : Promise.resolve({ outcome: 'accepted', duplicate: false })) },
-      exports: { exportOne: async ({ message }) => ({ outcome: 'released', event: { id: message.id } as never }) },
+      router: { subscribers: async () => [{ app: 'billing', types: ['order.placed', 'order.paid'] }], forward: (_t, h) => (seams.forward ? seams.forward(h) : Promise.resolve({ outcome: 'accepted', duplicate: false })) },
+      exports: { exportOne: async ({ message, due }) => (exported.push(due), { outcome: 'released', event: { id: message.id } as never }) },
       local: { deliver: seams.deliver ?? (async () => {}) },
       resume: { resume: seams.resume ?? (async () => {}) },
     });
     const erase = () => store.eraseSubject({ tenantId: T, scopeId: S, subjectId: ALICE, at: AT });
-    return { db, sql, store, relay, clock, erase };
+    return { db, sql, store, relay, clock, erase, exported };
   };
   const asking = (body: unknown, deadline: number, id = ulid()) => ({
     id,
@@ -280,6 +283,21 @@ describe('the relay under a moving clock and an erasure that lands mid-pass (#34
     message: { id: ulid(), kind: 'request', scopeId: ulid() as never, type: 't', body, committedAt: AT, deadline: START + 60_000 } as RelayEnvelope['message'],
   });
   const isRedacted = (v: unknown) => JSON.stringify(v) === redactedIntentPayload(ALICE, AT);
+
+  it('says what each app imports on a retry too, for the number of the event it was due before (K-75)', async () => {
+    let lost = true;
+    const b = relayOver({
+      forward: async () => {
+        if (!lost) return { outcome: 'accepted', duplicate: false };
+        lost = false;
+        throw new Error('the answer was lost');
+      },
+    });
+    const event = message(ulid());
+    await expect(b.relay.receiver().deliver(event)).rejects.toThrow(/was lost/);
+    await b.relay.receiver().deliver(event);
+    expect(b.exported).toEqual([['order.placed', 'order.paid'], ['order.placed', 'order.paid']]);
+  });
 
   it('does not take an app’s own marker key for an erasure', async () => {
     const sent: RelayHandoff[] = [];

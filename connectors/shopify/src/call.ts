@@ -1,4 +1,4 @@
-import { connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
+import { connectorCallFailureOf, connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { SHOPIFY_PROVIDER, probeShopifyConnection, probeShopifySecret, sweepShopifyScope, type ShopifyCallOptions } from './index.js';
 
@@ -35,8 +35,6 @@ export interface ShopifyCallDeps {
   scope?: ShopifyScopeDoor;
   /** The connection's state for the scope a `sweep` is for. Absent, a sweep is refused. */
   state?: ConnectionContext['state'];
-  /** Throw what the connector threw instead of answering `ok: false`. */
-  rethrow?: boolean;
 }
 
 const ERROR_MAX = 600;
@@ -72,8 +70,7 @@ export async function runShopifyCall(body: unknown, deps: ShopifyCallDeps): Prom
     // State is written through the door the platform handed in, as the call runs: none in the answer.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
-    if (deps.rethrow) throw e;
-    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [] };
+    return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
   }
 }
 

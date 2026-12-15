@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-todo",
-  "version": "1.0.56",
+  "version": "1.3.3",
   "private": true,
   "description": "The smallest vertical that is still a real one — a shared todo app, built forward from its model",
   "license": "Apache-2.0",
@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json && tsc -p tsconfig.workerd-test.json --noEmit",
-    "test": "vitest run && vitest run -c vitest.supervised.config.ts && vitest run -c vitest.broker-facet.config.ts",
+    "test": "vitest run && vitest run -c vitest.supervised.config.ts && vitest run -c vitest.broker-facet.config.ts && vitest run -c vitest.supervised-broker.config.ts",
     "test:ui": "vitest --watch --ui --open=false -c ../../tools/vitest/ui.config.mjs --api.host=127.0.0.1 --api.port=${VITEST_UI_PORT:-5299}",
     "dev": "concurrently -n issuer,api,web -c magenta,blue,green \"pnpm run issuer\" \"pnpm run server\" \"pnpm --dir app dev\"",
     "emit:migrations": "tsx tools/emit-migrations.mts",
@@ -23,7 +23,6 @@
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/dev-issuer": "workspace:^",
     "@substrat-run/kernel": "workspace:^",
-    "@substrat-run/oidc-rp": "workspace:^",
     "@substrat-run/vertical-host": "workspace:^",
     "hono": "catalog:",
     "zod": "catalog:"
@@ -31,10 +30,12 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/app-client": "workspace:*",
     "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/control-plane-api": "workspace:*",
     "@substrat-run/model-emit": "workspace:*",
+    "@tanstack/query-core": "^5.90.0",
     "@types/node": "catalog:",
     "@vitest/ui": "catalog:",
     "concurrently": "^9.0.0",
@@ -49,8 +50,10 @@
     "sendsEmail": true,
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
-    "calls": [
-      "notes"
+    "dependencies": [
+      {
+        "app": "notes"
+      }
     ],
     "client": {
       "model": "spec/model.ts",
@@ -65,6 +68,10 @@
       "operations": "todoOperations",
       "ownerRole": "admin",
       "join": "todo/join",
+      "signUp": {
+        "role": "member",
+        "admits": "todo/invited"
+      },
       "world": "src/world.ts",
       "document": "src/api.ts",
       "routes": "src/export-routes.ts",
@@ -92,8 +99,7 @@
         "notFoundHandling": "single-page-application",
         "runWorkerFirst": [
           "/api/*",
-          "/internal/*",
-          "/plugins/*"
+          "/internal/*"
         ]
       }
     },

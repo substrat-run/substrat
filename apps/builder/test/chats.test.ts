@@ -88,7 +88,9 @@ describe('chats', () => {
 		const route = worker.indexOf("const changesRead = c.req.method === 'GET' && path === '/internal/changes';");
 		expect(gate).toBeGreaterThan(worker.indexOf("app.all('/internal/*'"));
 		expect(route).toBeGreaterThan(gate);
-		// Answered by the tenant's own agent: the one the forwarded tenant names.
-		expect(worker.slice(route)).toMatch(/^[\s\S]*?const agent = c\.env\.BUILDER_AGENT\.get\(c\.env\.BUILDER_AGENT\.idFromName\(tenant\)\);/);
+		// Answered by the tenant's own agent, the one the forwarded tenant names, or by that of a scope
+		// of the tenant the control plane names (D-94).
+		expect(worker.slice(route)).toContain('const agentName = studioAgentName(tenant, builtFor?.data);');
+		expect(worker.slice(route)).toMatch(/^[\s\S]*?const agent = c\.env\.BUILDER_AGENT\.get\(c\.env\.BUILDER_AGENT\.idFromName\(agentName\)\);/);
 	});
 });

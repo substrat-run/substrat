@@ -36,8 +36,6 @@ export interface ProviderSecrets {
 	OPENAI_COMPATIBLE_API_KEY?: string;
 }
 
-export { ProviderError as HostedProviderError };
-
 /** The direct providers this bundle statically carries. Add a row here AND `pnpm add` to wire another. */
 const FACTORIES: DirectFactories = { anthropic: createAnthropic };
 

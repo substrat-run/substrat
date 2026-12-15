@@ -221,6 +221,29 @@ after it, and writes each stream's id (`CF_PIPELINE_*_STREAM_ID`) into this file
 and `secrets.mjs github` read. A lake that differs from its declaration stops the run: that is a
 person's [rebuild](#rebuilding-a-lake-table). A test env gets no lake: its deploy binds no stream.
 
+**Only the lake's read token.** A reader of the lake (`pnpm lake:smoke`, the seal census's
+queries, #3464) needs `R2_LAKE_SQL_TOKEN` and nothing else, so
+`node scripts/env-provision.mjs --env prod --confirm-prod --only-lake-read [--dry-run]` mints
+`substrat-prod-lake-sql` alone (Workers R2 SQL Read, Workers R2 Data Catalog Read and Workers R2
+Storage Bucket Item Read, on the lake's bucket) into `secrets/platform.prod.env`, and stops. It
+mints no deploy token, probes no feature, pushes nothing and writes no other key. The catalog
+token is not part of it, because it writes. A `substrat-prod-lake-sql` that already exists is
+reported and left alone: never updated, never rolled. If the file lacks its value, the run stops
+and says so.
+
+**Any one token.** `--only-token <name>` is the same narrow mode for any token the full run
+converges: `deploy`, `control-plane`, `lake-catalog` or `lake-sql` (`--only-lake-read` is
+`--only-token lake-sql`). It mints that token into the env file and nothing else; one that
+exists is reported and left alone. `control-plane` reads `CF_SAAS_ZONE_ID` from the file.
+
+**Prod's deploy token is adopted, not minted.** When no token is named `substrat-prod-deploy`
+but `CF_DEPLOY_TOKEN` in the file verifies — as an account-owned or as a user-owned token, since
+Cloudflare verifies each only under its owner's endpoint — the value is kept and nothing is
+minted. Creating `substrat-prod-deploy` makes a broad token (Workers, R2, D1, KV, Pages,
+Containers and Pipelines write; DNS, certificates and routes on every zone), so it needs
+`--mint-deploy-token`. Without that flag, a run whose file holds no working value stops before the
+features check and changes nothing, and a dry run says a real run would stop there.
+
 A token value it cannot find in the file is **rolled**, because Cloudflare never returns one.
 A generatable secret blank in the file but live on a worker is **kept**, never regenerated,
 because rotating a box key orphans what it sealed (`--rotate KEY` does it deliberately). What
@@ -272,21 +295,24 @@ Two traps worth knowing before debugging one:
   reader's three groups are all read groups, on both halves (`LAKE_TOKENS` in
   `scripts/env-provision.mjs`, which mints it).
 
-**Turning lake queries on.** The token alone does not do it. The control plane builds its R2 SQL
-client only when its `LAKE_BUCKET` var is set too, and that var is deliberately absent from prod's
-`apps/control-plane/wrangler.jsonc` until a person has run the client against the real lake:
+**Lake queries: on where the query token is.** The control plane builds its R2 SQL client when it
+has the token and its `LAKE_BUCKET` var, and prod's `apps/control-plane/wrangler.jsonc` sets that
+var. So any `push` that carries the token switches the reads on, at once, and there is no later step
+to stop at. Run the client against the real lake before the token first reaches a control plane, and
+again before replacing it with one of another shape:
 
 ```bash
 pnpm --filter @substrat-run/control-plane-api build
-pnpm lake:smoke                # every query shape the control plane compiles, matching no row
-pnpm lake:smoke --sample       # also the newest row of each directory data set, decoded (counts and types only)
+pnpm lake:smoke                # the event, trace and directory queries the control plane compiles, matching no row
+pnpm lake:smoke --sample       # also one event, and the newest row of each directory data set, decoded (counts and types only)
+pnpm lake:smoke --trace-id     # also the read by trace id, once the events table has that column
 ```
 
-When every line is ✓, a reviewed PR adds `"LAKE_BUCKET": "substrat-lake"` to prod's vars. Its
-release switches on both of the engine's readers: the staff events gateway
-(`GET /tenants/:id/lake/events`, 501 until then) and the directory's history reads (K-70), which
-still read nothing from the lake until `DIRECTORY_LAKE_READS` is `compare` or `on`. Reverting the
-PR switches both off again. A failing check names R2 SQL's own error: a permission missing from
+The engine has three readers: the events reads of staff and of a team's owners and admins
+(`GET /tenants/:id/lake/events`, 501 without the engine), the trace read's lake half, and the
+directory's history reads (K-70), which read nothing from the lake until `DIRECTORY_LAKE_READS` is
+`compare` or `on`. To switch all of them off at once, delete the token from the control plane;
+removing the var does the same at the next release. A failing check names R2 SQL's own error: a permission missing from
 the token, a query shape it does not accept, or a table with nothing in it yet.
 
 `scripts/lake-provision.mjs` is where the lake's shape is declared — bucket, namespace,
@@ -300,7 +326,8 @@ as long as it runs — redacting the log does not take it out of `ps`). `pnpm la
 dry-runs it against the account: every existing stream, sink and pipeline is fetched and
 **compared field by field with the declaration** — schema fields, HTTP auth, format,
 compression, rolling policy, namespace, table, SQL — and the run exits non-zero on a
-mismatch. `pnpm lake:provision` creates what is missing. Neither changes anything that
+mismatch. `pnpm lake:provision --apply` creates what is missing; without `--apply` it prints
+the same plan and changes nothing, and a flag the script does not know is refused. Neither changes anything that
 already exists, because Cloudflare has no update for a stream's schema or a sink's rolling
 policy, and a delete-and-recreate would orphan the Iceberg table the sink is committing
 to — drift is reported for a human, since resolving it is never mechanical. The stream
@@ -331,6 +358,8 @@ So the ids live here instead, and `tools/wrangler-config.mjs` substitutes them a
 | `CF_D1_AUTH_DB_ID_TEST` | the same, for the `test` env |
 | `CF_PIPELINE_OUTBOX_STREAM_ID` | the Tier-2 outbox stream (#1334) |
 | `CF_PIPELINE_DIRECTORY_STREAM_ID` | the directory lake stream (K-70), `pnpm lake:provision --lake directory` |
+| `CF_KV_DASHBOARD_ROUTES_ID` | the dashboard's own directory's read model namespace, `substrat-dashboard-routes` (K-68; never the router's) |
+| `CF_KV_DASHBOARD_ROUTES_ID_TEST` | the same, for the `test` env (`substrat-dashboard-routes-test`) |
 
 `node scripts/secrets.mjs github` publishes them (`--dry-run` to see what would change).
 It compares before writing, so a re-run reports `unchanged` rather than pushing blind — a
@@ -353,7 +382,7 @@ looking like a UUID or a 32-hex id in a committed config fails, so pasting a *ne
 in is caught too. Comments are exempt — prose explaining how to create a resource may
 legitimately quote one.
 
-**The stream id changes on every `pnpm lake:provision --recreate`**, and a stale value
+**The stream id changes on every `pnpm lake:provision --recreate --apply`**, and a stale value
 means the control plane ships events nowhere until it is redeployed. Nothing currently
 compares this file against the live account; that is the gap to close before the lake is
 load-bearing.
@@ -392,12 +421,19 @@ rows stamped before an instant you name, across every active scope, and the ordi
 ships them into the new table. The whole sequence, one command at a time:
 
 ```bash
-pnpm lake:provision --recreate --discard-history=<account>/<bucket>/<namespace>.<table>
+pnpm lake:provision --recreate --discard-history=<account>/<bucket>/<namespace>.<table>          # the plan
+pnpm lake:provision --recreate --discard-history=<account>/<bucket>/<namespace>.<table> --apply
 # set CF_PIPELINE_OUTBOX_STREAM_ID to the id it prints
 node scripts/secrets.mjs github
 pnpm --filter @substrat-run/control-plane cf:deploy        # note when it FINISHES
 pnpm lake:redrain --drained-before=<that instant>
+pnpm lake:redrain --dry-run --expect-none --drained-before=<when the new stream was created>
 ```
+
+**The last two lines are part of the recreate, not a follow-up.** The table is empty until the refill,
+everything else about such a lake looks healthy, and an outbox deletes an event 90 days after it was first
+shipped. The check exits 1 while any scope holds an event the new table never got, and 2 when none was found
+but a deployment could not be asked. `pnpm lake:check` prints it with the live stream's own date.
 
 The instant is the **deploy**: earlier leaves holes, later re-sends a few rows the new table
 already has, so pick later when unsure. Anything from the teardown onwards is equally safe —
@@ -405,7 +441,7 @@ the drain ships before it stamps and the sink throws while the stream is gone, s
 the window between teardown and deploy is ever stamped (#1546 corrected the scripts, which
 used to say the old plane kept stamping into a stream that no longer existed). Add
 `--dry-run` to count what the run would reopen, per scope, reopening nothing (#1545). It only
-works while the outboxes still hold the rows — true while no outbox pruning exists.
+works while the outboxes still hold the rows: 90 days from when each was shipped (`OUTBOX_RETENTION_DAYS`).
 
 ## Rotation caveats
 
@@ -452,3 +488,42 @@ pnpm --filter @substrat-run/control-plane cf:deploy
 `generate` writes the new values into the env file first, on purpose: Cloudflare never
 gives a secret back, so a value that lives only in the deployed worker is one you cannot
 check with `status`, diff, or restore.
+
+## The Turborepo remote cache has its own file
+
+`secrets/turbo.env` (template: `turbo.env.example`) holds the remote cache's values, and
+`node scripts/turbo-cache.mjs` (`pnpm turbo-cache …`) is the only tool that reads it. It is
+not a platform worker's secret, so `secrets.mjs` never sees it.
+
+```bash
+pnpm turbo-cache setup            # first time: generates the tokens, then does all of the below
+pnpm turbo-cache setup --dry-run  # what it would do, nothing changed
+pnpm turbo-cache check            # the endpoint, GitHub and this machine, without printing a value
+pnpm turbo-cache local            # another machine: copy secrets/turbo.env there first
+pnpm turbo-cache setup --rotate   # new tokens and key, set everywhere at once
+```
+
+`--rotate` is also how the cache is emptied of anything you no longer trust: an artifact signed
+with the old key does not verify, so it is a miss, and the bucket's expiry rule removes it.
+
+`setup` creates the R2 bucket `substrat-turbo-cache` with a 14-day expiry rule, deploys
+`scripts/turbo-cache/worker.mjs` in front of it on `turbo-cache.substrat.net`, sets the worker's
+two tokens, sets the repository's Actions secrets and variables the workflow reads, and writes `~/.config/substrat/turbo.env` for this
+machine. Every step is safe to re-run. Cloudflare goes through the workspace's wrangler
+(`wrangler login` or `CLOUDFLARE_API_TOKEN`), GitHub through `gh`.
+
+Two tokens and a key:
+
+| Value | May |
+|---|---|
+| `TURBO_TOKEN` | read and write |
+| `TURBO_READ_TOKEN` | read |
+| `TURBO_REMOTE_CACHE_SIGNATURE_KEY` | sign and verify artifacts |
+
+The client settings `local` writes carry the read-only token, and the worker refuses it a write,
+whatever the client's `TURBO_CACHE` says: a machine with another toolchain, or a half-finished
+change, cannot put an artifact in front of everyone else. The same holds in CI: a pull request's
+run gets the read-only token, so only a push to main and the nightly run write, and an unmerged
+branch cannot place an artifact that main would build or deploy from. An artifact whose signature
+does not verify is a miss. `pnpm build` and `pnpm typecheck` (`tools/turbo-run.mjs`) read the machine's file in any
+checkout, so a new worktree needs no step of its own.

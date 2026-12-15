@@ -282,17 +282,28 @@ describe('standaloneGates — when each gate applies', () => {
 		);
 		await w.writeFile(`${PROJECT}/src/server.ts`, "await stub.invoke('todo/join', { displayName });");
 		await w.writeFile(`${PROJECT}/app/src/screens.ts`, 'html``');
+		// The generated client names every operation and offers none of them by itself.
+		await w.writeFile(`${PROJECT}/app/src/api.generated.ts`, 'deleteList: (input) => send("todo/delete-list", input), api.deleteList(x)');
 		const refused = await runGate(w, gate('app-writes'), PROJECT);
 		expect(refused.status).toBe('failed');
 		expect(refused.output).toContain('can never do them: todo/delete-list.');
 
 		for (const offered of [
 			"invoke(`${NS}/delete-list`, { id: row.id })",
+			'act(() => api.deleteList({ id: row.id }))',
 			'// api-only: todo/delete-list — a nightly script clears old lists',
 		]) {
 			await w.writeFile(`${PROJECT}/app/src/screens.ts`, offered);
 			expect((await runGate(w, gate('app-writes'), PROJECT)).status).toBe('passed');
 		}
+		await w.dispose();
+	});
+
+	it('client runs `substrat client --check` once package.json declares a client', async () => {
+		expect(gate('client').cmd).toBe(`node packages/cli/dist/cli.js client "${PROJECT}" --check`);
+		const w = await fixtureWorkspace();
+		await w.writeFile(`${PROJECT}/package.json`, '{"substrat":{}}');
+		expect((await runGate(w, gate('client'), PROJECT)).status).toBe('skipped');
 		await w.dispose();
 	});
 
@@ -537,9 +548,9 @@ describe('permission-diff — the cross-vertical edge (#1705)', () => {
 		expect((await tool(['tools/permission-diff.mts', '--root', dir])).code).toBe(0);
 		const artifact = join(dir, 'PERMISSIONS.md');
 		const rendered = await readFile(artifact, 'utf8');
-		expect(rendered).toContain('Exported events — what leaves this vertical');
+		expect(rendered).toContain('Exported events — what leaves this app');
 		expect(rendered).toContain('| `acme.thing-made` | 2 | `acme:read` | `acme` |');
-		expect(rendered).toContain('Imported events — what this vertical receives from others');
+		expect(rendered).toContain('Imported events — what this app receives from others');
 		expect(rendered).toContain('| `acme/crm` | `crm.customer-created` | 1 | `acme` |');
 		// A LOCAL consume is not an edge, and must not be rendered as one.
 		expect(rendered).not.toContain('acme.local');

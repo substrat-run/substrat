@@ -7,6 +7,7 @@ import {
   assertAllowed,
   credentialBoundFetch,
   isConnectorRefusal,
+  runConnectorSweep,
   ulid,
   undeclaredOperations,
   webCryptoSecretBox,
@@ -273,6 +274,47 @@ describe("keyed connector calls — a scope's own shop (#3201)", () => {
   });
 });
 
+describe("keyed connector calls — several bindings of one connection take turns", () => {
+  it("starts each pass at the next binding, so one that spends whole passes does not keep the other from being read", async () => {
+    // One shop call costs a minute, so a pass holds ten of them; each variable product costs one more.
+    let now = Date.parse('2026-11-03T10:00:00Z');
+    const products = Array.from({ length: 12 }, (_, i) => 100 + i);
+    for (const id of products) {
+      const at = `2026-11-02T11:00:${String(id - 100).padStart(2, '0')}`;
+      shopA.products.push({ ...shopA.products[0]!, id, name: `Product ${id}`, slug: `p-${id}`, type: 'variable', date_modified_gmt: at, date_modified: at });
+      shopA.variations[id] = [];
+    }
+    const conn = await connect(shopA, 'a.example.com', { grantOn: [a, b] });
+    for (const s of [a, b]) await bindings.bind(host, row(conn, 'a.example.com'), target(s));
+    const pass = () =>
+      runConnectorSweep(host, {
+        actor,
+        sweepers: { woocommerce: keyedSweeper(SPEC) },
+        clock: () => now,
+        fetch: (async (input: string, init?: unknown) => {
+          now += 60_000;
+          return shopA.fetch(input, init as never);
+        }) as unknown as FetchLike,
+      });
+
+    await pass();
+    const started = into(a).length > 0 ? a : b;
+    const other = started === a ? b : a;
+    const spent = into(started).length;
+    expect(into(other)).toEqual([]); // the pass ran out inside the first
+    await pass();
+    expect(into(other).length).toBeGreaterThan(0);
+    expect(into(started)).toHaveLength(spent);
+
+    for (let i = 0; i < 6; i += 1) await pass();
+    for (const s of [a, b]) {
+      const records = into(s).map((c) => (c.record === 'product' ? `product:${c.productId}` : c.record === 'order' ? `order:${c.orderId}` : c.record));
+      // Everything, once: a cut pass resumes after what it landed, so it neither skips nor repeats.
+      expect(records.sort()).toEqual([...[1, ...products].map((id) => `product:${id}`), 'order:10'].sort());
+    }
+  });
+});
+
 describe('keyed connector calls — a write-back dispatch', () => {
   const event = (s: ScopeId, connection: string): DomainEvent =>
     ({
@@ -331,6 +373,35 @@ describe('keyed connector calls — a write-back dispatch', () => {
     const err = await run(a, conn).catch((e: unknown) => e);
     expect(isConnectorRefusal(err)).toBe(true);
     expect((err as Error).message).toMatch(/own, and writes for that scope alone/);
+  });
+
+  // K-68: the request names the connection, so the binding read names the asking scope's tenant, and a
+  // hosted directory's refusal of another tenant's connection is the terminal "not bound", not a retry.
+  it("reads the binding naming the asking scope's tenant, and refuses another tenant's connection for good", async () => {
+    const conn = await connect(shopA, 'a.example.com', { grantOn: [a] });
+    await bindings.bind(host, row(conn, 'a.example.com'), { ...target(a), grantPreflighted: true });
+    const named: unknown[] = [];
+    // Stands in for the hosted directory, which holds a connection to the tenant a call names.
+    const admin = (tenant: TenantId) =>
+      new Proxy(host.admin, {
+        get: (target, key, receiver) =>
+          key === 'getConnectorState'
+            ? async (id: ConnectionId, k: string, of?: { tenantId: TenantId }) => {
+                named.push(of);
+                if (of?.tenantId !== t) throw new Error(`connection ${id} does not belong to tenant ${of?.tenantId}`);
+                return target.getConnectorState(id, k, of);
+              }
+            : Reflect.get(target, key, receiver),
+      }) as HostAdmin;
+    const other = tenantId.parse(ulid());
+    const refused = await keyedDispatch(SPEC, { host, fetch })({ ...ctx(a), admin: admin(other), tenantId: other } as ConnectorContext, event(a, conn)).catch((e: unknown) => e);
+    expect(isConnectorRefusal(refused)).toBe(true);
+    expect((refused as Error).message).toMatch(/is not bound to scope/);
+    expect(shopA.writes).toEqual([]);
+
+    await keyedDispatch(SPEC, { host, fetch })({ ...ctx(a), admin: admin(t) } as ConnectorContext, event(a, conn));
+    expect(named).toEqual([{ tenantId: other }, { tenantId: t }]);
+    expect(shopA.writes).toHaveLength(1);
   });
 });
 

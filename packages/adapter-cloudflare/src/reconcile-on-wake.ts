@@ -102,6 +102,11 @@ export function reconcileOnWake(
   upgrade: boolean,
   now: string,
   mintId: () => string,
+  /**
+   * B18: the scope's caps are lifted (`intentCapsLifted`): the ask never waits for room, since the
+   * drain reads the scope's pending intents in pages (#4183).
+   */
+  capsLifted = false,
 ): ReconcileOnWake {
   if (!version) return 'no-version';
   const asked = (sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, RECONCILE_ASKED_KEY).toArray()[0] as
@@ -132,15 +137,18 @@ export function reconcileOnWake(
   }
   // The shared journal's room (platform-intents.md): a wake never takes the last slot a vertical's
   // own intent needs by more than one, and never writes past the cap.
-  const held = (
-    sql
-      .exec(
-        `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
-        CONNECTOR_DISPATCH_REQUESTED_BY,
-      )
-      .toArray()[0] as { c: number }
-  ).c;
-  if (held >= MAX_PENDING_PLATFORM_REQUESTS) return 'full';
+  const payload = JSON.stringify({ wokeOn: version });
+  if (!capsLifted) {
+    const held = (
+      sql
+        .exec(
+          `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
+          CONNECTOR_DISPATCH_REQUESTED_BY,
+        )
+        .toArray()[0] as { c: number }
+    ).c;
+    if (held >= MAX_PENDING_PLATFORM_REQUESTS) return 'full';
+  }
   const id = platformRequestId.parse(mintId());
   sql.exec(
     `INSERT INTO _substrat_platform_requests
@@ -148,7 +156,7 @@ export function reconcileOnWake(
      VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
     id,
     PROVISION_RECONCILE_KIND,
-    JSON.stringify({ wokeOn: version }),
+    payload,
     RECONCILE_ON_WAKE_REQUESTED_BY,
     now,
   );

@@ -6,17 +6,20 @@ import { buildRelease, readVerticalMeta } from '@substrat-run/cli/dist/push.js';
 import { CannotRun } from '@substrat-run/cli/dist/changeset.js';
 import { checkSurface, committedRevision, formatSurfaceReport, surfaceRefusal } from '@substrat-run/cli/dist/surface.js';
 import { entryVerdict } from '@substrat-run/cli/dist/entry.js';
+import { clientVerdict } from '@substrat-run/cli/dist/client.js';
 import { sourceBuildRequest } from '@substrat-run/contracts';
 import { writeRelease } from './release-write.js';
 import { SURFACE_REFUSAL_PATH, SURFACE_REFUSED_EXIT } from './surface-refusal.js';
+import { dependencyBuildArgs } from './workspace-build.js';
 
 const input = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as { root: string; slug: string; request: unknown; scopeFacets?: boolean };
 const request = sourceBuildRequest.parse(input.request);
 const dir = resolve(input.root);
 const meta = readVerticalMeta(dir);
+// The dependencies of the vertical AND of its app member are built, or the declared build meets a
+// cold `dist` (workspace-build.ts).
 if (existsSync('/build/source/pnpm-workspace.yaml')) {
-  const pkg = JSON.parse(readFileSync(`${dir}/package.json`, 'utf8')) as { name: string };
-  execFileSync('pnpm', ['--filter', `${pkg.name}^...`, '--if-present', 'run', 'build'], { cwd: '/build/source', stdio: 'inherit' });
+  execFileSync('pnpm', dependencyBuildArgs('/build/source', dir), { cwd: '/build/source', stdio: 'inherit' });
 }
 // D-76: the reviewed surface, re-emitted from the revision's own source and compared byte for
 // byte, before buildRelease generates anything of the platform's beside it. After the workspace
@@ -39,6 +42,11 @@ try {
 const entry = await entryVerdict(dir, committedRevision(dir), { scopeFacets: input.scopeFacets === true });
 if (entry) console.log(entry.line);
 if (entry?.refusal) refusal = refusal ? `${refusal} ${entry.refusal}` : entry.refusal;
+// D-95 for the browser client: an app that declares `substrat.client` has the committed client
+// re-emitted by the model-emit it pins and compared the same way. One declaring none is not judged.
+const client = await clientVerdict(dir, committedRevision(dir));
+if (client) console.log(client.line);
+if (client?.refusal) refusal = refusal ? `${refusal} ${client.refusal}` : client.refusal;
 if (refusal) {
   console.error(refusal);
   writeFileSync(SURFACE_REFUSAL_PATH, refusal);

@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { OUTBOX_LAKE_COLUMNS } from '@substrat-run/kernel';
 import { createPipelinesEventSink } from '../src/pipelines-sink.js';
 
 /** The schema the live stream is created from (`pnpm lint:lake-schema` holds it to the outbox). */
 const declared = JSON.parse(
   readFileSync(new URL('../../../scripts/lake/outbox-stream-schema.generated.json', import.meta.url), 'utf8'),
-) as { fields: { name: string }[] };
+) as { fields: { name: string; type: 'string' | 'int64' | 'timestamp' | 'json'; required: boolean }[] };
 
 /** Captures what a `[[pipelines]]` binding would have received. */
 function fakeStream(onSend?: (n: number) => void) {
@@ -49,8 +50,9 @@ describe('createPipelinesEventSink', () => {
     const row = requests[0]![0]!;
 
     // The stream declares snake_case columns; the envelope is camelCase. A key the
-    // schema does not declare is a rejected row, not an ignored field.
-    expect(Object.keys(row).sort()).toEqual(declared.fields.map((f) => f.name).sort());
+    // schema does not declare is a rejected row, not an ignored field. Off by default, `trace_id`
+    // is left out: the shape of every stream provisioned before it (§11, `EventRowShape`).
+    expect(Object.keys(row).sort()).toEqual(declared.fields.map((f) => f.name).filter((n) => n !== 'trace_id').sort());
     // `entity` is ONE ref on the envelope and TWO columns in the outbox; the schema
     // follows the outbox, so the flattening happens here or not at all.
     expect(row.entity_type).toBe('thing');
@@ -59,6 +61,46 @@ describe('createPipelinesEventSink', () => {
     expect(row.occurred_at).toBe(Date.parse('2026-08-01T23:30:00.000Z'));
     expect(typeof row.occurred_at).toBe('number');
     expect(row.caused_by).toBeNull();
+  });
+
+  // Pipelines does not refuse a row whose value is of another type than its column: `send` resolves,
+  // the row is left out of the table, and the drain stamps the event as shipped. An object in the
+  // text column `actor` lost every event no person emitted.
+  it.each([
+    ['a principal', '01J0000000000000000000000C', '01J0000000000000000000000C'],
+    ['the system', { system: 'mod' }, '{"system":"mod"}'],
+    ['a connection', { connection: 'c1' }, '{"connection":"c1"}'],
+    ['a capability', { capability: '01J0000000000000000000000E' }, '{"capability":"01J0000000000000000000000E"}'],
+    ['another app', { vertical: 'acme', scope: '01J0000000000000000000000F' }, '{"vertical":"acme","scope":"01J0000000000000000000000F"}'],
+  ])('writes every column in its declared type when the actor is %s', async (_who, actor, stored) => {
+    const { requests, stream } = fakeStream();
+    await createPipelinesEventSink(stream, { traceId: true }).ship(scope, [event({ actor })]);
+    const row = requests[0]![0]!;
+    expect(row.actor).toBe(stored);
+    const wrong = declared.fields.filter((f) => {
+      const value = row[f.name];
+      if (value === null) return f.required;
+      return f.type === 'json' ? false : typeof value !== (f.type === 'string' ? 'string' : 'number');
+    });
+    expect(wrong).toEqual([]);
+  });
+
+  it('judges a row by the columns the stream is created with', () => {
+    expect(OUTBOX_LAKE_COLUMNS).toEqual(Object.fromEntries(declared.fields.map((f) => [f.name, f.required ? f.type : `${f.type}?`])));
+  });
+
+  it.each([
+    ['another type than its column', { operation: { name: 'mod/op' } }, 'operation is of type object, and the column is string'],
+    ['a time that is not one', { occurredAt: 'yesterday' }, 'occurred_at is not a whole number, and the column is timestamp'],
+    ['nothing in a required column', { actor: undefined }, 'actor has no value'],
+  ])('leaves out a row that has %s, says why, and sends the rest', async (_what, over, why) => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { requests, stream } = fakeStream();
+    const { refused } = await createPipelinesEventSink(stream).ship(scope, [event({ ...over, id: 'bad' }), event({ id: 'good' })]);
+    expect(refused).toEqual(['bad']);
+    expect(requests.flat().map((r) => r.id)).toEqual(['good']);
+    expect(said.mock.calls).toEqual([[expect.stringContaining(why)]]);
+    said.mockRestore();
   });
 
   it('states absent optional fields as null rather than omitting them', async () => {
@@ -100,6 +142,15 @@ describe('createPipelinesEventSink', () => {
     const { requests, stream } = fakeStream();
     await createPipelinesEventSink(stream).ship(scope, [event({ invocationId: '01J0000000000000000000000D' })]);
     expect(requests[0]![0]!.invocation_id).toBe('01J0000000000000000000000D');
+  });
+
+  it('carries traceId through into a stream provisioned with it, every declared column and no other (§11)', async () => {
+    // Non-null for the reason the invocation test above gives; and null, not omitted, for a
+    // drained event from an app that predates the field.
+    const { requests, stream } = fakeStream();
+    await createPipelinesEventSink(stream, { traceId: true }).ship(scope, [event({ traceId: '4bf92f3577b34da6a3ce929d0e0e4736' }), event()]);
+    expect(requests[0]!.map((r) => r.trace_id)).toEqual(['4bf92f3577b34da6a3ce929d0e0e4736', null]);
+    expect(Object.keys(requests[0]![0]!).sort()).toEqual(declared.fields.map((f) => f.name).sort());
   });
 
   it('splits on BYTES, not on a row count, so one fat payload cannot overflow a request', async () => {
@@ -177,14 +228,18 @@ describe('createPipelinesEventSink', () => {
     }
   });
 
-  it('refuses a single event too large to ship, instead of skipping it', async () => {
-    // Skipping would drain the scope PAST a row the lake never received, and the
-    // `drainedAt` stamp would then claim exact history with a hole in it. Failing
-    // keeps the row undrained and the scope visible in the sweep's errors.
-    const { stream } = fakeStream();
-    await expect(
-      createPipelinesEventSink(stream).ship(scope, [event({ payload: { blob: 'x'.repeat(5_000_000) } })]),
-    ).rejects.toThrow(/cannot be shipped/);
+  it('refuses an event too large for a whole request and ships the ones around it (#4479)', async () => {
+    // A refusal, not a throw: the drain stamps only what landed, so the row stays undrained and
+    // counted, and the events beside it still reach the lake instead of the scope standing still.
+    const { requests, stream } = fakeStream();
+    const ids = ['01J000000000000000000000C1', '01J000000000000000000000C2', '01J000000000000000000000C3'];
+    const answer = await createPipelinesEventSink(stream).ship(scope, [
+      event({ id: ids[0] }),
+      event({ id: ids[1], payload: { blob: 'x'.repeat(5_000_000) } }),
+      event({ id: ids[2] }),
+    ]);
+    expect(answer.refused).toEqual([ids[1]]);
+    expect(requests.flat().map((r) => r.id)).toEqual([ids[0], ids[2]]);
   });
 
   it('throws when a later chunk fails, so nothing is stamped and the batch replays', async () => {

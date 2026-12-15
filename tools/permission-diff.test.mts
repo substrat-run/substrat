@@ -362,6 +362,20 @@ test('a declared delegation gets a row: the actor, the module, the sorted keys, 
   assert.match(md, /\| `helpdesk` \| `@fixture\/notes` \| `notes:read` \| `mcp` \|/);
 });
 
+test("the person's own keys render as the form, with the sentence saying what they are, only where declared (#3360)", () => {
+  const dir = writeDelegationFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [
+    { actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] },
+  ]);
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  const md = rendered(dir);
+  assert.match(md, /\| `todo` \| `@fixture\/notes` \| the person's own keys \(`own`\) \| `mcp`, `peer` \|/);
+  assert.match(md, /`own` is no ceiling at all: the actor may act with every key the person holds here/);
+  const listed = writeDelegationFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [{ actor: 'todo', permissions: ['notes:read'] }]);
+  assert.equal(run(listed).status, 0);
+  assert.doesNotMatch(rendered(listed), /no ceiling at all/);
+});
+
 test('a delegation of a key nothing declares is refused, like a peer\'s (#3161)', () => {
   const dir = writeDelegationFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [
     { actor: 'todo', permissions: ['notes:delete'], channels: ['peer'] },
@@ -417,6 +431,16 @@ test('declared scope types get a section: each type\'s modules, roles, stores, c
   assert.match(md, /## 4\. Scope types — what a scope of each type runs/);
   assert.match(md, /\| `home` \| `@fixture\/clinic` \| `staff` \| — \| `record` \| directly \|\n\| `record` \| `@fixture\/record` \| `clinician` \| `GRAPH` \| — \| through its parent \|/);
   assert.match(md, /\| `clinic:book` \| `home` \|\n\| `record:read` \| `record` \|/);
+});
+
+test('a type naming its owner role adds the Owner role column, `—` on a type that names none (#3962)', () => {
+  const dir = writeTypesFixture(mkdtempSync(join(tmpdir(), 'permission-diff-')), [
+    { name: 'record', modules: ['@fixture/record'], roles: ['clinician'], ownerRole: 'clinician' },
+    { name: 'home', modules: ['@fixture/clinic'], roles: ['staff'], children: ['record'] },
+  ]);
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(rendered(dir), /\| Reached \| Owner role \|\n[^\n]+\n\| `home` [^\n]+\| directly \| — \|\n\| `record` [^\n]+\| through its parent \| `clinician` \|/);
 });
 
 test('its twin: a vertical that declares no scope types renders no Scope types section, and one whose types do not hold together is exit 2', () => {

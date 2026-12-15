@@ -13,7 +13,8 @@ import worker, { type Env } from '../src/worker.js';
 /**
  * #3395: the router reads routes from the KV read model the control plane publishes, falling back
  * to the directory. What must hold: a stale answer is bounded, a miss asks the directory (and asks
- * it to publish), nothing request-bound outlives its request, and `compare` never serves from KV.
+ * it to publish), and nothing request-bound outlives its request. The router has no other mode: with
+ * `ROUTES` bound it reads the read model, unbound the directory alone.
  */
 
 const T = '01JZ0000000000000000000001';
@@ -118,51 +119,7 @@ describe('#3395: the router reads routes from the read model', () => {
     expect(dir.reads).toEqual([{ hostname: host, publish: true }]);
   });
 
-  it('the worker picks the mode from ROUTE_READ_MODEL; `compare` serves the directory and logs a disagreement', async () => {
-    const vertical = { fetch: vi.fn(async () => new Response('ok')) } as unknown as Fetcher;
-    const base = { ROUTER_SECRET: 'shhh', VERTICAL_FSM: vertical };
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      // `on`: KV answers, the directory is never asked.
-      const onHost = 'on.example.com';
-      const onDir = directory({});
-      const on = await worker.fetch(new Request(`https://${onHost}/`), {
-        ...base, CONTROL_PLANE: onDir, ROUTES: kv({ [routeKvKey(onHost)]: entry(onHost) }), ROUTE_READ_MODEL: 'on',
-      } as unknown as Env);
-      expect(on.status).toBe(200);
-      expect(onDir.reads).toEqual([]);
-
-      // `compare`: the directory says `app`, KV says `admin`. The directory is served, KV is reported.
-      const cmpHost = 'compare.example.com';
-      const pending: Promise<unknown>[] = [];
-      const cmp = await worker.fetch(
-        new Request(`https://${cmpHost}/`),
-        {
-          ...base, CONTROL_PLANE: directory({ [cmpHost]: entry(cmpHost) }),
-          ROUTES: kv({ [routeKvKey(cmpHost)]: entry(cmpHost, { surface: 'admin' }) }), ROUTE_READ_MODEL: 'compare',
-        } as unknown as Env,
-        { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext,
-      );
-      await Promise.all(pending);
-      expect(cmp.status).toBe(200);
-      const reports = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"route-read-model"'));
-      expect(reports).toHaveLength(1);
-      expect(JSON.parse(reports[0]!)).toMatchObject({
-        hostname: cmpHost, outcome: 'mismatch', directory: { surface: 'app' }, readModel: { surface: 'admin' },
-      });
-
-      // Anything else is off: KV is not read at all.
-      const offRoutes = kv({ [routeKvKey(onHost)]: entry(onHost) });
-      await worker.fetch(new Request(`https://${onHost}/`), {
-        ...base, CONTROL_PLANE: directory({ [onHost]: entry(onHost) }), ROUTES: offRoutes, ROUTE_READ_MODEL: 'yes',
-      } as unknown as Env);
-      expect(offRoutes.get).not.toHaveBeenCalled();
-    } finally {
-      log.mockRestore();
-    }
-  });
-
-  it('every request line and datapoint records the mode that ran and what answered (#3707)', async () => {
+  it('every request line and datapoint records how the route was read and what answered (#3707)', async () => {
     const vertical = { fetch: vi.fn(async () => new Response('ok')) } as unknown as Fetcher;
     const points: Array<{ blobs?: string[] }> = [];
     const base = { ROUTER_SECRET: 'shhh', VERTICAL_FSM: vertical, ANALYTICS: { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) } };
@@ -182,9 +139,11 @@ describe('#3395: the router reads routes from the read model', () => {
       return `${line.routeMode}/${line.routeSource}`;
     };
     try {
-      // `on`: KV, then this isolate's memory; a hostname KV does not hold, the directory.
+      // Bound, `on`: KV, then this isolate's memory; a hostname KV does not hold, the directory. A
+      // secret left set under a retired name is not read, whatever it says (K-72, row #46).
       const host = 'path.example.com';
-      const on = { CONTROL_PLANE: directory({}), ROUTES: kv({ [routeKvKey(host)]: entry(host) }), ROUTE_READ_MODEL: 'on' };
+      const retired = { ROUTE_READ_MODEL: 'off', ROUTE_READ_MODEL_DEFAULT: 'off', PEER_READ_MODEL: 'off' };
+      const on = { CONTROL_PLANE: directory({}), ROUTES: kv({ [routeKvKey(host)]: entry(host) }), ...retired };
       expect(await recorded(host, on)).toBe('on/kv');
       expect(await recorded(host, on)).toBe('on/memory');
       const missed = 'missed.example.com';
@@ -195,24 +154,9 @@ describe('#3395: the router reads routes from the read model', () => {
       const down = { get: vi.fn(async () => { throw new Error('KV unavailable'); }) };
       expect(await recorded(failing, { ...on, CONTROL_PLANE: directory({ [failing]: entry(failing) }), ROUTES: down })).toBe('on/directory');
 
-      // `compare` serves the directory; anything unrecognised, or `on` with no namespace bound, is `off`.
+      // No namespace bound, the directory answers alone: recorded as `off`.
       const other = 'other.example.com';
-      const dir = () => directory({ [other]: entry(other) });
-      const routes = kv({ [routeKvKey(other)]: entry(other) });
-      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL: 'compare' })).toBe('compare/directory');
-      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL: 'yes' })).toBe('off/directory');
-      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTE_READ_MODEL: 'on' })).toBe('off/directory');
-
-      // The `vars` default runs only when the secret is unset; a set secret wins, even one that
-      // reads as `off`, and an unreadable default is `off` too.
-      const byDefault = 'default.example.com';
-      const defaulted = { CONTROL_PLANE: directory({}), ROUTES: kv({ [routeKvKey(byDefault)]: entry(byDefault) }), ROUTE_READ_MODEL_DEFAULT: 'on' };
-      expect(await recorded(byDefault, defaulted)).toBe('on/kv');
-      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL_DEFAULT: 'on', ROUTE_READ_MODEL: 'compare' })).toBe('compare/directory');
-      for (const secret of ['off', 'yes']) {
-        expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL_DEFAULT: 'on', ROUTE_READ_MODEL: secret })).toBe('off/directory');
-      }
-      expect(await recorded(other, { CONTROL_PLANE: dir(), ROUTES: routes, ROUTE_READ_MODEL_DEFAULT: 'yes' })).toBe('off/directory');
+      expect(await recorded(other, { CONTROL_PLANE: directory({ [other]: entry(other) }) })).toBe('off/directory');
     } finally {
       log.mockRestore();
     }

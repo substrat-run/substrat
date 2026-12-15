@@ -1,22 +1,22 @@
 # Meridian (HR)
 
-`demos/meridian` — a multi-country **HR vertical**: leave and absence, project time reporting,
+`demos/meridian` — a multi-country **HR app**: leave and absence, project time reporting,
 expenses, onboarding, and the **anställningsavtal**, in **one role-adaptive app** that is an
 employee's self-service tool and a manager's console at once.
 
 ## Overview
 
-Meridian is the deliberate **shape-breaker**. Every other demo leans on a domain engine for
-the work at its centre; Meridian has *none to lean on* — there is no absence engine, no
-time-tracking engine, no expenses engine. So leave/absence, time reporting, and expenses are all **vertical code**,
+Meridian is the deliberate **shape-breaker**. Every other demo leans on a domain module for
+the work at its centre; Meridian has *none to lean on* — there is no absence module, no
+time-tracking module, no expenses published module. So leave/absence, time reporting, and expenses are all **app code**,
 and that is the point: it proves the kernel's guarantees — nested tenancy, permissions,
-audit, GDPR — hold with **zero engine support**, and that Substrat's value isn't quietly
+audit, GDPR — hold with **zero published module support**, and that Substrat's value isn't quietly
 borrowed from the work-order state machine.
 
 It's interesting for three reasons the field-service demos can't show:
 
-- **A core domain with no engine.** The kernel carries leave, time and expenses alone. It
-  does compose one engine — [`protocol`](/engines/protocol/), for onboarding checklists **and
+- **A core domain with no published module.** The kernel carries leave, time and expenses alone. It
+  does compose one published module — [`protocol`](/engines/protocol/), for onboarding checklists **and
   the employment contract** — but that sits beside the work rather than under it, and is
   itself the third proof of protocol reuse.
 - **Two countries from one codebase.** Sweden (25 days + saved days, VAB) and Spain (22
@@ -26,9 +26,9 @@ It's interesting for three reasons the field-service demos can't show:
   *also* an employee gets a **Manage** section beside their own **My work** — the same app,
   the same permission checks, adapting to who signs in.
 
-And it surfaces the platform's next engine: the **absence / entry-ledger** candidate
-([engines](/engines/#engines-today)) — because its absence ledger and its time ledger are
-the *same append-only shape* the work-order engine already owns.
+And it surfaces the platform's next published module: the **absence / entry-ledger** candidate
+([published modules](/engines/#engines-today)) — because its absence ledger and its time ledger are
+the *same append-only shape* the work-order module already owns.
 
 ## At a glance
 
@@ -36,32 +36,32 @@ the *same append-only shape* the work-order engine already owns.
 |---|---|
 | **Package** | `demos/meridian` (private) |
 | **Tenancy shape** | 2 tenants — Nordljus AB (Sweden + Spain scopes) · Solmark AB (the cross-tenant attack victim) |
-| **Engines composed** | [`protocol`](/engines/protocol/) — onboarding checklists **and** the anställningsavtal, both bound to an `employee` ref |
+| **Published modules composed** | [`protocol`](/engines/protocol/) — onboarding checklists **and** the anställningsavtal, both bound to an `employee` ref |
 | **Own tables** | `hr_employees` · `hr_employment_terms` (append-only) · `hr_leave_types` · `hr_absence_ledger` (append-only) · `hr_leave_requests` · `hr_projects` · `hr_time_entries` (append-only) · `hr_expenses` · `hr_holidays` |
 | **Roles** | `hr-admin` (tenant) · `manager` / `payroll` (scope) — employees are entity-narrowed grants, not a role |
 | **Permission surface** | [`PERMISSIONS.md`](https://github.com/substrat-run/substrat/blob/main/demos/meridian/PERMISSIONS.md) — 21 keys, 3 roles |
 | **App** | one role-adaptive React app (employee mobile + manager web), fjord-blue design system, light + dark |
 | **Status** | Working — 14-case scenario green on the pure-SQLite adapter |
 
-## Engines composed
+## Published modules composed {#engines-composed}
 
 Only one, and it's the reuse story: **`protocol`** — used **twice, in both of its content
 kinds**, which makes Meridian the demo that shows the difference.
 
 ### A checklist: onboarding
 
-`hr/start-onboarding` calls the engine's `instantiateProtocol(ctx, …)` bound to an
-**`employee`** `EntityRef`, and the vertical declares the `protocol → employee` relation so
+`hr/start-onboarding` calls the published module's `instantiateProtocol(ctx, …)` bound to an
+**`employee`** `EntityRef`, and the app declares the `protocol → employee` relation so
 the permission walk reaches the employee's own-record grant. A nice twist: onboarding is
 signed by the **employee** themselves (their own acknowledgement), not a supervisor — the
-same engine as Handlebar, where the workshop signs; the vertical's grant decides who holds
+same published module as Handlebar, where the workshop signs; the app's grant decides who holds
 `protocol:sign`.
 
 ### A document: the anställningsavtal
 
 An employment contract is not checklist-shaped. It has articles — a role, a salary, an
-occupancy rate, a start date, a notice period — and they live in **this vertical's**
-`hr_employment_terms` table. The engine never sees them. It gets a hash.
+occupancy rate, a start date, a notice period — and they live in **this app's**
+`hr_employment_terms` table. The published module never sees them. It gets a hash.
 
 This checklist item used to exist:
 
@@ -71,19 +71,19 @@ This checklist item used to exist:
 
 It's gone, and its removal is the lesson. **A checkbox recording that a contract was signed
 is not evidence that it was.** The tempting fix — one item reading "I accept this contract",
-with the real terms in the vertical — is worse than it looks: the engine's hash would cover
+with the real terms in the app — is worse than it looks: the published module's hash would cover
 that sentence and nothing else, producing a signature that *looks* like evidence and isn't.
 
 So the contract is a `document` protocol. `hr/issue-employment-contract` does three things in
 one transaction: instantiate, `bindDocument` with `(contentRef, contentHash)`, and
 `requestSignatures`.
 
-::: warning What the engine proves, and what it doesn't
+::: warning What the published module proves, and what it doesn't
 It proves a signature was made over exactly this hash, at this time, by this signatory, and
 that the hash has not moved since. It **cannot** prove `hr_employment_terms` still hashes to
 it — it never read that table.
 
-Re-deriving the hash is the **vertical's** obligation. That is why `hr/verify-contract`
+Re-deriving the hash is the **app's** obligation. That is why `hr/verify-contract`
 exists, and why the template's `hashRecipe` is a required field spelling the recipe out for
 whoever opens this in five years.
 :::
@@ -101,7 +101,7 @@ The asymmetry is the point, and HR is where it's most obviously true:
 has one". Karin Berg is seeded with none: offered a job, contract out at Scrive, not yet an
 employee. Her signatory ref is the opaque **employee id**, the same `DataSubjectId`
 `hr.employee-created` already crypto-shreds on — **never `national_id`**, which is this
-vertical's declared shred target and would become permanent in a table nothing can edit.
+app's declared shred target and would become permanent in a table nothing can edit.
 
 While the contract is out it sits in `pending_signature`: **frozen**. No rebind, no fill. It
 reaches `signed` only when *both* parties have signed — one signature, or a decline, is not
@@ -127,7 +127,7 @@ lives in the **test** rather than the seed — a seeded "connector principal" in
 implementation would quietly become an authority nobody designed.
 :::
 
-Everything else is vertical code — and the most interesting part is what *isn't* an engine
+Everything else is app code — and the most interesting part is what *isn't* a published module
 yet. **Two ledgers, one shape:**
 
 - `hr_absence_ledger` — vacation/absence, where an entry moves a **balance** (accrual `+`,
@@ -136,12 +136,12 @@ yet. **Two ledgers, one shape:**
   balance.
 
 Both are append-only (a correction is a new row), both fold to a value, both emit an event
-per write — the *identical discipline* the work-order engine already owns for order-bound
+per write — the *identical discipline* the work-order module already owns for order-bound
 time. That three unrelated capabilities want the same invariant is the signal that an
-**entry-ledger engine** should be extracted once a second HR-shaped consumer forces it. Its
+**entry-ledger published module** should be extracted once a second HR-shaped consumer forces it. Its
 generic core may even belong in the kernel (a ledger-entries attachment contract); the
 domain semantics — accrual, the approval state machine, the no-negative-beyond-policy floor
-— stay in the engine. Until then it is honest vertical code with the invariants written
+— stay in the published module. Until then it is honest app code with the invariants written
 cleanly, so the extraction is later mechanical.
 
 The variable-pay **payroll export** is the field-service *invoice basis* pattern re-cast:
@@ -177,7 +177,7 @@ re-emitted by CI so it can't drift from what runs.
 
 ## The app
 
-One React app, composed over the vertical's single API, that **adapts to the principal and
+One React app, composed over the app's single API, that **adapts to the principal and
 the viewport**. The nav is gated on what you *are* — an employee record grants **My work**,
 manager/HR permissions grant **Manage** — and the layout switches with the screen:
 
@@ -236,7 +236,7 @@ pnpm --filter @substrat-run/demo-meridian test
 It asserts the ledger fold (request → approve drops the balance 25 → 22), the approval state
 machine (can't skip, can't re-decide), the no-negative floor, the self-service and
 cross-tenant **denials**, onboarding reuse, Sweden/Spain diverging from the same code, and
-the contract flow end to end — that a document is bound by hash and never read by the engine,
+the contract flow end to end — that a document is bound by hash and never read by the published module,
 that `pending_signature` refuses a rebind, that two signatories of *different kinds* are
 needed before it is signed, that a provider reporting a hash we never froze **fails closed**,
 and that HR cannot speak for the provider.

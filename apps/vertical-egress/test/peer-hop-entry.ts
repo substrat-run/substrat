@@ -54,7 +54,6 @@ export class PeerCalls extends WorkerEntrypoint<ProbeEnv> {
     const routes = this.env.ROUTES;
     const env = {
       PLATFORM_SECRET: 'probe',
-      PEER_READ_MODEL: mode,
       CONTROL_PLANE: {
         idFromName: (name: string) => cp.idFromName(name),
         get: (id: DurableObjectId) => {
@@ -62,7 +61,8 @@ export class PeerCalls extends WorkerEntrypoint<ProbeEnv> {
           return { peerCallTarget: (...a: unknown[]) => timed(h.directory, () => stub.peerCallTarget(...a)) };
         },
       },
-      ROUTES: { get: (key: string, opts: unknown) => timed(h.kv, () => routes.get(key, opts as never)) },
+      // `off` is the router before the read model: no namespace bound, the directory on every call.
+      ...(mode === 'on' ? { ROUTES: { get: (key: string, opts: unknown) => timed(h.kv, () => routes.get(key, opts as never)) } } : {}),
       DISPATCH: {
         get: () => ({
           fetch: (req: Request) => {
@@ -72,7 +72,7 @@ export class PeerCalls extends WorkerEntrypoint<ProbeEnv> {
         }),
       },
     } as unknown as Env;
-    const out = await handlePeerCall(env, caller, request, context, this.ctx);
+    const out = await handlePeerCall(env, caller, request, context);
     h.routerExit = Date.now();
     return out;
   }
