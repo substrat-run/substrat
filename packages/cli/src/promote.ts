@@ -61,7 +61,12 @@ import { failureMessage, readRefused } from './problem.js';
 // A tool reads the review as data itself. Do not fetch a second, possibly different
 // review just to render the terminal explanation first.
 export class PromotionWaiting extends Error {
-  constructor(message: string, readonly needs: AckFlag[], readonly exportBreaks?: ExportBreaks | null) {
+  constructor(
+    message: string,
+    readonly needs: AckFlag[],
+    readonly exportBreaks?: ExportBreaks | null,
+    readonly exportBreakCounts?: { eventTypes: number; apps: number },
+  ) {
     super(message);
   }
 }
@@ -157,10 +162,20 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
       const needs: AckFlag[] = [];
       if (needsReview && refused.permission) needs.push('--ack-permissions');
       if (needsReview && refused.migration) needs.push('--ack-migrations');
-      if (listing) needs.push('--ack-export-break');
+      // If the host discovers a break during binding, the post-serve 409 has
+      // only the bind gate's counts. No structured list or reason accompanies it.
+      const stranded = e.status === 409 && message.includes('promoted and served, but an app still on its own version') &&
+        message.includes('Promote again with the export-break acknowledgement');
+      const counts = stranded && !listing
+        ? /(\d+) exported event type\(s\) that (\d+) installed app\(s\)/.exec(message)
+        : null;
+      if (listing || stranded) needs.push('--ack-export-break');
       if (parsed.entitlementRename) needs.push('--ack-entitlement-change');
       if (isPrePromoteCopyRefusal(body)) needs.push('--without-copy');
-      if (needsReview || needs.length) throw new PromotionWaiting(message, needs, parsed.exportBreaks);
+      if (needsReview || needs.length) {
+        throw new PromotionWaiting(message, needs, parsed.exportBreaks,
+          counts ? { eventTypes: Number(counts[1]), apps: Number(counts[2]) } : undefined);
+      }
     }
     if (isPrePromoteCopyRefusal(body)) {
       throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand(opts)}`);

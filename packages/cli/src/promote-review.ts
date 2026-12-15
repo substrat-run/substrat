@@ -35,6 +35,7 @@ export interface PromoteReview {
   /** Null: nothing to compare, or the incoming manifest carries no SQL (see `needs`). */
   migrations: MigrationDiff | null;
   exportBreaks: ExportBreaks | null;
+  exportBreakCounts?: { eventTypes: number; apps: number };
   /** The `--review` token the acknowledgements answer, or null when the plane hands none out. */
   review: string | null;
   /** The flags a promote of `incoming` needs, in the order the CLI takes them. Empty: it promotes as is. */
@@ -137,7 +138,7 @@ export async function readPromoteReview(opts: {
 export function refusedReview(review: PromoteReview, refusal: PromotionWaiting): PromoteReview {
   const needs = ACK_FLAGS.filter((flag) => review.needs.includes(flag) || refusal.needs.includes(flag));
   const exportBreaks = refusal.exportBreaks ?? review.exportBreaks;
-  return { ...review, needs, exportBreaks, command: commandFor(review, needs) };
+  return { ...review, needs, exportBreaks, exportBreakCounts: refusal.exportBreakCounts, command: commandFor(review, needs) };
 }
 
 /** The promote a person runs once they have read the review: its flags and, with any, its token. */
@@ -149,11 +150,13 @@ function commandFor(r: { slug: string; incoming: { versionId: string }; review: 
 /** The review as a terminal prints it — the same sections a refused promote prints. */
 export function formatPromoteReview(r: PromoteReview): string[] {
   const label = (v: { versionId: string; version: string | null }) => `${idOf(v.versionId)}${v.version ? ` (${v.version})` : ''}`;
+  const counts = r.exportBreakCounts;
+  const countLines = counts ? [`${counts.eventTypes} exported event type(s) imported by ${counts.apps} installed app(s) would break.`] : [];
   if (r.needs.length && (!r.serving || r.serving.versionId === r.incoming.versionId)) {
     return [
       r.serving ? `${r.channel} already serves ${label(r.incoming)}. The promotion still needs acknowledgement.`
         : `Promoting ${label(r.incoming)} needs acknowledgement.`,
-      ...(r.exportBreaks ? exportBreakLines(r.exportBreaks) : []),
+      ...(r.exportBreaks ? exportBreakLines(r.exportBreaks) : countLines),
       '', r.command,
     ];
   }
@@ -174,6 +177,7 @@ export function formatPromoteReview(r: PromoteReview): string[] {
     'migration changes:',
     ...formatMigrationDiff(r.migrations, r.migrations?.total === 0 && r.needs.includes('--ack-migrations'), r.incomingRegistry?.scopeTypes).map((l) => `  ${l}`),
   ];
+  lines.push(...countLines);
   if (r.exportBreaks) {
     lines.push('', 'apps this promotion breaks (an export they import, dropped or re-versioned):', ...exportBreakLines(r.exportBreaks));
   }

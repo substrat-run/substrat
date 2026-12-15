@@ -714,7 +714,8 @@ separate permission artifact.
   as `promote --review-only --version <id> --json`, including its text and review binding.
   It also retains acknowledgements and affected apps from the refusal, even if a fresh
   comparison shows no changes or the channel has already moved. Check `review.exportBreaks`
-  for installs that still need a decision. Show the review to the person making the decision. `needs` lists the acknowledgement flags, including
+  for installs that still need a decision. When the host reports only counts after serving,
+  `review.exportBreakCounts` gives `{eventTypes, apps}` instead. Show the review to the person making the decision. `needs` lists the acknowledgement flags, including
   any additional choice reported by the refusal, such as `--without-copy` or `--ack-entitlement-change`.
   Never apply those flags automatically.
 - Without `--promote`, a successful push exits 0 with `waiting` and `["promotion"]` or

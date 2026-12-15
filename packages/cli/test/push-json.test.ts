@@ -26,6 +26,12 @@ function run(mode: string, exit: number) {
           if (path.endsWith('/promote')) {
             if (mode === 'lost') throw new Error('connection lost');
             if (mode === 'denied') return Response.json({detail:'forbidden'}, {status:403});
+            if (mode === 'counts' || mode === 'other') return Response.json({
+              detail:'promoted and served, but an app still on its own version was not moved onto the serving script: ' +
+                'this bind drops or re-versions 2 exported event type(s) that 3 installed app(s) in this tenant import — ' +
+                'their edges would stop delivering it. Acknowledge it explicitly (exportBreak) to bind, or bind a version that keeps the export. ' +
+                (mode === 'counts' ? 'Promote again with the export-break acknowledgement to move it' : 'Another conflict'),
+            }, {status:409});
             if (mode === 'stranded') return Response.json({detail:'install not moved', exportBreaks:{affected:[
               {scopeId:'s1', vertical:'todo', type:'ticket.opened', schemaVersion:1, incoming:null},
             ]}}, {status:409});
@@ -35,7 +41,7 @@ function run(mode: string, exit: number) {
           }
           if (mode === 'unreadable') return Response.json({detail:'unavailable'}, {status:503});
           if (path.endsWith('/versions')) return page(['v1','v2','v3'].map(id=>({id,version:id,admission:'admitted'})));
-          if (path.endsWith('/channels')) return page([{channel:'prod',versionId:mode === 'stranded' ? 'v2' : 'v1'}]);
+          if (path.endsWith('/channels')) return page([{channel:'prod',versionId:mode === 'stranded' || mode === 'counts' ? 'v2' : 'v1'}]);
           if (path.endsWith('/registry')) return Response.json({registry:mode === 'digest' ? {permissions:[], roles:[], entityGrants:[]} : null});
           if (path.endsWith('/migrations')) return Response.json({migrations:mode === 'digest' ? {baseline:'version',added:[],changed:[],total:0,truncated:false} : null,review:{base:'v1',digest:'a'.repeat(64)}});
           if (path.endsWith('/promote-impact')) return Response.json({affected:[]});
@@ -57,6 +63,7 @@ it.each([
   ['plain', 0, 'waiting', 'v2', ['promotion']],
   ['pending', 2, 'waiting', 'v2', ['admission']],
   ['failed', 1, 'failed', null, []],
+  ['other', 1, 'failed', 'v2', []],
   ['denied', 1, 'failed', 'v2', []],
   ['unreadable', 1, 'failed', 'v2', []],
   ['lost', 1, 'failed', 'v2', []],
@@ -90,4 +97,12 @@ it('shows affected apps when the channel moved but an install could not', () => 
   expect(review.command).toContain('--ack-export-break');
   expect(review.text).toContain('todo (scope s1)');
   expect(review.text).not.toContain('nothing to promote');
+});
+
+it('keeps the host counts when no affected app list is available after serving', () => {
+  const {needs, review} = run('counts', 2);
+  expect(needs).toEqual(['--ack-export-break']);
+  expect(review.exportBreakCounts).toEqual({eventTypes:2, apps:3});
+  expect(review.command).toContain('--ack-export-break');
+  expect(review.text).toContain('2 exported event type(s) imported by 3 installed app(s)');
 });
