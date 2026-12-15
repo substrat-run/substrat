@@ -541,7 +541,15 @@ export interface VerticalClientOptions {
   log?: (line: string) => void;
 }
 
+/** Only on a platform-authenticated call made for the installer. Never an editable setting. */
+export interface InstallerSetup {
+  scopeId: ScopeId;
+  principal: PrincipalId;
+  expiresAt: number;
+}
+
 export interface ProvisionInstanceInput {
+  installerSetup?: InstallerSetup;
   tenantId: TenantId;
   scopeId: ScopeId;
   /** The first admin — whoever asked for the instance. */
@@ -668,6 +676,7 @@ export interface ProvisionInstanceInput {
 }
 
 export interface ConfigureInstanceInput {
+  installerSetup?: InstallerSetup;
   /** The scope's tenant — CP-less verticals shard identity/config storage per tenant
    *  (e.g. Meridian's IdentityDO is addressed by tenant id), so the address rides along. */
   tenantId: TenantId;

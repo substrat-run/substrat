@@ -3132,11 +3132,28 @@ function validateModelEntries(
   refuseUnlistedModels(entries, modelKeys, (key) => stored.find((v) => v.key === key)?.value);
 }
 
+function validateIssuerSetup(entries: Array<{ key: string; value: string }>) {
+  const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
+  if (!values.ADMIN_PASSWORD) return;
+  if (values.ADMIN_PASSWORD.length < 8 || values.ADMIN_PASSWORD.length > 128) {
+    throw new HTTPException(400, { message: 'Admin password must be at least 8 and at most 128 characters.' });
+  }
+  if (!z.string().email().safeParse(values.ADMIN_EMAIL?.trim()).success) {
+    throw new HTTPException(400, { message: 'Enter the admin email together with the admin password.' });
+  }
+}
+
 async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<{ key: string; value: string; secret?: boolean }>) {
   const { c, node } = ctx;
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   if (entries.length === 0) return { saved: 0, delivered: false };
   const { spec, values } = await getAppEnvIn(ctx, appScopeId);
+  const setup = appRow.vertical_slug === 'auth-server' && entries.some((entry) => entry.key === 'ADMIN_PASSWORD');
+  if (setup) {
+    if (appRow.created_by !== node.principal) throw new HTTPException(403, { message: 'Only the installer can set the initial admin password.' });
+    validateIssuerSetup(entries);
+    for (const entry of entries) if (entry.key === 'ADMIN_PASSWORD') entry.secret = true;
+  }
   validateModelEntries(spec, entries, values);
   const modelKeys = spec.filter((s) => s.kind === 'model').map((s) => s.key);
   const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', { appScopeId: appRow.app_scope_id, entries, modelKeys });
@@ -3157,6 +3174,7 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
     await cp.configureInstance(
       scopeId.parse(appRow.app_scope_id),
       entries.map((e) => ({ key: e.key, value: e.value })),
+      setup ? node.principal : undefined,
     );
     delivered = true;
   } catch (e) {
@@ -4702,6 +4720,14 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   const appConfig = envSpec
     .filter((s) => (body.config?.[s.key] ?? '') !== '')
     .map((s) => ({ key: s.key, value: body.config![s.key]!, secret: s.secret }));
+  if (body.verticalSlug === 'auth-server') {
+    for (const key of ['ADMIN_EMAIL', 'ADMIN_PASSWORD']) {
+      if (body.config?.[key] && !appConfig.some((e) => e.key === key && (key !== 'ADMIN_PASSWORD' || e.secret))) {
+        throw new HTTPException(400, { message: 'Administrator settings have changed. Refresh the install form before continuing.' });
+      }
+    }
+    validateIssuerSetup(appConfig);
+  }
   validateModelEntries(envSpec, appConfig);
   // App-contracts §6: an install whose contract uses the binding would refuse is refused here, after its
   // own input is judged and before anything is made, rather than installed and left unbound.
@@ -4917,6 +4943,9 @@ async function resumeAppIn(
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   if (appRow.status !== 'provisioning') {
     throw new HTTPException(409, { message: 'only an app stuck provisioning can be resumed' });
+  }
+  if (appRow.vertical_slug === 'auth-server' && appRow.created_by !== node.principal) {
+    throw new HTTPException(403, { message: 'Only the installer can resume this issuer installation.' });
   }
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // The choices as the install takes them. Only a pair that disagrees is refused, for the person to choose

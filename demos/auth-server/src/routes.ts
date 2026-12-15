@@ -31,6 +31,7 @@
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { secretMatches } from '@substrat-run/contracts/wire-auth';
 import {
   tenantId,
   scopeId,
@@ -146,7 +147,28 @@ function assertPlatform(env: Env, req: Request): void {
   }
 }
 
+// Accepted only inside an authenticated platform call. Never read from config.
+const installerSetup = z.object({ scopeId, principal: principalId, expiresAt: z.number().int() });
+
+function checkSetup(scope: string, entries: { key: string; value: string }[], proof?: z.infer<typeof installerSetup>, owner?: string) {
+  const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
+  if (!proof && !Object.hasOwn(values, 'ADMIN_PASSWORD')) return;
+  const now = Date.now();
+  if (!proof || !secretMatches(proof.scopeId, scope) || (owner && !secretMatches(proof.principal, owner)) ||
+      proof.expiresAt <= now || proof.expiresAt > now + 60_000) {
+    throw new HTTPException(403, { message: 'Save the initial credentials from the installing account.' });
+  }
+  if (values.ADMIN_PASSWORD === undefined) return;
+  if (!z.string().email().safeParse(values.ADMIN_EMAIL?.trim()).success) {
+    throw new HTTPException(400, { message: 'Provide the admin email with the password.' });
+  }
+  if (values.ADMIN_PASSWORD.length < 8 || values.ADMIN_PASSWORD.length > 128) {
+    throw new HTTPException(400, { message: 'Admin password must be at least 8 and at most 128 characters.' });
+  }
+}
+
 const provisionInstanceBody = z.object({
+  installerSetup: installerSetup.optional(),
   tenantId,
   scopeId,
   owner: principalId,
@@ -157,6 +179,7 @@ const provisionInstanceBody = z.object({
 });
 
 const configureInstanceBody = z.object({
+  installerSetup: installerSetup.optional(),
   scopeId,
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
 });
@@ -184,35 +207,10 @@ app.use('*', async (c, next) => {
   await next();
 });
 
-/**
- * Pre-auth state: is the issuer awaiting its first administrator, and is self-service
- * sign-up open? The SPA picks between "create the first admin", "sign in" and "sign up"
- * from this one read — all three screens are reachable by someone with no session, so it
- * is the one route here that authenticates nobody.
- */
 app.get('/api/setup-state', async (c) => c.json(await issuerFor(c.env, c.req.raw).issuerState()));
 
-/**
- * Create the first administrator — allowed only while the issuer has zero users (the DO
- * enforces this fail-closed). After this, all account creation goes through the admin API,
- * which requires an existing admin.
- */
-app.post('/api/setup', async (c) => {
-  const body = await c.req.json<{ email?: string; password?: string; name?: string }>();
-  if (!body.email || !body.password || !body.name) {
-    throw new HTTPException(400, { message: 'email, password and name are required' });
-  }
-  if (body.password.length < 8) throw new HTTPException(400, { message: 'password must be at least 8 characters' });
-  try {
-    const { id } = await issuerFor(c.env, c.req.raw).setupFirstAdmin(new URL(c.req.url).origin, {
-      email: body.email,
-      password: body.password,
-      name: body.name,
-    });
-    return c.json({ ok: true, id }, 201);
-  } catch (e) {
-    throw new HTTPException(409, { message: e instanceof Error ? e.message : 'setup failed' });
-  }
+app.post('/api/setup', () => {
+  throw new HTTPException(403, { message: 'The installer completes setup in the dashboard.' });
 });
 
 /**
@@ -446,9 +444,12 @@ app.all('/scim/v2/*', (c) => issuerFor(c.env, c.req.raw).fetch(c.req.raw));
 app.post('/internal/provision', async (c) => {
   assertPlatform(c.env, c.req.raw);
   const body = provisionInstanceBody.parse(await c.req.json());
+  const config = body.config ? Object.entries(body.config).map(([key, value]) => ({ key, value })) : undefined;
+  checkSetup(body.scopeId, config ?? [], body.installerSetup, body.owner);
   await stubFor(c.env, body.scopeId).provisionInstance(
     { tenantId: body.tenantId, scopeId: body.scopeId, slug: body.slug, name: body.name },
-    body.config ? Object.entries(body.config).map(([key, value]) => ({ key, value })) : undefined,
+    config,
+    body.installerSetup?.principal,
   );
   return c.json({ tenantId: body.tenantId, scopeId: body.scopeId, owner: body.owner }, 201);
 });
@@ -502,7 +503,8 @@ app.post('/internal/reconcile', async (c) => {
 app.post('/internal/configure', async (c) => {
   assertPlatform(c.env, c.req.raw);
   const body = configureInstanceBody.parse(await c.req.json());
-  const outcome = await stubFor(c.env, body.scopeId).setInstanceConfig(body.entries);
+  checkSetup(body.scopeId, body.entries, body.installerSetup);
+  const outcome = await stubFor(c.env, body.scopeId).setInstanceConfig(body.entries, body.installerSetup?.principal);
   // Everything else in the delivery is applied. The relay entry was not, and the detail says why:
   // no secret held or one rotated out (the platform rotates and sends it again), or a secret older
   // than the one held (`@substrat-run/contracts`, social-relay.ts; #3275).

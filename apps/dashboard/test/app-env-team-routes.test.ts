@@ -117,3 +117,54 @@ it('keeps an open app environment form on its path team after another tab switch
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('validates issuer credentials before install and limits later setup to the creator', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-issuer-settings-'));
+  const host = new SqliteScopeHost({ dir });
+  shared.host = host;
+  try {
+    for (const module of MODULES) host.registerModule(module);
+    const team = tenantId.parse(ulid());
+    const owner = principalId.parse(ulid());
+    const scope = scopeId.parse(ulid());
+    const issuer = { verticalSlug: 'auth-server', name: 'Issuer' };
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
+    await host.admin.registerVertical(staff, {
+      slug: issuer.verticalSlug, name: issuer.name, source: 'cli',
+      envSpec: ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].map((key) => ({ key, description: key, required: false, secret: key === 'ADMIN_PASSWORD' })),
+    });
+    await provisionDashboard(host, { tenantId: team, scopeId: scope, owner, slug: 'fixture', name: 'Fixture' });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal: owner, tenantId: team, scopeId: scope });
+    const dash = await host.getScope(owner, team, scope);
+    const own = ulid();
+    const other = ulid();
+    await dash.invoke('dashboard/provision-app', { ...issuer, appScopeId: own });
+    await dash.invoke('dashboard/adopt-app', { ...issuer, appScopeId: other, hostname: null });
+    const deliveries: { installer?: string }[] = [];
+    const env = {
+      SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: 'test-service-token',
+      CONTROL_PLANE_SVC: { fetch: async (url: string, init: RequestInit) => {
+        if (url.endsWith('/tenant-tokens')) return Response.json({ token: 'test' });
+        if (url.endsWith('/configure')) deliveries.push(JSON.parse(String(init.body)));
+        return Response.json({});
+      } },
+    };
+    const send = (method: string, suffix: string, body: unknown) => app.request(`/api/teams/${team}/apps${suffix}`, {
+      method, headers: { cookie: `sb_session=${sub}; sb_team=${team}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }, env);
+    const config = { ADMIN_EMAIL: 'admin@acme.test', ADMIN_PASSWORD: 'short' };
+    const refused = await send('POST', '', { ...issuer, config });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain('at least 8');
+    config.ADMIN_PASSWORD = 'eight-characters';
+    const entries = Object.entries(config).map(([key, value]) => ({ key, value, secret: key === 'ADMIN_PASSWORD' }));
+    expect((await send('PUT', '/' + other + '/env', { entries })).status).toBe(403);
+    expect(deliveries).toEqual([]);
+    expect((await send('PUT', '/' + own + '/env', { entries })).status).toBe(200);
+    expect(deliveries).toMatchObject([{ installer: owner }]);
+  } finally {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

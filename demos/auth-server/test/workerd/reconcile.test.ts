@@ -62,6 +62,7 @@ const install = (scope: string) => ({
   tenantId: t,
   scopeId: scope,
   owner,
+  installerSetup: { scopeId: scope, principal: owner, expiresAt: Date.now() + 60_000 },
   slug: 'acme-auth',
   name: 'Acme Auth',
   // Delivered WITH provisioning, so the first provision seeds an administrator and the dump
@@ -1435,5 +1436,57 @@ describe("an app's client follows the hostnames the platform delivers (#2904)", 
 
     expect((await deliver(['desk.acme.test'])).status).toBe(200);
     expect(await authorize()).not.toContain('/login?');
+  });
+});
+
+describe('installer setup', () => {
+  it('requires the installing account and a current delivery for this scope', async () => {
+    const scope = ulid();
+    const { config, installerSetup, ...meta } = install(scope);
+    expect((await platform('/api/setup', {}, { 'x-substrat-platform': '' })).status).toBe(403);
+    for (const proof of [undefined, { ...installerSetup, principal: ulid() }, { ...installerSetup, scopeId: ulid() },
+      { ...installerSetup, expiresAt: Date.now() - 1 }]) {
+      expect((await platform('/internal/provision', { ...meta, config, installerSetup: proof })).status).toBe(403);
+    }
+    expect((await platform('/internal/provision', install(scope), { 'x-substrat-platform': 'invalid' })).status).toBe(403);
+    const short = await platform('/internal/provision', { ...install(scope), config: { ...config, ADMIN_PASSWORD: 'short' } });
+    expect(short.status).toBe(400);
+    expect(await short.text()).toContain('at least 8');
+    expect((await dumpOf(scope))['user']).toHaveLength(0);
+  });
+
+  it('accepts a fresh installer save on a previous installation with only ordinary accounts', async () => {
+    const scope = ulid();
+    const { config, installerSetup, ...meta } = install(scope);
+    expect((await platform('/internal/provision', meta)).status).toBe(201);
+    await runInDurableObject(stubOf(scope), async (_, state) => {
+      state.storage.sql.exec("INSERT INTO user (id,name,email,email_verified,created_at,updated_at,role) VALUES (?, ?, ?, 1, 1, 1, 'user')",
+        ulid(), 'Member', 'member@acme.test');
+    });
+    const entries = Object.entries(config).map(([key, value]) => ({ key, value }));
+    expect((await platform('/internal/configure', { scopeId: scope, entries })).status).toBe(403);
+    expect((await platform('/internal/configure', { scopeId: scope, entries, installerSetup })).status).toBe(200);
+    expect((await dumpOf(scope))['user']!.map((row) => JSON.parse(row).role).sort()).toEqual(['admin', 'user']);
+  });
+
+  it('serializes late settings and preserves the first credential on replay', async () => {
+    const scope = ulid();
+    const { config, ...meta } = install(scope);
+    expect((await platform('/internal/provision', meta)).status).toBe(201);
+    const deliver = (password: string, principal = owner) => platform('/internal/configure', {
+      scopeId: scope, installerSetup: { ...meta.installerSetup, principal },
+      entries: [{ key: 'ADMIN_EMAIL', value: config.ADMIN_EMAIL }, { key: 'ADMIN_PASSWORD', value: password }],
+    });
+    expect((await deliver(config.ADMIN_PASSWORD, ulid())).ok).toBe(false);
+    const results = await Promise.all([deliver(config.ADMIN_PASSWORD), deliver('other-password')]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    const first = await dumpOf(scope);
+    expect(first['user']).toHaveLength(1);
+    expect(JSON.parse(first['user']![0]!).role).toBe('admin');
+    expect(first['account']).toHaveLength(1);
+    expect((await deliver('another-password')).ok).toBe(false);
+    const again = await dumpOf(scope);
+    expect(again['user']).toEqual(first['user']);
+    expect(again['account']).toEqual(first['account']);
   });
 });

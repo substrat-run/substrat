@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { requestOk } from '@substrat-run/ui/wa';
 import type { CatalogEntry, ModelCatalogOption } from '../src/lib/api';
 import { CreateApp } from '../src/views/CreateApp';
-import { button, choose } from './wa';
+import { button, choose, type as enter } from './wa';
 
 const LISTED = 'cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8';
 const model = (id: string, label: string): ModelCatalogOption => ({
@@ -50,4 +50,20 @@ it('takes a model setting through the catalog picker on the install form (#1054)
   await act(async () => choose(picker!, LISTED));
   await act(async () => button('Create app')!.click());
   expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ verticalSlug: 'acme/widgets', config: { MODEL: LISTED } }));
+});
+
+it('includes both installer settings for an issuer', async () => {
+  const onCreate = vi.fn(async () => {});
+  const issuer = { ...widgets, slug: 'auth-server', provides: ['oidc-issuer'], envSpec:
+    ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].map((key) => ({ key, description: key, required: false, secret: key === 'ADMIN_PASSWORD' })) };
+  await act(async () => {
+    root.render(<CreateApp catalog={requestOk([issuer])} authServers={[]} onCancel={() => {}} onCreate={onCreate} />);
+  });
+  await act(async () => button('Install')!.click());
+  const config = { ADMIN_EMAIL: 'root@acme.test', ADMIN_PASSWORD: 'eight-characters' };
+  for (const [key, value] of Object.entries(config)) {
+    await act(async () => enter(container.querySelector(`wa-input[label^="${key}"]`)!, value));
+  }
+  await act(async () => button('Create app')!.click());
+  expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config }));
 });

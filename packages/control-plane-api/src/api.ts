@@ -1973,6 +1973,7 @@ export function environmentSettingKind(manifestJson: string | null, key: string)
 }
 
 const configureInstanceBody = z.object({
+  installer: z.string().optional(),
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
 });
 
@@ -9428,6 +9429,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const memberPerson = (p: Principal): PrincipalId | null =>
     p.kind === 'tenant' && p.onBehalfOf ? p.onBehalfOf.principal : null;
 
+  // The dashboard checked the original creator on a settings save. Bind its statement to
+  // the signed tenant credential and the addressed scope, outside user-authored config.
+  const installerSetup = (p: Principal, scopeId: ScopeId, installer?: string) => {
+    if (p.kind !== 'tenant' || !p.issuerConfig || !p.onBehalfOf || p.onBehalfOf.impersonation ||
+        p.onBehalfOf.principal !== installer) return {};
+    return { installerSetup: { scopeId, principal: p.onBehalfOf.principal, expiresAt: Date.now() + 60_000 } };
+  };
+
   /** The scope, its vertical and the acting person, or the answer that refuses the request. */
   const memberTarget = async (c: Context<{ Variables: Vars }>) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -9633,7 +9642,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
       await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
-        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }, { deadlineMs }));
+        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...installerSetup(p, scopeId, input.installer) }, { deadlineMs }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -13096,6 +13105,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const instance = await retryTransient(() =>
         vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
+          ...(slug === 'auth-server'
+            ? installerSetup(c.get('principal'), input.scopeId, input.owner) : {}),
           entitlements,
           identityLinks,
           connectionGrants,

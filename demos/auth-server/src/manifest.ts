@@ -29,7 +29,7 @@ export const AUTH_SERVER_ENV: EnvVarSpec[] = [
   {
     key: 'ADMIN_EMAIL',
     label: 'Admin email',
-    description: 'Bootstrap administrator address. With ADMIN_PASSWORD, the first admin is seeded on init — no setup-screen race. Leave both blank to bootstrap via the setup screen instead.',
+    description: 'The installer sets the first administrator email and password together at install or later under Settings → Environment.',
     placeholder: 'admin@example.com',
     required: false,
     secret: false,

@@ -15,6 +15,7 @@ import { platformRequestEntry, scopeId, sendEmailRequest, tenantId, DELIVERY_COM
   ISSUER_MAIL_BROKER_AFTER_HEADER, PLATFORM_DELIVERY_BROKER_KEY, type PlatformRequest } from '@substrat-run/contracts';
 import { LIVE_RECEIVER, ulid, type DeliveryComparison, type HandoffMarks } from '@substrat-run/kernel';
 
+const installer = ulid();
 const t = tenantId.parse(ulid());
 const RECIPIENT = 'controlled-recipient@acme.test';
 const PASSWORD = 'correct-horse-battery';
@@ -96,7 +97,7 @@ describe("the issuer's mail journal beside the broker, in shadow (#3695)", () =>
     const scope = scopeId.parse(ulid());
     const provisioned = await platform('/internal/provision', {
       method: 'POST',
-      body: JSON.stringify({ tenantId: t, scopeId: scope, owner: ulid(), slug: 'acme-auth', name: 'Acme Auth', config: { ADMIN_EMAIL: RECIPIENT, ADMIN_PASSWORD: PASSWORD } }),
+      body: JSON.stringify({ tenantId: t, scopeId: scope, owner: installer, installerSetup: { scopeId: scope, principal: installer, expiresAt: Date.now() + 60_000 }, slug: 'acme-auth', name: 'Acme Auth', config: { ADMIN_EMAIL: RECIPIENT, ADMIN_PASSWORD: PASSWORD } }),
     });
     expect(provisioned.status).toBe(201);
     const issuer = env.AUTH.get(env.AUTH.idFromName(scope));
@@ -177,7 +178,7 @@ it('retries live mail without another send after settlement and gives pending ma
   onTestFinished(passes.restore);
   expect((await platform('/internal/provision', {
     method: 'POST',
-    body: JSON.stringify({ tenantId: tenant, scopeId: scope, owner: ulid(), slug: 'acme-auth', name: 'Acme Auth', config: { ADMIN_EMAIL: RECIPIENT, ADMIN_PASSWORD: PASSWORD } }),
+    body: JSON.stringify({ tenantId: tenant, scopeId: scope, owner: installer, installerSetup: { scopeId: scope, principal: installer, expiresAt: Date.now() + 60_000 }, slug: 'acme-auth', name: 'Acme Auth', config: { ADMIN_EMAIL: RECIPIENT, ADMIN_PASSWORD: PASSWORD } }),
   })).status).toBe(201);
   await sender.configure(scope, 'live');
   await sender.drain(tenant, scope, 'drain');
