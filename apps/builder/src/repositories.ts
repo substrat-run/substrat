@@ -172,9 +172,10 @@ export async function checkoutBranch(
     await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${start}`], root);
     await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
   } else {
-    await checkedExec(sb, `git checkout -q --orphan ${shellQuote(branch)}`, root);
-    // An orphan keeps the old branch's files staged; an empty base starts empty.
-    if (!fresh) await checkedExec(sb, 'git read-tree --empty && git clean -fdq', root);
+    // Orphan checkout inherits the previous branch's index. Dispatch cleanup
+    // with it so revocation cannot leave those files staged for the new chat.
+    const clear = fresh ? '' : ' && git read-tree --empty && git clean -fdq';
+    await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -q --orphan ${shellQuote(branch)}${clear}`, root);
   }
   return { fresh, from: current, fromBase: start !== branch };
 }
