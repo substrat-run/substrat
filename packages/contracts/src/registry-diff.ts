@@ -31,7 +31,7 @@ export interface RegistryLike {
    * may call and the keys it holds here. Optional, as on the registry: a version stored before the
    * field has none.
    */
-  offers?: ReadonlyArray<{ contract: string; operations: readonly string[]; permissions: readonly string[] }>;
+  offers?: ReadonlyArray<{ contract: string; events?: readonly string[]; operations: readonly string[]; permissions: readonly string[] }>;
   /** #2993 part 4: the declared scope types. Optional, as on the registry: absent is none declared. */
   scopeTypes?: readonly RegistryScopeTypeLike[];
 }
@@ -136,6 +136,8 @@ export interface RegistryDiff {
     contract: string;
     addedOperations: string[];
     removedOperations: string[];
+    addedEvents: string[];
+    removedEvents: string[];
     added: string[];
     removed: string[];
     isNew: boolean;
@@ -278,6 +280,8 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
     const after = toOffers.get(contract);
     const change = {
       contract,
+      addedEvents: gained(before?.events, after?.events),
+      removedEvents: gained(after?.events, before?.events),
       addedOperations: gained(before?.operations, after?.operations),
       removedOperations: gained(after?.operations, before?.operations),
       added: gained(before?.permissions, after?.permissions),
@@ -285,7 +289,8 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
       isNew: !before && !!after,
       isGone: !!before && !after,
     };
-    if (change.addedOperations.length || change.removedOperations.length || change.added.length || change.removed.length || change.isNew || change.isGone) {
+    if (change.addedEvents.length || change.removedEvents.length ||
+        change.addedOperations.length || change.removedOperations.length || change.added.length || change.removed.length || change.isNew || change.isGone) {
       offerChanges.push(change);
     }
   }
@@ -334,11 +339,16 @@ export function delegationNote(c: RegistryDiff['delegationChanges'][number]): st
  */
 export function offerNote(c: RegistryDiff['offerChanges'][number]): string {
   const holding = (keys: readonly string[]) => (keys.length ? `holding ${keys.join(', ')}` : 'holding no key');
-  if (c.isGone) return `${c.contract} is no longer offered: an app bound for it may no longer call here`;
+  const released = (types: string[]) => `${types.join(', ')} without the export read key`;
+  if (c.isGone) return `${c.contract} is no longer offered: an app bound for it may no longer call here` +
+    (c.removedEvents.length ? ` and no longer receives ${released(c.removedEvents)}` : '');
   // An events-only offer names no operation: it says the app may call nothing, rather than an empty list.
   const calls = c.addedOperations.length ? `may call ${c.addedOperations.join(', ')} here` : 'may call nothing here';
-  if (c.isNew) return `${c.contract} is now offered: an app a tenant binds for it ${calls}, ${holding(c.added)}`;
+  if (c.isNew) return `${c.contract} is now offered: an app a tenant binds for it ${calls}, ${holding(c.added)}` +
+    (c.addedEvents.length ? `, and receives ${released(c.addedEvents)}` : '');
   const parts = [
+    ...(c.addedEvents.length ? [`now receives ${released(c.addedEvents)}`] : []),
+    ...(c.removedEvents.length ? [`no longer receives ${released(c.removedEvents)}`] : []),
     ...(c.addedOperations.length ? [`now also calls ${c.addedOperations.join(', ')}`] : []),
     ...(c.removedOperations.length ? [`no longer calls ${c.removedOperations.join(', ')}`] : []),
     ...(c.added.length ? [`now also holds ${c.added.join(', ')}`] : []),
@@ -518,7 +528,7 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     // #3161: another app gaining a key or a channel to act for the people here.
     d.delegationChanges.some((c) => c.isNew || c.added.length > 0 || c.addedChannels.length > 0 || c.ownKeys === 'gained' || c.peerCalls === 'gained') ||
     // App contracts §6: a bound app gaining an operation or a key here.
-    d.offerChanges.some((c) => c.isNew || c.added.length > 0 || c.addedOperations.length > 0) ||
+    d.offerChanges.some((c) => c.isNew || c.added.length > 0 || c.addedOperations.length > 0 || c.addedEvents.length > 0) ||
     // #2993 part 4: a type, or a role or store on one, arriving.
     d.scopeTypeChanges.some((t) => t.isNew || t.addedRoles.length > 0 || t.addedStores.length > 0 || t.addedModules.length > 0);
   const removes =
@@ -527,7 +537,7 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     d.roleChanges.some((r) => r.isGone || r.removed.length > 0) ||
     d.grantChanges.some((g) => g.isGone || g.removed.length > 0 || g.retired.length > 0 || !!g.bind?.from) ||
     d.delegationChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedChannels.length > 0 || c.ownKeys === 'lost' || c.peerCalls === 'lost') ||
-    d.offerChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedOperations.length > 0) ||
+    d.offerChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedOperations.length > 0 || c.removedEvents.length > 0) ||
     d.scopeTypeChanges.some((t) => t.isGone || t.removedRoles.length > 0 || t.removedStores.length > 0 || t.removedModules.length > 0);
   // A description re-worded, or a holder moved (a grant shape's or a role's), is a change that is
   // neither: it keeps a diff from being "only".
