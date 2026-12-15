@@ -247,6 +247,8 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
 
     it('refuses viewers before issuance', async () => {
       expect((await clone('viewer')).status).toBe(403);
+      const rows = await host.admin.auditLog(staff, { tenantId: tenant });
+      expect(rows.filter((row) => row.action === 'issueProjectClone')).toEqual([]);
       expect(issue).not.toHaveBeenCalled();
     });
 
