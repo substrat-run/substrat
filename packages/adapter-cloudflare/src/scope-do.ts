@@ -3696,6 +3696,7 @@ function scopeClass(
           e: PushedImport['events'][number],
           handler: ImportHandler,
           asPeer: CheckSubject | null,
+          journalKey = moduleId,
         ): Promise<void> => {
           const { hops: _hops, ...fact } = e;
           const event: ImportedEvent = structuredClone({ ...fact, source });
@@ -3717,14 +3718,14 @@ function scopeClass(
                 `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
                  VALUES (?, ?, ?, NULL)`,
                 e.id,
-                moduleId,
+                journalKey,
                 new Date().toISOString(),
               );
             });
             result.delivered += 1;
             lines.write({ ...unit, outcome: 'delivered' });
           } catch (err) {
-            deadLetter(e.id, moduleId, new Date().toISOString(), String(err));
+            deadLetter(e.id, journalKey, new Date().toISOString(), String(err));
             result.deadLettered += 1;
             lines.write({ ...unit, outcome: 'dead-lettered', error: err });
           }
@@ -3747,9 +3748,9 @@ function scopeClass(
           }
           // D-89: the member of a used contract the producer stamped this event as.
           for (const use of e.offered ? this.crossVertical.useHandlersFor(e.offered.contract, e.offered.event) : []) {
-            if (journaled(e.id, use.moduleId)) continue;
+            if (journaled(e.id, use.journalKey)) continue;
             ran = true;
-            await runHandler(use.moduleId, e, use.handler, null);
+            await runHandler(use.moduleId, e, use.handler, null, use.journalKey);
           }
           if (!ran) result.duplicates += 1;
         }

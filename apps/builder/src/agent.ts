@@ -1375,6 +1375,10 @@ export class BuilderAgent extends DurableObject<Env> {
 			return json(200, openChanges((await this.#registry()).projects, slug));
 		}
 		// A vertical's project repository (#2953): read, or named by the dashboard's CI setup.
+		if (url.pathname === '/internal/project-repository' && req.method === 'GET' && url.searchParams.get('list') === '1') {
+			const { projects } = await this.#registry();
+			return json(200, projects.map((p) => ({ slug: p.slug, status: repositoryStatus(p) })));
+		}
 		if (url.pathname === '/internal/project-repository') return this.#projectRepository(req, url);
 		const buildRead = req.method === 'GET' ? /^\/internal\/builds\/([^/]+)$/.exec(url.pathname) : null;
 		if (buildRead) {

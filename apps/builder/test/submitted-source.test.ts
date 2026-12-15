@@ -31,6 +31,26 @@ function agent(artifacts: unknown) {
 	return { builder: new BuilderAgent({ storage } as never, { ARTIFACTS: artifacts, Sandbox: {} } as never), kept };
 }
 
+it('reads repository metadata from the registry without opening a project or requesting access', async () => {
+	const { builder, kept } = agent({});
+	const registry = {
+		currentId: null,
+		projects: [
+			{ slug: 'acme/todo', id: 'one', repository: { kind: 'artifacts', remote: 'private', name: 'internal', branch: 'published' }, chats: [{ title: 'private' }] },
+			{ slug: 'acme/demo', id: 'two', repository: { kind: 'github', owner: 'acme', repo: 'demo', branch: 'main', directory: 'app' } },
+		],
+	};
+	kept.set('source-registry', registry);
+	const result = await builder.fetch(new Request('https://builder/internal/project-repository?list=1', {
+		headers: { 'x-substrat-tenant': TENANT },
+	}));
+	expect(await result.json()).toEqual([
+		{ slug: 'acme/todo', status: { state: 'artifacts', projectId: 'one', branch: 'published' } },
+		{ slug: 'acme/demo', status: { state: 'github', projectId: 'two', owner: 'acme', repo: 'demo', branch: 'main', directory: 'app' } },
+	]);
+	expect(registry.currentId).toBeNull();
+});
+
 /** An agent whose builds run to the end; `index` is called as a release's index is read. */
 function buildsToTheEnd(index: () => Promise<void>) {
 	const release: Record<string, string> = { 'index.json': JSON.stringify({ parts: ['origin', 'manifest'].map((name) => ({ name, bytes: 2, chunks: 1 })), dataLoss: null }) };

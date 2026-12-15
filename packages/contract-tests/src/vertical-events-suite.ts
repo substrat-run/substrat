@@ -996,6 +996,34 @@ export function verticalEventsContractSuite(
       expect((await board(t, c)).associations.map((r) => r.crm_id)).toEqual([during]);
     });
 
+    it('journals source and use handlers separately on delivery and redelivery, even after a source refusal', async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      const c = await install(t, BOARD_VERTICAL);
+      const stamped = (type: string, name: string, schemaVersion = 1) => {
+        const id = ulid();
+        return exportedEvent.parse({
+          id: ulid(), type, schemaVersion, occurredAt: new Date().toISOString(),
+          entity: { entityType: 'customer', entityId: id }, payload: { id, name }, hops: 1,
+          offered: { contract: ITEMS_CONTRACT, event: 'item-added' },
+        });
+      };
+      // The touch emits a link and the use inserts the association. The other two source imports
+      // fail independently (handler failure and version mismatch), but their uses still run.
+      const events = [
+        stamped('crm.customer-touched', 'Alpha'),
+        stamped('crm.customer-created', 'poison Beta'),
+        stamped('crm.customer-created', 'Gamma', 2),
+      ];
+      const next = events[2]!.id;
+      const batch = { source: { vertical: CRM_VERTICAL, scopeId: p }, after: null, next, events, withheld: [] };
+      expect(await fx.consumer.deliverToPeer(t, c, batch)).toMatchObject({ delivered: 4, deadLettered: 2, duplicates: 0, cursor: next });
+      expect(await fx.consumer.deliverToPeer(t, c, { ...batch, after: next })).toMatchObject({ delivered: 0, deadLettered: 0, duplicates: 3 });
+      const view = await board(t, c);
+      expect(view.associations).toHaveLength(3);
+      expect(view.outbox.filter((o) => o.type === 'board.association-linked')).toHaveLength(1);
+    });
+
     it('an event stamped as a member of a contract this app uses runs that use as this app, from an app it names nowhere (D-89)', async () => {
       const t = await newTenant();
       const c = await install(t, BOARD_VERTICAL);

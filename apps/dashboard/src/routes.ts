@@ -548,6 +548,11 @@ const deploymentBase = z.object({
 });
 
 export const deploymentRow = deploymentBase.extend({
+  // The plane may ship another repository kind before the dashboard (#2401).
+  repository: z.object({
+    state: z.string(), kind: z.string(), projectId: z.string().optional(), branch: z.string().optional(),
+    owner: z.string().optional(), repo: z.string().optional(), directory: z.string().optional(),
+  }),
   versionsTotal: z.number().int().nonnegative(),
   gitRepo: z.string().nullable(),
 });
@@ -2038,6 +2043,16 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1), hostname: z.string().min(1) }),
     output: z.object({ deleted: z.string() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/hostnames/{hostname}' },
+  },
+
+  // -- the team itself (#4599) ------------------------------------------------
+  // Any member may read it, as `/api/me` shows every member their teams: the CLI's sign-in
+  // reads it to print the segment the team's pages are addressed by (`/<slug>/apps/…`).
+  'dashboard/get-team': {
+    summary: "This team's id, name and the slug its dashboard pages are addressed by",
+    input: z.object({}),
+    output: z.object({ id: z.string(), name: z.string(), slug: z.string() }),
+    http: { method: 'GET', path: '/about' },
   },
 
   // -- members & invites (#2170) ----------------------------------------------

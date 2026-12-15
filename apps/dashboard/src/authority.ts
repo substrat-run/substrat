@@ -1146,12 +1146,12 @@ export class TenantNarrowedControlPlane {
   }
 
   /** Older planes ignore the projection and return ordinary registry rows. */
-  async deploymentSnapshots(): Promise<DeploymentSnapshot[] | null> {
+  async deploymentSnapshots(): Promise<Array<DeploymentSnapshot & { repository?: ProjectRepositoryStatus }> | null> {
     const rows: DeploymentSnapshot[] = [];
     let cursor: string | undefined;
     do {
       const page = await this.page<DeploymentSnapshot>(
-        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1`,
+        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1&repositories=1`,
         { limit: LIST_PAGE_MAX, cursor },
       );
       if (!('deployments' in page) || page.deployments !== true) return null;
@@ -1166,14 +1166,14 @@ export class TenantNarrowedControlPlane {
    * staff-wide over the service token, so filter to `ownerTenant === this.tenantId` here —
    * the dashboard's Deployments view shows a customer only their own pushed verticals.
    */
-  async listVerticals(): Promise<
-    Array<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>
+  async listVerticals(repositories = false): Promise<
+    Array<{ repository?: ProjectRepositoryStatus; slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>
   > {
     // `ownerTenant` asks the plane for this tenant's slice instead of the registry. The
     // filter below STAYS: it is the narrowing this seam answers for, and a plane that
     // predates the param (the two ship separately) ignores it and returns everything.
     const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; builtForScope?: ScopeId | null; entitlements?: string[] }>(
-      `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}`,
+      `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}${repositories ? '&repositories=1' : ''}`,
     );
     return all.filter((v) => v.ownerTenant === this.tenantId);
   }

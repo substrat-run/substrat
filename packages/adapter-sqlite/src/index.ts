@@ -6693,6 +6693,7 @@ export class SqliteScopeHost implements ScopeHost {
         e: PushedImport['events'][number],
         handler: ImportHandler,
         asPeer: CheckSubject | null,
+        journalKey = moduleId,
       ): Promise<void> => {
         const { hops: _hops, ...fact } = e;
         const event: ImportedEvent = structuredClone({ ...fact, source });
@@ -6717,13 +6718,13 @@ export class SqliteScopeHost implements ScopeHost {
               `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
                VALUES (?, ?, ?, NULL)`,
             )
-            .run(e.id, moduleId, new Date().toISOString());
+            .run(e.id, journalKey, new Date().toISOString());
           rt.db.exec('COMMIT');
           result.delivered += 1;
           lines.write({ ...unit, outcome: 'delivered' });
         } catch (err) {
           rt.db.exec('ROLLBACK');
-          deadLetter.run(e.id, moduleId, new Date().toISOString(), String(err));
+          deadLetter.run(e.id, journalKey, new Date().toISOString(), String(err));
           result.deadLettered += 1;
           lines.write({ ...unit, outcome: 'dead-lettered', error: err });
         }
@@ -6749,9 +6750,9 @@ export class SqliteScopeHost implements ScopeHost {
         }
         // D-89: the member of a used contract the producer stamped this event as.
         for (const use of e.offered ? this.crossVertical.useHandlersFor(e.offered.contract, e.offered.event) : []) {
-          if (journaled.get(e.id, use.moduleId)) continue;
+          if (journaled.get(e.id, use.journalKey)) continue;
           ran = true;
-          await runHandler(use.moduleId, e, use.handler, null);
+          await runHandler(use.moduleId, e, use.handler, null, use.journalKey);
         }
         if (!ran) result.duplicates += 1;
       }
@@ -13155,9 +13156,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
-      deploymentPage: async (actor, owner, cursor, limit) =>
+      deploymentPage: async (actor, owner, cursor, limit, repositories) =>
         deploymentPage(switchSqlOf(this.directory), owner, cursor, limit,
-          (method, params, count) => this.recordAccess(actor, method, {}, params, count)),
+          (method, params, count) => this.recordAccess(actor, method, {}, params, count), repositories),
       versionSummary: async (actor, verticalSlug) => {
         const summary = versionSummary(switchSqlOf(this.directory), verticalSlug);
         this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);

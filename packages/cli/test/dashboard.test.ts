@@ -2,8 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { dashboardUrlFor, readDashboard, teamRoute } from '../src/dashboard.js';
+import { describe, expect, it, vi } from 'vitest';
+import { dashboardTeams, dashboardUrlFor, readDashboard, teamRoute } from '../src/dashboard.js';
 
 const TEAM = '01HZZZZZZZZZZZZZZZZZZZZZZZ';
 
@@ -55,6 +55,37 @@ describe('substrat dashboard', () => {
       readDashboard({ dashboardUrl: 'https://app.substrat.net', bearerToken: 'tok', teamId: TEAM, path: 'apps', fetch: answer(200, '<!doctype html>', 'text/html') }),
     ).rejects.toThrow(/got HTML, not JSON/);
   });
+  it("prints each workspace's dashboard address from the team's own slug, and nothing for a team it cannot read (#4599)", async () => {
+    const OTHER = '01HYYYYYYYYYYYYYYYYYYYYYYY';
+    const fetch = (async (url: string | URL | Request) =>
+      String(url).includes(TEAM)
+        ? new Response(JSON.stringify({ id: TEAM, name: 'Acme', slug: 'acme-zzzzzz' }), { status: 200 })
+        : new Response('{"detail":"no such team"}', { status: 404 })) as typeof globalThis.fetch;
+    const teams = await dashboardTeams({ dashboardUrl: 'https://app.substrat.net/', bearerToken: 'tok', teamIds: [TEAM, OTHER], fetch });
+    expect([...teams]).toEqual([[TEAM, 'https://app.substrat.net/acme-zzzzzz'], [OTHER, null]]);
+  });
+});
+
+it('keeps other dashboard addresses when a response stalls after headers', async () => {
+  const other = '01HYYYYYYYYYYYYYYYYYYYYYYY';
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  try {
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      if (String(url).includes(TEAM)) return Response.json({ slug: 'acme' });
+      return new Response(new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(new Error('expired')));
+          queueMicrotask(() => deadline.abort());
+        },
+      }));
+    };
+    const teams = await dashboardTeams({ dashboardUrl: 'https://app.test', bearerToken: 'tok', teamIds: [TEAM, other], fetch });
+    expect(timeout).toHaveBeenCalledWith(3000);
+    expect([...teams]).toEqual([[TEAM, 'https://app.test/acme'], [other, null]]);
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 it('dashboard deployments --all-workspaces makes one account GET even with a default workspace', () => {

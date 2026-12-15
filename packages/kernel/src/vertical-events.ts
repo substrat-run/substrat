@@ -667,6 +667,8 @@ export interface RegisteredImport {
 
 /** D-89 (row 14 step 2): a handler for a contract member, taken through a use (`events.uses`). */
 export interface RegisteredUse {
+  /** A use and a source import in one module can both handle the same event. */
+  journalKey: string;
   moduleId: string;
   contract: string;
   event: string;
@@ -733,7 +735,9 @@ export class CrossVerticalRegistry {
     for (const [from, byType] of Object.entries(handlers ?? {})) {
       for (const [type, handler] of Object.entries(byType)) {
         if (usedKeys.has(`${from}\u0000${type}`)) {
-          uses.push({ moduleId: manifest.id, contract: from, event: type, handler });
+          // A module id cannot contain a colon. Keep the existing source-import keys intact.
+          const journalKey = `use:${JSON.stringify([manifest.id, from, type])}`;
+          uses.push({ moduleId: manifest.id, contract: from, event: type, handler, journalKey });
           continue;
         }
         const decl = declared.get(`${from}\u0000${type}`);
