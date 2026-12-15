@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
-import { EncryptJWT, jwtDecrypt } from 'jose';
+import { credentialInsert, masterBinding } from '../src/region-credentials.js';
+import { base64url, EncryptJWT, jwtDecrypt } from 'jose';
 import { fleetHealthKey, fleetConfigureKey, type Scope, fleetDirectory, fleetDirectoryKey, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import worker from '../src/worker.js';
@@ -33,7 +34,17 @@ async function registry() {
       db.prepare("INSERT INTO fleet_app_placements (tenant_id, vertical_slug, added_by) VALUES (?, 'todo', ?)").bind(tenant, actor),
     ]);
   }
-  return { db, actor, west, east, scope, secrets };
+  // West uses an envelope, east retains its legacy binding. Give west a
+  // different legacy value so accidental fallback fails authentication.
+  const random = () => base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
+  const westKey = random();
+  secrets[masterBinding] = JSON.stringify({ version: 1, key: random() });
+  await db.batch(await credentialInsert(db, secrets, {
+    id: 'west', endpoint: 'https://storage.example.test', bucket: 'west', bucketRegion: 'eu',
+    baseDomain: 'west.example.test', provider: 'test', zone: 'eu', nodes: [],
+    credentials: { keyId: random(), secret: random(), publicKey: random(), platformSecret: westKey },
+  }));
+  return { db, actor, west, east, scope, secrets, westKey };
 }
 
 it('refreshes both regions on the three-minute cron with one access summary and no individual reads', async () => {
@@ -73,7 +84,7 @@ it('publishes only placed apps to their own region, rechecking rebound names and
   });
   const read = async (id: string) => {
     const token = sent.get('https://control.' + id + '.example.test/internal/region-directory')!;
-    const key = await fleetDirectoryKey(id, secrets['REGION_' + id.toUpperCase() + '_PLATFORM_SECRET']!);
+    const key = await fleetDirectoryKey(id, id === 'west' ? fixture.westKey : secrets['REGION_' + id.toUpperCase() + '_PLATFORM_SECRET']!);
     return fleetDirectory.parse((await jwtDecrypt(token, key, { audience: id })).payload.directory).entries;
   };
   await publish();
@@ -107,7 +118,7 @@ it('encrypts configuration for the placed app only and never falls back when its
   const [url, init] = send.mock.calls[0]!;
   expect(url).toBe('https://control.west.example.test/internal/configure');
   expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
-  const key = await fleetConfigureKey('west', secrets.REGION_WEST_PLATFORM_SECRET!);
+  const key = await fleetConfigureKey('west', fixture.westKey);
   expect((await jwtDecrypt(String(init!.body), key, { audience: 'west' })).payload.config).toMatchObject({
     ...input, vertical: 'todo', deliveryId: expect.any(String),
   });

@@ -1,8 +1,9 @@
+import { credentialInsert, regionCredential } from './region-credentials.js';
 import { pollRegion } from './region-health.js';
 import { deployRegion } from './region-deploy.js';
 import { Hono } from 'hono';
 import {
-  fleetAppPlacement, fleetRegionRegistration,
+  fleetAppPlacement, fleetRegionSubmission,
   type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { refuse, refuseStatus } from './problem.js';
@@ -13,14 +14,16 @@ type Placement = FleetRegistry['placements'][number];
 async function registry(db: D1Database): Promise<FleetRegistry> {
   const [regions, nodes, placements] = await db.batch([
     db.prepare(`SELECT id, provider, zone, bucket, bucket_region AS bucketRegion, endpoint,
-      base_domain AS baseDomain, status, bucket_key_ref AS bucketKeyRef, platform_secret_ref AS platformSecretRef
+      base_domain AS baseDomain, status, bucket_key_ref AS bucketKeyRef, platform_secret_ref AS platformSecretRef,
+      EXISTS (SELECT 1 FROM fleet_region_credentials WHERE region_id = fleet_regions.id) AS encrypted
       FROM fleet_regions ORDER BY id`),
     db.prepare('SELECT region_id AS regionId, node_id AS nodeId FROM fleet_region_nodes ORDER BY node_id'),
     db.prepare(`SELECT tenant_id AS tenantId, vertical_slug AS vertical, region_id AS regionId
       FROM fleet_app_placements JOIN fleet_tenant_regions USING (tenant_id) ORDER BY tenant_id, vertical_slug`),
   ]) as [D1Result<Omit<Region, 'nodes'>>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement>];
   return {
-    regions: regions.results.map(r => ({
+    regions: regions.results.map(({ encrypted, ...r }) => ({
+      ...(encrypted ? { encrypted: true } : {}),
       ...r, nodes: nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId),
     })),
     placements: placements.results,
@@ -52,12 +55,14 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
   routes.get('/', async c => c.json(await registry(c.var.db)));
 
   routes.post('/', async c => {
-    const input = fleetRegionRegistration.safeParse(await c.req.json().catch(() => null));
+    const input = fleetRegionSubmission.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return refuse('validation_failed', 'Invalid region fields. Check ' +
       input.error.issues.map(i => i.path.join('.') || 'registration').join(', ') + '.');
     const { id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, nodes } = input.data;
     const prefix = 'REGION_' + id.toUpperCase().replaceAll('-', '_');
     const { db, actor } = c.var;
+    const inserts = await credentialInsert(db, bindings, input.data).catch(() => null);
+    if (!inserts) return refuseStatus(503, 'Regional credential encryption unavailable.');
     try {
       await db.batch([
         db.prepare(`INSERT INTO fleet_regions
@@ -65,6 +70,7 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
           id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, prefix + '_BUCKET_KEY', prefix + '_PLATFORM_SECRET', actor,
         ),
+        ...inserts,
         ...nodes.map(node => db.prepare('INSERT INTO fleet_region_nodes (region_id, node_id) VALUES (?, ?)').bind(id, node)),
       ]);
     } catch (error) {
@@ -79,13 +85,17 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
       FROM fleet_regions WHERE id = ?`).bind(c.req.param('id')).first<Pick<Region, 'id' | 'baseDomain' | 'platformSecretRef'>>();
     if (!region) return refuse('not_found', 'Unknown fleet region.');
     c.header('Cache-Control', 'no-store');
-    return c.json({ state: await pollRegion(region, bindings) });
+    const secret = await regionCredential(c.var.db, bindings, region.id, 'platform', region.platformSecretRef).catch(() => undefined);
+    return c.json({ state: await pollRegion(region, { [region.platformSecretRef]: secret }) });
   });
 
   routes.post('/:id/deploy', async c => {
     const region = (await registry(c.var.db)).regions.find(r => r.id === c.req.param('id'));
     if (!region) return refuse('not_found', 'Unknown fleet region.');
-    const response = await deployRegion(region, bindings, c.req.raw);
+    const key = await regionCredential(c.var.db, bindings, region.id, 'bucket', region.bucketKeyRef).catch(() => undefined);
+    const response = await deployRegion(region, {
+      PLATFORM_DRAIN_KICK: bindings.PLATFORM_DRAIN_KICK, [region.bucketKeyRef]: key,
+    }, c.req.raw);
     console.log(JSON.stringify({ operation: 'deployRegion', region: region.id, actor: c.var.actor, status: response.status }));
     return response;
   });

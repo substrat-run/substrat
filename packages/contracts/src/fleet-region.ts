@@ -18,10 +18,21 @@ export const fleetRegionRegistration = z.object({
 }).strict();
 export type FleetRegionRegistration = z.infer<typeof fleetRegionRegistration>;
 
+// Only the write request can contain credentials. Reads use FleetRegistry.
+export const fleetRegionCredentials = z.object({
+  keyId: z.string().min(1).max(256).regex(/^\S+$/),
+  secret: z.string().min(1).max(1024).regex(/^\S+$/),
+  publicKey: z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/),
+  fleetPrefix: z.string().max(255).regex(/^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*$/).optional(),
+  platformSecret: z.string().min(32).max(1024).regex(/^\S+$/),
+}).strict();
+export const fleetRegionSubmission = fleetRegionRegistration.extend({ credentials: fleetRegionCredentials.optional() });
+export type FleetRegionSubmission = z.infer<typeof fleetRegionSubmission>;
+
 export const fleetAppPlacement = z.object({ regionId: label, tenantId, scopeId, vertical: verticalSlug }).strict();
 export type FleetAppPlacement = z.infer<typeof fleetAppPlacement>;
 
 export interface FleetRegistry {
-  regions: (FleetRegionRegistration & { status: string; bucketKeyRef: string; platformSecretRef: string })[];
+  regions: (FleetRegionRegistration & { status: string; bucketKeyRef: string; platformSecretRef: string; encrypted?: boolean })[];
   placements: Omit<FleetAppPlacement, 'scopeId'>[];
 }

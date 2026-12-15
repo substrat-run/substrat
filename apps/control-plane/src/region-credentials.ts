@@ -1,0 +1,83 @@
+import { base64url } from 'jose';
+import { fleetRegionCredentials, type FleetRegionSubmission } from '@substrat-run/contracts';
+
+type Destination = Pick<FleetRegionSubmission, 'id' | 'endpoint' | 'bucket' | 'bucketRegion' | 'baseDomain'>;
+type Master = { version: number; key: string };
+type Envelope = Destination & { key_version: number; wrapped_key: string; ciphertext: string };
+
+export const masterBinding = 'fleet_region_credentials'.toUpperCase() + '_KEY';
+const encoder = new TextEncoder();
+const random = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+
+function masters(bindings: object) {
+  const ring: Master & { previous?: Master } = JSON.parse(Reflect.get(bindings, masterBinding));
+  const valid = (m: Master) => Number.isSafeInteger(m.version) && m.version > 0 &&
+    typeof m.key === 'string' && base64url.decode(m.key).length === 32;
+  if (!valid(ring) || (ring.previous !== undefined && (!valid(ring.previous) ||
+      ring.previous.version >= ring.version || ring.previous.key === ring.key))) throw new Error('Invalid regional key configuration');
+  return ring;
+}
+
+// A copied envelope cannot authorize a different region or redirected destination.
+function context(r: Destination, version?: number) {
+  return encoder.encode(JSON.stringify(['fleet-v1', r.id, r.endpoint, r.bucket, r.bucketRegion, r.baseDomain, version ?? 'payload']));
+}
+
+async function aes(bytes: Uint8Array) {
+  if (bytes.length !== 32) throw new Error('Invalid key size');
+  return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+async function seal(key: Uint8Array, data: Uint8Array, additionalData: Uint8Array) {
+  const iv = random(12);
+  const bytes = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, await aes(key), data);
+  return base64url.encode(iv) + '.' + base64url.encode(new Uint8Array(bytes));
+}
+
+async function open(key: Uint8Array, text: string, additionalData: Uint8Array) {
+  const [nonce, body, extra] = text.split('.');
+  if (!nonce || !body || extra !== undefined) throw new Error('Invalid envelope');
+  return new Uint8Array(await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: base64url.decode(nonce), additionalData }, await aes(key), base64url.decode(body)));
+}
+
+export async function credentialInsert(db: D1Database, bindings: object, input: FleetRegionSubmission) {
+  if (!input.credentials) return [];
+  const master = masters(bindings);
+  const dataKey = random(32);
+  const wrapped = await seal(base64url.decode(master.key), dataKey, context(input, master.version));
+  const body = await seal(dataKey, encoder.encode(JSON.stringify(input.credentials)), context(input));
+  return [db.prepare(`INSERT INTO fleet_region_credentials (region_id, key_version, wrapped_key, ciphertext)
+    VALUES (?, ?, ?, ?)`).bind(input.id, master.version, wrapped, body)];
+}
+
+// Only an absent row permits legacy bindings. Never propagate JSON, crypto or database errors.
+export async function regionCredential(db: D1Database, bindings: object, id: string, kind: 'platform' | 'bucket', ref: string) {
+  try {
+    const row = await db.prepare(`SELECT id, endpoint, bucket, bucket_region AS bucketRegion, base_domain AS baseDomain,
+      key_version, wrapped_key, ciphertext FROM fleet_region_credentials
+      JOIN fleet_regions ON id = region_id WHERE region_id = ?`).bind(id).first<Envelope>();
+    if (!row) {
+      const legacy = Reflect.get(bindings, ref);
+      return typeof legacy === 'string' ? legacy : undefined;
+    }
+    const current = masters(bindings);
+    const master = row.key_version === current.version ? current : current.previous;
+    if (!master || master.version !== row.key_version) throw new Error();
+    const dataKey = await open(base64url.decode(master.key), row.wrapped_key, context(row, master.version));
+    const plaintext = await open(dataKey, row.ciphertext, context(row));
+    const { platformSecret, ...auth } = fleetRegionCredentials.parse(JSON.parse(new TextDecoder().decode(plaintext)));
+    if (master.version !== current.version) {
+      // The scheduled publication visits every region. Rewrap only after authenticating
+      // the entire record, without overwriting a concurrent rotation.
+      const wrapped = await seal(base64url.decode(current.key), dataKey, context(row, current.version));
+      await db.prepare(`UPDATE fleet_region_credentials SET key_version = ?, wrapped_key = ?
+        WHERE region_id = ? AND key_version = ? AND wrapped_key = ?`)
+        .bind(current.version, wrapped, id, master.version, row.wrapped_key).run();
+    }
+    return kind === 'platform' ? platformSecret :
+      JSON.stringify({ ...auth, endpoint: row.endpoint, bucket: row.bucket, bucketRegion: row.bucketRegion });
+  } catch {
+    throw new Error('Regional credentials unavailable');
+  }
+}

@@ -1,3 +1,4 @@
+import { regionCredential } from './region-credentials.js';
 import { EncryptJWT } from 'jose';
 import {
   FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_PATH, fleetDirectoryKey,
@@ -76,9 +77,9 @@ export async function publishRegionDirectories(
   const regions = await db.prepare(`SELECT id, base_domain AS baseDomain, platform_secret_ref AS platformSecretRef
     FROM fleet_regions`).all<Destination>();
   for (const { id, baseDomain, platformSecretRef } of regions.results) {
-    const secret = Reflect.get(bindings, platformSecretRef);
-    if (!secret) continue; // Registration can precede provisioning.
     try {
+      const secret = await regionCredential(db, bindings, id, 'platform', platformSecretRef);
+      if (!secret) continue; // Registration can precede provisioning.
       const directory = await snapshot(db, admin, actor, id);
       const body = await new EncryptJWT({ directory })
         .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })

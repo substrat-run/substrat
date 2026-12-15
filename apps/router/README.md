@@ -91,7 +91,7 @@ Rate counters live in memory and reset on eviction.
 Set `REGION_ID` to the registered fleet ID and provide `REGION_PLATFORM_SECRET`
 through the environment (a local `.dev.vars` for development). Use a distinct
 random secret of at least 32 characters per region. Its counterpart in the
-control plane is the platform secret reference shown in Fleet → Regions.
+control plane is entered once in Fleet → Regions or supplied by a legacy binding.
 Route `control.<base-domain>` to this router. A partial configuration fails closed.
 
 The control plane pushes a complete encrypted snapshot every three minutes to
