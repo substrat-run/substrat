@@ -43,7 +43,7 @@ const launch = (runId: string, passDeadlineMs = 3_600_000) => ({
   placement: { runtime: 'node24-ffmpeg', instance: 'standard-1', passDeadlineMs },
 });
 
-function box(opts: { startThrows?: Error } = {}) {
+function box(opts: { startThrows?: Error; timeoutRequest?: Promise<void> } = {}) {
   const data = new Map<string, unknown>();
   const state = { alarm: null as number | null, keepFor: null as number | null, monitors: [] as { resolve(): void; reject(err: unknown): void }[] };
   const container = {
@@ -55,6 +55,7 @@ function box(opts: { startThrows?: Error } = {}) {
     },
     setInactivityTimeout: async (ms: number) => {
       state.keepFor = ms;
+      return opts.timeoutRequest;
     },
     monitor: () => new Promise<void>((resolve, reject) => state.monitors.push({ resolve, reject })),
     destroy: async () => {
@@ -122,6 +123,23 @@ describe('the pass box watches its container start (#3995)', () => {
     live.state.monitors[0]!.resolve();
     await settled();
     expect(failed).toEqual([{ runId: 'r3', error: 'the container stopped before its pass ended' }]);
+  });
+
+  it('keeps the full deadline when the door is reached during the inactivity timeout request', async () => {
+    let finish!: () => void;
+    const timeoutRequest = new Promise<void>((resolve) => { finish = resolve; });
+    const { passBox, state, startedAt } = box({ timeoutRequest });
+    const starting = passBox.start(launch('fast'));
+    await settled();
+    expect(state.keepFor).not.toBeNull();
+    const monitors = state.monitors.length;
+    const startupAlarm = state.alarm;
+    await passBox.reached(ticket('fast'));
+    finish();
+    await starting;
+    expect(state.alarm).toBe(startedAt() + 3_600_000);
+    expect(startupAlarm).toBe(startedAt() + 120_000);
+    expect(monitors).toBe(1);
   });
 
   it("never reads an earlier container's exit, or one after the pass ended, as the pass's failure", async () => {

@@ -280,7 +280,6 @@ export class SubstratPassBox extends DurableObject {
       await this.ctx.storage.deleteAll();
       throw new Error(`the container could not start (runtime '${runtime}', instance '${instance}', image '${image}'): ${messageOf(err)}`);
     }
-    await c.setInactivityTimeout(keepContainerFor(launch.placement));
     // #3995: a container that cannot start says so only here, and only some time later. The
     // window's alarm covers a box evicted before it does.
     c.monitor()
@@ -289,7 +288,11 @@ export class SubstratPassBox extends DurableObject {
         (err: unknown) => this.stopped(started.id, err),
       )
       .catch((err: unknown) => console.error(JSON.stringify({ substrat: 'container-pass', runId: launch.ticket.runId, stopped: String(err) })));
-    await this.ctx.storage.setAlarm(started.at + Math.min(START_WINDOW_MS, launch.placement.passDeadlineMs));
+    // Arm before yielding: reached() can extend the alarm while the timeout request is pending.
+    await Promise.all([
+      this.ctx.storage.setAlarm(started.at + Math.min(START_WINDOW_MS, launch.placement.passDeadlineMs)),
+      c.setInactivityTimeout(keepContainerFor(launch.placement)),
+    ]);
   }
 
   /** The container reached its door (`GET /bundle`): it started, and the pass's deadline now holds. */
