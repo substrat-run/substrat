@@ -1,5 +1,12 @@
 # @substrat-run/elements
 
+## 0.11.24
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
 ## 0.11.23
 
 ### Patch Changes

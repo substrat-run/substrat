@@ -1,5 +1,12 @@
 # @substrat-run/console-data
 
+## 0.1.110
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
 ## 0.1.109
 
 ### Patch Changes

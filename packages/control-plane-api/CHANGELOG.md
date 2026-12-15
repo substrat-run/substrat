@@ -1,5 +1,17 @@
 # @substrat-run/control-plane-api
 
+## 0.267.0
+
+### Minor Changes
+
+- fca8335: Allow staff to register regional credentials once in the console and store them encrypted in the control plane.
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/kernel@0.267.0
+
 ## 0.266.0
 
 ### Minor Changes

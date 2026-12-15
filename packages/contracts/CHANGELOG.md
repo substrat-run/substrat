@@ -1,5 +1,11 @@
 # @substrat-run/contracts
 
+## 0.261.0
+
+### Minor Changes
+
+- fca8335: Allow staff to register regional credentials once in the console and store them encrypted in the control plane.
+
 ## 0.260.0
 
 ### Minor Changes

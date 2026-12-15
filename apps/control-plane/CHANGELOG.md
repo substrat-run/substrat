@@ -1,5 +1,17 @@
 # @substrat-run/control-plane
 
+## 0.22.5
+
+### Patch Changes
+
+- fca8335: Allow staff to register regional credentials once in the console and store them encrypted in the control plane.
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/control-plane-api@0.267.0
+  - @substrat-run/adapter-cloudflare@0.267.0
+  - @substrat-run/kernel@0.267.0
+  - @substrat-run/vertical-host@0.267.0
+
 ## 0.22.4
 
 ### Patch Changes

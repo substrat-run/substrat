@@ -1,5 +1,21 @@
 # @substrat-run/builder
 
+## 0.19.5
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/control-plane-api@0.267.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/adapter-cloudflare@0.267.0
+  - @substrat-run/builder-workspace@0.14.42
+  - @substrat-run/cli@0.94.1
+  - @substrat-run/kernel@0.267.0
+  - @substrat-run/model-providers@0.6.46
+  - @substrat-run/builder-generator@0.12.78
+
 ## 0.19.4
 
 ### Patch Changes

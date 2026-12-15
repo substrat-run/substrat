@@ -1,5 +1,13 @@
 # @substrat-run/router
 
+## 0.10.7
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/adapter-cloudflare@0.267.0
+
 ## 0.10.6
 
 ### Patch Changes

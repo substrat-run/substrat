@@ -1,5 +1,12 @@
 # @substrat-run/vertical-egress
 
+## 0.2.125
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
 ## 0.2.124
 
 ### Patch Changes
