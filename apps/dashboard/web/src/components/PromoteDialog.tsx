@@ -108,12 +108,16 @@ export function PromoteDialog({
         {checkpoint.copyFailed && (
           <Section title="The safety copy failed">
             <div style={muted}>{checkpoint.copyFailed.summary}</div>
-            <Checkbox
-              label="Release it without a copy"
-              description="The data is changed with no copy of it from before this version. To try the copy again instead, cancel and promote again."
-              checked={withoutCopyTicked}
-              onChange={setWithoutCopyTicked}
-            />
+            {left.copyFailed ? (
+              <Checkbox
+                label="Release it without a copy"
+                description="The data is changed with no copy of it from before this version. To try the copy again instead, cancel and promote again."
+                checked={withoutCopyTicked}
+                onChange={setWithoutCopyTicked}
+              />
+            ) : (
+              <Acknowledged>You agreed to release without a copy.</Acknowledged>
+            )}
           </Section>
         )}
       </div>
@@ -133,8 +137,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Acknowledged() {
-  return <div style={{ fontSize: 12.5, color: 'var(--status-success-fg)' }}>Acknowledged.</div>;
+function Acknowledged({ children = 'Acknowledged.' }: { children?: ReactNode }) {
+  return <div style={{ fontSize: 12.5, color: 'var(--status-success-fg)' }}>{children}</div>;
 }
 
 const UNVERIFIABLE: Record<Unverifiable, (serving: string | null, incoming: string) => string> = {

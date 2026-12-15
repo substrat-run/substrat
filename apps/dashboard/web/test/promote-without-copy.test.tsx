@@ -37,3 +37,30 @@ it('a release whose safety copy failed says why, and goes on only with its own b
   await act(async () => button('Promote')!.click());
   expect(onAnswer).toHaveBeenCalledWith({ withoutCopy: true });
 });
+
+it('shows the accepted copy waiver when a later prompt asks about an export break', async () => {
+  const onAnswer = vi.fn();
+  await act(async () =>
+    root.render(
+      <PromoteDialog
+        slug="acme/helpdesk"
+        servingLabel="0.2.0"
+        incomingLabel="0.3.0"
+        checkpoint={{
+          permission: null,
+          migration: null,
+          copyFailed: { summary: 'The safety copy failed.' },
+          acknowledged: { withoutCopy: true },
+          exportBreak: { kind: 'server-reported', summary: 'An installed app imports a dropped event.' },
+        }}
+        onAnswer={onAnswer}
+      />,
+    ),
+  );
+  expect(document.body.textContent).toContain('You agreed to release without a copy.');
+  expect(document.querySelectorAll('wa-checkbox')).toHaveLength(1);
+  expect(disabled(button('Promote')!)).toBe(true);
+  await act(async () => check(document.querySelector('wa-checkbox')!, true));
+  await act(async () => button('Promote')!.click());
+  expect(onAnswer).toHaveBeenCalledWith({ exportBreak: true });
+});
