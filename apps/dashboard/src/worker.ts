@@ -41,7 +41,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { VERTICAL, MODULES, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -801,6 +801,25 @@ function publishedTeamsFor(env: Env, userId: string): PublishedTeams | undefined
 export class BillingNotices extends WorkerEntrypoint<Env> {
   async notify(notice: unknown): Promise<{ sent: number; owners: number }> {
     return sendServingNotice({ host: hostFor(this.env), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
+  }
+}
+
+// Private service binding. The builder supplies its verified OIDC subject, never a browser principal.
+export class StudioAccess extends WorkerEntrypoint<Env> {
+  async allowed(team: string, subject: string): Promise<boolean> {
+    const host = hostFor(this.env);
+    const id = tenantId.parse(team);
+    const identity = await host.admin.resolveIdentity(id, PROVIDER, subject);
+    if (!identity) return false;
+    const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
+    if (!scope) return false;
+    try {
+      await assertMayManageApps(host, { tenantId: id, scopeId: scope.id, principal: identity.principal });
+      return true;
+    } catch (error) {
+      if (errorCodeOf(error) === 'permission_denied') return false;
+      throw error;
+    }
   }
 }
 

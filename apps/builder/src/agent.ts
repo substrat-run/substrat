@@ -19,6 +19,7 @@
  * SLOT, released from the saved revision by the worker's /api/preview (#2895,
  * studio-preview.ts), so nothing in the sandbox has to run or be exposed.
  */
+import { watchTurnAccess, type StudioAccessEnv } from './studio-access.js';
 import { DurableObject } from 'cloudflare:workers';
 import { getSandbox, type Sandbox } from '@cloudflare/sandbox';
 import {
@@ -111,7 +112,7 @@ const PROJECTS = 'projects';
 /** How long one check-run report waits on the control plane, which waits on GitHub. */
 const CHECK_RUN_SEND_TIMEOUT_MS = 20_000;
 
-interface Env extends ProviderSecrets {
+interface Env extends ProviderSecrets, StudioAccessEnv {
 	Sandbox: DurableObjectNamespace<Sandbox>;
 	ARTIFACTS: Artifacts;
 	CONTROL_PLANE_SVC: Fetcher;
@@ -965,6 +966,13 @@ export class BuilderAgent extends DurableObject<Env> {
 
 		const { readable, writable } = new TransformStream<Uint8Array>();
 		const writer = writable.getWriter();
+		const running = this.#abort;
+		const stopWatching = req.headers.has(BUILT_FOR_SCOPE_HEADER) || req.headers.get('x-substrat-studio-staff') === '1'
+			? undefined
+			: watchTurnAccess(this.env, this.#tenant, actor ?? '', () => {
+				running.abort();
+				void writer.abort().catch(() => undefined);
+			});
 		const enc = new TextEncoder();
 		const emit = (e: BuildEvent): void => {
 			record?.event(e);
@@ -1177,6 +1185,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				outcome = { kind: 'error' };
 				emit({ type: 'error', message: turnFailure(err), fatal: true });
 			} finally {
+				stopWatching?.();
 				clearInterval(heartbeat);
 				if (record) {
 					await record.finish(outcome);

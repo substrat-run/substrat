@@ -1,0 +1,93 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { watchTurnAccess } from '../src/studio-access.js';
+import app from '../src/worker.js';
+
+vi.mock('cloudflare:workers', () => ({
+	DurableObject: class {}, WorkerEntrypoint: class {}, RpcTarget: class {}, env: {},
+}));
+vi.mock('@cloudflare/sandbox', () => ({ Sandbox: class {}, getSandbox: vi.fn() }));
+vi.mock('@substrat-run/oidc-rp', async (original) => ({
+	...await original<typeof import('@substrat-run/oidc-rp')>(),
+	mountOidcRoutes: () => undefined,
+	verifySession: async () => ({ id: 'login' }),
+}));
+const staff = vi.hoisted(() => ({ value: false }));
+vi.mock('../src/staff.js', () => ({ staffAccessOf: async () => ({ staff: staff.value }) }));
+vi.mock('../src/teams.js', () => ({ teamsFor: async () => [{ id: 'team', slug: 'acme' }, { id: 'other', slug: 'other' }] }));
+
+const allowed = vi.fn(async (_team: string, _subject: string) => false);
+const dispatch = vi.fn(async (request: Request) => new Response(request.headers.get('x-substrat-studio-staff')));
+const env = {
+	STUDIO_ACCESS: { allowed },
+	BUILDER_AGENT: { idFromName: vi.fn(), get: () => ({ fetch: dispatch }) },
+};
+const send = (method: string, path: string) => app.request('/api/' + path, {
+	method, headers: { 'x-substrat-tenant': 'team', 'x-substrat-actor': 'someone-else', 'x-substrat-studio-staff': '1' },
+}, env);
+afterEach(() => {
+	staff.value = false;
+	allowed.mockReset();
+	dispatch.mockClear();
+	vi.useRealTimers();
+});
+
+it.each([
+	'GET me', 'GET session', 'GET project-source', 'GET record', 'GET history', 'GET snapshot',
+	'GET projects', 'POST projects', 'POST projects/select', 'POST projects/remove', 'PUT project',
+	'GET files', 'GET file', 'PUT file', 'GET chats', 'POST chats', 'POST chats/select',
+	'POST chats/remove', 'POST chats/merge', 'POST turn', 'POST abort', 'POST gates',
+	'GET preview', 'POST preview', 'GET preview/personas', 'POST preview/sign-in', 'GET preview/data',
+	'POST preview/data', 'POST preview/data/follow/run', 'POST preview/follow/run', 'POST release', 'GET verticals', 'GET providers', 'GET models', 'POST model',
+])('refuses a viewer before dispatch on %s', async (route) => {
+	const [method, path] = route.split(' ');
+	const response = await send(method!, path!);
+	expect(response.status).toBe(403);
+	expect(await response.text()).toContain('manage apps');
+	expect(allowed).toHaveBeenCalledWith('team', 'login');
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
+it('checks again on the same session and fails closed on a lost binding', async () => {
+	allowed.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('offline'));
+	expect(await (await send('POST', 'projects/select')).text()).toBe('0');
+	expect((await send('GET', 'files')).status).toBe(403);
+	expect((await send('GET', 'chats')).status).toBe(403);
+	expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it('retains the existing staff path for a team membership', async () => {
+	staff.value = true;
+	expect(await (await send('GET', 'files')).text()).toBe('1');
+	expect(allowed).not.toHaveBeenCalled();
+});
+
+it('stops a running turn when permission disappears and releases the timer', async () => {
+	vi.useFakeTimers();
+	allowed.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+	const revoke = vi.fn();
+	watchTurnAccess(env, 'team', 'login', revoke);
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(revoke).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(10000);
+	expect(revoke).toHaveBeenCalledTimes(1);
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+it('shows only teams where this login can manage apps', async () => {
+	allowed.mockImplementation(async (team: string) => team === 'other');
+	expect(await (await send('GET', 'me')).json()).toMatchObject({ teams: [{ id: 'other', slug: 'other' }] });
+	expect((await send('GET', 'session')).status).toBe(403);
+});
+
+it('does not revoke a finished turn when a slow check comes back', async () => {
+	vi.useFakeTimers();
+	let finish!: (ok: boolean) => void;
+	allowed.mockImplementation(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+	const revoke = vi.fn();
+	const stop = watchTurnAccess(env, 'team', 'login', revoke);
+	await vi.advanceTimersByTimeAsync(5000);
+	stop();
+	finish(false);
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(revoke).not.toHaveBeenCalled();
+});
