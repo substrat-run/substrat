@@ -131,6 +131,12 @@ export async function listDeploymentsFromCp(
   cp: TenantNarrowedControlPlane,
   history: string = '1',
 ): Promise<DeploymentRow[]> {
+  if (history === '1') {
+    const snapshots = await cp.deploymentSnapshots();
+    if (snapshots) return snapshots.map((v) => ({
+      ...shape(v, v.versions, v.channels), versionsTotal: v.versionsTotal, gitRepo: v.gitRepo,
+    }));
+  }
   const owned = await cp.listVerticals();
   return Promise.all(owned.map(async (v) => {
     if (history === 'all') {

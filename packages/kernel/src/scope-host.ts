@@ -2671,6 +2671,8 @@ export interface HostAdmin {
    * declared as another driver (#2286): see `verticalScopeStores`.
    */
   publishVersion(actor: PlatformActorId, input: StoredVersionInput): Promise<void>;
+  /** Bounded owned deployments. Null asks the caller to use the individual reads. */
+  deploymentPage?(actor: PlatformActorId, owner: TenantId, cursor: string, limit: number): Promise<import('./deployment-page.js').DeploymentPage | null>;
   /** Count and newest recorded repository across all pushes, independent of the page. */
   versionSummary(actor: PlatformActorId, verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   /** Ordered by id (ULID = publish order), `asc` unless `page.order` says otherwise. */
