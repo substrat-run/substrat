@@ -1124,6 +1124,7 @@ import {
   JOB_STEPS_DROP_SQL,
   type JobLedgerRow,
   PROCESS_NO_STARTER_NOTE,
+  processStarterSubject,
   processStepRefusal,
   assertProcessApproval,
   assertProcessUnchanged,
@@ -1591,6 +1592,12 @@ interface ScopeRuntime {
    * when its caller did not ask (`onProcessStarted`) — set and cleared beside `logTally`.
    */
   jobsStarted: { job: string; runId: string }[] | null;
+  /**
+   * D-90, the kernel's `process.ts` rule 12: the `invoke` now running is a queued peer call
+   * (`InvokeOptions.queued`), on which the calling app may start a process — set and cleared beside
+   * `jobsStarted`.
+   */
+  queued: boolean;
 }
 
 /** One `_substrat_attachments` row (#473), as SELECTed. */
@@ -8352,6 +8359,26 @@ export class SqliteScopeHost implements ScopeHost {
               ),
           }
         : {}),
+      // Rule 12 of the kernel's `process.ts`: the app that started a process by a queued call reads
+      // its own run through its peer door, as the instance that started it. Never a person question.
+      ...(authority.kind === 'vertical-peer' && authority.caller.asks === undefined && processPass === undefined
+        ? {
+            runStatus: (runId: string) => {
+              const subject: CheckSubject = { kind: 'vertical', id: authority.caller.vertical, scope: authority.caller.scope };
+              return rt.actor.enqueue(() =>
+                processRunStatusFor(
+                  {
+                    sql: spineSql(rt.db),
+                    jobs: this.declaredJobs,
+                    subject,
+                    check: (permission, entity) => this.checker.check(subject, permission, { tenantId, scopeId }, entity),
+                  },
+                  runId,
+                ),
+              );
+            },
+          }
+        : {}),
       ...(authority.kind === 'principal' && !purge && processPass === undefined
         ? {
             readTogether: (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions) =>
@@ -8488,7 +8515,7 @@ export class SqliteScopeHost implements ScopeHost {
         // D-90: the process runs this call starts, reported only once it commits — and recorded
         // with a keyed call's result, so its replay reports the same runs.
         const jobsStarted: { job: string; runId: string }[] | null =
-          invokeOptions?.onProcessStarted || idempotencyKey !== undefined ? [] : null;
+          invokeOptions?.queued || invokeOptions?.onProcessStarted || idempotencyKey !== undefined ? [] : null;
         const invoked = await rt.actor.enqueue(async () => {
           // #1237: the invocation this call belongs to, for the duration of it. Set
           // INSIDE the actor task — the actor serializes invoke and dispatch alike, so
@@ -8501,6 +8528,7 @@ export class SqliteScopeHost implements ScopeHost {
           // #2762: counted for the same span, for the same reason.
           rt.logTally = logTally;
           rt.jobsStarted = jobsStarted;
+          rt.queued = invokeOptions?.queued === true;
           // #2358: this call's trace, when `substrat dev` has installed a sink; undefined otherwise.
           const trace = invocationTrace(rt.invocationId);
           // #1672: the secrets this invocation mints — withheld from its idempotency recording,
@@ -8689,6 +8717,10 @@ export class SqliteScopeHost implements ScopeHost {
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
             heldWatch?.assertUnchanged();
+            // The queued reply can follow only one run. Check before commit, after savepoint rollbacks.
+            if (rt.queued && jobsStarted?.some((run) => run.runId !== jobsStarted[0]?.runId)) {
+              throw substratError('conflict', 'a queued peer call can start only one process', { reason: 'multiple_queued_processes' });
+            }
             if (unchanged !== undefined) assertDelegatedRead(operation, survivingChanges(spineSql(rt.db), answers) - unchanged);
             // #119: the purge gate's AUTHORITATIVE read. Lifecycle, primacy and tenant live in the
             // directory, which this transaction does not cover and whose writers (a suspend, a
@@ -8806,6 +8838,7 @@ export class SqliteScopeHost implements ScopeHost {
             rt.traceId = null;
             rt.logTally = null;
             rt.jobsStarted = null;
+            rt.queued = false;
           }
         }).finally(() => invokeOptions?.onLogLines?.(logTally.logLines));
         if (signals.platformRequests > 0) options?.onPlatformRequests?.(signals.platformRequests, scopeId);
@@ -9536,6 +9569,17 @@ export class SqliteScopeHost implements ScopeHost {
    */
   private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    const starter = processStarterSubject(run.started_by);
+    if (as === undefined && starter.kind === 'vertical') {
+      // The kernel's `process.ts` rule 12: a process another app started by a queued call runs
+      // through that app's peer door, so its admission (declared, switched on, the operation
+      // allowed) is asked on every step's invoke, as on every call the app makes.
+      const rt = await this.openActiveScope(tenantId, scopeId);
+      return this.buildStub(
+        tenantId, scopeId, rt, { kind: 'vertical-peer', caller: { vertical: starter.id, scope: starter.scope } },
+        undefined, undefined, false, null, undefined, { runId: run.id, owner: run.lease_owner, approval },
+      );
+    }
     const row = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as { status: string } | undefined;
     // The person door's gates, then the same stub it builds, with the pass on it.
     const person = as ?? (run.started_by as PrincipalId);
@@ -9588,8 +9632,8 @@ export class SqliteScopeHost implements ScopeHost {
       const note = await processStepRefusal(
         fresh ? { ...run, hold_terms: fresh.hold_terms } : run,
         this.clock(),
-        async (principal) => startKey !== undefined &&
-          (await this.checker.check(asPrincipal(principal as PrincipalId), startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId })).allowed,
+        async (starter) => startKey !== undefined &&
+          (await this.checker.check(starter, startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId })).allowed,
         resume,
       );
       if (note !== null || run.started_under == null) return note;
@@ -18563,6 +18607,8 @@ export class SqliteScopeHost implements ScopeHost {
         traceId: rt.traceId,
         // D-90: noted for the call's `onProcessStarted`, when it asked.
         onProcessStarted: (started) => rt.jobsStarted?.push(started),
+        // D-90, rule 12: a queued peer call may start a process as the calling app.
+        queued: rt.queued,
       }),
       attachments: createAttachmentVerbs({
         sql: spineSql(rt.db),
@@ -19248,6 +19294,7 @@ export class SqliteScopeHost implements ScopeHost {
       logTally: null,
       rowTally: null,
       jobsStarted: null,
+      queued: false,
     };
     if (this.readSignals) this.watchScope(created);
     this.scopes.set(key, created);

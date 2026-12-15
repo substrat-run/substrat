@@ -492,6 +492,34 @@ describe('substrat promote — the acknowledgement answers the review it printed
 describe('substrat promote — a safety copy that failed (K-79)', () => {
   const REFUSED = 'nothing was changed: the safety copy of install s1 could not be taken (the copy holds no tables). Try again';
 
+  it('prints a waiver bound to an empty channel on a first release', async () => {
+    const digest = 'a'.repeat(64);
+    const seen = plane({ serving: null, refusal: REFUSED, reason: 'pre_promote_copy_failed', migrations: null, review: { base: null, digest } });
+    expect(await refusalOf()).toContain(`--review -:${digest} --without-copy`);
+    expect(seen.at(-1)).toMatch(/\/migrations$/);
+  });
+
+  it('drops unbound acknowledgements when prod moves between the failed copy and the review read', async () => {
+    const digest = 'b'.repeat(64);
+    const acknowledge = { migrationChange: true, permissionChange: true, exportBreak: true, entitlementChange: true };
+    const bodies: unknown[] = [];
+    const state = {
+      serving: 'v4', refusal: REFUSED, reason: 'pre_promote_copy_failed', migrations: diff(),
+      review: { base: 'v5', digest }, bodies,
+    };
+    const seen = plane(state);
+    const request = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const response = await request(input, init);
+      if (init?.method === 'POST') state.serving = 'v5';
+      return response;
+    };
+    const result = promote({ controlPlaneUrl: 'http://cp/api', header: {}, slug: 'desk', channel: 'prod', versionId: 'v4', acknowledge });
+    await expect(result).rejects.toThrow(`substrat promote desk --version v4 --review v5:${digest} --without-copy`);
+    expect(bodies).toEqual([{ versionId: 'v4', acknowledge }]);
+    expect(seen.at(-1)).toContain('/versions/v4/migrations?base=v5');
+  });
+
   it('prints why, and the same promote without the copy; no diff is read, since none is in question', async () => {
     const bodies: unknown[] = [];
     const seen = plane({ refusal: REFUSED, migrations: diff(), reason: 'pre_promote_copy_failed', bodies });

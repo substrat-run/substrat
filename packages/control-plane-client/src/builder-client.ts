@@ -170,9 +170,9 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   getVersionMigrations<M>(
     slug: string,
     versionId: string,
-    base: string,
+    base: string | null,
   ): Promise<{ migrations: M | null; review?: PromoteReviewBinding }> {
-    return this.read(`/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations?base=${seg(base)}`);
+    return this.read(`/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations${base === null ? '' : `?base=${seg(base)}`}`);
   }
 
   /**
