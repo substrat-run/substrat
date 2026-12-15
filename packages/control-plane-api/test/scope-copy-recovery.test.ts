@@ -363,9 +363,9 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
   // backout. It is eligible, and the sweep wipes it under the same fence as a carry's source:
   // a copy that took a write since the export is kept for staff, never deleted. A move that
   // fails keeps its source. Rollback is an explicit snapshot taken before the move.
-  const install = async () => {
+  const install = async (forkedFrom?: ScopeId) => {
     const sid = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+    await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug, ...(forkedFrom ? { forkedFrom, kind: 'archive' } : {}) });
     await host.admin.activateScope(staff, t, sid);
     await host.admin.bindScopeVersion(staff, t, sid, versions.v1);
     // A legacy install: routed by its version's own script, not born on the serving one.
@@ -817,7 +817,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     const backupsOf = async (sid: ScopeId) =>
       (await backed().request(`/tenants/${t}/scopes/${sid}/backups`, { headers: asStaff })).json();
     const statusOf = async (sid: ScopeId) => (await host.admin.getScopeRecord(staff, t, sid))!.status;
-    const bucket = fakeBucket().bucket;
+    const { bucket, objects } = fakeBucket();
     const backed = () => createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -845,6 +845,77 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
 
       expect((await reapScope(sid, false)).status).toBe(200);
       expect(await statusOf(sid)).toBe('reaped');
+    });
+
+    const confirmed = async (sid: ScopeId, action: 'reap' | 'retire') => {
+      const row = (await host.admin.getScopeRecord(staff, t, sid))!;
+      return backed().request(`/tenants/${t}/scopes/${sid}/retirement`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ action, family: [
+          { id: sid, status: row.status, lifecycleRevision: row.lifecycleRevision, addresses: [] },
+        ] }),
+      });
+    };
+
+    for (const kind of ['primary', 'emergency', 'fork', 'live', 'fenced'] as const) {
+      it(`finishes a confirmed ${kind} wipe after the directory failed, only with the verified bytes`, async () => {
+        const sid = await install(kind === 'fork' ? await install() : undefined);
+        const ref = refOf.get(versions.v1)!;
+        const action = kind === 'fork' || kind === 'live' ? 'retire' : 'reap';
+        if (action === 'reap') await host.admin.archiveScope(staff, t, sid, kind === 'emergency' ? { backupError: 'failed' } : undefined);
+        wipedAs.set(ref, shell());
+        const finish = kind === 'fork' ? vi.spyOn(host, 'deleteSnapshot') : vi.spyOn(host.admin, 'reapScope');
+        finish.mockRejectedValueOnce(new Error('directory unavailable'));
+        try {
+          const first = await confirmed(sid, action);
+          expect(first.status, await first.clone().text()).toBe(500);
+          expect(storeOf(ref, sid).tables).toEqual(shell());
+          const [taken] = (await backupsOf(sid)) as Array<{ capturedAt: string }>;
+          if (kind === 'fenced') await host.admin.markScopeStoresFenced(staff, t, sid);
+          const page = [...objects.values()].find((o) => o.key.startsWith(`scopes/${t}/${sid}/${taken!.capturedAt}/`))!;
+          const before = page.body;
+          page.body = JSON.stringify({ kind: 'page', tables: [] });
+          expect((await confirmed(sid, action)).ok).toBe(false);
+          expect(finish).toHaveBeenCalledTimes(1);
+          page.body = before;
+          const retry = await confirmed(sid, action);
+          expect(retry.status, await retry.clone().text()).toBe(200);
+          expect(await retry.json()).toMatchObject({
+            ...(kind === 'fork' ? { deleted: sid } : { status: 'reaped' }), backup: { capturedAt: taken!.capturedAt },
+          });
+          expect(await createR2BackupStore(bucket).list({ tenantId: t, scopeId: sid })).toHaveLength(1);
+        } finally {
+          finish.mockRestore();
+          wipedAs.delete(ref);
+        }
+      });
+    }
+
+    it('does not resume a wipe after reactivation and another archive', async () => {
+      const sid = await install();
+      const ref = refOf.get(versions.v1)!;
+      await host.admin.archiveScope(staff, t, sid);
+      wipedAs.set(ref, shell());
+      const finish = vi.spyOn(host.admin, 'reapScope').mockRejectedValueOnce(new Error('directory unavailable'));
+      try {
+        expect((await confirmed(sid, 'reap')).status).toBe(500);
+        await host.admin.unarchiveScope(staff, t, sid);
+        await host.admin.archiveScope(staff, t, sid);
+        expect((await confirmed(sid, 'reap')).status).toBe(502);
+        expect(finish).toHaveBeenCalledTimes(1);
+      } finally {
+        finish.mockRestore();
+        wipedAs.delete(ref);
+      }
+    });
+
+    it('a regular copy from the same archive cannot authorize a first console wipe of empty storage', async () => {
+      const sid = await install();
+      await host.admin.archiveScope(staff, t, sid);
+      const taken = await backed().request(`/tenants/${t}/scopes/${sid}/backups`, { method: 'POST', headers: asStaff });
+      expect(taken.status).toBe(201);
+      storesOf(refOf.get(versions.v1)!).set(sid, { tables: shell(), loadStamp: ulid(), revision: '1' });
+      expect((await confirmed(sid, 'reap')).status).toBe(502);
+      expect(await statusOf(sid)).toBe('archived');
     });
 
     it('a retry of a reap that wiped and then failed goes on, and names the backup that holds the data', async () => {

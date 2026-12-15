@@ -115,6 +115,11 @@ export interface ScopeBackupWriter {
 }
 
 export interface ScopeBackupStore {
+  /** The verified copy committed to a console wipe. Only a retry of that lifecycle may use it. */
+  reapReceipt?: {
+    record(copy: ScopeBackup, fingerprint: string): Promise<void>;
+    read(key: { tenantId: string; scopeId: string }): Promise<{ copy: ScopeBackup; fingerprint: string } | null>;
+  };
   /** Start writing one full-fidelity backup. Nothing is listed or read until its `commit`. */
   /**
    * `written`: what an earlier writer of this same backup wrote (`ScopeBackupWriter.written`).

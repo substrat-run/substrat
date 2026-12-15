@@ -7,7 +7,7 @@ import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
-import { verifiedWriter } from './verified-backup.js';
+import { recordWipe, resumeWipe, verifiedWriter } from './verified-backup.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
@@ -10259,7 +10259,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     row: { outlives: boolean } = { outlives: false },
     /** #3261: also remove a managed tenant's sign-in at its manager's auth-servers (throws `ManagedSignInIncomplete`). */
     signIn: { managed?: boolean } = {},
-    confirmed?: () => Promise<HostnameBinding[]>,
+    confirmed?: (member: Scope, starting: boolean) => Promise<HostnameBinding[]>,
   ): Promise<boolean> => {
     const actor = c.get('actor');
     const dispatch = options.resolveVerticalRef;
@@ -10268,6 +10268,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (dispatch) await claimScopeScriptReap({ admin: c.var.admin, actor }, scope.tenantId, scope.id);
     else await assertNoUnreachableScopeCopies(c.var.admin, actor, scope.tenantId, scope.id);
     const fenceStores = await platformStoresFence(c, scope, row);
+    // Managed sign-in removal can commit the fence too. Record the verified copy before
+    // either destructive step, then recheck the addresses at the point of release.
+    if (confirmed) await confirmed(scope, true);
     // #3261, D-72: past every refusal above, which touch nothing, and before the unroute and the
     // wipe, so an auth-server that cannot be reached stops the reap with the scope whole, and a
     // refused reap keeps the client the scope still signs in with.
@@ -10281,7 +10284,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // otherwise recreate the store object after the wipe, and nothing left could reach it.
     if (confirmed) {
       // Only release the names the operator saw. Never drain a newly bound name in a loop.
-      for (const row of await confirmed()) {
+      for (const row of await confirmed(scope, false)) {
         await c.var.admin.unbindHostname(actor, row.hostname, { tenantId: scope.tenantId, scopeId: scope.id });
         if (row.customHostnameId && options.provisionHostname) {
           await options.provisionHostname.remove(row.customHostnameId).catch(() => {});
@@ -10373,7 +10376,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    *   One an earlier try of this reap wiped answers that try's backup, so the retry converges and
    *   records the copy that holds the data.
    */
-  const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope, verify = false): Promise<ScopeBackup> => {
+  const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope, verify?: Map<ScopeBackup, string>): Promise<ScopeBackup> => {
     const route = await routeOf(c, scope);
     // By script: one script can carry several ledger entries, and it holds one copy.
     const candidates = new Set(
@@ -10435,7 +10438,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string; verify?: boolean } = {},
+    opts: { refuseEmpty?: boolean; expiresAt?: string; verify?: Map<ScopeBackup, string> } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -10468,7 +10471,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       header: { ...header, stores: reach ? [] : header.stores },
       ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
     };
-    const writer = opts.verify ? verifiedWriter(store, capture) : store.begin(capture);
+    const writer = opts.verify ? verifiedWriter(store, capture, opts.verify) : store.begin(capture);
     const backup = backupStage(writer, sealerFor(c, tenantId, scope.id));
     // #2839: from a vertical, the data moves into the store a page at a time, as a paged copy
     // moves it into another scope (#2450): captured, so a scope taking writes meanwhile is still
@@ -11527,7 +11530,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   async function reap(c: Context<{ Variables: Vars }>, tenantId: TenantId, scopeId: ScopeId, wantsBackup: boolean | undefined,
-    protectedRun?: { copies: Map<string, ScopeBackup>; confirm: (member: Scope) => Promise<HostnameBinding[]> }) {
+    protectedRun?: { copies: Map<string, ScopeBackup>; confirm: (member: Scope, starting: boolean) => Promise<HostnameBinding[]> }) {
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
@@ -11611,7 +11614,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // explicitly declined one), so stranding is a bookkeeping fact, not data loss.
       let storageStranded = false;
       for (const member of family) {
-        if (await reapScopeStorage(c, member, { outlives: true }, { managed: true }, protectedRun && (() => protectedRun.confirm(member)))) storageStranded = true;
+        if (await reapScopeStorage(c, member, { outlives: true }, { managed: true }, protectedRun?.confirm)) storageStranded = true;
         const copy = backups.get(member.id);
         await workspaces.get(member.id)?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, member.id));
         await c.var.admin.reapScope(actor, tenantId, member.id, {
@@ -11677,12 +11680,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (action === 'reap' && targets.some((m) => m.status !== 'archived')) throw changed();
     if (action === 'unarchive' && root.status !== 'archived') throw changed();
     if (root.status === 'reaped') throw changed();
-    const fenced = await refuseBackupOfFenced(c, targets);
-    if (fenced) return fenced;
+    const wiping = action === 'reap' || action === 'retire';
+    const store = options.scopeBackups;
+    const verified = new Map<ScopeBackup, string>();
+    const resumed = new Set<ScopeBackup>();
+    const resume = async (member: Scope) => {
+      if (!wiping || !store) return null;
+      const copy = await resumeWipe(store, member);
+      if (copy) resumed.add(copy);
+      return copy;
+    };
     const copies = new Map<string, ScopeBackup>();
     for (const member of targets) {
       try {
-        copies.set(member.id, await backupScope(c, tenantId, member, true));
+        // A fenced store may already be wiped. Never replace its recovery copy with a
+        // new capture of the remaining stores. Otherwise prefer a fresh capture.
+        if (await c.var.admin.scopeStoresFencedAt(actor, tenantId, member.id) !== null) {
+          const earlier = await resume(member);
+          if (!earlier) return refuse(c, 'conflict', 'Storage is fenced and the verified recovery copy could not be confirmed.');
+          copies.set(member.id, earlier);
+        } else {
+          try {
+            copies.set(member.id, await backupScope(c, tenantId, member, verified));
+          } catch (error) {
+            if (!(error instanceof ReapBackupRefused && error.reason === 'backup_empty')) throw error;
+            const earlier = await resume(member);
+            if (!earlier) throw error;
+            copies.set(member.id, earlier);
+          }
+        }
       } catch (error) {
         // A failed attempt can take just as long as a successful one. Never offer or apply
         // the exception to a different plan. Keep provider text out of the audit log.
@@ -11700,8 +11726,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     await members();
     if (action === 'archive' || action === 'unarchive') return transition(c, tenantId, scopeId, action);
+    if (!store?.reapReceipt) return refuse(c, 'unavailable', 'Backup store cannot record a recoverable wipe.');
+    const confirm = async (member: Scope, starting: boolean) => {
+      if (member.id !== scopeId) await check(scopeId);
+      const { current, names } = await check(member.id);
+      const copy = copies.get(member.id)!;
+      if (starting && !resumed.has(copy)) await recordWipe(store, current, copy, verified.get(copy)!);
+      return names;
+    };
     if (fork) {
-      const storageStranded = await reapScopeStorage(c, root, undefined, undefined, async () => (await check(scopeId)).names);
+      const storageStranded = await reapScopeStorage(c, root, undefined, undefined, confirm);
       await c.var.host.deleteSnapshot(actor, tenantId, scopeId);
       return c.json({ deleted: scopeId, storageStranded, backup: copies.get(scopeId) });
     }
@@ -11716,10 +11750,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       await members();
     }
-    return reap(c, tenantId, scopeId, true, { copies, confirm: async (member) => {
-      await check(scopeId);
-      return (await check(member.id)).names;
-    } });
+    return reap(c, tenantId, scopeId, true, { copies, confirm });
   });
 
   // The governed pull (preview-and-snapshots.md §6/§8) — the ONE route that

@@ -14,6 +14,7 @@ import type { DrainedEvent } from '@substrat-run/contracts';
 import {
   directoryDump,
   mergeDumpPages,
+  scopeBackup,
   scopeDump,
   scopeDumpChange,
   scopeDumpPageTable,
@@ -132,6 +133,18 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
   const r2 = bucket as R2BucketLike;
 
   return {
+    reapReceipt: {
+      async record(copy, fingerprint) {
+        // Nested so list() never presents it as a manifest. Retention uses the copy's date.
+        await r2.put(scopePrefix(copy.tenantId, copy.scopeId) + 'reap/receipt.json', JSON.stringify({ copy, fingerprint }), {
+          customMetadata: { capturedAt: copy.capturedAt },
+        });
+      },
+      async read({ tenantId, scopeId }) {
+        const receipt = await r2.get(scopePrefix(tenantId, scopeId) + 'reap/receipt.json');
+        return receipt ? z.object({ copy: scopeBackup, fingerprint: z.string() }).parse(JSON.parse(await receipt.text())) : null;
+      },
+    },
     begin({ vertical, header, written: before = {}, expiresAt }) {
       const { tenantId, scopeId, capturedAt } = header;
       // K-79: the end is filed before the first entry, so no part of a copy that has one can outlive

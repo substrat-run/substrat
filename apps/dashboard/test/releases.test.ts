@@ -42,6 +42,7 @@ function history(): ChannelHistoryEntry[] {
 function scope(over: Partial<Scope>): Scope {
   return {
     verticalVersionId: null,
+    status: 'active',
     archivedAt: null,
     ...over,
   } as Scope;
@@ -60,7 +61,11 @@ describe('deriveReleases (#1236)', () => {
         scope({ verticalVersionId: V1 }),
         scope({ verticalVersionId: V1 }),
         scope({}), // no pin — follows prod
-        scope({ verticalVersionId: V1, archivedAt: at('2026-09-05T00:00:00Z') }), // archived: not adoption
+        scope({ verticalVersionId: V1, status: 'archived', archivedAt: at('2026-09-05T00:00:00Z') }),
+        scope({ verticalVersionId: V1, status: 'archived' }), // held archive, no retention date
+        scope({ verticalVersionId: null, status: 'archived' }),
+        scope({ verticalVersionId: V1, status: 'reaped' }),
+        scope({ verticalVersionId: null, status: 'reaped' }),
       ],
       failures: [failure(V2), failure(V2), failure(V1), failure(null)],
       metrics: [
