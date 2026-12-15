@@ -1,5 +1,28 @@
 # @substrat-run/builder
 
+## 0.19.6
+
+### Patch Changes
+
+- 982b7b0: Add `substrat clone` for hosted app source. People who can manage apps can clone the project branch, and the workspace audit records each issued read.
+- 59d7da9: Report each deployment's hosted, connected or missing project repository with a single metadata read per workspace page.
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+- Updated dependencies [2bc6243]
+- Updated dependencies [d3387b4]
+  - @substrat-run/kernel@0.268.0
+  - @substrat-run/adapter-cloudflare@0.268.0
+  - @substrat-run/control-plane-api@0.268.0
+  - @substrat-run/cli@0.95.0
+  - @substrat-run/contracts@0.262.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.43
+  - @substrat-run/model-providers@0.6.47
+  - @substrat-run/builder-generator@0.12.79
+
 ## 0.19.5
 
 ### Patch Changes

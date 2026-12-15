@@ -1,5 +1,11 @@
 # @substrat-run/demo-todo-app
 
+## 0.1.84
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.25
+
 ## 0.1.83
 
 ### Patch Changes
