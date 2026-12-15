@@ -696,6 +696,35 @@ input defaults from the project; flags override each:
 | reviewed surface | the platform build refuses a release whose `model.json`, `openapi.json` or `PERMISSIONS.md` is not what its source emits | none: run [`substrat surface`](#surface) and commit |
 | permission surface | derived from `"substrat": { "permissions" }` and shipped in the manifest | check it without pushing: [`--check`](#push-check-the-local-gate-without-pushing) |
 
+#### Push results for tools
+
+`substrat push --promote prod --json` writes one object to stdout and progress and diagnostics
+to stderr. The same contract applies to `push --follow <buildId> --json` and to a push without
+`--promote`. [`push --check --json`](#push-check-the-local-gate-without-pushing) keeps its
+separate permission artifact.
+
+```json
+{"outcome":"live","version":"01J00000000000000000000000","needs":[],"review":null}
+```
+
+- `version` is the published version ID for `promote --version`, or `null` before publication.
+- `live` (exit 0) means the requested channel confirmed that version.
+- `waiting` with `--promote` (exit 2) means admission or a human decision is required.
+  For pending admission, `needs` is `["admission"]`. For a review, `review` has the same fields
+  as `promote --review-only --version <id> --json`, including its text and review binding.
+  It also retains acknowledgements and affected apps from the refusal, even if a fresh
+  comparison shows no changes or the channel has already moved. Check `review.exportBreaks`
+  for installs that still need a decision. When the host reports only counts after serving,
+  `review.exportBreakCounts` gives `{eventTypes, apps}` instead. Show the review to the person making the decision. `needs` lists the acknowledgement flags, including
+  any additional choice reported by the refusal, such as `--without-copy` or `--ack-entitlement-change`.
+  Never apply those flags automatically.
+- Without `--promote`, a successful push exits 0 with `waiting` and `["promotion"]` or
+  `["admission"]`. It leaves the channel alone.
+- `failed` (exit 1 for build, promotion or review-read errors) means completion could not be
+  confirmed. A lost response can follow a successful write. Check the channel before retrying.
+
+Outside a review, `review` is `null`. For `live` and `failed`, `needs` is empty.
+
 **Push refuses a UI that nothing would serve.** A front end ships as native assets: the push
 runs your declared `build`, hashes the output and uploads it to the runtime's asset store.
 Undeclared, `app/` is never built and never uploaded, and the deployed app answers the
@@ -789,6 +818,14 @@ on upload and stays the authority. A tree declaring no scope stores asks the pla
 held to the same schema the plane's are. On a push it replaces the plane's registry, so nothing
 is read from the plane; on [`push --check`](#push-check-the-local-gate-without-pushing) it
 replaces the built-in one. Use it for a fork or a driver the platform registry does not hold yet.
+
+Before upload, `push` warns on stderr when a module's `entitlementKey` differs from the
+bare app slug (`team/todo` expects `todo`). An install can succeed but leave operations
+without their required entitlement. Published module keys and tenant-provisioner plan keys
+are allowed. The server checks registry collisions and the separate deployment entitlement list.
+The warning leaves the exit code unchanged. Push checks literal manifest keys in local imports
+of `substrat.permissions` without executing the app. `push --check` also checks computed keys
+on the loaded modules, naming the permissions entry when the declaration file is unknown.
 
 #### `push --check` (the local gate, without pushing)
 
@@ -1212,6 +1249,35 @@ The pull crosses the platform's trust boundary on purpose, so the server side is
   move its data outside the pin.
 
 One-way by design: you pull and diverge; nothing syncs back.
+
+## JSON for builder tools
+
+Append `--json` to these commands. On success stdout is one JSON value, with diagnostics
+on stderr. Lists are arrays, including `[]` when empty. Credential values are omitted.
+
+- `whoami` returns `{user: {id, email}, tenants: [{id, slug, name, dashboardUrl}]}`.
+  An unavailable email or dashboard link is `null`.
+- `login --list` returns `[{controlPlaneUrl, defaultTenant, active, kind}]` in origin order.
+  The default workspace can be `null`. The current environment has `active: true`.
+  Credential kind is `session`, `service`, `both` or `none`. Listing does not test the credentials.
+- `installs <slug>` returns `[{scopeId, name, status, hostname, createdAt}]` newest first,
+  excluding forks. Filter out `status === "archived"` to hide archived installs.
+  The hostname is `null` when no active binding is known. Creation times retain the full timestamp.
+- `hostnames <slug>` returns an array of bindings. `hostnames verify <hostname>` and
+  `hostnames bind <slug> --surface <surface>` return one binding.
+  Each has `{hostname, scopeId, surface, canonical, status, statusNote, validationRecords}`.
+  The note can be `null`. Publish the DNS entries in `validationRecords`, an array of
+  `{type, name, value, status}` with type `CNAME` or `TXT` and nullable status.
+- `entitlements list` returns `[{entitlementKey, plan, quota, expiresAt}]`.
+  Unset plan, quota and expiry are `null`.
+
+Exit **3** means no signed-in identity or no configured login. Exit **4** means a stored
+browser identity was rejected or expired. If a workspace request returns 401 but the
+identity is still valid, the command exits 1. Check the workspace selection with `--tenant`.
+The original request is never replayed to check a session. A service token alone has no browser identity.
+When the identity endpoint returns no user, `whoami --json` emits `{"user":null,"tenants":[]}`
+with the corresponding exit code. A missing login or failed request can leave stdout empty.
+Check the exit code before parsing. `login --list --json` succeeds even with no saved logins.
 
 ## Auth resolution
 
