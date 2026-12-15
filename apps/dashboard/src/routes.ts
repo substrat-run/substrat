@@ -20,7 +20,6 @@
  */
 import {
   adminLogEntry,
-  projectRepositoryStatus,
   bindAcknowledgement,
   channelHistoryEntry,
   channelName,
@@ -549,11 +548,11 @@ const deploymentBase = z.object({
 });
 
 export const deploymentRow = deploymentBase.extend({
-  repository: z.discriminatedUnion('kind', [
-    projectRepositoryStatus.options[0].extend({ kind: z.literal('none') }),
-    projectRepositoryStatus.options[1].extend({ kind: z.literal('github') }),
-    projectRepositoryStatus.options[2].extend({ kind: z.literal('artifacts') }),
-  ]),
+  // The plane may ship another repository kind before the dashboard (#2401).
+  repository: z.object({
+    state: z.string(), kind: z.string(), projectId: z.string().optional(), branch: z.string().optional(),
+    owner: z.string().optional(), repo: z.string().optional(), directory: z.string().optional(),
+  }),
   versionsTotal: z.number().int().nonnegative(),
   gitRepo: z.string().nullable(),
 });

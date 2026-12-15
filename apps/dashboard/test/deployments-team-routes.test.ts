@@ -599,6 +599,21 @@ describe('a plane newer than this dashboard (version skew)', () => {
     expect(effects).toEqual([`POST /verticals/${encodeURIComponent(a.vertical)}/previews`]);
   });
 
+  it('accepts a future repository kind without returning unrecognized fields', async () => {
+    const { a } = await teams();
+    planeAnswers = (_, path) => path === '/verticals' ? Response.json({
+      deployments: true, nextCursor: null, entries: [{
+        slug: a.vertical, ownerTenant: a.tenant, name: 'Demo', source: 'cli', listed: false,
+        versions: [], channels: [], versionsTotal: 0, gitRepo: null,
+        repository: { state: 'future', branch: 'published', remote: 'private' },
+      }],
+    }) : undefined;
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(response.status).toBe(200);
+    const [row] = await response.json() as Array<{ repository: unknown }>;
+    expect(row!.repository).toEqual({ state: 'future', kind: 'future', branch: 'published' });
+  });
+
   it.each(['', '?versions=2', '?versions=all'])('joins project metadata once per team page %s', async (query) => {
     const { a, b } = await teams();
     for (const slug of ['acme/connected', 'acme/legacy']) {

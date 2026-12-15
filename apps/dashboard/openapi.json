@@ -22937,6 +22937,37 @@
                           "additionalProperties": false
                         }
                       },
+                      "repository": {
+                        "type": "object",
+                        "properties": {
+                          "state": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "projectId": {
+                            "type": "string"
+                          },
+                          "branch": {
+                            "type": "string"
+                          },
+                          "owner": {
+                            "type": "string"
+                          },
+                          "repo": {
+                            "type": "string"
+                          },
+                          "directory": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "state",
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
                       "versionsTotal": {
                         "type": "integer",
                         "minimum": 0,
@@ -22961,6 +22992,7 @@
                       "listed",
                       "versions",
                       "channels",
+                      "repository",
                       "versionsTotal",
                       "gitRepo"
                     ],

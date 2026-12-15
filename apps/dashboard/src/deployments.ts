@@ -52,16 +52,15 @@ export interface Deployment {
   channels: Array<{ channel: string; versionId: string; servingVersionId?: string | null }>;
 }
 
-function repository(status: ProjectRepositoryStatus = { state: 'none' }) {
-  switch (status.state) {
-    case 'artifacts': return { ...status, kind: status.state };
-    case 'github': return { ...status, kind: status.state };
-    case 'none': return { ...status, kind: status.state };
-  }
+function repository(status: ProjectRepositoryStatus = { state: 'none' }): DeploymentRow['repository'] {
+  return { ...status, kind: status.state };
 }
 
 export interface DeploymentRow extends Deployment {
-  repository: ReturnType<typeof repository>;
+  repository: {
+    state: string; kind: string; projectId?: string; branch?: string;
+    owner?: string; repo?: string; directory?: string;
+  };
   versionsTotal: number;
   gitRepo: string | null;
 }
