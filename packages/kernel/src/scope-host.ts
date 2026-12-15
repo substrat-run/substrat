@@ -2671,6 +2671,8 @@ export interface HostAdmin {
    * declared as another driver (#2286): see `verticalScopeStores`.
    */
   publishVersion(actor: PlatformActorId, input: StoredVersionInput): Promise<void>;
+  /** Bounded owned deployments. Null asks the caller to use the individual reads. */
+  deploymentPage?(actor: PlatformActorId, owner: TenantId, cursor: string, limit: number): Promise<import('./deployment-page.js').DeploymentPage | null>;
   /** Count and newest recorded repository across all pushes, independent of the page. */
   versionSummary(actor: PlatformActorId, verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   /** Ordered by id (ULID = publish order), `asc` unless `page.order` says otherwise. */
@@ -5693,6 +5695,12 @@ export interface HostAdmin {
    * cannot be written.
    */
   recordCopyMark(actor: PlatformActorId, entry: CopyMarkAudit): Promise<void>;
+
+  /** Hosted source read issued to one dashboard principal. Never accept repository credentials here. */
+  recordProjectClone?(actor: PlatformActorId, entry: {
+    tenantId: TenantId; principal: string; slug: string; projectId: string;
+    operationId: string; phase: 'intent' | 'applied';
+  }): Promise<void>;
 
   /**
    * Record one pass of the platform's orphan-attachment sweep over one scope (#2314) on the admin

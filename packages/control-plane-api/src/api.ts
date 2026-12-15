@@ -13430,8 +13430,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   app.get('/verticals', async (c) => {
     const page = pageParams(c);
-    const all = await c.var.admin.listVerticals(c.get('actor'));
     const p = c.get('principal');
+    // An opt-in projection of the tenant credential's own catalog. Never take the
+    // owner from a query parameter or expand a visible/listed catalog into deployments.
+    if (p.kind === 'tenant' && c.req.query('deployments') === '1' &&
+        c.req.query('ownerTenant') === p.tenantId && c.req.query('visibleTo') === undefined &&
+        c.var.admin.deploymentPage) {
+      const result = await c.var.admin.deploymentPage(p.actor, p.tenantId, page.cursor ?? '', page.limit);
+      if (result) return c.json({ ...result, deployments: true });
+    }
+    const all = await c.var.admin.listVerticals(c.get('actor'));
     // A builder sees only what it owns; staff see the whole registry. The narrowing
     // runs above the adapter, so the page is sliced here — over the narrowed list.
     //

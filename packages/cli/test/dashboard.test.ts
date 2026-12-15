@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { dashboardUrlFor, readDashboard, teamRoute } from '../src/dashboard.js';
 
@@ -51,4 +55,37 @@ describe('substrat dashboard', () => {
       readDashboard({ dashboardUrl: 'https://app.substrat.net', bearerToken: 'tok', teamId: TEAM, path: 'apps', fetch: answer(200, '<!doctype html>', 'text/html') }),
     ).rejects.toThrow(/got HTML, not JSON/);
   });
+});
+
+it('dashboard deployments --all-workspaces makes one account GET even with a default workspace', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dashboard-login-'));
+  const cli = new URL('../dist/cli.js', import.meta.url).href;
+  try {
+    mkdirSync(join(home, '.substrat'));
+    writeFileSync(join(home, '.substrat', 'config.json'), JSON.stringify({
+      controlPlaneUrl: 'https://console.substrat.net/api', bearerToken: 'session', defaultTenant: 'acme',
+    }));
+    const result = spawnSync(process.execPath, ['--input-type=module'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, HOME: home, USERPROFILE: home, SUBSTRAT_TENANT: 'acme', SUBSTRAT_CP_URL: '',
+        SUBSTRAT_DASHBOARD_URL: 'https://dashboard.example', SUBSTRAT_SERVICE_TOKEN: '',
+      },
+      input: `
+        process.argv = [process.execPath, ${JSON.stringify(cli)}, 'dashboard', 'deployments', '--all-workspaces'];
+        globalThis.fetch = async (url, init) => {
+          console.error(JSON.stringify([String(url), init.method, init.headers]));
+          return Response.json([{ name: 'Acme', deployments: [] }]);
+        };
+        await import(${JSON.stringify(cli)});
+      `,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stderr)).toEqual([
+      'https://dashboard.example/api/workspaces/deployments', 'GET', { authorization: 'Bearer session', accept: 'application/json' },
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual([{ name: 'Acme', deployments: [] }]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

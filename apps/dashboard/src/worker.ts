@@ -36,13 +36,13 @@ import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from 
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -805,6 +805,35 @@ export class BillingNotices extends WorkerEntrypoint<Env> {
   }
 }
 
+// Older links identify the team but omit its dashboard scope. Memoize only that
+// address per isolate. Membership and permissions are resolved on every call.
+const studioScopes = new Map<TenantId, ScopeId>();
+
+// Private service binding. The builder supplies its verified OIDC subject, never a browser principal.
+export class StudioAccess extends WorkerEntrypoint<Env> {
+  async allowed(team: string, subject: string): Promise<boolean> {
+    const host = hostFor(this.env);
+    const id = tenantId.parse(team);
+    const identity = await host.admin.resolveIdentity(id, PROVIDER, subject);
+    if (!identity) return false;
+    let dashboard = identity.scopeId ?? studioScopes.get(id);
+    if (!dashboard) {
+      const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
+      if (!scope) return false;
+      dashboard = scope.id;
+      studioScopes.set(id, dashboard);
+    }
+    try {
+      await assertMayManageApps(host, { tenantId: id, scopeId: dashboard, principal: identity.principal });
+      return true;
+    } catch (error) {
+      if (errorCodeOf(error) === 'permission_denied') return false;
+      if (!identity.scopeId) studioScopes.delete(id);
+      throw error;
+    }
+  }
+}
+
 export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true }) });
 
 /**
@@ -1242,9 +1271,60 @@ interface SessionContext {
  * callers these routes exist for — a login with no team yet, an invitee joining one.
  */
 async function sessionContext(c: Context<{ Bindings: Env }>): Promise<SessionContext> {
-  const user = await verifySession(c.env, getCookie(c, SESSION_COOKIE));
+  const cookie = getCookie(c, SESSION_COOKIE);
+  // Only this account read accepts a CLI login. A supplied cookie always decides alone.
+  const user = cookie === undefined && c.req.method === 'GET' && c.req.path === '/api/workspaces/deployments'
+    ? await cliReader(c)
+    : await verifySession(c.env, cookie);
   if (!user) throw new HTTPException(401, { message: 'unauthorized' });
   return { c, user };
+}
+
+/**
+ * Enumerate once from the directory. Neither the switcher's published view nor a
+ * cached team node can vouch for a membership that may have ended in the meantime.
+ * Keep the directory order even when the four workers finish out of order.
+ */
+async function allWorkspaceDeployments({ c, user }: SessionContext) {
+  const host = hostFor(c.env);
+  const memberships = await loginMemberships(host, STAFF, resolveMemoFor(c.env.CONTROL_PLANE), user.id);
+  const groups: z.infer<typeof workspaceDeployments>[] = [];
+  let next = 0;
+  async function worker() {
+    while (next < memberships.length) {
+      const index = next++;
+      const member = memberships[index]!;
+      if (member.tenant.status !== 'active') continue;
+      const id = member.tenant.id;
+      let workspace;
+      try {
+        const [who, tenant] = await Promise.all([
+          host.admin.resolveIdentity(id, PROVIDER, user.id),
+          host.admin.getTenant(STAFF, id),
+        ]);
+        if (!who || who.principal !== member.principal || tenant?.status !== 'active') continue;
+        const scope = member.scope?.vertical === VERTICAL && member.scope.id === who.scopeId
+          ? member.scope
+          : (await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL }))[0];
+        if (!scope) continue;
+        // The existing app read checks dashboard:read as this principal before
+        // returning any data. Never mint a tenant credential on a failed check.
+        const dash = await host.getScope(who.principal, id, scope.id);
+        await dash.invoke('dashboard/list-apps', { limit: 1 });
+        workspace = { id, name: tenant.name, slug: tenant.slug };
+        const deployments = await listDeploymentsFromCp(controlPlaneFor(c.env, id, who.principal), '1', { aggregate: true });
+        groups[index] = workspaceDeployments.parse({ ...workspace, deployments });
+      } catch (error) {
+        // Until authorized even a workspace name in an error is a disclosure.
+        // Never echo a backend exception (it can mention a different workspace).
+        if (workspace && !isPermissionDenial(error)) {
+          groups[index] = { ...workspace, deployments: [], error: 'Could not load deployments' };
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, memberships.length) }, worker));
+  return groups.filter(Boolean);
 }
 
 /**
@@ -1361,6 +1441,7 @@ async function switchTeam({ c, user }: SessionContext, { teamId }: { teamId: str
 // Mounted here, where the hand-written routes they replace were, so the registration order
 // the rest of the app relied on is unchanged. `acceptTeamInvite` is declared below, by the preview.
 mountRoutes(app, accountRoutes, { basePath: '/api', context: sessionContext })({
+  'dashboard/workspace-deployments': allWorkspaceDeployments,
   'dashboard/me': me,
   'dashboard/create-team': createTeamRoute,
   'dashboard/switch-team': switchTeam,
@@ -5411,10 +5492,23 @@ async function assertMay(
 // The declared, team-scoped surface (#2170).
 // ---------------------------------------------------------------------------
 
-/** What every declared route runs against: the caller, resolved in the team its URL names. */
 /** The CLI tokens this isolate has asked the control plane about (`cli-bearer.ts`). */
 const BEARER_MEMO = newBearerMemo();
 
+async function cliReader(c: Context<{ Bindings: Env }>) {
+  const plane = c.env.CONTROL_PLANE_SVC;
+  // Host is ignored over a service binding; the control-plane API mounts at `/api`.
+  const ask: AskWhoami | undefined = plane
+    ? (token) => plane.fetch(WHOAMI_URL, { headers: { authorization: `Bearer ${token}` } })
+    : undefined;
+  const user = await bearerUser(ask, c.req.header('authorization'), BEARER_MEMO, Date.now());
+  if (user && !bearerMayCall(c.req.method)) {
+    throw new HTTPException(403, { message: "the CLI's sign-in reads the dashboard; make changes signed in to the dashboard itself" });
+  }
+  return user;
+}
+
+/** What every declared route runs against: the caller, resolved in the team its URL names. */
 interface TeamContext {
   readonly c: Context<{ Bindings: Env }>;
   readonly host: CloudflareScopeHost;
@@ -5439,15 +5533,7 @@ async function teamContext(c: Context<{ Bindings: Env }>): Promise<TeamContext> 
     node = await resolveAccount(host, c.env, cookie, teamId);
   } else {
     // No session: the CLI's sign-in, if it brought one (`cli-bearer.ts`). Reads only.
-    const plane = c.env.CONTROL_PLANE_SVC;
-    // Host is ignored over a service binding; the control-plane API mounts at `/api`.
-    const ask: AskWhoami | undefined = plane
-      ? (token) => plane.fetch(WHOAMI_URL, { headers: { authorization: `Bearer ${token}` } })
-      : undefined;
-    const user = await bearerUser(ask, c.req.header('authorization'), BEARER_MEMO, Date.now());
-    if (user && !bearerMayCall(c.req.method)) {
-      throw new HTTPException(403, { message: "the CLI's sign-in reads the dashboard; make changes signed in to the dashboard itself" });
-    }
+    const user = await cliReader(c);
     node = user ? await resolveAccountFor(host, c.env, user, teamId, { heal: false }) : null;
   }
   if (!node) throw new HTTPException(401, { message: 'unauthorized' });
@@ -6871,6 +6957,31 @@ const routeHandlers = {
   'dashboard/github-preview-request': async (ctx, input) => githubPreviewRequestIn(ctx, input),
   'dashboard/request-github-preview': async (ctx, input) => requestGithubPreviewIn(ctx, input),
 } satisfies RouteImpl<typeof dashboardRoutes, TeamContext>;
+
+// Keep credential responses outside the generic dashboard reads and assistant tools.
+// Require an explicit CLI request, including for HEAD (which otherwise falls through to GET).
+app.get('/api/clone/:teamId', async (c) => {
+  if (c.req.method !== 'GET' || c.req.header('accept') !== 'application/vnd.substrat.clone+json' ||
+      getCookie(c, SESSION_COOKIE) !== undefined || !c.req.header('authorization')) {
+    throw new HTTPException(403, { message: 'Use the clone command with your browser login.' });
+  }
+  const { host, node } = await teamContext(c);
+  await assertMayManageApps(host, node);
+  const svc = c.env.CONTROL_PLANE_SVC;
+  const serviceToken = c.env.CP_SERVICE_TOKEN;
+  if (!svc || !serviceToken) throw new HTTPException(503, { message: 'Source access is unavailable.' });
+  const plane = new ControlPlaneTransport({
+    baseUrl: 'https://control-plane', actor: null, serviceToken, fetch: svc.fetch.bind(svc),
+  });
+  const response = await plane.request('/internal/project-clone', {
+    method: 'POST',
+    body: JSON.stringify({ tenantId: node.tenantId, principal: node.principal, slug: c.req.query('slug') }),
+  });
+  return new Response(response.body, {
+    status: response.status,
+    headers: { 'cache-control': 'no-store', 'content-type': response.headers.get('content-type') ?? 'application/json' },
+  });
+});
 
 mountRoutes(app, dashboardRoutes, { basePath: '/api/teams/:teamId', context: teamContext })(routeHandlers);
 

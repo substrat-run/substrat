@@ -102,7 +102,7 @@ import { readPromotionReview, type ExportBreaks, type PromotionReview } from './
 import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
-import type { InstallReleaseNotice } from '@substrat-run/kernel';
+import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   type RebindReview as ClientRebindReview,
@@ -892,6 +892,22 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.page<AdminLogEntry>(`/admin-log?${q}`, page);
   }
 
+  /** Older planes ignore the projection and return ordinary registry rows. */
+  async deploymentSnapshots(): Promise<DeploymentSnapshot[] | null> {
+    const rows: DeploymentSnapshot[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.page<DeploymentSnapshot>(
+        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1`,
+        { limit: LIST_PAGE_MAX, cursor },
+      );
+      if (!('deployments' in page) || page.deployments !== true) return null;
+      rows.push(...page.entries.filter((v) => v.ownerTenant === this.tenantId));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    return rows;
+  }
+
   emailSender(slug: string): Promise<{ slug: string; emailSender: boolean }> {
     return this.call(`/verticals/${encodeURIComponent(slug)}/email-sender`);
   }
@@ -919,13 +935,15 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     verticalSlug: string,
     page: ListPage,
     summary = false,
+    onError: 'empty' | 'throw' = 'empty',
   ): Promise<
     Page<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }> &
       { versionsTotal?: number; gitRepo?: string | null; previousDigest?: string | null }
   > {
     try {
       return await this.page(`/verticals/${encodeURIComponent(verticalSlug)}/versions${summary ? '?summary=1' : ''}`, page);
-    } catch {
+    } catch (error) {
+      if (onError === 'throw') throw error;
       return { entries: [], nextCursor: null };
     }
   }

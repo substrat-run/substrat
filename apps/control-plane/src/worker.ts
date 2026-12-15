@@ -1,3 +1,4 @@
+import { projectClone } from './project-clone.js';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
@@ -6964,6 +6965,9 @@ export default {
       }
       return c.json(await members(gate.db));
     });
+
+    app.post('/internal/project-clone', (c) =>
+      projectClone(c.req.raw, SERVICE_ACTOR, hostFor(c.env).admin, c.env.SERVICE_TOKEN, c.env.SOURCE_BUILDER));
 
     // The builder studio's membership lookup (builder-plane.md §4). The studio worker
     // verifies its OWN OIDC session (its session secret is not this worker's, so it

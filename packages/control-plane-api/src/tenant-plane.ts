@@ -337,12 +337,14 @@ export class TenantPlane {
   /** A vertical's versions (admission state + deploymentRef). `[]` if it has none/unknown. */
   async listVersions(
     verticalSlug: string,
+    onError: 'empty' | 'throw' = 'empty',
   ): Promise<
     Array<{ id: string; version: string; admission: string; admissionNote: string | null; deploymentRef: string | null; origin?: VersionOrigin | null; retiresAt?: string | null; createdAt: string }>
   > {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/versions`);
-    } catch {
+    } catch (error) {
+      if (onError === 'throw') throw error;
       return [];
     }
   }
@@ -350,13 +352,17 @@ export class TenantPlane {
   /**
    * The vertical's release channels. Empty when it has no registered/promoted
    * versions — a static-binding vertical (a platform-owned builtin), in
-   * which case there is nothing to pin. `[]` on any non-200 so callers can treat
+   * which case there is nothing to pin. By default `[]` on any non-200 so callers can treat
    * "no version" and "not registered" the same.
    */
-  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
+  async listChannels(
+    verticalSlug: string,
+    onError: 'empty' | 'throw' = 'empty',
+  ): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/channels`);
-    } catch {
+    } catch (error) {
+      if (onError === 'throw') throw error;
       return [];
     }
   }
