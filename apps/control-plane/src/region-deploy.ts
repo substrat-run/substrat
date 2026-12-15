@@ -4,7 +4,7 @@ import type { FleetRegistry } from '@substrat-run/contracts';
 import { SCHEDULED_PASS_CLAIM_MS, type ScheduledPassClaims } from './scheduled-pass.js';
 import { refuse, refuseStatus } from './problem.js';
 
-type Region = FleetRegistry['regions'][number];
+type Region = Pick<FleetRegistry['regions'][number], 'id' | 'bucket' | 'bucketRegion' | 'endpoint' | 'bucketKeyRef'>;
 const script = 'substrat-region';
 const encode = new TextEncoder();
 const hash = async (data: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encode.encode(data))),

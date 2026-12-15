@@ -31,6 +31,17 @@ const healthLabels = {
   failed: ['danger', 'Check failed'],
 } as const;
 
+export function DeploymentDetails({ deployment, encrypted }: Pick<FleetRegistry['regions'][number], 'deployment' | 'encrypted'>) {
+  if (!deployment) return <span>{encrypted ? 'Unable to decrypt' : 'Unavailable'}</span>;
+  return (
+    <div style={{ maxWidth: '26ch', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+      {deployment.fleetPrefix === null ? 'Bucket root' : <code>{deployment.fleetPrefix}</code>}
+      <br />
+      <code>{deployment.publicKey}</code>
+    </div>
+  );
+}
+
 function RegionHealth({ api, id }: { api: Api; id: string }) {
   const [reading, setReading] = useState<{ state: FleetRegionHealth | 'failed'; at: Date }>();
   useEffect(() => {
@@ -110,11 +121,12 @@ export function Regions({ api, scopes, tenants, onToast }: {
 
   return (
     <div style={{ display: 'grid', gap: 16, minWidth: 0 }}>
-      <Card title="Registered regions" description="Encrypted credentials are write-only. Older registrations can still use Worker bindings.">
+      <Card title="Registered regions" description="Verify the fleet prefix and signing public key before placement. Storage credentials and the platform secret remain write-only.">
         <Table rows={registry.regions} columns={[
           { header: 'Region', render: r => <><strong>{r.id}</strong><br />{r.baseDomain}</> },
           { header: 'Provider / zone', render: r => <>{r.provider} / {r.zone}<br />{r.nodes.join(', ')}</> },
           { header: 'Bucket', render: r => <>{r.bucket} ({r.bucketRegion})<br />{r.endpoint}</> },
+          { header: 'Fleet prefix / Ed25519 public key', render: r => <DeploymentDetails deployment={r.deployment} encrypted={r.encrypted} /> },
           { header: 'Credentials', render: r => r.encrypted ? 'Encrypted' : <code>{r.bucketKeyRef}<br />{r.platformSecretRef}</code> },
           { header: 'Router health', render: r => <RegionHealth key={r.id} api={api} id={r.id} /> },
           { header: 'Registration', render: r => <Badge status="neutral">{r.status}</Badge> },

@@ -3,7 +3,7 @@ import { fleetRegionCredentials, type FleetRegionSubmission } from '@substrat-ru
 
 type Destination = Pick<FleetRegionSubmission, 'id' | 'endpoint' | 'bucket' | 'bucketRegion' | 'baseDomain'>;
 type Master = { version: number; key: string };
-type Envelope = Destination & { key_version: number; wrapped_key: string; ciphertext: string };
+export type Envelope = { key_version: number; wrapped_key: string; ciphertext: string };
 
 export const masterBinding = 'fleet_region_credentials'.toUpperCase() + '_KEY';
 const encoder = new TextEncoder();
@@ -51,22 +51,46 @@ export async function credentialInsert(db: D1Database, bindings: object, input: 
     VALUES (?, ?, ?, ?)`).bind(input.id, master.version, wrapped, body)];
 }
 
+async function decrypt(bindings: object, row: Destination & Envelope) {
+  const current = masters(bindings);
+  const master = row.key_version === current.version ? current : current.previous;
+  if (!master || master.version !== row.key_version) throw new Error();
+  const dataKey = await open(base64url.decode(master.key), row.wrapped_key, context(row, master.version));
+  const plaintext = await open(dataKey, row.ciphertext, context(row));
+  const credentials = fleetRegionCredentials.parse(JSON.parse(new TextDecoder().decode(plaintext)));
+  return { current, master, dataKey, credentials };
+}
+
+// Listing is read-only, including during rotation. Project only the two public fields.
+export async function publicDeployment(bindings: object, region: Destination & { bucketKeyRef: string }, envelope: Envelope | null) {
+  try {
+    let source;
+    if (envelope) {
+      source = (await decrypt(bindings, { ...region, ...envelope })).credentials;
+    } else {
+      source = JSON.parse(Reflect.get(bindings, region.bucketKeyRef));
+      if (source.endpoint !== region.endpoint || source.bucket !== region.bucket || source.bucketRegion !== region.bucketRegion) return null;
+    }
+    const publicKey = fleetRegionCredentials.shape.publicKey.parse(source.publicKey);
+    const fleetPrefix = fleetRegionCredentials.shape.fleetPrefix.parse(source.fleetPrefix);
+    return { publicKey, fleetPrefix: fleetPrefix ?? null };
+  } catch {
+    return null;
+  }
+}
+
 // Only an absent row permits legacy bindings. Never propagate JSON, crypto or database errors.
 export async function regionCredential(db: D1Database, bindings: object, id: string, kind: 'platform' | 'bucket', ref: string) {
   try {
     const row = await db.prepare(`SELECT id, endpoint, bucket, bucket_region AS bucketRegion, base_domain AS baseDomain,
       key_version, wrapped_key, ciphertext FROM fleet_region_credentials
-      JOIN fleet_regions ON id = region_id WHERE region_id = ?`).bind(id).first<Envelope>();
+      JOIN fleet_regions ON id = region_id WHERE region_id = ?`).bind(id).first<Destination & Envelope>();
     if (!row) {
       const legacy = Reflect.get(bindings, ref);
       return typeof legacy === 'string' ? legacy : undefined;
     }
-    const current = masters(bindings);
-    const master = row.key_version === current.version ? current : current.previous;
-    if (!master || master.version !== row.key_version) throw new Error();
-    const dataKey = await open(base64url.decode(master.key), row.wrapped_key, context(row, master.version));
-    const plaintext = await open(dataKey, row.ciphertext, context(row));
-    const { platformSecret, ...auth } = fleetRegionCredentials.parse(JSON.parse(new TextDecoder().decode(plaintext)));
+    const { current, master, dataKey, credentials } = await decrypt(bindings, row);
+    const { platformSecret, ...auth } = credentials;
     if (master.version !== current.version) {
       // The scheduled publication visits every region. Rewrap only after authenticating
       // the entire record, without overwriting a concurrent rotation.

@@ -67,7 +67,7 @@ it('records nodes and derived secret references, preserving the original registr
   expect(await health.json()).toEqual({ state: 'unconfigured' });
   const { regions } = await (await request()).json<FleetRegistry>();
   expect(regions.find(r => r.id === input.id)).toEqual({
-    ...input, status: 'registered', bucketKeyRef: 'REGION_NORTH_BUCKET_KEY', platformSecretRef: 'REGION_NORTH_PLATFORM_SECRET',
+    ...input, status: 'registered', deployment: null, bucketKeyRef: 'REGION_NORTH_BUCKET_KEY', platformSecretRef: 'REGION_NORTH_PLATFORM_SECRET',
   });
 });
 
@@ -85,7 +85,7 @@ it('only places an installed app and keeps the first region pin under competing 
   expect(await env.AUTH_DB.prepare('SELECT added_by FROM fleet_app_placements WHERE tenant_id = ?').bind(tenant).first('added_by')).toBe(actor);
 });
 
-it('stores credentials atomically for staff only and never echoes or logs their values', async () => {
+it('shows only public deployment fields to staff and keeps credentials out of responses and logs', async () => {
   const db = env.AUTH_DB;
   const random = () => base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
   const credentials = { keyId: random(), secret: random(), platformSecret: random(), publicKey: random(), fleetPrefix: 'regions/test' };
@@ -108,7 +108,12 @@ it('stores credentials atomically for staff only and never echoes or logs their 
     expect(created.status).toBe(201);
     const conflict = await register();
     expect(conflict.status).toBe(409);
+    const root = { ...region('root'), credentials: { ...credentials, fleetPrefix: undefined, publicKey: random() } };
+    expect((await app.request('/', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(root),
+    })).status).toBe(201);
     const listed = await app.request('/');
+    expect(listed.headers.get('cache-control')).toBe('no-store');
     const row = (await read())!;
     const deploy = await app.request('/sealed/deploy', {
       method: 'POST', body: '{}', headers: { 'content-type': 'application/json', 'content-length': '2' },
@@ -116,11 +121,14 @@ it('stores credentials atomically for staff only and never echoes or logs their 
     expect(deploy.status).toBe(400); // Reached signature validation with the decrypted credential.
     const responses = await Promise.all([created, conflict, listed, deploy].map(r => r.text()));
     const observed = JSON.stringify([responses, logs.map(log => log.mock.calls)]);
-    for (const value of [...Object.values(credentials), master.key, row.wrapped_key, row.ciphertext]) {
+    for (const value of [credentials.keyId, credentials.secret, credentials.platformSecret, master.key, row.wrapped_key, row.ciphertext]) {
       expect(observed.includes(value)).toBe(false);
     }
     expect(JSON.stringify(row).includes(credentials.secret)).toBe(false);
-    const stored = (JSON.parse(responses[2]!) as FleetRegistry).regions.find(r => r.id === input.id)!;
+    const { regions } = JSON.parse(responses[2]!) as FleetRegistry;
+    const stored = regions.find(r => r.id === input.id)!;
+    expect(stored.deployment).toEqual({ fleetPrefix: credentials.fleetPrefix, publicKey: credentials.publicKey });
+    expect(regions.find(r => r.id === root.id)?.deployment).toEqual({ fleetPrefix: null, publicKey: root.credentials.publicKey });
     expect(stored.encrypted).toBe(true);
     const platform = () => regionCredential(db, bindings, input.id, 'platform', stored.platformSecretRef);
     expect(await platform()).toBe(credentials.platformSecret);
@@ -146,6 +154,14 @@ it('stores credentials atomically for staff only and never echoes or logs their 
     expect(await platform()).toBe(credentials.platformSecret);
     await db.prepare("UPDATE fleet_regions SET base_domain = 'other.example.test' WHERE id = ?").bind(input.id).run();
     await expect(platform()).rejects.toThrow('Regional credentials unavailable');
+    // The root registration still uses the previous version. Listing must
+    // decrypt it without rotating it, while isolating the tampered row.
+    bindings[masterBinding] = JSON.stringify({ ...next, previous: master });
+    const mixed = await (await app.request('/')).json<FleetRegistry>();
+    expect(mixed.regions.find(r => r.id === input.id)?.deployment).toBeNull();
+    expect(mixed.regions.find(r => r.id === root.id)?.deployment).toEqual({ fleetPrefix: null, publicKey: root.credentials.publicKey });
+    expect(await db.prepare('SELECT key_version FROM fleet_region_credentials WHERE region_id = ?')
+      .bind(root.id).first('key_version')).toBe(1);
   } finally {
     logs.forEach(log => log.mockRestore());
   }

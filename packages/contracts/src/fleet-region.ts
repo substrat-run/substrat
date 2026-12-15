@@ -33,6 +33,10 @@ export const fleetAppPlacement = z.object({ regionId: label, tenantId, scopeId, 
 export type FleetAppPlacement = z.infer<typeof fleetAppPlacement>;
 
 export interface FleetRegistry {
-  regions: (FleetRegionRegistration & { status: string; bucketKeyRef: string; platformSecretRef: string; encrypted?: boolean })[];
+  regions: (FleetRegionRegistration & {
+    status: string; bucketKeyRef: string; platformSecretRef: string; encrypted?: boolean;
+    /** A null deployment is unreadable. A null prefix within a readable deployment means the bucket root. */
+    deployment?: { fleetPrefix: string | null; publicKey: string } | null;
+  })[];
   placements: Omit<FleetAppPlacement, 'scopeId'>[];
 }
