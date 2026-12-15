@@ -207,27 +207,14 @@ async function lostAnswer(opts: PromoteOptions, e: ControlPlaneError): Promise<s
   }
   const check = `substrat versions ${idOf(opts.slug)}`;
   const channels = await walkAll((page) => planeFor(opts.controlPlaneUrl, opts.header).listChannels(opts.slug, page)).catch(() => null);
-  if (channels === null) return `${lost}\nwhether the version was released could not be read. Check with:\n  ${check}`;
-  const now = channels.find((c) => c.channel === opts.channel);
-  if (now?.versionId === opts.versionId) {
-    return `${lost}\n${opts.channel} names this version, so the release got at least that far. Promote it again to finish what is left.`;
-  }
-  const lines = [
-    lost,
-    `this version has not been released: ${opts.channel} ${now ? `still names ${idOf(now.versionId)}` : 'names no version'}. ` +
-      'The request may still be running, so check again in a minute before you retry:',
-    `  ${check}`,
-  ];
-  // A listed app's installs are not copied, and only its release states when an earlier major ends.
-  if (opts.acknowledge?.migrationChange && !opts.acknowledge.withoutCopy && !opts.earlierMajorEndsAt) {
-    lines.push(
-      '',
-      'This version changes the database. Unless the app is listed, its data is copied before the release, and a very',
-      'large app can take longer than one request allows. If it stops here every time, release it without a copy:',
-      `  ${withoutCopyCommand(opts)}`,
-    );
-  }
-  return lines.join('\n');
+  const now = channels?.find((c) => c.channel === opts.channel);
+  const pointer = channels === null
+    ? `${opts.channel} could not be read.`
+    : `${opts.channel} names ${now ? idOf(now.versionId) : 'no version'}.`;
+  const serving = now?.servingVersionId && now.servingVersionId !== now.versionId
+    ? ` Currently serving ${idOf(now.servingVersionId)}.`
+    : '';
+  return `${lost}\nThe outcome of this request is unknown. ${pointer}${serving}\nCheck again with:\n  ${check}`;
 }
 
 /**

@@ -509,10 +509,10 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
 
   describe('a promote whose answer is lost says what prod says, and never more', () => {
     /** The promote dies as `die` says; the channel list answers `prod`, or fails on null. */
-    const lost = async (die: () => Response, prod: string | null, acknowledge = {}, major = {}) => {
+    const lost = async (die: () => Response, prod: string | null, acknowledge = {}, major = {}, servingVersionId?: string) => {
       globalThis.fetch = (async (input: string) => {
         if (new URL(input).pathname.endsWith('/promote')) return die();
-        return prod === null ? new Response('gone', { status: 500 }) : Response.json({ entries: [{ channel: 'prod', versionId: prod }], nextCursor: null });
+        return prod === null ? new Response('gone', { status: 500 }) : Response.json({ entries: [{ channel: 'prod', versionId: prod, servingVersionId }], nextCursor: null });
       }) as typeof fetch;
       return promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge, ...major })
         .then(() => 'released', (e: Error) => e.message);
@@ -521,29 +521,38 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     const dropped = () => { throw new TypeError('fetch failed'); };
 
     it.each([['a killed request', killed, '503'], ['a dropped connection', dropped, 'fetch failed']])(
-      '%s, prod unmoved: not released, how to check, and the way past a copy that never fits', async (_, die, cause) => {
+      '%s leaves the outcome unknown', async (_, die, cause) => {
         const text = await lost(die, 'v1', { migrationChange: true });
         expect(text).toContain(cause);
-        expect(text).toContain('this version has not been released: prod still names v1.');
-        expect(text).toContain('\n  substrat versions desk\n');
-        expect(text).toContain('\n  substrat promote desk --version v2 --ack-migrations --without-copy');
+        expect(text).toContain('outcome of this request is unknown. prod names v1.');
+        expect(text).toContain('substrat versions desk');
+        expect(text).not.toContain('--without-copy');
       });
 
-    it('a release that copies nothing is not told about a copy', async () => {
-      expect(await lost(killed, 'v1')).not.toContain('--without-copy');
-      expect(await lost(killed, 'v1', { migrationChange: true, withoutCopy: true })).not.toContain('--without-copy');
+    it.each(['v2', 'v3'])('reports the current pointer %s even if the request was superseded', async (pointer) => {
+      const text = await lost(killed, pointer, { migrationChange: true });
+      expect(text).toContain(`outcome of this request is unknown. prod names ${pointer}.`);
+      expect(text).not.toMatch(/has not been released|--without-copy|Promote it again/);
     });
 
-    it('prod names the version: released at least that far', async () => {
-      const text = await lost(killed, 'v2', { migrationChange: true });
-      expect(text).toContain('prod names this version');
-      expect(text).not.toContain('has not been released');
+    it('reports the live version separately when a later serve stalled', async () => {
+      expect(await lost(killed, 'v3', {}, {}, 'v2')).toContain('prod names v3. Currently serving v2.');
     });
 
-    it('prod cannot be read: says so and claims nothing', async () => {
-      const text = await lost(killed, null);
-      expect(text).toContain('whether the version was released could not be read');
-      expect(text).not.toContain('has not been released');
+    it('looks up the pointer after a reset mid-body', async () => {
+      const reset = () => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{'));
+          controller.error(new TypeError('stream reset'));
+        },
+      }));
+      const text = await lost(reset, 'v3');
+      expect(text).toContain('stream reset');
+      expect(text).toContain('prod names v3');
+    });
+
+    it('reports an unreadable channel without guessing the outcome', async () => {
+      expect(await lost(killed, null)).toContain('outcome of this request is unknown. prod could not be read.');
     });
 
     it.each([502, 503])('a %i the control plane wrote itself, with no code, is left as it was', async (status) => {
@@ -561,7 +570,7 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
 
     it('a listed app’s new major is judged by prod, with no word of a copy it never takes', async () => {
       const text = await lost(killed, 'v1', { migrationChange: true }, { earlierMajorEndsAt: '2027-06-01T00:00:00.000Z' });
-      expect(text).toContain('prod still names v1');
+      expect(text).toContain('prod names v1');
       expect(text).not.toContain('--without-copy');
     });
   });
