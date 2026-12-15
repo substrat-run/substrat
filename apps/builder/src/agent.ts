@@ -523,6 +523,9 @@ export class BuilderAgent extends DurableObject<Env> {
 		revoked?.throwIfAborted();
 		const access = await this.#access(entry, 'write', this.#tenant);
 		chat.revision = await saveRepository(pair.sb, access, this.#repoRoot(entry), chat.branch, revoked);
+		// A confirmed turn push supersedes the recovery tree even if permission
+		// was lost in flight. Editor saves instead patch the existing snapshot.
+		if (revoked) await this.ctx.storage.delete(this.#snapshotKey(chat));
 		chat.updatedAt = entry.updatedAt = new Date().toISOString();
 		await this.#putEntry(entry);
 	}

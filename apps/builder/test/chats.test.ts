@@ -40,6 +40,10 @@ describe('chats', () => {
 		const targets = [...source.matchAll(/saveRepository\((.*)\);$/gm)].map((m) => m[1]!.split(/,\s*/).slice(-2));
 		// `#saveSource` (turns, editor saves) · a CLI snapshot of a studio project.
 		expect(targets).toEqual([['chat.branch', 'revoked'], ['root', 'entry.repository.branch']]);
+		// A revocation during a successful push must not let an older work
+		// snapshot overwrite the new revision on the next fresh checkout.
+		const save = source.slice(source.indexOf('async #saveSource('), source.indexOf('#snapshotKey(chat:'));
+		expect(save).toMatch(/await saveRepository\([^;]+;[^;]+if \(revoked\) await this\.ctx\.storage\.delete\(this\.#snapshotKey\(chat\)\);/);
 		// A GitHub project's CLI snapshot goes to its own snapshot repository, as branch
 		// builds/<buildId>, never to a base (build-snapshots.ts, #2952).
 		const snapshots = [...source.matchAll(/saveBuildSnapshot\((.*)\);$/gm)].map((m) => m[1]!.split(/,\s*/).at(-1));
