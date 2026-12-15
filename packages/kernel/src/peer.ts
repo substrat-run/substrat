@@ -383,10 +383,16 @@ export function peerBindingOf(
  * registered as exactly that name where one is live, else the tenant's pinned `<tenantSlug>/<name>`
  * where that is live, else the name itself. `scopes` are the tenant's scopes registered under a spelling
  * of `master`. Two apps a tenant runs as `crm` and `<tenantSlug>/crm` are two apps, and only one of them
- * is the master.
+ * is the master. A tenant's marked pick takes precedence. A stale or foreign pick has no answer.
  */
-export function peopleMasterAppIn(scopes: Iterable<VerticalInstanceCandidate>, tenant: PeerTenant, master: string): string {
+export function peopleMasterAppIn(
+  scopes: Iterable<VerticalInstanceCandidate>, tenant: PeerTenant, master: string, pick?: HeldPeerBinding,
+): string | null {
   const live = [...scopes].filter((s) => isPeerInstanceOf(s, tenant, master));
+  if (pick) {
+    if (pick.invalidated || !samePeerVertical(pick.vertical, master, tenant.slug)) return null;
+    return live.find((s) => s.id === pick.targetScopeId && samePeerVertical(s.vertical, pick.vertical, tenant.slug))?.vertical ?? null;
+  }
   if (live.some((s) => s.vertical === master)) return master;
   return live.find((s) => s.vertical !== null)?.vertical ?? master;
 }

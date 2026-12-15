@@ -308,7 +308,8 @@ Because the operational record shouldn't leave, for three reasons:
 - **Residency.** Replicating operational data adds another place whose location must meet
   the product's residency requirements. A declared scope `jurisdiction` is not yet a hosted
   placement guarantee: per-jurisdiction DO IDs for scopes remain [unimplemented](/reference/adapter-cloudflare#status).
-  A tenant's own directory object is placed by its jurisdiction; a scope's is not yet.
+  Tenant directory objects accept a jurisdiction, but lookups and mirror operations currently
+  address them as `global`. Jurisdiction-specific placement is still pending for both.
   This also matters for routing metadata. Until the platform can verify a fleet’s location,
   the [regional directory](/concepts/platform#routing-in-a-managed-celld-region) excludes
   jurisdiction-pinned scopes and omits region-pinned hostnames even from sibling lists.

@@ -526,6 +526,20 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
       expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, pinnedApp, { peopleMaster: true }).row)
         .toMatchObject({ outcome: 'resolved', target: { scope_id: pinned } });
       expect(read(true)).toMatchObject({ outcome: 'master-unbound' });
+      for (const [name, id] of [[w.to, w.target], [pinnedApp, pinned]] as const) {
+        sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
+        sql.exec(`INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, people) VALUES (?, ?, ?, ?, 1)`,
+          w.tenant, w.caller, name, id);
+        expect(read(true)).toMatchObject({ outcome: 'resolved', target: { scope_id: id } });
+        expect(entry(true)).toMatchObject({ target: { scope_id: id } });
+        expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, { peopleMaster: true, scopeId: id }).row.outcome).toBe('resolved');
+      }
+      sql.exec(`UPDATE peer_bindings SET invalidated = 1 WHERE caller_scope_id = ?`, w.caller);
+      expect(read(true)).toMatchObject({ outcome: 'bound-unavailable', target: null });
+      expect(entry(true)).toBeNull();
+      sql.exec(`UPDATE peer_bindings SET invalidated = 0, target_scope_id = ? WHERE caller_scope_id = ?`, ulid(), w.caller);
+      expect(read(true)).toMatchObject({ outcome: 'bound-unavailable', target: null });
+      sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
       sql.exec(`DELETE FROM scopes WHERE scope_id = ?`, pinned);
       // A caller that takes its people from nobody, or from another app, is not judged.
       sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);

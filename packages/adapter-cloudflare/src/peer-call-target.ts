@@ -150,11 +150,13 @@ function callerPeopleMaster(sql: SqlStorage, callerScopeId: string): string | nu
   return appDependenciesOf({ people: parsed(row?.people_json), dependencies: parsed(row?.dependencies_json) }).people?.master ?? null;
 }
 
+type CallerBinding = HeldPeerBinding & { contracts: string | null; people?: number | null };
+
 /**
  * K-63: the app the caller takes its people from, as its master's name reaches it in `tenant`
  * (`peopleMasterAppIn`), or null for none. Read only by a directory enforcing the people binding.
  */
-function callerMasterApp(sql: SqlStorage, tenant: PeerTenant, callerScopeId: string): string | null {
+function callerMasterApp(sql: SqlStorage, tenant: PeerTenant, callerScopeId: string, bindings: readonly CallerBinding[]) {
   const master = callerPeopleMaster(sql, callerScopeId);
   if (!master) return null;
   const rows = sql
@@ -168,7 +170,8 @@ function callerMasterApp(sql: SqlStorage, tenant: PeerTenant, callerScopeId: str
       scope_id: string; tenant_id: string; vertical: string | null; status: string; kind: string | null;
       forked_from: string | null; parent_scope_id: string | null; scope_type: string | null; created_at: string;
     }>;
-  return peopleMasterAppIn(
+  const pick = bindings.find((b) => b.people === 1 && samePeerVertical(b.vertical, master, tenant.slug));
+  const app = peopleMasterAppIn(
     rows.map((r) => ({
       id: r.scope_id as ScopeId,
       tenantId: r.tenant_id as TenantId,
@@ -182,7 +185,9 @@ function callerMasterApp(sql: SqlStorage, tenant: PeerTenant, callerScopeId: str
     })),
     tenant,
     master,
+    pick,
   );
+  return { master, app, pick };
 }
 
 /** D-96: two apps of one owner, as the registry says it. No owner is the platform's, or a row from before the column: one owner with nothing. */
@@ -327,7 +332,14 @@ export function readPeerCallTarget(
     ...(r.scope_type ? { scopeType: r.scope_type } : {}),
     createdAt: r.created_at,
   }));
-  const binding = peerBindingFor(JSON.parse(caller?.bindings_json ?? '[]') as (HeldPeerBinding & { contracts: string | null; people?: number | null })[], scopes, tenant, vertical);
+  const bindings = JSON.parse(caller?.bindings_json ?? '[]') as CallerBinding[];
+  const master = opts?.peopleMaster === true && perEnvironment === null && caller?.tenant_id === tenantId
+    ? callerMasterApp(sql, tenant, callerScopeId, bindings) : null;
+  // Only the declared name and the chosen registration follow the pick. Keep an invalid pick
+  // bound but unavailable, even when the other spelling still has a live install.
+  const pick = master && (vertical === master.master || vertical === master.app) ? master.pick : undefined;
+  const binding = pick ?? peerBindingFor(bindings, scopes, tenant, vertical);
+  const invalidated = binding?.invalidated || (pick !== undefined && master?.app === null);
   const named = opts?.scopeId;
   const answered = named === undefined
     ? perEnvironment ?? resolvePeerInstanceFrom(
@@ -335,11 +347,11 @@ export function readPeerCallTarget(
         tenant,
         vertical,
         (binding?.targetScopeId as ScopeId | undefined) ?? null,
-        binding?.invalidated,
+        invalidated,
         contractListOf(binding?.contracts).length > 0,
       )
     : perEnvironment === null
-      ? resolveNamedPeerScopeFrom(scopes, tenant, vertical, named, binding?.targetScopeId ?? null, binding?.invalidated, opts?.serving ?? null)
+      ? resolveNamedPeerScopeFrom(scopes, tenant, (pick && master?.app) || vertical, named, binding?.targetScopeId ?? null, invalidated, opts?.serving ?? null)
       : perEnvironment.outcome === 'resolved' && perEnvironment.instance.scopeId === named
         ? perEnvironment
         : { outcome: 'not-installed' as const, tenantId: tenant.id, vertical };
@@ -351,7 +363,7 @@ export function readPeerCallTarget(
     // The app the call reached against the app the master's name reaches: two apps a tenant runs as `crm`
     // and `<tenantSlug>/crm` are two apps, and only the master's is judged.
     peopleMasterUnbound(
-      callerMasterApp(sql, tenant, callerScopeId),
+      master?.app,
       candidates.find((r) => r.scope_id === answered.instance.scopeId)?.vertical ?? null,
       binding,
     );

@@ -27,6 +27,7 @@ import {
   samePeerVertical,
   peerVerticalSpellings,
   peerBindingName,
+  peopleMasterAppIn,
   peerCallerAt,
   resolveVerticalInstanceFrom,
   seatScopeTuple,
@@ -376,6 +377,22 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     parentScopeId: null,
     createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, made++)).toISOString(),
     ...over,
+  });
+
+  it('uses the marked people master alone, with no fallback from a stale or foreign choice', () => {
+    const tenant = { id: T, slug: 'acme' };
+    const bare = row({ vertical: 'crm' });
+    const pinned = row();
+    const foreign = row({ tenantId: U });
+    const scopes = [bare, pinned, foreign];
+    const pick = (target: VerticalInstanceCandidate) => ({ vertical: target.vertical!, targetScopeId: target.id, invalidated: false });
+    expect(peopleMasterAppIn(scopes, tenant, 'crm')).toBe('crm');
+    expect(peopleMasterAppIn([pinned], tenant, 'crm')).toBe('acme/crm');
+    expect(peopleMasterAppIn(scopes, tenant, 'crm', pick(bare))).toBe('crm');
+    expect(peopleMasterAppIn(scopes, tenant, 'crm', pick(pinned))).toBe('acme/crm');
+    expect(peopleMasterAppIn(scopes, tenant, 'crm', pick(foreign))).toBeNull();
+    expect(peopleMasterAppIn(scopes, tenant, 'crm', { ...pick(pinned), invalidated: true })).toBeNull();
+    expect(peopleMasterAppIn([bare], tenant, 'crm', pick(pinned))).toBeNull();
   });
 
   it('exactly one primary, active instance of that vertical in that tenant resolves', () => {

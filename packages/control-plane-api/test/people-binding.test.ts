@@ -162,6 +162,26 @@ describe('the install binding a dependent to its master (K-63)', () => {
     expect((await host.admin.peerBinding(staff, t, master, 'notes'))?.people).toBeUndefined();
   });
 
+  it('keeps the explicit master under either registered name and never falls back from an archived pick', async () => {
+    const { t, headers } = await newTenant();
+    const exact = await todo(t);
+    const name = `people-${t.toLowerCase()}/todo`;
+    await host.admin.registerVertical(staff, { slug: name, name, source: 'cli' });
+    const pinned = await install(t, name, { calls: ['notes'] });
+    const dependent = await notes(t);
+    for (const [vertical, targetScopeId] of [['todo', exact], [name, pinned], ['todo', exact], [name, pinned]] as const) {
+      const res = await app.request(`/tenants/${t}/scopes/${dependent}/peer-bindings`, {
+        method: 'PUT', headers, body: JSON.stringify({ vertical, targetScopeId }),
+      });
+      expect(res.status).toBe(200);
+      const marked = (await host.admin.peerBindings(staff, t, dependent)).filter((row) => row.people);
+      expect(marked).toMatchObject([{ vertical, targetScopeId }]);
+      expect((await bind(t, dependent, headers)).body).toMatchObject({ outcome: 'kept', targetScopeId });
+    }
+    await host.admin.archiveScope(staff, t, pinned);
+    expect((await bind(t, dependent, headers)).body).toMatchObject({ outcome: 'bound-unavailable', targetScopeId: pinned });
+  });
+
   // K-63: rows written before a binding recorded the master. Jot takes its people from Todo, as Notes does.
   it('backfills the master record on held rows and the one-install binds, dry by default, and writes only where switched on', async () => {
     const jot = (t: TenantId) => install(t, 'jot', { calls: ['todo'], people: { master: 'todo' } });

@@ -211,6 +211,7 @@ import {
   versionsAwaitDigest,
   deriveMigrationDigestsBatch,
   deriveVersionMigrationDigest,
+  deploymentPage,
   versionSummary,
   writeVersionMigrations,
   type SystemSwitchRecordFilter,
@@ -7019,6 +7020,14 @@ export class ControlPlaneDO extends DurableObject {
     return armed(this.writeAndAudit(() => this.sql.exec(PENDING_COPY_KEEP_ALIVE_SQL,
       ...pendingCopyKeepAliveParams(expiresAt, tenantId, scopeId, status, expectedExpiresAt, moveId,
         now)).rowsWritten > 0, audit));
+  }
+
+  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null) {
+    return deploymentPage(this.kernelSql, owner, cursor, limit, (method, params, resultCount) =>
+      this.recordAccess({
+        id: ulid(), actor, method, tenantId: null, scopeId: null, params: JSON.stringify(params).slice(0, 500),
+        resultCount, onBehalfOf, at: new Date().toISOString(),
+      }));
   }
 
   versionSummary(verticalSlug: string): { versionsTotal: number; gitRepo: string | null } {

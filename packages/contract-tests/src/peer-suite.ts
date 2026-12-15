@@ -742,6 +742,13 @@ export function verticalResolutionContractSuite(
       await expect(mark(secondary)).rejects.toMatchObject({ code: 'conflict' });
       await expect(mark(primary)).resolves.toMatchObject({ changed: true });
       expect(await people()).toBe(true);
+      const retired = await scope(t);
+      await host.admin.setPeerBinding(staff, t, caller, slug, retired, undefined, { people: false });
+      await host.admin.archiveScope(staff, t, retired);
+      const stale = await host.admin.peerBinding(staff, t, caller, slug);
+      expect(stale).toMatchObject({ targetScopeId: retired, invalidated: true });
+      await expect(mark(retired)).rejects.toMatchObject({ code: 'conflict' });
+      expect(await host.admin.peerBinding(staff, t, caller, slug)).toEqual(stale);
       await host.admin.archiveScope(staff, t, caller);
     });
 

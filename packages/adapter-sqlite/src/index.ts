@@ -843,6 +843,7 @@ import {
   versionMigrationsExtractedOf,
   recordVersionMigrationsExtracted,
   deriveVersionMigrationDigest,
+  deploymentPage,
   versionSummary,
   publishedMigrationDigest,
   migrationChangeRefusal,
@@ -12865,6 +12866,10 @@ export class SqliteScopeHost implements ScopeHost {
           // App contracts step 5: absent keeps the row's contracts, so moving a binding keeps what it was made for.
           const before = contractsColumnOf(write.held?.contracts);
           const held = contractsColumnAfter(contractsColumnOf(contracts), before);
+          const previous = write.held?.targetScopeId ?? null;
+          if (how?.expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
+            throw substratError('conflict', peerBindingGoneMessage);
+          }
           if (targetScopeId !== null) {
             // The rule a call resolves the binding by, with the contracts the row will hold, so none is
             // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
@@ -12873,11 +12878,7 @@ export class SqliteScopeHost implements ScopeHost {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
-          const previous = write.held?.targetScopeId ?? null;
           if (how?.keepHeld && previous !== null && previous !== targetScopeId) throw substratError('conflict', peerBindingHeldMessage(previous));
-          if (how?.expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
-            throw substratError('conflict', peerBindingGoneMessage);
-          }
           // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
           const peopleBefore = write.held?.people === true ? 1 : null;
           const people = peopleColumnAfter(how?.people, peopleBefore);
@@ -12885,6 +12886,10 @@ export class SqliteScopeHost implements ScopeHost {
           const drop = this.directory.prepare('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?');
           for (const name of write.drop) drop.run(tenantId, callerScopeId, name);
           if (changed && targetScopeId !== null) {
+            // One people master per caller. Keep the other app's ordinary binding and contracts.
+            if (people === 1) this.directory.prepare(
+              'UPDATE peer_bindings SET people = NULL WHERE tenant_id = ? AND caller_scope_id = ? AND vertical <> ? AND people = 1',
+            ).run(tenantId, callerScopeId, vertical);
             this.directory.prepare(
               `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts, people)
                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
@@ -13141,6 +13146,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
+      deploymentPage: async (actor, owner, cursor, limit) =>
+        deploymentPage(switchSqlOf(this.directory), owner, cursor, limit,
+          (method, params, count) => this.recordAccess(actor, method, {}, params, count)),
       versionSummary: async (actor, verticalSlug) => {
         const summary = versionSummary(switchSqlOf(this.directory), verticalSlug);
         this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);
@@ -16568,6 +16576,9 @@ export class SqliteScopeHost implements ScopeHost {
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
         this.recordAdmin(actor, 'setPeerBinding', { tenantId, scopeId }, null, after);
+      },
+      recordProjectClone: async (actor, { tenantId, principal, slug, projectId, operationId, phase }) => {
+        this.recordAdmin(actor, 'issueProjectClone', { tenantId }, null, { principal, slug, projectId, operationId, phase });
       },
       /** #2005: one change to a scope's copy marker, written around the vertical's own change. */
       recordCopyMark: async (actor, entry) => {

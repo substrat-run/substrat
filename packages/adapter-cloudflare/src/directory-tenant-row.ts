@@ -83,6 +83,11 @@ export function writePeerBindingIn(store: TouchStore, tenantId: string, write: P
       store.sql.exec('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?', tenantId, write.callerScopeId, vertical);
     }
     if (!write.put) return;
+    // A new choice replaces only the old marker, never the other app's contracts.
+    if (write.put.people === 1) store.sql.exec(
+      'UPDATE peer_bindings SET people = NULL WHERE tenant_id = ? AND caller_scope_id = ? AND vertical <> ? AND people = 1',
+      tenantId, write.callerScopeId, write.put.vertical,
+    );
     store.sql.exec(
       `INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, contracts, people)
        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, caller_scope_id, vertical)
@@ -235,6 +240,10 @@ export function judgePeerBindingIn(
   const write = peerBindingWrite(heldPeerBindingsIn(sql, tenant.id, callerScopeId), scopes, tenant, vertical, targetScopeId as ScopeId | null);
   // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
   const held = contractsColumnAfter(contracts, write.held?.contracts);
+  const previous = write.held?.target_scope_id ?? null;
+  if (expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
+    return refused('conflict', peerBindingGoneMessage);
+  }
   if (targetScopeId !== null) {
     // The rule a call resolves the binding by, with the contracts the row will hold, so none is
     // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
@@ -243,12 +252,8 @@ export function judgePeerBindingIn(
       return refused('not_found', 'target is not a live primary instance of this app in this tenant');
     }
   }
-  const previous = write.held?.target_scope_id ?? null;
   if (keepHeld && previous !== null && previous !== targetScopeId) {
     return refused('conflict', peerBindingHeldMessage(previous));
-  }
-  if (expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
-    return refused('conflict', peerBindingGoneMessage);
   }
   // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
   const peopleHeld = peopleColumnAfter(people, write.held?.people);

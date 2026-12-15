@@ -92,7 +92,7 @@ import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js'
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
-import { associationPlan, repositoryStatus } from './project-repository.js';
+import { associationPlan, cloneRepository, repositoryStatus } from './project-repository.js';
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
@@ -437,10 +437,18 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * the studio, and never re-points one that exists.
 	 */
 	async #projectRepository(req: Request, url: URL): Promise<Response> {
-		if (req.method === 'GET') {
+		if (req.method === 'GET' || req.method === 'POST') {
 			const slug = url.searchParams.get('slug');
 			if (!slug) return refuse(400, 'slug is required');
 			const project = (await this.#registry()).projects.find((p) => p.slug === slug);
+			if (req.method === 'POST') {
+				if (!project || project.id !== url.searchParams.get('projectId')) return refuse(409, 'Project changed. Try again.');
+				try {
+					return await cloneRepository(this.env.ARTIFACTS, project);
+				} catch {
+					return refuse(502, 'Could not issue repository access.');
+				}
+			}
 			return json(200, { outcome: 'unchanged', status: repositoryStatus(project) });
 		}
 		if (req.method !== 'PUT') return refuse(405, 'method not allowed');

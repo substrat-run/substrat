@@ -40,12 +40,12 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { isPeerInstanceOf, resolveVerticalInstanceFrom, type HostAdmin } from '@substrat-run/kernel';
+import { isPeerInstanceOf, samePeerVertical, resolveVerticalInstanceFrom, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 
 export type PeopleBindingAdmin = Pick<
   HostAdmin,
-  'verticalServing' | 'versionManifest' | 'peerBinding' | 'getTenant' | 'listScopes'
+  'verticalServing' | 'versionManifest' | 'peerBinding' | 'peerBindings' | 'getScopeRecord' | 'getTenant' | 'listScopes'
 >;
 
 /**
@@ -86,6 +86,18 @@ export async function planPeopleBinding(
   const master = peopleOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.master;
   if (!master) return { done: { outcome: 'no-master' } };
 
+  const tenant = { id: scope.tenantId, slug: (await admin.getTenant(actor, scope.tenantId))?.slug ?? null };
+  // A peers-panel choice can stand under the pinned spelling even when the exact app is live.
+  // Never backfill over that choice, including when its target is no longer available.
+  const marked = (await admin.peerBindings(actor, scope.tenantId, scope.id))
+    .find((row) => row.people && samePeerVertical(row.vertical, master, tenant.slug));
+  if (marked) {
+    const target = await admin.getScopeRecord(actor, scope.tenantId, marked.targetScopeId);
+    if (marked.invalidated || !target || !isPeerInstanceOf(target, tenant, master) || !isPeerInstanceOf(target, tenant, marked.vertical)) {
+      return { done: { outcome: 'bound-unavailable', master, targetScopeId: marked.targetScopeId } };
+    }
+    return { done: { outcome: 'kept', master, targetScopeId: marked.targetScopeId } };
+  }
   const held = await admin.peerBinding(actor, scope.tenantId, scope.id, master);
   if (held) {
     return held.invalidated
@@ -93,7 +105,6 @@ export async function planPeopleBinding(
       : { done: { outcome: 'kept', master, targetScopeId: held.targetScopeId }, ...(held.people ? {} : { unmarked: held.vertical }) };
   }
 
-  const tenant = { id: scope.tenantId, slug: (await admin.getTenant(actor, scope.tenantId))?.slug ?? null };
   const scopes = (await activeScopesOf(admin, actor, scope.tenantId)).filter((s) => s.id !== scope.id);
   if (chosen !== undefined) {
     // Every live install of the master is a candidate the tenant may choose, under either spelling.
