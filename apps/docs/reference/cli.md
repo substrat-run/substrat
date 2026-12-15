@@ -792,7 +792,7 @@ replaces the built-in one. Use it for a fork or a driver the platform registry d
 
 Before upload, `push` warns on stderr when a module's `entitlementKey` differs from the
 bare app slug (`team/todo` expects `todo`). An install can succeed but leave operations
-without their required entitlement. Published engine keys and tenant-provisioner plan keys
+without their required entitlement. Published module keys and tenant-provisioner plan keys
 are allowed. The server checks registry collisions and the separate deployment entitlement list.
 The warning leaves the exit code unchanged. Push checks literal manifest keys in local imports
 of `substrat.permissions` without executing the app. `push --check` also checks computed keys
