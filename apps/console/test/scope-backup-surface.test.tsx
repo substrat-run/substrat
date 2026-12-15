@@ -6,6 +6,22 @@ import { BackupDialog } from '../src/patterns/ScopeActionDialog';
 import { BackupsCard } from '../src/patterns/BackupsCard';
 import { Scopes } from '../src/views/Scopes';
 
+const history = vi.hoisted(() => vi.fn((_load: unknown, _deps: readonly unknown[]) => ({
+  state: { state: 'ok', value: [{ capturedAt: 'latest-manual-copy', size: 12, tables: 0 }] },
+  reload: vi.fn(),
+})));
+vi.mock('../src/components', async real => {
+  const ui = await real<typeof import('../src/components')>();
+  return {
+    ...ui,
+    useRequest: history,
+    // The custom table normally renders its cells only after mounting.
+    Table: (props: React.ComponentProps<typeof ui.Table>) => props.label === 'Backups'
+      ? <>{props.columns.map(c => <span key={c.header}>{c.render?.(props.rows[0], 0)}</span>)}</>
+      : <ui.Table {...props} />,
+  };
+});
+
 it('keeps the list and backup history free of destructive actions and explains which scopes are included', () => {
   vi.stubGlobal('window', { location: { search: '?status=all' } });
   try {
@@ -19,6 +35,13 @@ it('keeps the list and backup history free of destructive actions and explains w
     };
     const list = renderToStaticMarkup(<Scopes {...context} hostnames={[]} onOpen={vi.fn()} />);
     const card = renderToStaticMarkup(<BackupsCard {...context} scope={parent} />);
+    expect(card).toContain('latest-manual-copy');
+    expect(card).toContain('Unconfirmed');
+    expect(card).toContain('Age unknown');
+    renderToStaticMarkup(<BackupsCard {...context} scope={child} />);
+    const archivedKey = history.mock.lastCall?.[1];
+    renderToStaticMarkup(<BackupsCard {...context} scope={{ ...child, status: 'reaped' }} />);
+    expect(history.mock.lastCall?.[1]).not.toEqual(archivedKey);
     const dialog = renderToStaticMarkup(<BackupDialog {...context} asked={[parent]} onClose={vi.fn()} />);
     expect(list).toContain('Back up');
     for (const html of [card, dialog]) {

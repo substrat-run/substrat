@@ -170,7 +170,7 @@ export function hostnamesByScope(hostnames: readonly HostnameBinding[]): Map<Sco
 // -- retention ---------------------------------------------------------------
 
 const MOMENT = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
-export const sayMoment = (iso: string): string => MOMENT.format(new Date(iso));
+export const sayMoment = (iso: string): string => Number.isFinite(Date.parse(iso)) ? MOMENT.format(new Date(iso)) : iso;
 
 export function backupRetention(retention: PlatformRetention | null): string {
   const days = retention?.scopeBackupDays;
@@ -184,10 +184,14 @@ export function backupRetention(retention: PlatformRetention | null): string {
 export function backupExpiry(b: ScopeBackup, retention: PlatformRetention | null): string {
   const days = retention?.scopeBackupDays;
   const expiry = b.expiresAt ? Date.parse(b.expiresAt) : Infinity;
+  if (Number.isNaN(expiry)) return 'Unknown';
   if (days === undefined) return b.expiresAt ? `Policy unknown · copy expires ${sayMoment(b.expiresAt)}` : 'Unknown';
+  if (days === null) return b.expiresAt ? sayMoment(b.expiresAt) : 'No expiry set';
+  // Older copies can be addressed by a name that the age sweep cannot date.
+  const due = new Date(Date.parse(b.capturedAt) + days * DAY_MS).getTime();
+  if (!Number.isFinite(due)) return b.expiresAt ? `Age unknown · copy expires ${sayMoment(b.expiresAt)}` : 'Age unknown';
   if (days === 0) return 'Next sweep';
-  const first = Math.min(expiry, days === null ? Infinity : Date.parse(b.capturedAt) + days * DAY_MS);
-  return first === Infinity ? 'No expiry set' : sayMoment(new Date(first).toISOString());
+  return MOMENT.format(Math.min(expiry, due));
 }
 
 /** Actual eligibility only. An active scope has no archive clock. */

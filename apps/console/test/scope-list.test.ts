@@ -107,6 +107,16 @@ describe('scope backups and retention', () => {
     expect(scopeExpiry(fleet[0]!, zero)).toBeNull();
   });
 
+  it('keeps undated addresses and separates age eligibility from copy expiry', () => {
+    const named = { ...copy, capturedAt: 'latest-manual-copy' };
+    expect(sayMoment(named.capturedAt)).toBe(named.capturedAt);
+    expect(backupExpiry(named, zero)).toBe('Age unknown');
+    expect(backupExpiry(named, policy)).toBe('Age unknown');
+    expect(backupExpiry({ ...named, expiresAt: early }, zero)).toBe(`Age unknown · copy expires ${sayMoment(early)}`);
+    expect(backupExpiry({ ...named, expiresAt: early }, unset)).toBe(sayMoment(early));
+    expect(backupExpiry({ ...copy, expiresAt: 'invalid' }, policy)).toBe('Unknown');
+  });
+
   it('shows the earlier of the actual expiry and the age policy', () => {
     expect(backupExpiry({ ...copy, expiresAt: early }, policy)).toBe(sayMoment(early));
     expect(backupExpiry({ ...copy, expiresAt: '2027-01-01T00:00:00.000Z' }, policy)).toBe(sayMoment(later));

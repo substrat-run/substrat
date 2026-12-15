@@ -9,7 +9,7 @@ import { BackupDialog, type BackupContext } from './ScopeActionDialog';
 
 export function BackupsCard({ scope, ...at }: BackupContext & { scope: Scope }) {
   const { api, runs, retention, scopes, tenants } = at;
-  const { state, reload } = useRequest(() => api.listScopeBackups(scope.tenantId, scope.id), [api, scope.tenantId, scope.id]);
+  const { state, reload } = useRequest(() => api.listScopeBackups(scope.tenantId, scope.id), [api, scope.tenantId, scope.id, scope.status]);
   const [asked, setAsked] = useState<Scope[] | null>(null);
   const ranHere = runs.run && !runs.run.running && runs.run.items.some(i => i.scope.id === scope.id) ? runs.run.id : null;
   useEffect(() => {
@@ -47,7 +47,7 @@ export function BackupsCard({ scope, ...at }: BackupContext & { scope: Scope }) 
           columns={[
             { header: 'Captured', render: b => <span title={b.capturedAt}>{sayMoment(b.capturedAt)}</span> },
             { header: 'Size', align: 'right', render: b => formatBytes(b.size) },
-            { header: 'Tables', align: 'right', render: b => b.tables || '0 · cannot restore' },
+            { header: 'Tables', align: 'right', render: b => b.tables || 'Unconfirmed' },
             { header: 'Eligible for removal', render: b => backupExpiry(b, retention) },
           ]}
         />
