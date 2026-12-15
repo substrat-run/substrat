@@ -7,6 +7,6 @@ import { nodeTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 export default defineConfig({
   test: {
     ...nodeTestTimeout,
-    include: ['test/**/*.test.ts'],
+    include: ['test/**/*.test.{ts,mjs}'],
   },
 });

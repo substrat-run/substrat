@@ -85,6 +85,7 @@ import {
   REDRAIN_BATCH,
   storeOperationKeyOf,
   SCOPE_DUE_HOST_KEY,
+  FRESHNESS_HEARTBEAT_MINUTES,
 } from '@substrat-run/contracts';
 import {
   ulid,
@@ -177,6 +178,7 @@ import {
   type OutboxSubscriber,
   OUTBOX_PRUNED_DDL,
   streamPosition,
+  rowSequencesOf,
   outboxSubscribersOf,
   pruneDrainedOutbox,
   type SwitchedOff,
@@ -408,6 +410,10 @@ import {
   liveInstant,
   liveRefusal,
   liveRefusalStatus,
+  fromHeaderText,
+  READS_EMAIL_HEADER,
+  READS_SOCKET_PATH,
+  READS_TABLE_HEADER,
   type LiveSubscription,
   type LiveWithin,
 } from './live-reads.js';
@@ -424,6 +430,11 @@ import {
   type SupervisorOwnedMethod,
   type LiveAdmission,
   type LiveAdmitRequest,
+  type ReadsAdmission,
+  type ReadsMessageAnswer,
+  type ReadsPassAnswer,
+  type ReadsSocketTurn,
+  type SupervisedReadsSocket,
   type LiveCatchUp,
   type LiveSocketsHandle,
   type SupervisedLiveSocket,
@@ -560,6 +571,10 @@ import {
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
+  assertProcessReplay,
+  processDelegationOf,
+  startedUnderOf,
+  peerCallerAt,
   processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
@@ -595,6 +610,7 @@ import {
   refuseTrashedTarget,
   assertBoundOperations,
   checkHeldOperationsOf,
+  sharedReadChecksOf,
   countChecks,
   noteUncheckedCompletion,
   assertReadsTogether,
@@ -658,9 +674,18 @@ import {
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileAt } from '@substrat-run/kernel';
 import {
-  EVERY_TABLE, OutsideStopped, WriteNotes, changesSchema, emptyRecord, isRefusalCode, markOf, recordStatement, refusalText, schemaOf, tablesNamed,
-  tablesWritten, textMarks, type AnswerKind, type CheckedAt, type LiveMark, type ReadRecord, type SchemaRow, type ScopeSchema,
+  EVERY_TABLE, OutsideStopped, WriteNotes, changesSchema, emptyRecord, recordStatement, schemaOf, tablesNamed,
+  tablesWritten, textMarks, type CheckedAt, type ReadRecord, type SchemaRow, type ScopeSchema,
   type TableSet, type TextMarks,
+} from '@substrat-run/kernel';
+import {
+  READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON, READ_SIGNALS_VERSION, readTableSchema, stillClean,
+  type ReadSignalLimits, type ReadTable,
+} from '@substrat-run/kernel';
+import { READS_TAG } from './read-signals.js';
+import {
+  judgeReadAnswers, markOutsideMembers, ReadSignalSession, socketStateOf, type ReadRecorder, type SignalSocket, type SocketState,
+  type WatchedCheck,
 } from '@substrat-run/kernel';
 import type { ScopeWorkTrigger } from '@substrat-run/kernel';
 import { COPY_RESTORE_FENCE_LAPSED, copyRestoreFenceLapsed, orphanSweepVersionRefusal, type CopyRestoreFence } from '@substrat-run/kernel';
@@ -724,6 +749,7 @@ import {
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
+import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
@@ -850,6 +876,13 @@ export interface ScopeDoEnv {
    */
   SUBSTRAT_SCOPE_FACET_MOVE?: string;
   /**
+   * #4361 row 6 (RFC live-client §4): `on` opens the signal socket of `GET /api/reads` on this scope,
+   * and the passes behind it. Unset (the default), the socket answers `501` and pages poll. Bound by
+   * the uploader for the apps the control plane's `VERTICAL_READ_SIGNALS` names (`READ_SIGNALS_BINDING`),
+   * which only TEST's control plane sets.
+   */
+  SUBSTRAT_READ_SIGNALS?: string;
+  /**
    * Track B: the supervisor class a scope moves into, in an app that runs both classes: the scope
    * supervisor exported under a class name of its own beside the object form. Bound by no upload.
    */
@@ -903,6 +936,13 @@ export interface PurgeAlarmState {
    * retry itself, and two runners would be one too many.
    */
   readonly retries?: true;
+  /**
+   * K-69: a pass left this scope's freshness checks to the alarm (`freshnessByAlarm`), with the windows
+   * it judges by, in hours per event type: the alarm runs the check through the vertical's own host
+   * when a verdict can change or its heartbeat is due, and a commit that emits a type last judged
+   * stale wakes it. Only a pass's word sets it, as `retries`; the pass sends the windows each time.
+   */
+  readonly freshness?: Readonly<Record<string, number>>;
 }
 
 const earliestOf = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
@@ -1782,6 +1822,15 @@ class WriteRevision {
   private recorder: ReadRecord | null = null;
   /** The schema the notes and the recorder judge names by, until a statement changes it. */
   private schemaNow: ScopeSchema | null = null;
+  /** Called on every write outside `quietly` (#4361 row 6): the scope's signal pass is queued from it. */
+  onWrite: (() => void) | null = null;
+  /** Inside `quietly`: reads run and rolled back, whose writes queue no pass. */
+  private quiet = 0;
+  /**
+   * A write met inside `quietly`. Usually the read's own, but a write from outside the queue may land
+   * between its awaits, so one pass is queued when it ends: a spare pass, never a missed one.
+   */
+  private wroteWhileQuiet = false;
   /** A statement's tables and marks, by its text (bounded, cleared with the schema). */
   private readonly named = new Map<string, { read: TableSet; written: TableSet; marks: TextMarks }>();
   /** Schema-changing statements run so far: a transaction that ran one and rolled back forgets the schema. */
@@ -1825,6 +1874,9 @@ class WriteRevision {
       if (write) {
         this.written++;
         this.beforeWrite();
+        // #4361 row 6: a pass after the commit. Not for a read's own write, which is rolled back.
+        if (this.quiet === 0) this.onWrite?.();
+        else this.wroteWhileQuiet = true;
       }
       if (this.keeping && write) {
         // Bookkeeping takes the copy-marker insert, the lifecycle delivery (#1713) and the wire
@@ -1970,6 +2022,25 @@ class WriteRevision {
     return this.notes;
   }
 
+  /** The write notes if something started them; null after a sleep, before anything watches. */
+  get notesNow(): WriteNotes | null {
+    return this.notes;
+  }
+
+  /** Run `fn`, whose writes are rolled back, without queuing a signal pass for them. */
+  async quietly<T>(fn: () => Promise<T>): Promise<T> {
+    this.quiet++;
+    try {
+      return await fn();
+    } finally {
+      this.quiet--;
+      if (this.quiet === 0 && this.wroteWhileQuiet) {
+        this.wroteWhileQuiet = false;
+        this.onWrite?.();
+      }
+    }
+  }
+
   /** The durable write revision as this transaction sees it. Never leaves the scope. */
   revisionNow(): number {
     const row = this.raw.exec('SELECT value FROM _substrat_meta WHERE key = ?', WRITE_REVISION_KEY).toArray()[0] as { value?: string } | undefined;
@@ -2049,58 +2120,11 @@ class WriteRevision {
   }
 }
 
-/** A read being recorded for the live filter (#4361 row 6): its record, and whether an outside reach stops it. */
-interface ReadRecorder {
-  readonly record: ReadRecord;
-  readonly stop: boolean;
-}
-
-/**
- * The context members whose value can come from outside the scope's database (RFC live-client §5): a
- * store proof, a sealed secret, a job and an attachment's stored bytes, and `canAssign` when roles are
- * read from the directory. Each is marked as it is called. The check and the entitlements are marked
- * deeper, at the directory read itself, since the same call reads the scope's own tables elsewhere.
- */
-function markOutsideMembers(ctx: OperationContext, outside: (what: string) => void, directory: () => boolean): void {
-  const wrap = <F extends (...args: never[]) => unknown>(fn: F, what: string): F =>
-    ((...args: Parameters<F>) => {
-      outside(what);
-      return fn(...args);
-    }) as F;
-  const mutable = ctx as { -readonly [K in keyof OperationContext]: OperationContext[K] };
-  mutable.storeProof = wrap(ctx.storeProof, 'a store proof');
-  mutable.sealToConnection = wrap(ctx.sealToConnection, 'a sealed secret');
-  const canAssign = ctx.canAssign;
-  mutable.canAssign = (roleKey) => {
-    if (directory()) outside('the directory');
-    return canAssign(roleKey);
-  };
-  for (const [key, what] of [['jobs', 'a job'], ['attachments', 'an attachment']] as const) {
-    const verbs = ctx[key] as unknown as Record<string, unknown>;
-    const gated: Record<string, unknown> = {};
-    for (const [name, value] of Object.entries(verbs)) {
-      gated[name] = typeof value === 'function' ? wrap(value as (...args: never[]) => unknown, what) : value;
-    }
-    (mutable as Record<string, unknown>)[key] = gated;
-  }
-}
-
-/** One watched read, checked (#4361 row 6). `tables` and `checkedAt` never leave the scope. */
-export interface WatchedCheck {
-  readonly id: string;
-  readonly kind: AnswerKind | 'later';
-  /** The answer's token, a refusal's included; null where the read gave no answer to compare. */
-  readonly token: string | null;
-  /** The answer is not the one the page holds: what makes a pass send `stale`. */
-  readonly changed: boolean;
-  /** Null for a read that did not run (`later`): it taught nothing. */
-  readonly mark: LiveMark | null;
-  readonly tables: TableSet;
-  readonly checkedAt: CheckedAt;
-}
-
 /** A batched read's answer as it crosses to the coordinator: an error as data, so it keeps its code (#113). */
-export type TogetherAnswerWire = Exclude<TogetherAnswer, { error: unknown }> | { readonly id: string; readonly failure: WireFailure };
+export type TogetherAnswerWire =
+  | Exclude<TogetherAnswer, { error: unknown }>
+  /** `token` names a refusal (#4361 row 6). */
+  | { readonly id: string; readonly failure: WireFailure; readonly token?: string };
 
 /** What a write into a wiped copy answers (#1722): the scope's data lives in another script now. */
 const CARRIED_AWAY_WRITE_REFUSAL =
@@ -2278,6 +2302,28 @@ function addedBelow(object: object, name: string, base: object): boolean {
   return false;
 }
 
+/** What one turn of a held socket collects, for the facet's answer (`ReadsSocketTurn`). */
+function heldTurn(): { state: SocketState | null; frames: string[]; close?: { code: number; reason: string } } {
+  return { state: null, frames: [] };
+}
+
+/** A held socket's turn as the facet answers it. */
+function turnOf(turn: ReturnType<typeof heldTurn>): ReadsSocketTurn {
+  return { state: turn.state, frames: turn.frames, ...(turn.close ? { close: turn.close } : {}) };
+}
+
+/** Close a socket, if it is still there. */
+function closeQuietly(ws: Pick<WebSocket, 'close'>, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // Already gone.
+  }
+}
+
+/** #4361 row 6: where the read tables of open signal sockets are kept, and how many. */
+const READ_TABLES_KEY = 'substrat:read-tables';
+const READ_TABLES_KEPT = 8;
 /** Close a live socket whose session has ended (#938). */
 function closeSessionEnded(ws: Pick<WebSocket, 'close'>): void {
   try {
@@ -2477,6 +2523,11 @@ function scopeClass(
     private readonly operationImpersonationRefused = new Set<string>();
     /** #2387: the operations held to a `ctx.check` — the pure adapter's set, from the same kernel read. */
     private readonly operationCheckHeld = new Set<string>();
+    /**
+     * #4361 row 7 (RFC live-client §8): name → the declared check of a read whose answer depends on the
+     * person only through it (`sharedReadChecksOf`). A pass runs such a read once for everyone it admits.
+     */
+    private readonly operationSharedCheck = new Map<string, (ctx: OperationContext, input: unknown) => Promise<void>>();
     private readonly modules = new Map<string, RegisteredModule>();
     /** #2993 part 3: a bound operation → the module that declared it, which the scope's type runs or not. */
     private readonly operationModule = new Map<string, string>();
@@ -2580,6 +2631,31 @@ function scopeClass(
      * `runInDurableObject` — rather than assuming the runtime's documented behaviour.
      */
     private webSocketMessagesHandled = 0;
+    /** #4361 row 6: the signal socket's limits. A field so a test may shorten them. */
+    protected readSignalLimits: ReadSignalLimits = READ_SIGNAL_LIMITS;
+    /** #4591: the signal sockets' session; the kernel's, so both adapters answer a page the same way. */
+    readonly signals: ReadSignalSession = new ReadSignalSession({
+      on: () => this.signalsOn(),
+      refused: () => this.signalsRefused(),
+      version: () => this.env.SUBSTRAT_VERSION_ID ?? null,
+      limits: () => this.readSignalLimits,
+      tableOf: (hash) => this.readTableOf(hash),
+      check: (state, reads, entitlements, run) => this.runWatched(state, reads, entitlements, run),
+      clean: (at, tables) => stillClean(at, tables, this.revision.notesNow ?? new WriteNotes('asleep'), this.revision.revisionNow()),
+      sharesAnswer: (operation) => this.operationSharedCheck.has(operation) && !this.guards.has(operation),
+      // A facet holds no socket: its supervisor does, and asks it for each message and pass (row 9).
+      sockets: () => (runtime === 'facet' ? [] : this.readsSockets().map((ws) => this.objectSocket(ws))),
+    });
+    /** Which tables each watch's last run read, per socket. In memory: a sleep forgets it. */
+    private readonly watchTables = new WeakMap<WebSocket, Map<string, TableSet>>();
+    /** #4361 row 9: the same for the sockets a facet's supervisor holds, by their tag. */
+    private readonly heldWatchTables = new Map<string, Map<string, TableSet>>();
+    /** #4361 row 9: drawn when a facet starts, so its supervisor tells a restart from no write. */
+    private readonly facetStart = crypto.randomUUID();
+    /** #4361 row 9: every write a facet has seen since it started (`noteWriteForSignals`). */
+    private facetWrites = 0;
+    /** The read tables sockets were opened with, by hash (kept in storage too, `READ_TABLES_KEY`). */
+    private readonly readTables = new Map<string, ReadTable>();
     /**
      * #1722: while true, a write does not advance the write revision. True through the wake's
      * own idempotent DDL (which every wake re-runs, and which changes nothing) and through a
@@ -2736,6 +2812,8 @@ function scopeClass(
 
       // Which migrations have already run (a warm DO wakes with rows here).
       this.applied = readAppliedMigrations(this.sql);
+      // #4361 row 6: every write from here on may queue a signal pass.
+      this.revision.onWrite = () => this.noteWriteForSignals();
 
       // #1335: and where this DO's event ids have to resume from. A revived DO would
       // otherwise start its floor at the wall clock, and a clock that has stepped back
@@ -2850,7 +2928,7 @@ function scopeClass(
         this.listPlans.set(plan.entityType, plan);
       }
       // #1705: the same registry, the same refusals, as the coordinator and the pure host.
-      this.crossVertical.register(manifest, registration.imports);
+      this.crossVertical.register(manifest, registration.imports, registration.withheld);
       this.modules.set(manifest.id, {
         id: manifest.id,
         // The order the kernel writes once (#1677): authored, then search, then list indexes.
@@ -2955,10 +3033,13 @@ function scopeClass(
         );
       }
       const checkHeld = checkHeldOperationsOf(registration.operations);
+      const sharedChecks = sharedReadChecksOf(registration.operations);
       for (const [name, handler] of Object.entries(registration.operations?.handlers ?? {})) {
         this.defineOperation(name, handler);
         if (this.operations.has(name)) this.operationModule.set(name, manifest.id);
         if (checkHeld.has(name) && this.operations.has(name)) this.operationCheckHeld.add(name);
+        const sharedCheck = sharedChecks.get(name);
+        if (sharedCheck && this.operations.has(name)) this.operationSharedCheck.set(name, sharedCheck);
         // The schema follows the HANDLER, not the name: a withdrawn operation
         // never binds, and has nothing to parse for.
         const schema = declaredInputs[name];
@@ -3594,9 +3675,31 @@ function scopeClass(
         for (const w of batch.withheld) {
           this.sql.exec(IMPORT_RECORD_SQL, w.id, source.scopeId, source.vertical, w.type, w.schemaVersion,
             w.occurredAt, w.entity.entityType, w.entity.entityId, 0, w.reason, at);
-          for (const moduleId of this.crossVertical.modulesImporting(source.vertical, w.type)) {
-            deadLetter(w.id, moduleId, at, withheldNote(w.reason, source.vertical));
-            lines.write({ ...unitOf(moduleId, w.id, w.type), outcome: 'dead-lettered' });
+          for (const { moduleId, handler } of this.crossVertical.withheldFor(source.vertical, w.type)) {
+            const note = withheldNote(w.reason, source.vertical);
+            const unit = unitOf(moduleId, w.id, w.type);
+            // A use-only batch is admitted with no peer (D-89), and then no `from` import of the
+            // source runs here, so neither does a withheld handler: it is the import's.
+            if (!handler || !peerSubject) {
+              deadLetter(w.id, moduleId, at, note);
+              lines.write({ ...unit, outcome: 'dead-lettered' });
+              continue;
+            }
+            // K-75 (#4511): the module hears of it, in one transaction with the dead letter.
+            if (journaled(w.id, moduleId)) continue;
+            try {
+              await this.revision.transaction(async () => {
+                const ctx = this.importContext(tenantId, scopeId, peerSubject, { causedBy: w.id, invocationId: unit.invocationId });
+                const stamps = watchUpdatedStamps(doSpineSql(this.sql), this.updatedStampPlans);
+                await handler(ctx, structuredClone({ ...w, source }));
+                stamps?.assertHeld(ctx, `${moduleId} told ${w.type} was withheld`);
+                deadLetter(w.id, moduleId, at, note);
+              });
+              lines.write({ ...unit, outcome: 'dead-lettered' });
+            } catch (err) {
+              deadLetter(w.id, moduleId, new Date().toISOString(), `${note} Its withheld handler failed: ${String(err)}`);
+              lines.write({ ...unit, outcome: 'dead-lettered', error: err });
+            }
           }
           result.withheld += 1;
         }
@@ -3608,6 +3711,7 @@ function scopeClass(
           e: PushedImport['events'][number],
           handler: ImportHandler,
           asPeer: CheckSubject | null,
+          journalKey = moduleId,
         ): Promise<void> => {
           const { hops: _hops, ...fact } = e;
           const event: ImportedEvent = structuredClone({ ...fact, source });
@@ -3629,14 +3733,14 @@ function scopeClass(
                 `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
                  VALUES (?, ?, ?, NULL)`,
                 e.id,
-                moduleId,
+                journalKey,
                 new Date().toISOString(),
               );
             });
             result.delivered += 1;
             lines.write({ ...unit, outcome: 'delivered' });
           } catch (err) {
-            deadLetter(e.id, moduleId, new Date().toISOString(), String(err));
+            deadLetter(e.id, journalKey, new Date().toISOString(), String(err));
             result.deadLettered += 1;
             lines.write({ ...unit, outcome: 'dead-lettered', error: err });
           }
@@ -3659,9 +3763,9 @@ function scopeClass(
           }
           // D-89: the member of a used contract the producer stamped this event as.
           for (const use of e.offered ? this.crossVertical.useHandlersFor(e.offered.contract, e.offered.event) : []) {
-            if (journaled(e.id, use.moduleId)) continue;
+            if (journaled(e.id, use.journalKey)) continue;
             ran = true;
-            await runHandler(use.moduleId, e, use.handler, null);
+            await runHandler(use.moduleId, e, use.handler, null, use.journalKey);
           }
           if (!ran) result.duplicates += 1;
         }
@@ -3980,6 +4084,8 @@ function scopeClass(
       // #1819: arming from BEFORE the call, so a probe that lands while it is in flight answers
       // armed. Left set if the call throws: that is not a refusal, and it may have armed.
       this.rewindArming = true;
+      // #4361 row 6: a rewind turns the revision back, so every signal socket closes first (RFC §4).
+      this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being rewound; open another');
       const confirmed = await storage.onNextSessionRestoreBookmark(bookmark);
       // #1819: from here, everything this instance writes is discarded at the restart.
       this.rewindArmed = true;
@@ -4422,9 +4528,27 @@ function scopeClass(
           this.invocationId = options?.invocationId ?? null;
           this.traceId = callTraceIdOf(options?.traceId);
           try {
-            const { answers, failures } = await this.readsInScope(
+            // #4361 row 6: with signals on, an ask is recorded, so a refusal gets its token and a person's
+            // own answer is remembered for the `have` that names it. Asks are charged to an allowance.
+            const signals = this.signalsOn();
+            const own = signals && impersonation === undefined && delegated === undefined && doorInstance === undefined;
+            if (signals && !this.signals.mayAsk(principal)) {
+              throw substratError('rate_limited', 'this person has asked for more rows this minute than a scope answers; ask again shortly');
+            }
+            const notes = signals ? this.revision.startNotes() : null;
+            const checkedAt: CheckedAt | null = notes ? { epoch: notes.epoch, stamp: notes.at, revision: this.revision.revisionNow() } : null;
+            const ran = await this.readsInScope(
               principal, tenantId, scopeId, reads, entitlements, limits, impersonation, verifiedEmail, delegated, doorInstance,
+              signals ? { stop: false } : undefined,
             );
+            const { answers, failures } = ran;
+            const tokens = new Map<string, string>();
+            if (checkedAt) {
+              const checked = await this.judgeAnswers(reads, answers, ran.records, ran.rows, ran.at, checkedAt);
+              for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
+              this.signals.charge(principal, [...ran.rows.values()].reduce((sum, n) => sum + n, 0));
+              if (own) this.signals.rememberGiven(principal, reads, checked);
+            }
             // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
             const subject: CheckSubject = { kind: 'principal', id: principal };
             for (const { operation, error } of failures) {
@@ -4433,7 +4557,13 @@ function scopeClass(
               }
               this.recordRefusal(subject, tenantId, scopeId, operation, error, this.invocationId, impersonation);
             }
-            return { answers: answers.map((a) => ('error' in a ? { id: a.id, failure: toWireFailure(a.error) } : a)) };
+            return {
+              answers: answers.map((a) => {
+                if (!('error' in a)) return a;
+                const token = tokens.get(a.id);
+                return { id: a.id, failure: toWireFailure(a.error), ...(token === undefined ? {} : { token }) };
+              }),
+            };
           } finally {
             this.invocationId = null;
             this.traceId = null;
@@ -4449,6 +4579,8 @@ function scopeClass(
      * The reads of a batch, run in one storage transaction that never commits (`readTogether`'s body).
      * With `watch` each read is also recorded for the live filter (#4361 row 6): what it read, its
      * clock, and every reach outside the scope, which `watch.stop` turns into a stop before the call.
+     * `watch.checkOnly` (#4361 row 7) runs only what comes before a shared read's body and its declared
+     * check, and answers `null` where the check admits: the body is run once, for another person.
      * Runs inside the queue; the caller owns `invocationId` and `traceId`.
      */
     private async readsInScope(
@@ -4462,8 +4594,8 @@ function scopeClass(
       verifiedEmail: string | null,
       delegated: ReturnType<typeof parseScopeDelegation>,
       doorInstance: string | undefined,
-      watch?: { readonly clock?: Instant; readonly stop: boolean },
-    ): Promise<{ answers: TogetherAnswer[]; failures: TogetherFailure[]; records: Map<string, ReadRecord>; at: Instant }> {
+      watch?: { readonly clock?: Instant; readonly stop: boolean; readonly checkOnly?: boolean },
+    ): Promise<{ answers: TogetherAnswer[]; failures: TogetherFailure[]; records: Map<string, ReadRecord>; rows: Map<string, number>; at: Instant }> {
       if (delegated?.via !== undefined) {
         this.assertPeerDoor(delegated.via.vertical, doorInstance);
         admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
@@ -4503,27 +4635,38 @@ function scopeClass(
         );
         await this.runGuards(operation, ctx, parsed);
         checks.calls = 0;
+        if (watch?.checkOnly) {
+          const shared = this.operationSharedCheck.get(operation);
+          if (!shared) throw new Error(`${operation}: its answer depends on who asks, so its check is not run alone`);
+          await shared(ctx, parsed);
+          return null;
+        }
         const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
         noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
         return result;
       };
+      const rows = new Map<string, number>();
+      let rowsNow: () => number = () => 0;
       const observe = async <T>(read: TogetherRead, fn: () => Promise<T>): Promise<T> => {
         const record = emptyRecord();
         records.set(read.id, record);
         const was = current;
         current = { record, stop: watch!.stop };
+        const before = rowsNow();
         try {
           return await this.revision.recording(record, fn);
         } finally {
           current = was;
+          rows.set(read.id, rowsNow() - before);
         }
       };
 
       let done: Awaited<ReturnType<typeof runReadsTogether>> | undefined;
       const rollback = new Error('batched read rollback');
       try {
-        await this.revision.transaction(() =>
+        await this.revision.quietly(() => this.revision.transaction(() =>
           this.revision.countingRows(async (rowsRead) => {
+            rowsNow = rowsRead;
             done = await runReadsTogether(
               {
                 discard: async <T>(fn: () => Promise<T>) => {
@@ -4549,21 +4692,22 @@ function scopeClass(
             );
             throw rollback;
           }),
-        );
+        ));
       } catch (err) {
         if (err !== rollback) throw err;
       }
-      return { ...done!, records, at };
+      return { ...done!, records, rows, at };
     }
 
     /**
      * #4361 row 6 (RFC live-client §4 and §5): run watched reads as the person, roll them back, and say
      * for each whether its answer is still the one the page holds (`have`), what it read and the mark
      * it earned. `clock` holds `ctx.now()` where it stood at the answer the page holds; `stopOutside`
-     * stops a run before it reaches outside the scope, as a pass on a commit does. Nothing calls this
-     * over a socket yet (PR 2). It records no denial and no refusal: the scope runs these on its own,
-     * and those records are about a person asking. Private: the object's own pass is its only caller,
-     * so it is no RPC method, and the revision in `checkedAt` stays in the object.
+     * stops a run before it reaches outside the scope, as a pass on a commit does. It records no denial
+     * and no refusal: the scope runs these on its own, and those records are about a person asking.
+     * Its callers are the object's own socket and passes, and no message to a page carries `checkedAt`.
+     * `private` is the compiler's only: on a class served without `rpc: 'listed'` (#3466) a stub holder
+     * can still call it, as it can every other method here, and that holder already names the person.
      */
     private async checkWatched(
       principal: PrincipalId,
@@ -4571,7 +4715,7 @@ function scopeClass(
       scopeId: ScopeId,
       reads: TogetherRead[],
       entitlements: Record<string, string>,
-      watch: { readonly clock?: string; readonly stopOutside?: boolean } | undefined,
+      watch: { readonly clock?: string; readonly stopOutside?: boolean; readonly checkOnly?: boolean } | undefined,
       impersonation: ImpersonationSession | undefined,
       verifiedEmail: string | null,
       delegation: ScopeDelegation | undefined,
@@ -4585,49 +4729,227 @@ function scopeClass(
           const notes = this.revision.startNotes();
           // Taken before anything runs: a write between here and a read's statement then reads as after.
           const checkedAt: CheckedAt = { epoch: notes.epoch, stamp: notes.at, revision: this.revision.revisionNow() };
-          const { answers, records, at } = await this.readsInScope(
+          const ran = await this.readsInScope(
             principal, tenantId, scopeId, reads, entitlements, READ_TOGETHER_LIMITS, impersonation, verifiedEmail, delegated, doorInstance,
-            { ...(watch?.clock !== undefined ? { clock: instant.parse(watch.clock) } : {}), stop: watch?.stopOutside === true },
+            {
+              ...(watch?.clock !== undefined ? { clock: instant.parse(watch.clock) } : {}),
+              stop: watch?.stopOutside === true,
+              ...(watch?.checkOnly === true ? { checkOnly: true } : {}),
+            },
           );
-          const have = new Map(reads.map((r) => [r.id, r.have]));
-          const checked: WatchedCheck[] = [];
-          for (const answer of answers) {
-            const record = records.get(answer.id) ?? emptyRecord();
-            if ('later' in answer) {
-              checked.push({ id: answer.id, kind: 'later', token: null, changed: false, mark: null, tables: record.tables, checkedAt });
-              continue;
-            }
-            let kind: AnswerKind;
-            let token: string | null = null;
-            if ('alone' in answer) kind = 'alone';
-            else if ('error' in answer) {
-              const failure = toWireFailure(answer.error);
-              if (answer.error instanceof OutsideStopped) kind = 'stopped';
-              else if (isRefusalCode(failure.code)) {
-                kind = 'refusal';
-                token = await answerToken(refusalText(failure.code!, failure.message));
-              } else kind = 'failure';
-            } else {
-              kind = 'answer';
-              token = answer.token;
-            }
-            if ((kind === 'answer' || kind === 'refusal') && !record.clock && this.revision.expiresAfter(record.tables, at)) record.clock = true;
-            checked.push({
-              id: answer.id,
-              kind,
-              token,
-              changed: token !== null && token !== have.get(answer.id),
-              mark: markOf(kind, record),
-              tables: record.tables,
-              checkedAt,
-            });
-          }
-          return { checked };
+          const { answers, records, rows, at } = ran;
+          return { checked: await this.judgeAnswers(reads, answers, records, rows, at, checkedAt) };
         });
       } catch (err) {
         if (err instanceof SystemDoorMovedError) return SYSTEM_DOOR_MOVED;
         return { failure: toWireFailure(err) };
       }
+    }
+
+    // -- #4361 row 6: signals on the scope (RFC live-client §4, §5, §8) --------------------------------
+
+    /**
+     * Whether signals for reads are on here: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. A facet,
+     * whose env is empty, reads it off the supervised call it is inside (#4361 row 9).
+     */
+    private signalsOn(): boolean {
+      if (runtime === 'facet') return this.platformSwitches().readSignals === true;
+      return this.env.SUBSTRAT_READ_SIGNALS === READ_SIGNALS_ON;
+    }
+
+    /** The open signal sockets. */
+    private readsSockets(): WebSocket[] {
+      return this.ctx.getWebSockets(READS_TAG);
+    }
+
+    /** The #938 live subscriptions: every socket but a signal socket, which their fan-out never reads. */
+    private liveSubscriptionSockets(): WebSocket[] {
+      const all = this.ctx.getWebSockets();
+      return all.length === 0 ? all : all.filter((ws) => !this.ctx.getTags(ws).includes(READS_TAG));
+    }
+
+    /**
+     * Every write lands here (`WriteRevision.onWrite`), its own and the platform's: a role, a projected
+     * grant, an erasure, the lifecycle delivery. A pass is queued behind it, so the writer never waits.
+     */
+    private noteWriteForSignals(): void {
+      // A facet holds no socket: its supervisor reads the count off each reply and runs the pass (row 9).
+      if (runtime === 'facet') {
+        this.facetWrites++;
+        return;
+      }
+      this.signals.noteWrite();
+    }
+
+    /** The scope's own refusal to be reached, as `assertLive` reads it: a suspended scope closes its sockets. */
+    private signalsRefused(): boolean {
+      return lifecycleRefusal(readLifecycle(this.switchSql())) !== null;
+    }
+
+    /**
+     * Whether a signal socket may open (`READS_SOCKET_PATH`), and the state to keep with it. The host
+     * gated the scope and resolved the person; the table names the reads the page may watch. A refusal
+     * is what a browser can read: a status before the upgrade.
+     */
+    private async admitReads(request: Request): Promise<Response | SocketState> {
+      if (!this.signalsOn()) return liveRefusalStatus(501, 'signals for reads are off on this scope; poll instead', 'poll');
+      if (!isUpgradeRequest(request)) return liveRefusalStatus(426, 'signals for reads are a WebSocket surface', 'not-an-upgrade');
+      const principal = request.headers.get(LIVE_PRINCIPAL_HEADER);
+      const tenantId = request.headers.get(LIVE_TENANT_HEADER);
+      const scopeId = request.headers.get(LIVE_SCOPE_HEADER);
+      const tableText = fromHeaderText(request.headers.get(READS_TABLE_HEADER) ?? '');
+      const emailHeader = request.headers.get(READS_EMAIL_HEADER);
+      const email = emailHeader === null ? null : fromHeaderText(emailHeader);
+      if (!principal || !tenantId || !scopeId || tableText === null || (emailHeader !== null && email === null)) {
+        return liveRefusal('internal', 'signals for reads require an asserted person, tenant, scope and read table');
+      }
+      let table: ReadTable;
+      try {
+        table = readTableSchema.parse(JSON.parse(tableText));
+      } catch {
+        return liveRefusal('internal', 'signals for reads: unreadable read table');
+      }
+      await this.ensureMigrations();
+      if (this.signalsRefused()) return liveRefusalStatus(501, 'this scope is not active; poll instead', 'poll');
+      const who = { principal: principalId.parse(principal), tenantId: tenantIdOf.parse(tenantId), scopeId: scopeIdOf.parse(scopeId) };
+      const hash = await answerToken(tableText);
+      await this.keepReadTable(hash, tableText, table);
+      return { v: READ_SIGNALS_VERSION, ...who, email, opened: Date.now(), version: this.env.SUBSTRAT_VERSION_ID ?? null, table: hash, watches: [] };
+    }
+
+    /** Open a signal socket on the object (`admitReads`), at most `socketsPerPerson` per person. */
+    private async acceptReadsSocket(request: Request): Promise<Response> {
+      const state = await this.admitReads(request);
+      if (state instanceof Response) return state;
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+      const held = this.readsSockets().filter((ws) => this.socketState(ws)?.principal === state.principal).length;
+      if (held >= this.readSignalLimits.socketsPerPerson) {
+        server.accept();
+        server.close(READ_SIGNAL_CLOSE.tooMany, 'too many signal sockets for this person on this scope; poll instead');
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      // Hibernatable, as #938's: a scope with a page open sleeps between commits, its socket included.
+      this.ctx.acceptWebSocket(server, [READS_TAG]);
+      server.serializeAttachment(state);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    /** The object's own signal socket, as a message and a pass see it. */
+    private objectSocket(ws: WebSocket): SignalSocket {
+      return {
+        state: () => this.socketState(ws),
+        tables: () => {
+          let tables = this.watchTables.get(ws);
+          if (!tables) this.watchTables.set(ws, (tables = new Map()));
+          return tables;
+        },
+        send: (frames, state) => {
+          try {
+            for (const frame of frames) ws.send(JSON.stringify(frame));
+            ws.serializeAttachment(state);
+          } catch {
+            // The socket went away; the runtime delivers its close.
+          }
+        },
+        close: (code, reason) => closeQuietly(ws, code, reason),
+      };
+    }
+
+    /** #4361 row 9: a socket the supervisor holds, whose turn collects into `turn`. */
+    private heldSocket(held: SupervisedReadsSocket, turn: ReturnType<typeof heldTurn>): SignalSocket {
+      const state = socketStateOf(held.state);
+      return {
+        state: () => state,
+        tables: () => {
+          let tables = this.heldWatchTables.get(held.sid);
+          if (!tables) this.heldWatchTables.set(held.sid, (tables = new Map()));
+          return tables;
+        },
+        send: (frames, next) => {
+          for (const frame of frames) turn.frames.push(JSON.stringify(frame));
+          turn.state = next;
+        },
+        close: (code, reason) => {
+          turn.close ??= { code, reason };
+        },
+      };
+    }
+
+    /** A socket's state, or null for one that holds none (it is then closed by its caller). */
+    private socketState(ws: WebSocket): SocketState | null {
+      try {
+        return socketStateOf(ws.deserializeAttachment());
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * Keep a read table where a woken object finds it: in memory, and in storage under one key that
+     * holds the last few (a deploy brings a new table). Not the scope's data: no revision, no copy.
+     */
+    private async keepReadTable(hash: string, text: string, table: ReadTable): Promise<void> {
+      if (this.readTables.has(hash)) return;
+      this.readTables.set(hash, table);
+      const kept = (await this.ctx.storage.get<Record<string, string>>(READ_TABLES_KEY)) ?? {};
+      if (kept[hash] !== undefined) return;
+      const names = Object.keys(kept).slice(-(READ_TABLES_KEPT - 1));
+      await this.ctx.storage.put(READ_TABLES_KEY, { ...Object.fromEntries(names.map((n) => [n, kept[n]!])), [hash]: text });
+    }
+
+    private async readTableOf(hash: string): Promise<ReadTable | null> {
+      const known = this.readTables.get(hash);
+      if (known) return known;
+      const text = (await this.ctx.storage.get<Record<string, string>>(READ_TABLES_KEY))?.[hash];
+      if (text === undefined) return null;
+      const table = readTableSchema.parse(JSON.parse(text));
+      this.readTables.set(hash, table);
+      return table;
+    }
+
+    /** Close every signal socket: before a rewind or a load turns the revision back. */
+    private closeReadsSockets(code: number, reason: string): void {
+      for (const ws of this.readsSockets()) closeQuietly(ws, code, reason);
+    }
+
+    /** A message on a signal socket: `watch`, `unwatch` and `have` (`pageSignalSchema`), decided by the session. */
+    private async onReadsMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+      if (message === 'ping') {
+        ws.send('pong');
+        return;
+      }
+      await this.signals.message(this.objectSocket(ws), message);
+    }
+
+    /** The session's run of watched reads (`ReadSignalHost.check`): `checkWatched` as the socket's person. */
+    private async runWatched(
+      state: SocketState,
+      reads: TogetherRead[],
+      entitlements: Record<string, string>,
+      watch: { readonly stopOutside: boolean; readonly clock?: string; readonly checkOnly?: boolean },
+    ): Promise<WatchedCheck[] | null> {
+      const result = await this.checkWatched(
+        state.principal, state.tenantId, state.scopeId, reads, entitlements, watch, undefined, state.email, undefined, undefined,
+      );
+      if (typeof result === 'object' && result !== null && 'checked' in result) return result.checked;
+      console.error('substrat: read signals could not run watched reads', 'failure' in (result as object) ? (result as { failure: WireFailure }).failure.code : 'moved');
+      return null;
+    }
+
+    /** What each answer of a recorded run says for the live filter (`judgeReadAnswers`), with this object's revision. */
+    private judgeAnswers(
+      reads: readonly TogetherRead[],
+      answers: readonly TogetherAnswer[],
+      records: ReadonlyMap<string, ReadRecord>,
+      rows: ReadonlyMap<string, number>,
+      at: Instant,
+      checkedAt: CheckedAt,
+    ): Promise<WatchedCheck[]> {
+      return judgeReadAnswers(reads, answers, records, rows, at, checkedAt, {
+        turnRows: this.readSignalLimits.turnRows,
+        expiresAfter: (tables, when) => this.revision.expiresAfter(tables, when),
+      });
     }
 
     /** The coordinator uses this name so an older deployment refuses before running the operation. */
@@ -5174,6 +5496,7 @@ function scopeClass(
                 | undefined;
               if (prior) {
                 const replay = replayFor(idempotencyKey, fingerprint, prior);
+                assertProcessReplay(doSpineSql(this.sql), replay.jobsStarted, delegated);
                 result = replay.result;
                 // Only a guarded operation may report a tag (#129).
                 if (guardedRef) committedVersion = replay.entityVersion;
@@ -5486,6 +5809,7 @@ function scopeClass(
     }
 
     async fetch(request: Request): Promise<Response> {
+      if (new URL(request.url).pathname === READS_SOCKET_PATH) return this.acceptReadsSocket(request);
       const admitted = await this.admitLive(request);
       if (admitted instanceof Response) return admitted;
       const { subscriber, within, expiresAt } = admitted;
@@ -5635,6 +5959,7 @@ function scopeClass(
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
+        method === 'readsAdmit' ||
         (typeof method === 'string' && (SCOPE_RPC.has(method) || addedBelow(this, method, ScopeDO.prototype)));
       const fn = callable ? (this as unknown as Record<string, unknown>)[method] : undefined;
       if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
@@ -5645,7 +5970,12 @@ function scopeClass(
       );
       const wakeAt = this.#facetWakeAt;
       this.#facetWakeAt = null;
-      return { value, wakeAt, tenant: this.facetTenant() };
+      return { value, wakeAt, tenant: this.facetTenant(), ...(live?.switches.readSignals === true ? { writes: this.facetWriteMark() } : {}) };
+    }
+
+    /** #4361 row 9: which writes this facet has seen, as its supervisor compares them (`SupervisedReply.writes`). */
+    private facetWriteMark(): string {
+      return `${this.facetStart}:${this.facetWrites}`;
     }
 
     /**
@@ -5722,6 +6052,61 @@ function scopeClass(
         for (const t of group.targets) cursors[t.sid] = t.cursor;
       }
       return { cursors, behind };
+    }
+
+    /**
+     * #4361 row 9: may this request open a signal socket? The object's own checks (`admitReads`),
+     * forwarded like any call, so it carries the switch. Admitted, the state the supervisor keeps with
+     * the socket it accepts, and how many one person may hold.
+     */
+    async readsAdmit(asked: LiveAdmitRequest): Promise<ReadsAdmission> {
+      this.assertFacet('readsAdmit');
+      const admitted = await this.admitReads(new Request(asked.url, { headers: asked.headers }));
+      if (admitted instanceof Response) {
+        return { admitted: false, status: admitted.status, headers: [...admitted.headers], body: await admitted.text() };
+      }
+      return { admitted: true, state: admitted, perPerson: this.readSignalLimits.socketsPerPerson, passMs: this.signals.passDelay() };
+    }
+
+    /**
+     * #4361 row 9: one message on a socket the supervisor holds, decided as the object decides its own
+     * (`ReadSignalSession.apply`). The frames, the state to keep and any close come back for the supervisor to
+     * apply; a `ping` never reaches here.
+     */
+    async readsMessage(held: SupervisedReadsSocket, message: string, platform?: ScopePlatformCall): Promise<ReadsMessageAnswer> {
+      this.assertFacet('readsMessage');
+      const live = platform && typeof platform === 'object' ? platform : null;
+      return this.#asPlatformCall(live, async () => {
+        const turn = heldTurn();
+        let pass = false;
+        await this.signals.work(async () => {
+          const signal = this.signals.read(message);
+          if ('code' in signal) turn.close = { code: signal.code, reason: signal.reason };
+          else pass = await this.signals.apply(this.heldSocket(held, turn), signal);
+        });
+        return { ...turnOf(turn), pass, passMs: this.signals.passDelay() };
+      });
+    }
+
+    /**
+     * #4361 row 9: one pass over every socket the supervisor holds (`ReadSignalSession.passOver`), with `since`, the
+     * time the supervisor first saw a write it has not passed. Each socket's turn comes back, and the
+     * facet's write mark at the start, which the supervisor compares later replies with.
+     */
+    async readsPass(held: SupervisedReadsSocket[], since: number | null, platform?: ScopePlatformCall): Promise<ReadsPassAnswer> {
+      this.assertFacet('readsPass');
+      const live = platform && typeof platform === 'object' ? platform : null;
+      return this.#asPlatformCall(live, async () => {
+        const writes = this.facetWriteMark();
+        const turns = new Map(held.map((h) => [h.sid, heldTurn()] as const));
+        // A socket the supervisor no longer holds keeps nothing here.
+        for (const sid of this.heldWatchTables.keys()) if (!turns.has(sid)) this.heldWatchTables.delete(sid);
+        let again = false;
+        await this.signals.work(async () => {
+          again = await this.signals.passOver(held.map((h) => this.heldSocket(h, turns.get(h.sid)!)), since);
+        });
+        return { turns: Object.fromEntries([...turns].map(([sid, turn]) => [sid, turnOf(turn)])), writes, again, passMs: this.signals.passDelay() };
+      });
     }
 
     /**
@@ -5897,7 +6282,7 @@ function scopeClass(
      * sweeper takes `runScopeDue` (`schedules`), the `due: 'event'` schedules that have run under
      * that form (`scheduleDueAt`). Earliest wins.
      */
-    private dueAtNow(now: number, schedules: boolean, retries = false): number | null {
+    private dueAtNow(now: number, schedules: boolean, retries = false, freshness: Readonly<Record<string, number>> | null = null): number | null {
       const purges = this.purgeDueByEvent() ? this.purgeDueAtNow(now) : null;
       const events = schedules && this.dueSchedules.size > 0 ? scheduleDueAt(doSpineSql(this.sql), this.dueSchedules.values()) : null;
       // D-85: a declared job's live runs, on the same condition as the schedules: the due work the
@@ -5906,7 +6291,9 @@ function scopeClass(
       // K-69: the executor retries a pass left to the alarm (`retriesOnAlarm`). Read by the alarm's
       // own run only: a commit adds no retry, and `recordExecutorAttempt` arms the one it writes.
       const retried = retries ? this.executorRetryDueAt() : null;
-      const due = [purges, events, jobs, retried].filter((at): at is number => at !== null);
+      // K-69: the freshness records the alarm runs (`freshnessOnAlarm`), read by its own run only.
+      const fresh = freshness !== null ? this.freshnessDueAt(now, freshness) : null;
+      const due = [purges, events, jobs, retried, fresh].filter((at): at is number => at !== null);
       return due.length === 0 ? null : Math.min(...due);
     }
 
@@ -5929,13 +6316,84 @@ function scopeClass(
      * one missing, the pass drains every retry, as before: turning the switch off is the rollback.
      */
     private retriesOnAlarm(state: PurgeAlarmState | null): boolean {
+      return state?.retries === true && this.alarmTakesPassWork(state);
+    }
+
+    /** K-69: the condition `retries` and `freshness` share: the alarm runs the pass's due work, with the vertical's own host. */
+    private alarmTakesPassWork(state: PurgeAlarmState | null): boolean {
       return (
         runtime !== 'facet' &&
-        state?.retries === true &&
-        state.passDefers === true &&
+        state?.passDefers === true &&
         this.cadenceDueByAlarm() &&
         typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function'
       );
+    }
+
+    /** K-69: the windows the alarm judges freshness by, where a pass left the checks to it (`freshness`), else null. */
+    private freshnessOnAlarm(state: PurgeAlarmState | null): Readonly<Record<string, number>> | null {
+      return state?.freshness !== undefined && this.alarmTakesPassWork(state) ? state.freshness : null;
+    }
+
+    /** K-69: when a freshness record is next due under these windows (`freshnessNextDue`), or null for none. */
+    private freshnessDueAt(now: number, windows: Readonly<Record<string, number>>): number | null {
+      const probe = this.readFreshnessProbe(Object.keys(windows));
+      let earliest: number | null = null;
+      for (const [eventType, hours] of Object.entries(windows)) {
+        const at = freshnessNextDue(probe[eventType]!, hours, now);
+        if (earliest === null || at < earliest) earliest = at;
+      }
+      return earliest;
+    }
+
+    /**
+     * K-69: `freshnessProbe` for a pass that leaves the checks to this scope's alarm, with the windows
+     * its host judges by. The alarm takes them on `leavesExecutorRetries`'s terms: it runs the pass's due
+     * work already, with the vertical's own host, under `SUBSTRAT_CADENCE_DUE`, and no wait is open on
+     * it. Then the windows are remembered (`freshness`), the alarm is armed for the next record due, and
+     * the answer says so; the pass records nothing. Otherwise the probe, and the pass judges as before.
+     */
+    async freshnessByAlarm(windows: Record<string, number>): Promise<
+      | { byAlarm: true }
+      | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
+    > {
+      const probe = () => ({ probe: this.readFreshnessProbe(Object.keys(windows)) });
+      if (runtime === 'facet' || !this.dueAlarmApplies() || this.isCopyRead()) return probe();
+      const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+      if (!held || !this.alarmTakesPassWork(held)) return probe();
+      if (held.notBefore !== undefined && held.notBefore > Date.now()) return probe();
+      if (JSON.stringify(held.freshness) !== JSON.stringify(windows)) {
+        await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, freshness: { ...windows } } satisfies PurgeAlarmState);
+      }
+      const at = this.freshnessDueAt(Date.now(), windows);
+      if (at !== null) await this.armAlarmBy(at);
+      return { byAlarm: true };
+    }
+
+    /**
+     * K-69: after a commit, where the alarm runs the freshness checks, wake it if a type it last judged
+     * other than `ok` may be fresh now: the commit may have emitted it, and the pass that noticed within
+     * its interval no longer looks. One read of the scope's few freshness records otherwise. Never fails
+     * the commit: the heartbeat records the verdict within the hour anyway.
+     */
+    private async noteFreshnessDue(): Promise<void> {
+      if (runtime === 'facet' || !this.cadenceDueByAlarm()) return;
+      try {
+        const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        const windows = this.freshnessOnAlarm(held);
+        if (windows === null || !this.dueAlarmApplies() || this.isCopyRead()) return;
+        const stale = this.sql
+          .exec(
+            `SELECT 1 FROM _substrat_schedule_state
+              WHERE kind = 'freshness' AND last_status <> 'ok' AND schedule_op IN (SELECT value FROM json_each(?)) LIMIT 1`,
+            JSON.stringify(Object.keys(windows).map((t) => `freshness:${t}`)),
+          )
+          .toArray();
+        if (stale.length === 0) return;
+        const at = this.freshnessDueAt(Date.now(), windows);
+        if (at !== null) await this.armAlarmBy(at);
+      } catch (err) {
+        console.error('substrat: freshness not armed after a commit; its heartbeat records it', err);
+      }
     }
 
     /**
@@ -6025,6 +6483,7 @@ function scopeClass(
           ...(schedules ? { schedules: true as const } : {}),
           ...(defers ? { passDefers: true as const } : {}),
           ...(samePair && held?.retries ? { retries: true as const } : {}),
+          ...(samePair && held?.freshness ? { freshness: held.freshness } : {}),
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
@@ -6038,7 +6497,10 @@ function scopeClass(
      * latency, and the sweeper's pass re-arms it (the safety net).
      */
     private async notePurgeDue(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-      if (this.#purgeAlarmRunning || !this.commitMakesDue()) return;
+      if (this.#purgeAlarmRunning) return;
+      // K-69: a type this commit emitted may be fresh again, where the alarm runs the checks.
+      await this.noteFreshnessDue();
+      if (!this.commitMakesDue()) return;
       try {
         await this.armPurgeAlarm(tenantId, scopeId);
       } catch (err) {
@@ -6148,6 +6610,7 @@ function scopeClass(
         const schedules = state.schedules === true;
         // K-69: dropped when this run has no host to drain the retries with, so the pass takes them back.
         let retriesKept = state.retries === true;
+        let freshnessKept = state.freshness !== undefined;
         const keep = (notBefore?: number, untilPass = false): PurgeAlarmState => ({
           tenantId: state.tenantId,
           scopeId: state.scopeId,
@@ -6155,6 +6618,7 @@ function scopeClass(
           ...(schedules ? { schedules: true as const } : {}),
           ...(state.passDefers ? { passDefers: true as const } : {}),
           ...(retriesKept ? { retries: true as const } : {}),
+          ...(freshnessKept && state.freshness ? { freshness: state.freshness } : {}),
         });
         // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
         const settle = async () => {
@@ -6163,8 +6627,10 @@ function scopeClass(
         };
         // K-69: the executor retries, where a pass left them here (`leavesExecutorRetries`).
         const retries = this.retriesOnAlarm(state);
+        // K-69: the freshness checks, where a pass left them here (`freshnessByAlarm`).
+        const freshness = this.freshnessOnAlarm(state);
         const now = Date.now();
-        const eventAt = this.dueAtNow(now, schedules, retries);
+        const eventAt = this.dueAtNow(now, schedules, retries, freshness);
         const at = earliestOf(eventAt, this.cadenceDueAtNow(now, schedules));
         if (at === null) {
           await settle();
@@ -6188,11 +6654,14 @@ function scopeClass(
               versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
               cadence: this.cadenceDueByAlarm(),
               ...(retries ? { retries: true } : {}),
+              ...(freshness !== null ? { freshness: true } : {}),
               kickPlatformDrain: () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {})),
             });
           } else {
-            // The sweeper's call drains no retry: the next pass does, once the record says so.
+            // The sweeper's call drains no retry and judges no freshness: the next pass does both,
+            // once the record says so.
             retriesKept = false;
+            freshnessKept = false;
             answer = await this.sweepVia(state.tenantId, state.scopeId, schedules);
           }
         } catch (err) {
@@ -6202,7 +6671,7 @@ function scopeClass(
           this.#alarmByCadence = false;
         }
         const after = Date.now();
-        const nextEvent = this.dueAtNow(after, schedules, retries);
+        const nextEvent = this.dueAtNow(after, schedules, retries, freshness);
         const next = earliestOf(nextEvent, this.cadenceDueAtNow(after, schedules));
         if (next === null) {
           await settle();
@@ -6210,6 +6679,8 @@ function scopeClass(
         }
         const timed = schedules ? (this.cadenceDueByAlarm() ? this.cadenceSchedules : this.dueSchedules).values() : [];
         const minutes = [...this.purgeSchedules.values(), ...timed].map((p) => p.everyMinutes);
+        // K-69: a failed or held ask with freshness checks on the alarm waits at most their heartbeat.
+        if (freshness !== null) minutes.push(FRESHNESS_HEARTBEAT_MINUTES);
         // D-85: while a job run is due, a failed or held ask waits a job's deferral, not a schedule's
         // cadence, and a scope whose only due work is its runs does not wait forever.
         if (schedules && jobRunDueAt(doSpineSql(this.sql), this.declaredJobs) !== null) minutes.push(JOB_DEFER_MS / 60_000);
@@ -6692,8 +7163,10 @@ function scopeClass(
      * longer runs for it. Kept as the documented fallback for a client on an older
      * build, or a hop where the runtime's auto-response is unavailable.
      */
-    webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
       this.webSocketMessagesHandled++;
+      // #4361 row 6: a signal socket speaks `watch`, `unwatch` and `have`.
+      if (this.ctx.getTags(ws).includes(READS_TAG)) return this.onReadsMessage(ws, message);
       // Ungated, and safe to be: the reply is the constant `'pong'` and carries no event, no
       // entity and no time, so it tells the socket nothing it did not already know. Every
       // frame that is about the scope's data goes out through `fanOutLive`'s gates instead.
@@ -6738,7 +7211,7 @@ function scopeClass(
      * able to name exactly the events that path added.
      */
     private liveHighWaterMark(): string | null {
-      if (this.ctx.getWebSockets().length === 0) return null;
+      if (this.liveSubscriptionSockets().length === 0) return null;
       return (
         (
           this.sql.exec('SELECT MAX(id) AS id FROM _substrat_outbox').toArray() as unknown as {
@@ -6830,7 +7303,7 @@ function scopeClass(
       tenantId: TenantId,
       scopeId: ScopeId,
     ): Promise<void> {
-      const sockets = this.ctx.getWebSockets();
+      const sockets = this.liveSubscriptionSockets();
       if (sockets.length === 0) return;
       await this.fanOutLiveTo(
         sockets.map((ws) => liveTargetOfSocket(ws, sinceEventId)),
@@ -8900,26 +9373,31 @@ function scopeClass(
     async processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
       await this.ensureMigrations();
       const resume = this.processResume();
-      const read = () =>
-        this.sql
-          .exec('SELECT job, module_id, started_by, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
-          .toArray()[0] as
-          | { job: string; module_id: string; started_by: string | null; hold_until: string | null; hold_terms: string | null }
-          | undefined;
-      const run = resume ? await this.queue.enqueue(read) : read();
-      if (!run) return PROCESS_NO_STARTER_NOTE;
-      const declared = this.declaredJobs.get(run.job);
-      const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
-      return processStepRefusal(
-        run,
-        new Date().toISOString(),
-        async (principal) =>
-          startKey !== undefined &&
-          (await this.queue.enqueue(() =>
-            this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId }),
-          )).allowed,
-        resume,
-      );
+      return this.queue.enqueue(async () => {
+        const run = this.sql
+          .exec('SELECT job, module_id, started_by, started_under, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
+          .toArray()[0] as Pick<JobRunRow, 'job' | 'module_id' | 'started_by' | 'started_under' | 'hold_until' | 'hold_terms'> | undefined;
+        if (!run) return PROCESS_NO_STARTER_NOTE;
+        const declared = this.declaredJobs.get(run.job);
+        const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
+        const note = await processStepRefusal(
+          run,
+          new Date().toISOString(),
+          async (principal) => startKey !== undefined &&
+            (await this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId })).allowed,
+          resume,
+        );
+        if (note !== null || run.started_under == null) return note;
+        // A callback may act before its first invoke, or never invoke the scope at all.
+        try {
+          const via = startedUnderOf(run.started_under)?.via;
+          if (via) admitPeer(this.switchSql(), this.peers, peerCallerAt(this.peers, via), null, this.offers);
+          return null;
+        } catch (error) {
+          if (errorCodeOf(error) !== 'forbidden') throw error;
+          return 'the calling app that started this process is no longer admitted';
+        }
+      });
     }
 
     /**
@@ -9451,6 +9929,13 @@ function scopeClass(
     async freshnessProbe(types: string[]): Promise<
       Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }>
     > {
+      return this.readFreshnessProbe(types);
+    }
+
+    /** `freshnessProbe`'s read, which the due alarm also reads (K-69, `freshnessDueAt`). */
+    private readFreshnessProbe(
+      types: string[],
+    ): Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> {
       const out: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> =
         {};
       for (const t of types) out[t] = { observedAt: null, stateAt: null, stateOutcome: null };
@@ -11785,6 +12270,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
         // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN trace_id TEXT',
+        // K-77 as amended 2026-12-11: the delegation a process runs under. NULL = started directly, right for every run there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN started_under TEXT',
         // D-90: the runs a keyed call started, replayed with it. NULL = none recorded.
         'ALTER TABLE _substrat_idempotency ADD COLUMN jobs_started TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
@@ -11986,6 +12473,8 @@ function scopeClass(
       // A dump written before indexes were excluded may still carry them; skipped
       // rather than failing a restore over data about to be recomputed.
       // Matched without case, as SQLite resolves a table name (#1883 review).
+      // #4361 row 6: a load replaces the data and may bring an older revision: signal sockets close first.
+      this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being loaded; open another');
       // #1686: a copy into another scope id loads no capability rows; a same-scope restore keeps them.
       // The wire nonce store is this store's own (RFC wire-signing §4): never replayed, so a load
       // starts it empty.
@@ -14136,8 +14625,14 @@ function scopeClass(
           // `pageOf`'s rule, and each row's own cursor when asked (#2073).
           const mint = (row: T) =>
             cursorOf(row as Record<string, unknown>, q.sortColumn, plan.idColumn, q.order, q.view);
-          // K-75: read in the same synchronous step as the rows, so no event falls between them.
-          const at = params.position ? { position: streamPosition({ sql: doSpineSql(sql) }, params) } : {};
+          // K-75: read in the same synchronous step as the rows, so no event falls between them: the
+          // position, and each row's newest number (#4511).
+          const at = params.position
+            ? {
+                position: streamPosition({ sql: doSpineSql(sql) }, params),
+                rowSequences: rowSequencesOf({ sql: doSpineSql(sql) }, entityType, rows.map((r) => String(r[plan.idColumn]))),
+              }
+            : {};
           if (!params.total) return { ...pageOf(rows as T[], limit, mint, params.rowCursors), ...at };
           const counted = sql
             .exec(q.countSql, ...q.countParams)
@@ -14251,7 +14746,15 @@ function scopeClass(
           mintId: ulid,
           assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
-          ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
+          ...(impersonation
+            ? { onBehalf: 'impersonation' as const }
+            : delegation || ceiling
+              ? { onBehalf: 'delegation' as const, ...(processDelegationOf(delegation) ? { startedUnder: processDelegationOf(delegation)! } : {}) }
+              : {}),
+          // D-96: a process run outlives the call, so its start rests on what the person holds without it.
+          ...(checker !== this.checker
+            ? { standing: (permission: PermissionKey, entity?: EntityRef) => this.checker.check(subject, permission, { tenantId, scopeId }, entity) }
+            : {}),
           minted,
           ...(answers ? { answers } : {}),
           processResume: this.processResume(),

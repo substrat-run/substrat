@@ -58,6 +58,7 @@ async function metadataOf(
     processResume?: 'on';
     storeCallPersonApps?: ReadonlySet<string>;
     intentCapsBrokerApps?: ReadonlySet<string> | 'all';
+    readSignalsApps?: ReadonlySet<string> | 'all';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -89,6 +90,7 @@ async function metadataOf(
     ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
     ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
+    ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -405,6 +407,23 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('other/todo', 'all')).toHaveLength(1);
     expect(await switched(undefined, 'all')).toEqual([]);
     expect(await switched('acme/auth-server', 'all')).toEqual([]);
+  });
+
+  it('binds the read-signals switch only on an app the setting names (#4361 row 6)', async () => {
+    const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
+      const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        ...(apps ? { readSignalsApps: apps } : {}),
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_READ_SIGNALS');
+    };
+    const on = [{ type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' }];
+    expect(await switched('acme/todo', new Set(['acme/todo']))).toEqual(on);
+    expect(await switched('other/todo', new Set(['acme/todo']))).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([]);
+    expect(await switched('other/todo', 'all')).toEqual(on);
+    expect(await switched(undefined, 'all')).toEqual([]);
   });
 
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {

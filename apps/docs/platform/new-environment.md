@@ -322,9 +322,11 @@ URLs, from the dashboard's routes in `apps/dashboard/src/worker.ts`: the setup c
 
 **Permissions are not listed in one place in the repo.** What the code names:
 `contents: write`, `workflows` and `secrets` for one-click CI setup (`apps/dashboard/src/github.ts`),
-`pull_request` deliveries for previews (`apps/dashboard/src/github-webhook.ts`), and `Checks:
-write` for build check runs, which are off by default. An installation approved before a
-permission was added must be re-approved; the dashboard says so when GitHub refuses.
+`pull_request` deliveries for previews (`apps/dashboard/src/github-webhook.ts`), `Checks:
+write` for build check runs, which are off by default, and `push` and `check_run` deliveries for
+building on push and re-running a failed check (`apps/dashboard/src/github-build-deliveries.ts`),
+which the dashboard ignores until its `GITHUB_PUSH_BUILDS` var is `on`. An installation approved
+before a permission was added must be re-approved; the dashboard says so when GitHub refuses.
 
 The social relay's GitHub sign-in is a separate **OAuth App**, under `RELAY_GITHUB_*`, with the
 callback `https://<relay host>/github/callback`. Each relay provider is optional.

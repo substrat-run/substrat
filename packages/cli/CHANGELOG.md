@@ -1,5 +1,93 @@
 # @substrat-run/cli
 
+## 0.95.0
+
+### Minor Changes
+
+- 982b7b0: Add `substrat clone` for hosted app source. People who can manage apps can clone the project branch, and the workspace audit records each issued read.
+- 2bc6243: `substrat whoami` prints each workspace's dashboard address, read from the dashboard's new team `about` route, since the dashboard addresses a team by a slug of its own. The dashboard's install page takes `?app=<slug>` and opens on that app's Configure step.
+- d3387b4: List latest and served app versions across readable workspaces with `substrat dashboard deployments --all-workspaces`.
+
+### Patch Changes
+
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/contracts@0.262.0
+
+## 0.94.1
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
+## 0.94.0
+
+### Minor Changes
+
+- c721713: List the newest and channel versions per app with a total and the latest Git repository. Use `substrat dashboard deployments --versions all` for full history or pass a recent version count.
+
+### Patch Changes
+
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/contracts@0.260.0
+
+## 0.93.0
+
+### Minor Changes
+
+- 0c2a41d: `substrat serve` marks peer calls as the platform's router does: `--peer-query-only` (or `PEER_CALLS_QUERY_ONLY=on`) holds a call made as the calling app to declared queries (D-90), and an app serving a call made for a person asks the calling app about that person as a person question (D-96).
+
+### Patch Changes
+
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/contracts@0.259.0
+
+## 0.92.0
+
+### Minor Changes
+
+- 1d8617a: `substrat serve` fulfils `provision-child`: the child scope is provisioned under the dev node, kept across restarts and drained; the rules it shares with the control plane's drain move to `@substrat-run/contracts`.
+
+  A child's id is reserved for its parent and slug before the entry is asked, the child types the home type declares are judged before anything is written (`childTypeRefusal`, shared with the kernel), and a child is recorded before its request settles `done`.
+
+- 142f702: Open sign-up can be narrowed to whom an app's own operation admits (`substrat.entry.signUp.admits`, #4578): the door runs it as the newcomer before the record, and a refusal admits nobody. The CLI refuses a model-emit that would drop it.
+
+### Patch Changes
+
+- 971fe3e: `substrat serve` says plainly when the entry answers un-routed requests from a different node than `DEV_NODE_*`, instead of every request answering 503 after a configure that said 200.
+- Updated dependencies [1d8617a]
+  - @substrat-run/contracts@0.258.0
+
+## 0.91.0
+
+### Minor Changes
+
+- 7b1da1e: The platform's build re-emits a declared browser client from the release's source and refuses the release when it differs or is missing (D-95).
+- b6ef1ab: app-client: a page opens the signal socket when its scope offers one, asks again for a read its scope says changed, and leaves a read the scope watches fully off the interval. cli: `substrat serve` passes a WebSocket upgrade through to the vertical, and `SUBSTRAT_READ_SIGNALS=on` turns the signals on locally.
+- 68e95a6: The permission registry carries the contracts an app offers, so an offer gaining an operation or a key moves the permission digest and a promote asks before an app bound for the contract may do more. The promote diff, in the dashboard, the console and `substrat promote`, names each change.
+- 5fd620e: `substrat push` warns when package.json still writes `substrat.calls` or `substrat.people`, which the one dependency replaces (D-89), and prints the `substrat.dependencies` that replaces them. Both keep working.
+
+### Patch Changes
+
+- f700a10: R14: an app's pages call its own API through the generated client. A hand-written `fetch`, `WebSocket` or `EventSource` to `/api…` is refused in an app that declares `substrat.client` and a warning elsewhere; a reasoned `boundary-lint-allow R14` block opts a call out (D-95). `substrat push` reports the warning and pushes.
+- Updated dependencies [f700a10]
+- Updated dependencies [6589d68]
+- Updated dependencies [29a41f3]
+- Updated dependencies [60d1432]
+- Updated dependencies [68e95a6]
+- Updated dependencies [31df219]
+- Updated dependencies [49ab03a]
+  - @substrat-run/boundary-lint@0.11.0
+  - @substrat-run/contracts@0.257.0
+
 ## 0.90.1
 
 ### Patch Changes

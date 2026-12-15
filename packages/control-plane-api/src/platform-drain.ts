@@ -24,6 +24,8 @@ import {
   tenantId as tenantIdSchema,
   provisionSiblingPayload,
   provisionChildPayload,
+  provisionedScopeIdOf,
+  childSiblingRefusal,
   archiveScopePayload,
   callsDeclares,
   peerInvokePayload,
@@ -1022,7 +1024,7 @@ async function provisionScopeBeside(
     return {
       ok: false,
       status: 409,
-      error: `scope ${input.parentScopeId} is a child of ${parent.parentScopeId}: its siblings are provisioned by its parent, through provision-child`,
+      error: childSiblingRefusal(input.parentScopeId, parent.parentScopeId),
     };
   }
   // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
@@ -1121,10 +1123,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
     // The sibling's own input, checked before `provisionSiblingScope` writes its row, by the rules
     // that write applies: one it would refuse settles here and leaves no row behind.
     const checked = checkedBeforeWrites(() => {
-      const scopeId =
-        prior && typeof prior === 'object' && 'scopeId' in prior
-          ? scopeIdSchema.parse((prior as { scopeId: string }).scopeId)
-          : scopeIdSchema.parse(ulid());
+      const scopeId = provisionedScopeIdOf(prior, ulid);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1167,10 +1166,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     const payload = parsed.data;
     const prior = request.result;
     const checked = checkedBeforeWrites(() => {
-      const scopeId =
-        prior && typeof prior === 'object' && 'scopeId' in prior
-          ? scopeIdSchema.parse((prior as { scopeId: string }).scopeId)
-          : scopeIdSchema.parse(ulid());
+      const scopeId = provisionedScopeIdOf(prior, ulid);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1186,7 +1182,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         return {
           status: 'failed',
           result: { scopeId },
-          error: `scope ${ctx.scopeId} is a child of ${drained.parentScopeId}: its siblings are provisioned by its parent, through provision-child`,
+          error: childSiblingRefusal(ctx.scopeId, drained.parentScopeId),
         };
       }
       const home = await deps.host.admin.homeScopeOf(deps.actor, ctx.tenantId, drained.vertical);
@@ -1614,11 +1610,6 @@ export interface ManagedTenantDeps {
   /** Attach per-tenant store D1 bindings (#301); a NEW tenant's first install mints here. */
   patchScriptBindings?: PatchScriptBindingsFn;
   /**
-   * K-67: record the sign-in a provision delivers (`sign-in-record.ts`), as the configure route
-   * does. The control plane's setting; off by default.
-   */
-  recordSignIns?: boolean;
-  /**
    * The base domain a managed tenant's default hostname is minted under (#3202): the first of
    * the platform's `PLATFORM_BASE_DOMAINS`, as a dashboard install's is. Absent (a self-host, a
    * test), `provision-tenant` binds no hostname, as before.
@@ -1630,7 +1621,7 @@ export interface ManagedTenantDeps {
 const AUTH_CONFIG_KEY = 'substrat:auth';
 
 /** What binding a default hostname and registering a sign-in need of the platform. */
-export type InstallSignInDeps = Pick<ManagedTenantDeps, 'actor' | 'recordSignIns' | 'hostnameDomain'> & {
+export type InstallSignInDeps = Pick<ManagedTenantDeps, 'actor' | 'hostnameDomain'> & {
   host: Pick<ScopeHost, 'admin'>;
 };
 
@@ -1959,7 +1950,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         step = `configuring its '${payload.instance.vertical}' instance`;
         try {
           const entries = Object.entries(payload.config).map(([key, value]) => ({ key, value }));
-          await deliverSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, tenantId, scopeId, entries,
+          await deliverSignIn({ admin: deps.host.admin, actor: deps.actor }, tenantId, scopeId, entries,
             (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries }, { deadlineMs }));
         } catch (e) {
           // 501 = the vertical has no live-config support — authored but not delivered,
@@ -2057,7 +2048,7 @@ export async function registerManagedSignIn(
     { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
   ];
   try {
-    await deliverSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, app.tenantId, app.scopeId, delivered,
+    await deliverSignIn({ admin: deps.host.admin, actor: deps.actor }, app.tenantId, app.scopeId, delivered,
       (deadlineMs) => app.vertical.configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }, { deadlineMs }));
   } catch (e) {
     // 501 = a deployment with no live configuration: no retry gives it a sign-in, and the request

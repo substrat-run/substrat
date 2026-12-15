@@ -25,8 +25,9 @@ import { refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
+import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
@@ -34,13 +35,13 @@ import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from 
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -101,6 +102,9 @@ import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type Li
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
+import { acceptUnavailable, buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
+import { PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
+import { receiveCheckRerunDelivery, type CheckRerunOutcome } from './github-check-rerun.js';
 import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
@@ -254,6 +258,13 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * `POST /api/github/webhook` 503s and per-PR previews stay CI-commented only.
    */
   GITHUB_APP_WEBHOOK_SECRET?: string;
+  /**
+   * `on` routes the App's `push` and `check_run` deliveries to the push and rerun boundaries
+   * (D-66, #2955, #2957; github-build-deliveries.ts). Off when unset: both are acknowledged and
+   * ignored. Stays off until the build-only credential exists, since until then nothing may start
+   * the build and an opted-in push is answered with a 502.
+   */
+  GITHUB_PUSH_BUILDS?: string;
   /** repo → tenant-app link + per-PR preview watch (GithubRepoLinkDO, one per repo). */
   GITHUB_REPO_LINK: DurableObjectNamespace;
   /**
@@ -509,6 +520,7 @@ interface RepoLinkStub {
   getLink(): Promise<RepoLink | null>;
   setPushBuilds(tenantId: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
   onPullRequest(evt: PrEvent): Promise<{ handled: boolean }>;
+  onBuildDelivery(delivery: PushDelivery): Promise<PushBuildOutcome | CheckRerunOutcome>;
 }
 
 const PR_POLL_INTERVAL_MS = 60_000;
@@ -525,6 +537,9 @@ const PR_POLL_WINDOW_MS = 30 * 60_000;
  * acknowledged and dropped.
  */
 export class GithubRepoLinkDO extends DurableObject<Env> {
+  /** The push boundary's ledger (#2955), one per repository, in this object's storage under `push-build:`. */
+  #ledger: PushLedger | undefined;
+
   /**
    * Record (or refresh) which tenant app this repo deploys — setup-ci calls this. The owner's
    * consent to building on push (D-66) is never the writer's: the stored one stays for the same
@@ -551,6 +566,31 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
     const next: RepoLink = { ...link, pushBuilds: storedConsent(link.pushBuilds, consent) };
     await this.ctx.storage.put('link', next);
     return next;
+  }
+
+  /**
+   * A `push` or `check_run` delivery for this repository, through the push or rerun boundary
+   * (#2955, #2957), judged against the stored link, the owner's consent on it, and the app's
+   * project repository. Nothing may start the build yet (`acceptUnavailable`), and the route sends
+   * nothing here while `GITHUB_PUSH_BUILDS` is off.
+   */
+  async onBuildDelivery(delivery: PushDelivery): Promise<PushBuildOutcome | CheckRerunOutcome> {
+    const env = this.env;
+    const common = {
+      enabled: pushBuildsOn(env),
+      secret: env.GITHUB_APP_WEBHOOK_SECRET ?? '',
+      target: async () => {
+        const link = await this.ctx.storage.get<RepoLink>('link');
+        if (!link) return null;
+        const cp = controlPlaneFor(env, link.tenantId);
+        return deliveryTarget(link, (vertical) => cp.projectRepository(vertical), async () => (await cp.getTenant())?.slug ?? null);
+      },
+      ledger: (this.#ledger ??= new PushLedger(this.ctx.storage)),
+      accept: acceptUnavailable,
+    };
+    return delivery.eventName === 'push'
+      ? receivePushDelivery(delivery, { ...common, platformActors: platformActorsOf(env.GITHUB_APP_SLUG) })
+      : receiveCheckRerunDelivery(delivery, { ...common, appId: env.GITHUB_APP_ID ?? '' });
   }
 
   async onPullRequest(evt: PrEvent): Promise<{ handled: boolean }> {
@@ -761,6 +801,35 @@ function publishedTeamsFor(env: Env, userId: string): PublishedTeams | undefined
 export class BillingNotices extends WorkerEntrypoint<Env> {
   async notify(notice: unknown): Promise<{ sent: number; owners: number }> {
     return sendServingNotice({ host: hostFor(this.env), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
+  }
+}
+
+// Older links identify the team but omit its dashboard scope. Memoize only that
+// address per isolate. Membership and permissions are resolved on every call.
+const studioScopes = new Map<TenantId, ScopeId>();
+
+// Private service binding. The builder supplies its verified OIDC subject, never a browser principal.
+export class StudioAccess extends WorkerEntrypoint<Env> {
+  async allowed(team: string, subject: string): Promise<boolean> {
+    const host = hostFor(this.env);
+    const id = tenantId.parse(team);
+    const identity = await host.admin.resolveIdentity(id, PROVIDER, subject);
+    if (!identity) return false;
+    let dashboard = identity.scopeId ?? studioScopes.get(id);
+    if (!dashboard) {
+      const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
+      if (!scope) return false;
+      dashboard = scope.id;
+      studioScopes.set(id, dashboard);
+    }
+    try {
+      await assertMayManageApps(host, { tenantId: id, scopeId: dashboard, principal: identity.principal });
+      return true;
+    } catch (error) {
+      if (errorCodeOf(error) === 'permission_denied') return false;
+      if (!identity.scopeId) studioScopes.delete(id);
+      throw error;
+    }
   }
 }
 
@@ -1192,6 +1261,7 @@ async function teamCatalogIn(ctx: TeamContext) {
 
 /** What every team-less route runs against: the signed-in login, in no team in particular. */
 interface SessionContext {
+  readonly started: number;
   readonly c: Context<{ Bindings: Env }>;
   readonly user: SessionUser;
 }
@@ -1201,9 +1271,84 @@ interface SessionContext {
  * callers these routes exist for — a login with no team yet, an invitee joining one.
  */
 async function sessionContext(c: Context<{ Bindings: Env }>): Promise<SessionContext> {
-  const user = await verifySession(c.env, getCookie(c, SESSION_COOKIE));
+  const started = performance.now();
+  const cookie = getCookie(c, SESSION_COOKIE);
+  // Only this account read accepts a CLI login. A supplied cookie always decides alone.
+  const user = cookie === undefined && c.req.method === 'GET' && c.req.path === '/api/workspaces/deployments'
+    ? await cliReader(c)
+    : await verifySession(c.env, cookie);
   if (!user) throw new HTTPException(401, { message: 'unauthorized' });
-  return { c, user };
+  return { c, user, started };
+}
+
+// Two groups of six let live scope checks overlap service calls waiting for headers.
+// Bound the burst against the shared directory even for a login with many teams.
+const WORKSPACE_READ_CONCURRENCY = 12;
+
+/**
+ * Enumerate once from the directory. Neither the switcher's published view nor a
+ * cached team node can vouch for a membership that may have ended in the meantime.
+ * Keep the directory order even when the workers finish out of order.
+ */
+async function allWorkspaceDeployments({ c, user, started }: SessionContext) {
+  const loggedIn = performance.now();
+  const host = hostFor(c.env);
+  const memberships = await loginMemberships(host, STAFF, resolveMemoFor(c.env.CONTROL_PLANE), user.id);
+  const enumerated = performance.now();
+  const groups: z.infer<typeof workspaceDeployments>[] = [];
+  let next = 0;
+  // The last worker to finish determines elapsed time. Accumulate its stages only:
+  // summing parallel workers would charge the same millisecond several times.
+  let critical = { permission: 0, deployments: 0 };
+  async function worker() {
+    const elapsed = { permission: 0, deployments: 0 };
+    while (next < memberships.length) {
+      const index = next++;
+      const member = memberships[index]!;
+      if (member.tenant.status !== 'active') continue;
+      const id = member.tenant.id;
+      const checking = performance.now();
+      let authorized: number | undefined;
+      let workspace;
+      try {
+        const [who, tenant] = await Promise.all([
+          host.admin.resolveIdentity(id, PROVIDER, user.id),
+          host.admin.getTenant(STAFF, id),
+        ]);
+        if (!who || who.principal !== member.principal || tenant?.status !== 'active') continue;
+        const scope = member.scope?.vertical === VERTICAL && member.scope.id === who.scopeId
+          ? member.scope
+          : (await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL }))[0];
+        if (!scope) continue;
+        // The existing app read checks dashboard:read as this principal before
+        // returning any data. Never mint a tenant credential on a failed check.
+        const dash = await host.getScope(who.principal, id, scope.id);
+        await dash.invoke('dashboard/list-apps', { limit: 1 });
+        authorized = performance.now();
+        workspace = { id, name: tenant.name, slug: tenant.slug };
+        const deployments = await listDeploymentsFromCp(controlPlaneFor(c.env, id, who.principal), '1', { aggregate: true });
+        groups[index] = workspaceDeployments.parse({ ...workspace, deployments });
+      } catch (error) {
+        // Until authorized even a workspace name in an error is a disclosure.
+        // Never echo a backend exception (it can mention a different workspace).
+        if (workspace && !isPermissionDenial(error)) {
+          groups[index] = { ...workspace, deployments: [], error: 'Could not load deployments' };
+        }
+      } finally {
+        const finished = performance.now();
+        elapsed.permission += (authorized ?? finished) - checking;
+        if (authorized !== undefined) elapsed.deployments += finished - authorized;
+      }
+    }
+    critical = elapsed;
+  }
+  await Promise.all(Array.from({ length: Math.min(WORKSPACE_READ_CONCURRENCY, memberships.length) }, worker));
+  const result = groups.filter(Boolean);
+  const durations = {
+    login: loggedIn - started, enumeration: enumerated - loggedIn, ...critical, total: performance.now() - started,
+  };
+  c.header('Server-Timing', Object.entries(durations).map(([stage, ms]) => `${stage};dur=${Math.round(ms)}`).join(', '));
+  return result;
 }
 
 /**
@@ -1320,6 +1465,7 @@ async function switchTeam({ c, user }: SessionContext, { teamId }: { teamId: str
 // Mounted here, where the hand-written routes they replace were, so the registration order
 // the rest of the app relied on is unchanged. `acceptTeamInvite` is declared below, by the preview.
 mountRoutes(app, accountRoutes, { basePath: '/api', context: sessionContext })({
+  'dashboard/workspace-deployments': allWorkspaceDeployments,
   'dashboard/me': me,
   'dashboard/create-team': createTeamRoute,
   'dashboard/switch-team': switchTeam,
@@ -5061,6 +5207,13 @@ async function businessVolumesIn({ c, host, node }: TeamContext, input: RouteInp
  * No markers. A push is a fact about a vertical's code and this chart draws installations
  * of several verticals at once; per-app deploy markers are their own read.
  */
+/** The team as its members see it: what `/api/me` lists for it, for one team (#4599). */
+async function teamIn({ host, node }: TeamContext) {
+  const team = await host.admin.getTenant(STAFF, node.tenantId);
+  if (!team) throw new HTTPException(404, { message: 'no such team' });
+  return { id: team.id, name: team.name, slug: team.slug };
+}
+
 async function teamTrafficIn({ c, host, node }: TeamContext, input: RouteInput<'dashboard/team-traffic'>) {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const apps = await allApps(dash);
@@ -5294,9 +5447,13 @@ async function appFailuresIn(ctx: TeamContext, appScopeId: string) {
   const since = window?.since ?? new Date(Date.now() - FLEET_HEALTH_WINDOW_MS).toISOString();
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const scope = scopeId.parse(appRow.app_scope_id);
-  const [runs, failures] = await Promise.all([
+  const [runs, failures, quotaWaiting] = await Promise.all([
     cp.readSweepRuns({ scopeId: scope, outcome: 'failed', since, until: window?.until, limit: 500 }),
     cp.readOpsFailures({ scopeId: scope, since, until: window?.until, limit: 400 }),
+    // #4374: mail held back by the platform's spent daily quota is not a failure yet, so it is
+    // counted beside them rather than listed. Best-effort: an unread count is null, not zero.
+    cp.scopeIntents(scope, { kind: SEND_EMAIL_KIND, status: 'pending', limit: QUOTA_WAITING_READ_LIMIT })
+      .then(quotaWaitingOf, () => null),
   ]);
   const sources = [['background runs', runs], ['operation failures', failures]] as const;
   return ({
@@ -5312,6 +5469,7 @@ async function appFailuresIn(ctx: TeamContext, appScopeId: string) {
     ].sort((a, b) => b.at.localeCompare(a.at)),
     unavailableSources: sources.filter(([, r]) => r.failed).map(([name]) => name),
     incompleteSources: sources.filter(([, r]) => !r.failed && !r.complete).map(([name]) => name),
+    quotaWaiting,
   });
 }
 
@@ -5424,10 +5582,23 @@ async function assertMay(
 // The declared, team-scoped surface (#2170).
 // ---------------------------------------------------------------------------
 
-/** What every declared route runs against: the caller, resolved in the team its URL names. */
 /** The CLI tokens this isolate has asked the control plane about (`cli-bearer.ts`). */
 const BEARER_MEMO = newBearerMemo();
 
+async function cliReader(c: Context<{ Bindings: Env }>) {
+  const plane = c.env.CONTROL_PLANE_SVC;
+  // Host is ignored over a service binding; the control-plane API mounts at `/api`.
+  const ask: AskWhoami | undefined = plane
+    ? (token) => plane.fetch(WHOAMI_URL, { headers: { authorization: `Bearer ${token}` } })
+    : undefined;
+  const user = await bearerUser(ask, c.req.header('authorization'), BEARER_MEMO, Date.now());
+  if (user && !bearerMayCall(c.req.method)) {
+    throw new HTTPException(403, { message: "the CLI's sign-in reads the dashboard; make changes signed in to the dashboard itself" });
+  }
+  return user;
+}
+
+/** What every declared route runs against: the caller, resolved in the team its URL names. */
 interface TeamContext {
   readonly c: Context<{ Bindings: Env }>;
   readonly host: CloudflareScopeHost;
@@ -5452,15 +5623,7 @@ async function teamContext(c: Context<{ Bindings: Env }>): Promise<TeamContext> 
     node = await resolveAccount(host, c.env, cookie, teamId);
   } else {
     // No session: the CLI's sign-in, if it brought one (`cli-bearer.ts`). Reads only.
-    const plane = c.env.CONTROL_PLANE_SVC;
-    // Host is ignored over a service binding; the control-plane API mounts at `/api`.
-    const ask: AskWhoami | undefined = plane
-      ? (token) => plane.fetch(WHOAMI_URL, { headers: { authorization: `Bearer ${token}` } })
-      : undefined;
-    const user = await bearerUser(ask, c.req.header('authorization'), BEARER_MEMO, Date.now());
-    if (user && !bearerMayCall(c.req.method)) {
-      throw new HTTPException(403, { message: "the CLI's sign-in reads the dashboard; make changes signed in to the dashboard itself" });
-    }
+    const user = await cliReader(c);
     node = user ? await resolveAccountFor(host, c.env, user, teamId, { heal: false }) : null;
   }
   if (!node) throw new HTTPException(401, { message: 'unauthorized' });
@@ -6087,7 +6250,17 @@ async function promoteDeploymentIn(
 async function promotionReviewIn(ctx: TeamContext, slug: string, versionId: string) {
   const cp = teamPlane(ctx);
   await assertOwnedFromCp(cp, slug);
-  return cp.promotionReview(slug, versionId);
+  const review = await cp.promotionReview(slug, versionId);
+  if (!review.serving || review.serving.versionId === versionId) return review;
+  const [serving, incoming] = await Promise.all([
+    cp.versionById(slug, review.serving.versionId),
+    cp.versionById(slug, versionId),
+  ]);
+  return {
+    ...review,
+    serving: { ...review.serving, version: serving?.version },
+    incoming: { ...review.incoming, version: incoming?.version },
+  };
 }
 
 /**
@@ -6816,6 +6989,7 @@ const routeHandlers = {
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
   'dashboard/remove-app-hostname': async (ctx, { scopeId: app, hostname }) => removeAppHostnameIn(ctx, app, hostname),
+  'dashboard/get-team': async (ctx) => teamIn(ctx),
   'dashboard/list-members': async (ctx, page) => listMembersIn(ctx, listPageQuery.parse(page)),
   'dashboard/invite-member': async (ctx, body) => inviteMemberIn(ctx, body),
   'dashboard/resend-invite': async (ctx, { invitationId }) => resendInviteIn(ctx, invitationId),
@@ -6847,7 +7021,7 @@ const routeHandlers = {
   'dashboard/people-master-choices': async (ctx, { verticalSlug }) => peopleMasterChoicesIn(ctx, verticalSlug),
   'dashboard/contract-choices': async (ctx, { verticalSlug }) => contractChoicesIn(ctx, verticalSlug),
   'dashboard/model-catalog': async () => modelCatalogOptions(),
-  'dashboard/list-deployments': async (ctx) => listDeploymentsFromCp(teamPlane(ctx)),
+  'dashboard/list-deployments': async (ctx, { versions }) => listDeploymentsFromCp(teamPlane(ctx), versions),
   'dashboard/promote-deployment': async (ctx, body) => thenSyncDelegations(ctx, promoteDeploymentIn(ctx, body)),
   'dashboard/get-promotion-review': async (ctx, { slug, versionId }) => promotionReviewIn(ctx, slug, versionId),
   'dashboard/list-channel-history': async (ctx, { slug, channel }) => channelHistoryIn(ctx, slug, channel),
@@ -6874,6 +7048,31 @@ const routeHandlers = {
   'dashboard/github-preview-request': async (ctx, input) => githubPreviewRequestIn(ctx, input),
   'dashboard/request-github-preview': async (ctx, input) => requestGithubPreviewIn(ctx, input),
 } satisfies RouteImpl<typeof dashboardRoutes, TeamContext>;
+
+// Keep credential responses outside the generic dashboard reads and assistant tools.
+// Require an explicit CLI request, including for HEAD (which otherwise falls through to GET).
+app.get('/api/clone/:teamId', async (c) => {
+  if (c.req.method !== 'GET' || c.req.header('accept') !== 'application/vnd.substrat.clone+json' ||
+      getCookie(c, SESSION_COOKIE) !== undefined || !c.req.header('authorization')) {
+    throw new HTTPException(403, { message: 'Use the clone command with your browser login.' });
+  }
+  const { host, node } = await teamContext(c);
+  await assertMayManageApps(host, node);
+  const svc = c.env.CONTROL_PLANE_SVC;
+  const serviceToken = c.env.CP_SERVICE_TOKEN;
+  if (!svc || !serviceToken) throw new HTTPException(503, { message: 'Source access is unavailable.' });
+  const plane = new ControlPlaneTransport({
+    baseUrl: 'https://control-plane', actor: null, serviceToken, fetch: svc.fetch.bind(svc),
+  });
+  const response = await plane.request('/internal/project-clone', {
+    method: 'POST',
+    body: JSON.stringify({ tenantId: node.tenantId, principal: node.principal, slug: c.req.query('slug') }),
+  });
+  return new Response(response.body, {
+    status: response.status,
+    headers: { 'cache-control': 'no-store', 'content-type': response.headers.get('content-type') ?? 'application/json' },
+  });
+});
 
 mountRoutes(app, dashboardRoutes, { basePath: '/api/teams/:teamId', context: teamContext })(routeHandlers);
 
@@ -7187,7 +7386,18 @@ app.post('/api/github/webhook', async (c) => {
   if (!(await verifyGithubSignature(secret, raw, c.req.header('x-hub-signature-256')))) {
     throw new HTTPException(401, { message: 'bad webhook signature' });
   }
-  const evt = parsePullRequestWebhook(c.req.header('x-github-event') ?? '', raw);
+  const eventName = c.req.header('x-github-event') ?? '';
+  // A push or a rerun pressed on a platform check run builds (#2955, #2957), only while the switch
+  // is on; off, it is acknowledged and ignored, as it was before either was wired.
+  const buildEvent = buildDeliveryEvent(eventName);
+  if (buildEvent) {
+    const repo = pushBuildsOn(c.env) ? deliveryRepo(buildEvent, raw) : null;
+    if (!repo) return c.json({ ok: true, ignored: true });
+    const result = await repoLinkStub(c.env, repo).onBuildDelivery({ eventName, signature: c.req.header('x-hub-signature-256'), rawBody: raw });
+    console.log(JSON.stringify({ event: 'dashboard.github-build-delivery', github: buildEvent, repo, ...result }));
+    return c.json({ ok: result.outcome !== 'failed', ...result }, deliveryStatus(result));
+  }
+  const evt = parsePullRequestWebhook(eventName, raw);
   if (!evt) return c.json({ ok: true, ignored: true });
   const { handled } = await repoLinkStub(c.env, evt.repo).onPullRequest({
     action: evt.action,

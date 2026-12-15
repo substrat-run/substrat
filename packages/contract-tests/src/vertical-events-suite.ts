@@ -42,6 +42,7 @@ import {
   ACCOUNT_LIST,
   accountCopyOperations,
   accountImports,
+  accountWithheld,
   accountOperations,
   entityCopyCases,
 } from './entity-copy.js';
@@ -339,12 +340,14 @@ export const boardImportMod: ModuleRegistration = {
       throw new Error(`board cannot note member ${event.subjectId}`);
     },
   },
+  withheld: { [CRM_VERTICAL]: accountWithheld },
   imports: {
     // D-89: runs as this app, so its check is this app's own, and the offering app holds nothing here.
     [ITEMS_CONTRACT]: {
       'item-added': async (ctx, event) => {
         assertAllowed(await ctx.check(key('association:sync')));
         const item = z.object({ id: z.string(), name: z.string() }).parse(event.payload);
+        if (item.name === 'broken use') throw new Error('board refused the contract event');
         ctx.sql.exec(
           `INSERT INTO board_associations (crm_id, name, updated_at, updated_by) VALUES (?, ?, ?, ?)`,
           [item.id, item.name, ctx.now(), String(ctx.principal)],
@@ -1004,6 +1007,40 @@ export function verticalEventsContractSuite(
       });
       await sweep();
       expect((await board(t, c)).associations.map((r) => r.crm_id)).toEqual([during]);
+    });
+
+    it('journals source and use handlers separately on delivery and redelivery, even after a source refusal', async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      const c = await install(t, BOARD_VERTICAL);
+      const stamped = (type: string, name: string, schemaVersion = 1) => {
+        const id = ulid();
+        return exportedEvent.parse({
+          id: ulid(), type, schemaVersion, occurredAt: new Date().toISOString(),
+          entity: { entityType: 'customer', entityId: id }, payload: { id, name }, hops: 1,
+          offered: { contract: ITEMS_CONTRACT, event: 'item-added' },
+        });
+      };
+      // The touch emits a link and the use inserts the association. The other two source imports
+      // fail independently (handler failure and version mismatch), but their uses still run.
+      const events = [
+        stamped('crm.customer-touched', 'Alpha'),
+        stamped('crm.customer-created', 'poison Beta'),
+        stamped('crm.customer-created', 'Gamma', 2),
+        stamped('crm.customer-touched', 'broken use'),
+      ];
+      const next = events[3]!.id;
+      const batch = { source: { vertical: CRM_VERTICAL, scopeId: p }, after: null, next, events, withheld: [] };
+      expect(await fx.consumer.deliverToPeer(t, c, batch)).toMatchObject({ delivered: 5, deadLettered: 3, duplicates: 0, cursor: next });
+      expect(await fx.consumer.deliverToPeer(t, c, { ...batch, after: next })).toMatchObject({ delivered: 0, deadLettered: 0, duplicates: 4 });
+      const letters = await fx.consumer.admin.deadLetters(staff, t, c, {});
+      expect(letters.entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ eventId: events[1]!.id, consumer: '@test/board-import' }),
+        expect.objectContaining({ eventId: next, consumer: `use:${JSON.stringify(['@test/board-import', ITEMS_CONTRACT, 'item-added'])}` }),
+      ]));
+      const view = await board(t, c);
+      expect(view.associations).toHaveLength(3);
+      expect(view.outbox.filter((o) => o.type === 'board.association-linked')).toHaveLength(2);
     });
 
     it('an event stamped as a member of a contract this app uses runs that use as this app, from an app it names nowhere (D-89)', async () => {

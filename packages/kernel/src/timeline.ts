@@ -436,7 +436,7 @@ const BEFORE_EVERY_EVENT = '0'.repeat(26);
  * ```ts
  * const position = streamPosition(ctx, input);
  * const page = await pageVisible(…);
- * return { ...page, position };
+ * return { ...page, position, rowSequences: rowSequencesOf(ctx, 'account', page.entries.map((e) => e.id)) };
  * ```
  *
  * The newest event's id, or the prune's floor where that is higher: the floor can pass the newest

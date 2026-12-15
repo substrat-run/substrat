@@ -173,9 +173,6 @@ export {
   defineTenantDueWorkDO,
   reconcileOwnedByTenant,
   scopeCopyOwnedByTenant,
-  scopeCopyOwnerTenants,
-  scopeCopyProbeOf,
-  scopeCopySelectorSeen,
   tenantDueWorkName,
   type ReconcileOwnerEnv,
   type ScopeCopyOwnerEnv,
@@ -310,3 +307,5 @@ export {
   connectorCallDataPoint,
 } from './connector-calls.js';
 export type { AnalyticsEngineDatasetLike } from './connector-calls.js';
+
+export { signV4 } from './directory-object-export.js';

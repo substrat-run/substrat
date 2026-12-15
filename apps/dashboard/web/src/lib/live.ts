@@ -32,12 +32,13 @@ let store: Store | undefined;
  */
 export function goLive(team: Partial<DashboardClient>, options?: QueryStoreOptions): void {
   connection?.close();
-  // The control plane answers these reads, so there is no scope to read them from together. Said here,
-  // since the library would otherwise find out by a refused request in every tab.
+  // The control plane answers these reads, so there is no scope to read them from together, and no
+  // socket to hear from. Said here, since the library would otherwise find out by a refused request in
+  // every tab.
   const client = Object.assign(Object.create(team) as object, { askReads: async () => new Response(null, { status: 404 }) });
   // A connection has one clock, so the reads that are asked for seldom have a connection of their own.
-  const usual = connect(client, { pollEveryMs: POLL_EVERY_MS });
-  const seldom = connect(client, { pollEveryMs: SELDOM_EVERY_MS });
+  const usual = connect(client, { pollEveryMs: POLL_EVERY_MS, signals: false });
+  const seldom = connect(client, { pollEveryMs: SELDOM_EVERY_MS, signals: false });
   const both = (what: 'stale' | 'close') => () => [usual, seldom].forEach((c) => c[what]());
   connection = { live: (read) => (SELDOM.has(read.method) ? seldom : usual).live(read), stale: both('stale'), close: both('close') };
   store = queryStore(connection, options);

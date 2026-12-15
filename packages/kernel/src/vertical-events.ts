@@ -46,7 +46,7 @@ import {
 } from '@substrat-run/contracts';
 import { resolvePolicy } from './delivery-policy.js';
 import { domainEventOf, type OutboxEnvelopeRow } from './outbox-event.js';
-import type { ImportHandler } from './scope-host.js';
+import type { ImportHandler, WithheldHandler } from './scope-host.js';
 import { ulidCeiling } from './ulid.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -713,6 +713,8 @@ export interface RegisteredImport {
 
 /** D-89 (row 14 step 2): a handler for a contract member, taken through a use (`events.uses`). */
 export interface RegisteredUse {
+  /** A use and a source import in one module can both handle the same event. */
+  journalKey: string;
   moduleId: string;
   contract: string;
   event: string;
@@ -751,23 +753,37 @@ export class CrossVerticalRegistry {
   >();
   private readonly registered: RegisteredImport[] = [];
   private readonly usesRegistered: RegisteredUse[] = [];
+  /** `<module id>\u0000<producer slug>` → the module's withheld handler for it (#4511). */
+  private readonly withheldHandlers = new Map<string, WithheldHandler>();
   /** `exportTypes()`, kept current by `register`: an invoke reads it, and must not rebuild a map to. */
   private exportTypeList: string[] = [];
 
   register(
     manifest: Pick<ModuleManifest, 'id' | 'events'>,
     handlers: Record<string, Record<string, ImportHandler>> | undefined,
+    /** K-75 (#4511): producer slug → the module's `withheld` handler. */
+    withheld?: Record<string, WithheldHandler>,
   ): void {
     const declared = new Map<string, ConsumedEventRef>();
     for (const c of manifest.events.consumes) if (c.from !== undefined) declared.set(`${c.from}\u0000${c.type}`, c);
     // D-89: a use's handler sits under the contract's name where an import's sits under the app's.
     const usedKeys = new Set((manifest.events.uses ?? []).map((u) => `${u.use}\u0000${u.event}`));
     const uses: RegisteredUse[] = [];
+    for (const from of Object.keys(withheld ?? {})) {
+      if (![...declared.values()].some((c) => c.from === from)) {
+        throw new Error(
+          `${manifest.id} registers a withheld handler for '${from}', from which its manifest imports nothing — ` +
+            `it would never be called; declare what it imports in events.consumes with from: '${from}', or drop it`,
+        );
+      }
+    }
     const imports: RegisteredImport[] = [];
     for (const [from, byType] of Object.entries(handlers ?? {})) {
       for (const [type, handler] of Object.entries(byType)) {
         if (usedKeys.has(`${from}\u0000${type}`)) {
-          uses.push({ moduleId: manifest.id, contract: from, event: type, handler });
+          // A module id cannot contain a colon. Keep the existing source-import keys intact.
+          const journalKey = `use:${JSON.stringify([manifest.id, from, type])}`;
+          uses.push({ moduleId: manifest.id, contract: from, event: type, handler, journalKey });
           continue;
         }
         const decl = declared.get(`${from}\u0000${type}`);
@@ -834,6 +850,7 @@ export class CrossVerticalRegistry {
       }
     }
     this.registered.push(...imports);
+    for (const [from, handler] of Object.entries(withheld ?? {})) this.withheldHandlers.set(`${manifest.id}\u0000${from}`, handler);
     this.usesRegistered.push(...uses);
   }
 
@@ -890,5 +907,16 @@ export class CrossVerticalRegistry {
   /** Every module that imports anything from `from`: who a withheld event's dead letter is filed under. */
   modulesImporting(from: string, type: string): string[] {
     return [...new Set(this.handlersFor(from, type).map((i) => i.moduleId))];
+  }
+
+  /**
+   * A withheld event's receivers (K-75, #4511): each module importing its type from `from`, with the
+   * module's `withheld` handler for that source when it registered one.
+   */
+  withheldFor(from: string, type: string): { moduleId: string; handler?: WithheldHandler }[] {
+    return this.modulesImporting(from, type).map((moduleId) => {
+      const handler = this.withheldHandlers.get(`${moduleId}\u0000${from}`);
+      return handler ? { moduleId, handler } : { moduleId };
+    });
   }
 }

@@ -75,6 +75,7 @@ describe('clientConfigs', () => {
     const account = { model: 'src/routes.ts', operations: 'accountRoutes', out: 'web/account.generated.ts', name: 'Account' };
     expect(clientConfigs('acme-desk', config)).toEqual([config]);
     expect(clientConfigs('acme-desk', [config, account])).toEqual([config, account]);
+    expect(clientConfigs('acme-desk', { ...config, session: true })).toEqual([{ ...config, session: true }]);
   });
 
   it.each([
@@ -93,6 +94,7 @@ describe('clientConfigs', () => {
     ['entities that are no name', { ...config, entities: true }, /client\.entities is/],
     ['a schema under a name no type can have', { ...config, schemas: { 'A B': 'receipt' } }, /client\.schemas is/],
     ['a type that is no text', { ...config, types: { 'a.input.b': 1 } }, /client\.types is/],
+    ['a session that is not true', { ...config, session: 'yes' }, /client\.session is "yes"; it has to be true, or absent/],
     ['a file outside the app', { ...config, out: 'app/../../api.generated.ts' }, /inside the app/],
     ['an absolute file', { ...config, out: '/tmp/api.generated.ts' }, /inside the app/],
     ['a name that hides it is generated', { ...config, out: 'app/src/api.ts' }, /\*\.generated\.ts/],

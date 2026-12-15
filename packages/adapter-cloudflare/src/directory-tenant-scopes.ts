@@ -18,6 +18,7 @@
  * with the scope's row, when the object ran it first.
  */
 import {
+  childAsParentRefusal,
   fromWireFailure,
   isSubstratError,
   substratError,
@@ -193,7 +194,7 @@ export function provisionScopeIn(
     }
     if (parent.forked_from !== null) throw substratError('conflict', `scope ${parentScopeId} is a copy, and a copy holds no children`);
     if (parent.parent_scope_id !== null) {
-      throw substratError('validation_failed', `scope ${parentScopeId} is a child itself, and children are one level deep`);
+      throw substratError('validation_failed', childAsParentRefusal(parentScopeId));
     }
   }
   if (existed) return false;
