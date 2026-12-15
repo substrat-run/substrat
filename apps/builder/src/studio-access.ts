@@ -1,3 +1,4 @@
+import { repositoryGit, type RepositorySandbox } from './repositories.js';
 import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
 
 /** The dashboard resolves the verified login in its own directory on each call. */
@@ -66,14 +67,17 @@ export function watchTurnStream(
 
 // A user stop still runs the final checks. Revocation instead prevents every
 // subsequent gate and commit command, even when an earlier command was pending.
-export function turnSandbox(sb: SandboxLike, revoked: AbortSignal): SandboxLike {
-	const guard = async <T>(operation: () => Promise<T>): Promise<T> => {
-		revoked.throwIfAborted();
-		const result = await operation();
-		revoked.throwIfAborted();
-		return result;
-	};
+export async function turnStep<T>(revoked: AbortSignal, operation: () => Promise<T>): Promise<T> {
+	revoked.throwIfAborted();
+	const result = await operation();
+	revoked.throwIfAborted();
+	return result;
+}
+
+export function turnSandbox(sb: SandboxLike, revoked: AbortSignal): RepositorySandbox {
+	const guard = <T>(operation: () => Promise<T>) => turnStep(revoked, operation);
 	return {
+		runRepositoryGit: (access, args, cwd) => repositoryGit(sb, access, args, cwd, revoked),
 		exec: (...args) => guard(() => sb.exec(...args)),
 		readFile: (...args) => guard(() => sb.readFile(...args)),
 		writeFile: (...args) => guard(() => sb.writeFile(...args)),
