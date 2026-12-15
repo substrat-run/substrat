@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { requestLoading, requestOk, type RequestState } from '@substrat-run/ui/wa';
 import type { CatalogEntry } from '../src/lib/api';
 import { CreateApp, preselectedIn } from '../src/views/CreateApp';
-import { button } from './wa';
+import { button, type as enter } from './wa';
 
 const entry = (slug: string, installable = true, owned = true): CatalogEntry =>
   ({ slug, name: slug, listed: !owned, owned, installable, envSpec: [], provides: [], requires: [] }) as unknown as CatalogEntry;
@@ -55,4 +55,17 @@ it('seeds only newly added fields when the catalog refreshes on Configure', asyn
   await render(catalog({ FIRST: 'changed', SECOND: 'new' }), 'board');
   expect(value('FIRST')).toBe('original');
   expect(value('SECOND')).toBe('new');
+});
+
+it('drops private input before a refresh makes the same field public', async () => {
+  const catalog = (secret: boolean) => requestOk([{
+    ...entry('board'),
+    envSpec: [{ key: 'FIELD', label: 'Field', required: true, secret }],
+  } as CatalogEntry]);
+  const field = () => container.querySelector<HTMLInputElement>('wa-input[label="Field"]')!;
+  await render(catalog(true), 'board');
+  await act(async () => enter(field(), 'private input'));
+  expect(field().value).toBe('private input');
+  await render(catalog(false), 'board');
+  expect(field().value).toBe('');
 });

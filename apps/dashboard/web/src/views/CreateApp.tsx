@@ -102,7 +102,9 @@ export function CreateApp({
   if (!source) {
     return <ChooseVertical catalog={catalog} onRetry={onRetryCatalog} onCancel={onCancel} onPick={setPicked} />;
   }
-  return <Configure key={source.verticalSlug} source={source} teamName={teamName} authServers={authServers} onBack={() => { setPicked(null); setDismissed(true); }} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} disabled={valueOr(catalog, []).length === 0} />;
+  // Remount before a catalog refresh can render or submit a private value as plain text.
+  const privateFields = source.envSpec.filter((s) => s.secret).map((s) => s.key).sort();
+  return <Configure key={JSON.stringify([source.verticalSlug, privateFields])} source={source} teamName={teamName} authServers={authServers} onBack={() => { setPicked(null); setDismissed(true); }} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} disabled={valueOr(catalog, []).length === 0} />;
 }
 
 function Stepper({ step }: { step: 1 | 2 }) {
