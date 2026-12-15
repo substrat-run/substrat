@@ -127,9 +127,16 @@ const touchedScope = (store: Pick<ScopeStore, 'touched'>, scopeId: string): void
 
 // -- reads ------------------------------------------------------------------
 
+// Read the counters with the row, so returning to the same status still invalidates confirmation.
+const scopeWithLifecycle = `SELECT scopes.*,
+  COALESCE((SELECT revision FROM lifecycle_revisions WHERE subject = 'directory:epoch'), 0) AS directory_epoch,
+  COALESCE((SELECT revision FROM lifecycle_revisions WHERE subject = 'tenant:' || scopes.tenant_id), 0) AS tenant_revision,
+  COALESCE((SELECT revision FROM lifecycle_revisions WHERE subject = 'scope:' || scopes.scope_id), 0)
+  AS scope_revision FROM scopes`;
+
 /** Cross-checks the pair (K-3): a scope under a different tenant reads as absent. */
 export function readScopeRecordIn(sql: SqlStorage, tenantId: string, scopeId: string): ScopeRow | undefined {
-  const row = sql.exec('SELECT * FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as ScopeRow | undefined;
+  const row = sql.exec(scopeWithLifecycle + ' WHERE scope_id = ?', scopeId).toArray()[0] as ScopeRow | undefined;
   return row && row.tenant_id === tenantId ? row : undefined;
 }
 
@@ -792,7 +799,7 @@ export function listScopesIn(sql: SqlStorage, filter: ScopeListFilter): ScopeRow
     params.push(filter.parentScopeId);
   }
   const keyset = keysetTail(where, params, 'scope_id', filter);
-  return sql.exec('SELECT * FROM scopes' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + keyset, ...params).toArray() as unknown as ScopeRow[];
+  return sql.exec(scopeWithLifecycle + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + keyset, ...params).toArray() as unknown as ScopeRow[];
 }
 
 /**

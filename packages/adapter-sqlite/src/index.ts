@@ -2197,6 +2197,7 @@ interface TenantRow {
 }
 
 interface ScopeRow {
+  scope_revision?: number;
   scope_id: string;
   tenant_id: string;
   parent_scope_id: string | null;
@@ -11365,6 +11366,7 @@ export class SqliteScopeHost implements ScopeHost {
     // should fail loudly rather than surface as an untyped hole in the console.
     const mapScope = (r: ScopeRow): Scope =>
       scopeSchema.parse({
+        ...(r.scope_revision !== undefined ? { lifecycleRevision: { epoch: 0, tenant: 0, scope: r.scope_revision } } : {}),
         id: r.scope_id,
         tenantId: r.tenant_id,
         parentScopeId: r.parent_scope_id,
@@ -11396,6 +11398,11 @@ export class SqliteScopeHost implements ScopeHost {
         createdAt: r.created_at,
       });
     // The directory rows `listScopes` and `listScopesReadable` map, filtered and paged alike.
+    // SQLite records every transition in the permanent admin log in the same transaction.
+    const scopeWithLifecycle = `SELECT scopes.*, (
+      SELECT COUNT(*) FROM _substrat_admin_log WHERE scope_id = scopes.scope_id
+        AND action IN ('activateScope','suspendScope','unsuspendScope','archiveScope','unarchiveScope','reapScope')
+    ) AS scope_revision FROM scopes`;
     const scopeRows = (filter?: ScopeFilter): ScopeRow[] => {
       const where: string[] = [];
       const params: (string | number)[] = [];
@@ -11422,7 +11429,7 @@ export class SqliteScopeHost implements ScopeHost {
       }
       const tail = keysetTail(where, params, 'scope_id', filter);
       const sql =
-        'SELECT * FROM scopes' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
+        scopeWithLifecycle + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
       return this.directory.prepare(sql).all(...params) as ScopeRow[];
     };
     // The (version, scope) pair a bind and its impact read both start from, and the refusals
@@ -15058,7 +15065,7 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());
       },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
-        const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as
+        const r = this.directory.prepare(scopeWithLifecycle + ' WHERE scope_id = ?').get(scopeId) as
           | ScopeRow
           | undefined;
         // Cross-check the pair (K-3): a scope that exists under a DIFFERENT tenant

@@ -1,28 +1,35 @@
-import { describe, expect, it } from 'vitest';
-import type { Scope } from '@substrat-run/contracts';
+import { describe, expect, it, vi } from 'vitest';
+import type { HostnameBinding, Scope } from '@substrat-run/contracts';
 import { retireScope } from '../src/lib/retire';
 
 describe('retireScope', () => {
-  const run = async (scope: { forkedFrom: string | null }, archived: boolean, refuseArchive = false) => {
-    const calls: string[] = [];
-    const plane = {
-      archiveScope: async () => {
-        calls.push('archive');
-        if (refuseArchive) throw new Error('install_bound');
-      },
-      unbindHostname: async (h: string) => void calls.push(`unbind ${h}`),
-      reapScope: async () => void calls.push('reap'),
-      deleteScope: async () => void calls.push('delete'),
-    } as unknown as Parameters<typeof retireScope>[0];
-    const done = retireScope(plane, { id: 'S', tenantId: 'T', ...scope } as unknown as Scope, { archived, hostnames: ['a', 'b'] });
-    await (refuseArchive ? expect(done).rejects.toThrow('install_bound') : done);
-    return calls;
-  };
+  const root = { id: 'S', tenantId: 'T', status: 'active', lifecycleRevision: { epoch: 0, tenant: 0, scope: 1 } } as Scope;
+  const child = { ...root, id: 'C', parentScopeId: root.id } as Scope;
+  const address = { scopeId: child.id, hostname: 'example.test' } as HostnameBinding;
 
-  it('archives before it releases a name, so a refused archive takes nothing offline', async () => {
-    expect(await run({ forkedFrom: null }, false)).toEqual(['archive', 'unbind a', 'unbind b', 'reap']);
-    expect(await run({ forkedFrom: null }, false, true)).toEqual(['archive']);
-    expect(await run({ forkedFrom: null }, true)).toEqual(['unbind a', 'unbind b', 'reap']);
-    expect(await run({ forkedFrom: 'P' }, false)).toEqual(['unbind a', 'unbind b', 'delete']);
+  it('sends the original family and bindings together without any separate unbind', async () => {
+    const confirmedScopeAction = vi.fn().mockResolvedValue({ status: 'reaped' });
+    await retireScope({ confirmedScopeAction }, root, [root, child], [address]);
+    expect(confirmedScopeAction).toHaveBeenCalledWith('T', 'S', { action: 'retire', family: [
+      { id: 'S', status: 'active', lifecycleRevision: { epoch: 0, tenant: 0, scope: 1 }, addresses: [] },
+      { id: 'C', status: 'active', lifecycleRevision: { epoch: 0, tenant: 0, scope: 1 }, addresses: [address] },
+    ] });
+  });
+
+  it.each([{ storageStranded: true }, { incomplete: true }, { sourceUnknown: true }, {}])('refuses to report success for %j', async (result) => {
+    const confirmedScopeAction = vi.fn().mockResolvedValue(result);
+    await expect(retireScope({ confirmedScopeAction }, root, [], [])).rejects.toThrow();
+  });
+
+  it('does not retry or report success after an interrupted request', async () => {
+    const confirmedScopeAction = vi.fn().mockRejectedValue(new Error('Connection lost.'));
+    await expect(retireScope({ confirmedScopeAction }, root, [], [])).rejects.toThrow(/Reload and check/);
+    expect(confirmedScopeAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires a revision before making the request', async () => {
+    const confirmedScopeAction = vi.fn();
+    await expect(retireScope({ confirmedScopeAction }, { ...root, lifecycleRevision: undefined }, [], [])).rejects.toThrow(/revision/);
+    expect(confirmedScopeAction).not.toHaveBeenCalled();
   });
 });

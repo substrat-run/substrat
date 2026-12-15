@@ -270,6 +270,8 @@ export const scope = z.object({
   kind: z.string().min(1), // vertical vocabulary ('brf', 'filial'); kernel never branches on it
   name: z.string().min(1),
   status: scopeStatus,
+  /** Directory lifecycle revision for staff confirmation. Absent on older hosts. */
+  lifecycleRevision: lifecycleRevision.optional(),
   storageShape,
   jurisdiction,
   // Which vertical's deployment executes this scope (control-plane.md §1: the DO

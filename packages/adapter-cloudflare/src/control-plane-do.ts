@@ -750,6 +750,9 @@ export interface ConnectionGrantDoRow {
 
 /** The raw directory row; the coordinator maps it through the `scope` contract. */
 export interface ScopeRow {
+  directory_epoch?: number;
+  scope_revision?: number;
+  tenant_revision?: number;
   scope_id: string;
   tenant_id: string;
   parent_scope_id: string | null;

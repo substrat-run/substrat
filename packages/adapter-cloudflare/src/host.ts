@@ -9466,6 +9466,9 @@ export class CloudflareScopeHost implements ScopeHost {
 
     const mapScope = (r: ScopeRow): Scope =>
       scopeSchema.parse({
+        ...(r.scope_revision !== undefined ? {
+          lifecycleRevision: { epoch: r.directory_epoch, tenant: r.tenant_revision, scope: r.scope_revision },
+        } : {}),
         id: r.scope_id,
         tenantId: r.tenant_id,
         parentScopeId: r.parent_scope_id,

@@ -3812,6 +3812,62 @@ describe('control-plane API', () => {
       return { t, s };
     }
 
+    for (const action of ['archive', 'unarchive', 'reap', 'retire', 'fork'] as const) {
+      for (const mode of ['failed', 'unreadable', 'corrupt', 'revision', 'address', 'ok'] as const) {
+        it(`confirmed ${action}: ${mode}`, async () => {
+          const order: string[] = [];
+          const { t, s: source } = await archivedScope(`safe-${action}-${mode}`);
+          const s = action === 'fork' ? scopeId.parse(ulid()) : source;
+          if (action === 'fork') {
+            await host.importScope(staff, { tenantId: t, scopeId: s, vertical: 'demo-vert' }, await host.admin.exportScope(staff, t, source));
+          }
+          const live = action === 'archive' || action === 'retire' || action === 'fork';
+          if (live && action !== 'fork') await host.admin.unarchiveScope(staff, t, s);
+          const hostname = `${s.toLowerCase()}.global.substrat.run`;
+          await host.admin.bindHostname(staff, { hostname, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
+          const seen = (await host.admin.listScopes(staff, { tenantId: t })).find((row) => row.id === s)!;
+          const addresses = await host.admin.listHostnames(staff, { scopeId: s });
+          const { store } = fakeStore(order, { fail: mode === 'failed' });
+          const read = store.get;
+          store.get = async (key) => {
+            if (mode === 'unreadable') return null;
+            const held = await read(key);
+            if (mode === 'corrupt' && held) return { ...held, entry: async () => ({ kind: 'page', tables: [] }) };
+            if (mode === 'revision') {
+              if (live) {
+                await host.admin.suspendScope(staff, t, s);
+                await host.admin.unsuspendScope(staff, t, s);
+              } else {
+                await host.admin.unarchiveScope(staff, t, s);
+                await host.admin.archiveScope(staff, t, s);
+              }
+            }
+            if (mode === 'address') await host.admin.bindHostname(staff, {
+              hostname: `alias-${hostname}`, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: false,
+            });
+            order.push('read');
+            return held;
+          };
+          const api = createControlPlaneApi({
+            host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': fakeVerticalFor(order) }, scopeBackups: store,
+          });
+          const res = await api.request(`/tenants/${t}/scopes/${s}/retirement`, {
+            method: 'POST', headers: auth, body: JSON.stringify({ action: action === 'fork' ? 'retire' : action, family: [
+              { id: s, status: seen.status, lifecycleRevision: seen.lifecycleRevision, addresses },
+            ] }),
+          });
+          const wiping = mode === 'ok' && (action === 'retire' || action === 'reap' || action === 'fork');
+          expect(res.status, await res.text()).toBe(mode === 'ok' ? 200 : mode === 'revision' || mode === 'address' ? 409 : 502);
+          expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe(
+            mode !== 'ok' ? seen.status : action === 'fork' ? undefined : wiping ? 'reaped' : action === 'archive' ? 'archived' : 'active');
+          expect((await host.admin.listHostnames(staff, { scopeId: s })).some((h) => h.hostname === hostname)).toBe(!wiping);
+          if (mode === 'ok') expect(order).toEqual([`backup:${s}`, 'read', ...(wiping ? [`wipe:${s}`] : [])]);
+          else expect(order).not.toContain(`wipe:${s}`);
+          for (const row of await host.admin.listHostnames(staff, { scopeId: s })) await host.admin.unbindHostname(staff, row.hostname);
+        });
+      }
+    }
+
     it('stores a full dump BEFORE the wipe, names it in the response and on the admin log, and serves it back', async () => {
       const order: string[] = [];
       const { store, committed } = fakeStore(order);
@@ -3885,6 +3941,14 @@ describe('control-plane API', () => {
           verticals: { 'demo-vert': fakeVerticalFor(order) },
           scopeBackups: store,
         });
+        const row = (await typed.admin.getScopeRecord(staff, t, parent))!;
+        const stale = await api.request(`/tenants/${t}/scopes/${parent}/retirement`, {
+          method: 'POST', headers: auth, body: JSON.stringify({ action: 'reap', family: [
+            { id: parent, status: row.status, lifecycleRevision: row.lifecycleRevision, addresses: [] },
+          ] }),
+        });
+        expect(stale.status).toBe(409);
+        expect(order).toEqual([]);
         const res = await api.request(`/tenants/${t}/scopes/${parent}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ backup: true }) });
         expect(res.status).toBe(200);
         expect(await res.json()).toMatchObject({ status: 'reaped', children: [{ scopeId: child, backup: { scopeId: child } }] });
