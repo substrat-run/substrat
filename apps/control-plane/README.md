@@ -69,20 +69,13 @@ An empty roster means nobody can act — fail-closed is the correct posture, and
 recovery is the grant statement above (which is why the console refuses to revoke
 the final member: recovery must never be the only path).
 
-**The roster also gates account creation.** Better Auth's sign-up endpoint is
-public by default and is mounted on this origin, so before #47 anyone reaching
-the control plane could create an account in the staff store. Sign-up now refuses
-any email that is not on the roster, and refuses revoked entries — so a departed
-operator cannot simply re-register.
+**The control plane holds no credentials.** Staff sign in at the OIDC issuer, and the
+session is a signed cookie (`src/staff-auth.ts`); this worker has no sign-up or password
+endpoint. The issuer proves the email address and the roster decides whether it may act,
+so anyone the issuer admits who is not on the roster gets a 401. A second factor, if one
+is wanted, is the issuer's to ask for. Whether destructive actions need more than one
+person is kernel open question 14.
 
-The order is therefore: grant first, then the operator signs up and sets their own
-password. That keeps one gate instead of two, and avoids minting password hashes
-out of band.
-
-Still **not** addressed: this is email and password with no MFA and no SSO
-(`minPasswordLength: 8`), on a surface that can suspend every tenant. That is
-kernel open question 14 and wants its own decision — §6 says the action list
-should settle it, and the action list is now real.
 The dev-actor stub — which names a subject with cross-tenant reach — is mounted
 only under `dev`/test, never in `wrangler.jsonc` (control-plane.md §6).
 
