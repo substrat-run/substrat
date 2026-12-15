@@ -80,6 +80,20 @@ describe('renderPermissionsMd', () => {
     ).toThrow(/job `encode-episode` → `ticket:delete`/);
   });
 
+  it('renders an event taken through a use, by contract and member, so a new one shows in the reviewed diff (D-89)', () => {
+    const md = renderPermissionsMd({
+      pkg: 'acme-desk',
+      entry: 'src/provision.ts',
+      permissions: {
+        modules: [{ ...modules[0]!, manifest: { ...modules[0]!.manifest, events: { uses: [{ use: '@acme/items@1', event: 'item-added' }] } } }],
+        roles,
+        entityGrants,
+      },
+    });
+    expect(md).toContain('Events through a use');
+    expect(md).toContain('| `@acme/items@1` | `item-added` | `desk` |');
+  });
+
   it('renders what an install bound for an offered contract may do here, and refuses an undeclared key or operation (app contracts step 5)', () => {
     const offering = (offer: { operations: string[]; permissions: string[] }) => [
       { ...modules[0]!, manifest: { ...modules[0]!.manifest, offers: [{ contract: '@acme/desk.ticket@1', ...offer }] } },
