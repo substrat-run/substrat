@@ -34,6 +34,7 @@ const PAST: Record<string, string> = {
  * the act every other member who can open Audit should be able to read for what it was.
  */
 export const WRITTEN_SENTENCES: ReadonlyMap<string, { words: string; app: string }> = new Map([
+  ['issueProjectClone', { words: 'received read access to clone the source', app: 'of' }],
   ['subjectAccess', { words: 'downloaded personal data about one person', app: 'from' }],
 ]);
 

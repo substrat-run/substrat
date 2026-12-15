@@ -111,6 +111,7 @@ describe('audit activity derivations (#1825)', () => {
   });
 
   it('puts every admin action into the past tense', () => {
+    expect(actionWords('issueProjectClone')).toBe('received read access to clone the source');
     const same = new Set(['set', 'reset', 'put']);
     for (const v of adminAction.options) {
       if (WRITTEN_SENTENCES.has(v)) continue;
