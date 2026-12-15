@@ -231,6 +231,7 @@ export interface DeploymentRow {
   listed: boolean;
   versions: DeploymentVersion[];
   channels: ({ channel: string; versionId: string; servingVersionId?: string | null })[];
+  repository: { state: "none"; kind: "none" } | { state: "github"; projectId: string; owner: string; repo: string; branch: string; directory: string; kind: "github" } | { state: "artifacts"; projectId: string; branch: string; kind: "artifacts" };
   versionsTotal: number;
   gitRepo: string | null;
 }

@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
+import { projectRepositoryStatus, z, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -274,6 +274,13 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       const index = heldSourceIndex.safeParse(await response.json().catch(() => null));
       if (!index.success) throw new ControlPlaneError(502, 'the build service answered its held files in a shape this control plane does not know');
       return index.data;
+    },
+    async repositories(tenantId) {
+      const response = await request(tenantId, 'project-repository?list=1');
+      if (!response.ok) throw new ControlPlaneError(502, 'The builder could not list project repositories.');
+      const rows = z.array(z.object({ slug: z.string(), status: projectRepositoryStatus })).safeParse(await response.json().catch(() => null));
+      if (!rows.success) throw new ControlPlaneError(502, 'The builder returned invalid project metadata.');
+      return rows.data;
     },
     async repository(tenantId, slug, association) {
       // #2953: a read names the slug in the query; an association is a PUT carrying the repository.

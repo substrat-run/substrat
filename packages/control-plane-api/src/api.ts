@@ -13322,13 +13322,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/verticals', async (c) => {
     const page = pageParams(c);
     const p = c.get('principal');
+    // One registry read per page, restricted to the authenticated tenant's own deployments.
+    const withRepositories = async <T extends { slug: string; ownerTenant: string | null }>(entries: T[]) => {
+      if (!entries.length || p.kind !== 'tenant' || c.req.query('repositories') !== '1' ||
+          c.req.query('ownerTenant') !== p.tenantId || c.req.query('visibleTo') !== undefined ||
+          !options.sourceBuilds?.repositories) return entries;
+      const projects = await options.sourceBuilds.repositories(p.tenantId);
+      const bySlug = new Map(projects.map(({ slug, status }) => [slug, status]));
+      return entries.map((row) => row.ownerTenant === p.tenantId
+        ? { ...row, repository: bySlug.get(row.slug) ?? { state: 'none' } }
+        : row);
+    };
     // An opt-in projection of the tenant credential's own catalog. Never take the
     // owner from a query parameter or expand a visible/listed catalog into deployments.
     if (p.kind === 'tenant' && c.req.query('deployments') === '1' &&
         c.req.query('ownerTenant') === p.tenantId && c.req.query('visibleTo') === undefined &&
         c.var.admin.deploymentPage) {
       const result = await c.var.admin.deploymentPage(p.actor, p.tenantId, page.cursor ?? '', page.limit);
-      if (result) return c.json({ ...result, deployments: true });
+      if (result) return c.json({ ...result, entries: await withRepositories(result.entries), deployments: true });
     }
     const all = await c.var.admin.listVerticals(c.get('actor'));
     // A builder sees only what it owns; staff see the whole registry. The narrowing
@@ -13358,7 +13369,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       visibleTo === undefined || p.kind === 'builder'
         ? visible
         : visible.map((v) => (v.entitlements ? { ...v, entitlements: grantableOf(v, slugs) } : v));
-    return c.json(pageSlice(rows, page, (v) => v.slug));
+    const result = pageSlice(rows, page, (v) => v.slug);
+    return c.json({ ...result, entries: await withRepositories(result.entries) });
   });
 
   // -- the service→dimensions resolver (#1231's last item) -----------------------

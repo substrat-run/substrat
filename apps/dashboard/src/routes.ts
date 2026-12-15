@@ -20,6 +20,7 @@
  */
 import {
   adminLogEntry,
+  projectRepositoryStatus,
   bindAcknowledgement,
   channelHistoryEntry,
   channelName,
@@ -548,6 +549,11 @@ const deploymentBase = z.object({
 });
 
 export const deploymentRow = deploymentBase.extend({
+  repository: z.discriminatedUnion('kind', [
+    projectRepositoryStatus.options[0].extend({ kind: z.literal('none') }),
+    projectRepositoryStatus.options[1].extend({ kind: z.literal('github') }),
+    projectRepositoryStatus.options[2].extend({ kind: z.literal('artifacts') }),
+  ]),
   versionsTotal: z.number().int().nonnegative(),
   gitRepo: z.string().nullable(),
 });

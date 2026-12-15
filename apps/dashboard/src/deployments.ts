@@ -1,4 +1,4 @@
-import type { TenantId, VersionOrigin } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, TenantId, VersionOrigin } from '@substrat-run/contracts';
 import { LIST_PAGE_MAX, substratError } from '@substrat-run/contracts';
 import type { TenantNarrowedControlPlane } from './authority.js';
 
@@ -52,7 +52,16 @@ export interface Deployment {
   channels: Array<{ channel: string; versionId: string; servingVersionId?: string | null }>;
 }
 
+function repository(status: ProjectRepositoryStatus = { state: 'none' }) {
+  switch (status.state) {
+    case 'artifacts': return { ...status, kind: status.state };
+    case 'github': return { ...status, kind: status.state };
+    case 'none': return { ...status, kind: status.state };
+  }
+}
+
 export interface DeploymentRow extends Deployment {
+  repository: ReturnType<typeof repository>;
   versionsTotal: number;
   gitRepo: string | null;
 }
@@ -134,16 +143,16 @@ export async function listDeploymentsFromCp(
   if (history === '1') {
     const snapshots = await cp.deploymentSnapshots();
     if (snapshots) return snapshots.map((v) => ({
-      ...shape(v, v.versions, v.channels), versionsTotal: v.versionsTotal, gitRepo: v.gitRepo,
+      ...shape(v, v.versions, v.channels), repository: repository(v.repository), versionsTotal: v.versionsTotal, gitRepo: v.gitRepo,
     }));
   }
-  const owned = await cp.listVerticals();
+  const owned = await cp.listVerticals(true);
   return Promise.all(owned.map(async (v) => {
     if (history === 'all') {
       const [versions, channels] = await Promise.all([cp.listVersions(v.slug), cp.listChannels(v.slug)]);
       const row = shape(v, versions, channels);
       const git = row.versions.find(({ origin }) => origin?.source === 'git' && origin.gitRepo);
-      return { ...row, versionsTotal: row.versions.length, gitRepo: git?.origin?.gitRepo ?? null };
+      return { ...row, repository: repository(v.repository), versionsTotal: row.versions.length, gitRepo: git?.origin?.gitRepo ?? null };
     }
     const count = Number(history);
     const [page, channels] = await Promise.all([
@@ -170,6 +179,7 @@ export async function listDeploymentsFromCp(
     for (const version of served) if (version) versions.push(version);
     return {
       ...shape(v, versions, channels),
+      repository: repository(v.repository),
       versionsTotal: page.versionsTotal ?? versions.length,
       gitRepo: page.gitRepo ?? null,
     };

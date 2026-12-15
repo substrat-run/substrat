@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sourceBuildService } from '@substrat-run/control-plane-api';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, channelHistoryEntry, opsFailureEntry, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
@@ -78,6 +79,7 @@ let effects: string[];
 let planeCalls: string[];
 let legacyCatalog: boolean;
 /** Answers a plane request itself (a plane newer than this dashboard), or declines with undefined. */
+const builder = vi.fn(async (_req: Request) => Response.json([]));
 let planeAnswers: ((method: string, path: string) => Response | undefined) | null;
 
 beforeEach(async () => {
@@ -93,7 +95,8 @@ beforeEach(async () => {
   for (const m of MODULES) host.registerModule(m);
   await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
 
-  const plane = tenantPlane(host, staff);
+  builder.mockReset();
+  const plane = tenantPlane(host, staff, { sourceBuilds: sourceBuildService({ fetch: builder }, SERVICE_TOKEN) });
   const stripApi = (u: URL) => u.pathname.replace(/^\/api/, '');
   env = {
     SCOPE: {},
@@ -594,6 +597,34 @@ describe('a plane newer than this dashboard (version skew)', () => {
     // The write happened, and the answer says what the plane said instead of reporting a failure.
     expect(await res.json()).toMatchObject({ reused: false, auth: { status: 'quarantined', note: 'a state from a newer plane' } });
     expect(effects).toEqual([`POST /verticals/${encodeURIComponent(a.vertical)}/previews`]);
+  });
+
+  it.each(['', '?versions=2', '?versions=all'])('joins project metadata once per team page %s', async (query) => {
+    const { a, b } = await teams();
+    for (const slug of ['acme/connected', 'acme/legacy']) {
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: a.tenant });
+    }
+    const hosted = { state: 'artifacts', projectId: 'one', branch: 'published' };
+    const connected = { state: 'github', projectId: 'two', owner: 'acme', repo: 'demo', branch: 'main', directory: 'app' };
+    builder.mockResolvedValueOnce(Response.json([
+      { slug: a.vertical, status: { ...hosted, remote: 'private', authorization: 'private' } },
+      { slug: 'acme/connected', status: connected },
+      { slug: b.vertical, status: hosted },
+    ]));
+    const response = await req('GET', inTeam(a, '/deployments' + query));
+    expect(response.status).toBe(200);
+    const rows = await response.json() as Array<{ slug: string; repository: unknown }>;
+    expect(Object.fromEntries(rows.map((r) => [r.slug, r.repository]))).toEqual({
+      [a.vertical]: { ...hosted, kind: 'artifacts' },
+      'acme/connected': { ...connected, kind: 'github' },
+      'acme/legacy': { state: 'none', kind: 'none' },
+    });
+    expect(builder).toHaveBeenCalledTimes(1);
+    const [request] = builder.mock.calls[0]!;
+    expect(request.method).toBe('GET');
+    expect(request.headers.get('x-substrat-tenant')).toBe(a.tenant);
+    expect(request.url).toBe('https://builder/internal/project-repository?list=1');
+    if (!query) expect(planeCalls.filter((call) => call.startsWith('GET'))).toHaveLength(1);
   });
 
   it('matches the old plane across sparse, numeric and full history and attributes each read', async () => {
