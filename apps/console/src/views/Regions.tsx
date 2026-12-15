@@ -34,7 +34,7 @@ const healthLabels = {
 export function DeploymentDetails({ deployment, encrypted }: Pick<FleetRegistry['regions'][number], 'deployment' | 'encrypted'>) {
   if (!deployment) return <span>{encrypted ? 'Unable to decrypt' : 'Unavailable'}</span>;
   return (
-    <div style={{ maxWidth: '26ch', overflowWrap: 'anywhere' }}>
+    <div style={{ maxWidth: '26ch', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
       {deployment.fleetPrefix === null ? 'Bucket root' : <code>{deployment.fleetPrefix}</code>}
       <br />
       <code>{deployment.publicKey}</code>
