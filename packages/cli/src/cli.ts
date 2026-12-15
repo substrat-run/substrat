@@ -75,8 +75,8 @@ import {
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
-import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
-import { formatPromoteReview, readPromoteReview } from './promote-review.js';
+import { exportBreakLines, parseReviewToken, promote, PromotionWaiting, safetyCopyLines, type PromoteResult } from './promote.js';
+import { formatPromoteReview, readPromoteReview, refusedReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
 import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
 import { cloneProject, requestClone } from './clone.js';
@@ -740,7 +740,7 @@ function cmdLogout(): void {
  * project's package.json — so the question is answered once per project, not once per push.
  * Non-TTY (CI) refuses instead: a script must say which workspace it means.
  */
-async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<string, string> }, dir: string): Promise<string> {
+async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<string, string> }, dir: string, log: (line: string) => void = console.log): Promise<string> {
   const hint = 'add `"substrat": { "tenant": "…" }` to package.json, pass --tenant, or set SUBSTRAT_TENANT';
   if (!process.stdin.isTTY) {
     throw new Error(`no workspace selected — ${hint}`);
@@ -752,13 +752,13 @@ async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<str
   let tenant: string;
   if (tenants.length === 1) {
     tenant = tenants[0]!.slug;
-    console.log(`workspace: ${tenant} (your only one)`);
+    log(`workspace: ${tenant} (your only one)`);
   } else {
-    console.log('this project has no pinned workspace. you belong to:');
-    tenants.forEach((t, i) => console.log(`  ${i + 1}. ${t.name}  [${t.slug}]`));
+    log('this project has no pinned workspace. you belong to:');
+    tenants.forEach((t, i) => log(`  ${i + 1}. ${t.name}  [${t.slug}]`));
     const suggested = environmentFor(loadConfig(), auth.controlPlaneUrl)?.defaultTenant;
     const def = tenants.findIndex((t) => t.slug === suggested) + 1; // 0 = no login default among them
-    const pick = await ask(`push as [1-${tenants.length}${def ? `, enter = ${def}` : ''}]: `);
+    const pick = await ask(`push as [1-${tenants.length}${def ? `, enter = ${def}` : ''}]: `, pushPrompt);
     if (pick === undefined) throw new Error(`no workspace selected — ${hint}`);
     const chosen =
       (pick === '' && def ? tenants[def - 1] : undefined) ??
@@ -767,14 +767,14 @@ async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<str
     if (!chosen) throw new Error(`'${pick}' is not one of your workspaces`);
     tenant = chosen.slug;
   }
-  const pin = await ask(`pin '${tenant}' in package.json so this project always pushes there? [Y/n]: `);
+  const pin = await ask(`pin '${tenant}' in package.json so this project always pushes there? [Y/n]: `, pushPrompt);
   // Input ended (undefined): no answer is not a yes — the push goes on, package.json untouched.
   if (pin !== undefined && (pin === '' || /^y/i.test(pin))) {
     try {
       pinTenant(dir, tenant);
-      console.log(`✓ pinned — package.json now carries "substrat": { "tenant": "${tenant}" }`);
+      log(`✓ pinned — package.json now carries "substrat": { "tenant": "${tenant}" }`);
     } catch {
-      console.log(`  (could not write ${dir}/package.json — ${hint})`);
+      log(`  (could not write ${dir}/package.json — ${hint})`);
     }
   }
   return tenant;
@@ -786,9 +786,18 @@ function reportOutbound(dir: string, outbound: readonly unknown[] | undefined, l
   checkOutboundDeclared(dir, typeof main === 'string' ? main : undefined, outbound, { strict: argv.includes('--strict'), log });
 }
 
+const jsonPush = argv[0] === 'push' && argv.includes('--json') && !argv.includes('--check');
+const pushLog = argv.includes('--json') ? console.error : console.log;
+const pushPrompt = jsonPush ? { output: process.stderr } : {};
+
+function reviewJson(review: Awaited<ReturnType<typeof readPromoteReview>>) {
+  return { ...review, text: formatPromoteReview(review).join('\n') };
+}
+
 async function cmdPush(): Promise<void> {
   // Directory defaults to '.' — run `substrat push` from inside the vertical.
   const dir = argv[1] && !argv[1].startsWith('--') ? argv[1] : '.';
+  if (jsonPush && argv.includes('--promote') && !optionValue('promote')) throw new Error('--promote needs a channel');
   if (argv.includes('--follow')) return cmdPushFollow(dir);
 
   // Slug + name default from the vertical's package.json (`substrat` block, else derived);
@@ -801,20 +810,20 @@ async function cmdPush(): Promise<void> {
   // assertLayerRules.
   // `--check --json` (#1205) is a machine-readable artifact: the registry is the only thing
   // on stdout, so the gate's own notes go to stderr rather than into whatever file the caller
-  // redirected into. Every other push logs them exactly where it always did.
+  // redirected into. A JSON deploy likewise reserves stdout for its result.
   const jsonCheck = argv.includes('--check') && argv.includes('--json');
-  const linted = assertLayerRules(dir, argv.includes('--skip-lint'), jsonCheck ? console.error : console.log);
+  const linted = assertLayerRules(dir, argv.includes('--skip-lint'), pushLog);
   // A declared generated entry (substrat.entry) is held to its declarations before anything is
   // built or uploaded (#3525, D-76), on `--check` too. A project declaring none is not judged.
   const entryNote = await assertGeneratedEntryCurrent(dir, 'push');
-  if (entryNote) (jsonCheck ? console.error : console.log)(entryNote);
+  if (entryNote) pushLog(entryNote);
   // A supervised entry (#3466): `--check` asks no control plane, so it refuses one. A push asks the
   // plane whether it ships the facet, inside `push()`, before anything is uploaded.
   if (argv.includes('--check')) assertScopesDeployable(dir);
   // Opt-in, off by default (#3525): with --require-generated-entry (or its env var) a deployable
   // vertical whose entry is hand-written is refused, on `--check` too. Without it, nothing changes.
   const generatedNote = assertEntryGeneratedIfRequired(dir, generatedEntryRequired(argv));
-  if (generatedNote) (jsonCheck ? console.error : console.log)(generatedNote);
+  if (generatedNote) pushLog(generatedNote);
 
   const meta = readVerticalMeta(dir);
   // The slug the push deploys as; `--check` judges the declared surface for the same one.
@@ -829,7 +838,7 @@ async function cmdPush(): Promise<void> {
   const storeDrivers = storeDriversFile ? readStoreDriversFile(storeDriversFile) : undefined;
   // Before the network and before `--check` returns, so all three see it; under `--strict`
   // it throws like every other failure of the gate.
-  reportOutbound(dir, meta.outbound, jsonCheck ? console.error : console.log);
+  reportOutbound(dir, meta.outbound, pushLog);
 
   // `--check` (#1205): the push's declared surface and local gates.
   // It resolves `substrat.permissions`, imports the entry, derives the registry and hashes
@@ -841,14 +850,14 @@ async function cmdPush(): Promise<void> {
   if (argv.includes('--check')) {
     const surface = await checkPermissionSurface(
       dir,
-      { require: dataLossCheckRequired(argv), log: jsonCheck ? console.error : console.log },
+      { require: dataLossCheckRequired(argv), log: pushLog },
       slug,
       storeDrivers,
     );
     // The container passes (#3824), bundled exactly as the push bundles them: a pass over the cap, or
     // one that does not bundle, is refused here in the push's own words instead of at the upload.
     const passes = await containerPassesModule(dir);
-    if (passes) (jsonCheck ? console.error : console.log)(formatBundledPasses(passes));
+    if (passes) pushLog(formatBundledPasses(passes));
     // The schedule check (#1646) the push would make — `--check` is the whole local gate, so
     // a vertical whose schedules nothing would run is refused here too. A tree with no deploy
     // config has no bindings to judge; the push itself names that refusal.
@@ -866,7 +875,7 @@ async function cmdPush(): Promise<void> {
         deployCfg,
         surface.schedules,
         argv.includes('--allow-unswept-schedules'),
-        jsonCheck ? console.error : console.log,
+        pushLog,
       );
     }
     // The entity model, reported exactly as the push reports it — a count when there is a
@@ -875,7 +884,7 @@ async function cmdPush(): Promise<void> {
     // artifact refuses here for free: `readDeclaredModel` throws, and this whole branch is
     // the gate. It goes to stderr under `--json` alongside the lint notes, so the registry
     // stays the only thing on stdout.
-    (jsonCheck ? console.error : console.log)(formatDeclaredModel(readDeclaredModel(dir)));
+    pushLog(formatDeclaredModel(readDeclaredModel(dir)));
     // `--json` is the SAME surface as data — for the CI that wants to diff the registry
     // against a checked-in copy rather than read it. Printed alone (never after the prose),
     // so `substrat push --check --json > permissions.json` is a usable artifact.
@@ -896,13 +905,14 @@ async function cmdPush(): Promise<void> {
   const name = flag('name') ?? meta.name;
   if (!slug) {
     console.error('no --slug given and none in package.json — add `"substrat": { "slug": "…" }` or pass --slug');
+    if (jsonPush) pushResult('failed');
     process.exit(1);
   }
   // #399 prevention: a derived slug silently FOLLOWS a package rename, forking the
   // lineage (versions land under the new name while installs stay on the old). One
   // line per push until the project pins it.
   if (!flag('slug') && !meta.slugExplicit) {
-    console.log(
+    pushLog(
       `note: slug '${slug}' is derived from the package name — pin it with ` +
         `\`"substrat": { "slug": "${slug}" }\` so a package rename cannot fork the lineage.`,
     );
@@ -922,19 +932,19 @@ async function cmdPush(): Promise<void> {
   let tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
   let auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   if (auth.kind === 'session' && !tenant) {
-    tenant = await pickWorkspace(auth, dir);
+    tenant = await pickWorkspace(auth, dir, pushLog);
     auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   }
   const { controlPlaneUrl, header, as } = auth;
-  console.log(`authenticating with ${as}`);
+  pushLog(`authenticating with ${as}`);
   // Version defaults to the registry's latest, patch-bumped — no hand-tracking. --version
   // wins. A pinned push may land on `<tenant>/<slug>` or a legacy bare row the pin owns,
   // so both lineages feed the bump (nextVersion takes the max across them).
   const versionSlugs = tenant ? [`${tenant}/${slug}`, slug] : [slug];
   const version = flag('version') ?? (await nextVersion(controlPlaneUrl, header, versionSlugs, meta.versionSeed));
-  console.log(`pushing ${tenant ? `${tenant}/` : ''}${slug}@${version}${name && name !== slug ? ` (${name})` : ''} …`);
+  pushLog(`pushing ${tenant ? `${tenant}/` : ''}${slug}@${version}${name && name !== slug ? ` (${name})` : ''} …`);
   const v = await push({
-    dir, slug, version, name, tenant,
+    dir, slug, version, name, tenant, log: pushLog,
     // The control plane refuses a push that would silently fork a same-named lineage
     // (#388); --allow-fork acknowledges a deliberate second lineage.
     allowFork: argv.includes('--allow-fork'),
@@ -995,12 +1005,12 @@ async function cmdPushFollow(dir: string): Promise<void> {
   let tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
   let auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   if (auth.kind === 'session' && !tenant) {
-    tenant = await pickWorkspace(auth, dir);
+    tenant = await pickWorkspace(auth, dir, pushLog);
     auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   }
   const { controlPlaneUrl, header, as } = auth;
-  console.log(`authenticating with ${as}`);
-  const v = await followSourceBuild({ controlPlaneUrl, authHeader: header }, target);
+  pushLog(`authenticating with ${as}`);
+  const v = await followSourceBuild({ controlPlaneUrl, authHeader: header, log: pushLog }, target);
   await reportPushed({ controlPlaneUrl, header, slug, label: v.version }, v);
 }
 
@@ -1011,8 +1021,12 @@ async function reportPushed(
 ): Promise<void> {
   const { controlPlaneUrl, header, slug } = at;
   const version = at.label ?? v.id;
-  console.log(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
-  console.log(`  ${formatDataLossCheck(v.dataLoss)}`);
+  if (jsonPush) {
+    if (!v.id || !['pending', 'admitted', 'rejected'].includes(v.admission)) throw new Error('invalid release response');
+    pushedId = v.id;
+  }
+  pushLog(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
+  pushLog(`  ${formatDataLossCheck(v.dataLoss)}`);
   // Advisory, same spirit as the permission-surface gate: a bound surface the new
   // version stopped declaring keeps serving, but probably not what its users expect.
   for (const w of v.warnings ?? []) console.warn(`⚠ ${w}`);
@@ -1023,21 +1037,54 @@ async function reportPushed(
   // bare name — for staff the two differ, and effectiveSlug keeps the full id valid for
   // builders too.
   const promoteTo = flag('promote');
+  if (jsonPush) {
+    if (v.admission === 'rejected') throw new Error('version rejected');
+    if (v.admission === 'pending' || !promoteTo) {
+      const needs = v.admission === 'pending' ? ['admission'] : ['promotion'];
+      if (promoteTo) process.exitCode = 2;
+      return pushResult('waiting', needs);
+    }
+  }
   if (promoteTo) {
-    const ch = await promote({ controlPlaneUrl, header, slug: v.verticalSlug ?? slug, channel: promoteTo, versionId: v.id });
-    console.log(`✓ ${v.verticalSlug ?? slug} → ${ch.channel} now points at ${version}`);
-    for (const line of safetyCopyLines(ch)) console.log(line);
-    reportStoreBackfill(ch);
+    const opts = { controlPlaneUrl, header, slug: v.verticalSlug ?? slug, channel: promoteTo, versionId: v.id };
+    let ch: PromoteResult;
+    try {
+      ch = await promote({ ...opts, structuredReview: jsonPush });
+    } catch (e) {
+      if (!(e instanceof PromotionWaiting)) throw e;
+      console.error(e.message);
+      const review = reviewJson(refusedReview(await readPromoteReview(opts), e));
+      process.exitCode = 2;
+      return pushResult('waiting', review.needs, review);
+    }
+    if (jsonPush && (ch.channel !== promoteTo || ch.versionId !== v.id)) {
+      throw new Error('promotion did not confirm the pushed version');
+    }
+    pushLog(`✓ ${opts.slug} → ${ch.channel} now points at ${version}`);
+    for (const line of safetyCopyLines(ch)) pushLog(line);
+    reportStoreBackfill(ch, pushLog);
+    if (jsonPush) pushResult('live');
   } else if (v.admission === 'admitted') {
     // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
-    console.log(
+    pushLog(
       isPrereleaseVersion(version)
         ? '  a prerelease is a preview or test build, never promoted to prod — push a release version to go live.'
         : '  promote it to a channel to go live (or push with --promote prod).',
     );
   } else {
-    console.log('  admit it in the console to let a scope bind it.');
+    pushLog('  admit it in the console to let a scope bind it.');
   }
+}
+
+// Preserve the published ID if promotion or reading its review fails.
+let pushedId: string | null = null;
+
+function pushResult(
+  outcome: 'live' | 'waiting' | 'failed',
+  needs: string[] = [],
+  review: ReturnType<typeof reviewJson> | null = null,
+): void {
+  console.log(JSON.stringify({ outcome, version: pushedId, needs, review }));
 }
 
 async function cmdVersions(): Promise<void> {
@@ -1090,9 +1137,9 @@ async function cmdPromoteReview(): Promise<void> {
   const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   const review = await readPromoteReview({ controlPlaneUrl, header, slug, channel: flag('channel') ?? 'prod', versionId: optionValue('version') });
   // `text` is the terminal's rendering, so a tool shows a person exactly what the CLI says.
-  const text = formatPromoteReview(review).join('\n');
-  if (argv.includes('--json')) console.log(JSON.stringify({ ...review, text }, null, 2));
-  else console.log(text);
+  const result = reviewJson(review);
+  if (argv.includes('--json')) console.log(JSON.stringify(result, null, 2));
+  else console.log(result.text);
 }
 
 /** `substrat status [slug]` — what prod serves, what waits, previews and failures. */
@@ -1239,14 +1286,14 @@ async function cmdPromote(): Promise<void> {
  * not complete is a loud warning with the per-scope retry — never a silent gap that
  * surfaces later as a runtime throw in production.
  */
-function reportStoreBackfill(result: PromoteResult): void {
+function reportStoreBackfill(result: PromoteResult, log: (line: string) => void = console.log): void {
   const backfill = result.storeBackfill;
   if (!backfill) return;
   for (const s of backfill.minted) {
-    console.log(`  + minted ${s.binding} (${s.kind}) for tenant ${s.tenantId}`);
+    log(`  + minted ${s.binding} (${s.kind}) for tenant ${s.tenantId}`);
   }
   if (backfill.otherTenants) {
-    console.log(`  + declared store(s) minted for ${backfill.otherTenants} other installed tenant(s)`);
+    log(`  + declared store(s) minted for ${backfill.otherTenants} other installed tenant(s)`);
   }
   if (backfill.error) {
     console.error(
@@ -2513,7 +2560,12 @@ async function main(): Promise<void> {
     case 'installs':
       return cmdInstalls();
     case 'push':
-      return cmdPush();
+      try {
+        return await cmdPush();
+      } catch (e) {
+        if (jsonPush) pushResult('failed');
+        throw e;
+      }
     case 'promote':
       return argv.includes('--review-only') ? cmdPromoteReview() : cmdPromote();
     case 'status':

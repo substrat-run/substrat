@@ -696,6 +696,35 @@ input defaults from the project; flags override each:
 | reviewed surface | the platform build refuses a release whose `model.json`, `openapi.json` or `PERMISSIONS.md` is not what its source emits | none: run [`substrat surface`](#surface) and commit |
 | permission surface | derived from `"substrat": { "permissions" }` and shipped in the manifest | check it without pushing: [`--check`](#push-check-the-local-gate-without-pushing) |
 
+#### Push results for tools
+
+`substrat push --promote prod --json` writes one object to stdout and progress and diagnostics
+to stderr. The same contract applies to `push --follow <buildId> --json` and to a push without
+`--promote`. [`push --check --json`](#push-check-the-local-gate-without-pushing) keeps its
+separate permission artifact.
+
+```json
+{"outcome":"live","version":"01J00000000000000000000000","needs":[],"review":null}
+```
+
+- `version` is the published version ID for `promote --version`, or `null` before publication.
+- `live` (exit 0) means the requested channel confirmed that version.
+- `waiting` with `--promote` (exit 2) means admission or a human decision is required.
+  For pending admission, `needs` is `["admission"]`. For a review, `review` has the same fields
+  as `promote --review-only --version <id> --json`, including its text and review binding.
+  It also retains acknowledgements and affected apps from the refusal, even if a fresh
+  comparison shows no changes or the channel has already moved. Check `review.exportBreaks`
+  for installs that still need a decision. When the host reports only counts after serving,
+  `review.exportBreakCounts` gives `{eventTypes, apps}` instead. Show the review to the person making the decision. `needs` lists the acknowledgement flags, including
+  any additional choice reported by the refusal, such as `--without-copy` or `--ack-entitlement-change`.
+  Never apply those flags automatically.
+- Without `--promote`, a successful push exits 0 with `waiting` and `["promotion"]` or
+  `["admission"]`. It leaves the channel alone.
+- `failed` (exit 1 for build, promotion or review-read errors) means completion could not be
+  confirmed. A lost response can follow a successful write. Check the channel before retrying.
+
+Outside a review, `review` is `null`. For `live` and `failed`, `needs` is empty.
+
 **Push refuses a UI that nothing would serve.** A front end ships as native assets: the push
 runs your declared `build`, hashes the output and uploads it to the runtime's asset store.
 Undeclared, `app/` is never built and never uploaded, and the deployed app answers the

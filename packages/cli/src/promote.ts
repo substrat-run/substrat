@@ -54,10 +54,25 @@ import {
   type PromoteResult,
   type PromoteReviewBinding,
 } from '@substrat-run/control-plane-client';
+import type { AckFlag } from './promote-review.js';
 import { planeFor, viaPlane, walkAll } from './plane.js';
 import { failureMessage, readProblem, readRefused } from './problem.js';
 
+// A tool reads the review as data itself. Do not fetch a second, possibly different
+// review just to render the terminal explanation first.
+export class PromotionWaiting extends Error {
+  constructor(
+    message: string,
+    readonly needs: AckFlag[],
+    readonly exportBreaks?: ExportBreaks | null,
+    readonly exportBreakCounts?: { eventTypes: number; apps: number },
+  ) {
+    super(message);
+  }
+}
+
 export interface PromoteOptions {
+  structuredReview?: boolean;
   controlPlaneUrl: string;
   header: Record<string, string>;
   slug: string;
@@ -128,7 +143,7 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     // checkpoints answer 4xx with the digests that need acknowledging (#971) — and, since
     // #1677, with the two diffs those digests stand for, so `--ack-*` is an informed answer.
     // An export-break refusal (#1705 PR 3) carries its own listing of the apps it breaks.
-    let parsed: { exportBreaks?: ExportBreaks | null; exportBreaksUnavailable?: string } = {};
+    let parsed: { entitlementRename?: unknown; exportBreaks?: ExportBreaks | null; exportBreaksUnavailable?: string } = {};
     try {
       parsed = JSON.parse(body) as typeof parsed;
     } catch {
@@ -140,20 +155,40 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
         ? `\n  (${parsed.exportBreaksUnavailable}; re-run with --ack-export-break to promote anyway)`
         : '';
     const message = failureMessage('promote failed', e.status, body);
+    const needsReview = message.includes(NEEDS_ACK) || promoteReviewReasonIn(parsed) !== undefined;
+    const refused = {
+      permission: message.includes('changes the permission surface'),
+      migration: message.includes('changes migrations'),
+    };
+    if (opts.structuredReview && e.status >= 400 && e.status < 500) {
+      const needs: AckFlag[] = [];
+      if (needsReview && refused.permission) needs.push('--ack-permissions');
+      if (needsReview && refused.migration) needs.push('--ack-migrations');
+      // If the host discovers a break during binding, the post-serve 409 has
+      // only the bind gate's counts. No structured list or reason accompanies it.
+      const stranded = e.status === 409 && message.includes('promoted and served, but an app still on its own version') &&
+        message.includes('Promote again with the export-break acknowledgement');
+      const counts = stranded && !listing
+        ? /(\d+) exported event type\(s\) that (\d+) installed app\(s\)/.exec(message)
+        : null;
+      if (listing || stranded) needs.push('--ack-export-break');
+      if (parsed.entitlementRename) needs.push('--ack-entitlement-change');
+      if (isPrePromoteCopyRefusal(body)) needs.push('--without-copy');
+      if (needsReview || needs.length) {
+        throw new PromotionWaiting(message, needs, parsed.exportBreaks,
+          counts ? { eventTypes: Number(counts[1]), apps: Number(counts[2]) } : undefined);
+      }
+    }
     if (isPrePromoteCopyRefusal(body)) {
       throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand(opts)}`);
     }
     // A review that moved under the acknowledgement, or an acknowledgement sent with none
     // (#2333), is answered like a digest refusal: by the diffs as they stand now, and their token.
-    const review = promoteReviewReasonIn(parsed);
-    if (!message.includes(NEEDS_ACK) && review === undefined) {
+    if (!needsReview) {
       // An export break alone waits on a person too; anything else is a failure, said as it is.
       throw new Error(listing ? `${message}${listing}\n\n${waitingLine(opts.slug)}` : message);
     }
-    const lines = await explainRefusal(opts, {
-      permission: message.includes('changes the permission surface'),
-      migration: message.includes('changes migrations'),
-    });
+    const lines = await explainRefusal(opts, refused);
     throw new Error(`${message}${listing}\n\n${lines.join('\n')}\n\n${waitingLine(opts.slug)}`);
   }
 }
