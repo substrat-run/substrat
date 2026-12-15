@@ -65,6 +65,7 @@ import { observeOutputFields, outputWalkOf } from './field-coverage.js';
 import { defOf, transparentInner } from './zod-structural.js';
 import { mountReads, type MountReadsOptions } from './reads-route.js';
 import { codeEndpointPath, mcpToolName, mountMcp, type MountMcpOptions } from './mcp.js';
+import { UNREAD, waitForRun, WAIT_POLL_MS } from './run-wait.js';
 import { assertDistinctToolNames, assertMcpPathFree, carriesAct, routeAnsweringAt, servedPathOf } from './mcp-guard.js';
 
 export type ResolveStub = (c: Context) => Promise<ScopeStub>;
@@ -292,7 +293,7 @@ export interface MountOperationsOptions {
 }
 
 /** How often a route declared to wait reads its process's status by default (`waitPollMs`). */
-export const WAIT_POLL_MS = 250;
+export { WAIT_POLL_MS } from './run-wait.js';
 
 /** What `docs` configures (§ `MountOperationsOptions.docs`). */
 export interface MountDocsOptions {
@@ -854,7 +855,13 @@ export function mountOperations(
   // declaration that could disagree. Not added to `mounted` — the return value names
   // operation routes, and this is one endpoint carrying all of them.
   if (options.mcp !== false) {
-    mountMcp(app, operations, resolveStub, { ...(options.mcp ?? {}), basePath: base });
+    mountMcp(app, operations, resolveStub, {
+      // D-90: a tool call waits as the route does, unless the MCP options say otherwise.
+      ...(options.maxWaitMs === undefined ? {} : { maxWaitMs: options.maxWaitMs }),
+      ...(options.waitPollMs === undefined ? {} : { waitPollMs: options.waitPollMs }),
+      ...(options.mcp ?? {}),
+      basePath: base,
+    });
   }
 
   return mounted;
@@ -1041,53 +1048,6 @@ function mountDeclaredRoutes<Ctx>(
     mounted.push({ route: name, method, path: full });
   }
   return mounted;
-}
-
-/**
- * D-90: read a process run's status until it ends or `waitMs` has passed, as the stub's person. `null`
- * when the stub cannot follow a run (a door that is not a person's own) or the run is not there to
- * read: a start a rolled-back `ctx.atomic` undid. Host code: the wait is wall-clock, not module time.
- */
-/** A run the call started whose status this stub cannot read: answered as one still going. */
-const UNREAD = Symbol('unread');
-
-/**
- * Poll the run until it ends or the wait runs out. {@link UNREAD} when the stub reads no status
- * (a caller with no `runStatus`), answers none, or the read throws — a scope object still running an
- * older class during a rollout refuses the RPC — so the call, which has committed, keeps its answer.
- */
-async function waitForRun(
-  stub: ScopeStub,
-  runId: string,
-  waitMs: number,
-  pollMs: number,
-): Promise<ProcessRunStatus | typeof UNREAD> {
-  const read = stub.runStatus;
-  if (!read) return UNREAD;
-  const deadline = Date.now() + waitMs;
-  // Each read is raced against the time left, so a read queued behind other work in the scope
-  // cannot hold the answer past the wait: one that runs out answers UNREAD, and so 202.
-  const readWithin = (remaining: number): Promise<ProcessRunStatus | typeof UNREAD> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<typeof UNREAD>((resolve) => {
-      timer = setTimeout(() => resolve(UNREAD), Math.max(0, remaining));
-    });
-    const settled = Promise.resolve()
-      .then(() => read.call(stub, runId))
-      .then((run) => run ?? UNREAD);
-    return Promise.race([settled, expired]).finally(() => clearTimeout(timer));
-  };
-  try {
-    let run = await readWithin(deadline - Date.now());
-    while (run !== UNREAD && run.status === 'running' && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.min(pollMs, deadline - Date.now()))));
-      run = await readWithin(deadline - Date.now());
-    }
-    return run;
-  } catch (error) {
-    console.warn(JSON.stringify({ host: 'run-status-unread', error: error instanceof Error ? error.name : typeof error }));
-    return UNREAD;
-  }
 }
 
 /** The path `mountRunStatus` answers at, in Hono's syntax. */

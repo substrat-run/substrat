@@ -801,6 +801,8 @@ export const INDEX_VALUE_EXPORTS = [
   'denialTotalsQuery',
   'denyAllChecker',
   // RFC wire-signing §7: the capability record's read, which the adapters' listWireAuth runs.
+  // Both directory adapters share the bounded deployment projection and its audit reads.
+  'deploymentPage',
   'deploymentWireAuthOf',
   'deriveMigrationDigestsBatch',
   'deriveVersionMigrationDigest',
@@ -1647,6 +1649,7 @@ export const INDEX_VALUE_EXPORTS = [
   'versionMigrationsOf',
   // #3374 decision (c): a version's retirement date, judged once for both adapters.
   'versionRetirementJudgement',
+  'versionSummary',
   'versionsAwaitDigest',
   'versionsAwaitSplit',
   'verticalOwnerNow',

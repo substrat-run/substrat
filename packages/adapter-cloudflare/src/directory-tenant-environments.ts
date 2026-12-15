@@ -28,7 +28,11 @@ import {
   setEnvironmentSecretIn,
   setEnvironmentServingIn,
   setEnvironmentSettingIn,
+  environmentPreviewOfScopeIn,
+  environmentRecordedConnectorIn,
+  environmentServedVersionIn,
   type CheckpointSide,
+  type DefineEnvironmentInput,
   type EnvironmentSecretRow,
   type EnvironmentSettingWrite,
   type SealedSecret,
@@ -46,6 +50,7 @@ import {
   type EnvironmentServeChange,
   type EnvironmentServing,
   type PeerRecording,
+  type RecordedConnector,
   type ScopeId,
   type TenantId,
   type WireFailure,
@@ -239,9 +244,28 @@ export type EnvironmentRead =
   | { kind: 'environments'; vertical: string }
   | { kind: 'secrets'; input: EnvironmentKey }
   | { kind: 'homeScope'; vertical: string; environment: string | null }
-  | { kind: 'reach'; scopeId: string };
+  | { kind: 'reach'; scopeId: string }
+  /** K-68 step 3f: the version an environment serves, which a serve's checkpoints are judged against. */
+  | { kind: 'servedVersion'; vertical: string; name: string }
+  /** K-68 step 3f: the environment a scope is the preview of, with the version it serves; a bind is judged on it. */
+  | { kind: 'previewServed'; scopeId: string }
+  /** K-68 step 3f: what answers the scope's own connections' calls to `provider`. */
+  | { kind: 'recorded'; scopeId: string; provider: string };
 
-export type EnvironmentReadResult = AppEnvironment[] | EnvironmentSecretRow[] | ScopeId | null | ConnectionReach;
+/** An environment a scope is the preview of, and the version it serves (null: none yet). */
+export interface PreviewServed {
+  env: DefineEnvironmentInput;
+  served: string | null;
+}
+
+export type EnvironmentReadResult =
+  | AppEnvironment[] | EnvironmentSecretRow[] | ScopeId | null | ConnectionReach | string | PreviewServed | RecordedConnector;
+
+/** The environment `scopeId` is the preview of, with what it serves, on `sql` (`environmentBindRefusalIn`'s first half). */
+export function previewServedIn(sql: SwitchSql, tenantId: string, scopeId: string): PreviewServed | null {
+  const env = environmentPreviewOfScopeIn(sql, tenantId, scopeId);
+  return env ? { env, served: environmentServedVersionIn(sql, env) } : null;
+}
 
 export function runEnvironmentRead(sql: SqlStorage, tenantId: string, q: EnvironmentRead): EnvironmentReadResult {
   const db = switchSqlOf(sql);
@@ -255,6 +279,12 @@ export function runEnvironmentRead(sql: SqlStorage, tenantId: string, q: Environ
       return homeScopeIn(db, t, q.vertical, q.environment ?? undefined);
     case 'reach':
       return connectionReachIn(db, t, q.scopeId);
+    case 'servedVersion':
+      return environmentServedVersionIn(db, { tenantId: t, vertical: q.vertical, name: q.name });
+    case 'previewServed':
+      return previewServedIn(db, t, q.scopeId);
+    case 'recorded':
+      return environmentRecordedConnectorIn(db, t, q.scopeId, q.provider);
     default:
       throw new Error(`unknown environment read ${(q as { kind: string }).kind}`);
   }

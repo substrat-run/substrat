@@ -644,6 +644,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
+      '@substrat-run/vertical-auth':
+        specifier: workspace:^
+        version: link:../../packages/vertical-auth
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../../packages/vertical-host
@@ -2347,6 +2350,9 @@ importers:
       hono:
         specifier: ^4.13.13
         version: 4.13.24
+      superjson:
+        specifier: 2.2.6
+        version: 2.2.6
       typescript:
         specifier: 'catalog:'
         version: 7.0.2

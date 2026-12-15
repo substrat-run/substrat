@@ -843,6 +843,8 @@ import {
   versionMigrationsExtractedOf,
   recordVersionMigrationsExtracted,
   deriveVersionMigrationDigest,
+  deploymentPage,
+  versionSummary,
   publishedMigrationDigest,
   migrationChangeRefusal,
   writeVersionMigrations,
@@ -13153,6 +13155,14 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
+      deploymentPage: async (actor, owner, cursor, limit) =>
+        deploymentPage(switchSqlOf(this.directory), owner, cursor, limit,
+          (method, params, count) => this.recordAccess(actor, method, {}, params, count)),
+      versionSummary: async (actor, verticalSlug) => {
+        const summary = versionSummary(switchSqlOf(this.directory), verticalSlug);
+        this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);
+        return summary;
+      },
       listVersions: async (actor, verticalSlug: string, page) => {
         const where: string[] = ['vertical_slug = ?'];
         const params: (string | number)[] = [verticalSlug];
@@ -16575,6 +16585,9 @@ export class SqliteScopeHost implements ScopeHost {
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
         this.recordAdmin(actor, 'setPeerBinding', { tenantId, scopeId }, null, after);
+      },
+      recordProjectClone: async (actor, { tenantId, principal, slug, projectId, operationId, phase }) => {
+        this.recordAdmin(actor, 'issueProjectClone', { tenantId }, null, { principal, slug, projectId, operationId, phase });
       },
       /** #2005: one change to a scope's copy marker, written around the vertical's own change. */
       recordCopyMark: async (actor, entry) => {

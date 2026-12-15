@@ -17067,6 +17067,9 @@
                           "properties": {
                             "versionId": {
                               "type": "string"
+                            },
+                            "version": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -17083,6 +17086,9 @@
                       "type": "object",
                       "properties": {
                         "versionId": {
+                          "type": "string"
+                        },
+                        "version": {
                           "type": "string"
                         }
                       },
@@ -22690,7 +22696,7 @@
     "/api/teams/{teamId}/deployments": {
       "get": {
         "operationId": "dashboard-list-deployments",
-        "summary": "The verticals this team pushed, with their versions and where the prod channel points",
+        "summary": "Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions.",
         "parameters": [
           {
             "name": "teamId",
@@ -22698,6 +22704,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "versions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(all|[1-9][0-9]*)$"
             }
           }
         ],
@@ -22921,6 +22936,21 @@
                           ],
                           "additionalProperties": false
                         }
+                      },
+                      "versionsTotal": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "gitRepo": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
@@ -22930,7 +22960,9 @@
                       "source",
                       "listed",
                       "versions",
-                      "channels"
+                      "channels",
+                      "versionsTotal",
+                      "gitRepo"
                     ],
                     "additionalProperties": false
                   }
@@ -34913,6 +34945,318 @@
                     "teamId"
                   ],
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/workspaces/deployments": {
+      "get": {
+        "operationId": "dashboard-workspace-deployments",
+        "summary": "Latest and served deployments grouped by workspace the signed-in person can read",
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "slug": {
+                        "type": "string"
+                      },
+                      "deployments": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "slug": {
+                              "type": "string"
+                            },
+                            "displaySlug": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "source": {
+                              "type": "string"
+                            },
+                            "listed": {
+                              "type": "boolean"
+                            },
+                            "versions": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "version": {
+                                    "type": "string"
+                                  },
+                                  "admission": {
+                                    "type": "string"
+                                  },
+                                  "admissionNote": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "deploymentRef": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "schemaChange": {
+                                    "type": "boolean"
+                                  },
+                                  "origin": {
+                                    "default": null,
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "source": {
+                                            "type": "string",
+                                            "enum": [
+                                              "git",
+                                              "cli"
+                                            ]
+                                          },
+                                          "gitRepo": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "gitCommit": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "gitRef": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "gate": {
+                                            "type": "string",
+                                            "enum": [
+                                              "passed",
+                                              "skipped",
+                                              "none"
+                                            ]
+                                          },
+                                          "checks": {
+                                            "oneOf": [
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "status": {
+                                                    "type": "string",
+                                                    "const": "passed"
+                                                  },
+                                                  "ran": {
+                                                    "minItems": 1,
+                                                    "type": "array",
+                                                    "items": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  }
+                                                },
+                                                "required": [
+                                                  "status",
+                                                  "ran"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "status": {
+                                                    "type": "string",
+                                                    "const": "none"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "status"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "status": {
+                                                    "type": "string",
+                                                    "const": "skipped"
+                                                  },
+                                                  "reason": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 500
+                                                  }
+                                                },
+                                                "required": [
+                                                  "status",
+                                                  "reason"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "source"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "retiresAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "createdAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "admission",
+                                  "admissionNote",
+                                  "deploymentRef",
+                                  "schemaChange",
+                                  "origin",
+                                  "retiresAt",
+                                  "createdAt"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "channels": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "channel": {
+                                    "type": "string"
+                                  },
+                                  "versionId": {
+                                    "type": "string"
+                                  },
+                                  "servingVersionId": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "channel",
+                                  "versionId"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "versionsTotal": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "gitRepo": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "slug",
+                            "displaySlug",
+                            "name",
+                            "source",
+                            "listed",
+                            "versions",
+                            "channels",
+                            "versionsTotal",
+                            "gitRepo"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "slug",
+                      "deployments"
+                    ],
+                    "additionalProperties": false
+                  }
                 }
               }
             }
