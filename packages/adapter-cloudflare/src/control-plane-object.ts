@@ -76,7 +76,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'recordCostDay', 'recordCostContainers', 'listCostDays', 'sumCostDays', 'listCostRollupDays',
   'pruneCostDays', 'listScopeObjectsDue', 'recordScopeObject', 'recordMeterDay', 'listMeterDays',
   'listMeterDayTakes', 'pruneMeterDays', 'recordStaleScopes', 'listStaleScopes', 'listStaleScopeTakes',
-  'readPool', 'registerIdentityPool', 'identityTenants', 'identityMemberships', 'insertConnection',
+  'readPool', 'registerIdentityPool', 'identityTenants', 'identityTenantPage', 'identityMemberships', 'insertConnection',
   'readConnectionKeys', 'insertConnectionKey', 'listConnections', 'connectionTenant', 'readConnection', 'readLiveConnection',
   'updateConnectionSecret', 'revokeConnection', 'insertConnectLink', 'readConnectLink', 'listConnectLinks',
   'revokeConnectLink', 'consumeConnectLink', 'restoreConnectLink', 'recordConnectionGrant',
