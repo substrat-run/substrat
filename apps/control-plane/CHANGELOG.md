@@ -1,5 +1,65 @@
 # @substrat-run/control-plane
 
+## 0.22.5
+
+### Patch Changes
+
+- fca8335: Allow staff to register regional credentials once in the console and store them encrypted in the control plane.
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/control-plane-api@0.267.0
+  - @substrat-run/adapter-cloudflare@0.267.0
+  - @substrat-run/kernel@0.267.0
+  - @substrat-run/vertical-host@0.267.0
+
+## 0.22.4
+
+### Patch Changes
+
+- 34d2740: Deploy signed regional builds under a dedicated prefix in an existing celld bucket.
+
+## 0.22.3
+
+### Patch Changes
+
+- Updated dependencies [652548f]
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8631549]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/adapter-cloudflare@0.266.0
+  - @substrat-run/control-plane-api@0.266.0
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+  - @substrat-run/vertical-host@0.266.0
+
+## 0.22.2
+
+### Patch Changes
+
+- b649b62: Staff can see, for a value of `DELIVERY_BROKER_LIVE`, which production tenant and app pairs stop or start being live for their delivery broker if live follows the running version alone: `POST /api/delivery-broker/live-rule-check`. Read-only.
+- 2969d4f: The events lake always carries each event's trace id, and a trace read always looks for a trace's events there: the setting that turned it on while the lake's stream was recreated is gone.
+- 9fb8205: Each relay up-call line says whether the platform proved which app made the call, and every call the relay's caller check refuses writes a line naming the app it was for.
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [69b75a8]
+- Updated dependencies [959171b]
+- Updated dependencies [eba64a9]
+- Updated dependencies [b013781]
+- Updated dependencies [fec2fdf]
+- Updated dependencies [d6160e2]
+- Updated dependencies [2969d4f]
+- Updated dependencies [0cc25c6]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/adapter-cloudflare@0.265.0
+  - @substrat-run/control-plane-api@0.265.0
+  - @substrat-run/contracts@0.259.0
+  - @substrat-run/vertical-host@0.265.0
+
 ## 0.22.1
 
 ### Patch Changes

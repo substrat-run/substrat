@@ -1454,6 +1454,25 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
   });
 
+  it('drains a suspension committed only in the tenant object before publishing a regional route', async () => {
+    const { directory, world: { t, scope, hostname } } = await verified((sql, w) => {
+      insertOf(sql, 'vertical_versions', { id: 'v1', vertical_slug: 'todo', deployment_ref: 'script', manifest_json: '{}' });
+      sql.exec("UPDATE scopes SET kind = 'install', status = 'active', vertical = 'todo', vertical_version_id = 'v1' WHERE scope_id = ?", w.scope);
+      sql.exec("UPDATE hostnames SET vertical_slug = 'todo' WHERE hostname = ?", w.hostname);
+    });
+    const on = await flip(directory, t, 'on');
+    expect(await directory.readRegionRoute(hostname, t)).toMatchObject({ release: 'v1' });
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(
+      'INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)', t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t,
+      op: { kind: 'scope', op: { kind: 'transition', scopeId: scope, from: ['active'], to: 'suspended', action: 'suspend', at: NOW } },
+    });
+    expect(await directory.readRoute(hostname)).toBeDefined();
+    expect(await directory.readRegionRoute(hostname, t)).toBeUndefined();
+    expect(await directory.readRoute(hostname)).toBeUndefined();
+  });
+
   it('a scope write the object made whose fallback never landed holds the copy ledger back until it is drained', async () => {
     const { directory, world } = await verified();
     const t = world.t;

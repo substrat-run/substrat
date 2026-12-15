@@ -1314,6 +1314,8 @@ export interface ControlPlaneApiOptions {
    * `issuerConfig: true` has been deployed.
    */
   requireIssuerConfigClaim?: boolean;
+  /** A placed installation receives live config through its region, under the same claim and sign-in hold. */
+  resolveRegionalConfig?: (scope: Scope) => Promise<Pick<VerticalClient, 'configureInstance'> | undefined>;
   /**
    * Keys the pseudonymizer behind a masked export (#1034, `pseudonymize.ts`). The salt
    * never reaches the dump and no mapping is stored, so it is not a decryption key —
@@ -9727,7 +9729,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const vertical = await verticalForScope(c, scope);
+    const vertical = await options.resolveRegionalConfig?.(scope) ?? await verticalForScope(c, scope);
     if (!vertical) {
       return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     }
@@ -13596,7 +13598,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuse(c, 'not_found', 'not found');
     }
     const page = pageParams(c);
-    const entries = await c.var.admin.listVersions(c.get('actor'), slug, page);
+    const actor = c.get('actor');
+    const id = c.req.query('id');
+    // A sparse list needs the real predecessor at each gap for its schema-change badge.
+    const previousDigest = async (cursor: string) =>
+      (await c.var.admin.listVersions(actor, slug, { cursor, limit: 1, order: 'desc' }))[0]?.migrationDigest ?? null;
+    if (id !== undefined) {
+      const version = await c.var.admin.getVersion(actor, id, slug);
+      return c.json({ entries: version ? [{ ...version, previousDigest: await previousDigest(id) }] : [], nextCursor: null });
+    }
+    const entries = await c.var.admin.listVersions(actor, slug, page);
+    if (c.req.query('summary') === '1' && page.order === 'desc') {
+      const last = entries.at(-1);
+      const [summary, digest] = await Promise.all([
+        page.cursor ? null : c.var.admin.versionSummary(actor, slug),
+        last ? previousDigest(last.id) : null,
+      ]);
+      return c.json({ ...pageOf(entries, page.limit, (v) => v.id), ...summary, previousDigest: digest });
+    }
     return c.json(pageOf(entries, page.limit, (v) => v.id));
   });
 

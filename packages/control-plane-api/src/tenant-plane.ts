@@ -353,7 +353,7 @@ export class TenantPlane {
    * which case there is nothing to pin. `[]` on any non-200 so callers can treat
    * "no version" and "not registered" the same.
    */
-  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string }>> {
+  async listChannels(verticalSlug: string): Promise<Array<{ channel: string; versionId: string; servingVersionId?: string | null }>> {
     try {
       return await this.listAll(`/verticals/${encodeURIComponent(verticalSlug)}/channels`);
     } catch {

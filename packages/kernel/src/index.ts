@@ -2077,3 +2077,4 @@ export {
   type EventRowShape,
   type PipelineColumn,
 } from './pipelines-sink.js';
+export { versionSummary } from './version-summary.js';

@@ -95,7 +95,7 @@ import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/contracts/wire-signing';
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
-import { selectRateLimits } from './rate-limit-policy.js';
+import { selectRateLimits, type RateLimitEnv } from './rate-limit-policy.js';
 import { routerCall, routerWireVersionOf, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
@@ -183,6 +183,8 @@ export interface Env {
    */
   RATE_LIMIT_CREDENTIAL?: RateLimiter;
   RATE_LIMIT_IP?: RateLimiter;
+  /** celld has no native counters. */
+  RATE_LIMIT_DO?: RateLimitEnv['RATE_LIMIT_DO'];
   /**
    * #130: the budgets those bindings enforce, `{ credential: { limit, period }, ip: … }`, for
    * the headers. A binding's own limit cannot be read at runtime, so it is said twice in
@@ -203,6 +205,9 @@ export interface Env {
    * back to the static `VERTICAL_<SLUG>` service bindings below.
    */
   DISPATCH?: DispatchNamespace;
+  /** Only the celld entry supplies this in-process handoff. */
+  regionResolve?: RouteResolver;
+  regionDispatch?: (target: RouteTarget, request: Request) => Promise<Response>;
   /**
    * PKCS8 Ed25519 private key, base64url, for audience `caller` (#2287). The store
    * script holds only the public key. A vertical does not hold this one. Absent ⇒
@@ -375,7 +380,11 @@ function verticalFor(
   hostname: string,
   /** The chain position this dispatch runs at: 0 off the internet, deeper for an MCP line delivery (#3360). */
   depth = 0,
-): { fetcher: Fetcher; aud: string | null } | undefined {
+): { fetcher: { fetch(request: Request): Promise<Response> }; aud: string | null } | undefined {
+  const region = env.regionDispatch;
+  if (typeof region === 'function') {
+    return { fetcher: { fetch: (request) => region(target, request) }, aud: target.deploymentRef };
+  }
   // Dispatch on the scope's bound version, if the namespace is bound and the scope
   // has one (orchestration.md §5.4). `get` returns a stub unconditionally; a script
   // that is not there (or not yet propagated, K-29) surfaces as `Worker not found.`
@@ -553,6 +562,7 @@ const resolverFor = (
   /** #3707: told how the route was read, for this request's line and datapoint. */
   observe: (resolution: RouteResolution) => void,
 ): RouteResolver => {
+  if (env.regionResolve) return env.regionResolve;
   // Unbound, there is no read model to read: the directory answers, recorded as `off`, since it is.
   if (!env.ROUTES) {
     const resolve = createRouteResolver(env.CONTROL_PLANE);
@@ -835,7 +845,7 @@ async function enforceRateLimits(
  * media type a vertical answers, with `error` beside `detail` until that window closes. The
  * sentence is the one these routes always answered, so a caller reading the text still can.
  */
-function answerProblem(status: number, detail: string, headers?: Readonly<Record<string, string>>): Response {
+export function answerProblem(status: number, detail: string, headers?: Readonly<Record<string, string>>): Response {
   // The 404 is the taxonomy's `not_found`, as a vertical's scope gate answers it, so a request that
   // raced the directory reads the same from either side; the rest have no code and say so.
   const body = status === 404 ? toProblem(substratError('not_found', detail)) : problemForStatus(status, detail);
@@ -1144,7 +1154,8 @@ export default {
     // its secret would answer 400 from every vertical and say nothing about why.
     // Refusing here, before any lookup, makes the half-provisioned router the one
     // thing that is loud: nothing is dispatched, and the log names the missing key.
-    if (!env.ROUTER_SECRET) {
+    // celld hands the request directly to a private supervisor with no shared credential.
+    if (!env.ROUTER_SECRET && typeof env.regionDispatch !== 'function') {
       console.error('router: ROUTER_SECRET is not configured — refusing to dispatch');
       return answerProblem(500, 'This router is not configured.');
     }

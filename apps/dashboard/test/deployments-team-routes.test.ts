@@ -330,6 +330,8 @@ describe('the team in the path is the authority', () => {
         displaySlug: 'crm',
         listed: false,
         channels: [],
+        versionsTotal: 1,
+        gitRepo: null,
         versions: [expect.objectContaining({ version: '1.0.0', admission: expect.any(String), schemaChange: false, origin: null })],
       }),
     ]);
@@ -589,6 +591,35 @@ describe('a plane newer than this dashboard (version skew)', () => {
     // The write happened, and the answer says what the plane said instead of reporting a failure.
     expect(await res.json()).toMatchObject({ reused: false, auth: { status: 'quarantined', note: 'a state from a newer plane' } });
     expect(effects).toEqual([`POST /verticals/${encodeURIComponent(a.vertical)}/previews`]);
+  });
+
+  it('defaults to newest plus served versions, retaining the newest git repo across history', async () => {
+    const { a } = await teams();
+    const publish = async (version: string, gitRepo?: string) => {
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: a.vertical, version, manifestDigest: 'm', permissionDigest: 'p',
+        migrationDigest: 'g', deploymentRef: 'app-' + id.toLowerCase(),
+        ...(gitRepo ? { origin: { source: 'git' as const, gitRepo } } : {}),
+      });
+      return id;
+    };
+    const live = await publish('1.1.0', 'acme/old');
+    await publish('1.2.0', 'acme/app');
+    await publish('1.3.0');
+    const read = async (query = '') => {
+      const res = await req('GET', inTeam(a, '/deployments' + query));
+      expect(res.status, await res.clone().text()).toBe(200);
+      const [row] = await res.json() as Array<{ versions: { version: string }[] }>;
+      expect(row).toMatchObject({ versionsTotal: 4, gitRepo: 'acme/app' });
+      return row!.versions.map((v) => v.version);
+    };
+    expect(await read()).toEqual(['1.3.0']);
+    expect(await read('?versions=2')).toEqual(['1.3.0', '1.2.0']);
+    await host.admin.admitVersion(staff, live);
+    await host.admin.promoteVersion(staff, a.vertical, 'prod', live);
+    expect(await read()).toEqual(['1.3.0', '1.1.0']);
+    expect(await read('?versions=all')).toEqual(['1.3.0', '1.2.0', '1.1.0', '1.0.0']);
   });
 
   it('the promote review still opens: a registry or SQL read the dashboard cannot parse reads as "cannot show", and whom it breaks is listed as the plane named them', async () => {
