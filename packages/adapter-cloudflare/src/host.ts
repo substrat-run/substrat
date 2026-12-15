@@ -133,6 +133,7 @@ import {
   roleDefinition,
   scope as scopeSchema,
   tenant as tenantSchema,
+  tenantId as tenantIdSchema,
   tenantRole,
   type WrittenAdminAction,
   type ConnectLink,
@@ -1621,6 +1622,10 @@ export interface ControlPlaneStub {
     audit?: AdminEntry,
   ): Promise<boolean>;
   identityTenants(provider: string, externalId: string): Promise<string[]>;
+  identityTenantPage(
+    provider: string, externalId: string, after: string | null,
+    access: { actor: string; onBehalfOf: OnBehalfOf | null },
+  ): Promise<{ topology: string | null; tenants: Tenant[]; next: string | null; oversized?: string }>;
   identityMemberships(
     provider: string,
     externalId: string,
@@ -9334,6 +9339,24 @@ export class CloudflareScopeHost implements ScopeHost {
   /** #2055: this host, with every admin row it writes naming `eventId` as its cause. */
   private causedByView(eventId: string): this {
     return attributedView(this, { causedBy: eventId }, this.buildAdmin);
+  }
+
+  /** Ordered tenant rows for a central login, including non-active tenants as in getTenant. */
+  async identityTenantRows(actor: PlatformActorId, provider: string, externalId: string): Promise<Tenant[]> {
+    const tenants: Tenant[] = [];
+    let after: string | null = null;
+    do {
+      const page = await this.cp.identityTenantPage(provider, externalId, after, { actor, onBehalfOf: this.onBehalfOf });
+      if (page.topology === null) throw substratError('not_found', `identity pool '${provider}' is not registered`);
+      if (page.topology !== 'central') throw substratError('forbidden', `identity pool '${provider}' is tenant-bound`);
+      for (const row of page.tenants) tenants.push(tenantSchema.parse(row));
+      if (page.oversized) {
+        const tenant = await this.admin.getTenant(actor, tenantIdSchema.parse(page.oversized));
+        if (tenant) tenants.push(tenant);
+      }
+      after = page.next;
+    } while (after !== null);
+    return tenants;
   }
 
   private buildAdmin(): HostAdmin {

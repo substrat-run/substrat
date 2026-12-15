@@ -299,10 +299,11 @@ describe('builder auth — live self-serve path', () => {
     // Count actual directory RPCs (including access records) on each uncached lookup.
     let calls = 0;
     const directory = env.CONTROL_PLANE;
+    const isolated = directory.idFromName(ulid());
     const host = new CloudflareScopeHost({
       scope: env.SCOPE,
       controlPlane: {
-        idFromName: (name: string) => directory.idFromName(name),
+        idFromName: (_name: string) => isolated,
         get: (id: DurableObjectId) => new Proxy(directory.get(id), {
           get(stub, key) {
             const method = Reflect.get(stub, key, stub);
@@ -315,11 +316,28 @@ describe('builder auth — live self-serve path', () => {
       } as typeof directory,
     });
     try {
-      const full = await resolveWhoami(host, oidcEnv, whoamiRequest(token, ''));
-      expect(full.tenants).toHaveLength(1);
-      expect(calls).toBe(6);
+      await host.admin.registerIdentityPool(RESOLVER, { provider: PROVIDER, topology: 'central', tenantId: null });
+      const subject = ulid();
+      const session = await sessionFor(subject, email);
+      for (let i = 0; i < 12; i++) {
+        const id = tenantId.parse(ulid());
+        await host.admin.createTenant(RESOLVER, { id, slug: 'group-' + id.toLowerCase(), name: 'Group' });
+        await host.admin.linkIdentity(RESOLVER, { provider: PROVIDER, externalId: subject, principal: me, tenantId: id });
+      }
       calls = 0;
-      expect(await resolveWhoami(host, oidcEnv, whoamiRequest(token))).toEqual({ user: full.user });
+      await host.admin.registerIdentityPool(RESOLVER, { provider: PROVIDER, topology: 'central', tenantId: null });
+      const previous = [];
+      for (const id of await host.admin.listIdentityTenants(RESOLVER, PROVIDER, subject)) {
+        const tenant = await host.admin.getTenant(RESOLVER, id);
+        if (tenant) previous.push({ id, name: tenant.name, slug: tenant.slug });
+      }
+      expect(calls).toBe(28);
+      calls = 0;
+      const full = await resolveWhoami(host, oidcEnv, whoamiRequest(session, ''));
+      expect(full.tenants).toEqual(previous);
+      expect(calls).toBe(2);
+      calls = 0;
+      expect(await resolveWhoami(host, oidcEnv, whoamiRequest(session))).toEqual({ user: full.user });
       expect(calls).toBe(0);
     } finally {
       await host.close();
