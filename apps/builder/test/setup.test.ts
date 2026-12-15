@@ -141,6 +141,6 @@ describe('layProject', () => {
 
 	it('is laid on the hosted path too, before a scaffold pass, for a fresh studio project', () => {
 		const agent = readFileSync(fileURLToPath(new URL('../src/agent.ts', import.meta.url)), 'utf8');
-		expect(agent).toMatch(/if \(phase === 'scaffold' && entry\.directory === '\.'\) \{[\s\S]{0,400}?await layProject\(projectWs, references\)/);
+		expect(agent).toMatch(/if \(phase === 'scaffold' && entry\.directory === '\.'\) \{[\s\S]{0,400}?await step\(\(\) => layProject\(projectWs, references\)\)/);
 	});
 });

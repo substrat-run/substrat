@@ -8322,6 +8322,72 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
+   * The builder's listIdentityTenants + getTenant reads, including their access rows.
+   * The cross-tenant link index stays here after cutover, but the tenant row may move.
+   * Bound both the index scan per page and the reply. A single oversized tenant uses
+   * the original getTenant RPC (and its access record) at the host.
+   */
+  async identityTenantPage(
+    provider: string,
+    externalId: string,
+    cursor: string | null,
+    access: { actor: string; onBehalfOf: OnBehalfOf | null },
+  ): Promise<{ topology: string | null; tenants: Tenant[]; next: string | null; oversized?: string }> {
+    const topology = this.readPool(provider)?.topology ?? null;
+    if (topology !== 'central') return { topology, tenants: [], next: null };
+    const limit = 16;
+    const ids = this.sql.exec(
+      `SELECT tenant_id FROM _substrat_identities
+        WHERE provider = ? AND external_id = ? AND tenant_id > ?
+        ORDER BY tenant_id LIMIT ?`,
+      provider, externalId, cursor ?? '', limit + 1,
+    ).toArray().map(row => String(row.tenant_id));
+    const more = ids.length > limit;
+    if (more) ids.pop();
+    const next = more ? ids[limit - 1]! : null;
+    if (cursor === null) {
+      // Preserve the list audit even if a subsequent tenant read fails. Only an
+      // overflowing first page needs a count, and only for the remaining range.
+      const remaining = next === null ? 0 : Number(this.sql.exec(
+        `SELECT count(*) AS n FROM _substrat_identities
+          WHERE provider = ? AND external_id = ? AND tenant_id > ?`,
+        provider, externalId, next,
+      ).one().n);
+      this.recordAccess({
+        ...access, id: ulid(), at: new Date().toISOString(), method: 'listIdentityTenants',
+        tenantId: null, scopeId: null, params: JSON.stringify({ provider }).slice(0, 500), resultCount: ids.length + remaining,
+      });
+    }
+    const tenants: Tenant[] = [];
+    if (!ids.length) return { topology, tenants, next: null };
+    // Join only the bounded keys, preserving missing rows for their zero-result access records.
+    const rows = this.sql.exec(
+      `SELECT page.value AS tenant_id, t.slug, t.name, t.status, t.created_at, t.deleting_at, t.provisioned_by_tenant
+         FROM json_each(?) page LEFT JOIN tenants t ON t.tenant_id = page.value ORDER BY page.key`,
+      JSON.stringify(ids),
+    );
+    // The envelope and two fixed-length tenant IDs take less than 256 bytes.
+    let remaining = 1024 * 1024 - 256;
+    for (const row of rows) {
+      const id = String(row.tenant_id);
+      const tenant = this.tenantRowCutOver(id)
+        ? await this.getTenant(id)
+        : row.slug == null ? undefined : this.mapTenant(row as unknown as TenantRow);
+      if (tenant) {
+        const size = new TextEncoder().encode(JSON.stringify(tenant)).length + 1;
+        if (size > remaining) return { topology, tenants, oversized: id, next: id };
+        remaining -= size;
+        tenants.push(tenant);
+      }
+      this.recordAccess({
+        ...access, id: ulid(), at: new Date().toISOString(), method: 'getTenant',
+        tenantId: id, scopeId: null, params: null, resultCount: tenant ? 1 : 0,
+      });
+    }
+    return { topology, tenants, next };
+  }
+
+  /**
    * `identityTenants`, with each tenant row, the login's principal in it and the link's
    * scope attached — AND the K-24 access row for the read, all in this one call. The
    * point is the round trip: every piece here is a read the host could already make,

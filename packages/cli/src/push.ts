@@ -1784,6 +1784,7 @@ export function readStoreDriversFile(path: string): StoreDriverRegistration[] {
 }
 
 export interface PushOptions {
+  log?: (line: string) => void;
   dir: string;
   slug: string;
   version: string;
@@ -2722,7 +2723,7 @@ export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string
  * inline, which is what a CLI from before #4196 sends, and what a platform listing nothing gets.
  */
 export async function uploadSource(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
@@ -2731,7 +2732,7 @@ export async function uploadSource(
   const named = whole && held ? nameHeldFiles(whole, held) : undefined;
   if (!named || named.inline === named.before) return sendSource(plane, opts, input);
   const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
-  console.log(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
+  (opts.log ?? console.log)(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
   try {
     return await sendSource(plane, opts, { ...input, snapshot: named.snapshot });
   } catch (e) {
@@ -2743,12 +2744,12 @@ export async function uploadSource(
 
 async function sendSource(
   plane: ReturnType<typeof planeFor>,
-  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean },
+  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
   const url = plane.urlFor(path);
-  console.log(`submitting source → ${url}`);
+  (opts.log ?? console.log)(`submitting source → ${url}`);
   // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes. The snapshot
   // is written last and the header says so, so the control plane can decide the push by the fields
   // before it and stream the snapshot on to the builder rather than hold it; one that reads the
@@ -2780,9 +2781,9 @@ async function sendSource(
       const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
       if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
       const { buildId, status } = accepted.data;
-      console.log(`build ${buildId} accepted; following it until it is published`);
-      console.log(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
-      return followAcceptedBuild(plane, buildId, status);
+      (opts.log ?? console.log)(`build ${buildId} accepted; following it until it is published`);
+      (opts.log ?? console.log)(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
+      return followAcceptedBuild(plane, buildId, status, opts.log);
     }
     return parseJsonBody(body, url);
   }
@@ -2826,12 +2827,12 @@ export function followTarget(ref: string, slug: string): { buildId: string; stat
  * gone, loses nothing the platform keeps.
  */
 export async function followSourceBuild(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string> },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; log?: (line: string) => void },
   target: { buildId: string; status: string },
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
-  console.log(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
-  return followAcceptedBuild(plane, target.buildId, target.status);
+  (opts.log ?? console.log)(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
+  return followAcceptedBuild(plane, target.buildId, target.status, opts.log);
 }
 
 /**
@@ -2855,7 +2856,7 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
  * route, and answer what the deploy route would have answered had the push waited. A failed build
  * throws with the sentence a waited-for deploy would have refused with.
  */
-async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string): Promise<PushedRelease> {
+async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string, log: (line: string) => void = console.log): Promise<PushedRelease> {
   // Said whenever the push stops following with the build's outcome still to come: the build goes on.
   const resume = `; the build goes on, and \`substrat push --follow ${resumeReference(status)}\` picks it up again`;
   const started = Date.now();
@@ -2893,7 +2894,7 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: 
       const { release } = now;
       return { ...release, dataLoss: release.dataLoss ?? UNREPORTED_DATA_LOSS } as PushedRelease;
     }
-    if (now.state === 'publishing' && seen !== 'publishing') console.log(`build ${buildId} built; publishing its release`);
+    if (now.state === 'publishing' && seen !== 'publishing') log(`build ${buildId} built; publishing its release`);
     seen = now.state;
   }
 }
