@@ -24,7 +24,7 @@ export async function printInstalls(
   json = false,
 ): Promise<void> {
   const client = planeFor(controlPlaneUrl, header);
-  const scopes = await walkAll((page) => client.listScopes(tenantId, page), header);
+  const scopes = await walkAll((page) => client.listScopes(tenantId, page), {controlPlaneUrl, header});
   const installs = scopes
     .filter((s) => !s.forkedFrom && (s.vertical === slug || (s.vertical ?? '').endsWith(`/${slug}`)))
     .sort((a, b) => (a.id < b.id ? 1 : -1)); // ULIDs — newest first

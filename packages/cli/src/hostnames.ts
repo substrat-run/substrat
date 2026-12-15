@@ -15,7 +15,8 @@ export type { DnsRecordRow, HostnameRow };
 
 import { parseHostname, withLabel } from '@substrat-run/contracts';
 import { walkPages, type ControlPlaneBuilderClient, type ControlPlaneError, type DnsRecordRow, type HostnameRow } from '@substrat-run/control-plane-client';
-import { planeFor, viaPlane } from './plane.js';
+import { SessionExpired } from './config.js';
+import { planeFor, viaPlane, WorkspaceUnauthorized } from './plane.js';
 
 /**
  * Every hostname call sent the JSON content type, reads included — said once here, so the
@@ -44,7 +45,7 @@ export async function listVerticalHostnames(
   slug: string,
 ): Promise<HostnameRow[]> {
   const client = plane(controlPlaneUrl, header);
-  const rows = await viaPlane(() => walkPages((page) => client.listHostnames(tenantId, page)), refused, header);
+  const rows = await viaPlane(() => walkPages((page) => client.listHostnames(tenantId, page)), refused, { controlPlaneUrl, header });
   return rows.filter((h) => h.verticalSlug === slug || (h.verticalSlug ?? '').endsWith(`/${slug}`));
 }
 
@@ -86,7 +87,7 @@ export async function bindSurfaceHostname(opts: {
   const bind = (hostname: string) =>
     viaPlane(
       () => client.bindHostname({ hostname, tenantId: opts.tenantId, scopeId, surface: opts.surface, canonical }),
-      refused, opts.header,
+      refused, opts,
     );
 
   if (opts.domain) {
@@ -119,6 +120,7 @@ export async function bindSurfaceHostname(opts: {
       const bound = await bind(hostname);
       return { ...bound, hostname, scopeId, surface: opts.surface, canonical };
     } catch (e) {
+      if (e instanceof SessionExpired || e instanceof WorkspaceUnauthorized) throw e;
       lastError = e instanceof Error ? e : new Error(String(e)); // collision — try the tailed label
     }
   }
@@ -180,7 +182,7 @@ export async function verifyHostname(
   header: Record<string, string>,
   hostname: string,
 ): Promise<HostnameRow> {
-  return viaPlane(() => plane(controlPlaneUrl, header).verifyHostname(hostname), refused, header);
+  return viaPlane(() => plane(controlPlaneUrl, header).verifyHostname(hostname), refused, { controlPlaneUrl, header });
 }
 
 /** Unbind one hostname. Tenant-narrowed server-side: a foreign hostname is a 404. */

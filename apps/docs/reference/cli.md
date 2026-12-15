@@ -1235,7 +1235,9 @@ on stderr. Lists are arrays, including `[]` when empty. Credential values are om
   Unset plan, quota and expiry are `null`.
 
 Exit **3** means no signed-in identity or no configured login. Exit **4** means a stored
-browser session was rejected or expired. A service token alone has no browser identity.
+browser identity was rejected or expired. If a workspace request returns 401 but the
+identity is still valid, the command exits 1. Check the workspace selection with `--tenant`.
+The original request is never replayed to check a session. A service token alone has no browser identity.
 When the identity endpoint returns no user, `whoami --json` emits `{"user":null,"tenants":[]}`
 with the corresponding exit code. A missing login or failed request can leave stdout empty.
 Check the exit code before parsing. `login --list --json` succeeds even with no saved logins.

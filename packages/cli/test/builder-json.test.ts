@@ -30,6 +30,11 @@ function run(command: string, session = 'valid', json = true) {
           validationRecords:[{...${JSON.stringify(record)}, token:'hidden-dns'}] };
         globalThis.fetch = async (input, init) => {
           const path = new URL(input).pathname;
+          if ('${session}'.startsWith('workspace')) {
+            console.error('request', path);
+            if (!path.endsWith('/whoami')) return Response.json({}, {status:401});
+            if ('${session}' === 'workspace-expired') return Response.json({ user:null, tenants:[] });
+          }
           if ('${session}' === 'unauthorized') return Response.json({}, {status:401});
           if ('${session}' === 'expired') return Response.json({user:null, tenants:[]});
           if (path.endsWith('/whoami')) return Response.json({
@@ -74,4 +79,11 @@ it('distinguishes no login from a rejected browser session', () => {
   expect(JSON.parse(expired.stdout)).toEqual({user:null,tenants:[]});
   expect(run('whoami', 'unauthorized').status).toBe(4);
   expect(run('whoami', 'valid', false).stdout).toContain('signed in as u\n  Acme  [acme]');
+});
+
+it.each([['workspace', 1], ['workspace-expired', 4]] as const)('checks identity once after a %s refusal without replaying verify', (session, exit) => {
+  const r = run('hostnames verify app.example.test', session);
+  expect(r.status, r.stderr).toBe(exit);
+  expect(r.stderr.match(/request .+/g)).toEqual(['request /api/hostnames/app.example.test/verify', 'request /api/auth/whoami']);
+  if (exit === 1) expect(r.stderr).toContain('--tenant');
 });

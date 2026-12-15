@@ -16,6 +16,13 @@ import { warnIfStale } from './version.js';
 
 import { SessionExpired } from './config.js';
 
+interface SessionTarget {
+  controlPlaneUrl: string;
+  header: Record<string, string>;
+}
+
+export class WorkspaceUnauthorized extends Error {}
+
 export interface PlaneOptions {
   /**
    * Nudge the builder when the plane says this CLI is stale (`warnIfStale`), off every
@@ -54,7 +61,7 @@ export function planeFor(
  *   (the control-plane URL points at a web page, #387);
  * - a refusal goes to `refused`, which is the command's own message.
  */
-export async function viaPlane<T>(call: () => Promise<T>, refused: (e: ControlPlaneError) => Error, header?: Record<string, string>): Promise<T> {
+export async function viaPlane<T>(call: () => Promise<T>, refused: (e: ControlPlaneError) => Error, target?: SessionTarget): Promise<T> {
   try {
     return await call();
   } catch (e) {
@@ -65,7 +72,16 @@ export async function viaPlane<T>(call: () => Promise<T>, refused: (e: ControlPl
       throw e; // a body that parses cannot be malformed; unreachable, and loud if it is not
     }
     const error = refused(e);
-    if (e.status === 401 && header?.authorization) throw new SessionExpired(error.message);
+    if (e.status === 401 && target?.header.authorization) {
+      // A valid browser identity without an unambiguous workspace also gets a 401.
+      // Probe identity exactly once, never replay the rejected operation.
+      const identity = await planeFor(target.controlPlaneUrl, target.header).whoami().catch((cause: unknown) => {
+        if (cause instanceof ControlPlaneError && cause.status === 401) throw new SessionExpired(error.message);
+        throw new WorkspaceUnauthorized(error.message);
+      });
+      if (identity.user === null) throw new SessionExpired(error.message);
+      throw new WorkspaceUnauthorized(`${error.message} — check the workspace with substrat whoami and pass --tenant <id-or-slug>`);
+    }
     throw error;
   }
 }
@@ -86,6 +102,6 @@ export function refusalBody(e: ControlPlaneError): unknown {
  * Read a paged list to the END (the CLI's reads are complete-list: the max semver, installs
  * joined to hostnames), refusing the way every control-plane read does.
  */
-export function walkAll<T>(fetchPage: (page: { limit: number; cursor: string | null }) => Promise<Page<T>>, header?: Record<string, string>): Promise<T[]> {
-  return viaPlane(() => walkPages(fetchPage), readRefused, header);
+export function walkAll<T>(fetchPage: (page: { limit: number; cursor: string | null }) => Promise<Page<T>>, target?: SessionTarget): Promise<T[]> {
+  return viaPlane(() => walkPages(fetchPage), readRefused, target);
 }
