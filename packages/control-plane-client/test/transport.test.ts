@@ -409,6 +409,7 @@ describe('read(): a JSON answer that says what it was when it is not', () => {
     const { fetch } = spy(() => new Response(new ReadableStream({ start(controller) { controller.error(cause); } })));
     const err = await make(fetch).read2('/x').catch((e) => e);
     expect(err).toMatchObject({ status: 0, malformed: false, url: `${BASE}/x` });
+    if (!(err instanceof ControlPlaneError)) throw err;
     expect(err.cause).toBe(cause);
   });
 
