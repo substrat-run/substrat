@@ -132,6 +132,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   ),
   markScopeProvisioned: after('versionId', 'retirementsFinished', 'boundShapes'),
   markScopeStoresFenced: both(['storesFencedAt'], ['storesFenced']),
+  issueProjectClone: after('projectId', 'phase', 'operationId'),
   markScopeCopy: after('outcome'),
   clearScopeCopyMark: after('outcome'),
   backfillScopeCopy: both(['erasureEpoch'], ['scriptRef', 'fromLogId']),

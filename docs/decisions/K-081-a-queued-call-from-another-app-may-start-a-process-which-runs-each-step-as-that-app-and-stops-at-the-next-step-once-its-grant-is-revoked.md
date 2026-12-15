@@ -1,5 +1,5 @@
 ---
-id: K-80
+id: K-81
 date: 2026-12-12
 layer: kernel
 title: "A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked"
@@ -9,7 +9,7 @@ amends: ["K-77"]
 tracking: ["#3475"]
 ---
 
-# K-80 — A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked
+# K-81 — A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked
 
 > **Proposed 2026-12-12**, as step 3 of D-90's queued write (a write in another app is queued in the
 > caller's transaction and answers done, accepted or refused). Not ratified: it widens who may start a

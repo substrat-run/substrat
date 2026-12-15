@@ -56,6 +56,9 @@ export const PROCESS_MODULE_ID = '@test/process';
 export const PROCESS_WRITE_KEY = 'pdoc:write';
 export const PROCESS_START_KEY = 'pdoc:approve';
 export const PROCESS_SIGN_KEY = 'pdoc:sign';
+/** K-77 as amended 2026-12-11: the app a person's peer call may start a process through. */
+export const PROCESS_PEER = 'process-peer';
+export const PROCESS_PEER_KEY = 'pdoc:peer';
 /**
  * `proc-unheld-late`'s deadline, in milliseconds: long enough that a drive started at once passes the
  * step's re-check, short enough that the step waiting it out keeps the test under its budget.
@@ -66,7 +69,7 @@ export const PROCESS_LATE_MS = 500;
  * call, renaming the document as itself, so it holds the start key and the write key, and the two
  * operations its process runs.
  */
-export const PROCESS_PEER = 'acme/process-caller';
+export const QUEUED_PROCESS_PEER = 'acme/process-caller';
 
 const entities = defineEntities({
   pdoc: { table: 'process_docs', fields: z.object({ id: z.string(), title: z.string(), state: z.enum(['open', 'waiting']) }) },
@@ -234,12 +237,16 @@ export const processMod: ModuleRegistration = {
         [PROCESS_WRITE_KEY]: 'write documents',
         [PROCESS_START_KEY]: 'start a rename process',
         [PROCESS_SIGN_KEY]: 'sign off a rename process',
+        [PROCESS_PEER_KEY]: 'the declared peer\'s seat, which its switch moves; no operation checks it',
       },
       consumes: [],
     }),
     ...manifestEntities(entities, {}),
+    peers: [
+      { vertical: PROCESS_PEER, operations: [], permissions: [PROCESS_PEER_KEY] },
+      { vertical: QUEUED_PROCESS_PEER, operations: ['proc/start', 'proc/rename-doc'], permissions: [PROCESS_START_KEY, PROCESS_WRITE_KEY] },
+    ],
     entitlementKey: 'process',
-    peers: [{ vertical: PROCESS_PEER, operations: ['proc/start', 'proc/rename-doc'], permissions: [PROCESS_START_KEY, PROCESS_WRITE_KEY] }],
   }),
   jobs: {
     'proc-rename': { version: 1, start: { permission: P(PROCESS_START_KEY) }, payload, process },

@@ -31,7 +31,7 @@ import {
   type ScopeHost,
 } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
-import { PROCESS_LATE_MS, PROCESS_MODULE_ID, PROCESS_PEER, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_KEY, processMod } from './process-module.js';
+import { PROCESS_LATE_MS, PROCESS_MODULE_ID, PROCESS_PEER, QUEUED_PROCESS_PEER, PROCESS_SIGN_KEY, PROCESS_START_KEY, PROCESS_WRITE_KEY, processMod } from './process-module.js';
 
 /**
  * Track C process v0 (`packages/kernel/src/process.ts`), against both adapters: a process job's run
@@ -70,6 +70,7 @@ export function processContractSuite(
     let flaky = false;
     let sends = 0;
     const losePublishResult = new Set<ScopeId>();
+    const revokePeerAfterDraft = new Set<ScopeId>();
     const catchHaltAfterDraft = new Set<ScopeId>();
     /** The scopes whose `proc-unheld-late` step body ran: its re-check had let it through. */
     const lateStepRan = new Set<ScopeId>();
@@ -187,6 +188,9 @@ export function processContractSuite(
           undefined,
           { compensate: (draft) => ({ operation: 'proc/restore-doc', input: { docId, title: draft.previous ?? '' } }) },
         );
+        if (revokePeerAfterDraft.delete(door.scopeId)) {
+          await host.admin.revokeFromPeer(staff, { vertical: PROCESS_PEER, node: { tenantId: t, scopeId: door.scopeId }, reason: 'incident' });
+        }
         await finish(pass, docId, next);
         return { done: true };
       };
@@ -453,7 +457,7 @@ export function processContractSuite(
     });
 
     // The kernel's `process.ts` rule 12, a proposed K-77 amendment: another app starts one by a queued call.
-    const app: VerticalCaller = { vertical: PROCESS_PEER, scope: scopeId.parse(ulid()) };
+    const app: VerticalCaller = { vertical: QUEUED_PROCESS_PEER, scope: scopeId.parse(ulid()) };
     const startAsApp = async (s: ScopeId, queued: boolean) =>
       (await host.getVerticalScope(app, t, s)).invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }, queued ? { queued: true } : undefined) as Promise<JobStarted>;
 
@@ -461,7 +465,7 @@ export function processContractSuite(
       const s = await newScope();
       expect(await refusal(() => startAsApp(s, false))).toEqual({ code: 'forbidden', reason: 'process_start_not_queued' });
       const { runId } = await startAsApp(s, true);
-      expect(await lastRun(s)).toMatchObject({ status: 'running', startedBy: `vertical:${PROCESS_PEER}@${app.scope}` });
+      expect(await lastRun(s)).toMatchObject({ status: 'running', startedBy: `vertical:${QUEUED_PROCESS_PEER}@${app.scope}` });
       // The person's status address never answers for it, though the starter holds the start key on
       // the held entity; the app reads it through its own door.
       expect(await (await host.getScope(starter, t, s)).runStatus!(runId)).toBeNull();
@@ -470,14 +474,89 @@ export function processContractSuite(
       expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
       expect(await asApp.runStatus!(runId)).toMatchObject({ status: 'done' });
       expect(await title(s)).toBe('B');
-      expect(await renamedBy(s)).toEqual([expect.objectContaining({ vertical: PROCESS_PEER })]);
+      expect(await renamedBy(s)).toEqual([expect.objectContaining({ vertical: QUEUED_PROCESS_PEER })]);
 
       const revoked = await newScope();
       await startAsApp(revoked, true);
-      await host.admin.revokeFromPeer(staff, { vertical: PROCESS_PEER, node: { tenantId: t, scopeId: revoked }, reason: 'stop it' });
+      await host.admin.revokeFromPeer(staff, { vertical: QUEUED_PROCESS_PEER, node: { tenantId: t, scopeId: revoked }, reason: 'stop it' });
       expect(await host.runDueJobs(t, revoked)).toMatchObject({ failed: 1 });
       expect(await lastRun(revoked)).toMatchObject({ status: 'failed', lastError: PROCESS_STARTER_REFUSED_NOTE });
       expect(await title(revoked)).toBe('A');
+    });
+
+    describe('started by a peer call carrying the person (K-77 as amended 2026-12-11)', () => {
+      const through = (s: ScopeId, scope: string[]) =>
+        host.getScope(starter, t, s, { delegation: { actor: 'client-peer', scope, via: { vertical: PROCESS_PEER, scope: scopeId.parse(ulid()) } } });
+
+      it('runs as the person under that call’s ceiling, which a direct start of theirs does not join', async () => {
+        const s = await newScope();
+        await (await through(s, [PROCESS_START_KEY, PROCESS_WRITE_KEY])).invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' });
+        expect(await refusal(() => start(s, {}))).toEqual({ code: 'conflict', reason: 'process_started_by_another' });
+        expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+        expect(await title(s)).toBe('B');
+        expect(await renamedBy(s)).toEqual([starter]);
+      });
+
+      it('replays a keyed start only for the same calling install', async () => {
+        const s = await newScope();
+        const first = await through(s, [PROCESS_START_KEY, PROCESS_WRITE_KEY]);
+        const second = await through(s, [PROCESS_START_KEY, PROCESS_WRITE_KEY]);
+        const heard: string[] = [];
+        const invoke = (door: typeof first) => door.invoke('proc/start',
+          { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' },
+          { idempotencyKey: 'peer-retry', onProcessStarted: (run) => heard.push(run.runId) });
+        const run = await invoke(first) as JobStarted;
+        expect(await refusal(() => invoke(second))).toEqual({ code: 'conflict', reason: 'process_started_by_another' });
+        expect(heard).toEqual([run.runId]);
+        expect(await invoke(first)).toEqual(run);
+        expect(heard).toEqual([run.runId, run.runId]);
+        expect(await host.jobRuns(t, s)).toHaveLength(1);
+      });
+
+      it('starts none for a person who holds the start key only through roles carried with the call (D-96)', async () => {
+        // A step re-checks the person without those roles, so such a run could only fail once started.
+        const s = await newScope();
+        await host.admin.defineRole(staff, t, {
+          key: 'carried-starter',
+          permissions: [PROCESS_START_KEY as PermissionKey, PROCESS_WRITE_KEY as PermissionKey],
+          source: 'vertical',
+        });
+        const carrier = principalId.parse(ulid());
+        const stub = await host.getScope(carrier, t, s, {
+          delegation: { actor: 'client-peer', scope: [PROCESS_START_KEY, PROCESS_WRITE_KEY], via: { vertical: PROCESS_PEER, scope: scopeId.parse(ulid()) }, roles: ['carried-starter'] },
+        });
+        expect(await refusal(() => stub.invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }))).toMatchObject({ code: 'permission_denied' });
+        expect(await host.jobRuns(t, s)).toEqual([]);
+      });
+
+      it('refuses the send callback itself when the peer is revoked after the draft commits', async () => {
+        const s = await newScope();
+        sends = 0;
+        revokePeerAfterDraft.add(s);
+        await (await through(s, [PROCESS_START_KEY, PROCESS_WRITE_KEY])).invoke('proc/start', {
+          job: 'proc-once', instance: 'i1', docId: 'd1', title: 'B',
+        });
+        await host.runDueJobs(t, s);
+        expect(revokePeerAfterDraft.has(s)).toBe(false);
+        expect(sends).toBe(0);
+        expect(await lastRun(s)).not.toMatchObject({ status: 'done' });
+      });
+
+      it('runs no step the ceiling leaves out, nor one while the peer is switched off', async () => {
+        const narrow = await newScope();
+        await (await through(narrow, [PROCESS_START_KEY])).invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', holdless: true });
+        await host.runDueJobs(t, narrow);
+        expect(await title(narrow)).toBe('A');
+        expect(await lastRun(narrow)).not.toMatchObject({ status: 'done' });
+
+        const off = await newScope();
+        await (await through(off, [PROCESS_START_KEY, PROCESS_WRITE_KEY])).invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' });
+        const peerSwitch = { vertical: PROCESS_PEER, node: { tenantId: t, scopeId: off }, reason: 'incident' };
+        await host.admin.revokeFromPeer(staff, peerSwitch);
+        await host.runDueJobs(t, off);
+        expect(await title(off)).toBe('A');
+        expect(await lastRun(off)).not.toMatchObject({ status: 'done' });
+      });
     });
 
     it('fails without a retry when the starter lost the start key, and frees the entity', async () => {

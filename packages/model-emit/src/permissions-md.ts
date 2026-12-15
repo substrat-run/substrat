@@ -167,6 +167,8 @@ interface ModuleLike {
     entityStates?: { entityType: string; purgeAfterDays?: number }[];
     peers?: PeerLike[];
     offers?: OfferLike[];
+    /** D-89 Q3: the contracts this app uses, as whom and with or without personal data. */
+    uses?: { contract: string; as: 'app' | 'person'; personalData: boolean }[];
     delegations?: DelegationLike[];
     events?: EventsLike;
     /** Upload links: which attachment targets admit a single-use upload URL, and under what policy. */
@@ -709,6 +711,32 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       ...offers.map(
         (o) =>
           `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map(code).join(', ')} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |`,
+      ),
+      ``,
+    );
+    section += 1;
+  }
+
+  // §_. Used contracts (D-89 Q3): whom this app acts as through each, and whether a person's data
+  // reaches it. Acting as the person, or receiving personal data, is a widening, so it lands here.
+  const uses = modules
+    .flatMap((m) => (m.manifest.uses ?? []).map((u) => ({ module: m.manifest.id, ...u })))
+    .sort((a, b) => a.contract.localeCompare(b.contract, 'en') || a.module.localeCompare(b.module, 'en'));
+  if (uses.length) {
+    out.push(
+      `## ${section}. Used through a binding — as whom this app calls, and what it receives`,
+      ``,
+      `Each is a contract this app uses from the app a tenant binds it to, and what the use declares.`,
+      `**As the app**: a call is made as \`vertical:<this app>\`, holding what the other app's offer opens.`,
+      `**As the person**: a call is made for the person signed in here, within the offer's keys and what`,
+      `that person holds there. **Personal data**: whether the fields the offer marks as a person's data`,
+      `are to reach this app.`,
+      ``,
+      `| Contract | Declared by | Acts as | Personal data |`,
+      `| --- | --- | --- | --- |`,
+      ...uses.map(
+        (u) =>
+          `| ${code(u.contract)} | ${code(u.module)} | ${u.as === 'person' ? '**the person**' : 'the app'} | ${u.personalData ? '**received**' : 'withheld'} |`,
       ),
       ``,
     );
