@@ -180,7 +180,22 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
       }
     }
     if (isPrePromoteCopyRefusal(body)) {
-      throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand(opts)}`);
+      let acknowledge = opts.acknowledge;
+      if (!acknowledge?.review) {
+        let binding: PromoteReviewBinding | undefined;
+        try {
+          const channels = await walkAll((page) => client.listChannels(opts.slug, page));
+          const base = channels.find((ch) => ch.channel === opts.channel)?.versionId ?? null;
+          binding = (await client.getVersionMigrations(opts.slug, opts.versionId, base)).review;
+        } catch {
+          // A waiver command without its binding would be refused.
+        }
+        if (!binding) throw new Error(`${message}\nThe current review could not be read. Retry the promotion with a copy.`);
+        // Prod may have moved after the refusal. Only the waiver answers this new
+        // binding. Let the gate ask again for any changes the person has not reviewed.
+        acknowledge = { review: binding };
+      }
+      throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand({ ...opts, acknowledge })}`);
     }
     // A review that moved under the acknowledgement, or an acknowledgement sent with none
     // (#2333), is answered like a digest refusal: by the diffs as they stand now, and their token.

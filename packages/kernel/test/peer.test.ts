@@ -244,6 +244,11 @@ describe('a bound install is admitted to the contract it is bound for (app contr
     const { db, sql } = fresh();
     expect(boundContractsOfApp(sql, NOTES)).toEqual([]);
     bind(db);
+    expect(boundContractsOfApp(sql, NOTES)).toEqual([]);
+    applyContractBindings(sql, {
+      scopeId: S, bindings: [{ callerScopeId: callerScope, vertical: NOTES, contracts: [CONTRACT] }],
+      peers, offers: new Map(), at: 't1',
+    });
     expect(boundContractsOfApp(sql, NOTES)).toEqual([CONTRACT]);
     expect(boundContractsOfApp(sql, CALLER)).toEqual([]);
     const peer = { vertical: NOTES, scopeId: S, at: '2026-12-12T00:00:00.000Z' };
@@ -349,6 +354,7 @@ describe('the directory’s contract bindings converge a target scope’s marker
       db.prepare('SELECT relation, object, revoked_at FROM _substrat_tuples ORDER BY relation, object').all() as Record<string, unknown>[];
     expect(applyContractBindings(sql, { scopeId: S, bindings: [binding], peers: new Map(), offers, at: 't1' })).toEqual({ bound: 2, unbound: 0 });
     expect(tuples()).toEqual([
+      { relation: 'bound-app:acme/notes', object: `scope:${live}`, revoked_at: null },
       { relation: `bound:${CONTRACT}`, object: `scope:${live}`, revoked_at: null },
       { relation: `bound:@acme/other.thing@1`, object: `scope:${live}`, revoked_at: null },
       // Only an offered contract's keys are seated.
@@ -359,6 +365,7 @@ describe('the directory’s contract bindings converge a target scope’s marker
     // Unbound: both markers tombstoned; the seated key stays as evidence (the checker no longer counts it).
     expect(applyContractBindings(sql, { scopeId: S, bindings: [], peers: new Map(), offers, at: 't3' })).toEqual({ bound: 0, unbound: 2 });
     expect(tuples().map((t) => [t.relation, t.revoked_at])).toEqual([
+      ['bound-app:acme/notes', 't3'],
       [`bound:${CONTRACT}`, 't3'],
       ['bound:@acme/other.thing@1', 't3'],
       ['granted:person:read', null],
@@ -370,10 +377,26 @@ describe('the directory’s contract bindings converge a target scope’s marker
       unbound: 0,
     });
     expect(tuples().map((t) => [t.relation, t.revoked_at])).toEqual([
+      ['bound-app:acme/notes', null],
       [`bound:${CONTRACT}`, null],
       ['bound:@acme/other.thing@1', 't3'],
       ['granted:person:read', 'op'],
     ]);
+  });
+
+  it('replaces the registered identity when an install changes name under the same declaration', () => {
+    const { sql } = fresh();
+    const declared = collectPeers([{ peers: [peerSpec.parse({ vertical: 'notes', operations: [], permissions: ['doc:read'] })] }]);
+    const seat = (vertical: string) => applyContractBindings(sql, {
+      scopeId: S, bindings: [{ callerScopeId: live, vertical, tenantSlug: 'acme', contracts: [CONTRACT] }],
+      peers: declared, offers, at: 't1',
+    });
+    seat('acme/notes');
+    expect(boundContractsOfApp(sql, 'notes')).toEqual([]);
+    expect(boundContractsOfApp(sql, 'acme/notes')).toEqual([CONTRACT]);
+    seat('notes');
+    expect(boundContractsOfApp(sql, 'acme/notes')).toEqual([]);
+    expect(boundContractsOfApp(sql, 'notes')).toEqual([CONTRACT]);
   });
 
   it('binds a pinned caller under the name its target’s `peers` gives it, which is the name the door and the status read', () => {

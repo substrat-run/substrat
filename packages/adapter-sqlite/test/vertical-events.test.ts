@@ -23,6 +23,14 @@ verticalEventsContractSuite('adapter-sqlite', async () => {
   return {
     producer,
     consumer,
+    forgetBindingIdentity: async (t, s) => {
+      const db = new Database(join(dir, `${t}__${s}.sqlite`), { fileMustExist: true });
+      try {
+        db.exec("DELETE FROM _substrat_tuples WHERE substr(relation, 1, 10) = 'bound-app:'");
+      } finally {
+        db.close();
+      }
+    },
     refuseAdminRows: async (scope, phase) => {
       const { create, drop } = adminRowFaultSql(scope, phase);
       directory.exec(create);

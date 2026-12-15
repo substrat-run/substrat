@@ -196,6 +196,8 @@ export function platformCalledOffererOf(
  * nowhere — out.
  */
 export const BOUND_RELATION_PREFIX = 'bound:';
+// The same subject and install as the marker, with the directory's exact registered name.
+const BOUND_APP_PREFIX = 'bound-app:';
 export const boundRelation = (contract: string): string => `${BOUND_RELATION_PREFIX}${contract}`;
 
 /** One bound marker, as the control plane seats it on the target scope. */
@@ -231,18 +233,18 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
  */
 export function boundContractsOfApp(db: SwitchSql, app: string): string[] {
   if (subjectSwitchedOff(db, peerSubjectRef(app))) return [];
-  return [
-    ...new Set(
-      db
-        .all(
-          `SELECT substr(relation, ${BOUND_RELATION_PREFIX.length + 1}) AS contract FROM _substrat_tuples
-            WHERE subject = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
-          peerSubjectRef(app),
-          BOUND_RELATION_PREFIX,
-        )
-        .map((r) => String(r.contract)),
-    ),
-  ].sort();
+  // The declared peer spelling can be shared by two registrations. Require the companion
+  // on the same install, and respect the switch on the declared subject as well.
+  const rows = db.all(
+    `SELECT DISTINCT marker.subject, substr(marker.relation, ${BOUND_RELATION_PREFIX.length + 1}) AS contract
+       FROM _substrat_tuples AS identity
+       JOIN _substrat_tuples AS marker ON marker.subject = identity.subject AND marker.object = identity.object
+      WHERE identity.relation = ? AND identity.revoked_at IS NULL
+        AND substr(marker.relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND marker.revoked_at IS NULL`,
+    BOUND_APP_PREFIX + app, BOUND_RELATION_PREFIX,
+  );
+  return [...new Set(rows.filter((r) => r.subject === peerSubjectRef(app) || !subjectSwitchedOff(db, String(r.subject)))
+    .map((r) => String(r.contract)))].sort();
 }
 
 /**
@@ -330,10 +332,10 @@ export function contractBindingsToIn(sql: SwitchSql, tenantId: string, targetSco
 /**
  * A list of contract bindings as the fact a reconcile records beside its receipt (`Scope.boundShapes`)
  * and `provisionReconcileTarget` compares with the directory's list now: one line per (install,
- * contract), sorted.
+ * contract), sorted. The v2 prefix makes pre-identity receipts due for a normal reconcile.
  */
 export function seatedContractsOf(bindings: readonly ContractBindingTo[]): string[] {
-  return bindings.flatMap((b) => b.contracts.map((c) => `${b.vertical} ${b.callerScopeId} ${c}`)).sort();
+  return bindings.flatMap((b) => b.contracts.map((c) => `v2 ${b.vertical} ${b.callerScopeId} ${c}`)).sort();
 }
 
 /**
@@ -471,13 +473,16 @@ export function applyContractBindings(
     const { vertical } = peerCallerAt(input.peers, { vertical: b.vertical, scope: b.callerScopeId as ScopeId, tenantSlug: b.tenantSlug });
     for (const contract of b.contracts) {
       const m = boundMarker({ vertical, contract, callerScopeId: b.callerScopeId });
+      const identity = { ...m, relation: BOUND_APP_PREFIX + b.vertical };
+      wanted.set(`${identity.subject}\u0000${identity.relation}\u0000${identity.object}`, identity);
       wanted.set(`${m.subject}\u0000${m.relation}\u0000${m.object}`, m);
     }
   }
   const live = db.all(
     `SELECT subject, relation, object FROM _substrat_tuples
-      WHERE substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
-    BOUND_RELATION_PREFIX,
+      WHERE (substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? OR substr(relation, 1, ${BOUND_APP_PREFIX.length}) = ?)
+        AND revoked_at IS NULL`,
+    BOUND_RELATION_PREFIX, BOUND_APP_PREFIX,
   ) as { subject: string; relation: string; object: string }[];
   let unbound = 0;
   for (const row of live) {
@@ -486,17 +491,18 @@ export function applyContractBindings(
       'UPDATE _substrat_tuples SET revoked_at = ? WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL',
       input.at, row.subject, row.relation, row.object,
     );
-    unbound += 1;
+    if (row.relation.startsWith(BOUND_RELATION_PREFIX)) unbound += 1;
   }
   const liveKeys = new Set(live.map((r) => `${r.subject}\u0000${r.relation}\u0000${r.object}`));
   let bound = 0;
   for (const [key, m] of wanted) {
-    if (!liveKeys.has(key)) bound += 1;
     db.run(
       `INSERT INTO _substrat_tuples (subject, relation, object, expires_at, revoked_at) VALUES (?, ?, ?, NULL, NULL)
        ON CONFLICT (subject, relation, object) DO UPDATE SET revoked_at = NULL, expires_at = NULL`,
       m.subject, m.relation, m.object,
     );
+    if (m.relation.startsWith(BOUND_APP_PREFIX)) continue;
+    if (!liveKeys.has(key)) bound += 1;
     const offer = input.offers.get(m.relation.slice(BOUND_RELATION_PREFIX.length));
     for (const permission of [...(offer?.permissions ?? [])].sort()) {
       const seat = seatScopeTuple(m.subject, `granted:${permission}`, `scope:${input.scopeId}`, null);

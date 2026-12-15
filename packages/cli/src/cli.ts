@@ -1053,7 +1053,8 @@ async function reportPushed(
     } catch (e) {
       if (!(e instanceof PromotionWaiting)) throw e;
       console.error(e.message);
-      const review = reviewJson(refusedReview(await readPromoteReview(opts), e));
+      const current = await readPromoteReview({ ...opts, copyWaiver: e.needs.includes('--without-copy') });
+      const review = reviewJson(refusedReview(current, e));
       process.exitCode = 2;
       return pushResult('waiting', review.needs, review);
     }
