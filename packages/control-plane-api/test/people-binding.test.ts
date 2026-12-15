@@ -61,7 +61,10 @@ describe('the install binding a dependent to its master (K-63)', () => {
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-people-binding-'));
-    host = new SqliteScopeHost({ dir });
+    host = new SqliteScopeHost({
+      dir,
+      permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] },
+    });
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -210,6 +213,15 @@ describe('the install binding a dependent to its master (K-63)', () => {
     const markedJot = await jot(marked.t);
     await host.admin.setPeerBinding(staff, marked.t, markedJot, 'todo', markedMaster, undefined, { people: true });
 
+    const childTenant = await newTenant();
+    const parent = await todo(childTenant.t);
+    const child = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: childTenant.t, scopeId: child, vertical: 'todo', parentScopeId: parent, scopeType: 'record' });
+    await host.admin.activateScope(staff, childTenant.t, child);
+    const childJot = await jot(childTenant.t);
+    await host.admin.setPeerBinding(staff, childTenant.t, childJot, 'todo', child, ['@todo/lists@1']);
+    const childRows = await host.admin.peerBindings(staff, childTenant.t, childJot);
+
     const backfill = async (api: typeof app, body: object) => {
       const res = await api.request('/people-bindings/backfill', { method: 'POST', headers: asStaff, body: JSON.stringify({ vertical: 'jot', ...body }) });
       return { status: res.status, body: (await res.json()) as { installs?: { scopeId: string; outcome: string }[] } };
@@ -221,7 +233,7 @@ describe('the install binding a dependent to its master (K-63)', () => {
     const before = await rows();
     const dry = await backfill(app, {});
     expect(dry.status).toBe(200);
-    expect(outcomes(dry.body)).toEqual({ [heldJot]: 'would-mark', [singleJot]: 'would-bind', [severalJot]: 'undecided', [markedJot]: 'current' });
+    expect(outcomes(dry.body)).toEqual({ [heldJot]: 'would-mark', [singleJot]: 'would-bind', [severalJot]: 'undecided', [markedJot]: 'current', [childJot]: 'undecided' });
     expect(await rows()).toEqual(before);
     // A tenant's token never reaches it, and a real run is refused where it is not switched on.
     expect((await app.request('/people-bindings/backfill', { method: 'POST', headers: held.headers, body: JSON.stringify({ vertical: 'jot' }) })).status).toBe(403);
@@ -243,10 +255,11 @@ describe('the install binding a dependent to its master (K-63)', () => {
       Object.assign(seen, outcomes(page.body));
       cursor = (page.body as { nextCursor: string | null }).nextCursor;
     } while (cursor);
-    expect(seen).toEqual({ [heldJot]: 'marked', [singleJot]: 'bound', [severalJot]: 'undecided', [markedJot]: 'current' });
+    expect(seen).toEqual({ [heldJot]: 'marked', [singleJot]: 'bound', [severalJot]: 'undecided', [markedJot]: 'current', [childJot]: 'undecided' });
     expect(await host.admin.peerBinding(staff, held.t, heldJot, 'todo')).toMatchObject({ targetScopeId: heldMaster, people: true });
     expect(await host.admin.peerBinding(staff, single.t, singleJot, 'todo')).toMatchObject({ targetScopeId: singleMaster, people: true });
     expect(await host.admin.peerBindings(staff, several.t, severalJot)).toEqual([]);
-    expect(Object.values(outcomes((await backfill(switched, {})).body)).sort()).toEqual(['current', 'current', 'current', 'undecided']);
+    expect(await host.admin.peerBindings(staff, childTenant.t, childJot)).toEqual(childRows);
+    expect(Object.values(outcomes((await backfill(switched, {})).body)).sort()).toEqual(['current', 'current', 'current', 'undecided', 'undecided']);
   });
 });

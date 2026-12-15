@@ -1,5 +1,11 @@
 # @substrat-run/portal-starter
 
+## 0.1.74
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.25
+
 ## 0.1.73
 
 ### Patch Changes

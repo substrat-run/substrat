@@ -864,6 +864,24 @@ export function verticalResolutionContractSuite(
         expect(await rows()).toEqual([[pinnedName, first], [name, exact]].sort((a, b) => (a[0]! < b[0]! ? -1 : 1)));
       });
 
+      it('a stale backfill cannot take the master marker from a newer choice under another spelling', async () => {
+        const name = bare('people');
+        const pinnedName = `${pSlug}/${name}`;
+        const exact = await install(name);
+        const pinned = await install(pinnedName);
+        await host.admin.setPeerBinding(staff, p, caller, name, exact);
+        await host.admin.setPeerBinding(staff, p, caller, pinnedName, pinned, undefined, { people: true });
+        const before = await host.admin.peerBindings(staff, p, caller);
+        for (const expectHeld of [true, false]) {
+          await expect(host.admin.setPeerBinding(staff, p, caller, name, exact, undefined, {
+            people: true, keepHeld: true, ...(expectHeld ? { expectHeld: true } : {}),
+          })).rejects.toMatchObject({ code: 'conflict' });
+          expect(await host.admin.peerBindings(staff, p, caller)).toEqual(before);
+        }
+        await host.admin.setPeerBinding(staff, p, caller, name, exact, undefined, { people: true });
+        expect((await host.admin.peerBindings(staff, p, caller)).filter((b) => b.people)).toMatchObject([{ targetScopeId: exact }]);
+      });
+
       it('an exact install wins over the pinned one, rather than making the tenant ambiguous', async () => {
         const exact = await install(bare('board'));
         const pinned = await install(`${pSlug}/${bare('board')}`);

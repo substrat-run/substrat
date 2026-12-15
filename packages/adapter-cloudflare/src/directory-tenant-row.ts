@@ -237,18 +237,23 @@ export function judgePeerBindingIn(
     return refused('not_found', 'calling app is not a live primary scope in this tenant');
   }
   const scopes = peerCandidatesIn(sql, tenant, vertical);
-  const write = peerBindingWrite(heldPeerBindingsIn(sql, tenant.id, callerScopeId), scopes, tenant, vertical, targetScopeId as ScopeId | null);
+  const rows = heldPeerBindingsIn(sql, tenant.id, callerScopeId);
+  const write = peerBindingWrite(rows, scopes, tenant, vertical, targetScopeId as ScopeId | null);
   // App contracts step 5: null keeps the row's contracts, so moving a binding keeps what it was made for.
   const held = contractsColumnAfter(contracts, write.held?.contracts);
   const previous = write.held?.target_scope_id ?? null;
   if (expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
     return refused('conflict', peerBindingGoneMessage);
   }
+  // Backfill cannot replace a choice made under another spelling after the planning read.
+  if (people && (keepHeld || expectHeld) && rows.some((row) => row.people === 1 && row !== write.held)) {
+    return refused('conflict', peerBindingGoneMessage);
+  }
   if (targetScopeId !== null) {
     // The rule a call resolves the binding by, with the contracts the row will hold, so none is
     // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
     const target = scopes.find((s) => s.id === targetScopeId);
-    if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
+    if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, !people && contractListOf(held).length > 0)) {
       return refused('not_found', 'target is not a live primary instance of this app in this tenant');
     }
   }

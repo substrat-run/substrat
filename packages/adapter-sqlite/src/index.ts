@@ -12870,11 +12870,15 @@ export class SqliteScopeHost implements ScopeHost {
           if (how?.expectHeld && (previous === null || previous !== targetScopeId || write.held?.invalidated === true)) {
             throw substratError('conflict', peerBindingGoneMessage);
           }
+          // Backfill cannot replace a choice made under another spelling after the planning read.
+          if (how?.people && (how.keepHeld || how.expectHeld) && rows.some((row) => row.people && row !== write.held)) {
+            throw substratError('conflict', peerBindingGoneMessage);
+          }
           if (targetScopeId !== null) {
             // The rule a call resolves the binding by, with the contracts the row will hold, so none is
             // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
             const target = scopes.find((s) => s.id === targetScopeId);
-            if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, contractListOf(held).length > 0)) {
+            if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, !how?.people && contractListOf(held).length > 0)) {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
