@@ -176,6 +176,20 @@ async function emitOpenApiJson(dir: string): Promise<Emitted> {
   return { file: 'openapi.json', content: json(doc), source: API_SOURCE };
 }
 
+/** Read only the contiguous table in the renderer's numbered uses section. */
+function renderedUseRows(content: string): Set<string> {
+  const lines = content.split(/\r?\n/);
+  const rows = new Set<string>();
+  const start = lines.findIndex((line) => /^## \d+\. Used through a binding(?: —|$)/.test(line));
+  if (start < 0) return rows;
+  for (let i = start + 1; i < lines.length && !lines[i]!.startsWith('#'); i++) {
+    if (lines[i] !== '| Contract | Declared by | Acts as | Personal data |' || lines[i + 1] !== '| --- | --- | --- | --- |') continue;
+    for (let j = i + 2; lines[j]?.startsWith('|'); j++) rows.add(lines[j]!);
+    break;
+  }
+  return rows;
+}
+
 async function emitPermissionsMd(dir: string, pkg: Pkg): Promise<Emitted> {
   const entry = pkg.substrat?.permissions;
   if (entry === undefined || entry === null) return { file: 'PERMISSIONS.md', none: true, source: 'package.json substrat.permissions' };
@@ -208,9 +222,13 @@ async function emitPermissionsMd(dir: string, pkg: Pkg): Promise<Emitted> {
     const content = render({ pkg: pkg.name, entry, permissions, ownerGrants: pkg.substrat?.ownerGrants });
     // D-89 Q3: an older renderer drops the uses section, so a use widened to act as the person, or to
     // receive personal data, would be missing from the very diff that has to show it.
-    const modules = (permissions as { modules?: { manifest?: { uses?: { as?: string; personalData?: boolean }[] } }[] } | undefined)?.modules ?? [];
-    const widened = modules.flatMap((m) => m.manifest?.uses ?? []).some((u) => u.as === 'person' || u.personalData === true);
-    if (widened && !content.includes('Used through a binding')) {
+    type Use = { contract: string; as?: string; personalData?: boolean };
+    const modules = (permissions as { modules?: { manifest?: { id: string; uses?: Use[] } }[] } | undefined)?.modules ?? [];
+    const widened = modules.flatMap(({ manifest }) => (manifest?.uses ?? [])
+      .filter((u) => u.as === 'person' || u.personalData === true)
+      .map((u) => `| \`${u.contract}\` | \`${manifest!.id}\` | ${u.as === 'person' ? '**the person**' : 'the app'} | ${u.personalData ? '**received**' : 'withheld'} |`));
+    const rows = widened.length ? renderedUseRows(content) : new Set<string>();
+    if (widened.some((row) => !rows.has(row))) {
       throw new CannotRun(
         `the ${MODEL_EMIT}${version ? ` ${version}` : ''} this app pins does not render the contracts its modules use, and one acts as the person or receives personal data.\n` +
           '  Remedy: upgrade it to a release that renders them, so the permission diff shows it.',

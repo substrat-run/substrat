@@ -9,7 +9,7 @@ const helpdesk = MOCK_DEPLOYMENTS[0]!.slug;
 
 export const mockTeam: Partial<DashboardClient> = {
   listDeployments: async () => deployments.map((d) => ({
-    ...d, versionsTotal: d.versions.length, gitRepo: d.versions.find((v) => v.origin?.gitRepo)?.origin?.gitRepo ?? null,
+    ...d, repository: { state: 'none', kind: 'none' }, versionsTotal: d.versions.length, gitRepo: d.versions.find((v) => v.origin?.gitRepo)?.origin?.gitRepo ?? null,
   })),
   getAppDeployments: async ({ scopeId }) => (scopeId === MOCK_INSTALLED_APP_SCOPE ? MOCK_INSTALLED_APP_DEPLOYMENTS : MOCK_APP_DEPLOYMENTS),
   getAppReleaseNotice: async () => ({ running: null, update: null, newerMajor: null, retirement: null }),
