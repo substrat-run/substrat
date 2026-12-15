@@ -155,6 +155,7 @@ afterEach(async () => {
 });
 
 interface Team {
+  versionId: string;
   tenant: TenantId;
   dashScope: ScopeId;
   /** The vertical the team pushed. */
@@ -172,8 +173,9 @@ async function team(ownerSub: string, vertical: string): Promise<Team> {
   await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: ownerSub, principal: owner, tenantId: tenant, scopeId: dashScope });
   signIn(ownerSub);
   await host.admin.registerVertical(staff, { slug: vertical, name: vertical, source: 'cli', ownerTenant: tenant });
+  const versionId = ulid();
   await host.admin.publishVersion(staff, {
-    id: ulid(),
+    id: versionId,
     verticalSlug: vertical,
     version: '1.0.0',
     manifestDigest: 'manifest-1',
@@ -181,7 +183,7 @@ async function team(ownerSub: string, vertical: string): Promise<Team> {
     migrationDigest: 'mig-1',
     deploymentRef: null,
   });
-  return { tenant, dashScope, vertical };
+  return { tenant, dashScope, vertical, versionId };
 }
 
 /** `sub` is also an owner of `t` (one login, two teams). */
@@ -220,12 +222,12 @@ interface RouteCall {
 }
 
 /** Every declared deployments route, with a path and a body that would otherwise be accepted. */
-const routesFor = (slug: string, scope: string = ulid()): RouteCall[] => {
+const routesFor = (slug: string, scope: string = ulid(), versionId = 'v1'): RouteCall[] => {
   const d = slugPath(slug);
   return [
     { name: 'list-deployments', method: 'GET', rest: '/deployments' },
     { name: 'promote-deployment', method: 'POST', rest: `${d}/promote`, body: { channel: 'prod', versionId: 'v1' } },
-    { name: 'get-promotion-review', method: 'GET', rest: `${d}/promote-review?versionId=v1` },
+    { name: 'get-promotion-review', method: 'GET', rest: `${d}/promote-review?versionId=${versionId}` },
     { name: 'list-channel-history', method: 'GET', rest: `${d}/channels/prod/history` },
     { name: 'list-deployment-failures', method: 'GET', rest: `${d}/failures` },
     { name: 'get-deployment-releases', method: 'GET', rest: `${d}/releases` },
@@ -484,7 +486,7 @@ describe('the team in the path is the authority', () => {
       'move-scopes': 404,
       'retire-scopes': 404,
     };
-    for (const r of routesFor(a.vertical).filter((x) => x.name !== 'delete-deployment')) {
+    for (const r of routesFor(a.vertical, undefined, a.versionId).filter((x) => x.name !== 'delete-deployment')) {
       const res = await req(r.method, inTeam(a, r.rest), { body: r.body });
       expect(res.status, `${r.name}: ${await res.clone().text()}`).toBe(expected[r.name] ?? 200);
     }
