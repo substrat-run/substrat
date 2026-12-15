@@ -468,6 +468,22 @@ export function processContractSuite(
         expect(await renamedBy(s)).toEqual([starter]);
       });
 
+      it('replays a keyed start only for the same calling install', async () => {
+        const s = await newScope();
+        const first = await through(s, [PROCESS_START_KEY, PROCESS_WRITE_KEY]);
+        const second = await through(s, [PROCESS_START_KEY, PROCESS_WRITE_KEY]);
+        const heard: string[] = [];
+        const invoke = (door: typeof first) => door.invoke('proc/start',
+          { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' },
+          { idempotencyKey: 'peer-retry', onProcessStarted: (run) => heard.push(run.runId) });
+        const run = await invoke(first) as JobStarted;
+        expect(await refusal(() => invoke(second))).toEqual({ code: 'conflict', reason: 'process_started_by_another' });
+        expect(heard).toEqual([run.runId]);
+        expect(await invoke(first)).toEqual(run);
+        expect(heard).toEqual([run.runId, run.runId]);
+        expect(await host.jobRuns(t, s)).toHaveLength(1);
+      });
+
       it('starts none for a person who holds the start key only through roles carried with the call (D-96)', async () => {
         // A step re-checks the person without those roles, so such a run could only fail once started.
         const s = await newScope();

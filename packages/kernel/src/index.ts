@@ -1450,6 +1450,7 @@ export {
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
   jobSystemKeysOf,
+  assertProcessReplay,
   processDelegationOf,
   startedUnderOf,
 } from './job-start.js';

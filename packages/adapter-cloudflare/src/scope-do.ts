@@ -565,6 +565,7 @@ import {
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
+  assertProcessReplay,
   processDelegationOf,
   startedUnderOf,
   peerCallerAt,
@@ -5455,6 +5456,7 @@ function scopeClass(
                 | undefined;
               if (prior) {
                 const replay = replayFor(idempotencyKey, fingerprint, prior);
+                assertProcessReplay(doSpineSql(this.sql), replay.jobsStarted, delegated);
                 result = replay.result;
                 // Only a guarded operation may report a tag (#129).
                 if (guardedRef) committedVersion = replay.entityVersion;

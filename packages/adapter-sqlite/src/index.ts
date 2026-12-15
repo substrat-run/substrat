@@ -1103,6 +1103,7 @@ import {
   assertWaitsNameProcesses,
   createJobVerbs,
   declaredJobsOf,
+  assertProcessReplay,
   processDelegationOf,
   processRunStatusFor,
   startedUnderOf,
@@ -8579,6 +8580,7 @@ export class SqliteScopeHost implements ScopeHost {
               )[0];
               if (prior) {
                 const replay = replayFor(idempotencyKey, fingerprint, prior);
+                assertProcessReplay(spineSql(rt.db), replay.jobsStarted, delegation);
                 rt.db.exec('COMMIT');
                 // Only a guarded operation may report a tag (#129); an unguarded
                 // one recorded null and must stay silent rather than announce it.

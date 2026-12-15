@@ -343,6 +343,27 @@ export function processDelegationOf(delegation: ScopeDelegation | undefined): Pr
 }
 
 /**
+ * A keyed replay skips the handler and the live-run join check. Its subject already covers the
+ * person, actor and ceiling, but two installs can share all three. Check the recorded runs before
+ * returning any result or announcing a run, without changing ordinary calls' replay keys.
+ */
+export function assertProcessReplay(sql: ScopedSql, runs: readonly { runId: string }[], delegation?: ScopeDelegation): void {
+  if (!delegation || !runs.length) return;
+  const under = processDelegationOf(delegation);
+  const expected = under && JSON.stringify(under);
+  for (const { runId } of runs) {
+    const [run] = sql.query<{ started_under: string | null }>(
+      'SELECT started_under FROM _substrat_job_runs WHERE id = ?', [runId],
+    );
+    if (!expected || run?.started_under !== expected) {
+      throw substratError('conflict', 'the original process start did not run under this delegation', {
+        reason: 'process_started_by_another',
+      });
+    }
+  }
+}
+
+/**
  * The delegation a process run's starter door re-applies (`started_under`), or undefined for a run its
  * starter started directly. A value that does not parse as one throws, so the step is refused rather
  * than run as the person with no ceiling.
