@@ -1,5 +1,5 @@
 import { rebindReviewReasonIn, type PromotionReviewBinding, type RebindReviewReason, type Scope, type ScopeId } from '@substrat-run/contracts';
-import { ControlPlaneError, type RebindReview, type TenantNarrowedControlPlane } from './authority.js';
+import { ControlPlaneError, wipeRefusal, type RebindReview, type TenantNarrowedControlPlane } from './authority.js';
 
 /**
  * The installs a vertical still backs — and what a builder may do about them (#1592).
@@ -46,7 +46,7 @@ export interface BoundScope {
   /** The version the scope is pinned to, or null when it follows the channel. */
   verticalVersionId: string | null;
   createdAt: string;
-  /** Names that go offline first when this scope is retired. */
+  /** Names that go offline when this scope is retired. */
   hostnames: string[];
 }
 
@@ -246,14 +246,16 @@ export function isRetireArmed(typed: string, count: number): boolean {
 }
 
 /**
- * Retire the chosen installs: release their names, then archive and reap (a snapshot fork
+ * Retire the chosen installs: archive, release their names, then reap (a snapshot fork
  * is deleted outright). Storage is wiped and there is no restore, so:
  *
  * - **`confirm` must be the count.** Checked first — before the plane is read or written,
  *   so a missing or wrong confirmation is a refusal with no side effects to reason about.
  * - **Every id must be this tenant's, bound to this vertical**, resolved before the first
  *   write, so a bad id anywhere in the list retires nothing.
- * - **It stops at the first failure.** Each scope goes offline (names released, archived)
+ * - **Archive comes before the names.** The plane refuses to archive an install another app is
+ *   bound to, and a refused one must keep its hostnames (app-contracts §6).
+ * - **It stops at the first failure.** Each scope goes offline (archived, names released)
  *   before its reap is attempted, and a reap can refuse — no backup store, say. Carrying on
  *   would take the next scope offline into the same refusal; stopping leaves the rest live.
  */
@@ -280,20 +282,18 @@ export async function retireBoundScopes(
   const retired: string[] = [];
   for (const s of chosen) {
     const id = s.id as ScopeId;
+    let offline = false;
     try {
-      // Names first: the plane refuses to reap a scope that still resolves one, and a
+      if (!s.fork && s.status !== 'archived') await cp.archiveScope(id);
+      // Names before the wipe: the plane refuses to reap a scope that still resolves one, and a
       // still-serving install must never be wiped by accident.
       await cp.unbindScopeHostnames(id);
-      if (s.fork) {
-        await cp.deleteSnapshot(id);
-      } else {
-        if (s.status !== 'archived') await cp.archiveScope(id);
-        await cp.reapScope(id);
-      }
+      offline = !s.fork;
+      await (s.fork ? cp.deleteSnapshot(id) : cp.reapScope(id));
       retired.push(s.id);
     } catch (e) {
-      if (e instanceof ControlPlaneError) return { retired, failure: { scopeId: s.id, message: e.message } };
-      throw e;
+      if (!(e instanceof ControlPlaneError)) throw e;
+      return { retired, failure: { scopeId: s.id, message: offline ? wipeRefusal(e, s.id) : e.message } };
     }
     await onRetired?.(s.id);
   }

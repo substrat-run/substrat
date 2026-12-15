@@ -40,13 +40,13 @@ import {
   type ReceiverDelivery,
   type ExportedBatch,
   type ExportedEvent,
+  type ExportReadInput,
   type WantedEvent,
   type WithheldEvent,
 } from '@substrat-run/contracts';
 import { resolvePolicy } from './delivery-policy.js';
 import { domainEventOf, type OutboxEnvelopeRow } from './outbox-event.js';
-import type { ImportHandler } from './scope-host.js';
-import { soleInstance } from './sole-instance.js';
+import type { ImportHandler, WithheldHandler } from './scope-host.js';
 import { ulidCeiling } from './ulid.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -176,6 +176,18 @@ export const EXPORT_HOPS_SQL = `
    ORDER BY c.depth LIMIT 1
 `;
 
+/**
+ * The number of the newest event before this one about the same entity, among the types the consumer is
+ * due (`sequence.previous`, K-75). Binds the entity's type and id, the event's id, and the due types as
+ * one JSON array. Walks `_substrat_outbox_entity` back from the event to the first match; the `+` keeps
+ * the planner off the type index, which would walk every entity's events of a type.
+ */
+export const EXPORT_PREVIOUS_SQL = `
+  SELECT entity_seq AS number FROM _substrat_outbox
+   WHERE entity_type = ? AND entity_id = ? AND id < ? AND +type IN (SELECT value FROM json_each(?))
+   ORDER BY id DESC LIMIT 1
+`;
+
 /** A stored outbox row, as the export read sees it: the envelope, plus the cause column. */
 export type ExportRow = OutboxEnvelopeRow & { caused_by?: string | null };
 
@@ -196,6 +208,11 @@ export function planExportBatch(input: {
   wanted: ReadonlyMap<string, number>;
   /** How many boundaries a row's cause chain already crossed (0 = none). */
   hopsBefore: (row: ExportRow) => number;
+  /**
+   * The row `EXPORT_PREVIOUS_SQL` answers for this one, over `exportDue`'s types. `null`: what the
+   * consumer is due is not known, so no event carries its `sequence`.
+   */
+  previousDue: ((row: ExportRow) => { number: number | null } | undefined) | null;
   after: string | null;
   limit: number;
   hopCap?: number;
@@ -240,6 +257,9 @@ export function planExportBatch(input: {
       withhold(row, 'undecodable');
       continue;
     }
+    const previous = decoded.entitySeq === undefined ? undefined : input.previousDue?.(row);
+    // An earlier event with no number (from before the column) leaves nothing to compare with.
+    const numbered = input.previousDue !== null && decoded.entitySeq !== undefined && previous?.number !== null;
     events.push({
       id: decoded.id,
       type: decoded.type,
@@ -248,6 +268,7 @@ export function planExportBatch(input: {
       entity: decoded.entity,
       payload: decoded.payload,
       hops,
+      ...(numbered ? { sequence: { number: decoded.entitySeq!, previous: previous?.number ?? null } } : {}),
     });
   }
   const last = input.rows[input.rows.length - 1];
@@ -286,6 +307,15 @@ export function exportReadPlan(
     keys.add(e.readPermission);
   }
   return { types: types.sort(), keys: [...keys].sort(), wanted, unexported };
+}
+
+/**
+ * The exported types this consumer is due (`EXPORT_PREVIOUS_SQL`'s last parameter), or null when the
+ * request says they are not known. A type it lacks the key for counts: it was due and not sent.
+ */
+export function exportDue(exports: ReadonlyMap<string, EventExport>, input: Pick<ExportReadInput, 'wants' | 'due'>): string | null {
+  if (input.due === null) return null;
+  return JSON.stringify((input.due ?? input.wants.map((w) => w.type)).filter((type) => exports.has(type)));
 }
 
 /**
@@ -400,9 +430,9 @@ export const IMPORT_RECORD_SQL = `
 /**
  * The producer end of the edge a lever moves, resolved by the sweep's own rule (#1705 PR 3).
  *
- * Both ends must be their tenant's one primary instance, exactly as `sweepEdge` requires. A
- * watermark on any other pair is one no pass reads, so a move there would report success and
- * change nothing. `resolve` is the directory's `resolveVerticalInstance`, and it takes the
+ * Both ends must be the app's instance in the tenant, its home scope among several installs (K-64),
+ * exactly as `sweepEdge` requires. A watermark on any other pair is one no pass reads, so a move
+ * there would report success and change nothing. `resolve` is the directory's `resolveVerticalInstance`, and it takes the
  * CONSUMER's tenant, so a producer in another tenant is not found rather than moved.
  */
 export async function importCursorSourceOf(
@@ -416,15 +446,12 @@ export async function importCursorSourceOf(
   if (from === consumer.vertical) {
     throw substratError('precondition_failed', `'${from}' is this scope's own app — an edge names ANOTHER app`);
   }
-  // `soleInstance`: the sweep's own reading, so a home scope chosen among several installs (#3625)
-  // is no end here either, and a move is never recorded on an edge no pass runs.
-  const [selfAnswer, producerAnswer] = await Promise.all([resolve(consumer.tenantId, consumer.vertical), resolve(consumer.tenantId, from)]);
-  const self = soleInstance(selfAnswer);
-  const producer = soleInstance(producerAnswer);
+  // The sweep's own reading, so a move is never recorded on an edge no pass runs.
+  const [self, producer] = await Promise.all([resolve(consumer.tenantId, consumer.vertical), resolve(consumer.tenantId, from)]);
   if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.scopeId) {
     throw substratError(
       'precondition_failed',
-      `scope ${consumer.scopeId} is not its tenant's one primary instance of '${consumer.vertical}' — ` +
+      `scope ${consumer.scopeId} is not its tenant's home scope of '${consumer.vertical}' — ` +
         `a fork, a preview or a second install is no end of an edge`,
     );
   }
@@ -433,7 +460,7 @@ export async function importCursorSourceOf(
       producer.outcome === 'not-installed' ? 'not_found' : 'precondition_failed',
       producer.outcome === 'not-installed'
         ? `'${from}' is not installed in this tenant`
-        : `this tenant has more than one primary instance of '${from}' — the edge waits until one is chosen`,
+        : `'${from}' has several installs and no active home scope in this tenant — the edge waits until it has one`,
     );
   }
   return { vertical: from, scopeId: producer.instance.scopeId };
@@ -669,15 +696,27 @@ export class CrossVerticalRegistry {
     { schemaVersion: number; policy: string; delivery?: ReceiverDelivery; declaredBy: string }
   >();
   private readonly registered: RegisteredImport[] = [];
+  /** `<module id>\u0000<producer slug>` → the module's withheld handler for it (#4511). */
+  private readonly withheldHandlers = new Map<string, WithheldHandler>();
   /** `exportTypes()`, kept current by `register`: an invoke reads it, and must not rebuild a map to. */
   private exportTypeList: string[] = [];
 
   register(
     manifest: Pick<ModuleManifest, 'id' | 'events'>,
     handlers: Record<string, Record<string, ImportHandler>> | undefined,
+    /** K-75 (#4511): producer slug → the module's `withheld` handler. */
+    withheld?: Record<string, WithheldHandler>,
   ): void {
     const declared = new Map<string, ConsumedEventRef>();
     for (const c of manifest.events.consumes) if (c.from !== undefined) declared.set(`${c.from}\u0000${c.type}`, c);
+    for (const from of Object.keys(withheld ?? {})) {
+      if (![...declared.values()].some((c) => c.from === from)) {
+        throw new Error(
+          `${manifest.id} registers a withheld handler for '${from}', from which its manifest imports nothing — ` +
+            `it would never be called; declare what it imports in events.consumes with from: '${from}', or drop it`,
+        );
+      }
+    }
     const imports: RegisteredImport[] = [];
     for (const [from, byType] of Object.entries(handlers ?? {})) {
       for (const [type, handler] of Object.entries(byType)) {
@@ -737,6 +776,7 @@ export class CrossVerticalRegistry {
       }
     }
     this.registered.push(...imports);
+    for (const [from, handler] of Object.entries(withheld ?? {})) this.withheldHandlers.set(`${manifest.id}\u0000${from}`, handler);
   }
 
   /** type → export, over every registered module: what this deployment releases. */
@@ -771,5 +811,16 @@ export class CrossVerticalRegistry {
   /** Every module that imports anything from `from`: who a withheld event's dead letter is filed under. */
   modulesImporting(from: string, type: string): string[] {
     return [...new Set(this.handlersFor(from, type).map((i) => i.moduleId))];
+  }
+
+  /**
+   * A withheld event's receivers (K-75, #4511): each module importing its type from `from`, with the
+   * module's `withheld` handler for that source when it registered one.
+   */
+  withheldFor(from: string, type: string): { moduleId: string; handler?: WithheldHandler }[] {
+    return this.modulesImporting(from, type).map((moduleId) => {
+      const handler = this.withheldHandlers.get(`${moduleId}\u0000${from}`);
+      return handler ? { moduleId, handler } : { moduleId };
+    });
   }
 }

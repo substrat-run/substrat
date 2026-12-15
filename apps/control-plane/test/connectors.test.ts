@@ -157,7 +157,7 @@ describe('connector registry', () => {
     const observed = await connectionInspectorsFor(ENV)['woocommerce']!.credentialHosts!(host, row as never);
     expect(observed).toEqual({ enforced: false, fields: [{ field: 'consumerKey', hosts: ['shop.example.com'] }, { field: 'consumerSecret', hosts: ['shop.example.com'] }], unbound: [] });
     // Opened by the account the row is keyed on, as every call opens it.
-    expect(opened).toEqual([['woocommerce', 'shop.example.com', undefined]]);
+    expect(opened).toEqual([['woocommerce', 'shop.example.com', undefined, { recorded: true }]]);
     expect((await connectionInspectorsFor({ ...ENV, CREDENTIAL_BINDING_ENFORCE: '*' })['woocommerce']!.credentialHosts!(host, row as never)).enforced).toBe(true);
   });
 
@@ -282,7 +282,7 @@ describe('connector registry', () => {
     expect(await on.probe!(host, row)).toMatchObject({ ok: true });
     const sender = mailSendersFor(ON)['loopback-mail']!;
     expect(await sender.senders(host, row)).toEqual(['env@example.test', 'other@example.test']);
-    expect(opened.at(-1)).toEqual([T, 'fixture', 'loopback-mail', undefined, S]);
+    expect(opened.at(-1)).toEqual([T, 'fixture', 'loopback-mail', undefined, S, { recorded: true }]);
     const lines: string[] = [];
     const log = vi.spyOn(console, 'log').mockImplementation((line: string) => void lines.push(line));
     try {
@@ -309,8 +309,9 @@ describe('connector registry', () => {
     const caller = { vertical: 'desk', tenantId: 't', scopeId: 's', calls: null, depth: 0 } as never;
     const request = { vertical: 'crm', operation: 'x/y', idempotencyKey: 'k' } as never;
     await expect(on.place(caller, request)).resolves.toEqual({ ok: true, result: 7 });
-    // The caller and the request, and no context: nothing beside them claims a parent request.
-    expect(asked).toEqual([[caller, request]]);
+    // Beside the caller and the request only that the call was queued, which the router then never
+    // holds to queries (D-90): nothing claims a parent request.
+    expect(asked).toEqual([[caller, request, { queued: true }]]);
   });
 
   it('a poll-only connector registers with no dispatch and no callback — by design, not omission', () => {
@@ -417,6 +418,46 @@ describe('connector registry', () => {
     expect(err!.message).not.toContain('QUJDRA');
   });
 
+  it('makes a Microsoft 365 keypair for an environment answered from recordings without asking Microsoft, and keeps it on a save (D-93 Q4)', async () => {
+    const { prepareOffline } = connectionInspectorsFor(ENV)['microsoft365']!;
+    const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Microsoft was asked'));
+    try {
+      const candidate = { tenantId: 't', clientId: 'c', senders: 'a@acme.example', signInWith: 'certificate' };
+      const made = await prepareOffline!(candidate, undefined);
+      expect(made.secret).toMatchObject({ tenantId: 't', clientId: 'c', privateKey: expect.any(String), certificate: expect.any(String) });
+      expect((await prepareOffline!(candidate, made.secret)).secret).toMatchObject({ privateKey: made.secret['privateKey'], certificate: made.secret['certificate'] });
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      network.mockRestore();
+    }
+  });
+
+  it("names the connection's tenant on every state call of a connector's sweep, bindings list and unbind (K-68)", async () => {
+    const row = { id: connectionId.parse(ulid()), tenantId: tenantId.parse(ulid()), vertical: 'acme', externalAccountRef: null, ownerScopeId: null };
+    const calls: { provider: string; method: string; tenantId: string | undefined }[] = [];
+    let provider = '';
+    const note = (method: string, of?: { tenantId: string }) => void calls.push({ provider, method, tenantId: of?.tenantId });
+    const host = {
+      admin: {
+        getConnectorState: async (_id: string, _key: string, of?: { tenantId: string }) => note('get', of),
+        putConnectorState: async (_id: string, _key: string, _value: unknown, of?: { tenantId: string }) => note('put', of),
+        listConnectorState: async (_id: string, _prefix?: string, of?: { tenantId: string }) => (note('list', of), []),
+        swapConnectorState: async (_id: string, _key: string, _expected: unknown, _value: unknown, of?: { tenantId: string }) => (note('swap', of), true),
+        putConnectorStateFenced: async (_id: string, _fence: unknown, _writes: unknown, of?: { tenantId: string }) => (note('fenced', of), true),
+      },
+    } as unknown as ScopeHost;
+    const noFetch = async () => Promise.reject(new Error('nothing is bound, so nothing is fetched'));
+    for (const c of CONNECTORS) {
+      provider = c.provider;
+      await c.sweep(ENV)(host, row.id, { fetch: noFetch as never, of: { tenantId: row.tenantId } });
+      const inspector = c.inspector(ENV);
+      await inspector.bindings?.(host, row as never);
+      await inspector.unbindScope?.(host, row as never, scopeId.parse(ulid()));
+    }
+    expect(calls.filter((c) => c.tenantId !== row.tenantId)).toEqual([]);
+    expect([...new Set(calls.map((c) => c.provider))].sort()).toEqual(['bolagsverket', 'fortnox', 'ics', 'mail-in', 'microsoft365', 'planima', 'scrive', 'shopify', 'stripe', 'woocommerce']);
+  });
+
   it('refuses to act with no provider base rather than defaulting to the testbed', async () => {
     // #610/#990: the old default sent a PRODUCTION credential to the testbed, which
     // answers 401 — indistinguishable from a mistyped key. A named throw is the whole
@@ -515,6 +556,37 @@ it.each([
     expect(targets).toEqual([]);
     expect(records.has(PLANIMA_RATE_WINDOW_KEY)).toBe(false);
   }
+});
+
+it('serves a connection answered from a recording in process, never over the hop (D-93 Q4)', async () => {
+  const id = connectionId.parse('01JZ0000000000000000000011');
+  const target = { tenantId: '01JZ0000000000000000000012', scopeId: '01JZ0000000000000000000013', vertical: 'acme-crm' };
+  const records = new Map<string, unknown>();
+  const host = {
+    connectionGrantsInScope: async () => [{ connectionId: id, permission: permissionKey.parse('plan:record') }],
+    getConnectorScope: async () => ({ invoke: async () => { throw new Error('nothing was recorded, so nothing lands'); } }),
+    admin: {
+      getConnectorState: async (_id: string, key: string) => records.get(key),
+      putConnectorState: async (_id: string, key: string, value: unknown) => void records.set(key, value),
+      listConnectorState: async (_id: string, prefix: string) => [...records].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+      openConnection: async () => ({
+        id, tenantId: target.tenantId, vertical: target.vertical, provider: 'planima', secret: { token: 'planima-test-token' }, expiresAt: null,
+        recorded: { environment: 'demo', recording: null },
+      }),
+      recordConnectionUse: async () => undefined,
+    },
+  } as unknown as ScopeHost;
+  const row = { id, tenantId: target.tenantId, vertical: target.vertical, externalAccountRef: null, ownerScopeId: null } as Parameters<NonNullable<ReturnType<typeof connectionInspectorsFor>[string]['bindScope']>>[1];
+  await connectionInspectorsFor({})['planima']!.bindScope!(host, row, { ...target, operation: 'maintenance/record-plan', permission: 'plan:record' });
+
+  const reached: string[] = [];
+  const sweep = connectorSweepersFor({
+    REMOTE_CONNECTORS: 'planima',
+    CONNECTOR_CALLS: { callScript: async () => (reached.push('hop'), { status: 502, body: '' }) },
+  } as Parameters<typeof connectorSweepersFor>[0])['planima']!;
+  const swept = await sweep(host, id, { fetch: async () => (reached.push('egress'), new Response('{}')) }).then(JSON.stringify, String);
+  expect(swept).toContain('holds no recording');
+  expect(reached).toEqual([]);
 });
 
 describe('connection binders (#2316)', () => {

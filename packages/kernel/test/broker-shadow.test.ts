@@ -350,4 +350,11 @@ describe('the live receiver', () => {
     await handedBack.deliver(intent());
     expect(looks).toBe(1);
   });
+
+  it('counts a pending intent as handed over when the platform comes back for it, after looking whether it settled', async () => {
+    let looks = 0;
+    const kept = liveIntentReceiver({ state: async () => (looks++, 'pending'), drive: async () => 'kept', sleep: async () => {}, settleWaitsMs: [1, 1] });
+    await kept.deliver(intent());
+    expect(looks).toBe(3);
+  });
 });

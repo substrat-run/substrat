@@ -181,6 +181,22 @@ const bound = operationsFor(todoOperations)({
     return row;
   },
 
+  'todo/invited': async (ctx) => {
+    // Checks nothing by declaration: the newcomer asking holds no role yet. The issuer's word for the address (K-61), never one the caller typed. An invite to a binned list
+    // waits with the list, as `shareInvitedLists` lets it, so it lets nobody in meanwhile.
+    const email = ctx.verifiedEmail;
+    const invite =
+      email === null
+        ? undefined
+        : ctx.sql.query<{ id: string }>(
+            `SELECT i.id FROM todo_invites i JOIN todo_lists l ON l.id = i.list_id
+             WHERE i.email = ? COLLATE NOCASE AND l._substrat_trashed_at IS NULL LIMIT 1`,
+            [email],
+          )[0];
+    if (!invite) throw substratError('permission_denied', 'no invite here names this address');
+    return { invited: true as const };
+  },
+
   'todo/create-list': async (ctx, input) => {
     assertAllowed(await ctx.check(TODO_PERM.listCreate));
     // The person's own entity must exist: it is what their lists hang off, and
@@ -415,6 +431,13 @@ const bound = operationsFor(todoOperations)({
       payload: { id: row.id, list_id: row.list_id, done: row.done },
     });
     return row;
+  },
+
+  /** One item, read on the list it is on: what Notes asks, as the person, before it keeps a note on it (D-96). */
+  'todo/get-item': async (ctx, input) => {
+    const { item, list } = itemAndList(ctx, input.itemId);
+    assertAllowed(await ctx.check(TODO_PERM.listContribute, listRef(list.id)));
+    return item;
   },
 
   /** Deleting is the owner's, which is what `list:manage` means here. */

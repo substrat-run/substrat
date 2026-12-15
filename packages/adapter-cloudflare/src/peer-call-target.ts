@@ -1,11 +1,15 @@
 import {
+  contractListOf,
   ENVIRONMENT_SCRIPT_JOIN_SQL,
   environmentPeerPairIn,
   environmentPeerRecordingIn,
   environmentPeerResolutionIn,
   environmentPreviewOfScopeIn,
   isPrimaryScopeRow,
+  peerBindingFor,
   peerVerticalSpellings,
+  type HeldPeerBinding,
+  resolveNamedPeerScopeFrom,
   resolvePeerInstanceFrom,
   samePeerVertical,
   SCRIPT_SERVING_VERSION_SQL,
@@ -47,7 +51,11 @@ export interface PeerCallTargetRow {
    * `pair`: the environment of the target app a person paired it with (`setEnvironmentPeerPair`), only
    * when there is one; absent, the pair is the environment of its own name.
    */
-  caller: { state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string };
+  caller: {
+    state: PeerCallerState; status: string | null; tenantSlug: string | null; environment?: string; pair?: string;
+    /** D-88: when the caller's tenant's serving hold lapses; absent when it is not held. Caller and target are one tenant. */
+    heldUntil?: string;
+  };
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
   count: number;
@@ -66,6 +74,21 @@ export interface PeerCallTargetRow {
    * say why the answer is the directory's. `readPeerCallTarget` never sets it: the read model's rows stay as they were.
    */
   pinned?: true;
+  /**
+   * D-96 (#3436): the target was reached only as the install whose call the caller is serving
+   * (`serving`), so the caller may ask it the person contract's questions and nothing more. Never
+   * published: the read model holds no serving answer.
+   */
+  asks?: 'person';
+  /**
+   * D-96: the registry says one owner holds both the caller's app and the resolved target's
+   * (`verticals.owner_tenant`, equal and not null), so a call carrying a person's token may write
+   * there directly. Set only for a resolved target. A platform-owned app (no owner) is never one
+   * owner with anything: a row from before the column was written has none either, whoever pushed it.
+   * An app's owner is set when it is registered and never moves while a scope runs it (a slug is
+   * deleted only once nothing runs it), so a published answer cannot outlive it.
+   */
+  oneOwner?: true;
 }
 
 /**
@@ -88,6 +111,9 @@ const readSql = (sql: SqlStorage): SwitchSql => ({
   },
 });
 
+/** D-96: two apps of one owner, as the registry says it. No owner is the platform's, or a row from before the column: one owner with nothing. */
+const oneOwner = (caller: string | null, target: string | null): boolean => caller !== null && caller === target;
+
 /** A jurisdiction that pins storage, which KV cannot honour (K-36). `global` pins nothing. */
 const isPinned = (jurisdiction: string | null): boolean => jurisdiction !== null && jurisdiction !== 'global';
 
@@ -97,7 +123,7 @@ const PINNED_HOSTNAME = (scope: string) =>
 
 /**
  * Everything the router needs to place ONE peer call (#1706), in two SQL reads, because this sits
- * on a request path. The binding and the tenant's slug join the caller read, so even an unbound
+ * on a request path. The caller's bindings and the tenant's slug join the caller read, so even an unbound
  * singleton adds no round trip. The caller's record is what decides whether it may call at all —
  * live, primary, and the vertical it claims — and it is read HERE rather than inferred from
  * routing, so this path does not inherit #1713. The target side applies the kernel's one rule
@@ -123,29 +149,41 @@ export function readPeerCallTarget(
      * it, such a caller is refused as before, so a directory or a router from before answers nothing new.
      */
     recorded?: boolean;
+    /**
+     * D-96: the scope the call names. The answer is that scope or `not-installed`, never another one:
+     * a named environment's caller may name its pair and nothing else, so no environment reaches
+     * production by naming it.
+     */
+    scopeId?: string;
+    /**
+     * D-96 (#3436): the install whose call the caller is serving, as the router recorded it. A call
+     * naming exactly it reaches it as a person question (`asks`) when nothing else lets the caller name it.
+     */
+    serving?: string;
   },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
     .exec(
       `SELECT s.tenant_id, s.vertical, s.status, s.kind, s.forked_from, s.jurisdiction,
               ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
-              t.status AS tenant_status, pb.target_scope_id AS bound_target_scope_id,
-              pb.invalidated AS binding_invalidated,
-              (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug
+              t.status AS tenant_status, t.serving_held_until,
+              (SELECT json_group_array(json_object('vertical', vertical, 'targetScopeId', target_scope_id, 'invalidated', json(iif(invalidated = 1, 'true', 'false')), 'contracts', contracts))
+                 FROM (SELECT * FROM peer_bindings WHERE tenant_id = s.tenant_id AND caller_scope_id = s.scope_id ORDER BY vertical)) AS bindings_json,
+              (SELECT slug FROM tenants WHERE tenant_id = ?) AS peer_tenant_slug,
+              (SELECT owner_tenant FROM verticals WHERE slug = s.vertical) AS owner_tenant
          FROM scopes s
          LEFT JOIN tenants t ON t.tenant_id = s.tenant_id
-         LEFT JOIN peer_bindings pb ON pb.tenant_id = s.tenant_id
-           AND pb.caller_scope_id = s.scope_id AND pb.vertical = ?
         WHERE s.scope_id = ?`,
       tenantId,
-      vertical,
       callerScopeId,
     )
     .toArray()[0] as
     | {
         tenant_id: string; vertical: string | null; status: string; tenant_status: string | null; kind: string | null;
         forked_from: string | null; jurisdiction: string | null; has_pinned_hostname: number;
-        bound_target_scope_id: string | null; binding_invalidated: number | null; peer_tenant_slug: string | null;
+        bindings_json: string; peer_tenant_slug: string | null;
+        serving_held_until: string | null;
+        owner_tenant: string | null;
       }
     | undefined;
   // No caller row is refused below ('unknown'); its candidates are then read exactly.
@@ -164,7 +202,8 @@ export function readPeerCallTarget(
                    THEN json_extract(sv.manifest_json, '$.calls')
                    ELSE json_extract(vv.manifest_json, '$.calls') END AS calls_json,
               s.serving_ref, vv.deployment_ref AS version_ref, s.jurisdiction,
-              ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname
+              ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
+              vr.owner_tenant
          FROM scopes s
          LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
          LEFT JOIN verticals vr ON vr.slug = s.vertical
@@ -177,6 +216,8 @@ export function readPeerCallTarget(
     )
     .toArray() as unknown as Array<
       PeerCandidateRow & { serving_ref: string | null; version_ref: string | null; jurisdiction: string | null; has_pinned_hostname: number } &
+      // D-96: who the registry says owns the candidate's app, beside the caller's.
+      { owner_tenant: string | null } &
       // #3625: the parent, type and creation time decide which of several installs is the home scope.
       { parent_scope_id: string | null; scope_type: string | null; created_at: string }
     >;
@@ -195,25 +236,36 @@ export function readPeerCallTarget(
   const callerEnvironment = callerEnvironmentOf?.name ?? null;
   // D-83 (#3530): the environment of the target app it was paired with, when not its own name's.
   const callerPair = callerEnvironmentOf ? environmentPeerPairIn(readSql(sql), tenant, callerEnvironmentOf, vertical) : null;
-  const resolution = perEnvironment ?? resolvePeerInstanceFrom(
-    candidates.map((r) => ({
-      id: r.scope_id as ScopeId,
-      tenantId: r.tenant_id as TenantId,
-      vertical: r.vertical,
-      status: r.status as ScopeStatus,
-      kind: r.kind ?? '',
-      forkedFrom: (r.forked_from as ScopeId | null) ?? null,
-      parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
-      ...(r.scope_type ? { scopeType: r.scope_type } : {}),
-      createdAt: r.created_at,
-    })),
-    tenant,
-    vertical,
-    (caller?.bound_target_scope_id as ScopeId | undefined) ?? null,
-    caller?.binding_invalidated === 1,
-  );
+  const scopes = candidates.map((r) => ({
+    id: r.scope_id as ScopeId,
+    tenantId: r.tenant_id as TenantId,
+    vertical: r.vertical,
+    status: r.status as ScopeStatus,
+    kind: r.kind ?? '',
+    forkedFrom: (r.forked_from as ScopeId | null) ?? null,
+    parentScopeId: (r.parent_scope_id as ScopeId | null) ?? null,
+    ...(r.scope_type ? { scopeType: r.scope_type } : {}),
+    createdAt: r.created_at,
+  }));
+  const binding = peerBindingFor(JSON.parse(caller?.bindings_json ?? '[]') as (HeldPeerBinding & { contracts: string | null })[], scopes, tenant, vertical);
+  const named = opts?.scopeId;
+  const resolution = named === undefined
+    ? perEnvironment ?? resolvePeerInstanceFrom(
+        scopes,
+        tenant,
+        vertical,
+        (binding?.targetScopeId as ScopeId | undefined) ?? null,
+        binding?.invalidated,
+        contractListOf(binding?.contracts).length > 0,
+      )
+    : perEnvironment === null
+      ? resolveNamedPeerScopeFrom(scopes, tenant, vertical, named, binding?.targetScopeId ?? null, binding?.invalidated, opts?.serving ?? null)
+      : perEnvironment.outcome === 'resolved' && perEnvironment.instance.scopeId === named
+        ? perEnvironment
+        : { outcome: 'not-installed' as const, tenantId: tenant.id, vertical };
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
-  const recorded = opts?.recorded === true && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
+  // Never for a call that names a scope: a recording is the answer of no scope at all.
+  const recorded = opts?.recorded === true && named === undefined && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
     ? environmentPeerRecordingIn(readSql(sql), tenant, callerScopeId, vertical)
     : null;
   const resolved =
@@ -249,12 +301,15 @@ export function readPeerCallTarget(
         status: caller?.tenant_status !== 'active' ? `tenant ${caller?.tenant_status ?? 'unknown'}` : caller.status,
         // The directory's own, for the tenant this call was authenticated in.
         tenantSlug: tenant.slug,
+        ...(caller?.serving_held_until ? { heldUntil: caller.serving_held_until } : {}),
         ...(callerEnvironment !== null ? { environment: callerEnvironment } : {}),
         ...(callerEnvironment !== null && callerPair !== null ? { pair: callerPair } : {}),
       },
       outcome: resolution.outcome,
       count: resolution.outcome === 'ambiguous' ? resolution.count : 0,
       target,
+      ...(resolution.outcome === 'resolved' && resolution.via === 'serving' ? { asks: 'person' as const } : {}),
+      ...(resolved !== null && oneOwner(caller?.owner_tenant ?? null, resolved.owner_tenant) ? { oneOwner: true as const } : {}),
       ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
     },
     source: {

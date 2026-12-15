@@ -89,10 +89,22 @@ export interface LoginCopy {
   expiresAt: string;
 }
 
+/**
+ * What is kept per login for calls one install of the master made (D-96): its answer, roles
+ * included, since those roles are held for each call and seated nowhere.
+ */
+export interface CallLoginCopy extends LoginCopy {
+  /** This app's own role keys, as {@link PeopleDeps.roles} mapped the install's answer. */
+  roles: string[];
+}
+
 /** Where the copies live: the identity directory hosted, a SQLite file on a dev server. */
 export interface PeopleStore {
   login(scopeId: string, sub: string): Promise<LoginCopy | null>;
   saveLogin(scopeId: string, sub: string, copy: LoginCopy): Promise<void>;
+  /** D-96: the copy kept from `install`'s answers about this login, for its calls. */
+  callLogin(scopeId: string, install: string, sub: string): Promise<CallLoginCopy | null>;
+  saveCallLogin(scopeId: string, install: string, sub: string, copy: CallLoginCopy): Promise<void>;
   /** The roles this door seated for a person, in this vertical's own keys. */
   seated(scopeId: string, principal: string): Promise<string[]>;
   saveSeated(scopeId: string, principal: string, roles: string[]): Promise<void>;
@@ -266,7 +278,8 @@ async function removePerson(deps: ErasePersonDeps, scopeId: string, principal: P
 export type DelegatedRefusal = PersonRefusal | 'not-master' | 'token-refused';
 
 export type DelegatedAnswer =
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string }
+  /** `roles`: this app's roles the person holds for this one call (D-96), seated nowhere. */
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; roles: string[] }
   | { admitted: false; reason: DelegatedRefusal };
 
 /** The plugin's side of a delegated peer call: who it takes its people from, and how a token is read. */
@@ -288,13 +301,12 @@ export interface DelegatedDoor {
  * refused as `not-master` without verifying anything. The token must then verify (`door.verify`,
  * which admits nothing but a `peer` delegation minted for this app), or it is `token-refused`.
  *
- * The person is then admitted exactly as their own sign-in would be, through
- * {@link admitPerson} with the same input, so nothing kept here differs between the two: the
- * same login copy, the same binding, the same seated roles. The token's `scope` is returned
- * beside the principal and NOT written anywhere. Seated roles belong to the person and every
- * login of theirs shares them, so a narrow call that capped what was seated would take roles
- * away from the person's own sign-in. The cap is the caller's to apply to this one call, the way
- * the MCP mount applies a delegated token's scope.
+ * The person is then admitted on the answer of the install that made the call (D-96,
+ * {@link admitForCall}): kept for that install's calls alone, binding no login and seating
+ * nothing. The roles in it come back with the principal and hold for this one call; only the
+ * person's own sign-in seats roles here. The token's `scope` is returned beside them and NOT
+ * written anywhere: it is the caller's ceiling for this one call, the way the MCP mount applies a
+ * delegated token's scope.
  *
  * `verifiedEmail` is the token's address when the token says it is verified, so a master that
  * matches a login on its verified address (as the reference does) can answer for a login it has
@@ -306,22 +318,91 @@ export interface DelegatedDoor {
 export async function admitDelegated(
   deps: PeopleDeps,
   scopeId: string,
-  call: { token: string; callerVertical: string },
+  /**
+   * `install`: the scope of the master that made the call (D-96), whose answers this call is admitted
+   * on and kept under. `deps.resolve` must ask that same install. Absent, the one install a dev
+   * server runs.
+   */
+  call: { token: string; callerVertical: string; install?: string },
   door: DelegatedDoor,
 ): Promise<DelegatedAnswer> {
   if (call.callerVertical !== door.master) return { admitted: false, reason: 'not-master' };
   const subject = await door.verify(call.token);
   if (!subject?.delegation) return { admitted: false, reason: 'token-refused' };
   const verifiedEmail = subject.emailVerified === true && subject.email ? subject.email : null;
-  const answer = await admitPerson(deps, scopeId, { issuer: door.issuer, sub: subject.sub, verifiedEmail });
+  const answer = await admitForCall(deps, scopeId, call.install ?? '', { issuer: door.issuer, sub: subject.sub, verifiedEmail });
   if (!answer.admitted) return answer;
-  return { admitted: true, principal: answer.principal, scope: subject.delegation.scope, actor: subject.delegation.actor };
+  return { admitted: true, principal: answer.principal, scope: subject.delegation.scope, actor: subject.delegation.actor, roles: answer.roles };
 }
+
+/** A call's admission (D-96): the person, and the roles they hold for the call. */
+export type CallAnswer = { admitted: true; principal: PrincipalId; roles: string[] } | { admitted: false; reason: PersonRefusal };
+
+/**
+ * Who this login is for a call `install` made (D-96): from that install's copy while it is fresh,
+ * from that install otherwise. Nothing is bound and nothing is seated: the person's roles come back
+ * with the answer and hold for the one call. What one install says is never used for another's call.
+ *
+ * An erased person is refused and nothing is written for them, checked before the write and again
+ * after it, as {@link admitPerson} does. The profile copy (K-63) is renewed as on a sign-in.
+ */
+export async function admitForCall(
+  deps: PeopleDeps,
+  scopeId: string,
+  install: string,
+  login: PersonResolveInput,
+): Promise<CallAnswer> {
+  const now = deps.now().getTime();
+  const held = await deps.store.callLogin(scopeId, install, login.sub);
+  const expires = held ? Date.parse(held.expiresAt) : Number.NaN;
+  if (held && expires > now && expires - now <= PEOPLE_TTL_SECONDS * 1000) {
+    // The roles a copy carries authorize on their own, unlike a seat the erasure took back: an erasure
+    // that stopped before it removed this copy still refuses the person.
+    if (held.principal !== null && (await deps.store.isErased(scopeId, held.principal))) return { admitted: false, reason: 'unknown' };
+    return callAnswerOf(held);
+  }
+
+  let answer: PersonResolveOutput;
+  let principal: PrincipalId | null;
+  try {
+    answer = personResolveOutput.parse(await deps.resolve(login));
+    principal = answer.person ? principalId.parse(answer.person.id) : null;
+  } catch (error) {
+    deps.onUnavailable?.(error);
+    return { admitted: false, reason: errorCodeOf(error) === 'conflict' ? 'master-conflict' : 'unavailable' };
+  }
+  if (principal !== null && (await deps.store.isErased(scopeId, principal))) return { admitted: false, reason: 'unknown' };
+
+  const status = answer.person?.status ?? 'unknown';
+  if (principal !== null && status === 'active') await keepProfile(deps, scopeId, principal);
+  const copy: CallLoginCopy = {
+    principal: principal ?? (held?.principal ?? null),
+    status,
+    expiresAt: new Date(now + keptPeopleSeconds(deps.ttlSeconds) * 1000).toISOString(),
+    // Only someone let in holds anything.
+    roles: status === 'active' && answer.person ? [...new Set(deps.roles(answer.person.roles))].sort() : [],
+  };
+  await deps.store.saveCallLogin(scopeId, install, login.sub, copy);
+  // An erasure that landed while this wrote: take back what it wrote. No binding or seat was made.
+  if (principal !== null && (await deps.store.isErased(scopeId, principal))) {
+    await deps.store.forget(scopeId, principal);
+    return { admitted: false, reason: 'unknown' };
+  }
+  return callAnswerOf(copy);
+}
+
+const callAnswerOf = (copy: CallLoginCopy): CallAnswer => {
+  const answer = answerOf(copy);
+  return answer.admitted ? { ...answer, roles: copy.roles } : answer;
+};
 
 /** The tables behind {@link sqlPeopleStore}. */
 export const PEOPLE_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS person_login (scope_id TEXT NOT NULL, sub TEXT NOT NULL, principal TEXT,
     status TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (scope_id, sub))`,
+  // D-96: what each install of the master answered for its calls, roles included, seated nowhere.
+  `CREATE TABLE IF NOT EXISTS person_call_login (scope_id TEXT NOT NULL, install TEXT NOT NULL, sub TEXT NOT NULL,
+    principal TEXT, status TEXT NOT NULL, expires_at TEXT NOT NULL, roles TEXT NOT NULL, PRIMARY KEY (scope_id, install, sub))`,
   `CREATE TABLE IF NOT EXISTS person_seat (scope_id TEXT NOT NULL, principal TEXT NOT NULL, roles TEXT NOT NULL,
     PRIMARY KEY (scope_id, principal))`,
   // K-63: who the master erased here. Pseudonymous ids only, and kept, as a subject key's tombstone is.
@@ -366,6 +447,35 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
         copy.expiresAt,
       );
     },
+    async callLogin(scopeId, install, sub) {
+      const row = [...sql.exec(
+        'SELECT principal, status, expires_at, roles FROM person_call_login WHERE scope_id = ? AND install = ? AND sub = ?',
+        scopeId,
+        install,
+        sub,
+      )][0];
+      if (!row) return null;
+      return {
+        principal: (row.principal as string | null) ?? null,
+        status: row.status as LoginCopy['status'],
+        expiresAt: row.expires_at as string,
+        roles: JSON.parse(row.roles as string) as string[],
+      };
+    },
+    async saveCallLogin(scopeId, install, sub, copy) {
+      sql.exec(
+        `INSERT INTO person_call_login (scope_id, install, sub, principal, status, expires_at, roles) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(scope_id, install, sub) DO UPDATE SET principal = excluded.principal, status = excluded.status,
+           expires_at = excluded.expires_at, roles = excluded.roles`,
+        scopeId,
+        install,
+        sub,
+        copy.principal,
+        copy.status,
+        copy.expiresAt,
+        JSON.stringify(copy.roles),
+      );
+    },
     async seated(scopeId, principal) {
       const row = [...sql.exec('SELECT roles FROM person_seat WHERE scope_id = ? AND principal = ?', scopeId, principal)][0];
       return row ? (JSON.parse(row.roles as string) as string[]) : [];
@@ -382,8 +492,13 @@ export function sqlPeopleStore(sql: RegistrySql): PeopleStore {
     async forget(scopeId, principal) {
       const count = (table: string) =>
         Number([...sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE scope_id = ? AND principal = ?`, scopeId, principal)][0]?.n ?? 0);
-      const removed = { logins: count('person_login'), seats: count('person_seat'), profiles: count('person_profile') };
+      const removed = {
+        logins: count('person_login') + count('person_call_login'),
+        seats: count('person_seat'),
+        profiles: count('person_profile'),
+      };
       sql.exec('DELETE FROM person_login WHERE scope_id = ? AND principal = ?', scopeId, principal);
+      sql.exec('DELETE FROM person_call_login WHERE scope_id = ? AND principal = ?', scopeId, principal);
       sql.exec('DELETE FROM person_seat WHERE scope_id = ? AND principal = ?', scopeId, principal);
       sql.exec('DELETE FROM person_profile WHERE scope_id = ? AND principal = ?', scopeId, principal);
       return removed;
@@ -424,6 +539,8 @@ export function identityPeopleStore(
     IdentityStub,
     | 'personLogin'
     | 'savePersonLogin'
+    | 'personCallLogin'
+    | 'savePersonCallLogin'
     | 'personSeated'
     | 'savePersonSeated'
     | 'forgetPerson'
@@ -436,6 +553,8 @@ export function identityPeopleStore(
   return {
     login: (scopeId, sub) => directory.personLogin(scopeId, sub),
     saveLogin: (scopeId, sub, copy) => directory.savePersonLogin(scopeId, sub, copy),
+    callLogin: (scopeId, install, sub) => directory.personCallLogin(scopeId, install, sub),
+    saveCallLogin: (scopeId, install, sub, copy) => directory.savePersonCallLogin(scopeId, install, sub, copy),
     seated: (scopeId, principal) => directory.personSeated(scopeId, principal),
     saveSeated: (scopeId, principal, roles) => directory.savePersonSeated(scopeId, principal, roles),
     forget: (scopeId, principal) => directory.forgetPerson(scopeId, principal),

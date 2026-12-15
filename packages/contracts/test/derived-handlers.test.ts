@@ -223,6 +223,7 @@ describe('derivationOf — list', () => {
       total: false,
     });
     expect(derivationOf({ ...LIST, paged: { ...LIST.paged, total: true } }, entities)).toMatchObject({ total: true });
+    expect(derivationOf({ ...LIST, paged: { ...LIST.paged, position: true } }, entities)).toMatchObject({ position: true });
   });
 
   it('names the parent the check narrows to, whose row must exist (#2157)', () => {
@@ -487,8 +488,7 @@ describe('derivationOf — create (#2157)', () => {
     expect(() => define({ 't/new': { ...CREATE, input: z.object({ folderId: z.string() }), derive: 'create' } })).toThrow(
       "model: 't/new' declares `derive: 'create'`, but column 'label' is filled by nothing the model names — no input, stamp or parent link — and cannot be empty.",
     );
-    // Nullable rather than optional: one required field and two optional ones is a field bag,
-    // which the concurrency gate refuses first.
+    // Nullable rather than optional: a field the caller must send, and may send as null.
     expect(() => define({ 't/new': { ...CREATE, input: CREATE.input.extend({ label: z.string().nullable() }), derive: 'create' } })).toThrow(
       "model: 't/new' declares `derive: 'create'`, but input field 'label' may be absent or null, and column 'label' cannot be empty.",
     );
@@ -916,6 +916,7 @@ describe('derivationOf — the bin (#119)', () => {
     // contradicts, and it is refused rather than trusted either way.
     ['declaring it checks nothing beside the trash key', { ...TRASHED, narrows: { reason: 'r', checks: ['note:write'], unchecked: true } }],
     ['asking for a total', { ...TRASHED, paged: { ...TRASHED.paged, total: true } }],
+    ['asking for the stream position', { ...TRASHED, paged: { ...TRASHED.paged, position: true } }],
     ['over an entity that declares no trash', { ...TRASHED, output: entities.note.fields, paged: { over: { entity: 'note', sortable: ['rank'] } } }],
     ['a projection', { ...TRASHED, output: z.object({ id: z.string() }) }],
     ['served as anything but GET', { ...TRASHED, http: { method: 'POST', path: '/shelves/trash' } }],

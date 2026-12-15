@@ -255,7 +255,7 @@ export const ALLOWED = [
   {
     area: 'builder',
     path: 'apps/builder/src/worker.ts',
-    sites: 2,
+    sites: 4,
     kind: 'protocol',
     reason: 'the sign-in refusal pages: HTML for a person in a browser, not an API answer',
   },

@@ -27,9 +27,9 @@ describe("charging a closed month's overage (D-88)", () => {
   const UNDER = tenantId.parse(ulid());
   /** Over, provisioned by CARD (D-80). */
   const MANAGED = tenantId.parse(ulid());
-  // The plane's clock: mid-January 2027, so December 2026, the first month with an allowance, has ended.
-  const NOW = new Date('2027-01-15T12:00:00.000Z');
-  const MONTH = '2026-12';
+  // The plane's clock: mid-February 2027, so January 2027, the first month charged, has ended.
+  const NOW = new Date('2027-02-15T12:00:00.000Z');
+  const MONTH = '2027-01';
   const DAYS = 31;
 
   let dir: string;
@@ -112,7 +112,11 @@ describe("charging a closed month's overage (D-88)", () => {
     expect((await run(MONTH, plane(false))).status).toBe(501);
     const asTeam = await app.request(`/billing/overage/${MONTH}`, { method: 'POST', headers: { [SERVICE_TOKEN_HEADER]: await mintTenantToken(secret, { tenantId: CARD }) } });
     expect(asTeam.status).toBe(403);
-    expect((await run('2027-01')).status).toBe(400);
+    expect((await run('2027-02')).status).toBe(400);
+    // Ended, and still whole in the window, but before the first month charged.
+    const early = await run('2026-12');
+    expect(early.status).toBe(400);
+    expect(await early.json()).toMatchObject({ detail: expect.stringContaining('never charged') });
     expect(asked).toEqual([]);
   });
 
@@ -129,11 +133,11 @@ describe("charging a closed month's overage (D-88)", () => {
     // D-80: the invoice names what the team's own month and MANAGED's each used, $6.6599 apiece: 1331
     // cents between them, the cent left over to the first, less the $5.00 allowance.
     expect(asked).toEqual([{
-      holder: CARD, period: MONTH, amountUsd: '8.31', description: 'Usage past the free allowance, December 2026',
+      holder: CARD, period: MONTH, amountUsd: '8.31', description: 'Usage past the free allowance, January 2027',
       lines: [
-        { key: 'own', description: "This team's own usage, December 2026", amountMinor: 666 },
-        { key: `managed:${MANAGED}`, description: 'Managed tenant tenant-m (tenant-m), December 2026', amountMinor: 665 },
-        { key: 'allowance', description: 'Free allowance, December 2026', amountMinor: -500 },
+        { key: 'own', description: "This team's own usage, January 2027", amountMinor: 666 },
+        { key: `managed:${MANAGED}`, description: 'Managed tenant tenant-m (tenant-m), January 2027', amountMinor: 665 },
+        { key: 'allowance', description: 'Free allowance, January 2027', amountMinor: -500 },
       ],
     }]);
     // Run again: the connector answers `already`, and nothing new is charged.
@@ -154,6 +158,25 @@ describe("charging a closed month's overage (D-88)", () => {
     // Every team ahead of the first one owing a charge, and none from it on.
     expect(body.results.map((r) => r.tenantId)).toEqual(order.slice(0, order.indexOf(CARD)));
     expect(asked.length).toBe(before);
+  });
+
+  it('charges nothing to a team staff exempted, and charges it once it saves a card', async () => {
+    const EXEMPT = tenantId.parse(ulid());
+    const until = '2027-06-30T23:59:59.000Z';
+    await host.admin.createTenant(staff, { id: EXEMPT, slug: 'tenant-x', name: 'tenant-x' });
+    await host.admin.recordModelUsage({ requestId: ulid(), line: {
+      attribution: { tenant: EXEMPT, scope: scopeId.parse(ulid()), vertical: 'acme/desk', version: '1', operation: 'ask' },
+      model: 'provider:model', provider: 'provider', modelId: 'model', reported: true,
+      inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '5.123', at: `${MONTH}-03T00:00:00.000Z`, elapsedMs: 10,
+    } });
+    const outcomeOf = async () => ((await (await run()).json()) as { results: { tenantId: TenantId; outcome: string }[] }).results.find((r) => r.tenantId === EXEMPT);
+    await host.admin.grantEntitlement(staff, EXEMPT, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: until });
+    const before = asked.length;
+    expect(await outcomeOf()).toEqual({ tenantId: EXEMPT, outcome: 'exempt', detail: expect.stringContaining(until) });
+    expect(asked.slice(before).filter((r) => (r as { holder: TenantId }).holder === EXEMPT)).toEqual([]);
+    // The billing app's grant for a saved card has no end, and replaces the exemption.
+    await host.admin.grantEntitlement(staff, EXEMPT, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
+    expect(await outcomeOf()).toMatchObject({ outcome: 'charged', amountUsd: '1.65' });
   });
 
   it("charges a team for every managed tenant below it, not only the first ones a view reads", async () => {
@@ -209,7 +232,7 @@ describe("charging a closed month's overage (D-88)", () => {
     boundTo = second;
     try {
       const before = asked.length;
-      // December went through the first connection: it is charged, on the invoice made there.
+      // January went through the first connection: it is charged, on the invoice made there.
       expect(await cardOutcome()).toMatchObject({ outcome: 'already', invoiceId: charged.get(`${first}:${CARD}:${MONTH}`)!.invoiceId });
       expect(asked.length).toBe(before);
       // Started there and never finished: refused until staff move back or void the draft.

@@ -16,8 +16,9 @@ packages:
   # scratch projects too, and a half-built generated project is indistinguishable
   # from a real regression until you read the path.
   #
-  #   1. The root sweeps EXCLUDE them — `build`, `typecheck` and `test` in
-  #      package.json all carry `--filter='!./.builder/projects/**'`, and
+  #   1. The root sweeps EXCLUDE them — `test` in package.json carries
+  #      `--filter='!./.builder/projects/**'`, `build` and `typecheck` run through
+  #      tools/turbo-run.mjs, which adds the same exclusion for Turborepo, and
   #      .githooks/pre-push calls those scripts rather than `pnpm -r` directly.
   #      A killed eval run used to redden repo-wide gates and, through the hook,
   #      refuse every push from the checkout.
@@ -54,7 +55,12 @@ catalog:
   # The schema library whose objects cross package boundaries — see
   # docs/architecture/dependency-policy.md. A published package declares this as a
   # PEER (permissive range); internally everyone builds against this one.
-  zod: ^4.4.3
+  # Its version is also a worker's startup cost: every worker builds its schemas at module
+  # scope, and 4.6 builds one in about a third of the CPU and a fifth of the heap 4.4 did.
+  # On 4.4.3 the dashboard's and meridian's startup went over Cloudflare's limit and their
+  # uploads were refused (validation 10021); `lint:worker-startup` now holds their startup
+  # heap to a budget.
+  zod: ^4.6.7
 
   # Test and deploy tooling. Here because drift BETWEEN workspace packages is
   # what produced most of the unmet peers this policy was written to stop: two

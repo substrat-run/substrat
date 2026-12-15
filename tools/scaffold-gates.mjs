@@ -7,4 +7,6 @@ export const GATES = [
   { name: 'npm test', argv: ['test'] },
   { name: 'npm run typecheck', argv: ['run', 'typecheck'] },
   { name: 'npm run lint:boundaries', argv: ['run', 'lint:boundaries'] },
+  // What the platform's build judges on the first push (D-76), with the versions npm resolved today.
+  { name: 'npx substrat surface --check', argv: ['exec', '--', 'substrat', 'surface', '--check'] },
 ];

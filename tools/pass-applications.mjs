@@ -265,10 +265,10 @@ export const REAP_LEVELS = /** @type {const} */ (['orphaned', 'retired']);
  *   try a pass. Such a pass would fail at start once the application is gone, which is the moved
  *   scope's leftover, never the live scope's.
  * - a preview a person later binds to a retired version by naming it (`POST /verticals/:slug/previews`
- *   with its `versionId`), which uploads nothing. With the control plane's `PASS_APPLICATION_RESTORE`
- *   on, that bind restores the application after it binds its scope (#4107), and the cleanup re-reads
+ *   with its `versionId`), which uploads nothing. A control plane holding the platform's Cloudflare
+ *   credential restores the application on that bind, after it binds its scope (#4107), and the cleanup re-reads
  *   the scopes after it deletes and restores any application a scope took meanwhile
- *   (`restorePassApplications`), so whichever acts last leaves it in place. With the setting off, the
+ *   (`restorePassApplications`), so whichever acts last leaves it in place. Without that credential, the
  *   preview's passes fail at start until that script is uploaded again. Either way `retired` stays a
  *   level of its own, which only the operator sets.
  *

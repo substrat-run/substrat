@@ -10,7 +10,7 @@ import { ulid } from '@substrat-run/kernel';
  * after the store is told to the vertical, rather than reported as connected.
  */
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},

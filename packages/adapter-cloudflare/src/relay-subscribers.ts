@@ -44,6 +44,12 @@ import type { PeerCallerState } from './peer-call-target.js';
 export interface RelaySubscribersRow {
   caller: { state: PeerCallerState; status: string | null };
   subscribers: RelaySubscriber[];
+  /**
+   * Every type each subscriber imports from the caller's app, by app (K-75: `sequence.previous` is
+   * judged over them). Beside the list, not in it: a broker built before this refuses a subscriber
+   * with a field it does not know, and ignores this.
+   */
+  types?: Record<string, string[]>;
 }
 
 /** The method the router reads it through: `ControlPlaneDO.relaySubscribers`. */
@@ -98,7 +104,7 @@ export function readRelaySubscribers(
           ? 'inactive'
           : 'ok';
   const status = caller?.tenant_status !== 'active' ? `tenant ${caller?.tenant_status ?? 'unknown'}` : caller.status;
-  if (state !== 'ok' || !caller?.vertical) return { caller: { state, status }, subscribers: [] };
+  if (state !== 'ok' || !caller?.vertical) return { caller: { state, status }, subscribers: [], types: {} };
   const producer = caller.vertical;
 
   const installs = sql
@@ -130,6 +136,7 @@ export function readRelaySubscribers(
     }>;
 
   const byApp = new Map<string, RelaySubscriber>();
+  const types: Record<string, string[]> = {};
   const tenant: PeerTenant = { id: tenantId as TenantId, slug };
   // Production's install for production's caller; for a named environment's, the scope of its pair.
   const answers = (s: { scope_id: string; vertical: string; kind: string | null; forked_from: string | null }): boolean => {
@@ -158,7 +165,9 @@ export function readRelaySubscribers(
     // The consumer names the producer as its manifest declares it; the producer is the caller's
     // registered app, in either spelling a pinned install allows (#2252).
     const names = (from: string) => samePeerVertical(producer, from, slug);
-    if (!imports.rows.some((r) => r.type === type && names(r.from))) continue;
+    const taken = imports.rows.filter((r) => names(r.from)).map((r) => r.type);
+    if (!taken.includes(type)) continue;
+    types[s.vertical] = taken;
     const delivery = importDeliveryOfManifestJson(stored);
     if (delivery.kind === 'unreadable') {
       byApp.set(s.vertical, { app: s.vertical, unreadable: true });
@@ -167,5 +176,5 @@ export function readRelaySubscribers(
     const declared = delivery.kind === 'declared' ? delivery.rows.find((r) => r.type === type && names(r.from)) : undefined;
     byApp.set(s.vertical, { app: s.vertical, ...(declared ? { delivery: declared.delivery } : {}) });
   }
-  return { caller: { state, status }, subscribers: [...byApp.values()] };
+  return { caller: { state, status }, subscribers: [...byApp.values()], types };
 }

@@ -257,8 +257,8 @@ edges.
 - **Background work still waits for a pass.** Much of it can now run from the object that owns
   it, and work due by event already does, but the platform intents, the lake drain and the
   reaps are moved by switches that are off (chapter 11). The delivery broker that replaces the
-  kick and the pending-intent cap is built and off by default. The cap can now be raised to 256
-  intents (or 4 MiB) for a named app whose scopes the broker serves live, but no app is named by default, so an
+  kick and the pending-intent cap is built and off by default. The cap can now be lifted
+  for a named app whose scopes the broker serves live, but no app is named by default, so an
   operation that raises a thirty-third pending intent still fails (chapter 5).
 - **Per-jurisdiction DO ids are not built.** `eu` and `us` name guarantees whose enforcement is
   not there yet, which is why provisioning gates them. `global` is what every scope is today.
@@ -269,9 +269,9 @@ edges.
 - **Cross-scope reads are a fold, not a join.** Fleet-wide questions cost a read per scope.
   Projections and per-tenant D1 are the current answers, and the many-scope fan-out cost of
   permission projection for a very large tenant is an explicit open question.
-- **The lake gateway is implemented but off until configured.** It is tenant-scoped and
-  envelope-only, staff can read any tenant and a team its own over a 31-day window, and it has
-  not been exercised against the real lake. No screen uses it yet. Payloads are sealed per
+- **The lake gateway answers only where the control plane holds its query token.** It is
+  tenant-scoped and envelope-only: staff can read any tenant and a team its own over a 31-day
+  window. No screen uses it yet. Payloads are sealed per
   subject on the way to the lake, but rows shipped before sealing hold theirs in the clear
   (chapter 13).
 - **Storage is measured but not priced, and quotas are not enforced.** Daily samples and

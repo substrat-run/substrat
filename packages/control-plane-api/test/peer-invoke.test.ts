@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { INERT_SCOPE_REASON, previewScopeSlug, ulid } from '@substrat-run/kernel';
 import {
   PEER_INVOKE_KIND,
+  platformOutcomeEvent,
   platformRequestId,
   platformActorId,
   principalId,
@@ -18,9 +19,11 @@ import {
 } from '@substrat-run/contracts';
 import {
   ENVIRONMENT_PEER_UNPAIRED,
+  MAX_PLATFORM_REQUEST_ATTEMPTS,
   drainScopePlatformRequests,
   peerInvokeHandler,
   type EnvironmentPeerCallOutcome,
+  type PlatformRequestHandler,
 } from '../src/platform-drain.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { VerticalClient } from '../src/vertical-client.js';
@@ -51,6 +54,14 @@ function intent(over: Partial<PlatformRequest> = {}): PlatformRequest {
   };
 }
 
+/** What the handler decided, without the event the settle writes: that has a case of its own. */
+const decided =
+  (handler: PlatformRequestHandler): PlatformRequestHandler =>
+  async (ctx, request) => {
+    const { event: _event, gaveUpEvent: _gaveUp, ...rest } = await handler(ctx, request);
+    return rest;
+  };
+
 describe('peerInvokeHandler (#1706)', () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -70,12 +81,13 @@ describe('peerInvokeHandler (#1706)', () => {
     },
   } as unknown as VerticalClient;
 
-  const handler = (over: { client?: VerticalClient | undefined } = {}) =>
+  const whole = (over: { client?: VerticalClient | undefined } = {}) =>
     peerInvokeHandler({
       host,
       actor: staff,
       resolveVerticalForScope: async () => ('client' in over ? over.client : client),
     });
+  const handler = (over: { client?: VerticalClient | undefined } = {}) => decided(whole(over));
 
   const ctx = { tenantId: t, scopeId: caller, vertical: 'acme/board-room' };
 
@@ -272,6 +284,59 @@ describe('peerInvokeHandler (#1706)', () => {
     }
   });
 
+  /** D-90: the caller's scope is told how the call ended, by an event its settle writes. */
+  describe('the settle announces the end of the call (D-90)', () => {
+    const answering = (status: number, code?: string) =>
+      ({
+        verticalInvoke: async () => {
+          throw new ControlPlaneError(status, 'the target said something private', undefined, code ? { body: JSON.stringify({ code }) } : {});
+        },
+      }) as unknown as VerticalClient;
+    /** One pass over one request. `refusesEvents`: the caller's deployment is older than the event. */
+    const settlesOf = async (over: { client?: VerticalClient }, attempts = 0, refusesEvents = false) => {
+      const request = intent({ attempts, payload: { vertical: 'acme/crm', operation: 'customer/list' } });
+      const settles: { status: string; event?: unknown }[] = [];
+      await drainScopePlatformRequests(
+        {
+          listPlatformRequests: async () => [request],
+          settlePlatformRequest: async (_t: unknown, _s: unknown, _id: string, o: { status: string; event?: unknown }) => {
+            settles.push(o);
+            if (refusesEvents && o.event) throw new ControlPlaneError(400, 'invalid body');
+          },
+        } as unknown as Pick<VerticalClient, 'listPlatformRequests' | 'settlePlatformRequest'>,
+        { ...ctx, scope: { kind: 'primary', forkedFrom: null }, lifecycle: { scope: 'active', tenant: 'active' } },
+        { [PEER_INVOKE_KIND]: whole(over) },
+      );
+      const ended = (type: string, rest: object) =>
+        platformOutcomeEvent.parse({
+          type,
+          entity: { entityType: 'platform-request', entityId: request.id },
+          payload: { request: request.id, vertical: 'acme/crm', operation: 'customer/list', attempts: attempts + 1, gaveUp: false, code: null, ...rest },
+        });
+      return { settles, ended };
+    };
+
+    it.each([
+      ['ran', { client }, 0, 'done', 'peer-call.done', {}],
+      ['was refused at the door', { client: answering(403, 'permission_denied') }, 0, 'failed', 'peer-call.refused', { code: 'permission_denied' }],
+      ['was given up on', { client: answering(503) }, MAX_PLATFORM_REQUEST_ATTEMPTS - 1, 'failed', 'peer-call.refused', { gaveUp: true }],
+    ] as const)('a call that %s', async (_how, over, attempts, status, type, rest) => {
+      const { settles, ended } = await settlesOf(over, attempts);
+      expect(settles).toEqual([expect.objectContaining({ status, event: ended(type, rest) })]);
+    });
+
+    it('a call still being tried announces nothing', async () => {
+      const { settles } = await settlesOf({ client: answering(503) });
+      expect(settles).toEqual([expect.objectContaining({ status: 'pending' })]);
+      expect(settles[0]).not.toHaveProperty('event');
+    });
+
+    it('an app built before the event is settled without it, so the call does not run again', async () => {
+      const { settles } = await settlesOf({ client }, 0, true);
+      expect(settles.map((o) => [o.status, o.event !== undefined])).toEqual([['done', true], ['done', false]]);
+    });
+  });
+
   it('refuses a malformed payload rather than guessing at it', async () => {
     await expect(handler()(ctx, intent({ payload: { operation: 'customer/list' } }))).rejects.toThrow();
   });
@@ -450,7 +515,7 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
   let dispatched: number;
 
   const handler = (wired = true) =>
-    peerInvokeHandler({
+    decided(peerInvokeHandler({
       host,
       actor: staff,
       resolveVerticalForScope: async () =>
@@ -458,7 +523,7 @@ describe("a named environment's queued peer call (D-83, #3530 step 5)", () => {
       ...(wired
         ? { placeEnvironmentCall: async (caller: PeerCaller, request: PeerCallRequest) => (placed.push({ caller, request }), answer()) }
         : {}),
-    });
+    }));
   const from = (s: ScopeId) => ({ tenantId: t, scopeId: s, vertical: DESK });
   const call = () => intent({ payload: { vertical: CRM, operation: 'customer/list', input: { q: 'a' } } });
 

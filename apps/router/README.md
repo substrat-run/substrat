@@ -75,6 +75,129 @@ Hostname *provisioning* — the custom-hostnames API, DNS validation, cert issua
 is not built yet, so `active` is set by hand. A wildcard under a domain we control is
 enough until it is.
 
+## Running on celld
+
+After `pnpm install` and `pnpm build` at the repository root, run
+`pnpm exec celld dev wrangler.celld.jsonc` from `apps/router` with celld on PATH.
+This puts esbuild on PATH too. The default listener is `http://127.0.0.1:9876`.
+
+The `substrat-region` fleet serves the router and an `AppSupervisor` Durable Object
+per team and app. It starts with empty KV and no directory fallback. An unpublished
+hostname returns 404. Local KV and facet SQLite data persist under `.celld/`.
+Rate counters live in memory and reset on eviction.
+
+### Managed regional directory
+
+Set `REGION_ID` to the registered fleet ID and provide `REGION_PLATFORM_SECRET`
+through the environment (a local `.dev.vars` for development). Use a distinct
+random secret of at least 32 characters per region. Its counterpart in the
+control plane is entered once in Fleet → Regions or supplied by a legacy binding.
+Route `control.<base-domain>` to this router. A partial configuration fails closed.
+
+The control plane pushes a complete encrypted snapshot every three minutes to
+`PUT /internal/region-directory`. The celld-only `DirectoryPublisher` serializes
+replacement of a single regional KV value. An older or duplicate snapshot
+cannot replace a newer one. The router reads this local snapshot on each
+request, bypasses the Cloudflare route cache and ignores manual entries.
+A missing or 45-minute-old snapshot serves no apps. The encrypted publication
+limit is 1 MiB per region. Larger fleets need a different publication strategy.
+
+An entry combines the resolved hostname policy and the scope's running version
+ID. That ID is the immutable release key alongside the app slug in `RELEASES`.
+The tenant ID is the stable team key. Publication does not install code or
+transfer existing SQLite data. Configure a fresh fleet with the release modules
+in place before enabling traffic.
+
+### Build a regional deployment
+
+A celld fleet has one active worker. Build all required `AppFacet` modules,
+including versions still referenced during rollout. For auth-server and
+Meridian, run `node scripts/build-region-apps.mjs` after the workspace build.
+Place a plan like this in `.celld/plan.json` relative to `apps/router`.
+
+```json
+{
+  "regionId": "eu-west",
+  "previous": null,
+  "releases": [
+    { "app": "auth-server", "release": "issuer-version-id", "path": "releases/auth-server.txt" },
+    { "app": "meridian", "release": "app-version-id", "path": "releases/meridian.txt" }
+  ]
+}
+```
+
+Use the directory's actual vertical slugs and running version IDs. Set
+`previous` to the 16-character version in the fleet pointer, or `null` only
+for the initial deployment. Paths are relative to the plan. On the trusted
+build machine, run the following with a dedicated Ed25519 private key in PEM
+format outside the workspace.
+
+```sh
+node scripts/build-region-deploy.mjs .celld/plan.json "$SIGNING_KEY_PATH" .celld/fleet.json
+```
+
+The output contains the router, releases and signed manifest. Treat it as
+private code. Upload it through the [staff console](../control-plane/README.md#deploy-a-signed-regional-build).
+The 20 MiB limit applies to the complete JSON file. Signed fleets load only
+embedded releases and never fall back to manual release KV. Building and
+publishing do not change placement, provision app data or switch DNS.
+
+### Manual local directory
+
+Leave both settings unset. Publish these entries in order, using compact JSON arrays for the composite keys.
+
+1. In `RELEASES`, store one bundled ES module as text at `["todo","r1"]` (app slug,
+   immutable release ID). It must export a Durable Object class named `AppFacet`
+   with a `fetch(request)` method. Never replace code under the same release ID.
+2. In `ROUTES`, set `install/["<tenant>","todo","<scope>"]` to
+   `{"team":"demo","deploymentRef":"<deployment-ref>","release":"r1"}`. Update
+   this same key when the scope changes refs. Keep the team stable across upgrades.
+3. In `ROUTES`, publish the usual `RouteEntry` at `routeKvKey(hostname)` with that
+   tenant, slug and dispatch ref. A serving route also needs its serving policy.
+
+The router strips client assertions and sends the resolved identity directly to
+the private supervisor. No shared router secret reaches the facet. The loader
+caches code per team, app, tenant and release with an empty environment and
+`globalOutbound: null`. Each tenant and scope has its own SQLite facet. Changing
+the installation's release restarts its facet on the next request while retaining
+the database. A switch during a call returns 503 so the caller can retry.
+
+### Auth-server and Meridian releases
+
+From `apps/router`, run `node scripts/build-region-apps.mjs` after the workspace
+build. Publish the contents of `.celld/releases/auth-server.txt` and
+`.celld/releases/meridian.txt` as release KV values using the corresponding app
+slugs and a fresh release ID. Only the region issuer build selects Better Auth's
+portable scrypt implementation (#4648).
+
+Each installed issuer runs the existing auth-server routes with its own
+`AuthServerDO` and signing secret. Meridian runs its generated HTTP entry with
+its scope and identity directory in the same installation's SQLite facet.
+It needs provisioned scope data and sign-in configuration. Publishing a bundle
+does not provision an installation or supply a sweeper.
+
+For managed fleets, publish the active primary hostnames of both installations
+in the same tenant before configuring sign-in. Use the existing dashboard
+configuration flow to deliver `substrat:auth` to Meridian and
+`substrat:resources:<scope-id>` to auth-server. The control plane sends
+`POST /internal/configure` to the regional control host with a separate
+encryption key derived from the region platform secret. The router accepts
+messages for 30 seconds, matches the tenant, app and scope against its local
+directory and rejects replayed or older deliveries per scope. Retry a conflict
+through the dashboard with a fresh delivery of the current settings.
+
+Meridian's regional build can reach only its tenant's published auth-server
+through a private binding for discovery, token exchange, user info and JWKS.
+Browser navigation uses the public HTTPS hostnames. General outbound access
+remains disabled and neither facet receives the region platform secret.
+
+For a local check, run `node scripts/build-region-apps.mjs --smoke`, then
+`pnpm exec celld dev .celld/smoke`. In another terminal run
+`curl -fsS -X POST http://127.0.0.1:9876/smoke`. This separate test entry loads
+both bundles into disposable local KV, sets up and signs in to one issuer,
+checks that a second team still needs setup, and checks Meridian's refusal
+when sign-in is unconfigured. Never deploy the smoke entry.
+
 ## Adding a vertical
 
 One service binding in `wrangler.jsonc`, named `VERTICAL_<SLUG>` with dashes as

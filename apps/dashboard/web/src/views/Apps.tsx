@@ -63,6 +63,7 @@ export function Apps({
   onRetryVerticals,
   onOpenVertical,
   fromCode,
+  approvals,
 }: {
   teamId: string;
   apps: AppRow[];
@@ -84,6 +85,8 @@ export function Apps({
   onOpenVertical?: (slug: string) => void;
   /** The add-from-code section (repo import, CLI push), drawn at the foot of the list. */
   fromCode?: ReactNode;
+  /** Plugins built in the studio that wait for the team's owner (D-94), drawn above the list. */
+  approvals?: ReactNode;
 }) {
   const [mode, setMode] = useState<Mode>('health');
   const [q, setQ] = useState('');
@@ -137,6 +140,7 @@ export function Apps({
           <div style={{ flex: 1 }} />
           <span className="apps-create"><Button icon={<Ic name="plus" />} onClick={onCreate}><span className="apps-create-label">Create App</span></Button></span>
         </div>
+        {approvals}
         {ownSection}
         {fromCode}
       </Page>
@@ -150,6 +154,8 @@ export function Apps({
         <div style={{ flex: 1 }} />
         <span className="apps-create"><Button icon={<Ic name="plus" />} onClick={onCreate}><span className="apps-create-label">Create App</span></Button></span>
       </div>
+
+      {approvals}
 
       <div className="apps-toolbar" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <Input placeholder="Search apps…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 260 }} />

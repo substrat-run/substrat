@@ -1,5 +1,5 @@
 ---
-status: building
+status: built
 layer: plan
 description: An app defines its own connector, ships it with substrat push, and the platform runs it in the app's worker.
 ---
@@ -15,11 +15,14 @@ description: An app defines its own connector, ships it with substrat push, and 
 > [target-architecture.md](../target-architecture.md) and only there. A marker below stands at each
 > place this document describes something the target replaces.
 
-**Status:** building. **Decision:** [D-64](../decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md)
+**Status:** built, for the private and the package tier. **Decision:** [D-64](../decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md)
 (ratified 2026-11-23). **Extends:** [connections.md](./connections.md) §4 (the connector interface) and §4.2
-(where it runs). **Leaves for later:** the listed tier of [§8](#8-publishing--the-marketplace-tiers).
+(where it runs). **Leaves for later:** the listed tier of [§8](#8-publishing--the-marketplace-tiers), built when an app
+asks for it (owner decision 2026-12-11).
 
 ## 1. Problem
+
+This section describes the platform as it was before D-64.
 
 Every connector is a first-party package registered in `CONNECTORS`
 (`apps/control-plane/src/connectors.ts`), mirrored by the dashboard's `PROVIDERS` catalog, and held to
@@ -213,7 +216,7 @@ scope, dispatched to that scope's own deployment**, and the platform — which k
 makes those calls. The connector gets simpler for it: it says how to read and how to land, and keeps
 no binding bookkeeping.
 
-**A whole connection in one call (#3376), switched.** A per-scope call reads the provider once per
+**A whole connection in one call (#3376).** A per-scope call reads the provider once per
 bound scope, so a connection bound to five scopes spends five reads of one account's rate limit on
 every tick. A connector may also define `sweepConnection(ctx)`: one call with every binding
 (`sweep-connection`, connection-level, sent to the app's serving deployment), which reads the
@@ -227,11 +230,14 @@ runs ahead of its scope, and a scope that fails is read again without holding th
 scope the call did not carry is refused. One whole-connection sweep of a connection runs at a time
 (the lease `vc:sweep:-`).
 
-It is used only where each connection is swept from its own alarm (`CONNECTOR_SWEEP_OWNER=connection`,
-off by default, [scheduler.md §3.2.2](scheduler.md)), and only when the serving version declares
-`sweepsConnection`. Otherwise, and for a connection with more than 100 bindings, the platform makes
-one `sweep` call per binding as above, which is why `defineConnectors` refuses a `sweepConnection`
-without a `sweep`.
+It is used whenever the serving version declares `sweepsConnection`, whether the scheduled pass or
+the connection's own alarm ([scheduler.md §3.2.2](scheduler.md)) runs the sweep. The call carries
+only the bindings of scopes on the serving script. A scope on another one, such as an install on an
+earlier major (K-65), runs other code, so it gets its own `sweep` call in its own deployment, and so
+does every binding of a connector without the role, of a connection with more than 100 bindings, of
+one a named environment owns (D-83: it serves that one scope, whose version is not the serving one),
+and a poll of one scope asked for between sweeps. That is why `defineConnectors` refuses a
+`sweepConnection` without a `sweep`.
 
 Bindings come from the same two doors a platform connector's do: the landing pass, from a
 module's declared `connections` (#2316), and the staff binding door
@@ -270,7 +276,7 @@ One request/response, `connectorCallRequest` → `connectorCallResponse` in `@su
 
 | role | path | sent to | carries | answers |
 |---|---|---|---|---|
-| `probe-candidate` | `/internal/connector-probe` | the app's serving deployment | the candidate secret | `connectionProbe` |
+| `probe-candidate` | `/internal/connector-probe` | the app's serving deployment | what the tenant typed, without the fields the version declares `injectAs` for | `connectionProbe` |
 | `probe` | `/internal/connector-probe` | the app's serving deployment | connection, connection state | `connectionProbe` |
 | `bind` | `/internal/connector-call` | the scope's deployment | connection, scope, raw options | normalised options |
 | `sweep` | `/internal/connector-call` | the scope's deployment | connection, binding, scope state | `{ landed, more }` |
@@ -382,8 +388,8 @@ and what the consumer's permission diff shows for writes that arrive from anothe
 - **Mail senders** (#2098) and **certificates.**
 - **Standing-grant healing** (`reconcileConnectionGrants`). A namespaced connection carries its
   grants from the door that created it; healing them is a follow-up.
-- **Porting the platform connectors** onto `ConnectionContext`. They keep `HostAdmin` until a
-  separate change moves them.
+- **Porting the platform connectors** onto `ConnectionContext`. Done since, by separate changes
+  (#3377, D-73): none is handed a `HostAdmin`.
 - **Self-host in-process running.** The proxy takes its transport as a parameter, and the node suites
   run it in-process. A local dev run does too (`devConnectorPlatform`, #3379), with
   `localConnectorCalls` as the transport; wiring it into a self-hosted deployment's sweep is a

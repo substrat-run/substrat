@@ -167,12 +167,7 @@ describe.each([
         ),
       };
     };
-    // The envelope minimum (K-67) is an env read, which the two SDKs hand the verifier alike, so its
-    // worker boots under the runtime's own SDK alone: one Python boot fewer per run.
-    const workers = [
-      worker('store', withPythonStoreEntry(release, options)),
-      ...(vendored ? [] : [worker('minimum', withPythonStoreEntry(release, { ...options, envelopeMin: 2 }))]),
-    ];
+    const workers = [worker('store', withPythonStoreEntry(release, options))];
     persist = mkdtempSync(join(tmpdir(), 'store-fence-python-'));
     start = () => new Miniflare({ workers, durableObjectsPersist: persist });
     mf = start();
@@ -193,13 +188,13 @@ describe.each([
     const body = JSON.stringify({ operation, objectName: name, ...(input === undefined ? {} : { input }) });
     const issued = await issueScopeStoreEnvelope({
       privateKey: aud === 'platform' ? platform.privateKey : caller.privateKey, aud, script: SCRIPT, name, op: operation, body,
-      ...(actor === undefined ? {} : { v: 2 as const, actor }),
+      actor: actor ?? (aud === 'platform' ? 'platform' : 'app'),
     });
     return { body, headers: { 'content-type': 'application/json', 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature } };
   }
-  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }, to?: 'minimum') {
+  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }) {
     const init = { method: 'POST', headers: call.headers, body: call.body };
-    const response = to ? await (await mf.getWorker(to)).fetch('http://store/invoke', init) : await mf.dispatchFetch('http://store/invoke', init);
+    const response = await mf.dispatchFetch('http://store/invoke', init);
     const text = await response.text();
     return { status: response.status, text };
   }
@@ -241,7 +236,7 @@ describe.each([
     expect(await alarms(fenced)).toBe(0);
   });
 
-  it('hands the driver the signed actor of a version 2 call, and none for version 1 or from the caller', { timeout: TIMEOUT_MS }, async () => {
+  it('hands the driver the signed actor, and never one the caller sent', { timeout: TIMEOUT_MS }, async () => {
     const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
     const name = newObject();
     const plain = await signedCall(name, 'actor');
@@ -249,12 +244,11 @@ describe.each([
     expect([
       result(await deliver(await signedCall(name, 'actor', 'caller', 'app'))),
       result(await deliver(await signedCall(name, 'actor', 'caller', person))),
-      result(await ask(name, 'actor')),
       result(await deliver(smuggled)),
-    ]).toEqual(['app', person, null, null]);
+    ]).toEqual(['app', person, 'app']);
   });
 
-  it('lets a driver tie a session to the actor on first use, and refuse another actor or none on it (K-67)', { timeout: TIMEOUT_MS }, async () => {
+  it('lets a driver tie a session to the actor on first use, and refuse another actor on it (K-67)', { timeout: TIMEOUT_MS }, async () => {
     const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}` as const;
     const other = `person:3q2-7wAAAAA:${'6e'.repeat(32)}` as const;
     const name = newObject();
@@ -268,22 +262,13 @@ describe.each([
       await session('k67-person', person),
       await session('k67-person', other),
       await session('k67-person', 'app'),
-      await session('k67-person'),
-      await session('k67-v1'),
-      await session('k67-v1', 'app'),
-      await session('k67-v1', person),
-    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', '403 session.other_actor', 'admit', 'bind', '403 session.other_actor']);
+      await session('k67-app', 'app'),
+      await session('k67-app', person),
+    ]).toEqual(['bind', 'admit', '403 session.other_actor', '403 session.other_actor', 'bind', '403 session.other_actor']);
     // A platform erasure naming the person's actor drops the session bound to it, and no other (K-67).
     const erased = await deliver(await signedCall(name, 'substrat.erase', 'platform', undefined, { subjectId: 'subject-1', actors: [person] }));
     expect((result(erased) as { erased: number }).erased).toBe(1);
-    expect([await session('k67-person', other), await session('k67-v1', other)]).toEqual(['bind', '403 session.other_actor']);
-  });
-
-  it.skipIf(vendored)('with the envelope minimum bound, refuses a validly signed version 1 call and admits version 2 (K-67)', { timeout: TIMEOUT_MS }, async () => {
-    const name = newObject();
-    expect(await deliver(await signedCall(name, 'increment'), 'minimum')).toEqual({ status: 401, text: 'unauthorized: version' });
-    expect(await deliver(await signedCall(name, 'substrat.size', 'platform'), 'minimum')).toEqual({ status: 401, text: 'unauthorized: version' });
-    expect(result(await deliver(await signedCall(name, 'increment', 'caller', 'app'), 'minimum'))).toBe(1);
+    expect([await session('k67-person', other), await session('k67-app', other)]).toEqual(['bind', '403 session.other_actor']);
   });
 
   // Last in this block: it restarts the runtime the others share.

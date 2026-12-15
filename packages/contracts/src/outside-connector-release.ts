@@ -119,8 +119,8 @@ export type OutsideConnectorReleaseUpload = z.infer<typeof outsideConnectorRelea
 
 /**
  * The isolation review an approval records (RFC §2): each condition, whether it is met and the
- * evidence. A condition recorded unmet is visible on the release; whether it blocks activation is the
- * RFC's open question Q3, and nothing activates a release yet.
+ * evidence. A condition recorded unmet is visible on the release and blocks its activation (Q3, owner
+ * decision 2026-12-08): the platform refuses every use of the release while its live approval has one.
  */
 export const OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS = ['egressLimitedToDeclaredHosts', 'credentialBehindRelay', 'resourceLimitsEnforced'] as const;
 export type OutsideConnectorIsolationCondition = (typeof OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS)[number];

@@ -8,7 +8,6 @@ import {
   r2BucketUrl,
   scopeDoName,
   storesForScope,
-  workerServiceUrl,
   type PlatformRuntime,
 } from '../src/lib/cf-links';
 
@@ -28,8 +27,8 @@ const RUNTIME: PlatformRuntime = {
 
 describe('cf-links', () => {
   it('builds account-scoped links for every resource kind', () => {
-    // Shapes verified against the dashboard 2026-08-07 (a real account's D1, R2, WfP script,
-    // Worker and DO namespace URLs). This test is where a dashboard reshuffle gets caught.
+    // Shapes verified against the dashboard 2026-08-07 (a real account's D1, R2, WfP script
+    // and DO namespace URLs). This test is where a dashboard reshuffle gets caught.
     expect(dispatchScriptUrl(RUNTIME, 'crm-serving')).toBe(
       'https://dash.cloudflare.com/acct-123/workers-for-platforms/namespaces/substrat-verticals/scripts/crm-serving',
     );
@@ -41,9 +40,6 @@ describe('cf-links', () => {
     );
     expect(r2BucketUrl(RUNTIME, 'tenant-files')).toBe(
       'https://dash.cloudflare.com/acct-123/r2/default/buckets/tenant-files',
-    );
-    expect(workerServiceUrl(RUNTIME, 'substrat-control-plane')).toBe(
-      'https://dash.cloudflare.com/acct-123/workers/services/view/substrat-control-plane/production',
     );
     expect(durableObjectsUrl(RUNTIME)).toBe(
       'https://dash.cloudflare.com/acct-123/workers/durable-objects',

@@ -107,6 +107,19 @@ describe('platformCallScope: the tenant and scope a call names itself', () => {
     expect(platformCallScope(at(URL_), new ArrayBuffer(0))).toBeNull();
   });
 
+  it('the scope a client is resolved for completes what a call leaves out, and nothing it names', () => {
+    const on = { tenantId: T, id: S };
+    const other = '01JZ0000000000000000SCP002';
+    const named = (value: unknown, query = '') => platformCallScope(at(`${URL_}${query}`), value === undefined ? undefined : body(value), on);
+    expect(named({ scopeId: other })).toEqual({ tenantId: T, scopeId: other });
+    expect(named({ tenantId: T, limit: 5 })).toEqual({ tenantId: T, scopeId: S });
+    expect(named({ sourceScopeId: other })).toEqual({ tenantId: T, scopeId: S });
+    expect(named(undefined, `?scopeId=${other}`)).toEqual({ tenantId: T, scopeId: other });
+    expect(named({ tenantId: X, scopeId: Y })).toEqual({ tenantId: X, scopeId: Y });
+    // Another tenant's call is not this client's to complete, and an id that is not one is not replaced.
+    for (const value of [{ tenantId: X }, { tenantId: 7 }, { scopeId: null }, { scopeId: 'short' }]) expect(named(value), JSON.stringify(value)).toBeNull();
+  });
+
   it('a body of bytes (multipart, an octet stream) is not read for a scope; its query still is', () => {
     const json = body({ tenantId: T, scopeId: S });
     expect(platformCallScope(at(URL_, 'multipart/form-data; boundary=x'), json)).toBeNull();
@@ -306,6 +319,70 @@ describe('on: every call a client makes carries a call envelope beside the legac
 const STREAM = WIRE_STREAM_CALLS[0]!;
 const streamMeta = (size = 1) => encodeURIComponent(JSON.stringify({ tenantId: T, scopeId: S, size }));
 const streamOf = () => new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new Uint8Array([1])), c.close()) });
+
+describe('every call a client makes, resolved for a scope', () => {
+  const both = { tenantId: T, scopeId: S };
+  const lineage = { kind: 'preview', forkedFrom: S };
+  const at = '2026-12-11T00:00:00.000Z';
+  const each = (args: unknown[], ...names: string[]) => Object.fromEntries(names.map((name) => [name, args]));
+  /** Arguments for each method of the client that calls a deployment: enough for it to send its request. */
+  const CALLS: Record<string, unknown[]> = {
+    ...each([both], 'provisionInstance', 'configureInstance', 'readPreviewConfig', 'seedWorld', 'personas', 'reconcileInstance',
+      'mintOwnerClaim', 'inviteMember', 'changeMemberRole', 'removeMember', 'transferOwner', 'connectorInvoke', 'connectorOpenAttachment',
+      'connectorOpenAttachmentStream', 'connectorGrants', 'roleState', 'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
+      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'deleteScope', 'erasePerson', 'personLogins',
+      'answerPlatformContract', 'sweepOrphanAttachments', 'verticalInvoke', 'exportedEvents', 'importState', 'importEvents', 'importCursorMove'),
+    ...each([T, S], 'ownerSeat', 'listMembers', 'listPlatformRequests', 'issuerDeliveryMode', 'listPlatformRequestHistory', 'routeDueDeliveries'),
+    ...each([T, S, X, 'x'], 'getPendingPlatformRequest', 'retryPlatformRequest', 'retryExecutorDelivery'),
+    ...each([{ scopeId: S }], 'connectorGrant', 'connectorRevoke', 'setLifecycle', 'systemSwitch', 'switchFence', 'systemGrantsStatus',
+      'peerGrantsStatus', 'peerSwitch', 'wipeCarriedCopy', 'releaseKeptCopy', 'discardKeptCopy'),
+    ...each([S, { table: 't' }], 'listScopeTables', 'readScopeTable', 'readTombstoneTable', 'queryScope', 'listDenials', 'summarizeDenials',
+      'listCapabilities', 'exportScope', 'exportScopeStamped', 'estimateScopeCopy', 'loadMarker', 'keptCopy', 'eventCause',
+      'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow', 'operationSeries', 'entityHistory', 'appliedMigrations', 'databaseSize',
+      'attachmentSize', 'scopeObjectIds', 'migrationBookmarks'),
+    ...each([S, X], 'redactSubject', 'readSubject', 'discardStagedScope', 'endScopeCapture', 'rewindScope'),
+    ...each([S, X, 0, []], 'stageScopePage', 'stageScopeChanges'),
+    ...each([S, lineage], 'markCopy', 'clearCopyMark'),
+    ...each([T, {}, false], 'brokerDeadLetters', 'brokerQueue', 'deliveryComparison'),
+    revokeCapability: [{ scopeId: S, capabilityId: X, actor: Y }],
+    connectorUploadAttachment: [{ ...both, connectionId: X, filename: 'a.txt', contentType: 'text/plain', body: new Uint8Array([1]) }],
+    facetEvents: [S, { groupBy: { kind: 'type' } }],
+    listPlatformRequestPage: [T, S, null],
+    settlePlatformRequest: [T, S, X, { status: 'done' }],
+    moveBrokerQueue: [T, { verb: 'resume', target: {} }],
+    moveBrokerDeadLetter: [T, 'resend', {}],
+    snapshotScope: [{ tenantId: T, sourceScopeId: S, newScopeId: Y }],
+    restoreScope: [T, S, []],
+    exportScopePage: [S, null],
+    exportScopeChanges: [S, X, 0],
+    undrainedEvents: [S, 5],
+    markEventsDrained: [S, [X], at],
+    pruneDrainedEvents: [S, at, 5],
+    redrainEvents: [S, at],
+  };
+  /** The methods that send nothing of their own: each is reached through the ones above. */
+  const HELPERS = ['seededAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
+    'attachmentReadUrl', 'previewClientCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
+    'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalResponse'];
+
+  it('names its tenant and its scope in its envelope, a new method included: one left out of the table is red', async () => {
+    const methods = Object.getOwnPropertyNames(VerticalClient.prototype).filter((name) => name !== 'constructor' && !HELPERS.includes(name));
+    expect(Object.keys(CALLS).sort()).toEqual(methods.sort());
+    for (const name of methods) {
+      const r = recorder();
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {} }, AUD, r.fetch, { tenantId: T, id: S });
+      const attachmentStream = { sha256: (() => ({ update() {}, digest: () => '' })) as never };
+      const client = new VerticalClient({ fetch, platformSecret: SECRET, attachmentStream }) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      // The recorder's `{}` is not every method's answer; what it sent is the subject.
+      const failed = await client[name]!(...CALLS[name]!).then(() => '', String);
+      expect(r.sent.length, `${name} sent nothing: ${failed}`).toBeGreaterThan(0);
+      for (const request of r.sent) {
+        const { tenantId: t, scopeId: s } = claimsOf(request);
+        expect({ t, s }, `${name}: ${request.method} ${new URL(request.url).pathname}`).toEqual({ t: T, s: S });
+      }
+    }
+  });
+});
 
 describe('a streamed call (#2498): signed with a stream marker, its body never read by the signer (RFC §3.6, Q5)', () => {
   /** A sized stream that records whether anything has read it. */
@@ -546,7 +623,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
   });
 
   /** A deployment behind the verifier; its `/internal/*` gate is the legacy one. */
-  function deployment(env: Env, nonceCache?: (env: Env, scopeId: string) => { claim: () => boolean }) {
+  function deployment(env: Env, nonceCache?: (env: Env, scopeId: string) => { claim: () => boolean | Promise<boolean> }, claimTimeoutMs?: number) {
     const lines: WireVerificationLine[] = [];
     const handed: Request[] = [];
     const gate = withWireGate<Env>(
@@ -563,6 +640,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         platformSecret: (e) => e['CALL_SECRET'],
         log: (line) => lines.push(JSON.parse(line) as WireVerificationLine),
         ...(nonceCache ? { nonceCache } : {}),
+        ...(claimTimeoutMs !== undefined ? { claimTimeoutMs } : {}),
       },
     );
     const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => gate.fetch!(new Request(input, init), env, {})) as typeof globalThis.fetch;
@@ -660,6 +738,51 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     } as never);
     expect(ack).toMatchObject({ tenantId: T, scopeId: S });
     expect(noStore.lines).toEqual([expect.objectContaining({ outcome: 'fault', fault: 'no-nonce-store', legacy: 'valid' })]);
+  });
+
+  it.each([
+    ['a connection grant, which names only its scope', (c: VerticalClient) => c.connectorGrant({ connectionId: X as never, scopeId: S, permission: 'a:b' as never })],
+    ['a copy’s stage, which names only its scope', (c: VerticalClient) => c.stageScopePage(S, 'stage-1', 0, [])],
+    ['a snapshot, which names its source and its copy', (c: VerticalClient) => c.snapshotScope({ tenantId: T, sourceScopeId: S, newScopeId: Y as never })],
+    ['a broker’s queue, which names only its tenant', (c: VerticalClient) => c.brokerQueue(T, {} as never, false)],
+  ])('%s: admitted on its envelope alone, its nonce spent in the scope its client is resolved for', async (_, call) => {
+    const claimed: string[] = [];
+    const d = deployment(deploymentEnv('dual'), (_e, scope) => ({ claim: () => (claimed.push(scope), true) }));
+    const send = platformSignedFetch({ sign: 'on', key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S });
+    await call(new VerticalClient({ fetch: send, platformSecret: 'withdrawn' }));
+    expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted', legacy: 'invalid', tenantId: T, scopeId: S })]);
+    expect(claimed).toEqual([S]);
+    // Its twin: a client resolved for no scope leaves the call with nowhere to spend its nonce.
+    const twin = deployment(deploymentEnv('dual'), () => ({ claim: () => true }));
+    await call(new VerticalClient({ fetch: signed(twin.fetch), platformSecret: 'withdrawn' })).catch(() => undefined);
+    expect(twin.lines).toEqual([expect.objectContaining({ outcome: 'fault', fault: 'unscoped', legacy: 'invalid' })]);
+  });
+
+  it('a nonce store that throws once, or a cold object’s that is past its limit once, costs one resend and the vertical runs once; one that keeps failing is asked twice and answered 503', async () => {
+    const reap = async (claims: (() => boolean | Promise<boolean>)[]) => {
+      const nonces: string[] = [];
+      const signs: unknown[] = [];
+      const d = deployment(deploymentEnv('signed-only'), () => ({ claim: () => claims.shift()!() }), 20);
+      const send = (async (input: RequestInfo | URL) => (nonces.push(claimsOf(input as Request).nonce), d.fetch(input))) as typeof globalThis.fetch;
+      const client = new VerticalClient({ fetch: signed(send, active.privateKey, (l) => signs.push(JSON.parse(l))), platformSecret: SECRET });
+      const status = await client.deleteScope({ tenantId: T, scopeId: S }).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { status, handed: d.handed.length, outcomes: d.lines.map((l) => l.fault ?? l.outcome), nonces: new Set(nonces).size, resent: signs.map((l) => (l as { resent?: true }).resent ?? false) };
+    };
+    const down = () => {
+      throw new Error('no such table');
+    };
+    const cold = () => new Promise<boolean>(() => {});
+    const servedOnce = { status: 200, handed: 1, outcomes: ['nonce-store', 'signed-accepted'], nonces: 2, resent: [false, true] };
+    expect(await reap([down, () => true])).toEqual(servedOnce);
+    expect(await reap([cold, () => true])).toEqual(servedOnce);
+    expect(await reap([down, down])).toEqual({ status: 503, handed: 0, outcomes: ['nonce-store', 'nonce-store'], nonces: 2, resent: [false, true] });
+  });
+
+  it('a 503 of the vertical’s own is its answer, never resent', async () => {
+    let calls = 0;
+    const send = (async () => (calls++, Response.json({ detail: 'busy' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }))) as unknown as typeof globalThis.fetch;
+    await expect(new VerticalClient({ fetch: signed(send), platformSecret: SECRET }).deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
+    expect(calls).toBe(1);
   });
 
   it('signed-only: a signed read is served on its envelope alone; unsigned, it is refused and never reaches the vertical', async () => {

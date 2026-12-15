@@ -115,6 +115,11 @@ export function processContractSuite(
       (await host.admin.readUndrainedEvents(staff, t, s, 500)).filter(
         (e) => e.entity.entityType === 'job-run' && e.entity.entityId === runId,
       );
+    /** D-92: who renamed or restored a document, and the trace each write carries. */
+    const writesOf = async (s: ScopeId) =>
+      (await host.admin.readUndrainedEvents(staff, t, s, 500))
+        .filter((e) => e.type === 'pdoc.renamed')
+        .map((e) => [e.actor, e.traceId ?? null]);
     const kindOf = (e: { payload?: unknown }) => (e.payload as { kind?: string } | null | undefined)?.kind;
     const ledger = async (s: ScopeId, runId: string) =>
       ((await call(s, other, 'proc/ledger', { runId })) as { steps: { step: string; result: string | null }[] }).steps;
@@ -290,6 +295,50 @@ export function processContractSuite(
       // Done: the hold is gone with the run.
       await call(s, other, 'proc/rename-doc', { docId: 'd1', title: 'C' });
       expect(await title(s)).toBe('C');
+    });
+
+    it('tells the call which process it started once it commits, and its retry the same one, and lets the starter or a start-key holder follow it (D-90)', async () => {
+      const s = await newScope();
+      const startCall = async () => {
+        const heard: { job: string; runId: string }[] = [];
+        const answer = (await (await host.getScope(starter, t, s)).invoke(
+          'proc/start',
+          { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' },
+          { idempotencyKey: 'wait-1', onProcessStarted: (started) => heard.push(started) },
+        )) as JobStarted;
+        return { answer, heard };
+      };
+      const { answer: run, heard } = await startCall();
+      expect(heard).toEqual([{ job: 'proc-rename', runId: run.runId }]);
+      // A retry under the key is answered from the recording, and follows the run the call started.
+      expect((await startCall()).heard).toEqual(heard);
+      expect(await host.jobRuns(t, s)).toHaveLength(1);
+      const status = async (as: PrincipalId, runId = run.runId) => (await host.getScope(as, t, s)).runStatus!(runId);
+      expect(await status(starter)).toEqual({ id: run.runId, job: 'proc-rename', status: 'running', startedAt: expect.any(String), endedAt: null });
+      // The start key on the held document reads it too; a writer without it, and a run that is not
+      // there, read the same nothing.
+      expect(await status(outsider)).toMatchObject({ status: 'running' });
+      expect(await status(other)).toBeNull();
+      expect(await status(starter, ulid())).toBeNull();
+
+      expect(await host.runDueJobs(t, s)).toMatchObject({ completed: 1 });
+      expect(await status(starter)).toMatchObject({ status: 'done', endedAt: expect.any(String) });
+    });
+
+    it('tells the call, and its retry, nothing of a start its sub-transaction rolled back (D-90)', async () => {
+      const s = await newScope();
+      const startCall = async () => {
+        const heard: { job: string; runId: string }[] = [];
+        const answer = (await (await host.getScope(starter, t, s)).invoke(
+          'proc/start',
+          { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B', retried: true },
+          { idempotencyKey: 'wait-2', onProcessStarted: (started) => heard.push(started) },
+        )) as JobStarted;
+        return { answer, heard };
+      };
+      const { answer, heard } = await startCall();
+      expect(heard).toEqual([{ job: 'proc-rename', runId: answer.runId }]);
+      expect((await startCall()).heard).toEqual(heard);
     });
 
     it('holds the entities its declaration names beside the addressed one, admits what the lifecycle admits while it waits, and does not go on over what that changed', async () => {
@@ -484,6 +533,8 @@ export function processContractSuite(
       const events = await runEvents(s, runId);
       expect(events.map((e) => e.type)).toEqual(['job.step-recorded', 'job.step-recorded', 'job.step-recorded', 'job.run-ended']);
       expect(events.map((e) => e.traceId)).toEqual([trace, trace, trace, trace]);
+      // D-92: what the steps themselves wrote carries it too, through the starter's door and the approver's.
+      expect(await writesOf(s)).toEqual([[starter, trace], [signer, trace]]);
       const step = (name: string) => events.find((e) => (e.payload as { step?: string }).step === name);
       // The answer is the approver's, in the envelope as well as the payload.
       expect(step(':approval:sign')).toMatchObject({
@@ -552,12 +603,27 @@ export function processContractSuite(
         subjectId: starter,
         payload: { kind: 'compensation', of: 'draft', operation: 'proc/restore-doc', as: `system:${PROCESS_MODULE_ID}`, onBehalfOf: starter },
       });
-      // A start that carried no trace claims none.
+      // A start that carried no trace claims none, for the run's records and for what it wrote.
       expect(events.every((e) => (e.traceId ?? null) === null)).toBe(true);
+      expect(await writesOf(s)).toEqual([[starter, null], [{ system: PROCESS_MODULE_ID }, null]]);
 
       await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(starter));
       expect((await runEvents(s, runId)).filter((e) => String(e.subjectId) === starter).map((e) => e.payload ?? null)).toEqual([null, null]);
       expect((await ledger(s, runId)).find((r) => r.step === ':compensated:draft')?.result).toContain('_substratRedacted');
+    });
+
+    it('undoes a step under the trace of the call that started the process (D-92)', async () => {
+      const s = await newScope();
+      const trace = '9c1185a5c5e9fc54612808977ee8f548';
+      await (await host.getScope(starter, t, s)).invoke(
+        'proc/start',
+        { job: 'proc-signed', instance: 'i1', docId: 'd1', title: 'B' },
+        { invocationId: ulid(), traceId: trace },
+      );
+      await host.runDueJobs(t, s);
+      await answer(s, signer, false);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ failed: 1 });
+      expect(await writesOf(s)).toEqual([[starter, trace], [{ system: PROCESS_MODULE_ID }, trace]]);
     });
 
     it('records a step with an empty name, and its compensation, like any other (§6 row 30)', async () => {

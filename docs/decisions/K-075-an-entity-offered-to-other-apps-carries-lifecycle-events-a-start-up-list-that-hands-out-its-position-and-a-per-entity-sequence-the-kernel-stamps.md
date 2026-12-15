@@ -17,6 +17,15 @@ tracking: ["#4168"]
 > [target-architecture.md](../target-architecture.md) §3, and only there.
 >
 > **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
+>
+> **Owner amendment 2026-12-11.** With each event the platform sends the number of the previous event
+> that receiver was due. A receiver that subscribes to only some of an entity's event types sees jumps in
+> the entity's own count that are no loss, so it compares that number with the last one it holds.
+>
+> **Owner amendment 2026-12-11 (#4489).** An event about an erased person is withheld from another app.
+> It does not arrive with its envelope and sequence: the receiving app records it as a dead letter and no
+> handler runs. The receiver hears of it at that entity's next event, whose previous number it does not
+> hold.
 
 **An entity contract is a member of an offer (D-89).** An app that lets other apps hold copies of an
 entity offers its contract, and the contract has three parts.
@@ -33,12 +42,12 @@ entity offers its contract, and the contract has three parts.
   erasure that empties a payload keeps it.
 
 **A consumer that does not handle merge and erasure is not installed.** A use of an entity contract
-declares that it handles both. An erased event still arrives with its envelope and sequence, and the
-contract says what it means: something happened to this entity, and a consumer that needs the data
-reads the entity again.
+declares that it handles both. An event about an erased person is withheld from the consumer (owner
+amendment above), and the contract says what the gap it leaves means: something happened to this
+entity, and a consumer that needs the data reads the entity again.
 
-**A gap is reported, never guessed.** A consumer that sees a sequence jump holds the later event back
-and asks for the entity again. The broker delivers one entity's events in order (its ordering key is
+**A gap is reported, never guessed.** A consumer whose last event about the entity is not the previous
+one it was due (owner amendment above) holds the later event back and asks for the entity again. The broker delivers one entity's events in order (its ordering key is
 the entity), so a jump means a loss, not a reordering.
 
 **The pure host has the same contract**, held by one suite in `packages/contract-tests`, as the spike

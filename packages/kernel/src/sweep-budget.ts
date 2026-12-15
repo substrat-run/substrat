@@ -45,6 +45,18 @@ export class SweepBudgetSpent extends Error {
   override readonly name = 'SweepBudgetSpent';
 }
 
+const BYTES_SPENT = "this connection's sweep read more than its";
+const TIME_SPENT = "this connection's sweep ran past its";
+
+/**
+ * Which half of the connection's share ended a sweep, read off the failure's text, or `null` when
+ * something else did. A connector answers a binding it could not finish with the error's message,
+ * so the text is all the pass has to tell a share that ran out from a landing that failed.
+ */
+export function budgetSpentIn(error: string): 'time' | 'size' | null {
+  return error.includes(TIME_SPENT) ? 'time' : error.includes(BYTES_SPENT) ? 'size' : null;
+}
+
 export interface SweepBudget {
   /** Response bytes the sweep may read in all. */
   maxBytes: number;
@@ -72,9 +84,9 @@ export function budgetedFetch(fetch: FetchLike, budget: SweepBudget): FetchLike 
   const deadline = budget.clock() + budget.maxMs;
   let used = 0;
   const bytesSpent = () =>
-    new SweepBudgetSpent(`this connection's sweep read more than its ${mib(budget.maxBytes)} of response bodies for one pass`);
+    new SweepBudgetSpent(`${BYTES_SPENT} ${mib(budget.maxBytes)} of response bodies for one pass`);
   const timeSpent = () =>
-    new SweepBudgetSpent(`this connection's sweep ran past its ${Math.round(budget.maxMs / 60_000)} minutes for one pass`);
+    new SweepBudgetSpent(`${TIME_SPENT} ${Math.round(budget.maxMs / 60_000)} minutes for one pass`);
   const check = () => {
     if (used > budget.maxBytes) throw bytesSpent();
     if (budget.clock() >= deadline) throw timeSpent();

@@ -213,6 +213,16 @@ const SIGN_IN_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_scopes_sign_in_au', `AFTER UPDATE OF sign_in_issuer, sign_in_client_id ON scopes BEGIN ${hostnamesOfScope('NEW.scope_id')} END`],
 ];
 
+/**
+ * D-88: a tenant's serving hold is in each of its routes and its peer answers, so writing or clearing
+ * it re-marks them. `setServingHold` writes every tenant the payer pays for, so each one's own row
+ * fires. New names, as above.
+ */
+const SERVING_HOLD_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_tenants_hold_au', `AFTER UPDATE OF serving_held_until ON tenants BEGIN ${hostnamesOfTenant('NEW.tenant_id')} END`],
+  ['rrm_peer_tenants_hold_au', `AFTER UPDATE OF serving_held_until ON tenants BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
+];
+
 /** New names, never an edit of a route trigger: `install` creates a trigger only when its name is missing. */
 const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_scopes_ai', `AFTER INSERT ON scopes BEGIN ${peersOfTenant('NEW.tenant_id')} END`],
@@ -291,11 +301,12 @@ export const ROUTE_READ_MODEL_TRIGGERS = [
   ...ENVIRONMENT_TRIGGERS,
   ...SIGN_IN_TRIGGERS,
   ...LOGIN_TRIGGERS,
+  ...SERVING_HOLD_TRIGGERS,
 ].map(([name]) => name);
 
 /** The route read, as the read model stores it: the same joins and gates as `READ_ROUTE_SQL`. */
 const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
-       s.serving_ref, s.vertical, s.kind, s.forked_from, s.sign_in_issuer, s.sign_in_client_id,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.sign_in_issuer, s.sign_in_client_id, t.serving_held_until,
        ae.serving_ref IS NOT NULL AS environment_script,
        vv.id AS version_id, vv.deployment_ref AS version_ref,
        json_extract(vv.manifest_json, '$.outbound') AS outbound_json,
@@ -323,7 +334,7 @@ const ROUTE_ENTRY_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surf
  * two to the same entries, so a drift between them reads as a difference there.
  */
 export const ROUTE_SOURCE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region, s.jurisdiction,
-       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id, s.sign_in_issuer, s.sign_in_client_id,
+       s.serving_ref, s.vertical, s.kind, s.forked_from, s.vertical_version_id, s.sign_in_issuer, s.sign_in_client_id, t.serving_held_until,
        ae.serving_ref IS NOT NULL AS environment_script,
        EXISTS (SELECT 1 FROM hostnames INDEXED BY hostnames_scope
                 WHERE scope_id = s.scope_id AND status = 'active' AND region IS NOT NULL) AS scope_has_pinned,
@@ -385,7 +396,7 @@ const REFUSED_ROUTE_SQL = `SELECT h.region, s.jurisdiction FROM hostnames h
 
 /**
  * The read model's own key for an entry: `h:<hostname>` for a route, `v:<slug>` for a policy,
- * `c:<tenant>/<caller scope>/<caller vertical>/<target>` for a peer-call answer, `m:…` for the teams
+ * `c:<tenant>/<caller scope>/<caller vertical>/<target>[/<named scope>]` for a peer-call answer, `m:…` for the teams
  * of a login (`loginTeamsEntryKey`).
  */
 export type RouteReadModelKey = `h:${string}` | `v:${string}` | `c:${string}` | `m:${string}`;
@@ -394,13 +405,14 @@ export const peerCallEntryKey = (k: PeerCallKey): RouteReadModelKey => `c:${peer
 /** A `c:` key back into what it is keyed by; undefined for one this code did not write. */
 function peerCallKeyOf(key: string): PeerCallKey | undefined {
   const parts = key.slice(2).split('/');
-  if (parts.length !== 4 || parts.some((p) => p === '')) return undefined;
+  if ((parts.length !== 4 && parts.length !== 5) || parts.some((p) => p === '')) return undefined;
   try {
     return {
       tenantId: parts[0]!,
       callerScopeId: parts[1]!,
       callerVertical: decodeURIComponent(parts[2]!),
       vertical: decodeURIComponent(parts[3]!),
+      ...(parts[4] === undefined ? {} : { scopeId: parts[4] }),
     };
   } catch {
     return undefined;
@@ -440,6 +452,8 @@ export interface RouteSourceFields {
   /** K-67: the sign-in recorded for the scope. Optional: a source read from before it records none. */
   sign_in_issuer?: string | null;
   sign_in_client_id?: string | null;
+  /** D-88: the tenant's serving hold. Optional: a source read from before it holds nobody. */
+  serving_held_until?: string | null;
 }
 
 type PolicyFields = Pick<ServingPolicyEntry, 'outbound_json' | 'calls_json' | 'scope_stores_json' | 'public_read_json'>;
@@ -489,6 +503,8 @@ export function routeEntryOf(f: RouteSourceFields): RouteEntry | RefusedRouteEnt
     scope_hostnames: f.scope_hostnames,
     // K-67: only when one is recorded, so a route with none keeps the entry (and digest) it had.
     ...(f.sign_in_issuer && f.sign_in_client_id ? { sign_in: { issuer: f.sign_in_issuer, client_id: f.sign_in_client_id } } : {}),
+    // D-88: only while a hold is written, so a route that is not held keeps the entry (and digest) it had.
+    ...(f.serving_held_until ? { held_until: f.serving_held_until } : {}),
     dispatch,
   };
 }
@@ -537,6 +553,8 @@ export function peerCallEntryOf(
     v: ROUTE_READ_MODEL_VERSION,
     peer: true,
     caller_tenant_slug: row.caller.tenantSlug,
+    ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
+    ...(row.oneOwner ? { one_owner: true as const } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
@@ -675,6 +693,7 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
     scopeHasPinnedHostname: Number(r['scope_has_pinned']) === 1,
     sign_in_issuer: (r['sign_in_issuer'] as Text | undefined) ?? null,
     sign_in_client_id: (r['sign_in_client_id'] as Text | undefined) ?? null,
+    serving_held_until: (r['serving_held_until'] as Text | undefined) ?? null,
   });
 }
 
@@ -694,7 +713,9 @@ export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null 
   if (key.startsWith('c:')) {
     const peer = peerCallKeyOf(key);
     if (!peer) return null;
-    return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical));
+    return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical, {
+      ...(peer.scopeId === undefined ? {} : { scopeId: peer.scopeId }),
+    }));
   }
   if (key.startsWith('v:')) {
     const r = sql.exec(SERVING_POLICY_SQL, key.slice(2)).toArray()[0] as Record<string, unknown> | undefined;
@@ -772,14 +793,39 @@ export interface RouteReadModelStatus {
 const FLUSH_BATCH = 100;
 const FLUSH_CONCURRENCY = 8;
 
+/**
+ * K-68 step 3f: a hostname's route read where its tenant's rows are, for a route the directory's copy does
+ * not hold: its tenant's directory object, once that tenant is cut over (`routeSources`). `undefined` when
+ * no cut-over tenant holds the name, so the copy's answer (no entry) stands. A throw means it cannot be
+ * told now: the key is neither published nor queued as absent, and is tried again.
+ */
+export type RouteSourceElsewhere = (hostname: string) => Promise<RouteSourceRead | undefined>;
+
 export class RouteReadModelPublisher {
   private readonly ledger: PublishedLedger;
 
   constructor(
     private readonly sql: Sql,
     private readonly kv: RouteKvWriter,
+    private readonly elsewhere?: RouteSourceElsewhere,
   ) {
     this.ledger = sqlPublishedLedger(sql);
+  }
+
+  /**
+   * A route the copy holds no active name for, read where its cut-over tenant's rows are, with its bound
+   * version's fields from this directory's own versions (the registry's rows, never dropped). `undefined`
+   * when the key is not a route, or no cut-over tenant holds it.
+   */
+  private async entryElsewhere(key: string): Promise<Entry | null | undefined> {
+    if (!this.elsewhere || !key.startsWith('h:')) return undefined;
+    const read = await this.elsewhere(key.slice(2));
+    if (!read) return undefined;
+    const id = read.row?.['vertical_version_id'];
+    const version = typeof id === 'string'
+      ? routeVersionOfRow(this.sql.exec(VERSION_POLICY_SQL, id).toArray()[0] as Record<string, unknown> | undefined)
+      : null;
+    return routeEntryOfRead(read, version);
   }
 
   /**
@@ -824,6 +870,10 @@ export class RouteReadModelPublisher {
     }
     // K-68: no login was published before these existed, so their arrival re-marks nothing either.
     for (const [name, ddl] of LOGIN_TRIGGERS) {
+      if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+    }
+    // D-88: no tenant was held before this trigger existed, so its arrival re-marks nothing.
+    for (const [name, ddl] of SERVING_HOLD_TRIGGERS) {
       if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
     }
     return fresh;
@@ -904,7 +954,7 @@ export class RouteReadModelPublisher {
    */
   async flush(maxKeys = 1_000, quiet: () => boolean = () => true): Promise<RouteReadModelFlush> {
     const out: RouteReadModelFlush = { written: 0, deleted: 0, unchanged: 0, unreadable: 0, remaining: 0, deferred: false };
-    // A key KV refused goes to the back of the outbox and is not tried again in this flush, so one
+    // A key KV refused (or whose cut-over tenant's object could not be asked) goes to the back of the outbox and is not tried again in this flush, so one
     // failing key never holds back the changes queued behind it; the caller's retry (the alarm) tries
     // it again. The flush still throws at its end, once every write it started has settled.
     const failed = new Map<string, unknown>();
@@ -975,6 +1025,7 @@ export class RouteReadModelPublisher {
 
   private async publishOne({ key, id }: { key: string; id: number }, out: RouteReadModelFlush): Promise<void> {
     let value: Entry | null;
+    let read = true;
     try {
       value = computeRouteReadModelEntry(this.sql, key);
     } catch (err) {
@@ -982,8 +1033,12 @@ export class RouteReadModelPublisher {
       // the safe entry — the router then asks the directory, as it does today.
       console.error(`route read model: ${key} could not be read; publishing it as absent`, err);
       value = null;
+      read = false;
       out.unreadable += 1;
     }
+    // A route the copy does not hold may be a cut-over tenant's whose copy is gone. An object that cannot
+    // be asked throws here, and the flush keeps the key for its retry rather than publish it as absent.
+    if (value === null && read) value = (await this.entryElsewhere(key)) ?? null;
     const outcome = await writeRouteReadModelEntry({ kv: this.kv, ledger: this.ledger }, key as RouteReadModelKey, value);
     out[outcome] += 1;
     // Only up to the row this publish read: a change landed meanwhile keeps its own row.
@@ -1010,10 +1065,21 @@ export class RouteReadModelPublisher {
         const key = source === 'p' ? k : `${source}:${k}`;
         checked += 1;
         let value: Entry | null;
+        let read = true;
         try {
           value = computeRouteReadModelEntry(this.sql, key);
         } catch {
           value = null; // the flush publishes an unreadable key as absent, so compare it as that
+          read = false;
+        }
+        if (value === null && read) {
+          // As the flush reads it: a route the copy does not hold, from its cut-over tenant's object. One
+          // that could not be asked tells nothing, and queuing the key would unpublish a live route.
+          try {
+            value = (await this.entryElsewhere(key)) ?? null;
+          } catch {
+            continue;
+          }
         }
         if (await routeReadModelEntryDiffers(this.ledger, key as RouteReadModelKey, value)) {
           this.sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', key);

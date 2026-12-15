@@ -46,14 +46,6 @@ export function portalUrl(
 }
 
 /**
- * Every surface this scope answers on, for a console that wants to show more than
- * one door.
- *
- * "The portal link" is not always singular: a scope can front the shop's storefront
- * and back office, or RallyPoint's player app and manager console. §5.5 assumed one
- * hostname per scope, which is the assumption `surface` exists to correct.
- */
-/**
  * Every hostname bound to this scope, in ANY status — canonical first, then by name.
  *
  * Unlike {@link portalUrl}, this does not filter to `active`: the reap guard
@@ -67,19 +59,4 @@ export function boundHostnames(scope: Scope, bindings: HostnameBinding[]): Hostn
   return bindings
     .filter((b) => b.scopeId === scope.id)
     .sort((a, b) => Number(b.canonical) - Number(a.canonical) || a.hostname.localeCompare(b.hostname));
-}
-
-export function portalUrls(
-  scope: Scope,
-  bindings: HostnameBinding[],
-): { surface: string; url: string }[] {
-  const surfaces = [
-    ...new Set(
-      bindings.filter((b) => b.scopeId === scope.id && b.status === 'active').map((b) => b.surface),
-    ),
-  ].sort();
-  return surfaces.flatMap((surface) => {
-    const url = portalUrl(scope, bindings, surface);
-    return url ? [{ surface, url }] : [];
-  });
 }

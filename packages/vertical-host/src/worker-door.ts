@@ -30,7 +30,9 @@
  * that role as a new principal. With `record`, the vertical's own operation then runs once as them
  * and answers a record it made for them, and the door gives them the shapes declared on its type,
  * only if nobody holds them there yet. Off unless named: a vertical that names none admits nobody so.
- * With `setting`, a declared setting, each install opens or closes it for itself.
+ * With `setting`, a declared setting, each install opens or closes it for itself. With `admits`, the
+ * vertical's own operation decides who it is open to (#4578): Todo's, to the addresses its own
+ * invites name, so the mail an invite sends is true.
  *
  * And, when the worker names its `invites`, it mounts the two routes that make one:
  *
@@ -61,6 +63,11 @@
  * on the routed scope as the same caller, which spends the proof, and the call is the store-call line
  * on the request (#2245). What the vertical records about the answer is a second operation of its own.
  *
+ * A child scope (#2995) is reached from host code of its parent, never from an operation. `child(c, id)`
+ * is the caller's stub on a child of the routed scope, and `storeCall`'s `child` makes the store call
+ * there. Both go through the host's own child doors, which judge the link, so a route hands on the id
+ * a request names and a scope that is not the routed scope's child is `not_found`.
+ *
  * A vertical may take its people from another app of the tenant, its MASTER (#3161,
  * docs/rfc/dependent-people.md): it names `people`, and a person signed in here is let in as the
  * master says, through the person contract's door (`admitPerson`), never through the owner seat,
@@ -69,6 +76,10 @@
  * master may also CALL it as the signed-in person: the dependent verifies the delegated token
  * the call carries (`platform.delegatedPeer`), and the call runs as the person, capped to the
  * token's scope. The master's half is `refreshTokens` and `peerAs`.
+ *
+ * The same call goes the other way (D-96). An app that owns its people takes one when it names
+ * `delegations`: from an app one of them names on the `peer` channel, for a person it already knows
+ * by its own directory, and read-only, since the door is not told whether one owner runs both apps.
  */
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -104,6 +115,7 @@ import {
   samePeerVertical,
   seatWorldWith,
   ulid,
+  type ChildScopeCaller,
   type LiveReadSurface,
   type ScopeAttachments,
   type ScopeHost,
@@ -162,7 +174,7 @@ export interface WorkerDoorDeps<E extends object> {
   directory: (env: E, node: DoorNode) => IdentityStub;
   /** The routed (tenant, scope), from the router's assertion. */
   nodeFor: (req: Request, env: E) => DoorNode;
-  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
+  hostFor: (env: E) => Pick<ScopeHost, 'getScope'> & OwnerClaimMintHost & ReturnType<OwnerClaimRouteDeps<E, DoorNode>['host']> & SelfShapeHost & DoorInviteHost & PersonaSeatHost & PeopleSeatHost & InviteLinkHost & UnbindHost & SignUpHost & { readonly liveReads?: LiveReadSurface<Request, Response> } & Partial<Pick<ScopeHost, 'attachments'>> & Partial<Pick<ScopeHost, 'getScopeStore' | 'getChildScope' | 'getChildScopeStore'>> & Pick<ScopeHost, 'openDownloadLink'>;
   /** The vertical's declared settings, resolved per scope with the delivered values. */
   envSpec: EnvVarSpec[];
   /**
@@ -252,6 +264,17 @@ export interface WorkerDoorDeps<E extends object> {
    */
   people?: DoorPeople;
   /**
+   * Take calls another app of the tenant makes for a person, in an app that owns its people (D-96):
+   * this vertical's declared `delegations`, as {@link DoorPeople.delegations} takes a dependent's.
+   * The caller is an app one of them names on the `peer` channel, which the modules' `peers` admit
+   * and `substrat.calls` names (its client id is asked of it). The person is who this app's own
+   * directory says the login is: a login bound to nobody here is refused, never let in, and claims
+   * no seat. The call reads within the declared keys, and writes within them only when the router
+   * says the registry holds both apps under one owner (D-96). Omit it and every such call is
+   * refused. Not with `people`.
+   */
+  delegations?: DoorPeople['delegations'];
+  /**
    * Keep each session's refresh token in the tenant's identity directory (#3161), so `peerAs`
    * can call another app as the signed-in person. Sign-in then also asks for `offline_access`.
    */
@@ -329,6 +352,18 @@ export interface DoorSignUp {
   role: string;
   /** The vertical's operation, run once as the newcomer, answering the record made for them. */
   record?: (scope: ScopeStub) => Promise<unknown>;
+  /**
+   * The vertical's own word on who sign-up is open to (#4578): its operation, run once as the newcomer
+   * before anything is written for them, with no input. They hold no role yet, so it checks nothing
+   * that needs one (it declares `narrows` with `unchecked`, as an invitation's accept does): what it
+   * reads is theirs, as the issuer-verified address on the stub. A refusal (`permission_denied` or
+   * `forbidden`) admits nobody, as if sign-up were closed: nothing was seated, nothing is bound, and
+   * the request is answered 401, so a stranger's every request costs the scope one read and no row.
+   * Any other throw is the request's answer, as the record's is. For a vertical whose own records say
+   * who is expected, as Todo's invites name an address before its owner joins. It only narrows:
+   * whoever it answers for still gets `role` alone.
+   */
+  admits?: (scope: ScopeStub) => Promise<unknown>;
   /**
    * The declared setting (a key of `envSpec`, not a secret) that opens or closes sign-up on one
    * install: the install's own value, delivered from its Settings → Environment, then the binding,
@@ -525,6 +560,12 @@ export interface PersonaSeatHost {
   assignScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string, door?: 'person' | 'platform'): Promise<void>;
   grantEntityShapeLocal?(scopeId: ScopeId, principal: PrincipalId, entity: EntityRef, permissions: readonly PermissionKey[]): Promise<void>;
   hasScopeRoleLocal?(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<boolean>;
+  /**
+   * #2993: whether `roleKey` exists on `scopeId`'s type — true on a host that declares no types, and for
+   * a role no type names. The service accounts are minted and seated only for the roles that do. A host
+   * without it predates the question, and every service role is seated as before.
+   */
+  scopeTypeHasRole?(scopeId: ScopeId, roleKey: string): Promise<boolean>;
 }
 
 /**
@@ -587,6 +628,16 @@ export interface DoorStoreCall {
    * `onBehalf` the person's: work no person is behind, or a store session several people share.
    */
   onBehalf?: { token: string } | 'session' | 'app';
+  /**
+   * Make the call in this child of the routed scope rather than in the routed scope (#2995, K-64):
+   * `mint` runs on the caller's stub in the child, under the child's own checks, and the store is the
+   * child's. Unlike the fields above it may come from the request: the host refuses a scope that is
+   * not the routed scope's child (`not_found`) before anything is minted.
+   *
+   * A child's call naming no `onBehalf` is the app's, whatever the door's `storeCalls` says: the
+   * router refuses a person in a child's store, where an erasure could not find them yet.
+   */
+  child?: string;
 }
 
 export interface WorkerDoor<E extends object> {
@@ -597,6 +648,19 @@ export interface WorkerDoor<E extends object> {
   mount(app: Hono<{ Bindings: E }>): void;
   /** The caller's scope stub, with their verified address. 401 for nobody. */
   scope(c: Context<{ Bindings: E }>, options?: ScopeStubOptions): Promise<ScopeStub>;
+  /**
+   * The caller's stub on a child of the routed scope (#2995, K-64), with their verified address: the
+   * host's child door (`getChildScope`) opened as the signed-in person. The host judges the link, so
+   * `childScopeId` may come from the request. A scope that is not the routed scope's child is
+   * `not_found`, and a child type that does not accept its parent is `forbidden`.
+   *
+   * It grants nothing: every check is the person's own grants in the child, and one who holds a role
+   * in the parent alone is refused there. The door seats nobody in a child, neither by `join` nor by a
+   * declared `self` shape: the vertical gives its people their place there. An ordered exchange is two
+   * invocations with no transaction between them: the parent's operation commits what it intends, the
+   * route calls the child, and a second operation in the parent records the outcome. 401 for nobody.
+   */
+  child(c: Context<{ Bindings: E }>, childScopeId: string, options?: ScopeStubOptions): Promise<ScopeStub>;
   /**
    * The caller's files on this scope (#3139): read, upload and remove as them, each gated by the
    * file's target as `ctx.check` would gate it. The id comes from the session, as the stub's does,
@@ -611,15 +675,17 @@ export interface WorkerDoor<E extends object> {
    * opens the host's store door (`getScopeStore`) on the routed scope as the same caller, which spends
    * the proof before the store is reached, and answers what the store answered. The call is the
    * store-call line on this request (#2245); what the vertical records about the answer is a second
-   * operation of its own. The routed scope only: a child's store is its parent's to reach. 401 for
+   * operation of its own. With `child`, all of it is in that child of the routed scope, through the
+   * host's child doors (`getChildScope`, `getChildScopeStore`). 401 for
    * nobody; a mint that answers anything but a proof for this binding and operation is refused before
    * the door. That check only catches a mis-wired mint early: the store door is the authority, and it
    * spends the proof once, for this binding, operation, principal and scope, or refuses.
    *
    * Who the store is told the call is for (K-67) is the route's `onBehalf`, else the door's
-   * `storeCalls`: the app, or the signed-in person, whom the router verifies.
+   * `storeCalls`: the app, or the signed-in person, whom the router verifies. A call with `child`
+   * that names nobody is the app's.
    *
-   * The mint and the call are made as the same resolved principal, on the same routed scope. Neither
+   * The mint and the call are made as the same resolved principal, on the same scope. Neither
    * the proof nor the mint's input is answered or logged: the answer is the store's, and the line
    * carries the store call's binding, operation and outcome alone.
    */
@@ -632,7 +698,8 @@ export interface WorkerDoor<E extends object> {
   /**
    * Call another app of the tenant AS the signed-in person (#3161): a peer call carrying a
    * delegated token for `vertical`, obtained at the issuer from the session's kept refresh token
-   * (`refreshTokens`). `scope` asks for fewer of the target's keys than were granted. 401 for
+   * (`refreshTokens`). `scope` asks for fewer of the target's keys than were granted. `scopeId` names
+   * the scope of the target the call means (D-96, `PeerInvokeOptions.scopeId`). 401 for
    * nobody, or a session that keeps no refresh token (sign in again); 403 when the issuer or the
    * target refuses; 503 when the issuer cannot be reached.
    */
@@ -641,7 +708,7 @@ export interface WorkerDoor<E extends object> {
     vertical: string,
     operation: string,
     input?: unknown,
-    options?: { scope?: readonly string[]; idempotencyKey?: string },
+    options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
   ): Promise<O>;
   /**
    * The signed-in caller bound in this scope, or null for nobody (#3524): who `scope(c)` acts as,
@@ -684,6 +751,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   if (deps.people && deps.signUp) {
     throw new Error('workerDoor: an app that takes its people from another app (`people`) owns none, so it opens no `signUp`');
   }
+  if (deps.people && deps.delegations) {
+    throw new Error("workerDoor: an app that takes its people from another app (`people`) declares the master's delegations there, so it names no `delegations` of its own");
+  }
   if (deps.signUp && deps.services?.roles.includes(deps.signUp.role)) {
     throw new Error(`workerDoor: signUp gives '${deps.signUp.role}', a service account's role; a person signing up never holds one`);
   }
@@ -725,25 +795,29 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * changes only when the app's sign-in is reconfigured. A failure is not kept, and throws.
    */
   const clientIds = new Map<string, { clientId: string | null; until: number }>();
-  const peerClientIdOf = async (tenantId: TenantId, vertical: string): Promise<string | null> => {
-    const key = `${tenantId}/${vertical}`;
+  const peerClientIdOf = async (tenantId: TenantId, vertical: string, scopeId?: ScopeId): Promise<string | null> => {
+    // By scope when one is named (D-96): two scopes of one app may sign people in at two clients.
+    const named = scopeId === undefined ? undefined : { scopeId };
+    const key = `${tenantId}/${vertical}/${scopeId ?? ''}`;
     const held = clientIds.get(key);
     if (held && held.until > Date.now()) return held.clientId;
-    const { clientId } = peerClientAnswer.parse(await peerClient(vertical).invoke(PEER_CLIENT_OPERATION));
+    const { clientId } = peerClientAnswer.parse(await peerClient(vertical).invoke(PEER_CLIENT_OPERATION, undefined, named));
     if (clientIds.size >= 1_000) clientIds.clear();
     clientIds.set(key, { clientId, until: Date.now() + PEER_CLIENT_TTL_MS });
     return clientId;
   };
 
   /** The person contract's door over the tenant's directory and this scope's role verbs. */
-  const peopleDeps = (env: E, node: DoorNode, directory: IdentityStub, master: DoorPeople): PeopleDeps => {
+  const peopleDeps = (env: E, node: DoorNode, directory: IdentityStub, master: DoorPeople, install?: ScopeId): PeopleDeps => {
     const host = deps.hostFor(env);
+    // D-96: a call one install of the master made is answered by that install, and no other.
+    const named = install === undefined ? undefined : { scopeId: install };
     return {
-      resolve: (login) => peerClient(master.master).invoke(master.resolveOperation, login),
+      resolve: (login) => peerClient(master.master).invoke(master.resolveOperation, login, named),
       ...(master.profileOperation === undefined
         ? {}
         : {
-            profile: (person: PersonProfileInput) => peerClient(master.master).invoke(master.profileOperation!, person),
+            profile: (person: PersonProfileInput) => peerClient(master.master).invoke(master.profileOperation!, person, named),
             onProfileUnavailable: (error: unknown) =>
               console.warn(
                 JSON.stringify({
@@ -912,8 +986,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   };
 
   /**
-   * Open sign-up (#3378): someone signed in whom nothing else admitted, with a verified address, as
-   * a new principal holding `open.role`, then the record `open.record` makes for them, then bound.
+   * Open sign-up (#3378): someone signed in whom nothing else admitted, with a verified address, if
+   * `open.admits` agrees (asked before anything is written), as a new principal holding `open.role`,
+   * then the record `open.record` makes for them, then bound.
    * Bound last, so a refusal or a throw on the way leaves nobody signed in as a half-made newcomer;
    * the role given on the way is taken back. Null for an unverified address and for a record
    * somebody already holds a shape on.
@@ -926,6 +1001,18 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       throw substratError('unavailable', 'this scope host cannot seat a newcomer — redeploy it');
     }
     const newcomer = principalId.parse(ulid());
+    // Before anything is written for them: a refusal, the common answer to a stranger, leaves no row
+    // (a revoked role is a tombstone, so seating first grew the scope by one per refused request).
+    if (open.admits) {
+      try {
+        await open.admits(await scopeFor(env, node, newcomer, subject));
+      } catch (err) {
+        const code = errorCodeOf(err);
+        if (code !== 'permission_denied' && code !== 'forbidden') throw err;
+        console.log(JSON.stringify({ host: 'door-sign-up-not-admitted', ...node }));
+        return null;
+      }
+    }
     let admitted = false;
     try {
       // A person's door, so a role holding a key reserved to a system principal is refused (#2430).
@@ -975,6 +1062,14 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       return tokenFailure(err);
     }
   };
+  /** Who a child door is asked for: the routed scope, which the host holds to be the parent, and the caller. */
+  const childCaller = (node: DoorNode, principal: PrincipalId): ChildScopeCaller => ({ parentScopeId: node.scopeId, actor: { kind: 'person', principal } });
+  /** The caller's stub on a child of `node`'s scope, through the host's child door (#2995). */
+  const childStub = (env: E, node: DoorNode, principal: PrincipalId, subject: AuthSubject, child: ScopeId, options?: ScopeStubOptions) => {
+    const host = deps.hostFor(env);
+    if (!host.getChildScope) throw substratError('unavailable', 'this scope host reaches no child scope (ScopeHost.getChildScope)');
+    return host.getChildScope(childCaller(node, principal), node.tenantId, child, { ...options, verifiedEmail: verifiedEmailOf(subject) });
+  };
   /** K-64's common store call as the caller, once they have arrived as `scope` has them arrive (#3378). */
   const storeCallOf = async (c: Context<{ Bindings: E }>, call: DoorStoreCall): Promise<unknown> => {
     // One resolution: the mint and the call are made as this principal, on this scope.
@@ -983,20 +1078,29 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     // K-67: who the call is for. A route's own word wins; naming none, the door's `storeCalls` decides.
     // A request with no session here (a bearer, or a session from before) or an instance with no issuer
     // of its own has no person the door can name, so its call stays the app's, as before.
-    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && clientOf(instance) && subject.sid ? 'session' : 'app');
+    // Nor has a child's: the router takes no person into a child's store.
+    const asked = call.onBehalf ?? (storeCallsPerson(c.env) && call.child === undefined && clientOf(instance) && subject.sid ? 'session' : 'app');
     // The person's own token first, so a session that must sign in again mints nothing.
     const onBehalf = asked === 'session' ? { token: await sessionTokenOf(c.env, node, subject, instance) } : asked === 'app' ? undefined : asked;
+    // #2995: in a child of the routed scope when the route names one. The host judges the link, before the mint.
+    const child = call.child === undefined ? undefined : scopeId.parse(call.child);
+    const target = child ? await childStub(c.env, node, principal, subject, child) : scope;
     // Check and mint: the vertical's operation, in a transaction of its own that commits first.
-    const minted = (await scope.invoke(call.mint, call.mintInput)) as { proof?: unknown; binding?: unknown; operation?: unknown } | null;
+    const minted = (await target.invoke(call.mint, call.mintInput)) as { proof?: unknown; binding?: unknown; operation?: unknown } | null;
     if (!minted || !isStoreProofShape(minted.proof) || minted.binding !== call.binding || minted.operation !== call.operation) {
       throw substratError(
         'internal',
         `'${call.mint}' did not answer a store proof for '${call.operation}' on ${call.binding}: a mint operation returns what ctx.storeProof('${call.binding}', '${call.operation}') returned`,
       );
     }
-    // Call: the host's store door, on the routed scope, as the same caller. It is the authority: it
+    // Call: the host's store door, on the same scope, as the same caller. It is the authority: it
     // spends the proof once, or refuses. The proof is handed to it and to nothing else.
     const host = deps.hostFor(c.env);
+    if (child) {
+      if (!host.getChildScopeStore) throw substratError('unavailable', "this scope host reaches no child's store (ScopeHost.getChildScopeStore)");
+      const store = await host.getChildScopeStore(childCaller(node, principal), node.tenantId, child, call.binding, onBehalf ? { onBehalf } : undefined);
+      return store.invoke(call.operation, call.input, minted.proof);
+    }
     if (!host.getScopeStore) throw substratError('unavailable', 'this scope host reaches no scope store (ScopeHost.getScopeStore)');
     // K-67: options only for a person's call, so a call without a token reaches the door exactly as before.
     const store = onBehalf
@@ -1016,6 +1120,29 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
 
   /**
+   * The clients a delegated token from `vertical` may name as its actor: its own, asked of it. A
+   * failure is the operator's line and fails closed: `conflict` when the platform cannot pick which
+   * instance to ask, `unavailable` for anything else.
+   */
+  const actorsOf = async (
+    node: DoorNode,
+    vertical: string,
+    host: string,
+    named: Record<string, string>,
+    /** D-96: the install to ask, when the call was made by one; absent, the one a call by name reaches. */
+    install?: ScopeId,
+  ): Promise<{ actors: string[] } | { refused: 'conflict' | 'unavailable' }> => {
+    try {
+      const clientId = await peerClientIdOf(node.tenantId, vertical, install);
+      return { actors: clientId === null ? [] : [clientId] };
+    } catch (err) {
+      const code = errorCodeOf(err);
+      console.error(JSON.stringify({ host, ...node, ...named, code: code ?? (err instanceof Error ? err.name : typeof err) }));
+      return { refused: code === 'conflict' ? 'conflict' : 'unavailable' };
+    }
+  };
+
+  /**
    * A peer call made for a person (#3161): admitted only from the master, with a token the
    * issuer minted for THIS app on the `peer` channel whose actor is the master's own client.
    * That client id is asked of the master itself, and only for a call the master made: a call
@@ -1032,31 +1159,51 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       if (callerVertical === master.master && ceiling === null) return { admitted: false, reason: 'token-refused' };
       let actors: string[] = [];
       if (callerVertical === master.master) {
-        try {
-          const clientId = await peerClientIdOf(node.tenantId, master.master);
-          if (clientId !== null) actors = [clientId];
-        } catch (err) {
-          console.error(
-            JSON.stringify({
-              host: 'door-master-client-unavailable',
-              ...node,
-              master: master.master,
-              code: errorCodeOf(err) ?? (err instanceof Error ? err.name : typeof err),
-            }),
-          );
-          // A conflict is the platform unable to pick the master's instance (#3436), not an outage.
-          return { admitted: false, reason: errorCodeOf(err) === 'conflict' ? 'master-conflict' : 'unavailable' };
-        }
+        const asked = await actorsOf(node, master.master, 'door-master-client-unavailable', { master: master.master }, caller.scope);
+        // A conflict is the platform unable to pick the master's instance (#3436), not an outage.
+        if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'master-conflict' : 'unavailable' };
+        actors = asked.actors;
       }
       const instance = await wiring(env, node, { actors, channels: ['peer'] });
       const provider = providerOf(instance);
-      const answer = await admitDelegated(peopleDeps(env, node, deps.directory(env, node), master), node.scopeId, { token, callerVertical }, {
+      // D-96: the install that made the call answers who the person is, and its answer is kept for its calls alone.
+      const answer = await admitDelegated(peopleDeps(env, node, deps.directory(env, node), master, caller.scope), node.scopeId, { token, callerVertical, install: caller.scope }, {
         master: master.master,
         issuer: issuerOf(instance),
         verify: async (t) => (provider.resolveOnBehalf ? provider.resolveOnBehalf(t) : null),
       });
       // Admitted only from the master, whose entry was found above.
       return answer.admitted ? { ...answer, scope: answer.scope.filter((k) => ceiling!.has(k)) } : answer;
+    };
+
+  /**
+   * A peer call made for a person of an app that owns its people (D-96): admitted from an app its
+   * `delegations` name, with a token the issuer minted for THIS app whose actor is that app's own
+   * client, for a login this directory already binds. The read of the binding claims no seat, and
+   * nothing is admitted or written. Read-only whatever the keys, as {@link WorkerDoorDeps.delegations}
+   * says, unless the router says one owner holds the caller's app and this one (`facts.oneOwner`):
+   * then the call may write, within the same keys (D-96).
+   */
+  const delegatedToOwner = (delegations: DoorPeople['delegations']): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
+    async (env, node, caller, token, facts) => {
+      // The entry's own spelling, for a caller pushed pinned to the tenant, as above.
+      const actor = delegations.find((d) => samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
+      const ceiling = actor === undefined ? null : peerDelegationCeiling(delegations, actor);
+      if (actor === undefined || ceiling === null) return { admitted: false, reason: 'not-delegated' };
+      const asked = await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor });
+      if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'caller-conflict' : 'unavailable' };
+      const provider = providerOf(await wiring(env, node, { actors: asked.actors, channels: ['peer'] }));
+      const subject = provider.resolveOnBehalf ? await provider.resolveOnBehalf(token) : null;
+      if (!subject?.delegation) return { admitted: false, reason: 'token-refused' };
+      const principal = await deps.directory(env, node).boundPrincipal(node.scopeId, subject.sub);
+      if (principal === null) return { admitted: false, reason: 'unknown' };
+      return {
+        admitted: true,
+        principal: principalId.parse(principal),
+        scope: subject.delegation.scope.filter((k) => ceiling.has(k)),
+        actor: subject.delegation.actor,
+        ...(facts?.oneOwner === true ? {} : { readOnly: true as const }),
+      };
     };
 
   /**
@@ -1138,17 +1285,23 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * Recorded FIRST: the directory and the scope are two stores, and a principal granted with no
    * record would hold its key forever while a retry, finding nothing, minted another. A role
    * granted again is a no-op, so every recorded one is granted on every pass.
+   *
+   * Only the roles the scope's type has (#2993): a role the app declares on other scope types only
+   * does not exist here, and seating it is refused, which failed the whole provision and every
+   * reconcile of such a scope. Its account is neither minted nor seated here; a recorded one is kept.
    */
   const mintServices = async (env: E, node: DoorNode, services: DoorServices): Promise<void> => {
+    const host = deps.hostFor(env);
+    if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
+    const has = host.scopeTypeHasRole;
+    const roles = has ? (await Promise.all(services.roles.map(async (role) => ((await has.call(host, node.scopeId, role)) ? [role] : [])))).flat() : services.roles;
     const existing = (await servicesOf(env, node)) ?? {};
-    const missing = services.roles.filter((role) => !existing[role]);
+    const missing = roles.filter((role) => !existing[role]);
     const all = { ...existing, ...Object.fromEntries(missing.map((role) => [role, principalId.parse(ulid())])) };
     if (missing.length > 0) {
       await deps.directory(env, node).setScopeConfig(node.scopeId, [{ key: services.record, value: JSON.stringify(all) }]);
     }
-    const host = deps.hostFor(env);
-    if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
-    for (const role of services.roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
+    for (const role of roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
   };
 
   /** The host's invite-link verb, or a refusal naming it: a host without it was deployed before #1686. */
@@ -1272,6 +1425,13 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       return scope;
     },
 
+    async child(c, childScopeId, options) {
+      const { node, subject, principal, scope } = await signedIn(c);
+      // They arrive in the parent, as at `scope`; nothing seats them in the child.
+      await arrive(c.env, node, principal, subject, scope);
+      return childStub(c.env, node, principal, subject, scopeId.parse(childScopeId), options);
+    },
+
     attachments: attachmentsOf,
 
     storeCall: storeCallOf,
@@ -1318,7 +1478,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       vertical: string,
       operation: string,
       input?: unknown,
-      options?: { scope?: readonly string[]; idempotencyKey?: string },
+      options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
     ): Promise<O> {
       if (!deps.refreshTokens) throw new Error('workerDoor: peerAs needs `refreshTokens: true`, or no session keeps what it needs');
       const { node, subject, principal, instance } = await callerOf(c.env, c.req.raw);
@@ -1326,7 +1486,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       if (!subject.sid) throw substratError('unauthenticated', 'sign in again to act at another app');
       const own = clientOf(instance);
       if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot act for a person');
-      const audience = await peerClientIdOf(node.tenantId, vertical);
+      const audience = await peerClientIdOf(node.tenantId, vertical, options?.scopeId);
       if (audience === null) throw substratError('forbidden', `'${vertical}' takes no calls for a person`);
       let token: string;
       try {
@@ -1340,6 +1500,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       }
       return peerClient(vertical).invoke<O>(operation, input, {
         onBehalf: { token },
+        ...(options?.scopeId === undefined ? {} : { scopeId: options.scopeId }),
         ...(options?.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
       });
     },
@@ -1386,7 +1547,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       ...(deps.world ? { seedWorld: seedWorld(deps.world) } : {}),
       ...(deps.members ? { members: membersHook({ roles: deps.members.roles, directory: deps.directory }) as MembersHook<E> } : {}),
       peerClient: async (env, node) => ({ clientId: clientOf(await wiring(env, node))?.clientId ?? null }),
-      ...(people ? { delegatedPeer: delegatedPeer(people) } : {}),
+      ...(people
+        ? { delegatedPeer: delegatedPeer(people) }
+        : deps.delegations
+          ? { delegatedPeer: delegatedToOwner(deps.delegations) }
+          : {}),
       // K-67: the logins a person signs in with here, which an erasure turns into their store actors.
       loginsOf: (env: E, node: DoorNode, principal: PrincipalId, limit: number) =>
         deps.directory(env, node).loginsOf(node.scopeId, principal, limit),

@@ -80,6 +80,22 @@ describe('delivery broker switches (A5)', () => {
     }
   });
 
+  it('says what a version must prove to be live: nothing where named, the broker for an additional tenant, all of it under `all`', () => {
+    const app = 'acme/todo';
+    const proofs = (live: string, extra?: string) => {
+      const s = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: live, DELIVERY_BROKER_LIVE_TENANTS: extra });
+      return [s.liveProofFor(a, app, true), s.liveProofFor(b, app, true), s.liveProofFor(b, app, false)];
+    };
+    expect(proofs('off', b)).toEqual([null, 'broker', 'broker']);
+    expect(proofs(a, b)).toEqual([null, 'broker', 'broker']);
+    expect(proofs('all')).toEqual(['leaves', 'leaves', null]);
+    // `all` asks nothing of a scope that is no production install, whoever else names its tenant.
+    expect(proofs(`all,${a}:${app}`, b)).toEqual([null, 'broker', null]);
+    // Unproven, `all` and the additional tenants fall away together, and what is named stays.
+    const prior = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: `all,${a}:${app}`, DELIVERY_BROKER_LIVE_TENANTS: b, DELIVERY_BROKER_SHADOW: b }, false);
+    expect([prior.modeFor(a, app), prior.modeFor(a, 'acme/notes'), prior.modeFor(b, app)]).toEqual(['live', 'off', 'shadow']);
+  });
+
   it.each(['invalid-tenant:drive', 'extra/path/name', 'drive:extra', ''])(
     'reads the entire live switch as off when a pair is malformed (%s)',
     (badApp) => {
@@ -106,7 +122,7 @@ describe('delivery broker switches (A5)', () => {
     expect([bad.modeFor(a, app), bad.lakeFor(a, app)]).toEqual(['live', false]);
   });
 
-  it('K-74: owes the relay only the production scopes of a live tenant or app it names, and reads a value it cannot read as off', () => {
+  it('K-74: owes the relay only the scopes of a live tenant or app it names, and reads a value it cannot read as off', () => {
     const app = 'acme/shop';
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a }).relayFor(a, app)).toBe(false);
     for (const named of [a, `${a}:${app}`, 'all']) {
@@ -114,6 +130,9 @@ describe('delivery broker switches (A5)', () => {
       expect([s.relayFor(a, app), s.relayFor(a, app, 'prod'), s.relayFor(a, app, 'staging')]).toEqual([true, true, false]);
     }
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: `${a}:${app}` }).relayFor(a, 'acme/crm')).toBe(false);
+    // D-83: the environments' opt-in widens which scopes of a named app owe it, never which apps.
+    const environments = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: `${a}:${app}`, ENVIRONMENT_BROKER_RELAY: 'on' });
+    expect([environments.relayFor(a, app, 'staging'), environments.relayFor(a, 'acme/crm', 'staging')]).toEqual([true, false]);
     // Relay without live is off, and so is a value it cannot read (live stays).
     expect(deliveryBrokerSwitchesOf({ DELIVERY_BROKER_SHADOW: a, DELIVERY_BROKER_RELAY: 'all' }).relayFor(a, app)).toBe(false);
     const bad = deliveryBrokerSwitchesOf({ DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_RELAY: `${a},acme` });

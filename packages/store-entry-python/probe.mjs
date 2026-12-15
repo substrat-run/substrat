@@ -237,21 +237,22 @@ async function raw({ lines, body, key = callerKey, signature }) {
 const now = () => Math.floor(Date.now() / 1000);
 const bodyOf = (objectName, operation) => JSON.stringify({ objectName, operation, input: {} });
 
-/** The nine lines, with one field overridden. */
+/** The ten lines, with one field overridden. The actor is the audience's own. */
 async function linesFor(name, op, body, patch = {}) {
   const fields = {
-    v: '1',
+    v: '2',
     aud: 'caller',
     kid: callerKid,
     script: vector.script,
     name,
     op,
+    actor: patch.aud === 'platform' ? 'platform' : 'app',
     digest: await scopeStoreBodyDigest(body),
     iat: String(now()),
     nonce: zeroNonce,
     ...patch,
   };
-  return [fields.v, fields.aud, fields.kid, fields.script, fields.name, fields.op, fields.digest, fields.iat, fields.nonce].join('\n');
+  return [fields.v, fields.aud, fields.kid, fields.script, fields.name, fields.op, fields.actor, fields.digest, fields.iat, fields.nonce].join('\n');
 }
 
 async function signed(name, op, options = {}) {
@@ -264,7 +265,7 @@ async function signed(name, op, options = {}) {
     name,
     op,
     body,
-    ...(options.actor === undefined ? {} : { v: 2, actor: options.actor }),
+    actor: options.actor ?? (aud === 'platform' ? 'platform' : 'app'),
   });
   return { headers: { 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature }, body: options.sendBody ?? body };
 }
@@ -355,7 +356,8 @@ try {
   ];
   const b = bodyOf(name, 'read');
   const patched = async (label, patch, key) => corpus.push([label, await raw({ lines: await linesFor(name, 'read', b, patch), body: b, key })]);
-  await patched('version 2', { v: '2' });
+  await patched('version 1', { v: '1' });
+  corpus.push(['a version 1 envelope, nine lines', await raw({ lines: (await linesFor(name, 'read', b, { v: '1' })).split('\n').toSpliced(6, 1).join('\n'), body: b })]);
   await patched('an unknown audience', { aud: 'admin' });
   await patched('a platform envelope on a driver operation', { aud: 'platform', kid: platformKid }, platformKey);
   corpus.push(['a caller envelope on a reserved operation', await raw({ lines: await linesFor(name, 'substrat.wipe', bodyOf(name, 'substrat.wipe')), body: bodyOf(name, 'substrat.wipe') })]);
@@ -372,8 +374,8 @@ try {
   await patched('a nonce of 15 bytes', { nonce: 'AAAAAAAAAAAAAAAAAAAA' });
   await patched('a kid with its unused bits set', { kid: callerKid.slice(0, 10) + 'B' });
   await patched('an uppercase digest', { digest: (await scopeStoreBodyDigest(b)).toUpperCase() });
-  corpus.push(['eight lines', await raw({ lines: (await linesFor(name, 'read', b)).split('\n').slice(0, 8).join('\n'), body: b })]);
-  corpus.push(['ten lines', await raw({ lines: `${await linesFor(name, 'read', b)}\n`, body: b })]);
+  corpus.push(['nine lines', await raw({ lines: (await linesFor(name, 'read', b)).split('\n').slice(0, 9).join('\n'), body: b })]);
+  corpus.push(['eleven lines', await raw({ lines: `${await linesFor(name, 'read', b)}\n`, body: b })]);
 
   let admitted = 0;
   for (const [label, call] of corpus) {
@@ -388,11 +390,11 @@ try {
   }
   check(admitted === 2, 'the oracle admits the two well-formed calls, so the corpus is not refused wholesale', admitted);
 
-  // ---- the actor a version 2 call hands the driver (K-67) ----
+  // ---- the actor a call hands the driver (K-67) ----
   const person = `person:3q2-7wAAAAA:${'5f'.repeat(32)}`;
-  check(result(await send(await signed(name, 'actor', { actor: person }))) === person, 'a version 2 call hands the driver its signed actor');
+  check(result(await send(await signed(name, 'actor', { actor: person }))) === person, 'a call hands the driver its signed actor');
   const plain = await signed(name, 'actor');
-  check(result(await send({ ...plain, headers: { ...plain.headers, 'x-substrat-store-actor': person } })) === null, 'a version 1 call hands it none, whatever header the caller sent');
+  check(result(await send({ ...plain, headers: { ...plain.headers, 'x-substrat-store-actor': person } })) === 'app', 'and never one the caller sent as a header');
 
   // ---- the object, the body and the driver ----
   const count = result(await send(await signed(name, 'read')));

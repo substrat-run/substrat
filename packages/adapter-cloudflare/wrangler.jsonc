@@ -58,6 +58,8 @@
       { "name": "LIVE_SCOPE", "class_name": "LiveScopeDO" },
       // #3466: the same class behind its listed RPC surface.
       { "name": "LISTED_LIVE_SCOPE", "class_name": "ListedLiveScopeDO" },
+      // #4361 row 6: the contract-test scope with signals for reads on — read-signals.test.ts.
+      { "name": "SIGNALS_SCOPE", "class_name": "SignalsScopeDO" },
       // #2055: a scope class whose one module's consumer can be held mid-handler.
       { "name": "CAUSED_BY_SCOPE", "class_name": "CausedByScopeDO" },
       // #1705: the cross-vertical suite's two deployments, one class per vertical, over a
@@ -123,6 +125,9 @@
       // #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts.
       { "name": "PURGE_DUE_SCOPE", "class_name": "PurgeDueScopeDO" },
       { "name": "PURGE_DUE_SWEEPER", "class_name": "PurgeDueSweeperDO" },
+      // K-69: scopes whose ordinary schedules run from their own alarm too — cadence-due.test.ts.
+      { "name": "CADENCE_DUE_SCOPE", "class_name": "CadenceDueScopeDO" },
+      { "name": "CADENCE_DUE_SWEEPER", "class_name": "CadenceDueSweeperDO" },
       // #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts.
       { "name": "SCOPE_TYPES_SCOPE", "class_name": "ScopeTypesScopeDO" },
       // K-74: scopes that hand off to a delivery broker, the brokers, and scopes with none bound —
@@ -368,6 +373,14 @@
     {
       "tag": "v47",
       "new_sqlite_classes": ["RelayBoundBrokerDO"]
+    },
+    {
+      "tag": "v48",
+      "new_sqlite_classes": ["CadenceDueScopeDO", "CadenceDueSweeperDO"]
+    },
+    {
+      "tag": "v49",
+      "new_sqlite_classes": ["SignalsScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

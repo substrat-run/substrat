@@ -104,7 +104,10 @@ describe('scope-store copies through the platform (#2243, #2207)', () => {
 
   /** A deployment with no store route at all, and a platform caller that records what is asked. */
   const deployment = {
-    exportScope: async () => [],
+    // The row every provisioned scope has: a reap refuses a copy without it.
+    exportScope: async () => [
+      { name: '_substrat_migrations', ddl: 'CREATE TABLE _substrat_migrations(module_id TEXT)', columns: ['module_id'], rows: [['docs']] },
+    ],
     snapshotScope: async () => ({ tables: 0 }),
     deleteScope: async () => undefined,
   } as unknown as VerticalClient;

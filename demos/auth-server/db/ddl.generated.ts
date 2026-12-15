@@ -348,12 +348,16 @@ export const SCHEMA_STATEMENTS: string[] = [
   // client the platform registered here for a tenant a manager provisioned, keyed by that
   // tenant's scope, so a retried provision finds the client its first pass registered and the
   // tenant's end removes it. Every platform verb finds its client in this table and nowhere
-  // else. Cascades with the client, as `app_machine_client` does.
+  // else. Cascades with the client, as `app_machine_client` does. `paused_disabled_before` is
+  // set while the platform has the client PAUSED because its app is archived (D-94), and holds what
+  // `disabled` was before, so a resume gives back exactly that and never enables a client an
+  // operator had disabled; NULL is not paused. Added to stores that predate it by `db/upgrade.ts`.
   `CREATE TABLE IF NOT EXISTS managed_client (
     app_scope_id TEXT PRIMARY KEY NOT NULL,
     app_tenant_id TEXT NOT NULL,
     client_id TEXT NOT NULL UNIQUE REFERENCES oauth_client(client_id) ON DELETE CASCADE,
-    created_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)))`,
+    created_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)),
+    paused_disabled_before INTEGER)`,
   // THE STUDIO'S sign-in client for one tenant (D-94, `src/managed-clients.ts`): the client the
   // platform registered here so that tenant's people build in the studio with the sign-in they
   // have here, keyed by that tenant, so a repeated ensure finds it and the tenant's end removes

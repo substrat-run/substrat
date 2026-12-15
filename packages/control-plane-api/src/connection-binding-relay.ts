@@ -2,6 +2,7 @@ import {
   binderOf,
   ConnectorRevokeUnsupported,
   connectionUsableBy,
+  declaredLandingFor,
   onRequestLandingFor,
   ulid,
   withheldOpsFailure,
@@ -38,6 +39,7 @@ import type { z } from '@substrat-run/contracts';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import { ConnectionRelayError, connectionReachOfScope, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 import { connectionBindingOptions } from './connection-binding-options.js';
+import { auditedChange } from './audited-change.js';
 
 /**
  * The binding relays (#2732): `/internal/connections/bind` and `/internal/connections/unbind`, how a
@@ -489,6 +491,81 @@ export async function relayConnectionCheckout(
     throw new ConnectionRelayError(`${bound.length} ${input.provider} connections are bound to this scope; a checkout takes one, so unbind the others`, 409);
   }
   return connectionCheckoutResult.parse(await checkout(host, bound[0]!, scope.id, input));
+}
+
+/**
+ * Take ONE scope off one of the tenant's connections, and leave the connection, its credential and
+ * its other bindings: for a connection bound to more installs than it belongs in, which disconnecting
+ * would end for all of them, and lose how far each had read. The relays above are a scope's own,
+ * about its own connection; this one is the tenant's, from its dashboard, or staff's.
+ *
+ * The order is {@link relayConnectionUnbind}'s: the key the binding records, then the binding, so a
+ * deployment that cannot take the revoke leaves the scope as it was, and a binding left behind by a
+ * failure between the two lands nothing and can be taken off again. What the scope landed stays.
+ *
+ * Refused while the scope's running version declares the landing for every install: the next
+ * connector pass would grant and bind it again.
+ */
+export async function removeConnectionBinding(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  input: { tenantId: Scope['tenantId']; scopeId: Scope['id']; connectionId: string; removedBy?: string },
+  options: Pick<ConnectionBindingRelayOptions, 'landings'>,
+): Promise<ConnectionUnbindResult & { auditWarning?: string }> {
+  const connection = (await host.admin.listConnections(actor, { tenantId: input.tenantId })).find((c) => c.id === input.connectionId);
+  if (!connection) throw new ConnectionRelayError('unknown connection', 404);
+  if (connection.ownerScopeId !== null) {
+    throw new ConnectionRelayError(`connection ${connection.id} is scope ${connection.ownerScopeId}'s own: that app takes it off, or disconnect it`, 409);
+  }
+  const binder = binderOf(options.landings, connection);
+  if (!binder?.unbind) throw new ConnectionRelayError(`'${connection.provider}' bindings cannot be removed`, 501);
+  const unbind = binder.unbind.bind(binder);
+  const scope = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
+  const binding = scope && (await binder.list(host, connection)).find((b) => b.scopeId === scope.id);
+  if (!binding) throw new ConnectionRelayError(`connection ${connection.id} is not bound to scope ${input.scopeId}`, 404);
+  const declared = await declaredLandingFor(host.admin, actor, options.landings.read, scope, connection.provider);
+  if ('landing' in declared && declared.landing.bind !== 'on-request') {
+    throw new ConnectionRelayError(
+      binder.exclusive
+        ? `the app lands every install through one '${connection.provider}' connection: choose another one for this install instead`
+        : `the app declares that every '${connection.provider}' connection lands in every install, so the platform would bind it again; the app must declare that landing 'on-request' first`,
+      409,
+    );
+  }
+  const permission = permissionKey.parse(binding.permission);
+  const operationId = ulid();
+  const done = await auditedChange({
+    flow: 'connection-unbinding',
+    operationId,
+    run: async () => {
+      await revokeHere(host, actor, {
+        connectionId: connection.id,
+        permission,
+        node: { tenantId: scope.tenantId, scopeId: scope.id },
+        ...(input.removedBy ? { revokedBy: input.removedBy } : {}),
+      });
+      await unbind(host, connection, scope.id);
+    },
+    refused: (err) => err instanceof ConnectionRelayError,
+    record: (phase) =>
+      host.admin.recordConnectionBindingChange(actor, {
+        removed: true,
+        tenantId: scope.tenantId,
+        scopeId: scope.id,
+        operationId,
+        connectionId: connection.id,
+        provider: connection.provider,
+        operation: binding.operation,
+        permission,
+        ...(input.removedBy ? { requestedBy: input.removedBy } : {}),
+        ...(phase.phase === 'applied' ? { phase: 'applied' } : phase),
+      }),
+  });
+  if ('error' in done) throw done.error;
+  return {
+    ...connectionUnbindResult.parse({ connectionId: connection.id, scopeId: scope.id, unbound: true }),
+    ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}),
+  };
 }
 
 export async function relayConnectionUnbind(

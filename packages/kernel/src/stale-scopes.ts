@@ -268,12 +268,14 @@ export function staleScopeFindingsAt(
   );
 
   // Idle is judged only over a window the rollup has read: its first day, and every day after it
-  // that has ended and settled. A gap (a day whose read failed and waits its retry) holds the
-  // judgement back rather than reading as a day without traffic.
+  // that has ended and settled. A gap (a day whose read failed and waits its retry, or one whose rows
+  // have left for the lake, K-70) holds the judgement back rather than reading as a day without traffic.
   const windowStart = utcDayOf(atMs - idleDays * DAY_MS);
   const lastDay = utcDayOf(atMs - 2 * DAY_MS);
   const read = sql(
-    `SELECT COUNT(*) AS n FROM _substrat_request_day_reads WHERE day >= ? AND day <= ? AND read_at IS NOT NULL`,
+    `SELECT COUNT(*) AS n FROM _substrat_request_day_reads r
+      WHERE r.day >= ? AND r.day <= ? AND r.read_at IS NOT NULL
+        AND (COALESCE(r.row_count, 0) = 0 OR EXISTS (SELECT 1 FROM _substrat_request_days d WHERE d.day = r.day))`,
     [windowStart, lastDay],
   ) as { n: number }[];
   const windowDays = Math.round((Date.parse(`${lastDay}T00:00:00Z`) - Date.parse(`${windowStart}T00:00:00Z`)) / DAY_MS) + 1;

@@ -9,6 +9,7 @@ const STEP_LABELS = new Map([
   ['hostname', 'Assign a hostname'],
   ['identity', 'Wire identity'],
   ['people', 'Bind where its people come from'],
+  ['contracts', 'Bind the apps it uses'],
 ]);
 
 /**

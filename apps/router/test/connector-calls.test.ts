@@ -96,6 +96,7 @@ describe('ConnectorCalls', () => {
     ['a bind with no target scope', target({ scopeId: null }), { role: 'bind', provider: 'acme.docbox', connection: CONNECTION, scopeId: SCOPE, options: {} }, /bind call is scoped, and its target names no scope/],
     ['a probe whose target names a scope', target(), { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }, /probe call is connection-level/],
     ['a whole-connection sweep whose target names a scope (#3376)', target(), { role: 'sweep-connection', provider: 'acme.docbox', connection: CONNECTION, bindings: [BINDING], state: [] }, /sweep-connection call is connection-level/],
+    ['a stored connection\'s probe whose target carries a typed credential (#3476)', target({ scopeId: null, candidate: 'sealed-token' }), { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }, /probe call tries no typed credential/],
     ['a probe-candidate whose target names a scope', target(), { role: 'probe-candidate', provider: 'acme.docbox', secret: { user: 'u' } }, /probe-candidate call is connection-level/],
   ])('refuses %s without dispatching', async (_, t, r, message) => {
     const ns = dispatch();
@@ -124,13 +125,28 @@ describe('ConnectorCalls', () => {
   it.each([
     ['probe', { role: 'probe', provider: 'acme.docbox', connection: CONNECTION, state: [] }],
     ['sweep-connection (#3376)', { role: 'sweep-connection', provider: 'acme.docbox', connection: CONNECTION, bindings: [BINDING], state: [] }],
-  ])('dispatches a connection-level %s on the probe path with an empty scope, so egress gives it no scope identity', async (_, request) => {
+  ])('dispatches a connection-level %s on the probe path with an empty scope and the connection it is for, its only identity at egress', async (_, request) => {
     const ns = dispatch(() => new Response('upstream exploded', { status: 500 }));
     const out = await call({ DISPATCH: ns }, target({ scopeId: null }), request);
     // Status passes through; a body that is not JSON comes back as null.
     expect(out).toEqual({ status: 500, body: null });
-    expect((ns.seen()[0]!.outbound!.OUTBOUND_POLICY as { scope: string }).scope).toBe('');
+    expect(ns.seen()[0]!.outbound!.OUTBOUND_POLICY).toMatchObject({ scope: '', connection: CONNECTION.id });
     expect(new URL(ns.seen()[0]!.request!.url).pathname).toBe(CONNECTOR_PROBE_PATH);
+  });
+
+  it('names no connection for a probe-candidate, which is made before one exists (#3476)', async () => {
+    const ns = dispatch();
+    await call({ DISPATCH: ns }, target({ scopeId: null }), { role: 'probe-candidate', provider: 'acme.docbox', secret: { user: 'u' } });
+    expect(ns.seen()[0]!.outbound!.OUTBOUND_POLICY).not.toHaveProperty('connection');
+    expect(ns.seen()[0]!.outbound!.OUTBOUND_POLICY).not.toHaveProperty('candidate');
+  });
+
+  it('puts a typed credential sealed for its trial on the egress policy, and nowhere the app can read (#3476)', async () => {
+    const ns = dispatch();
+    await call({ DISPATCH: ns }, target({ scopeId: null, candidate: 'sealed-token' }), { role: 'probe-candidate', provider: 'acme.docbox', secret: { user: 'u' } });
+    const [seen] = ns.seen();
+    expect(seen!.outbound!.OUTBOUND_POLICY).toMatchObject({ tenant: TENANT, scope: '', candidate: 'sealed-token' });
+    expect(JSON.stringify([seen!.request!.url, [...seen!.request!.headers], await seen!.request!.text()])).not.toContain('sealed-token');
   });
 });
 

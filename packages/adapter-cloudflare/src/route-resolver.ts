@@ -1,12 +1,16 @@
 import {
   callDepthMessage,
   callsDeclares,
+  instant,
   PEER_CALL_DEPTH_MAX,
   peerRecording,
   previewCallerMessage,
   publicReadOfJson,
   routeTarget,
   scopeSignIn,
+  isServingHeld,
+  SERVING_HELD_DETAIL,
+  namedScopeRefusedMessage,
   undeclaredCallMessage,
   type PeerCaller,
   type PeerRecording,
@@ -104,6 +108,9 @@ export interface RouteRowLike {
    *  when none is recorded: either resolves `signIn: null`. */
   sign_in_issuer?: string | null;
   sign_in_client_id?: string | null;
+  /** D-88: when the tenant's serving hold lapses. Absent from a resolver that predates it, and null
+   *  when the tenant is not held: either resolves `servingHeldUntil: null`. */
+  serving_held_until?: string | null;
 }
 
 /** The one method this needs from the control-plane DO. */
@@ -140,6 +147,15 @@ function scopeStoresOf(json: string | null | undefined): { binding: string; driv
 function signInOf(row: RouteRowLike): RouteTarget['signIn'] {
   if (!row.sign_in_issuer || !row.sign_in_client_id) return null;
   const parsed = scopeSignIn.safeParse({ issuer: row.sign_in_issuer, clientId: row.sign_in_client_id });
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * D-88: the tenant's serving hold, when it is a well-formed instant. A malformed one never breaks
+ * routing: it reads as no hold, so the request is served, as with none written.
+ */
+function servingHeldUntilOf(row: RouteRowLike): string | null {
+  const parsed = instant.safeParse(row.serving_held_until);
   return parsed.success ? parsed.data : null;
 }
 
@@ -191,6 +207,7 @@ export function toRouteTarget(row: RouteRowLike | undefined): RouteTarget | unde
     primary: row.primary,
     hostnames: row.scope_hostnames,
     signIn: signInOf(row),
+    servingHeldUntil: servingHeldUntilOf(row),
   });
 }
 
@@ -352,14 +369,17 @@ export function createReadModelRouteResolver(opts: ReadModelResolverOptions): Ro
 export interface PeerCallReader {
   /**
    * `publish` (#3395 follow-up) asks the directory to publish a dispatchable answer to the read
-   * model. A directory that predates it ignores the argument and answers the same row.
+   * model. A directory that predates it ignores the argument and answers the same row. `scopeId`
+   * (D-96) is the scope the call names; a directory that predates it answers another, which
+   * `peerCallDecisionOf` refuses. `serving` (D-96, #3436) is the install whose call the caller is
+   * serving; a directory that predates it never answers `asks`, so such a call is refused as before.
    */
   peerCallTarget(
     tenantId: string,
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
   ): Promise<PeerCallTargetRowLike>;
 }
 
@@ -370,6 +390,8 @@ export interface PeerCallTargetRowLike {
     state: 'ok' | 'unknown' | 'not-primary' | 'inactive';
     status: string | null;
     tenantSlug?: string | null;
+    /** D-88: when the tenant's serving hold lapses; absent when it is not held. */
+    heldUntil?: string;
     environment?: string;
     /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
     pair?: string;
@@ -394,6 +416,10 @@ export interface PeerCallTargetRowLike {
    * router that asked (`recorded`), beside `not-installed`, as JSON text. A directory from before never sets it.
    */
   recorded?: string;
+  /** D-96 (#3436): the target was reached only as the install the caller serves; set only when `serving` was asked. */
+  asks?: 'person';
+  /** D-96: the registry says one owner holds the caller's app and the target's. A directory from before never says it. */
+  oneOwner?: true;
 }
 
 /**
@@ -432,6 +458,18 @@ export type PeerCallDecision =
        * is the one it always was, in a log line and a read-model comparison alike.
        */
       targetEnvironment?: string;
+      /**
+       * D-96 (#3436): the target is the install whose call the caller is serving, reached for that
+       * alone, so its door admits the person contract's questions and nothing more. The router hands
+       * it to the door on the verified caller (`asks`), where the caller's own code cannot reach it.
+       */
+      asks?: 'person';
+      /**
+       * D-96: one owner holds the caller's app and the target's, as the registry says, so a call
+       * carrying a person's token may write there directly. The router hands it to the door beside
+       * the call, never from the caller; absent, such a call to an app that owns its people reads.
+       */
+      oneOwner?: true;
     }
   | {
       /**
@@ -584,7 +622,8 @@ const logPeerComparison = (c: PeerReadModelComparison): void => {
  * 5. **The target resolves** to exactly one live primary instance in the SAME tenant, by the
  *    kernel's one rule. Never guessed when a tenant runs two. A named environment's caller
  *    resolves to the same environment of the target app, or is refused: nothing but production
- *    calls production.
+ *    calls production. A call that names a scope (`scopeId`, D-96) reaches that scope or is refused,
+ *    with one refusal for every reason.
  * 6. **The target has a script to dispatch.**
  *
  * Gates 1 and 2 read only the dispatch parameters. Gates 3 to 6 read the directory's answer, which
@@ -601,10 +640,10 @@ export function createPeerCallResolver(
    * for the target app (`ENVIRONMENT_RECORDED_PEER_CALLS`). Off, such a caller is refused as before.
    */
   opts?: { recorded?: boolean },
-): (caller: PeerCaller, target: string) => Promise<PeerCallDecision> {
+): (caller: PeerCaller, target: string, scopeId?: string) => Promise<PeerCallDecision> {
   // Per call, never held: a stub belongs to the request that created it (see above).
   // `explain` (#3707): only `on` asks the directory to say why it answers, so `compare`'s ask is unchanged.
-  const directory = (publish: boolean, explain = false) => (k: PeerCallKey): Promise<PeerCallTargetRowLike> => {
+  const directory = (publish: boolean, explain = false) => (k: PeerCallKey & { serving?: string }): Promise<PeerCallTargetRowLike> => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as PeerCallReader;
     // `environments`: this resolver dispatches a named environment's pair as no install (D-83), so
     // it asks for the pair. A directory that predates it ignores the argument and refuses the caller.
@@ -613,10 +652,12 @@ export function createPeerCallResolver(
       environments: true,
       ...(explain ? { explain: true } : {}),
       ...(opts?.recorded === true ? { recorded: true } : {}),
+      ...(k.scopeId === undefined ? {} : { scopeId: k.scopeId }),
+      ...(k.serving === undefined ? {} : { serving: k.serving }),
     });
   };
   const read = peerCallRead(directory, readModel);
-  return async (caller, target) => {
+  return async (caller, target, scopeId) => {
     if (caller.depth >= PEER_CALL_DEPTH_MAX) {
       return { outcome: 'refused', code: 'forbidden', message: callDepthMessage(caller.depth) };
     }
@@ -627,10 +668,26 @@ export function createPeerCallResolver(
         message: undeclaredCallMessage(caller.vertical, target),
       };
     }
-    const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target };
-    return read(key, (row) => peerCallDecisionOf(caller, target, row));
+    const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target, ...(scopeId === undefined ? {} : { scopeId }) };
+    // D-96 (#3436): naming the install whose call it serves, of the app that made it. Asked of the
+    // directory alone and never published: the answer is this call's, and the read model's key has no
+    // place for it. Any other call reads as it always did. The app is matched by the peer spelling rule:
+    // a pinned app serves as `<tenant>/<slug>` and is named by its bare slug. The directory judges the
+    // name against the tenant's own slug, which is not known here.
+    if (scopeId !== undefined && caller.serving?.scopeId === scopeId && servingNamed(caller.serving.vertical, target)) {
+      const row = await directory(false)({ ...key, serving: scopeId });
+      return peerCallDecisionOf(caller, target, row, scopeId, true);
+    }
+    return read(key, (row) => peerCallDecisionOf(caller, target, row, scopeId));
   };
 }
+
+/** `registered` is the app the call names, by the peer spelling rule; the tenant prefix the directory checks. */
+const servingNamed = (registered: string, target: string): boolean => {
+  if (registered === target) return true;
+  const [prefix, slug, ...rest] = registered.split('/');
+  return !target.includes('/') && rest.length === 0 && Boolean(prefix) && slug === target;
+};
 
 /** The single read behind gates 3 to 6, by mode. `decide` is the gates, so `compare` compares decisions. */
 function peerCallRead(
@@ -711,6 +768,39 @@ export function createRelaySubscribersReader(
   };
 }
 
+/** The one method `createScopeLinkReader` needs from the control-plane DO, and what it reads of its row. */
+interface ScopeRecordReader {
+  getScopeRecord(
+    tenantId: string,
+    scopeId: string,
+  ): Promise<{ parent_scope_id: string | null; vertical: string | null; status: string; serving_ref: string | null } | undefined>;
+}
+
+/** What a scope's directory record says about its link (#2995, K-64): its parent, its app, and where it runs. */
+export interface ScopeLink {
+  /** The scope this one is a child of; null for a scope that is nobody's child. */
+  parentScopeId: string | null;
+  vertical: string | null;
+  status: string;
+  /** The script the scope's data lives in; null for one dispatched per version. */
+  servingRef: string | null;
+}
+
+/**
+ * A scope's link, read from the directory (K-64): what the router judges a store call naming a child
+ * of the dispatched scope by. Undefined for a scope the tenant does not hold. The stub is made per
+ * call, as `createPeerCallResolver`'s is.
+ */
+export function createScopeLinkReader(
+  controlPlane: DurableObjectNamespace,
+): (tenantId: string, scopeId: string) => Promise<ScopeLink | undefined> {
+  return async (tenantId, scopeId) => {
+    const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as ScopeRecordReader;
+    const row = await cp.getScopeRecord(tenantId, scopeId);
+    return row && { parentScopeId: row.parent_scope_id, vertical: row.vertical, status: row.status, servingRef: row.serving_ref };
+  };
+}
+
 /**
  * The refusal a named environment earns when the target app has no environment it is paired with (D-83's
  * second position): an edge is bound per environment, and production's install is never answered in
@@ -737,7 +827,7 @@ function recordingOf(raw: string | undefined): PeerRecording | null {
 }
 
 /** Gates 3 to 6 over the directory's answer (or the read model's copy of it). */
-function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike): PeerCallDecision {
+function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike, named?: string, serving = false): PeerCallDecision {
   if (row.caller.state === 'unknown') {
     return {
       outcome: 'refused',
@@ -756,6 +846,16 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
         `'${caller.vertical}' may not call other apps from a ${row.caller.status ?? 'non-active'} ` +
         'scope — only a live primary instance acts as its app',
     };
+  }
+  // D-88: a held tenant's apps serve nothing, a call between two of them included (caller and target
+  // are one tenant). Judged on the clock here, so the hold lapses at its instant with no write.
+  if (isServingHeld(row.caller.heldUntil, Date.now())) {
+    return { outcome: 'refused', code: 'unavailable', message: SERVING_HELD_DETAIL };
+  }
+  // D-96: the scope the call named, or one refusal. Judged on the target the row holds, not on the row's
+  // own word: a directory from before `scopeId` ignores it and answers the scope a call by name reaches.
+  if (named !== undefined && (row.outcome !== 'resolved' || row.target?.scope_id !== named)) {
+    return { outcome: 'refused', code: 'not_found', message: namedScopeRefusedMessage(target) };
   }
   // Ambiguity first: an ambiguous answer carries no target either, so testing for a missing
   // target before the count would report "not installed" for a tenant that runs two.
@@ -815,6 +915,9 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     depth: caller.depth + 1,
     environment,
     ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment }),
+    // Only for a call the resolver asked as serving: a row is never trusted to widen a call on its own.
+    ...(serving && row.asks === 'person' ? { asks: 'person' as const } : {}),
+    ...(row.oneOwner === true ? { oneOwner: true as const } : {}),
   };
 }
 

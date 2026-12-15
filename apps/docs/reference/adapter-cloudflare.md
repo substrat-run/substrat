@@ -101,6 +101,9 @@ pnpm add @substrat-run/adapter-cloudflare
   `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
   decision uses. Who decides a flip is `DIRECTORY_CUTOVER_AUTHORITY`: the directory by default, or,
   set to `registry`, the registry object, whose recorded want the directory then adopts.
+  A provider's callback and a delivered mail name no tenant, only a connection id or a minted
+  address; `DIRECTORY_CONNECTION_LOOKUP` says whether the one directory answers whose it is (the
+  default) or the registry, where each tenant's object claims them.
 - **A written RPC surface** — Workers RPC answers every function on a Durable Object's prototype,
   and TypeScript's `private` is gone at run time, so a class's internal helpers are callable by
   whoever holds its namespace. `defineScopeDO(modules, ops, { rpc: 'listed' })` serves the scope
@@ -119,10 +122,11 @@ pnpm add @substrat-run/adapter-cloudflare
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
   cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the
   heal used to make, and a scope's storage-gauge reading. A directory write arms it after commit,
-  and the pass still hands it what a missed handoff left. Each kind moves to it behind its own switch
-  (`REAP_OWNER`, `SCOPE_COPY_OWNER`, `HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, `LIFECYCLE_OWNER`,
-  `STORAGE_GAUGE_OWNER`, each `tenant` to move it), all unset by default, so the pass still does
-  that work.
+  and the pass still hands it what a missed handoff left. Reaps, copy cleanup, lifecycle deliveries
+  and gauge readings are the alarm's wherever the object is bound and the deployment can reach a
+  script: the pass no longer does them itself. A custom hostname's issuance and heal still move behind
+  their own switches (`HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, each `tenant` to move it), unset by
+  default.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket
@@ -245,9 +249,11 @@ listed them as deferred:
   environment) has one home scope, found by a lookup rather than stored.
 - **Work due by an event, from the scope's own alarm** — a purge, or a schedule declared
   `due: 'event'`, arms the scope's one alarm for its earliest due row and runs there, without the
-  sweeper in between. A control plane configured with `VERTICAL_PURGE_DUE=event` has its uploader
-  bind `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
-  alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. The
+  sweeper in between. The hosted control plane's uploader binds
+  `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
+  alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. With
+  `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
+  from the same alarm, its cadence after its last run, and the sweeper's pass only re-arms it. The
   platform-intent and lake drains can arm the scope's own wake too (behind `SCOPE_WAKE_PHASES`,
   unset by default). The `*/15` pass still runs, as the check.
 - **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the

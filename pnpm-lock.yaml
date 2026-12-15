@@ -43,8 +43,8 @@ catalogs:
       specifier: ^4.171.0
       version: 4.172.1
     zod:
-      specifier: ^4.4.3
-      version: 4.4.3
+      specifier: ^4.6.7
+      version: 4.6.7
 
 overrides:
   hono: ^4.13.13
@@ -111,12 +111,67 @@ importers:
       tsx:
         specifier: ^4.19.0
         version: 4.23.15
+      turbo:
+        specifier: ^2.11.14
+        version: 2.11.14
       typescript:
         specifier: ^7.0.0
         version: 7.0.2
       wrangler:
         specifier: ^4.171.0
         version: 4.172.1(@types/node@26.6.11)(vitest@5.0.5)
+
+  apps/billing:
+    dependencies:
+      '@substrat-run/adapter-cloudflare':
+        specifier: workspace:^
+        version: link:../../packages/adapter-cloudflare
+      '@substrat-run/attachment-extractors':
+        specifier: workspace:^
+        version: link:../../packages/attachment-extractors
+      '@substrat-run/contracts':
+        specifier: workspace:^
+        version: link:../../packages/contracts
+      '@substrat-run/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@substrat-run/vertical-host':
+        specifier: workspace:^
+        version: link:../../packages/vertical-host
+      hono:
+        specifier: ^4.13.13
+        version: 4.13.24
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 'catalog:'
+        version: 5.20261207.1
+      '@substrat-run/adapter-sqlite':
+        specifier: workspace:^
+        version: link:../../packages/adapter-sqlite
+      '@substrat-run/cli':
+        specifier: workspace:^
+        version: link:../../packages/cli
+      '@substrat-run/model-emit':
+        specifier: workspace:*
+        version: link:../../packages/model-emit
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      tsx:
+        specifier: ^4.19.0
+        version: 4.23.15
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+      wrangler:
+        specifier: 'catalog:'
+        version: 4.172.1(@types/node@22.20.7)(vitest@5.0.5)
 
   apps/builder:
     dependencies:
@@ -158,7 +213,7 @@ importers:
         version: link:../../packages/oidc-rp
       ai:
         specifier: 7.1.1
-        version: 7.1.1(zod@4.4.3)
+        version: 7.1.1(zod@4.6.7)
       create-substrat:
         specifier: workspace:*
         version: link:../../packages/create-substrat
@@ -167,23 +222,23 @@ importers:
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@ai-sdk/anthropic':
         specifier: ^3.0.0
-        version: 3.0.148(zod@4.4.3)
+        version: 3.0.148(zod@4.6.7)
       '@anthropic-ai/claude-agent-sdk':
         specifier: 0.3.337
-        version: 0.3.337(@anthropic-ai/sdk@1.17.0(zod@4.4.3))(@modelcontextprotocol/sdk@1.32.2(zod@4.4.3))(zod@4.4.3)
+        version: 0.3.337(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
       '@anthropic-ai/sdk':
         specifier: 1.17.0
-        version: 1.17.0(zod@4.4.3)
+        version: 1.17.0(zod@4.6.7)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
-        version: 1.32.2(zod@4.4.3)
+        version: 1.32.2(zod@4.6.7)
       '@substrat-run/adapter-sqlite':
         specifier: workspace:*
         version: link:../../packages/adapter-sqlite
@@ -435,7 +490,7 @@ importers:
         version: 1.0.3
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
@@ -470,6 +525,9 @@ importers:
 
   apps/dashboard/web:
     dependencies:
+      '@substrat-run/app-client':
+        specifier: workspace:^
+        version: link:../../../packages/app-client
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../../packages/contracts
@@ -485,6 +543,9 @@ importers:
       '@substrat-run/ui':
         specifier: workspace:^
         version: link:../../../packages/ui
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       react:
         specifier: ^18.3.0
         version: 18.3.1
@@ -583,6 +644,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
+      '@substrat-run/vertical-auth':
+        specifier: workspace:^
+        version: link:../../packages/vertical-auth
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../../packages/vertical-host
@@ -604,15 +668,12 @@ importers:
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../packages/contracts
-      '@substrat-run/kernel':
-        specifier: workspace:^
-        version: link:../../packages/kernel
       hono:
         specifier: ^4.13.13
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
@@ -695,7 +756,7 @@ importers:
         version: 4.172.1(@types/node@26.6.11)(vitest@5.0.5)
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/fortnox:
     devDependencies:
@@ -716,7 +777,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/ics:
     devDependencies:
@@ -734,7 +795,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/mail-in:
     dependencies:
@@ -765,7 +826,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/microsoft365:
     devDependencies:
@@ -792,7 +853,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/planima:
     devDependencies:
@@ -816,7 +877,7 @@ importers:
         version: 4.172.1(@types/node@26.6.11)(vitest@5.0.5)
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/scrive:
     devDependencies:
@@ -843,7 +904,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/shopify:
     devDependencies:
@@ -867,7 +928,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/stripe:
     devDependencies:
@@ -891,7 +952,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   connectors/woocommerce:
     devDependencies:
@@ -915,13 +976,13 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   demos/auth-server:
     dependencies:
       '@better-auth/cimd':
         specifier: ^1.7.18
-        version: 1.7.30(31f1d64456ff69fd7363b4222b978f44)
+        version: 1.7.30(ffe2f7cd513dc6ba665c5995fe1f286f)
       '@better-auth/i18n':
         specifier: ^1.7.18
         version: 1.7.30(@better-auth/core@1.7.30(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.6)(nanostores@1.5.4))(better-auth@1.7.30(@opentelemetry/api@1.10.0)(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.2.0)(kysely@0.29.6))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(vitest@5.0.5)(vue@3.5.47(typescript@7.0.2)))
@@ -975,7 +1036,7 @@ importers:
         version: 10.31.0
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
@@ -1100,7 +1161,7 @@ importers:
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
@@ -1198,7 +1259,7 @@ importers:
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
@@ -1306,15 +1367,12 @@ importers:
       better-sqlite3:
         specifier: 'catalog:'
         version: 13.2.0
-      drizzle-orm:
-        specifier: ^0.45.2
-        version: 0.45.4(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.2.0)(kysely@0.29.6)
       hono:
         specifier: ^4.13.13
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
@@ -1324,7 +1382,7 @@ importers:
         version: 5.20261207.1
       '@scalar/api-reference':
         specifier: ^1.87.0
-        version: 1.87.0(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(tailwindcss@4.3.3)(typescript@7.0.2)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(zod@4.4.3)
+        version: 1.87.0(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(tailwindcss@4.3.3)(typescript@7.0.2)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(zod@4.6.7)
       '@substrat-run/cli':
         specifier: workspace:^
         version: link:../../packages/cli
@@ -1415,7 +1473,7 @@ importers:
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
@@ -1485,7 +1543,7 @@ importers:
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
@@ -1651,13 +1709,10 @@ importers:
     dependencies:
       '@ai-sdk/anthropic':
         specifier: ^3.0.0
-        version: 3.0.148(zod@4.4.3)
+        version: 3.0.148(zod@4.6.7)
       '@substrat-run/adapter-cloudflare':
         specifier: workspace:^
         version: link:../../packages/adapter-cloudflare
-      '@substrat-run/adapter-email':
-        specifier: workspace:^
-        version: link:../../packages/adapter-email
       '@substrat-run/adapter-sqlite':
         specifier: workspace:^
         version: link:../../packages/adapter-sqlite
@@ -1687,7 +1742,7 @@ importers:
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
@@ -1724,7 +1779,7 @@ importers:
         version: 5.0.5(vitest@5.0.5)
       ai:
         specifier: 7.1.1
-        version: 7.1.1(zod@4.4.3)
+        version: 7.1.1(zod@4.6.7)
       better-sqlite3:
         specifier: 'catalog:'
         version: 13.2.0
@@ -1746,9 +1801,15 @@ importers:
 
   demos/ticket0/app:
     dependencies:
+      '@substrat-run/app-client':
+        specifier: workspace:*
+        version: link:../../../packages/app-client
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../../packages/contracts
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       react:
         specifier: ^18.3.0
         version: 18.3.1
@@ -1765,12 +1826,18 @@ importers:
       '@vitejs/plugin-react':
         specifier: 'catalog:'
         version: 6.3.1(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
       vite:
         specifier: 'catalog:'
         version: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
 
   demos/tock:
     dependencies:
@@ -1800,7 +1867,7 @@ importers:
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
@@ -1887,9 +1954,6 @@ importers:
       '@substrat-run/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel
-      '@substrat-run/oidc-rp':
-        specifier: workspace:^
-        version: link:../../packages/oidc-rp
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../../packages/vertical-host
@@ -1898,7 +1962,7 @@ importers:
         version: 4.13.24
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
@@ -1906,6 +1970,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
+      '@substrat-run/app-client':
+        specifier: workspace:*
+        version: link:../../packages/app-client
       '@substrat-run/cli':
         specifier: workspace:^
         version: link:../../packages/cli
@@ -1918,6 +1985,9 @@ importers:
       '@substrat-run/model-emit':
         specifier: workspace:*
         version: link:../../packages/model-emit
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.7
@@ -1942,12 +2012,18 @@ importers:
 
   demos/todo/app:
     dependencies:
+      '@substrat-run/app-client':
+        specifier: workspace:*
+        version: link:../../../packages/app-client
       '@substrat-run/elements':
         specifier: workspace:*
         version: link:../../../packages/elements
       '@substrat-run/ui':
         specifier: workspace:*
         version: link:../../../packages/ui
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       react:
         specifier: ^18.3.0
         version: 18.3.1
@@ -2002,7 +2078,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   engines/assistant:
     devDependencies:
@@ -2029,7 +2105,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   engines/booking:
     devDependencies:
@@ -2056,7 +2132,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   engines/invites:
     devDependencies:
@@ -2083,7 +2159,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   engines/invoicing:
     devDependencies:
@@ -2110,7 +2186,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   engines/metering:
     devDependencies:
@@ -2134,7 +2210,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   engines/notifications:
     devDependencies:
@@ -2170,7 +2246,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   engines/protocol:
     devDependencies:
@@ -2200,7 +2276,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   engines/workorder:
     devDependencies:
@@ -2227,7 +2303,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   packages/adapter-cloudflare:
     dependencies:
@@ -2247,6 +2323,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
+      '@substrat-run/app-client':
+        specifier: workspace:^
+        version: link:../app-client
       '@substrat-run/attachment-extractors':
         specifier: workspace:^
         version: link:../attachment-extractors
@@ -2271,6 +2350,9 @@ importers:
       hono:
         specifier: ^4.13.13
         version: 4.13.24
+      superjson:
+        specifier: 2.2.6
+        version: 2.2.6
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -2320,6 +2402,36 @@ importers:
       hono:
         specifier: ^4.13.13
         version: 4.13.24
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/app-client:
+    devDependencies:
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
+      '@types/react':
+        specifier: ^18.3.0
+        version: 18.3.32
+      '@types/react-dom':
+        specifier: ^18.3.0
+        version: 18.3.7(@types/react@18.3.32)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      lit:
+        specifier: ^3.3.0
+        version: 3.3.3
+      react:
+        specifier: ^18.3.0
+        version: 18.3.1
+      react-dom:
+        specifier: ^18.3.0
+        version: 18.3.1(react@18.3.1)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -2398,9 +2510,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.7
-      ai:
-        specifier: 7.1.1
-        version: 7.1.1(zod@4.6.7)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -2478,7 +2587,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   packages/contracts:
     devDependencies:
@@ -2493,7 +2602,10 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
+      zod-before-4-5:
+        specifier: npm:zod@4.4.3
+        version: zod@4.4.3
 
   packages/control-plane-api:
     dependencies:
@@ -2709,7 +2821,7 @@ importers:
         version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       zod:
         specifier: 'catalog:'
-        version: 4.4.3
+        version: 4.6.7
 
   packages/model-providers:
     dependencies:
@@ -2767,13 +2879,22 @@ importers:
 
   packages/portal-starter:
     dependencies:
+      '@substrat-run/app-client':
+        specifier: workspace:*
+        version: link:../app-client
       '@substrat-run/elements':
         specifier: workspace:*
         version: link:../elements
+      '@tanstack/query-core':
+        specifier: ^5.90.0
+        version: 5.108.7
       lit:
         specifier: ^3.3.0
         version: 3.3.3
     devDependencies:
+      '@substrat-run/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -2933,6 +3054,9 @@ importers:
 
   packages/vertical-host:
     dependencies:
+      '@hono/node-server':
+        specifier: ^1.13.0
+        version: 1.19.19(hono@4.13.24)
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../contracts
@@ -2954,10 +3078,13 @@ importers:
       workers-ai-provider:
         specifier: ^4.0.0
         version: 4.0.1(@ai-sdk/provider@4.0.40)(ai@7.1.1(zod@4.6.7))
+      ws:
+        specifier: ^8.18.0
+        version: 8.23.1
     devDependencies:
       '@scalar/api-reference':
         specifier: 1.87.0
-        version: 1.87.0(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(tailwindcss@4.3.3)(typescript@7.0.2)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(zod@4.6.7)
+        version: 1.87.0(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(tailwindcss@4.3.3)(typescript@7.0.2)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(zod@4.6.7)
       '@substrat-run/adapter-sqlite':
         specifier: workspace:^
         version: link:../adapter-sqlite
@@ -2967,6 +3094,12 @@ importers:
       '@types/better-sqlite3':
         specifier: ^9.6.0
         version: 9.6.0
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      '@types/ws':
+        specifier: ^8.5.10
+        version: 8.5.10
       better-sqlite3:
         specifier: 'catalog:'
         version: 13.2.0
@@ -2975,7 +3108,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
 
 packages:
 
@@ -4932,6 +5065,9 @@ packages:
   '@swc/helpers@0.5.24':
     resolution: {integrity: sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg==}
 
+  '@tanstack/query-core@5.108.7':
+    resolution: {integrity: sha512-xtKF9iDnfshAv9PCytGLAjt7CmZASPhDLa+7CacrrvvAo4ZEMyIlYxM0hcXHsWjoMzbLuPlqcgungQibpaDsyA==}
+
   '@tanstack/virtual-core@3.19.17':
     resolution: {integrity: sha512-oPqgWxdEaEVPdksi76yQ0IuLWA/mPv/ThES3pbTVicrnHOhDAYJMWOrigfPwgTZO0LrebMM/TEW8/VqZWpNCrw==}
 
@@ -4939,6 +5075,36 @@ packages:
     resolution: {integrity: sha512-/dsSFmFXcNHI3+USmErugl8Ne/XrrqbGiq2aaJKercdKq+0XYiNTEhXoHeHNjKaS9lYUAR0V72upf/ZUQQ2Xyw==}
     peerDependencies:
       vue: ^2.7.0 || ^3.0.0
+
+  '@turbo/darwin-64@2.11.14':
+    resolution: {integrity: sha512-ti7YYdhZf2RemBVwDAl1fp3GfpnmSX/mT6tfMzAroFhg6r/b4fB+bTUGLCH8sHDe4Bg2uy91mM4ASsrc84NDRg==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@turbo/darwin-arm64@2.11.14':
+    resolution: {integrity: sha512-4kT3JrXkyn9DHvBmwkFJBxN1uz83cXoHl/JSlwyi2QADpVhb63Wj8ItRFNssOQcIl5siU44EL0eiXz7JIBQrng==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@turbo/linux-64@2.11.14':
+    resolution: {integrity: sha512-AqmDeAQy8w4ABe4PQ9letFbE6OW/2VZu+O6yG9mxTPoXtc4kMR3sG6k4oJnzrt01bc7S5csVgxL80zqbp8NMOA==}
+    cpu: [x64]
+    os: [android, linux]
+
+  '@turbo/linux-arm64@2.11.14':
+    resolution: {integrity: sha512-iOWbqKASlqtE0hvOAgvdxZkAeC/oeZIzkGNpwjXFHZh+VpGo83PkB5e+LHY04f0/0xxOfCTD75fQ4QCKjGk6Mw==}
+    cpu: [arm64]
+    os: [android, linux]
+
+  '@turbo/windows-64@2.11.14':
+    resolution: {integrity: sha512-Yg1b0RZLzcahJiaJKkYdPkFzZjrNBoffe+3moSXsXlHQQD5SW7hrn6xLhwtRdUCjK3wmQbaM9Dt/vKoNun2O5Q==}
+    cpu: [x64]
+    os: [win32]
+
+  '@turbo/windows-arm64@2.11.14':
+    resolution: {integrity: sha512-jPN+YTn5XkP7OY8Wh2qhdbF4XuBCFjIJDAwse2Vp3hHVCxGnosnKYr4bf7Mm1qECxWdeipFObb9WMhA3fvhEAA==}
+    cpu: [arm64]
+    os: [win32]
 
   '@types/better-sqlite3@9.6.0':
     resolution: {integrity: sha512-ZEEwBSgMu7GYJOynoagg5X9JbxfL6dTJDsgViJIqh67jV44kyOr9RXfmFjLK5rzC4MWssP06t9hu/JwGDnUbCg==}
@@ -7759,6 +7925,10 @@ packages:
     engines: {node: '>=18.0.0'}
     hasBin: true
 
+  turbo@2.11.14:
+    resolution: {integrity: sha512-Gbr1JioMrSQDTDOsDiyTslb5SHtmsoG51U9N10umeX/in6wvQL0Ph978WyMR1e4nc6L9j/xPFLdq/wMJRuEHbw==}
+    hasBin: true
+
   tweetnacl@1.0.3:
     resolution: {integrity: sha512-6rt+RN7aOi1nGMyC4Xa5DdYiukl2UWCbcJft7YhxReBGQD7OAM8Pbxw6YMo4r2diNEA8FEmu32YOn9rhaiE5yw==}
 
@@ -8282,18 +8452,11 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/anthropic@3.0.148(zod@4.4.3)':
+  '@ai-sdk/anthropic@3.0.148(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.69(zod@4.4.3)
-      zod: 4.4.3
-
-  '@ai-sdk/gateway@4.0.158(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.39
-      '@ai-sdk/provider-utils': 5.0.86(zod@4.4.3)
-      '@vercel/oidc': 3.2.0
-      zod: 4.4.3
+      '@ai-sdk/provider-utils': 4.0.69(zod@4.6.7)
+      zod: 4.6.7
 
   '@ai-sdk/gateway@4.0.158(zod@4.6.7)':
     dependencies:
@@ -8309,13 +8472,6 @@ snapshots:
       '@vercel/oidc': 3.2.0
       zod: 3.25.76
 
-  '@ai-sdk/gateway@4.0.163(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.40
-      '@ai-sdk/provider-utils': 5.0.88(zod@4.4.3)
-      '@vercel/oidc': 3.2.0
-      zod: 4.4.3
-
   '@ai-sdk/gateway@4.0.163(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 4.0.40
@@ -8329,21 +8485,13 @@ snapshots:
       '@ai-sdk/provider-utils': 5.0.88(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/provider-utils@4.0.69(zod@4.4.3)':
+  '@ai-sdk/provider-utils@4.0.69(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
       undici: 6.29.1
-      zod: 4.4.3
-
-  '@ai-sdk/provider-utils@5.0.86(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.39
-      '@standard-schema/spec': 1.1.0
-      '@workflow/serde': 4.1.0
-      eventsource-parser: 3.1.1
-      zod: 4.4.3
+      zod: 4.6.7
 
   '@ai-sdk/provider-utils@5.0.86(zod@4.6.7)':
     dependencies:
@@ -8360,14 +8508,6 @@ snapshots:
       '@workflow/serde': 4.1.0
       eventsource-parser: 3.1.1
       zod: 3.25.76
-
-  '@ai-sdk/provider-utils@5.0.88(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.40
-      '@standard-schema/spec': 1.1.0
-      '@workflow/serde': 4.1.0
-      eventsource-parser: 3.1.1
-      zod: 4.4.3
 
   '@ai-sdk/provider-utils@5.0.88(zod@4.6.7)':
     dependencies:
@@ -8388,16 +8528,6 @@ snapshots:
   '@ai-sdk/provider@4.0.40':
     dependencies:
       json-schema: 0.4.0
-
-  '@ai-sdk/vue@4.0.185(vue@3.5.47(typescript@7.0.2))(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider-utils': 5.0.86(zod@4.4.3)
-      ai: 7.0.185(zod@4.4.3)
-      swrv: 1.3.0(vue@3.5.47(typescript@7.0.2))
-      vue: 3.5.47(typescript@7.0.2)
-    transitivePeerDependencies:
-      - '@vue/test-utils'
-      - zod
 
   '@ai-sdk/vue@4.0.185(vue@3.5.47(typescript@7.0.2))(zod@4.6.7)':
     dependencies:
@@ -8550,11 +8680,11 @@ snapshots:
   '@anthropic-ai/claude-agent-sdk-win32-x64@0.3.337':
     optional: true
 
-  '@anthropic-ai/claude-agent-sdk@0.3.337(@anthropic-ai/sdk@1.17.0(zod@4.4.3))(@modelcontextprotocol/sdk@1.32.2(zod@4.4.3))(zod@4.4.3)':
+  '@anthropic-ai/claude-agent-sdk@0.3.337(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@anthropic-ai/sdk': 1.17.0(zod@4.4.3)
-      '@modelcontextprotocol/sdk': 1.32.2(zod@4.4.3)
-      zod: 4.4.3
+      '@anthropic-ai/sdk': 1.17.0(zod@4.6.7)
+      '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
+      zod: 4.6.7
     optionalDependencies:
       '@anthropic-ai/claude-agent-sdk-darwin-arm64': 0.3.337
       '@anthropic-ai/claude-agent-sdk-darwin-x64': 0.3.337
@@ -8565,13 +8695,13 @@ snapshots:
       '@anthropic-ai/claude-agent-sdk-win32-arm64': 0.3.337
       '@anthropic-ai/claude-agent-sdk-win32-x64': 0.3.337
 
-  '@anthropic-ai/sdk@1.17.0(zod@4.4.3)':
+  '@anthropic-ai/sdk@1.17.0(zod@4.6.7)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       json-schema-to-ts: 3.1.1
       standardwebhooks: 1.3.0
     optionalDependencies:
-      zod: 4.4.3
+      zod: 4.6.7
 
   '@asamuzakjp/css-color@3.2.0':
     dependencies:
@@ -8619,19 +8749,19 @@ snapshots:
       '@babel/helper-string-parser': 7.29.17
       '@babel/helper-validator-identifier': 7.29.17
 
-  '@better-auth/cimd@1.7.30(31f1d64456ff69fd7363b4222b978f44)':
+  '@better-auth/cimd@1.7.30(ffe2f7cd513dc6ba665c5995fe1f286f)':
     dependencies:
       '@better-auth/core': 1.7.30(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.6)(nanostores@1.5.4)
       '@better-auth/oauth-provider': 1.7.30(@better-auth/core@1.7.30(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(better-auth@1.7.30(@opentelemetry/api@1.10.0)(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.2.0)(kysely@0.29.6))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(vitest@5.0.5)(vue@3.5.47(typescript@7.0.2)))(better-call@1.4.6(zod@4.6.7))
       better-auth: 1.7.30(@opentelemetry/api@1.10.0)(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.2.0)(kysely@0.29.6))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(vitest@5.0.5)(vue@3.5.47(typescript@7.0.2))
-      better-call: 1.4.6(zod@4.4.3)
+      better-call: 1.4.6(zod@4.6.7)
 
   '@better-auth/core@1.7.30(@better-auth/utils@0.5.2)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.6)(nanostores@1.5.4)':
     dependencies:
       '@better-auth/utils': 0.5.2
       '@better-fetch/fetch': 1.3.3
       '@standard-schema/spec': 1.1.0
-      better-call: 1.4.6(zod@4.4.3)
+      better-call: 1.4.6(zod@4.6.7)
       jose: 6.3.1
       kysely: 0.29.6
       nanostores: 1.5.4
@@ -8674,7 +8804,7 @@ snapshots:
       '@better-auth/utils': 0.5.2
       '@better-fetch/fetch': 1.3.3
       better-auth: 1.7.30(@opentelemetry/api@1.10.0)(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.2.0)(kysely@0.29.6))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(vitest@5.0.5)(vue@3.5.47(typescript@7.0.2))
-      better-call: 1.4.6(zod@4.4.3)
+      better-call: 1.4.6(zod@4.6.7)
       jose: 6.3.1
       zod: 4.6.7
 
@@ -9660,7 +9790,7 @@ snapshots:
     dependencies:
       '@chevrotain/types': 11.1.2
 
-  '@modelcontextprotocol/sdk@1.32.2(zod@4.4.3)':
+  '@modelcontextprotocol/sdk@1.32.2(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 2.1.11(hono@4.13.24)
       ajv: 8.20.0
@@ -9677,8 +9807,8 @@ snapshots:
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.2
       raw-body: 3.0.2
-      zod: 4.4.3
-      zod-to-json-schema: 3.25.2(zod@4.4.3)
+      zod: 4.6.7
+      zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
 
@@ -9944,38 +10074,6 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.63.5':
     optional: true
 
-  '@scalar/agent-chat@0.12.64(tailwindcss@4.3.3)(typescript@7.0.2)(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/vue': 4.0.185(vue@3.5.47(typescript@7.0.2))(zod@4.4.3)
-      '@scalar/api-client': 3.31.0(tailwindcss@4.3.3)(typescript@7.0.2)
-      '@scalar/components': 0.38.0(tailwindcss@4.3.3)(typescript@7.0.2)
-      '@scalar/helpers': 0.21.2
-      '@scalar/icons': 0.7.12(typescript@7.0.2)
-      '@scalar/json-magic': 0.24.2
-      '@scalar/openapi-types': 0.9.10
-      '@scalar/schemas': 0.23.0
-      '@scalar/themes': 0.23.0
-      '@scalar/types': 0.35.0
-      '@scalar/use-toasts': 0.11.0(typescript@7.0.2)
-      '@scalar/validation': 0.6.9
-      '@scalar/workspace-store': 0.79.3(typescript@7.0.2)
-      '@vueuse/core': 15.1.0(vue@3.5.47(typescript@7.0.2))
-      ai: 7.0.185(zod@4.4.3)
-      js-base64: 3.9.8
-      neverpanic: 0.0.8
-      truncate-json: 3.0.1
-      vue: 3.5.47(typescript@7.0.2)
-    transitivePeerDependencies:
-      - '@nuxt/kit'
-      - '@nuxt/schema'
-      - '@vue/composition-api'
-      - '@vue/test-utils'
-      - nuxt
-      - supports-color
-      - tailwindcss
-      - typescript
-      - zod
-
   '@scalar/agent-chat@0.12.64(tailwindcss@4.3.3)(typescript@7.0.2)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/vue': 4.0.185(vue@3.5.47(typescript@7.0.2))(zod@4.6.7)
@@ -10048,10 +10146,10 @@ snapshots:
       - tailwindcss
       - typescript
 
-  '@scalar/api-reference@1.87.0(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(tailwindcss@4.3.3)(typescript@7.0.2)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(zod@4.4.3)':
+  '@scalar/api-reference@1.87.0(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(tailwindcss@4.3.3)(typescript@7.0.2)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(zod@4.6.7)':
     dependencies:
       '@headlessui/vue': 1.7.23(vue@3.5.47(typescript@7.0.2))
-      '@scalar/agent-chat': 0.12.64(tailwindcss@4.3.3)(typescript@7.0.2)(zod@4.4.3)
+      '@scalar/agent-chat': 0.12.64(tailwindcss@4.3.3)(typescript@7.0.2)(zod@4.6.7)
       '@scalar/api-client': 3.31.0(tailwindcss@4.3.3)(typescript@7.0.2)
       '@scalar/asyncapi-to-markdown': 0.2.20(typescript@7.0.2)
       '@scalar/blocks': 0.11.4(tailwindcss@4.3.3)(typescript@7.0.2)
@@ -10071,7 +10169,7 @@ snapshots:
       '@scalar/use-toasts': 0.11.0(typescript@7.0.2)
       '@scalar/validation': 0.6.9
       '@scalar/workspace-store': 0.79.3(typescript@7.0.2)
-      '@unhead/vue': 3.5.5(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(vue@3.5.47(typescript@7.0.2))
+      '@unhead/vue': 3.5.5(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(vue@3.5.47(typescript@7.0.2))
       '@vueuse/core': 15.1.0(vue@3.5.47(typescript@7.0.2))
       fuse.js: 7.5.0
       microdiff: 1.6.0
@@ -10472,12 +10570,32 @@ snapshots:
 
   '@swc/helpers@0.5.24': {}
 
+  '@tanstack/query-core@5.108.7': {}
+
   '@tanstack/virtual-core@3.19.17': {}
 
   '@tanstack/vue-virtual@3.13.58(vue@3.5.47(typescript@7.0.2))':
     dependencies:
       '@tanstack/virtual-core': 3.19.17
       vue: 3.5.47(typescript@7.0.2)
+
+  '@turbo/darwin-64@2.11.14':
+    optional: true
+
+  '@turbo/darwin-arm64@2.11.14':
+    optional: true
+
+  '@turbo/linux-64@2.11.14':
+    optional: true
+
+  '@turbo/linux-arm64@2.11.14':
+    optional: true
+
+  '@turbo/windows-64@2.11.14':
+    optional: true
+
+  '@turbo/windows-arm64@2.11.14':
+    optional: true
 
   '@types/better-sqlite3@9.6.0':
     dependencies:
@@ -10760,6 +10878,26 @@ snapshots:
 
   '@ungap/structured-clone@1.4.0': {}
 
+  '@unhead/bundler@3.5.5(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(unhead@3.5.5(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))':
+    dependencies:
+      magic-string: 1.4.5
+      oxc-walker: 1.1.1(@oxc-project/types@0.160.0)(rolldown@1.3.4)
+      unhead: 3.5.5(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+      unplugin: 3.7.0(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+    optionalDependencies:
+      esbuild: 0.28.2
+      lightningcss: 1.33.0
+      rolldown: 1.3.4
+      vite: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
+    transitivePeerDependencies:
+      - '@farmfe/core'
+      - '@oxc-project/types'
+      - '@rsbuild/core'
+      - '@rspack/core'
+      - bun-types-no-globals
+      - rollup
+      - unloader
+
   '@unhead/bundler@3.5.5(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(unhead@3.5.5(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       magic-string: 1.4.5
@@ -10777,6 +10915,29 @@ snapshots:
       - '@rsbuild/core'
       - '@rspack/core'
       - bun-types-no-globals
+      - rollup
+      - unloader
+
+  '@unhead/vue@3.5.5(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(vue@3.5.47(typescript@7.0.2))':
+    dependencies:
+      '@unhead/bundler': 3.5.5(@oxc-project/types@0.160.0)(esbuild@0.28.2)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.63.5)(unhead@3.5.5(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+      unhead: 3.5.5(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+      unplugin: 3.7.0(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+      vue: 3.5.47(typescript@7.0.2)
+    optionalDependencies:
+      vite: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
+    transitivePeerDependencies:
+      - '@farmfe/core'
+      - '@oxc-project/types'
+      - '@rsbuild/core'
+      - '@rspack/core'
+      - '@unhead/cli'
+      - '@vitejs/devtools-kit'
+      - bun-types-no-globals
+      - esbuild
+      - lightningcss
+      - oxc-parser
+      - rolldown
       - rollup
       - unloader
 
@@ -11027,13 +11188,6 @@ snapshots:
     dependencies:
       humanize-ms: 1.2.1
 
-  ai@7.0.185(zod@4.4.3):
-    dependencies:
-      '@ai-sdk/gateway': 4.0.158(zod@4.4.3)
-      '@ai-sdk/provider': 4.0.39
-      '@ai-sdk/provider-utils': 5.0.86(zod@4.4.3)
-      zod: 4.4.3
-
   ai@7.0.185(zod@4.6.7):
     dependencies:
       '@ai-sdk/gateway': 4.0.158(zod@4.6.7)
@@ -11047,13 +11201,6 @@ snapshots:
       '@ai-sdk/provider': 4.0.40
       '@ai-sdk/provider-utils': 5.0.88(zod@3.25.76)
       zod: 3.25.76
-
-  ai@7.1.1(zod@4.4.3):
-    dependencies:
-      '@ai-sdk/gateway': 4.0.163(zod@4.4.3)
-      '@ai-sdk/provider': 4.0.40
-      '@ai-sdk/provider-utils': 5.0.88(zod@4.4.3)
-      zod: 4.4.3
 
   ai@7.1.1(zod@4.6.7):
     dependencies:
@@ -11137,7 +11284,7 @@ snapshots:
       '@better-fetch/fetch': 1.3.3
       '@noble/ciphers': 2.4.0
       '@noble/hashes': 2.5.0
-      better-call: 1.4.6(zod@4.4.3)
+      better-call: 1.4.6(zod@4.6.7)
       defu: 6.1.7
       jose: 6.3.1
       kysely: 0.29.6
@@ -11152,14 +11299,14 @@ snapshots:
     transitivePeerDependencies:
       - '@opentelemetry/api'
 
-  better-call@1.4.6(zod@4.4.3):
+  better-call@1.4.6(zod@4.6.7):
     dependencies:
       '@better-auth/utils': 0.5.2
       '@better-fetch/fetch': 1.3.3
       rou3: 0.9.2
       set-cookie-parser: 3.2.3
     optionalDependencies:
-      zod: 4.4.3
+      zod: 4.6.7
 
   better-path-resolve@1.0.0:
     dependencies:
@@ -13651,6 +13798,15 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
 
+  turbo@2.11.14:
+    optionalDependencies:
+      '@turbo/darwin-64': 2.11.14
+      '@turbo/darwin-arm64': 2.11.14
+      '@turbo/linux-64': 2.11.14
+      '@turbo/linux-arm64': 2.11.14
+      '@turbo/windows-64': 2.11.14
+      '@turbo/windows-arm64': 2.11.14
+
   tweetnacl@1.0.3: {}
 
   type-fest@5.10.0:
@@ -13708,6 +13864,23 @@ snapshots:
     dependencies:
       pathe: 2.0.3
 
+  unhead@3.5.5(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)):
+    dependencies:
+      hookable: 6.1.2
+      unplugin: 3.7.0(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+    optionalDependencies:
+      vite: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
+    transitivePeerDependencies:
+      - '@farmfe/core'
+      - '@rsbuild/core'
+      - '@rspack/core'
+      - bun-types-no-globals
+      - esbuild
+      - rolldown
+      - rollup
+      - unloader
+      - webpack
+
   unhead@3.5.5(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
       hookable: 6.1.2
@@ -13761,6 +13934,18 @@ snapshots:
   universalify@0.1.2: {}
 
   unpipe@1.0.0: {}
+
+  unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)):
+    dependencies:
+      '@jridgewell/remapping': 2.3.5
+      '@rolldown/pluginutils': 1.1.2
+      picomatch: 4.0.7
+      webpack-virtual-modules: 0.6.2
+    optionalDependencies:
+      esbuild: 0.28.2
+      rolldown: 1.3.4
+      rollup: 4.63.5
+      vite: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
 
   unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.63.5)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
@@ -14203,9 +14388,9 @@ snapshots:
       cookie: 1.1.1
       youch-core: 0.3.3
 
-  zod-to-json-schema@3.25.2(zod@4.4.3):
+  zod-to-json-schema@3.25.2(zod@4.6.7):
     dependencies:
-      zod: 4.4.3
+      zod: 4.6.7
 
   zod@3.25.76: {}
 

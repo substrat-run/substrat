@@ -12,6 +12,7 @@ import { EMAIL_DEAD_LETTERED, EMAIL_REFUSED, EMAIL_SENT } from './email-intent.j
 import { CAPABILITY_BECOME_MINTED, CAPABILITY_BIND_MINTED, CAPABILITY_EXERCISED, CAPABILITY_MINTED, CAPABILITY_REVOKED } from './capability.js';
 import { ENTITY_ARCHIVED, ENTITY_RESTORED, ENTITY_TRASHED, ENTITY_UNARCHIVED } from './entity-state.js';
 import { JOB_PASS_ENDED, JOB_RUN_ENDED, JOB_STEP_RECORDED } from './job-run.js';
+import { PEER_CALL_DONE, PEER_CALL_REFUSED } from './peer-call-outcome.js';
 import { substratError } from './errors.js';
 import {
   CONNECTION_BINDING_APPLIED,
@@ -84,6 +85,8 @@ const KERNEL_AUTHORED: ReadonlySet<string> = new Set([
   JOB_STEP_RECORDED,
   MAIL_IN_ADDRESS_APPLIED,
   MAIL_IN_ADDRESS_REFUSED,
+  PEER_CALL_DONE,
+  PEER_CALL_REFUSED,
 ]);
 
 /** The reserved types, for readers: a frozen snapshot, not the set the guards consult. */

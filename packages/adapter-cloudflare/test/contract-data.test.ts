@@ -109,6 +109,7 @@ import {
   migrationFenceContractSuite,
   permMod,
   inputParseContractSuite,
+  readTogetherContractSuite,
   spineGuardContractSuite,
   sqlLimitsContractSuite,
 } from '@substrat-run/contract-tests';
@@ -1826,6 +1827,16 @@ inputParseContractSuite('adapter-cloudflare', async () => {
   return { host, cleanup: async () => host.close() };
 });
 
+// #4361: many reads over one moment, in the DO's one transaction and its nested ones.
+readTogetherContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
 // #954: the spine guard on ctx.sql. `testMod` is in `contractTestModules`, so the
 // ScopeDO already carries the forge operations at code time — and it is THIS host
 // the guard has to hold on, since a vertical is written against the pure adapter
@@ -1994,13 +2005,37 @@ moduleLogContractSuite('adapter-cloudflare', async () => {
 });
 
 // #3161: the ceiling crosses the coordinator→DO hop as plain data and is enforced in the DO.
+let readOnlyRpc = true;
 delegationCeilingContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
-    scope: env.SCOPE,
+    scope: {
+      idFromName: (name: string) => env.SCOPE.idFromName(name),
+      get: (id: DurableObjectId) =>
+        // Every method is called ON the real stub (workerd refuses a proxied `this`).
+        new Proxy(env.SCOPE.get(id), {
+          get: (target, prop) => {
+            if (prop === 'invokeReadOnly' && !readOnlyRpc) {
+              return async () => { throw new Error('The RPC receiver does not implement "invokeReadOnly"'); };
+            }
+            return typeof Reflect.get(target, prop) === 'function'
+              ? (...a: unknown[]) => (target as unknown as Record<PropertyKey, (...x: unknown[]) => unknown>)[prop]!(...a)
+              : Reflect.get(target, prop);
+          },
+        }),
+    } as unknown as typeof env.SCOPE,
     controlPlane: env.CONTROL_PLANE,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
   return { host, cleanup: async () => host.close() };
+}, {
+  withoutReadOnlyRpc: async (fn) => {
+    readOnlyRpc = false;
+    try {
+      await fn();
+    } finally {
+      readOnlyRpc = true;
+    }
+  },
 });
 
 // #2387: the record is written inside the DO, to the console, where it is read here.

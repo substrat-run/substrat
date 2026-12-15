@@ -9,6 +9,7 @@ import {
   planExportBatch,
   type ExportRow,
   type ImportHandler,
+  type WithheldHandler,
 } from '../src/index.js';
 import { ulidCeiling } from '../src/ulid.js';
 
@@ -26,6 +27,7 @@ const manifest = (id: string, events: object) =>
     entitlementKey: 'm',
   });
 const handler: ImportHandler = () => undefined;
+const toldWithheld: WithheldHandler = () => undefined;
 
 describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () => {
   const importing = (id: string, v = 1) =>
@@ -45,6 +47,17 @@ describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () 
     );
     // …and a declaration under a different source is not the same declaration.
     expect(() => r.register(importing('@test/b'), { 'acme/other': { 'crm.a': handler } })).toThrow(/does not declare/);
+  });
+
+  it('keeps a withheld handler for a source the module imports from, and refuses one for another (#4511)', () => {
+    const r = new CrossVerticalRegistry();
+    r.register(importing('@test/a'), { 'acme/crm': { 'crm.a': handler } }, { 'acme/crm': toldWithheld });
+    r.register(importing('@test/b'), { 'acme/crm': { 'crm.a': handler } });
+    expect(r.withheldFor('acme/crm', 'crm.a')).toEqual([{ moduleId: '@test/a', handler: toldWithheld }, { moduleId: '@test/b' }]);
+    expect(() =>
+      r.register(importing('@test/c'), { 'acme/crm': { 'crm.a': handler } }, { 'acme/other': toldWithheld }),
+    ).toThrow(/withheld handler for 'acme\/other', from which its manifest imports nothing/);
+    expect(r.handlersFor('acme/crm', 'crm.a').map((i) => i.moduleId)).toEqual(['@test/a', '@test/b']);
   });
 
   it('refuses a declared import with no handler — it would deliver into nothing', () => {
@@ -133,7 +146,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
   const wanted = new Map([['m.made', 1]]);
 
   it('releases the domain fact and never the producer\'s authority record', () => {
-    const out = planExportBatch({ rows: [row(1)], wanted, hopsBefore: () => 0, after: null, limit: 10 });
+    const out = planExportBatch({ rows: [row(1)], wanted, hopsBefore: () => 0, previousDue: null, after: null, limit: 10 });
     expect(out.events).toEqual([
       {
         id: row(1).id,
@@ -152,7 +165,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
     const out = planExportBatch({
       rows: [row(1, { pii_class: 'direct', subject_id: '01JSUBJECT0000000000000000', schema_version: 2 })],
       wanted,
-      hopsBefore: () => 0,
+      hopsBefore: () => 0, previousDue: null,
       after: null,
       limit: 10,
     });
@@ -165,7 +178,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
     const out = planExportBatch({
       rows: [row(1, { schema_version: 2 }), row(2, { caused_by: 'x' }), row(3, { payload: '{not json' }), row(4)],
       wanted,
-      hopsBefore: (r) => (r.caused_by ? 8 : 0),
+      hopsBefore: (r) => (r.caused_by ? 8 : 0), previousDue: null,
       after: null,
       limit: 10,
     });
@@ -177,7 +190,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
     const out = planExportBatch({
       rows: [row(1, { pii_class: 'direct', subject_id: '01JSUBJECT0000000000000000' }), row(2, { pii_class: 'direct', subject_id: '01JSUBJECT0000000000000000' })],
       wanted,
-      hopsBefore: () => 0,
+      hopsBefore: () => 0, previousDue: null,
       after: null,
       limit: 2,
     });
@@ -186,7 +199,7 @@ describe('planExportBatch — what is released, what is withheld, where the wate
   });
 
   it('with nothing walked, the watermark stays where it was', () => {
-    const out = planExportBatch({ rows: [], wanted, hopsBefore: () => 0, after: row(9).id as never, limit: 10 });
+    const out = planExportBatch({ rows: [], wanted, hopsBefore: () => 0, previousDue: null, after: row(9).id as never, limit: 10 });
     expect(out).toMatchObject({ events: [], withheld: [], next: row(9).id, more: false });
   });
 });

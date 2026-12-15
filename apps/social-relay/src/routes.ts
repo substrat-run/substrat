@@ -33,7 +33,14 @@ import type { ClientRecord, RelayStore } from './do-contract.js';
 import { PROVIDERS, providerOf, type UpstreamCredentials, type UpstreamProvider } from './providers.js';
 import { publicJwkOf, randomToken, sha256b64url, signJwt, verifyJwt } from './jwt.js';
 
+/**
+ * Set on the environment by the platform's own door (`PlatformCalls` in worker.ts), which only a worker
+ * bound to it reaches. A symbol, so no binding, variable or request can carry it.
+ */
+export const PLATFORM_DOOR = Symbol('platform door');
+
 export interface Env {
+  readonly [PLATFORM_DOOR]?: true;
   /** The store DO namespace — the real binding in production, a plain fake in tests. */
   RELAY: { idFromName(name: string): unknown; get(id: unknown): unknown };
   /**
@@ -42,7 +49,7 @@ export interface Env {
    * only behind a proxy that rewrites Host.
    */
   PUBLIC_ORIGIN?: string;
-  /** Gates `/internal/*` — the same platform credential every other platform surface uses. */
+  /** Gates `/internal/*` for a call that did not come through {@link PLATFORM_DOOR}. */
   PLATFORM_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -709,13 +716,15 @@ export function createApp(options: AppOptions = {}) {
   });
 
   /**
-   * The platform surface (K-31), gated by `PLATFORM_SECRET` exactly as every other
-   * `/internal/*` is. Registration is NOT open: RFC 7591 in the open would let anyone mint
+   * The platform surface (K-31). A call through the platform's own door is admitted: the binding is
+   * the proof. Any other is gated by the platform credential, as every other `/internal/*` is, until
+   * K-58 step 7 retires it. Registration is NOT open: RFC 7591 in the open would let anyone mint
    * a client on the platform's Google quota, and the platform is the party that knows
    * which hostname belongs to which install — so it registers, and it validates.
    */
   const platform = new Hono<{ Bindings: Env }>();
   platform.use('*', async (c, next) => {
+    if (c.env[PLATFORM_DOOR]) return next();
     try {
       assertPlatformCall(c.req.raw.headers, { expectedSecret: c.env.PLATFORM_SECRET });
     } catch (e) {

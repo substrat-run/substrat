@@ -223,7 +223,10 @@ Append-only `SqlMigration[]`, never edited. That is what makes the snapshot mode
 Consequence: you keep an old version runnable by **snapshotting the data from when that
 version was live**, not by pointing old code at current prod data. Rollback strategy becomes
 **fork-before-you-promote**: snapshot right before binding version N, so a bad N leaves a live
-v(N-1) instance at its correct frontier to fall back to. `migration_digest` is already the
+v(N-1) instance at its correct frontier to fall back to. A promote does this by itself
+([K-79](../decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md)):
+it copies each owned install before the new code is served, into the platform's backup store, or as a fork
+where the data may not go there. `migration_digest` is already the
 tracked quantity — `promoteVersion` refuses a migration change unless acknowledged — so the
 system already knows when a pairing crosses a migration boundary.
 
@@ -346,6 +349,9 @@ an environment's scope is handed its own account's key by a reconcile of that sc
 plane's `ENVIRONMENT_OWN_CONNECTION_RECONCILE` on, that reconcile runs as soon as the account is stored,
 through the app's relay or a consent round (`reconcileEnvironmentOwnScope`): for that one scope, only
 while its reach is `own`, carrying what the provision route carries, and writing no provision receipt.
+An environment's script holds no owner record, because nothing installed the app there. So both
+reconciles name the scope as an environment's, and its deployment seats it ownerless with its own
+sealing keys where an install without a record is refused; no owner is made up or copied.
 The tenant's connections and an install's are never reconciled by it. With it off, the default, the
 reconcile is `substrat scope provision`. Microsoft 365's channel-file writes are the third:
 a Microsoft 365 connection is likewise an environment's own alone (`environmentOwned`), stored for the
@@ -421,7 +427,9 @@ it to that environment's broker; off, it is refused as before. A scope superviso
 an environment, and the local relay router reaches none. Cross-app events go per environment behind
 the same switch: the directory answers a named environment's broker which apps subscribe to a type it
 exports, with the apps whose pair of that environment runs a version that imports it, never a production
-install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. The
+install (`readRelaySubscribers` with `environments`), and the relay carries each event to that pair. An
+environment's scope hands an event to the relay only where the control plane's switch of the same name is on too,
+beside `DELIVERY_BROKER_RELAY`, and only an environment given connections of its own has a broker. The
 sending side is the supervisor transport, which the router admits only for its first-party app list (#3491); #1705's sweep, which the
 broker replaces, still pulls exported events between installs alone. The queued leg of a peer call (`peer-invoke`) reaches
 the same pair, behind a control-plane switch that is off by default (`ENVIRONMENT_QUEUED_PEER_CALLS`):
@@ -639,7 +647,7 @@ what §6 already gates.
 | auto-snapshot on migration-bind | same, before the pointer flip | **no** |
 | `deleteSnapshot` / GC reap | one app call to the fork's deployment | **no** |
 | **cross-version preview** (fork bound to a **new** version) | export in source's deployment → dump via control plane → import in the new version's deployment | **yes** — gated (§6) |
-| `scope pull` to a laptop (§8) | export → out of the platform | **yes** — break-glass (§6) |
+| `scope pull` to a laptop (§8) | export, read a page at a time and held to 32 MiB of data per file (a larger app is backed up instead) → out of the platform | **yes** — break-glass (§6) |
 
 The first three are the safe common core: they add only "do this locally" verbs to the app
 harness, and the platform orchestrates without seeing data. The **cross-version preview** — the
@@ -681,17 +689,60 @@ through `/internal/configure`. The app implements `onReadPreviewConfig` beside
 cannot opt in. Other settings remain absent from the preview and use the new deployment's
 defaults. A clean-room preview has no parent settings to carry.
 
+A named environment also holds **connector recordings** (D-93): a scrubbed recording of a connector's
+calls per provider, in `app_environments.connector_recordings`, at most 128 KiB each and eight to an
+environment. Staff give one (`substrat environment connector-recording`, `PUT
+/verticals/:slug/environments/:name/connector-recordings/:provider`); whether the app's own builder may is
+open (#4482), and until then it is refused. One not marked `scrubbed` is refused,
+by the CLI and by the directory; one that is marked the directory scrubs again, so the mark is not taken on
+trust. The headers and bodies the connector sent are dropped, since a replay matches on method and URL alone
+(kernel `scrubbedConnectorRecordingOf`), and the admin row names the provider, never the recording. Production holds none.
+
+A person who chooses `recorded-connections` as the environment's effects has its connector calls
+answered from those recordings, and none sent (D-93 Q4). Everything else is as with `own-connections`:
+the reach is `own`, so the same doors store, bind and dispatch. What differs is decided where a
+connection is opened. `openConnection` refuses a connection of such an environment unless the caller
+says it answers from a recording, and then hands it on with the recording (`recorded`), so a path that
+was never taught this fails instead of reaching the provider. A platform connector's `fetch` is then
+the kernel's `recordedConnectorFetch`; an app's own connector is sent the recording in the call, with no
+egress host admitted, and the app's host answers from it. An app deployed with a host from before this
+refuses the call, unread. Each call replays its recording from the start: a request is matched by method
+and scrubbed URL, answered in recorded order, the last answer again once they run out, and refused when the
+recording has no answer for it; the refusal names the method and the host, never the path, which may hold a
+credential. A credential given there is stored unchecked, since asking the provider about it would be a
+call, with only what the connector makes without one (a certificate's keypair), and no consent round is
+started. The choice is refused unless the control plane has
+`ENVIRONMENT_RECORDED_CONNECTIONS` on (the API's `environmentRecordedConnections`); leaving it never is.
+A control plane from before the choice reads the row as `none`, so a rollback leaves the environment inert.
+
 A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
 (`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A
 person sets one with `PUT /verticals/:slug/environments/:name/settings/:key` (`substrat environment
-set`), refused unless the version the environment serves declares the key and declares it neither
-secret nor a model choice (`environmentSettingRefusal`), since the row holds the value in the clear
-and a model choice is priced. The admin row names the key, never the value. The value is delivered
+set`), refused unless the version the environment serves declares the key and declares it no model
+choice (`environmentSettingKind`), which is priced. The admin row names the key, never the value. The value is delivered
 at once through `/internal/configure` to the environment's scope, and again on every serve, after
 the carry above, so the environment's own value wins over production's for a carried key. A key the
 version being served does not declare is held and not delivered. `DELETE` on the same path stops the
 delivery; `/internal/configure` only writes, so the running app keeps its last value until a serve
-replaces it (production's, for a carried key). An environment's own secrets are not built.
+replaces it (production's, for a carried key).
+
+A key the served version declares **secret** goes through the same door and is held apart, in
+`environment_secrets` (one row per environment and key, kernel `ENVIRONMENT_SECRETS_DDL`): the host
+seals the value with its `SecretBox` before it reaches the directory, as it does a connection's
+credential (`HostAdmin.setEnvironmentSecret`). No read answers a value: a list names the keys
+(`secrets`), and the admin row says `secret: true`. A host with no seal key refuses (`unavailable`)
+and stores nothing. A key is held one way, so setting it as one kind removes the other, and the cap
+(`ENVIRONMENT_SETTINGS_MAX`) counts both. The rows go with the environment and with the tenant.
+
+Only a delivery opens one (`HostAdmin.openEnvironmentSecrets`, which leaves an access receipt naming
+the keys; no route answers it). Secrets are delivered where the settings above are, at once and on
+every serve; production's are never carried. One that does not open under the host's key fails the
+delivery by name. The version being served decides by its own declaration: a sealed value whose key it
+declares plain is delivered, and a plain value whose key it declares secret is held back until it is
+set again. Taking a secret away stops the delivery and leaves the running app its last value, so the
+answer says to revoke it at its provider. `substrat environment set <name> <KEY>` with no value asks
+for it without echo or reads stdin; with `KEY=value` the command says the value was typed
+(`secret: false` on the body), and the plane refuses it for a secret key before storing anything.
 
 The delete-scope hook clears a preview's delivered settings from the deployment being
 deleted. After a push moves the preview to another deployment, `/internal/wipe-carried`
@@ -699,8 +750,11 @@ wipes the earlier deployment's scope data but does not clear its per-scope confi
 that call carries no tenant ID for the tenant identity store. The earlier copy is then
 settled as done, so a later reap does not visit it. Carry-specific rows left there hold
 only values declared non-secret and opted in by both versions, in the tenant's own store
-under the preview's scope ID. After reap, that ID no longer routes. A later retention
-need, or an app carrying sensitive but non-secret values, would justify either
+under the preview's scope ID. A named environment's own settings were delivered there too, so
+its secrets stay there as well, as the preview's own login does: an environment served from its
+own script moves once, and one served through its preview moves on each push. Nothing routes to
+that copy, and revoking the credential at its provider is what ends it. After reap, that ID no
+longer routes. Clearing those rows with the wipe would take either
 carrying the tenant ID on the wipe call or reading the scope's provision receipt through
 the host; those changes extend the wire or adapter surface respectively.
 
@@ -790,8 +844,12 @@ refuses them. Linking the two is a follow-up.
    (§4) is a rollback point, not a keepsake, so it is born with an `expiresAt` 30 days out
    (`PRE_PROMOTE_SNAPSHOT_TTL_MS`) and the same sweep reaps it. Without one they never went:
    a fleet with frequent migrating promotes had a full copy of each tenant's data for every
-   promote it ever made. Staff pin one worth keeping with `PUT …/scopes/:s/expires-at`
-   `{ "expiresAt": null }`.
+    promote it ever made. (Since K-79 most of those copies are backups in the platform's store, with
+    the same 30 days, and only an install pinned to a jurisdiction still gets the fork.) Staff pin
+    one worth keeping with `PUT …/scopes/:s/expires-at`
+    `{ "expiresAt": null }`. A copy made through an app's deployment carries that expiry while
+    it is half-made, whatever its caller asked for, so one that never finishes is reaped too; a
+    manual snapshot asked for without an expiry has it cleared once the copy is whole.
 2. Masking: declarative per-app redaction rules, or a generic PII-column sweep?
    **Partly answered (#1034):** the sweep stays generic and name-based, but it now
    *pseudonymizes* rather than blanks — a PII cell gets a deterministic fake value of

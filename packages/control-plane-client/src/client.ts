@@ -1,4 +1,4 @@
-import { denialQuery } from '@substrat-run/contracts';
+import { denialQuery, type StudioInstallReview } from '@substrat-run/contracts';
 import type {
   EntitlementGrant,
   EntitlementGrantInput,
@@ -17,7 +17,16 @@ import type {
 } from '@substrat-run/contracts';
 
 import { ControlPlaneError, ControlPlaneTransport } from './transport.js';
-import { identityTenantsResponse, studioSignInResponse, type IdentityTenant, type StudioSignInResponse } from './identity-tenants.js';
+import {
+  identityTenantsResponse,
+  studioBuilderResponse,
+  studioInstallResponse,
+  studioSignInResponse,
+  type IdentityTenant,
+  type StudioBuilderResponse,
+  type StudioInstallResponse,
+  type StudioSignInResponse,
+} from './identity-tenants.js';
 
 /**
  * A typed HTTP client for the control-plane API — the vertical side of the
@@ -179,6 +188,48 @@ export class ControlPlaneClient extends ControlPlaneTransport {
     const parsed = studioSignInResponse.safeParse(await res.json().catch(() => null));
     if (!parsed.success) {
       throw new ControlPlaneError(res.status, `studio-sign-in returned an unexpected shape: ${parsed.error.message}`);
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Whether a login may build in the studio for one scope (D-94): the answer of the app holding the
+   * scope to `@substrat/studio.builder@1`. The login is the one the issuer the scope signs in at
+   * proved; the plane refuses any other issuer. Service-token gated, and answered only where the
+   * plane's setting names the studio. Not kept here: the studio keeps it at most 300 seconds.
+   */
+  async studioBuilder(
+    tenantId: TenantId,
+    login: { scopeId: ScopeId; issuer: string; sub: string; verifiedEmail: string | null },
+  ): Promise<StudioBuilderResponse> {
+    const res = await this.send('/internal/builder/studio-builder', {
+      method: 'POST',
+      body: JSON.stringify({ tenantId, ...login }),
+    });
+    const parsed = studioBuilderResponse.safeParse(await res.json().catch(() => null));
+    if (!parsed.success) {
+      throw new ControlPlaneError(res.status, `studio-builder returned an unexpected shape: ${parsed.error.message}`);
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Install a plugin a login built for a scope, confirmed by that login (D-94). Without `review`, or
+   * with one that no longer holds, the answer is the review to confirm and
+   * nothing was made. The plane asks the app again on every call, so an answer the studio kept lets
+   * nobody install. Service-token gated, and answered only where the plane's setting names the studio.
+   */
+  async studioInstall(
+    tenantId: TenantId,
+    request: { scopeId: ScopeId; issuer: string; sub: string; verifiedEmail: string | null; vertical: string; versionId: string; review?: StudioInstallReview },
+  ): Promise<StudioInstallResponse> {
+    const res = await this.send('/internal/builder/studio-install', {
+      method: 'POST',
+      body: JSON.stringify({ tenantId, ...request }),
+    });
+    const parsed = studioInstallResponse.safeParse(await res.json().catch(() => null));
+    if (!parsed.success) {
+      throw new ControlPlaneError(res.status, `studio-install returned an unexpected shape: ${parsed.error.message}`);
     }
     return parsed.data;
   }

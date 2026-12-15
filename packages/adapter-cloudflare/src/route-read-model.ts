@@ -33,7 +33,7 @@ export const routeKvKey = (hostname: string): string => `${PREFIX}h/${hostname}`
 /** The KV key of a vertical's serving policy. A slug may itself hold a `/` (`<tenant>/<slug>`). */
 export const servingPolicyKvKey = (slug: string): string => `${PREFIX}v/${slug}`;
 
-/** The four facts a peer-call answer is keyed by, as the router has them from the dispatch. */
+/** The facts a peer-call answer is keyed by: the caller's, as the router has them from the dispatch, and what the call names. */
 export interface PeerCallKey {
   tenantId: string;
   callerScopeId: string;
@@ -41,15 +41,18 @@ export interface PeerCallKey {
   callerVertical: string;
   /** The target as the call names it. */
   vertical: string;
+  /** D-96: the scope the call names; absent for a call that names none. */
+  scopeId?: string;
 }
 
 /**
- * `<tenant>/<caller scope>/<caller vertical>/<target>`. A vertical may hold a `/` (`<tenant>/<slug>`),
+ * `<tenant>/<caller scope>/<caller vertical>/<target>`, and `/<scope>` after it for a call that names
+ * one (D-96), which is another answer than the same call without it. A vertical may hold a `/` (`<tenant>/<slug>`),
  * so the two names are percent-encoded; ids never need it. The tenant comes first, so every answer
  * of one tenant is one key range: what the publisher's triggers re-dirty when the tenant changes.
  */
 export const peerCallKeyPart = (k: PeerCallKey): string =>
-  `${k.tenantId}/${k.callerScopeId}/${encodeURIComponent(k.callerVertical)}/${encodeURIComponent(k.vertical)}`;
+  `${k.tenantId}/${k.callerScopeId}/${encodeURIComponent(k.callerVertical)}/${encodeURIComponent(k.vertical)}${k.scopeId === undefined ? '' : `/${k.scopeId}`}`;
 /** The KV key of one peer-call answer (#3395 follow-up). */
 export const peerCallKvKey = (k: PeerCallKey): string => `${PREFIX}c/${peerCallKeyPart(k)}`;
 
@@ -130,6 +133,12 @@ export interface RouteEntry {
    */
   sign_in?: { issuer: string; client_id: string };
   /**
+   * D-88: when the tenant's serving hold lapses. Present only while one is written, so a route that
+   * is not held publishes the entry it always did, and an entry published before the field reads as
+   * none.
+   */
+  held_until?: string;
+  /**
    * Where the dispatch goes and whose policy it runs under:
    * - `serving`: the scope's data lives in a stable serving script (`scopes.serving_ref`). The
    *   policy is the vertical's serving version's, read from `v/<vertical>`; `vertical` null means
@@ -159,6 +168,10 @@ export interface PeerCallEntry {
   peer: true;
   /** The directory's slug for the caller's tenant (#2252). */
   caller_tenant_slug: string | null;
+  /** D-88: when the tenant's serving hold lapses. Present only while one is written, as a route's `held_until`. */
+  caller_held_until?: string;
+  /** D-96: the registry says one owner holds the caller's app and the target's. Present only when it does. */
+  one_owner?: true;
   target: {
     scope_id: string;
     tenant_id: string;
@@ -214,6 +227,7 @@ export function assembleRouteRow(
     scope_hostnames: route.scope_hostnames,
     sign_in_issuer: route.sign_in?.issuer ?? null,
     sign_in_client_id: route.sign_in?.client_id ?? null,
+    serving_held_until: route.held_until ?? null,
   };
 }
 
@@ -236,9 +250,14 @@ export function assemblePeerCallRow(
     policy = { outbound_json: d.outbound_json, calls_json: d.calls_json };
   }
   return {
-    caller: { state: 'ok', status: 'active', tenantSlug: entry.caller_tenant_slug },
+    caller: {
+      state: 'ok', status: 'active', tenantSlug: entry.caller_tenant_slug,
+      ...(entry.caller_held_until ? { heldUntil: entry.caller_held_until } : {}),
+    },
     outcome: 'resolved',
     count: 0,
+    // Only `true` widens a person's call: any other value in an entry is no answer.
+    ...(entry.one_owner === true ? { oneOwner: true as const } : {}),
     target: {
       scope_id: entry.target.scope_id,
       tenant_id: entry.target.tenant_id,

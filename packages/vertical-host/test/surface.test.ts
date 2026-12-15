@@ -504,6 +504,18 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(await cleanAnswer.json()).toEqual({ events });
   });
 
+  it('#4479: hands the offset to the host and echoes what the read started at', async () => {
+    const asked: unknown[] = [];
+    const host = fakeHost({
+      undrainedEventsLocal: async (_s: unknown, _limit: unknown, offset?: unknown) => (asked.push(offset), Object.assign([{ id: 'e3' }], { offset })) as never,
+    });
+    const answer = await appWith(host).request(`/internal/undrained-events?scopeId=${SCOPE}&limit=2&offset=2&withSkipped=1`, { headers: authed() }, ENV);
+    expect(await answer.json()).toEqual({ events: [{ id: 'e3' }], offset: 2 });
+    const refused = await appWith(host).request(`/internal/undrained-events?scopeId=${SCOPE}&offset=-1`, { headers: authed() }, ENV);
+    expect(refused.status).toBe(400);
+    expect(asked).toEqual([2]);
+  });
+
   // #1334: the stamp's inverse. The instant is the guard against reopening rows that already
   // reached a rebuilt table, so a body without one is refused HERE rather than reaching a
   // host that would reopen everything.
@@ -802,6 +814,9 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     const host = fakeHost({ scopeObjectIdLocal: (s) => (s === SCOPE ? 'a'.repeat(64) : '') });
     const ok = await appWith(host).request(url, { headers: authed() }, ENV);
     expect(await ok.json()).toEqual({ objectId: 'a'.repeat(64) });
+    // Where both scope classes run (#3466), the scope's object in each.
+    const both = fakeHost({ scopeObjectIdLocal: () => 'a'.repeat(64), supervisedScopeObjectIdLocal: () => 'b'.repeat(64) });
+    expect(await (await appWith(both).request(url, { headers: authed() }, ENV)).json()).toEqual({ objectId: 'a'.repeat(64), supervisedObjectId: 'b'.repeat(64) });
     expect((await appWith(host).request(url, {}, ENV)).status).toBe(403);
     expect((await appWith(fakeHost()).request(url, { headers: authed() }, ENV)).status).toBe(501);
   });
@@ -1678,13 +1693,35 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
      */
     it('resolveOwner finds none: 409 with or without ownerless, and nothing seated or provisioned', async () => {
       const { host, seen } = seatingHost();
-      for (const extra of [{ ownerless: 'seat' }, {}]) {
+      // The last: an environment whose caller did not accept the ownerless reconcile.
+      for (const extra of [{ ownerless: 'seat' }, {}, { environment: true }]) {
         const res = await reconcile(host, { resolveOwner: async () => null }, extra);
         expect(res.status).toBe(409);
         expect(((await res.json()) as { error: string }).error).toMatch(/re-run the full install/);
       }
       expect(seen).toEqual([]);
       expect(host.calls).not.toContain('provisionScopeLocal');
+    });
+
+    /**
+     * D-83: an environment's script holds no owner record, because nothing installed the app there.
+     * Its scope is seated with its own connection's sealing keys, and no owner is made up: the
+     * provision, which seats one, never runs. An app that keeps no record gets the keys there too.
+     */
+    it('an environment with no owner of record: seated ownerless, with its own sealing keys', async () => {
+      const key = { connectionId: 'conn-own', provider: 'acme', keyId: 'k1', publicKey: 'pk' };
+      const seen: Parameters<NonNullable<VerticalScopeHost['seatScopeLocal']>>[0][] = [];
+      const host = fakeHost({ seatScopeLocal: async (input) => (seen.push(input), { sealingKeys: input.connectionKeys?.length }) });
+      const hooked: unknown[] = [];
+      const onProvision = async (_e: unknown, b: unknown) => void hooked.push(b);
+      for (const deps of [{ resolveOwner: async () => null, onProvision }, { onProvision }]) {
+        const res = await reconcile(host, deps, { ownerless: 'seat', environment: true, connectionKeys: [key] });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ scopeId: SCOPE, owner: null, sealingKeys: 1 });
+      }
+      expect(seen.map((s) => s.connectionKeys)).toEqual([[key], [key]]);
+      expect(host.calls).not.toContain('provisionScopeLocal');
+      expect(hooked).toEqual([]);
     });
 
     it('twin: without ownerless, no resolveOwner is the 501 it always was', async () => {
@@ -1804,6 +1841,33 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
       expect(await reported(await post('/internal/reconcile', { resolveOwner: async () => OWNER as never }, {}))).toEqual(expected);
     }
     expect(await reported(await post('/internal/reconcile', {}, { ownerless: 'seat' }))).toEqual(skipped);
+  });
+
+  /**
+   * App contracts step 5b: the contract bindings the platform delivers reach the host on the
+   * provision and both reconciles, and the host's counts come back in the answer. A body without
+   * the field hands the host none, so its markers stay as they are.
+   */
+  it('provision and both reconciles hand the host the delivered contract bindings, and answer what it did', async () => {
+    const bindings = [{ callerScopeId: '01JZ0000000000000000SCP002', vertical: 'acme/notes', contracts: ['@acme/board.notes@1'] }];
+    const handed: unknown[] = [];
+    const applied = { bound: 1, unbound: 0 };
+    const host = fakeHost({
+      provisionScopeLocal: async (input) => (handed.push(input.contractBindings), { contractBindings: applied }),
+      seatScopeLocal: async (input) => (handed.push(input.contractBindings), { contractBindings: applied }),
+    });
+    const post = (path: string, deps: Parameters<typeof appWith>[1], body: Record<string, unknown>) =>
+      appWith(host, deps).request(
+        path,
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+        ENV,
+      );
+    const answered = async (res: Response) => ((await res.json()) as { contractBindings?: unknown }).contractBindings;
+    expect(await answered(await post('/internal/provision', {}, { owner: OWNER, contractBindings: bindings }))).toEqual(applied);
+    expect(await answered(await post('/internal/reconcile', { resolveOwner: async () => OWNER as never }, { contractBindings: [] }))).toEqual(applied);
+    expect(await answered(await post('/internal/reconcile', {}, { ownerless: 'seat', contractBindings: bindings }))).toEqual(applied);
+    await post('/internal/reconcile', {}, { ownerless: 'seat' });
+    expect(handed).toEqual([bindings, [], bindings, undefined]);
   });
 
   it('delete-scope runs the host then the onDeleteScope hook', async () => {

@@ -110,16 +110,13 @@ export async function verifiedStoreCall(
 }
 
 /**
- * The headers of the request an entry builds for its driver: the body's content type and, for a
- * version 2 call, the signed actor on `SCOPE_STORE_ACTOR_HEADER` (K-67). Both entries build the
+ * The headers of the request an entry builds for its driver: the body's content type and the signed
+ * actor on `SCOPE_STORE_ACTOR_HEADER` (K-67). Both entries build the
  * driver's request from these alone and copy no header of the caller's, so a driver reads an actor
- * only as a verified envelope put it. A version 1 call has none: a driver that ties a session to an
- * actor treats that as matching no bound session.
+ * only as a verified envelope put it.
  */
 export function storeDriverHeaders(envelope: Pick<ScopeStoreEnvelope, 'actor'>): Record<string, string> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (envelope.actor !== undefined) headers[SCOPE_STORE_ACTOR_HEADER] = envelope.actor;
-  return headers;
+  return { 'content-type': 'application/json', [SCOPE_STORE_ACTOR_HEADER]: envelope.actor };
 }
 
 /** The prefix of every key the entry keeps in an object's KV storage: one per nonce it has spent. */

@@ -11,7 +11,9 @@
  *
  * The broker also carries a call Todo makes AS a person (#3161). What answers for it is the
  * platform layer in front of Notes' scopes, which locally is this harness: Notes' client id, and
- * its person contract's door for the token the call carries (`servePeople`).
+ * its person contract's door for the token the call carries (`servePeople`). The same goes the
+ * other way (D-96): a call Notes makes as a person is answered in front of Todo's scopes, by Todo's
+ * client id and its own directory (`serveOwner`), and holds to reads.
  */
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
@@ -22,12 +24,12 @@ import {
 } from '@substrat-run/adapter-sqlite/vertical-broker';
 import { principalId, scopeId, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { holdDependents, reachDependents, ulid } from '@substrat-run/kernel';
-import type { DevPeople } from '@substrat-run/dev-issuer';
+import type { DevOwnerDelegated, DevPeople } from '@substrat-run/dev-issuer';
 import { DEV_PROVIDER } from '@substrat-run/demo-todo/src/personas.js';
 import { buildHost as buildTodoHost, seed as seedTodo, type World as TodoWorld } from '@substrat-run/demo-todo/src/seed.js';
 import { notesManifest } from './manifest.js';
 import { MODULES, ROLES, permissions } from './provision.js';
-import { NOTES_CLIENT_ID } from './delegations.js';
+import { NOTES_CLIENT_ID, TODO_CLIENT_ID } from './delegations.js';
 
 export { DEV_PROVIDER };
 
@@ -71,15 +73,21 @@ export interface Pair {
    * this is called, every such call is refused.
    */
   servePeople(people: Pick<DevPeople, 'delegated'>, node: Pair['node']): void;
+  /**
+   * Answer calls Notes makes for a person with `owner`, Todo's door for its ONE scope `node` (D-96).
+   * Until this is called, every such call is refused.
+   */
+  serveOwner(owner: DevOwnerDelegated, node: Pair['node']): void;
 }
 
 /** The hosts over `dir`, and the broker between them. Seeds nothing. */
 export function buildPair(
   dir: string,
-): Pick<Pair, 'todo' | 'notes' | 'todoClientFor' | 'servePeople'> & { peerFor(node: Pair['node']): LocalVerticalClient } {
+): Pick<Pair, 'todo' | 'notes' | 'todoClientFor' | 'servePeople' | 'serveOwner'> & { peerFor(node: Pair['node']): LocalVerticalClient } {
   const todo = buildTodoHost(join(dir, 'todo'));
   const notes = buildHost(join(dir, 'notes'));
   let served: { people: Pick<DevPeople, 'delegated'>; node: Pair['node'] } | undefined;
+  let owner: { door: DevOwnerDelegated; node: Pair['node'] } | undefined;
   const broker = createLocalVerticalBroker(
     { todo, notes },
     {
@@ -91,9 +99,21 @@ export function buildPair(
           if (!served || target.tenantId !== served.node.tenantId || target.scopeId !== served.node.scopeId) {
             return { admitted: false, reason: 'not-served' };
           }
-          const answer = await served.people.delegated({ token, callerVertical: caller.vertical });
+          const answer = await served.people.delegated({ token, callerVertical: caller.vertical, install: caller.scopeId });
           if ('refused' in answer) return { admitted: false, reason: answer.refused };
-          return { admitted: true, principal: answer.caller.principal, scope: answer.scope, actor: answer.actor };
+          return { admitted: true, principal: answer.caller.principal, scope: answer.scope, actor: answer.actor, roles: answer.roles };
+        },
+      },
+      todo: {
+        clientId: TODO_CLIENT_ID,
+        async delegated({ token, caller, target }): Promise<LocalDelegatedAnswer> {
+          // Todo's door, too, admits a person into the one scope it serves.
+          if (!owner || target.tenantId !== owner.node.tenantId || target.scopeId !== owner.node.scopeId) {
+            return { admitted: false, reason: 'not-served' };
+          }
+          const answer = await owner.door.delegated({ token, callerVertical: caller.vertical });
+          if ('refused' in answer) return { admitted: false, reason: answer.refused };
+          return { admitted: true, ...answer };
         },
       },
     },
@@ -104,6 +124,7 @@ export function buildPair(
     peerFor: (node) => broker.clientFor({ vertical: 'notes', ...node }),
     todoClientFor: (node) => broker.clientFor({ vertical: 'todo', ...node }),
     servePeople: (people, node) => void (served = { people, node }),
+    serveOwner: (door, node) => void (owner = { door, node }),
   };
 }
 

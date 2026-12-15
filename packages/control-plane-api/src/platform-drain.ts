@@ -24,9 +24,16 @@ import {
   tenantId as tenantIdSchema,
   provisionSiblingPayload,
   provisionChildPayload,
+  provisionedScopeIdOf,
+  childSiblingRefusal,
   archiveScopePayload,
   callsDeclares,
   peerInvokePayload,
+  type PeerInvokePayload,
+  PEER_CALL_DONE,
+  PEER_CALL_REFUSED,
+  PLATFORM_REQUEST_ENTITY_TYPE,
+  type PeerCallOutcomeEvent,
   undeclaredCallMessage,
   type PeerCaller,
   type PeerCallRequest,
@@ -74,11 +81,13 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
+import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
+import type { ClientScope } from './platform-wire.js';
 
 /**
  * The platform-intent drain engine (Phase B2 of docs/architecture/platform-intents.md). A vertical
@@ -111,6 +120,15 @@ export interface PlatformRequestContext {
   connections?: ConnectionReach;
   /** The control plane's trigger for this drain while the app runs broker-live. */
   deliveryPath?: ProvisionReconcileResult['deliveryPath'];
+  /**
+   * #3186: the scope's intents this drain listed before this one and has not settled `done` or
+   * `failed`, oldest first: one whose handler threw or deferred this pass, one held for the scope's
+   * own wake, one skipped as tried earlier in the pass. A kind whose later intent replaces an earlier
+   * one (a team's payment standing) defers while an earlier one of its own is here, so a retry of the
+   * earlier never lands after the later. Order is the scope's own, so it holds within one scope only.
+   * Absent when the caller is not a drain.
+   */
+  unsettledBefore?: readonly PlatformRequest[];
 }
 
 /**
@@ -171,6 +189,11 @@ export interface PlatformRequestOutcome {
    * on a terminal outcome — the scope refuses one on `pending`.
    */
   event?: PlatformOutcomeEvent;
+  /**
+   * D-90: on a `pending` outcome, the event to write if the drain's attempt ceiling ends the intent on
+   * this pass. The drain decides that, after the handler has answered.
+   */
+  gaveUpEvent?: PlatformOutcomeEvent;
   /**
    * WHO refused (#841) — journaled beside `error` so a reader never has to infer it from the
    * message. A handler that does not attribute leaves this undefined and the column stays
@@ -544,6 +567,19 @@ export async function drainScopePlatformRequests(
   const scopeWokeAt = opts?.scopeWokeAt;
   const wokeAt = scopeWokeAt ? () => (woke ??= scopeWokeAt().catch(() => null)) : undefined;
   let issuerMailAfter: string | undefined;
+  // #3186: every decoded intent this drain has listed, in the order the scope requested them (a
+  // re-list keeps a row where it was first seen; a row first seen later is newer), and those it
+  // settled terminally. What lies between them is a handler's `unsettledBefore`.
+  const listedInOrder = new Map<string, PlatformRequest>();
+  const settledHere = new Set<string>();
+  const unsettledBefore = (id: string): PlatformRequest[] => {
+    const before: PlatformRequest[] = [];
+    for (const [seen, entry] of listedInOrder) {
+      if (seen === id) break;
+      if (!settledHere.has(seen)) before.push(entry);
+    }
+    return before;
+  };
   // The work for one intent: dispatch it, and settle what its handler decided.
   const drainOne = async (request: PlatformRequestEntry, report: PlatformDrainReport): Promise<void> => {
     // A row whose identity did not decode has no kind to dispatch on; its id parses (above).
@@ -586,7 +622,10 @@ export async function drainScopePlatformRequests(
         // A broker kick shares the issuer's runner with ordinary drain. Older or unacknowledged
         // rows can be sent in that pass too, but are never credited to the broker.
         const ordinaryIssuerMail = opts?.issuerMailBroker && handlerCtx.deliveryPath === 'broker-kick' && !issuerMailOwned(request, issuerMailAfter);
-        outcome = await handler(ordinaryIssuerMail ? { ...handlerCtx, deliveryPath: 'drain' } : handlerCtx, request);
+        outcome = await handler(
+          { ...handlerCtx, ...(ordinaryIssuerMail ? { deliveryPath: 'drain' as const } : {}), unsettledBefore: unsettledBefore(id) },
+          request,
+        );
       } catch (e) {
         // A thrown handler is a transient failure — keep the intent drainable for the next pass.
         // Attributed anyway: a pending row is what an operator watching a stuck delivery reads,
@@ -623,6 +662,7 @@ export async function drainScopePlatformRequests(
         // refused a hundred times is what refused on the last attempt.
         failure: outcome.failure,
         ...(withheld === undefined ? {} : { withheld }),
+        ...(outcome.gaveUpEvent ? { event: outcome.gaveUpEvent } : {}),
       };
       const reference = ulid();
       journaled = withheld === undefined ? outcome.error! : `${gaveUp} — last error: ${withheld} (reference ${reference})`;
@@ -668,13 +708,20 @@ export async function drainScopePlatformRequests(
     // Never `deferred` here (it `continue`d above); said again because the ceiling's
     // reassignments widen what the compiler can see.
     const status = outcome.status === 'deferred' ? 'pending' : outcome.status;
-    await client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, {
+    const settle: Parameters<typeof client.settlePlatformRequest>[3] = {
       status,
       result: outcome.result,
       lastError: journaled,
       failure: withheld === undefined ? (outcome.failure ?? null) : withheldAttribution(outcome.failure),
-      ...(outcome.event ? { event: outcome.event } : {}),
+    };
+    const { event } = outcome;
+    await client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, event ? { ...settle, event } : settle).catch((e: unknown) => {
+      // A deployment built before this event type refuses the whole settle (400). Settled without it, the
+      // outcome is still on the row; left as it is, the work would run again on every pass.
+      if (!event || (e as { status?: unknown } | null)?.status !== 400) throw e;
+      return client.settlePlatformRequest(ctx.tenantId, ctx.scopeId, id, settle);
     });
+    if (status !== 'pending') settledHere.add(id);
     report[status]++;
   };
   // #4183: the pending read, one bounded page at a time, so no call carries more than a page. A
@@ -711,6 +758,7 @@ export async function drainScopePlatformRequests(
       const page = await readPage(after);
       pagesRead++;
       const listed = page.requests;
+      for (const e of listed) if (!isUndecodablePlatformRequest(e) && !listedInOrder.has(e.id)) listedInOrder.set(e.id, e);
       // #1637: a row whose identity did not decode can be refused only if its stored id is still an
       // id — the settle route parses it as a ULID. Decided on the id ITSELF, never on a settle's
       // caught error, which would also swallow a transient outage. The rest are reported, not run.
@@ -888,7 +936,7 @@ export interface ProvisionSiblingDeps {
   host: ScopeHost;
   actor: PlatformActorId;
   /** Resolve the `VerticalClient` that serves a scope (its serving script / bound version). */
-  resolveVerticalForScope: (scope: {
+  resolveVerticalForScope: (scope: ClientScope & {
     vertical: string | null;
     verticalVersionId: string | null;
     servingRef?: string | null;
@@ -976,7 +1024,7 @@ async function provisionScopeBeside(
     return {
       ok: false,
       status: 409,
-      error: `scope ${input.parentScopeId} is a child of ${parent.parentScopeId}: its siblings are provisioned by its parent, through provision-child`,
+      error: childSiblingRefusal(input.parentScopeId, parent.parentScopeId),
     };
   }
   // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
@@ -1075,10 +1123,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
     // The sibling's own input, checked before `provisionSiblingScope` writes its row, by the rules
     // that write applies: one it would refuse settles here and leaves no row behind.
     const checked = checkedBeforeWrites(() => {
-      const scopeId =
-        prior && typeof prior === 'object' && 'scopeId' in prior
-          ? scopeIdSchema.parse((prior as { scopeId: string }).scopeId)
-          : scopeIdSchema.parse(ulid());
+      const scopeId = provisionedScopeIdOf(prior, ulid);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1121,10 +1166,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     const payload = parsed.data;
     const prior = request.result;
     const checked = checkedBeforeWrites(() => {
-      const scopeId =
-        prior && typeof prior === 'object' && 'scopeId' in prior
-          ? scopeIdSchema.parse((prior as { scopeId: string }).scopeId)
-          : scopeIdSchema.parse(ulid());
+      const scopeId = provisionedScopeIdOf(prior, ulid);
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1140,7 +1182,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         return {
           status: 'failed',
           result: { scopeId },
-          error: `scope ${ctx.scopeId} is a child of ${drained.parentScopeId}: its siblings are provisioned by its parent, through provision-child`,
+          error: childSiblingRefusal(ctx.scopeId, drained.parentScopeId),
         };
       }
       const home = await deps.host.admin.homeScopeOf(deps.actor, ctx.tenantId, drained.vertical);
@@ -1229,7 +1271,8 @@ export interface ArchiveScopeDeps {
  * The `archive-scope` platform-request handler — archives a sibling scope named in the intent.
  * The scope being drained proves the tenant; the target must be under that same tenant and run the
  * same vertical (checked against the directory), so a vertical can only ever archive its own
- * tenant's scopes. Idempotent: an already-archived/reaped/absent target is a no-op success, so a
+ * tenant's scopes. One another install is bound to by a contract is refused, as the archive route
+ * refuses it (app-contracts §6). Idempotent: an already-archived/reaped/absent target is a no-op success, so a
  * retry never wedges.
  */
 export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHandler {
@@ -1243,6 +1286,8 @@ export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHand
     if (target.vertical !== ctx.vertical) {
       return { status: 'failed', error: `scope ${payload.scopeId} runs '${target.vertical ?? 'none'}', not '${ctx.vertical}'` };
     }
+    const bound = installBoundRefusal(await retireBlockersOf({ admin, actor: deps.actor }, target));
+    if (bound) return { status: 'failed', error: bound };
     await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId);
     return { status: 'done', result: { archived: payload.scopeId, ...deliveryPathOf(ctx) } };
   };
@@ -1253,7 +1298,7 @@ export interface PeerInvokeDeps {
   host: ScopeHost;
   actor: PlatformActorId;
   /** Resolve the `VerticalClient` that serves a scope — the same resolver the others take. */
-  resolveVerticalForScope: (scope: {
+  resolveVerticalForScope: (scope: ClientScope & {
     vertical: string | null;
     verticalVersionId: string | null;
     servingRef?: string | null;
@@ -1342,10 +1387,36 @@ function doorRefusalAttribution(e: unknown): PlatformRequestFailure {
  *
  * At-least-once, with the intent id as the idempotency key: a redelivery after a crash reaches
  * the same recorded response rather than running the operation twice.
+ *
+ * However it ends, the settle writes `peer-call.done` or `peer-call.refused` into the calling scope (D-90).
  */
 export function peerInvokeHandler(deps: PeerInvokeDeps): PlatformRequestHandler {
+  const deliver = peerInvokeDelivery(deps);
   return async (ctx, request) => {
     const payload = peerInvokePayload.parse(request.payload);
+    const ended = (type: PeerCallOutcomeEvent['type'], code: ErrorCode | null, gaveUp = false): PeerCallOutcomeEvent => ({
+      type,
+      entity: { entityType: PLATFORM_REQUEST_ENTITY_TYPE, entityId: request.id },
+      payload: { request: request.id, vertical: payload.vertical, operation: payload.operation, attempts: request.attempts + 1, code, gaveUp },
+    });
+    let outcome: PlatformRequestOutcome;
+    try {
+      outcome = await deliver(ctx, request, payload);
+    } catch (e) {
+      // What the drain makes of a throw, said here so that a give-up on it is announced too.
+      outcome = { status: 'pending', error: e instanceof Error ? e.message : String(e), failure: attributeFailure(e) };
+    }
+    const code = outcome.failure?.code ?? null;
+    if (outcome.status === 'done') return { ...outcome, event: ended(PEER_CALL_DONE, null) };
+    if (outcome.status === 'failed') return { ...outcome, event: ended(PEER_CALL_REFUSED, code) };
+    return { ...outcome, gaveUpEvent: ended(PEER_CALL_REFUSED, code, true) };
+  };
+}
+
+function peerInvokeDelivery(
+  deps: PeerInvokeDeps,
+): (ctx: PlatformRequestContext, request: PlatformRequest, payload: PeerInvokePayload) => Promise<PlatformRequestOutcome> {
+  return async (ctx, request, payload) => {
     const admin = deps.host.admin;
     if (payload.vertical === ctx.vertical) {
       return peerRefused('validation_failed', `'${ctx.vertical}' cannot peer-call itself`);
@@ -1531,18 +1602,13 @@ export interface ManagedTenantDeps {
   host: ScopeHost;
   actor: PlatformActorId;
   /** Resolve the `VerticalClient` serving a scope — same ladder as `ProvisionSiblingDeps`. */
-  resolveVerticalForScope: (scope: {
+  resolveVerticalForScope: (scope: ClientScope & {
     vertical: string | null;
     verticalVersionId: string | null;
     servingRef?: string | null;
   }) => Promise<VerticalClient | undefined>;
   /** Attach per-tenant store D1 bindings (#301); a NEW tenant's first install mints here. */
   patchScriptBindings?: PatchScriptBindingsFn;
-  /**
-   * K-67: record the sign-in a provision delivers (`sign-in-record.ts`), as the configure route
-   * does. The control plane's setting; off by default.
-   */
-  recordSignIns?: boolean;
   /**
    * The base domain a managed tenant's default hostname is minted under (#3202): the first of
    * the platform's `PLATFORM_BASE_DOMAINS`, as a dashboard install's is. Absent (a self-host, a
@@ -1554,8 +1620,13 @@ export interface ManagedTenantDeps {
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
 const AUTH_CONFIG_KEY = 'substrat:auth';
 
+/** What binding a default hostname and registering a sign-in need of the platform. */
+export type InstallSignInDeps = Pick<ManagedTenantDeps, 'actor' | 'hostnameDomain'> & {
+  host: Pick<ScopeHost, 'admin'>;
+};
+
 /** A managed tenant's sign-in issuer (#3202, D-72), resolved and checked before any write. */
-interface ManagedSignIn {
+export interface ManagedSignIn {
   /** The issuer as the new scope's `substrat:auth` names it: `https://<its hostname>`. */
   issuer: string;
   /** The auth-server instance behind it — always the manager's own tenant. */
@@ -1879,7 +1950,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         step = `configuring its '${payload.instance.vertical}' instance`;
         try {
           const entries = Object.entries(payload.config).map(([key, value]) => ({ key, value }));
-          await deliverSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, tenantId, scopeId, entries,
+          await deliverSignIn({ admin: deps.host.admin, actor: deps.actor }, tenantId, scopeId, entries,
             (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries }, { deadlineMs }));
         } catch (e) {
           // 501 = the vertical has no live-config support — authored but not delivered,
@@ -1953,11 +2024,15 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
  * Who appears under the place is not this function's to say: the vertical reports the subjects
  * bound in its scope, as this client, and the issuer keeps one only if it has itself issued to
  * this client for it. So an invited member is listed after their first sign-in, and nobody else.
+ *
+ * `beside` is for an app a tenant adds to others (a plugin the studio installs, D-94): its place is
+ * listed by the ensure, in the issuer's own transaction, and the tenant's set is not delivered, since
+ * it would drop the apps already listed and this function does not hold them.
  */
-async function registerManagedSignIn(
-  deps: ManagedTenantDeps,
+export async function registerManagedSignIn(
+  deps: InstallSignInDeps,
   signIn: ManagedSignIn,
-  app: { tenantId: TenantId; scopeId: ScopeId; hostname: string; name: string; vertical: VerticalClient },
+  app: { tenantId: TenantId; scopeId: ScopeId; hostname: string; name: string; vertical: VerticalClient; beside?: boolean },
 ): Promise<{ clientId: string } | 'unconfigurable'> {
   const client = await signIn.client.ensureManagedClient({
     tenantId: signIn.tenantId,
@@ -1966,13 +2041,14 @@ async function registerManagedSignIn(
     appScopeId: app.scopeId,
     hostname: app.hostname,
     clientName: app.name,
+    ...(app.beside ? { place: app.name } : {}),
   });
   const delivered = [
     { key: AUTH_CONFIG_KEY, value: JSON.stringify({ mode: 'oidc', issuer: signIn.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) },
     { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
   ];
   try {
-    await deliverSignIn({ admin: deps.host.admin, actor: deps.actor, enabled: deps.recordSignIns }, app.tenantId, app.scopeId, delivered,
+    await deliverSignIn({ admin: deps.host.admin, actor: deps.actor }, app.tenantId, app.scopeId, delivered,
       (deadlineMs) => app.vertical.configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }, { deadlineMs }));
   } catch (e) {
     // 501 = a deployment with no live configuration: no retry gives it a sign-in, and the request
@@ -1998,7 +2074,7 @@ async function registerManagedSignIn(
     scopeId: signIn.scopeId,
     entries: [
       { key: `${CLIENT_REDIRECTS_CONFIG_PREFIX}${app.scopeId}`, value: JSON.stringify(redirects) },
-      { key: `${PLACES_CONFIG_PREFIX}${app.tenantId}`, value: JSON.stringify([place]) },
+      ...(app.beside ? [] : [{ key: `${PLACES_CONFIG_PREFIX}${app.tenantId}`, value: JSON.stringify([place]) }]),
     ],
   });
   return { clientId: client.clientId };
@@ -2017,10 +2093,11 @@ const ownerSeatNotReserved = (vertical: string): string =>
  * DNS is never tried. A retry finds the name an earlier pass bound and keeps it, so the drain's
  * at-least-once delivery binds one name. Null when no domain is configured or every candidate is
  * taken, which leaves the tenant without an address rather than failing a provision that
- * otherwise completed. Any other refusal throws, and the request is retried.
+ * otherwise completed. Any other refusal throws, and the request is retried. A plugin the studio
+ * installs is given its address here too (D-94).
  */
-async function bindManagedTenantHostname(
-  deps: ManagedTenantDeps,
+export async function bindManagedTenantHostname(
+  deps: InstallSignInDeps,
   input: { tenantId: TenantId; scopeId: ScopeId; tenantSlug: string; vertical: string },
 ): Promise<string | null> {
   const { host, actor, hostnameDomain } = deps;
@@ -2331,7 +2408,11 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
   };
 }
 
-export function modelUsageHandler(deps: { host: ScopeHost }): PlatformRequestHandler {
+export function modelUsageHandler(deps: {
+  host: ScopeHost;
+  /** D-88's serving ceiling (#3186): run for the line's tenant once the line is recorded. Must not throw. */
+  afterUsage?: (tenantId: TenantId) => Promise<void>;
+}): PlatformRequestHandler {
   return async (ctx, request) => {
     const parsed = modelUsageLine.safeParse(request.payload);
     if (!parsed.success) {
@@ -2348,6 +2429,7 @@ export function modelUsageHandler(deps: { host: ScopeHost }): PlatformRequestHan
     }
     const line = { ...parsed.data, attribution: { ...attribution, vertical: ctx.vertical } };
     const { recorded } = await deps.host.admin.recordModelUsage({ requestId: request.id, line });
+    if (recorded && deps.afterUsage) await deps.afterUsage(attribution.tenant);
     // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
     return {
       status: 'done',

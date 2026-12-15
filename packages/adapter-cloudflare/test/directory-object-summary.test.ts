@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
+import { forgetTheSwitch, seed } from './directory-split-fixture.js';
 import { registryStub, tenantDirectoryStub, type TenantDirectoryDO } from '../src/directory-objects.js';
 import { exportedTables } from '../src/directory-object-export.js';
 import {
@@ -99,6 +100,49 @@ describe('directory object summary into the registry (K-68)', () => {
       expect(Math.abs(alarm - Date.parse(readDirectorySummaryState(sql)!.dueAt!))).toBeLessThan(1_000);
       expect(alarm).toBeLessThan(exportDue);
     });
+  });
+
+  it('a tenant at rest since the switch is made due once when asked, and never again once listed', async () => {
+    const tenantId = `t-${ulid()}`;
+    const slug = `rest-${tenantId.toLowerCase()}`;
+    await runInDurableObject(tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global'), async (instance, state) => {
+      const sql = state.storage.sql;
+      expect(instance.requestSummary()).toEqual({ outcome: 'off' });
+      withSummary(instance, sql, 4 * MINUTE);
+      // Bound, then filled with no write of its own after the switch: nothing arms it.
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      await instance.alarm();
+      sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'Resting Co', ?)`, tenantId, slug, new Date().toISOString());
+      await state.storage.deleteAlarm();
+
+      expect(instance.requestSummary()).toEqual({ outcome: 'due' });
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      await instance.alarm();
+      expect(await listed(slug)).toEqual([expect.objectContaining({ tenantId, name: 'Resting Co' })]);
+
+      await state.storage.deleteAlarm();
+      expect(instance.requestSummary()).toEqual({ outcome: 'projected' });
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it('the directory asks the tenant objects its backfill filled, a page at a time', async () => {
+    const directory = env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName(`summary-backfill-${ulid()}`));
+    const world = await runInDurableObject(directory, (_i, state) => {
+      const w = seed(state.storage.sql);
+      forgetTheSwitch(state.storage.sql);
+      return w;
+    });
+    await directory.settleDirectoryBackfill();
+    expect(await env.MIRROR_CONTROL_PLANE.get(env.MIRROR_CONTROL_PLANE.idFromName(`summary-off-${ulid()}`)).requestTenantSummaries()).toMatchObject({ enabled: false });
+
+    // Owners in key order: the registry (never asked), then the two tenants. The test objects run with
+    // the projection off, which is what each answers.
+    const first = await directory.requestTenantSummaries({ limit: 2 });
+    const [a, b] = [world.t, world.other].sort();
+    expect(first).toEqual({ enabled: true, asked: 1, outcomes: { off: 1, 'not-projecting': 0, projected: 0, due: 0, failed: 0 }, unfilled: 0, next: tenantOwnerOf(a!) });
+    expect(await directory.requestTenantSummaries({ after: first.enabled ? first.next! : '', limit: 2 })).toMatchObject({ asked: 1, next: tenantOwnerOf(b!) });
+    expect(await directory.requestTenantSummaries({ after: tenantOwnerOf(b!), limit: 2 })).toMatchObject({ asked: 0, next: null });
   });
 
   it('is on only with the switch and a registry to send to', () => {

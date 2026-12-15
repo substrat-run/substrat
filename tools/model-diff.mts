@@ -47,6 +47,7 @@ import { trashRefusalGapsOf } from '../packages/contracts/src/operations.js';
 import { syncTemplate } from './template-sync.mjs';
 
 const DEMOS = 'demos';
+const APPS = 'apps';
 /**
  * The scaffold template (#3623). D-76 refuses a release whose source declares a model and whose
  * revision carries no `model.json`, so a scaffold ships one. The template is no workspace member,
@@ -412,6 +413,17 @@ async function main(): Promise<number> {
     }
 
     const out = await emitArtifact(src, join(DEMOS, demo, 'model.json'), 'pnpm lint:model');
+    lifecycles += out.lifecycles;
+    emitted += 1;
+    if (out.drifted) drift += 1;
+  }
+
+  // A platform app pushed like a vertical (`apps/billing`, D-88) declares its model where a demo
+  // does. The other apps declare none and are not verticals, so only a `spec/model.ts` opts one in.
+  for (const app of readdirSync(APPS).filter((d) => statSync(join(APPS, d)).isDirectory())) {
+    const src = join(APPS, app, 'spec', 'model.ts');
+    if (!existsSync(src)) continue;
+    const out = await emitArtifact(src, join(APPS, app, 'model.json'), 'pnpm lint:model');
     lifecycles += out.lifecycles;
     emitted += 1;
     if (out.drifted) drift += 1;

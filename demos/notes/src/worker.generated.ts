@@ -141,6 +141,8 @@ const door = workerDoor<Env>({
     // What the master may do here for a person, as this version declares it: the token is capped to it.
     delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),
   },
+  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).
+  refreshTokens: true,
 });
 
 /** The caller's scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */
@@ -184,7 +186,7 @@ door.mount(app);
 app.onError((err, c) => problemResponse(c, err));
 // The app's own routes: behind the door, ahead of the declared operations and the catch-alls.
 mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });
-mountOperations(app, notesOperations, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules } });
+mountOperations(app, notesOperations, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules }, reads: true });
 
 mountPlatformSurface<Env>(app, {
   platformSecret: (env) => env.PLATFORM_SECRET,

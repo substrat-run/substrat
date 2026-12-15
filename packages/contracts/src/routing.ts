@@ -264,5 +264,30 @@ export const routeTarget = z.object({
    * resolver that predates the field parses, and records nothing.
    */
   signIn: scopeSignIn.nullable().default(null),
+  /**
+   * D-88's serving ceiling: when the hold on the resolved scope's tenant lapses (its payer's hold,
+   * written onto every tenant the payer pays for), or null for none. Until then the router answers
+   * the request as temporarily unavailable and dispatches nothing; from then it serves again with no
+   * write. Defaulted, so a resolver that predates the field parses and holds nobody.
+   */
+  servingHeldUntil: instant.nullable().default(null),
 });
 export type RouteTarget = z.infer<typeof routeTarget>;
+
+/**
+ * D-88's serving ceiling: what a visitor to a held app is told. Neutral on purpose: the reason is the
+ * team's business, and the team sees it in its own views as `serving_held`.
+ */
+export const SERVING_HELD_DETAIL = 'This app is temporarily unavailable.';
+
+/** D-88: whether a hold that lapses at `until` still holds at `now` (ms). No hold, or a malformed one, holds nothing. */
+export function isServingHeld(until: string | null | undefined, now: number): boolean {
+  if (!until) return false;
+  const at = Date.parse(until);
+  return Number.isFinite(at) && at > now;
+}
+
+/** D-88: whole seconds until a hold lapses, at least 1, for a `Retry-After` header. */
+export function servingHeldRetryAfter(until: string, now: number): number {
+  return Math.max(1, Math.ceil((Date.parse(until) - now) / 1000));
+}

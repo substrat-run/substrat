@@ -171,16 +171,16 @@ export {
 } from './connection-sweep-do.js';
 export {
   defineTenantDueWorkDO,
+  reconcileOwnedByTenant,
   scopeCopyOwnedByTenant,
-  scopeCopyOwnerTenants,
-  scopeCopyProbeOf,
-  scopeCopySelectorSeen,
   tenantDueWorkName,
+  type ReconcileOwnerEnv,
   type ScopeCopyOwnerEnv,
   type TenantDueCheck,
   type TenantDueItem,
   type TenantDueKind,
   type TenantDueRecheck,
+  type TenantDueRow,
   type TenantDueWorkDo,
 } from './tenant-due-work-do.js';
 // K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.
@@ -307,3 +307,5 @@ export {
   connectorCallDataPoint,
 } from './connector-calls.js';
 export type { AnalyticsEngineDatasetLike } from './connector-calls.js';
+
+export { signV4 } from './directory-object-export.js';

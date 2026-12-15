@@ -90,7 +90,7 @@ export interface EntryRoutes {
 }
 
 /** What this app's door module adds (#3524): the door's options this entry does not write itself. */
-export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'refreshTokens' | 'signUp'>;
+export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'delegations' | 'refreshTokens' | 'signUp'>;
 
 /** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */
 const DEV_NODE: Node = {
@@ -186,7 +186,7 @@ door.mount(app);
 app.onError((err, c) => problemResponse(c, err));
 // The app's own routes: behind the door, ahead of the declared operations and the catch-alls.
 mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });
-mountOperations(app, shopOperations, stub, { docs: { modules: permissions.modules } });
+mountOperations(app, shopOperations, stub, { docs: { modules: permissions.modules }, reads: true });
 
 mountPlatformSurface<Env>(app, {
   platformSecret: (env) => env.PLATFORM_SECRET,

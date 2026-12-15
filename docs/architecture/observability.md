@@ -870,18 +870,19 @@ the lines and for the lake, and reads neither; one whose window starts before it
 hosts stamp `trace_id` on every event a call emits, its consumers' included, beside
 `invocation_id`. The trace comes from what the call carried (`InvokeOptions.traceId`, which the
 hosted coordinator fills from the request before the call crosses into the scope's object), or
-else from the request now running. A seed, an internal call or an alarm-driven drain records
-none. The drain lifts it onto the drained event (`traceId`), and the events stream's schema
+else from the request now running. A job's or a process's step runs later, outside that request, so
+it calls the scope under the trace of the call that started the run, and so does what undoes a step
+(D-92). A seed, an internal call or an alarm-driven drain records none. The drain lifts it onto the drained event (`traceId`), and the events stream's schema
 (`scripts/lake/outbox-stream-schema.generated.json`) carries the column. A stream's schema cannot
 be updated, and a stream refuses a row whose keys differ from its own, so the column reaches the
-lake only once an environment's events stream is recreated from that file. The control plane then
-writes it with `LAKE_EVENTS_TRACE_ID=on`, set in the same deploy that binds the new stream. Until
-then the drain writes the shape the live stream has. The same setting has the trace read take a
-trace's events from the lake by that id (`traceEvents: 'lake'` on the API): the events carrying the
+lake only once an environment's events stream is recreated from that file. Every environment's
+stream has been, so the control plane writes it into every row (a setting turned it on during the
+recreate and is gone). The trace read takes a trace's events from the lake by that id
+(`traceEvents: 'lake'` on the API): the events carrying the
 trace id are read beside the invocations the lines name, and their causes followed the same way, so
 a trace past the lines' retention, or whose lines failed, still answers its events, and the lake
 source says `read` with what it cannot find: an event recorded before the column, which only a line
-leads to. Off, the lake is found through the lines alone, and says `expired` with them. The broker's own
+leads to. Without it (an API host that does not pass `traceEvents`), the lake is found through the lines alone, and says `expired` with them. The broker's own
 delivery events (retries, pauses, dead letters) have a stream that carries each one's trace id
 (#3472, `scripts/lake/broker-delivery-stream-schema.generated.json`), and a broker records them only
 where the app's script binds `SUBSTRAT_BROKER_DELIVERY_LAKE`. An app cannot bind it itself: push
@@ -910,7 +911,7 @@ declaration as provisioning. A confirmed mismatch stops the deploy. A credential
 the stream produces a warning with the result of the lookup.
 
 To configure a pilot stream:
-1. `node scripts/lake-provision.mjs --lake delivery` creates the stream, checks it against the
+1. `node scripts/lake-provision.mjs --lake delivery --apply` creates the stream, checks it against the
    generated schema, and prints its id and the identity. `scripts/env-provision.mjs` does not do this
    step, because it provisions only the streams the control plane's own deploy overlay binds.
 2. Publish the id as the repository variable `CF_PIPELINE_BROKER_DELIVERY_STREAM_ID`

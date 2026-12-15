@@ -40,6 +40,7 @@ whatever the setting says.
 | `substrat changeset [dir]` | Write a `.changeset` file whose bump is **computed** from what your model, API and permissions changed, instead of chosen. `--check` refuses a changeset that declares less. Offline. |
 | `substrat concept sync [dir]` | Rewrite the generated sections of `spec/concept.md` — roles and permissions, the entity diagram, one state diagram per lifecycle — from `model.json` and `PERMISSIONS.md`. Offline, idempotent; `--check` writes nothing and exits 1 when the file is stale. |
 | `substrat entry [dir]` | Emit the generated worker entry `substrat.entry` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in entry has drifted. Offline. |
+| `substrat client [dir]` | Emit the typed browser client `substrat.client` declares, rendered by the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when the checked-in file has drifted or is missing. Offline. |
 | `substrat surface [dir]` | Re-emit `model.json`, `openapi.json` and `PERMISSIONS.md` from your source, `PERMISSIONS.md` with the `@substrat-run/model-emit` your project pins. `--check` writes nothing and exits 1 when one differs, is missing, or has no renderer pinned: the check the platform build refuses a release on. Offline. |
 | `substrat plan [dir]` | The **concept delta** a design gate shows: entities before and after, lifecycle and permission changes, the spec-version impact, and the decisions-log entry approving it writes. `--approve <digest>` records a person's approval. Offline. |
 | `substrat login` | Sign in via the browser (per-human), or store a CI service token with `--token`. One login per control plane: `--list` shows them, `--use <url>` picks the one used without `--cp`. [Several environments](#login). |
@@ -55,7 +56,7 @@ whatever the setting says.
 | `substrat status [slug]` | One app at a glance: what prod serves, the promote waiting for a person and what it needs, recent versions, live previews and recent failures. `--json` for a script. |
 | `substrat changes [slug]` | The open changes: GitHub pull requests, or a hosted repository's studio chat branches, each with its checks and preview. |
 | `substrat installs <slug>` | This workspace's installs of an app, with each one's directory status and served hostname. |
-| `substrat environment ls\|add\|rm\|serve\|effects\|record\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
+| `substrat environment ls\|add\|rm\|serve\|effects\|record\|connector-recording\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
 | `substrat review upload [dir]` / `review list` / `review <id>` | Upload a committed branch for the hosted code review, list your reviews, and print one in the checklist's report shape (`--wait` polls until it has run). Needs the `review` entitlement on the workspace. |
 | `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
 | `substrat preview create [dir] --tag <t>` | Run a version against a fork of prod (or `--empty` clean room) at its own URL — the non-prod environment primitive. |
@@ -176,7 +177,7 @@ written from the declarations the rest of the project is emitted from.
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
-| `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
+| `signUp` | `{ "role", "admits"?, "record"?, "setting"? }`: open sign-up, below |
 
 **Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
 owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
@@ -187,6 +188,14 @@ It is off unless declared: a tenant cannot open it. With `setting`, a non-secret
 module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
+
+With `admits`, an operation that takes no input, the door runs it as the newcomer before it seats
+the role or runs `record`, and a refusal (`permission_denied` or `forbidden`) lets them not in, as if
+sign-up were closed: nothing is written and the request is answered 401. The newcomer holds no role
+when it runs, so it checks nothing that needs one: declare it `narrows: { reason, checks: [],
+unchecked: true }` and read only what is theirs, such as `ctx.verifiedEmail`. That opens sign-up only to the people your own
+records expect. Todo's `todo/invited` refuses everyone no pending invite names, so its invite mail,
+"sign in with this address", is true and nobody else can let themselves in.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is
@@ -202,6 +211,56 @@ build makes it again on the revision it builds, with the model-emit your project
 the release the same way. A project that declares no `substrat.entry` keeps its own hand-written
 entry, and none of them judges it.
 
+### `client`
+
+```bash
+substrat client                  # write the browser client substrat.client declares
+substrat client ./apps/helpdesk  # a project in another directory
+substrat client --check          # write nothing; exit 1 if the file has drifted or is missing
+```
+
+Your app's pages call its API through a client generated from the model: one typed method for each
+operation that declares an `http` binding, the entities as interfaces, and `follow` for a paged
+read. A path, a parameter or an answer's type is then never written by hand. Declare where the model
+is and where the file goes:
+
+```json
+"substrat": {
+  "client": {
+    "model": "spec/model.ts",
+    "entities": "deskEntities",
+    "operations": "deskOperations",
+    "out": "app/src/api.generated.ts",
+    "name": "Desk"
+  }
+}
+```
+
+| Field | What it names |
+|---|---|
+| `model` | the module or modules the model is declared in. An entry that is not a file is a package, which is how the schemas of a published module you compose are reached |
+| `entities` | the export, or exports, holding the entities. Optional: without it, a row's type is spelled out where it is used |
+| `operations` | the export, or exports, holding the operations. The first one's prefix is dropped from the method names |
+| `schemas` | other exported schemas to name, as `"InterfaceName": "exportName"` |
+| `types` | a hand-stated type for a schema the printer cannot spell, keyed by the path its refusal prints |
+| `out` | the file to write, a `*.generated.ts` inside the project |
+| `name` | the interface becomes `<name>Client` |
+| `session` | `true`: the app signs in through `@substrat-run/vertical-auth`, so the client gets `me()`, the session read at `/api/me`. It answers the `Session` signed in, a `NeedsSetup` while nobody holds the owner seat, and `null` on a 401. `me<Extra>()` types fields your own session route adds |
+
+`substrat.client` may also be a list, one entry for each base URL the app serves.
+
+```ts
+import { createClient } from './api.generated';
+
+const api = createClient();
+const page = await api.listTickets({ status: 'open' });   // page.entries, page.next
+```
+
+The file imports nothing, so your web app needs no Substrat package for it. Like the entry, it is
+rendered by the `@substrat-run/model-emit` your project depends on, 0.25 or later, and it is part of your source:
+commit it, and run `substrat client --check` in CI. A schema it cannot spell is refused by name
+(exit 2), never printed as `any`.
+
 ### `surface`
 
 ```bash
@@ -214,18 +273,31 @@ Three files describe an app's surface for review: `model.json` (the entities, em
 `src/api.ts`) and `PERMISSIONS.md` (the permission surface `substrat.permissions` names). Nothing
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
 
+A project that declares [`substrat.client`](#client) has that file written and checked by this command
+too, and the platform's build holds it to the source the same way. A project pinning a
+`@substrat-run/model-emit` older than 0.25 cannot render one, so its client is not compared: this command
+and the build both say so and refuse nothing.
+
 **The platform's build holds them to the source.** Every release is built from your source, and
-before the build assembles anything it re-emits each of the three files your source declares and
-compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
+before the build assembles anything it re-emits each of the three files your source declares, and a
+declared client, and compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
 and no version is recorded, and the refusal names the file, its first differing line and this
 command. Run `substrat surface`, read the diff (`PERMISSIONS.md` is a human checkpoint), commit it
 and push again. `substrat surface --check` in CI catches the same thing before a push.
+
+**When your lockfile moves zod**, run `substrat surface` and commit what it changes. Zod decides how a
+schema is written out. Where a newer version only spells the same thing differently (a nullable
+string as `"type": ["string", "null"]` instead of an `anyOf`, from zod 4.5), the build accepts either
+spelling and you need do nothing. Where it changes what your app accepts, the file changes with it
+and the release is refused until you commit it: from zod 4.5 an ISO date-time without seconds is no
+longer valid, for one, so an `openapi.json` with a `z.iso.datetime()` in it changes.
 
 What is judged, and what is not:
 
 | Your source and your files | What the build does |
 |---|---|
 | The file is there, and re-emitting gives the same bytes | Holds it |
+| The file is there, and only the way a union of plain types is spelled differs | Holds it |
 | The file is there, and re-emitting gives other bytes | Refuses the release |
 | The file is there, and nothing in the source emits it (an `openapi.json` with no `src/api.ts`) | Refuses the release |
 | The file is not there, and your source declares what it describes (a model, `src/api.ts`, `substrat.permissions`) | Refuses the release, naming the missing file |
@@ -405,6 +477,7 @@ substrat dev                      # the project's `dev` script, with local reque
 substrat dev --tenant acme-co     # model calls for this workspace instead
 substrat dev --no-models          # leave model access out
 substrat dev --no-trace           # leave the trace preload out
+substrat dev --any-outbound       # let the app call a host it does not declare, in this run
 substrat dev --connectors record  # keep every exchange a local connector run makes
 substrat dev --connectors replay  # answer a local connector run from that recording
 ```
@@ -456,6 +529,19 @@ connector you run locally is held to it the way the platform holds it hosted; se
 [Running it locally](/connectors/your-own#running-it-locally). If the list is one a push would
 refuse, `dev` hands over none and prints one warning, and every host is refused.
 
+Your app's own `fetch` is held to the same list. A call to a host it does not name is not sent: it
+gets the 403 the platform answers hosted, marked `x-substrat-egress: refused`, and the first one per
+host prints a line naming the host to add. These are always sent: `localhost` and the other names of
+your own machine, the platform's own hosts, and the host in `OIDC_ISSUER`.
+
+`--any-outbound` lets every call leave for that run, and a `substrat serve` your dev script starts
+follows it. Your declaration, and a connector's hold, stay as they are.
+
+The hold covers the global `fetch` of a process that runs one of your project's own files. An app that
+a tool runs inside its own process (a Vite plugin, `wrangler dev`) is not held, nor is a call made with
+another HTTP client; [`serve`](#serve) holds every call the worker makes. A redirect is followed
+before its target is judged, so a call that ends at an undeclared host is refused after it was sent.
+
 `--connectors record` and `--connectors replay` are handed to the dev script as
 `SUBSTRAT_DEV_CONNECTORS`. Your dev server's connector network reads them; see
 [Recorded calls](/connectors/your-own#recorded-calls).
@@ -469,6 +555,8 @@ substrat serve --issuer http://localhost:9000   # or OIDC_ISSUER, or ISSUER_PORT
 substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer calls between them
 substrat serve --tenant acme-co   # model calls for this workspace instead
 substrat serve --no-models        # leave model access out
+substrat serve --any-outbound     # let the app call a host it does not declare, in this run
+substrat serve --peer ../crm --peer-query-only   # a peer call made as the app reaches only queries
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -526,19 +614,38 @@ the reasons `dev` gives: not signed in, a service token, or a workspace you do n
 shell's environment and the project's `.env` never reach a served worker, so a key there neither
 reaches it nor stops the relay. In every case the worker still starts, without models if it has none.
 
+**Your declared outbound hosts.** Any other request your worker makes is held to `substrat.outbound`,
+as the platform holds it and with the exceptions [`dev`](#dev) makes: a call to a host it does not
+name gets the platform's 403 and prints one line per host, and each hop of a redirect is judged before
+it is sent. A call from inside a Durable Object is held too, which the platform does not do today.
+`--any-outbound` turns it off for the run, for the peers as well.
+
 **Peer calls.** `--peer <dir>` serves another app's entry beside yours, on a scope of its own kept
 under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its screens on that port
 too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
 it does hosted: every fetch your worker makes passes through `serve`, which plays the platform's
 part. The call is refused unless your `substrat.calls` names the target (with the words a push
-would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration
-and switch decide what runs, as on the platform. A target you do not serve answers as an app not
-installed in the tenant.
+would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration,
+the contracts it offers and its switch decide what runs, as on the platform. A target you do not
+serve answers as an app not installed in the tenant.
+
+`serve` marks calls as the platform's router does. With `--peer-query-only` (or
+`PEER_CALLS_QUERY_ONLY=on`, the router's own switch), a call your app makes as itself reaches only an
+operation the target declares a query, and anything else is refused before it runs, as it will be
+once the platform turns its switch on (D-90). It is off by default, as it is hosted. A call made for
+a person is never held this way. And an app answering a call made for a person by another app may
+ask that app who the person is, naming the scope the call came from, as a question about a person
+alone (D-96).
+
+**Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
+it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that
+offers everything it uses. Hosted, a person makes that choice when installing. Here the first app
+served that fits is taken, and a line in the output says so when there was more than one, or why a
+contract is bound to nothing. Restart `serve` after you emit a new `model.json`.
 
 What it does not do: it runs one scope per app, with no router assertion (the entry's
 `ALLOW_DEV_NODE`) and without the platform entry a push puts in front of the bundle. It sends
-nothing but mail and peer calls, any other request your worker makes leaves as it is (your
-`substrat.outbound` is not enforced), and as a clean room the scope runs no connector deliveries. `substrat dev`'s
+nothing but mail and peer calls, and as a clean room the scope runs no connector deliveries. `substrat dev`'s
 request traces reach a node process; the worker does not read them.
 
 ### `recording scrub`
@@ -549,8 +656,9 @@ substrat recording scrub <recording.json> <out.json> [--secret-env <NAME>]…
 
 It writes a copy of a recording fit to keep outside `.data/`. Credential headers, query parameters
 and body fields are removed, and so are the values of the named environment variables, e-mail
-addresses and binary bodies. It cannot tell which other strings are a person's data, so read the
-copy before you commit it.
+addresses, binary bodies, and tokens it knows by their shape. A credential under a name that does not
+say so needs its `--secret-env`, and it cannot tell which other strings are a person's data, so read
+the copy before you commit it.
 
 ### `whoami`
 
@@ -790,6 +898,12 @@ clears each of your workspaces, and counts the others. Grant the key, promote ag
 `substrat scope provision <scopeId>` for each install. `--ack-entitlement-change` promotes anyway,
 for a workspace whose key you cannot grant yourself.
 
+A version that changes the database of a private app is released only after the platform has copied
+each install's data, and the promote prints the copies it took. When a copy fails the promote is
+refused, nothing has changed, and the refusal prints the same command with `--without-copy`, which
+releases the version without one and is recorded with the acknowledgements. See
+[a release that changes the database](/guide/deploying#copy-before-the-release).
+
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second
 channel; you run the version against a scope with data. See [`preview`](#preview),
 [`scope bind`](#scope-bind), and the [Environments & previews](/guide/environments-and-previews)
@@ -889,7 +1003,7 @@ a long-lived test environment, the release candidate — in
 substrat environment ls                          # production, then each named environment
 substrat environment add test                    # name the pinned preview tagged 'test'
 substrat environment serve test --version <id>   # serve a version on the environment's own script
-substrat environment effects test own-connections   # or 'none': connections of its own, or inert
+substrat environment effects test own-connections   # or 'recorded-connections', or 'none': inert
 substrat environment rm test                     # take the name off; the preview stays
 substrat environment rm test --delete-data       # reap it, and delete its own script
 ```
@@ -911,7 +1025,13 @@ cannot go after the reap (storage that could not be wiped) is kept, and the answ
 `effects` gives the environment connections of its own (a provider's sandbox account) or takes that
 back; it never uses production's. `record <name> <app> <file>|--remove` and
 `pair <name> <app> <env>|--remove` decide what the environment's calls to another app reach when
-that app has no environment of the same name; both are answered only once the platform switches them on. Every
+that app has no environment of the same name; both are answered only once the platform switches them on.
+`connector-recording <name> <provider> <file>|--remove` keeps a
+[scrubbed recording](#recording-scrub) of a connector's calls with the environment, one per
+provider and at most 128 KiB each. The headers and bodies your connector sent are not kept, since
+nothing reads them back. A recording that was not scrubbed is refused, and production holds
+none. With `effects <name> recorded-connections` those recordings answer the environment's connector
+calls and nothing is sent to a provider; it too works only once the platform switches it on. Every
 subcommand takes `--slug <s>`, defaulting to the project's. The workflow is in [Environments &
 previews](/guide/environments-and-previews#named-environments).
 

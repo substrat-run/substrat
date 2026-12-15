@@ -24,6 +24,11 @@
  *   5. **Drain its mail** into `<data>/outbox` as `.eml` files, settled as the platform's drain
  *      settles a sent mail. Hosted, a response carrying the kick header has the router drain at
  *      once; here a small proxy in front of wrangler reads the same header, plus a slow sweep.
+ *      The same drain fulfils a **`provision-child`** (#4592): the child is provisioned in the entry
+ *      under the dev node, its type and link fixed, marked a clean room as the dev node is, kept in
+ *      the data directory's `state.json`, and drained from then on like the dev node. A person
+ *      reaches a child through the app, as hosted: the router asserts the home scope, and the app
+ *      picks the child the request names, so nothing here routes by path.
  *
  * Files a vertical keeps (its attachments) land in a local R2 bucket, bound under the name the
  * host reads the dev tenant's bytes by, as the platform binds one per installed tenant.
@@ -43,7 +48,9 @@
  * local egress (`serve-peers.ts`): a call to the reserved peer address is carried to the target's
  * `/internal/vertical-invoke` as the router carries it, the caller named by this process, never by
  * the request, and held to its declared `substrat.calls` and the chain depth. The target's own door
- * then decides what runs. A peer given a port is served there too, for its screens. Served with
+ * then decides what runs: its declared `peers`, or a contract it offers that the caller is bound to.
+ * What binds them is each app's `model.json` (`serve-contracts.ts`), delivered on the offering app's
+ * provision as the control plane delivers an install's bindings. A peer given a port is served there too, for its screens. Served with
  * peers, each app signs in at the issuer as a client of its own, named by its slug, and is told the
  * issuer is shared (as on a team auth-server), so the person contract can tell them apart and a
  * bearer minted for one is refused by another (`localClientIds`); a project served alone keeps
@@ -74,13 +81,13 @@
  * receiver's ask fails and is retried the same way.
  *
  * Not here, and said so: the platform entry the uploader puts in front of a pushed bundle (its stamp
- * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), more than one scope
- * of a vertical, the declared outbound surface (other fetches leave unchanged), and any intent but mail.
+ * and envelope check), a router assertion (the entry runs with `ALLOW_DEV_NODE`), a second install
+ * of a vertical (`provision-sibling`), and any intent but mail and `provision-child`.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer, request as httpRequest, type Server } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { createRequire } from 'node:module';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -93,30 +100,45 @@ import {
   PLATFORM_REQUEST_HEADER,
   PLATFORM_WORKER_FIRST_PREFIXES,
   PLATFORM_SECRET_HEADER,
+  PROVISION_CHILD_KIND,
   SEED_WORLD_PATH,
   SEND_EMAIL_KIND,
   SHARED_ISSUER_CONFIG_KEY,
   outboxMailFileName,
   outboxMailOf,
   outboxMailSettlement,
+  childAsParentRefusal,
+  childTypeRefusal,
+  HOME_SCOPE_TYPE,
+  childSiblingRefusal,
   platformRequest,
   principalId,
+  provisionAnswerShortfall,
+  provisionChildPayload,
+  provisionedScopeIdOf,
   scopeId,
+  slug as slugSchema,
   seededPersonas,
   sendEmailRequest,
   tenantId,
+  type PlatformRequest,
   type PrincipalId,
   type ScopeId,
   type SeededPersona,
   type AssetsNeed,
+  type EmittedAppContracts,
   type TenantId,
   foldDependencies,
 } from '@substrat-run/contracts';
-import { deployConfigIfAny, readAssetsNeed, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
+import { deployConfigIfAny, deriveRegistry, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
 import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
 import { bundleScopeFacet } from './scope-facet.js';
+import { localContractBindings, type LocalContractBinding } from './serve-contracts.js';
 import { localPeerRouter } from './serve-peers.js';
+import { ANY_OUTBOUND_ENV } from './dev-env.js';
+import { localOutboundOf } from './dev-outbound.js';
+import type { LocalOutbound } from './local-egress.js';
 
 /** The Worker Loader binding a supervised entry loads its scope facet through (`ScopeSupervisorEnv`). */
 export const SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
@@ -136,6 +158,16 @@ export const LOCAL_NODE: Readonly<{ tenantId: TenantId; scopeId: ScopeId }> = {
   tenantId: tenantId.parse(DEV_NODE_TENANT_ID),
   scopeId: scopeId.parse(DEV_NODE_SCOPE_ID),
 };
+
+/** The sign-in door a browser starts at (`oidcRpAuthProvider`), asked to tell which node answers. */
+const LOGIN_PATH = '/api/auth/login';
+/** How `@substrat-run/vertical-auth` refuses on an instance no sign-in was delivered to. */
+const UNCONFIGURED_SIGN_IN = /no sign-in configured|no identity provider configured/;
+/**
+ * How long the node check may wait for the sign-in door. It asks the issuer's discovery on the way, and
+ * a diagnostic must not hold the public port shut behind an issuer that accepts and never answers.
+ */
+export const NODE_CHECK_MS = 5_000;
 
 /** The binding the host reads the dev node's attachment bytes through (`ATTACHMENTS__<tenant>`). */
 export const LOCAL_ATTACHMENT_BINDING = blobStoreBindingName(ATTACHMENT_BLOB_BINDING, LOCAL_NODE.tenantId);
@@ -187,6 +219,13 @@ export interface ServeOptions {
   models?: boolean;
   /** The workspace model calls are made for (`--tenant`); else SUBSTRAT_TENANT, the project's pin, the login's default. */
   tenant?: string;
+  /** `--any-outbound`: every served app's own `fetch` may reach any host in this run (D-93 Q1). */
+  anyOutbound?: boolean;
+  /**
+   * `--peer-query-only`, or `PEER_CALLS_QUERY_ONLY=on` as the router reads it: a synchronous peer call
+   * made as the calling app reaches only a declared query (D-90). Off by default, as hosted.
+   */
+  peerQueryOnly?: boolean;
 }
 
 /** The relay `dev-models.ts` starts, as far as `serve` needs it. */
@@ -220,9 +259,28 @@ async function serveModelRelay(
   }
 }
 
-/** What a run keeps between runs, beside the scope's storage: who provisioned it. */
+/**
+ * A child scope this run provisioned for a `provision-child` request (#4592), as the directory would
+ * record it hosted. Kept in the data directory, so a restart drains it too and a repeated request for
+ * the same slug under the same parent finds it.
+ */
+export interface LocalChild {
+  scopeId: ScopeId;
+  parentScopeId: ScopeId;
+  scopeType: string;
+  slug: string;
+  name: string;
+  /**
+   * Its id is reserved for its parent and slug, and the entry has not yet provisioned it: a request
+   * for the same slug takes this id rather than another, and nothing is drained from it yet.
+   */
+  reserved?: true;
+}
+
+/** What a run keeps between runs, beside the scopes' storage: who provisioned the dev node, and its children. */
 interface LocalState {
   owner: PrincipalId;
+  children: LocalChild[];
 }
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -282,6 +340,7 @@ export function localConfigFor(
   if (typeof main !== 'string' || main.length === 0) throw new Error(`the deploy config in ${project} names no entry (main)`);
   const vars = (cfg.vars && typeof cfg.vars === 'object' ? cfg.vars : {}) as Record<string, unknown>;
   const assets = readAssetsNeed(cfg, readRuntimeNeeds(project));
+  const build = cfg.build && typeof cfg.build === 'object' ? (cfg.build as { cwd?: unknown }) : undefined;
   const { assets: _authored, ...rest } = cfg;
   const buckets = Array.isArray(cfg.r2_buckets) ? (cfg.r2_buckets as { binding?: unknown }[]) : [];
   // An authored bucket under the attachment store's name would be a second meaning for it, which
@@ -309,6 +368,9 @@ export function localConfigFor(
   return {
     ...rest,
     main: isAbsolute(main) ? main : resolve(project, main),
+    // The declared build runs in the project it belongs to, as a push runs it. Unset, wrangler runs it
+    // in this process's own directory, which for a peer is another project's.
+    ...(build ? { build: { ...build, cwd: resolve(project, typeof build.cwd === 'string' ? build.cwd : '.') } } : {}),
     ...(brokerFacet !== undefined
       ? {
           durable_objects: { ...objects, bindings: [...bindings, { name: DELIVERY_BROKER_BINDING, class_name: DELIVERY_BROKER_CLASS }] },
@@ -449,6 +511,20 @@ export interface LocalPlatformDeps {
   secret: string;
   /** Where mail is written. */
   outboxDir: string;
+  /** The children an earlier run provisioned (#4592): drained beside the dev node. */
+  children?: readonly LocalChild[];
+  /**
+   * Called with every child whenever the list changes: a new id reserved before the entry is asked,
+   * and that child once provisioned, before its request settles. A save that throws changes nothing.
+   */
+  saveChildren?: (children: readonly LocalChild[]) => void;
+  /**
+   * The child types the dev node's type declares (the directory's judgement hosted, `childTypeRefusal`),
+   * read when the first `provision-child` comes. Absent, the types are not judged.
+   */
+  childTypes?: () => Promise<ReadonlySet<string>>;
+  /** The node check's deadline (`NODE_CHECK_MS`). */
+  nodeCheckMs?: number;
   fetch?: typeof fetch;
   log?: (line: string) => void;
 }
@@ -478,6 +554,169 @@ export function localPlatform(deps: LocalPlatformDeps) {
     return text ? JSON.parse(text) : null;
   };
 
+  /**
+   * Whether the node an un-routed request reaches is the one just configured (#4592), or what to
+   * say when it is not. `/internal/configure` names its node and answers 200 whichever node the
+   * entry answers other requests from, so a worker that carries a dev node of its own (written
+   * before `DEV_NODE_*` existed) takes the sign-in and then answers every request 503 from a node
+   * nobody configured. The sign-in door shows which it is, as a browser meets it: the configured
+   * node redirects to the issuer as this run's client. Any other client, or the 503 of an
+   * instance with no sign-in, is another node. An entry without that door says nothing either way.
+   */
+  const unroutedNodeDiffers = async (clientId: string): Promise<string | null> => {
+    // One deadline over the answer and its body; on expiry the check says nothing and the run goes on.
+    const signal = AbortSignal.timeout(deps.nodeCheckMs ?? NODE_CHECK_MS);
+    let response: Response;
+    let text: string;
+    try {
+      response = await doFetch(`${deps.origin}${LOGIN_PATH}?returnTo=%2F`, { redirect: 'manual', signal });
+      text = await response.text();
+    } catch {
+      return null;
+    }
+    const location = response.headers.get('location');
+    let met: string;
+    if (response.status >= 300 && response.status < 400 && location) {
+      const to = new URL(location, deps.origin);
+      // The client alone: an issuer's discovery may name its endpoint under another loopback alias.
+      if (to.searchParams.get('client_id') === clientId) return null;
+      met = `sends sign-in to ${to.origin} as client '${to.searchParams.get('client_id') ?? ''}'`;
+    } else if (response.status === 503 && UNCONFIGURED_SIGN_IN.test(text)) {
+      // Only the refusal of an instance nobody configured: an issuer not up yet is another matter.
+      met = 'answers 503, an instance with no sign-in configured';
+    } else {
+      return null;
+    }
+    return (
+      `the entry answers un-routed requests from a different node than DEV_NODE_* (${LOCAL_NODE.tenantId}/${LOCAL_NODE.scopeId}): ` +
+      `sign-in was delivered there, but ${LOGIN_PATH} ${met}. A worker that names its own dev node should take ` +
+      'DEV_NODE_TENANT_ID and DEV_NODE_SCOPE_ID from @substrat-run/contracts.'
+    );
+  };
+
+  const children: LocalChild[] = [...(deps.children ?? [])];
+  type Node = { tenantId: TenantId; scopeId: ScopeId };
+  const settle = (node: Node, id: string, outcome: Record<string, unknown>) =>
+    call('POST', '/internal/platform-requests/settle', { ...node, id, ...outcome });
+
+  /** One mail as an `.eml`, settled sent; the file, or null when it stays queued. */
+  const sendMail = async (node: Node, request: PlatformRequest): Promise<string | null> => {
+    const mail = sendEmailRequest.safeParse(request.payload);
+    if (!mail.success) return null;
+    try {
+      mkdirSync(deps.outboxDir, { recursive: true });
+      const file = join(deps.outboxDir, outboxMailFileName(request));
+      writeFileSync(file, outboxMailOf(request, mail.data, node));
+      await settle(node, request.id, outboxMailSettlement(request, mail.data, file));
+      log(`mail to ${mail.data.to}, "${mail.data.subject}": ${file}`);
+      return file;
+    } catch (e) {
+      log(`mail outbox: could not write ${request.id}: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  };
+
+  /**
+   * A `provision-child` (#4592), fulfilled as the control plane's drain fulfils it, with the parts of
+   * its rule it shares through `@substrat-run/contracts`: the child's id is the one an earlier pass
+   * recorded or a new one, the entry is asked to fix the type and the link (`childOf`) and its answer
+   * is held to having done so, and a child asking for a child is refused in the same words. What the
+   * directory judges hosted (the type the parent declares, the tenant, the state) is the entry's own
+   * provision's to refuse here, except the child types the dev node's type declares, judged here before
+   * anything is written. The child's id is reserved for its parent and slug and recorded before the
+   * entry is asked, so every request for that slug provisions the same child. The child is then marked
+   * a clean room, as the dev node is, recorded as provisioned, and the request settled `done`. A refusal
+   * settles `failed`; anything else leaves it pending, its child's id recorded, for the next drain.
+   */
+  const provisionChild = async (node: Node, request: PlatformRequest): Promise<void> => {
+    const fail = (error: string, result?: { scopeId: ScopeId }) =>
+      settle(node, request.id, { status: 'failed', lastError: error, ...(result ? { result } : {}) });
+    const parsed = provisionChildPayload.safeParse(request.payload);
+    if (!parsed.success) {
+      await fail(`provision-child payload is malformed: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+      return;
+    }
+    const payload = parsed.data;
+    // Children are one level deep: a child's siblings are its parent's to provision, and a child holds none.
+    const asking = children.find((c) => c.scopeId === node.scopeId);
+    if (asking) {
+      await fail(payload.parent === 'home' ? childSiblingRefusal(node.scopeId, asking.parentScopeId) : childAsParentRefusal(node.scopeId));
+      return;
+    }
+    const slug = slugSchema.safeParse(payload.slug);
+    if (!slug.success) {
+      await fail(`provision-child slug '${payload.slug}' is not a slug: lowercase letters, digits and inner hyphens`);
+      return;
+    }
+    const keepPending = async (error: string, result?: { scopeId: ScopeId }) => {
+      await settle(node, request.id, { status: 'pending', ...(result ? { result } : {}), lastError: error });
+      log(`provision-child '${payload.slug}' stays pending: ${error}`);
+    };
+    // The dev node is the app's home scope, so `parent: 'home'` names it too, and its type is `home`.
+    let declared: ReadonlySet<string> | undefined;
+    try {
+      declared = await deps.childTypes?.();
+    } catch (e) {
+      await keepPending(`the child types the app declares could not be read: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (declared && !declared.has(payload.scopeType)) {
+      await fail(childTypeRefusal(HOME_SCOPE_TYPE, payload.scopeType, declared));
+      log(`provision-child '${payload.slug}' refused: ${payload.scopeType} is no child type of ${HOME_SCOPE_TYPE}`);
+      return;
+    }
+    const parentScopeId = LOCAL_NODE.scopeId;
+    /** The list as `next`, kept in memory only once it is saved. */
+    const record = (next: LocalChild[]): string | null => {
+      try {
+        deps.saveChildren?.(next);
+      } catch (e) {
+        return `the child could not be recorded in the data directory: ${e instanceof Error ? e.message : String(e)}`;
+      }
+      children.splice(0, children.length, ...next);
+      return null;
+    };
+    // The id reserved for this slug under this parent wins over one a request carries: two requests
+    // for one slug provision one child, whichever of them got there first.
+    let known = children.find((c) => c.parentScopeId === parentScopeId && c.slug === slug.data);
+    if (!known) {
+      const reserved: LocalChild = { scopeId: provisionedScopeIdOf(request.result, localUlid), parentScopeId, scopeType: payload.scopeType, slug: slug.data, name: payload.name, reserved: true };
+      const unsaved = record([...children, reserved]);
+      if (unsaved) {
+        await keepPending(unsaved);
+        return;
+      }
+      known = reserved;
+    }
+    const childId = known.scopeId;
+    const asked = { tenantId: node.tenantId, scopeId: childId, owner: payload.owner, parentScopeId, childOf: parentScopeId, slug: slug.data, name: payload.name, scopeType: payload.scopeType };
+    try {
+      const answer = await call('POST', '/internal/provision', asked);
+      const shortfall = provisionAnswerShortfall(asked, answer);
+      if (shortfall) throw new LocalPlatformError('/internal/provision', 502, shortfall);
+      await call('POST', '/internal/mark-copy', { scopeId: childId, lineage: { kind: 'preview', forkedFrom: null } });
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      if (e instanceof LocalPlatformError && e.status >= 400 && e.status < 500) {
+        await fail(error, { scopeId: childId });
+        log(`provision-child '${payload.slug}' refused: ${error}`);
+        return;
+      }
+      await keepPending(error, { scopeId: childId });
+      return;
+    }
+    if (known.reserved) {
+      const { reserved: _, ...provisioned } = known;
+      const unsaved = record(children.map((c) => (c === known ? provisioned : c)));
+      if (unsaved) {
+        await keepPending(unsaved, { scopeId: childId });
+        return;
+      }
+    }
+    await settle(node, request.id, { status: 'done', result: { scopeId: childId } });
+    log(`${payload.scopeType} '${slug.data}' ("${payload.name}") provisioned as child scope ${childId}`);
+  };
+
   return {
     /**
      * Steps 1 to 4: provision, mark, seat, sign in. Answers the personas the world offers, or
@@ -492,8 +731,14 @@ export function localPlatform(deps: LocalPlatformDeps) {
       clientSecret: string;
       /** The issuer signs other served apps in too: their bearers are not this app's (#1683). */
       sharedIssuer: boolean;
+      /** The whole list of served apps bound to a contract this one offers (`serve-contracts.ts`). */
+      contractBindings: readonly LocalContractBinding[];
     }): Promise<SeededPersona[] | null> {
-      await call('POST', '/internal/provision', { ...LOCAL_NODE, owner: input.owner });
+      const provisioned = await call('POST', '/internal/provision', { ...LOCAL_NODE, owner: input.owner, contractBindings: input.contractBindings });
+      if (input.contractBindings.length > 0 && !(provisioned as { contractBindings?: unknown } | null)?.contractBindings) {
+        const names = input.contractBindings.map((b) => b.vertical).join(', ');
+        log(`the entry did not take the contract bindings of ${names}: its @substrat-run packages predate them, so only its \`peers\` admits a caller`);
+      }
       await call('POST', '/internal/mark-copy', { scopeId: LOCAL_NODE.scopeId, lineage: { kind: 'preview', forkedFrom: null } });
       let personas: SeededPersona[] | null = null;
       try {
@@ -508,37 +753,34 @@ export function localPlatform(deps: LocalPlatformDeps) {
       // Always delivered, so a data directory a peered run left is not left holding the marker.
       const shared = { key: SHARED_ISSUER_CONFIG_KEY, value: input.sharedIssuer ? 'true' : '' };
       await call('POST', '/internal/configure', { ...LOCAL_NODE, entries: [{ key: AUTH_CONFIG_KEY, value: JSON.stringify(auth) }, shared] });
+      const other = await unroutedNodeDiffers(input.clientId);
+      if (other) log(other);
       return personas;
     },
 
     /**
-     * Step 5: write every pending mail as an `.eml` and settle it. Any other intent is left
-     * pending, for a platform this process is not. One mail that fails stays queued for the next
-     * drain and does not hold back the rest. Answers the files written.
+     * Step 5, over the dev node and every child this run provisioned: write each pending mail as an
+     * `.eml` and settle it, and fulfil each `provision-child` (#4592). Any other intent is left
+     * pending, for a platform this process is not. One request that fails stays queued for the next
+     * drain and does not hold back the rest. Answers the mail files written.
      */
-    async drainMail(): Promise<string[]> {
-      const q = new URLSearchParams(LOCAL_NODE);
-      const listed = await call('GET', `/internal/platform-requests?${q}`);
+    async drain(): Promise<string[]> {
       const written: string[] = [];
-      for (const raw of Array.isArray(listed) ? listed : []) {
-        const entry = platformRequest.safeParse(raw);
-        // A row that did not decode is the platform drain's to refuse; nothing here acts on it.
-        if (!entry.success || entry.data.kind !== SEND_EMAIL_KIND || entry.data.decodeError !== undefined) continue;
-        const mail = sendEmailRequest.safeParse(entry.data.payload);
-        if (!mail.success) continue;
-        try {
-          mkdirSync(deps.outboxDir, { recursive: true });
-          const file = join(deps.outboxDir, outboxMailFileName(entry.data));
-          writeFileSync(file, outboxMailOf(entry.data, mail.data, LOCAL_NODE));
-          await call('POST', '/internal/platform-requests/settle', {
-            ...LOCAL_NODE,
-            id: entry.data.id,
-            ...outboxMailSettlement(entry.data, mail.data, file),
-          });
-          log(`mail to ${mail.data.to}, "${mail.data.subject}": ${file}`);
-          written.push(file);
-        } catch (e) {
-          log(`mail outbox: could not write ${entry.data.id}: ${e instanceof Error ? e.message : String(e)}`);
+      // The list as it stands at the start: a child provisioned in this pass is drained from the next.
+      // A child only reserved has no scope yet to hold requests.
+      const provisioned = children.filter((c) => !c.reserved);
+      for (const node of [LOCAL_NODE, ...provisioned.map((c) => ({ tenantId: LOCAL_NODE.tenantId, scopeId: c.scopeId }))]) {
+        const listed = await call('GET', `/internal/platform-requests?${new URLSearchParams(node)}`);
+        for (const raw of Array.isArray(listed) ? listed : []) {
+          const entry = platformRequest.safeParse(raw);
+          // A row that did not decode is the platform drain's to refuse; nothing here acts on it.
+          if (!entry.success || entry.data.decodeError !== undefined) continue;
+          if (entry.data.kind === SEND_EMAIL_KIND) {
+            const file = await sendMail(node, entry.data);
+            if (file) written.push(file);
+          } else if (entry.data.kind === PROVISION_CHILD_KIND && entry.data.status === 'pending') {
+            await provisionChild(node, entry.data);
+          }
         }
       }
       return written;
@@ -546,13 +788,40 @@ export function localPlatform(deps: LocalPlatformDeps) {
   };
 }
 
-/** The state a previous run left, or a new owner and `fresh` when there is none. */
-function loadState(file: string): { state: LocalState; fresh: boolean } {
+/**
+ * The child types the home type declares, read from the app's permission surface as a push reads it
+ * (`deriveRegistry`), once: on the first `provision-child`, so a run that provisions none never loads
+ * it. A failed read is tried again on the next request. No declared types: no child type at all.
+ */
+export function childTypesOnce(project: string, derive: typeof deriveRegistry = deriveRegistry): () => Promise<ReadonlySet<string>> {
+  let read: Promise<ReadonlySet<string>> | undefined;
+  return () => {
+    read ??= derive(project).then(
+      (registry) => new Set(registry.scopeTypes?.find((t) => t.name === HOME_SCOPE_TYPE)?.children ?? []),
+      (e: unknown) => {
+        read = undefined;
+        throw e;
+      },
+    );
+    return read;
+  };
+}
+
+/** The state a previous run left (one from before children holds none), or a new owner and `fresh` when there is none. */
+export function loadState(file: string): { state: LocalState; fresh: boolean } {
   if (existsSync(file)) {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { owner?: unknown };
-    return { state: { owner: principalId.parse(parsed.owner) }, fresh: false };
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { owner?: unknown; children?: unknown };
+    const children = (Array.isArray(parsed.children) ? parsed.children : []).map((c: Record<string, unknown>) => ({
+      scopeId: scopeId.parse(c['scopeId']),
+      parentScopeId: scopeId.parse(c['parentScopeId']),
+      scopeType: String(c['scopeType']),
+      slug: String(c['slug']),
+      name: String(c['name']),
+      ...(c['reserved'] === true ? { reserved: true as const } : {}),
+    }));
+    return { state: { owner: principalId.parse(parsed.owner), children }, fresh: false };
   }
-  return { state: { owner: principalId.parse(localUlid()) }, fresh: true };
+  return { state: { owner: principalId.parse(localUlid()), children: [] }, fresh: true };
 }
 
 /** A free loopback port for a worker, which only this process talks to. */
@@ -565,14 +834,43 @@ async function freePort(): Promise<number> {
 }
 
 /**
+ * One inner port per served project, each free and none of them a port this run answers on: the
+ * public ones, the issuer's, or another inner one. A public port is bound only once its worker is
+ * ready, and the issuer may start after this, so until then a free-port draw can return either; the
+ * worker then holds it, and the entry fails with EADDRINUSE. Such a draw is made again.
+ */
+export async function chooseInnerPorts(publicPorts: readonly (number | undefined)[], issuer: string, draw: () => Promise<number> = freePort): Promise<number[]> {
+  const taken = new Set(publicPorts);
+  if (URL.canParse(issuer)) taken.add(Number(new URL(issuer).port));
+  const chosen: number[] = [];
+  while (chosen.length < publicPorts.length) {
+    const port = await draw();
+    if (taken.has(port)) continue;
+    taken.add(port);
+    chosen.push(port);
+  }
+  return chosen;
+}
+
+const isInternal = (path: string) => path === '/internal' || path.startsWith('/internal/');
+
+/** An HTTP answer's head, written on a raw socket: what `upgrade` hands on. */
+const headOf = (answer: IncomingMessage): string => {
+  const lines = [`HTTP/1.1 ${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}`];
+  for (let i = 0; i < answer.rawHeaders.length; i += 2) lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
+  return `${lines.join('\r\n')}\r\n\r\n`;
+};
+
+/**
  * The local router: every request passed to the entry with its Host kept (the entry builds its
  * sign-in callback from it, as hosted), `/internal/*` refused as the router refuses it, and a
- * response carrying the kick header answered by a drain.
+ * response carrying the kick header answered by a drain. A WebSocket handshake is passed on too, and
+ * then the two sockets are joined: the signal socket at `GET /api/reads` (#4361 row 6) and live reads.
  */
-function localRouter(upstreamPort: number, onKick: () => void): Server {
-  return createServer((req, res) => {
+export function localRouter(upstreamPort: number, onKick: () => void): Server {
+  const server = createServer((req, res) => {
     const path = req.url ?? '/';
-    if (path === '/internal' || path.startsWith('/internal/')) {
+    if (isInternal(path)) {
       res.writeHead(404, { 'content-type': 'application/problem+json' });
       res.end(JSON.stringify({ type: 'about:blank', title: 'Not found', status: 404, detail: 'the platform verbs are not served to the outside' }));
       return;
@@ -591,6 +889,41 @@ function localRouter(upstreamPort: number, onKick: () => void): Server {
     });
     req.pipe(upstream);
   });
+  server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    socket.on('error', () => socket.destroy());
+    if (isInternal(req.url ?? '/')) {
+      socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n');
+      return;
+    }
+    const upstream = httpRequest({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers: req.headers });
+    upstream.on('upgrade', (answer, inner: Socket, innerHead: Buffer) => {
+      inner.on('error', () => socket.destroy());
+      socket.on('close', () => inner.destroy());
+      inner.on('close', () => socket.destroy());
+      socket.write(headOf(answer));
+      if (innerHead.length > 0) socket.write(innerHead);
+      if (head.length > 0) inner.write(head);
+      inner.pipe(socket);
+      socket.pipe(inner);
+    });
+    // A handshake the entry refused (`426`, `501`, `403`): its answer, as it is.
+    upstream.on('response', (answer) => {
+      const body: Buffer[] = [];
+      answer.on('data', (chunk: Buffer) => body.push(chunk));
+      answer.on('end', () => {
+        const whole = Buffer.concat(body);
+        const lines = [`HTTP/1.1 ${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}`];
+        for (let i = 0; i < answer.rawHeaders.length; i += 2) {
+          if (!/^(transfer-encoding|content-length|connection)$/i.test(answer.rawHeaders[i]!)) lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
+        }
+        lines.push(`content-length: ${whole.length}`, 'connection: close');
+        socket.end(Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`), whole]));
+      });
+    });
+    upstream.on('error', () => socket.destroy());
+    upstream.end();
+  });
+  return server;
 }
 
 /** Another project served beside the main one (`--peer <dir>[=<port>]`), reached by peer calls. */
@@ -623,6 +956,16 @@ export function servedIdentity(project: string): { slug: string; calls: string[]
   const declared = folded.calls;
   const calls = Array.isArray(declared) ? declared.filter((c): c is string => typeof c === 'string') : [];
   return { slug: meta.slug, calls };
+}
+
+/** What a project's `model.json` offers and uses. One that cannot be read is a push's refusal, not this run's: it binds nothing. */
+function servedContracts(project: string): EmittedAppContracts {
+  try {
+    return readDeclaredModel(project) ?? {};
+  } catch (e) {
+    process.stderr.write(`no contract of ${project} is bound: ${e instanceof Error ? e.message : String(e)}\n`);
+    return {};
+  }
 }
 
 /** The part of wrangler's programmatic API a local run uses (`unstable_startWorker`). */
@@ -669,6 +1012,10 @@ interface Served {
   outboxDir: string;
   /** Serves its broker through the supervisor (#3466): checked before any workerd starts. */
   broker: boolean;
+  /** The contracts its checked-in `model.json` offers and uses. */
+  contracts: EmittedAppContracts;
+  /** The hosts its own fetches are held to; absent for a run with `--any-outbound`. */
+  outbound?: LocalOutbound;
 }
 
 export async function serve(options: ServeOptions = {}): Promise<number> {
@@ -676,6 +1023,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const port = options.port ?? DEFAULT_SERVE_PORT;
   const issuer = (options.issuer ?? `http://localhost:${DEFAULT_DEV_ISSUER_PORT}`).replace(/\/+$/, '');
   const data = resolve(project, options.dataDir ?? '.data');
+  const anyOutbound = options.anyOutbound === true || process.env[ANY_OUTBOUND_ENV] === '1';
 
   const served: Served[] = [];
   const workers: StartedWorker[] = [];
@@ -698,7 +1046,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
         return { dir, publicPort: p.port, local: join(data, 'serve', 'peers', slug), outboxDir: join(data, 'outbox', slug) };
       }),
     ];
-    for (const p of projects) {
+    const innerPorts = await chooseInnerPorts(projects.map((p) => p.publicPort), issuer);
+    for (const [i, p] of projects.entries()) {
       const { slug, calls } = servedIdentity(p.dir);
       // #3466: the broker opt-in alone, or a name serve binds the broker under already taken, refuses here.
       const broker = servesBrokerLocally(p.dir);
@@ -708,12 +1057,16 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (entryNote) process.stdout.write(`${slug}: ${entryNote}\n`);
       if (served.some((s) => s.slug === slug)) throw new Error(`'${slug}' is served twice: name each project once`);
       mkdirSync(p.local, { recursive: true });
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: await freePort(), publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker });
+      const { outbound, problem } = localOutboundOf(p.dir);
+      if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), ...(anyOutbound ? {} : { outbound }) });
     }
     const peers = localPeerRouter(
-      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret })),
-      { node: LOCAL_NODE },
+      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.outbound ? { outbound: s.outbound } : {}) })),
+      { node: LOCAL_NODE, issuer, holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on' },
     );
+    const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
+    for (const note of bindings.notes) process.stdout.write(`${note}\n`);
 
     // Wrangler builds with the project's own bins on PATH, as a push does.
     process.env.PATH = wranglerEnv(project).PATH;
@@ -734,7 +1087,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (brokerFacet !== undefined) {
         process.stdout.write(`${s.slug}: the broker served through the supervisor too, its facet packaged once\n`);
       }
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, models?.vars, facet, brokerFacet), null, 2)}\n`);
+      // #4361 row 6: the signal socket is off here as everywhere, unless this run is started with it on.
+      const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'on' ? { SUBSTRAT_READ_SIGNALS: 'on' } : {};
+      if ('SUBSTRAT_READ_SIGNALS' in signals) process.stdout.write(`${s.slug}: signals for reads are on\n`);
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {
@@ -754,16 +1110,33 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
 
       const stateFile = join(s.local, 'state.json');
       const { state, fresh } = loadState(stateFile);
-      const platform = localPlatform({ origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, outboxDir: s.outboxDir });
+      const writeState = () => writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+      const platform = localPlatform({
+        origin: `http://127.0.0.1:${s.innerPort}`,
+        secret: s.secret,
+        outboxDir: s.outboxDir,
+        children: state.children,
+        saveChildren: (children) => {
+          const before = state.children;
+          state.children = [...children];
+          try {
+            writeState();
+          } catch (e) {
+            state.children = before;
+            throw e;
+          }
+        },
+        childTypes: childTypesOnce(s.project),
+      });
       const clientId = clients.get(s.slug)!;
-      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1 });
-      writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+      const personas = await platform.bootstrap({ owner: state.owner, fresh, issuer, clientId, clientSecret: localSecret(), sharedIssuer: served.length > 1, contractBindings: bindings.to.get(s.slug)! });
+      writeState();
       // One drain at a time: a kick that lands while one runs is answered by one more after it.
       let draining: Promise<unknown> = Promise.resolve();
       const drain = () => {
         draining = draining
-          .then(() => platform.drainMail())
-          .catch((e: unknown) => process.stderr.write(`mail outbox (${s.slug}): ${e instanceof Error ? e.message : String(e)}\n`));
+          .then(() => platform.drain())
+          .catch((e: unknown) => process.stderr.write(`platform drain (${s.slug}): ${e instanceof Error ? e.message : String(e)}\n`));
       };
       drain();
       sweeps.push(setInterval(drain, MAIL_SWEEP_MS));

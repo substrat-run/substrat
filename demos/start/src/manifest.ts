@@ -68,8 +68,11 @@ export const startManifest = moduleManifest.parse({
   schedules: [
     // The purge a day after a dialog is trashed, derived from `trash.purgeAfterDays`.
     ...purgeSchedulesOf(startOperations, startEntities),
-    // Expiry: an unclaimed dialog is trashed 30 days after it started.
-    { operation: 'start/utga', cadence: { everyMinutes: 60 }, permissions: [START_PERM.rensa] },
+    // Expiry: an unclaimed dialog is trashed 30 days after it started. Due by event (#3540): a new dialog
+    // writes when its draft runs out and when its day's counts go, and a run writes the earliest it left,
+    // so a scope nobody has talked to is not woken every hour. The cadence is what a host without the
+    // scope's alarm runs on.
+    { operation: 'start/utga', cadence: { everyMinutes: 60 }, permissions: [START_PERM.rensa], due: 'event' },
   ],
   envSpec: START_ENV,
   entitlementKey: 'start',

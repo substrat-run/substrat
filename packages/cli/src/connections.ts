@@ -15,6 +15,13 @@ export function bindConnectionScope(opts: ConnectionCommandOptions & { scopeId: 
   );
 }
 
+export function removeConnectionBinding(opts: ConnectionCommandOptions & { scopeId: string }) {
+  return viaPlane(
+    () => planeFor(opts.controlPlaneUrl, opts.header).removeConnectionBinding(opts.tenantId, opts.connectionId, opts.scopeId),
+    (e) => new Error(`connection unbind refused (${e.status}): ${bodyOrStatus(e)}`),
+  );
+}
+
 export function listConnectionBindings(opts: ConnectionCommandOptions) {
   return viaPlane(
     () => planeFor(opts.controlPlaneUrl, opts.header).listConnectionBindings(opts.tenantId, opts.connectionId),

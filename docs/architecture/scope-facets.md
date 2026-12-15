@@ -120,6 +120,25 @@ reads the outbox, which holds committed rows only. The sockets survive a facet r
 and in the opt-in probe (`SUBSTRAT_PROBE_HIBERNATION=1`, 15 s idle) they survive an idle eviction
 of the facet too.
 
+**Signals for reads** (`GET /api/reads`, #4361 row 9, RFC live-client §9) take the same split. The
+supervisor holds the signal sockets (tagged `reads`) and the facet runs the reads:
+
+- **Admission.** `readsAdmit` is forwarded like any call. The facet runs the object's checks and
+  returns the state to keep with the socket. The supervisor caps the sockets per person.
+- **Messages.** A page's `watch`, `unwatch` and `have` go to the facet (`readsMessage`) with the
+  socket's state. The facet decides as the object does and returns the frames, the new state and
+  any close. Messages and passes run one at a time.
+- **Passes.** With `SUBSTRAT_READ_SIGNALS=on`, every reply carries the facet's write mark: an id
+  drawn when the facet started and a count of every write since. After a call the supervisor runs a
+  pass (`readsPass`) when the mark moved since the last pass began, or when the call carried none:
+  a call that failed is unknown, never unchanged. The facet keeps which tables each watch read in
+  memory, so a restarted facet judges by the durable write revision, as a woken object does.
+- **Refusals.** A fenced supervisor closes its signal sockets with `poll`. A carried scope closes
+  them with `again`, so the page opens another through the route.
+
+The shadow count of changes an ask found that no signal announced (`missed`) is the object's alone:
+a facet holds no socket to compare with.
+
 ## 5. The two fences
 
 Neither class may open storage the other one wrote, and each refuses in its constructor, before it
@@ -167,8 +186,20 @@ generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry
    class serves it, read by every caller that addresses a scope: a route chosen by anything else (a
    time, a list) that sent an existing scope to the new class would open that class's own empty
    storage, where neither fence can see the scope's rows, and the scope would look empty. The record
-   and the move below are built (`scope-facet-move.ts`), switched off; no generated entry exports the
-   two classes side by side yet, so an app with scopes stays on the object form.
+   and the move below are built (`scope-facet-move.ts`), the move switched off.
+
+**Turning it on, an app that has scopes.** `substrat.entry.scopes: "new-supervised"` runs both classes.
+The entry keeps `ScopeDO` as the object form, unchanged, so every scope the app holds is served as
+before, and exports the supervisor beside it as `SupervisedScopeDO`. The CLI adds its binding
+(`SCOPE_SUPERVISED`) and its class to the deploy config from that one declaration, and refuses an app
+that declares a store under either name itself; the release carries both as the app's own, so a push, a
+promote, a preview and the record of the serving script read them as any other store's. A scope the
+deployment does not hold starts in the facet, at its first provision or load: the object form's object
+is sealed and recorded while it is still empty, as a move would leave it, and a scope with rows stays
+(`newScopes: 'supervised'` on the scope host). A release that runs the object form alone (the
+declaration taken back) refuses a scope started this way, as one routed before the move, and a
+rollback (below) gives it its rows in the object form. It is behind the same switches as the first
+spelling, off in every environment.
 
 **Moving an existing scope (RFC §6.6, K-69), switched off.** In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
@@ -202,6 +233,10 @@ later claim wrote, seal one, or move the route:
 5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
    and parent, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
    batch, and the move copies again; any other mismatch fails the move, the source untouched.
+   Then the scope's unfinished work, which is in key-value storage and so in no dump: what the control
+   plane last told it about delivery, its broker handoff's marks and next retry, and the wakes it armed
+   (`takeScopeWorkState`). The target replaces whatever an earlier stay left it, and arms a wake. It
+   goes before the seal, so a run that stops after the seal leaves a facet that knows what it owes.
 6. **Tombstone the source, fenced**, before anything routes: `wipeCarried` on the copy's load stamp
    and the final batch's write revision, with a `to` naming the class (`scope-class:supervised`), never
    a script. A write that landed after the final batch moves the revision, the wipe is refused and
@@ -215,9 +250,18 @@ later claim wrote, seal one, or move the route:
    is refused ("routed before the move"), never taken. Recording the move closes the live-read sockets
    the old object holds, whichever path moved it, so their clients reconnect through the route.
 
-A host given the supervisor class (`supervisedScope` on `CloudflareScopeHost`) reads the record in
-the object form's object before every call to a scope and makes the call where it says, so a route
-never outlives a move or a rollback. It runs a move (`moveScopeIntoFacetLocal`) or a rollback
+A host given the supervisor class (`supervisedScope` on `CloudflareScopeHost`) makes every call where
+the record says the scope is served, so a route never outlives a move or a rollback. The object asked
+reads the record and runs the method in the same request (`serveCall`), so a scope the object form
+serves costs no more requests than in an app that runs one class. A scope a facet serves costs one
+request to the old object per isolate, not per call: the isolate remembers it and asks the supervisor
+first. That memory is a hint, never the answer. It holds the fencing token the route moved under, which
+the record keeps, and the facet runs the call only while that is the last token a move or a rollback was
+admitted under there. A rollback's seal and a later move's load each raise it, in the same transaction,
+so a facet that is sealed, or loaded and not yet routed to, refuses the call before it runs, and the
+caller goes back to the record. The delivery broker (as an object and behind its supervisor),
+its relay and the lake writer address a scope the same way (`servingScopeStub`), wherever the script
+binds the supervisor class as `SCOPE_SUPERVISED`. The host runs a move (`moveScopeIntoFacetLocal`) or a rollback
 (`rollbackScopeFromFacetLocal`) itself, with its orphan-attachment fence (#2314) before each load.
 
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
@@ -234,25 +278,25 @@ the scope, since a claim judges a rollback by what the route reads (the record o
 not by the record alone. A rollback admitted that way writes the record first, as the wake would:
 its own load into the object replaces the seal there, and the record is what keeps the route on the
 facet until the rollback moves it back itself. An object a facet serves does no alarm work of its own. Inert unless
-`SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SUBSTRAT_SCOPE_SUPERVISED`;
+`SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
 
 **Rollback** is the same order the other way: copy from the supervisor into **the scope's own
 object-form object** (the only one its id names: its tombstone, which the load replaces), check,
-tombstone the facet's copy fenced (`scope-class:object`), then move the route back. The record holds
+tombstone the facet's copy fenced (`scope-class:object`), then move the route back. The supervisor
+closes its live-read sockets once its facet is sealed, so their clients reconnect through the route. The record holds
 the route on the facet until the facet is sealed, so the old object's restored rows take no request
 before then. The fences still stop both shortcuts: reopening the scope with the supervisor's class
 over the object form's storage (forward fence) and the object form over a supervisor's (rollback
 fence).
 
-**Not built.** A generated entry and an upload exporting and binding the two classes side by side;
-the record read by the platform's other callers that address a scope (the delivery broker's delivery
-into a scope, the scope object id recorded for cost); a queue that registers moves in stages (test
-tenants, a few customers, then waves) and counts progress; a plan for a scope too large for one
-wake; pending work (intents, retries, job runs) settled across the two copies in the moment between
-the load and the tombstone, where both hold it; the live-read sockets a supervisor holds closed
-after a rollback, as the object form's are after a move; and the cost of the record's read on every call,
-which a cache would have to bound without letting a route outlive a move.
+**Cost.** A scope in such an app is billed for two objects, and the directory records both: the app names
+both at `/internal/scope-object-id`, and a scope recorded while its app ran one class is asked again
+once a billed day holds an object of the second that no scope is recorded for.
+
+**Not built.** A queue that registers moves in stages (test tenants, a few customers, then waves) and
+counts progress; a plan for a scope too large for one wake; and the cost of the record's read on every
+call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
 

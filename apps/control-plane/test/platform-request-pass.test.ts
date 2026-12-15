@@ -910,7 +910,7 @@ describe('the Cloudflare cost rollup on the control plane (#3316)', () => {
     const asked: string[] = [];
     const objects = scopeObjectsFor(async (ref) =>
       ref === 'tenant-a-crm'
-        ? { scopeObjectId: async (id: string) => (asked.push(`${ref}/${id}`), 'a'.repeat(64)) }
+        ? { scopeObjectIds: async (id: string) => (asked.push(`${ref}/${id}`), ['a'.repeat(64)]) }
         : undefined,
     );
     const target = {
@@ -922,7 +922,7 @@ describe('the Cloudflare cost rollup on the control plane (#3316)', () => {
       versionId: null,
       previewTag: null,
     };
-    await expect(objects!.read(target)).resolves.toBe('a'.repeat(64));
+    await expect(objects!.read(target)).resolves.toEqual(['a'.repeat(64)]);
     expect(asked).toEqual([`tenant-a-crm/${target.scopeId}`]);
     await expect(objects!.read({ ...target, script: 'reaped-script' })).rejects.toThrow(/no deployment resolves for script reaped-script/);
     expect(scopeObjectsFor(undefined)).toBeUndefined();

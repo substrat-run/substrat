@@ -22,6 +22,8 @@
  *   direct store door refuses a child reached through its parent only. The app reaches it as itself
  *   where the type accepts `app`, with a proof its module's system door minted under the module's own
  *   grants in the child, which no person's door and no direct door spends;
+ * - another app reaches a child only through a binding made for a contract (D-84 as D-94 amends it),
+ *   never by name, and not while the parent is suspended;
  * - archiving a parent archives its children, none comes back while it is archived, and no child
  *   outlives a reaped parent: a host that reaps them itself does (the pure host), and a host whose
  *   children's bytes live elsewhere refuses the parent's reap until each child is reaped (the Durable
@@ -130,6 +132,26 @@ export function childScopesContractSuite(
     });
     afterAll(async () => {
       await state.fixture.cleanup();
+    });
+
+    it("is never a peer binding's target, and refusing it leaves the caller's other app bound", async () => {
+      const { host } = state;
+      const t = await tenantOn(host);
+      const home = await provisioned(host, t);
+      const child = await provisioned(host, t, { type: 'record', parent: home });
+      const install = async (vertical: string) => {
+        const id = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical });
+        await host.admin.activateScope(staff, t, id);
+        return id;
+      };
+      // The workspace's own app of the same bare name, which that name reaches once no install of the exact one is live.
+      const ownName = `cs-${t.toLowerCase()}/${VERTICAL}`;
+      const [caller, own] = [await install('caller'), await install(ownName)];
+      await host.admin.setPeerBinding(staff, t, caller, ownName, own);
+      await host.admin.suspendScope(staff, t, home);
+      await expect(host.admin.setPeerBinding(staff, t, caller, VERTICAL, child)).rejects.toThrow(/not a live primary instance/);
+      expect((await host.admin.peerBindings(staff, t, caller)).map((b) => [b.vertical, b.targetScopeId])).toEqual([[ownName, own]]);
     });
 
     it("records the link on the child's record, and fixes it at provisioning", async () => {
@@ -295,6 +317,30 @@ export function childScopesContractSuite(
         operation: 'read',
       });
       await expect((await host.getScopeStore(state.reader, t, state.ledger, SCOPE_TYPE_STORE)).invoke('read', undefined, direct)).resolves.toBe(0);
+    });
+
+    it('is the target of a binding made for a contract, and of no other, while its parent is active (D-94)', async () => {
+      const { host } = state;
+      const t = await tenantOn(host);
+      const home = await provisioned(host, t);
+      const child = await provisioned(host, t, { type: 'record', parent: home });
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: 'child-scope-plugin' });
+      await host.admin.activateScope(staff, t, caller);
+      const bind = (target: ScopeId, contracts?: string[]) => host.admin.setPeerBinding(staff, t, caller, VERTICAL, target, contracts);
+      const reached = async () => {
+        const r = await host.admin.resolvePeerInstance(t, caller, VERTICAL);
+        return r.outcome === 'resolved' ? r.instance.scopeId : r.outcome;
+      };
+      // By name, the app is its home scope; a binding that names no contract cannot name the child.
+      expect(await reached()).toBe(home);
+      await expect(bind(child)).rejects.toMatchObject({ code: 'not_found' });
+      await bind(child, ['@acme/notes.store@1']);
+      expect(await reached()).toBe(child);
+      await host.admin.suspendScope(staff, t, home);
+      expect(await reached()).toBe('bound-unavailable');
+      await host.admin.unsuspendScope(staff, t, home);
+      expect(await reached()).toBe(child);
     });
 
     it('archives the children with their parent, brings none back while it is archived, and reaps them with it', async () => {

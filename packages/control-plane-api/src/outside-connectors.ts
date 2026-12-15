@@ -66,6 +66,8 @@ export const OUTSIDE_CONNECTOR_APPROVAL_SCAN = 500;
 
 /** The `reason` on a refusal of a release no live approval names. */
 export const OUTSIDE_CONNECTOR_NOT_APPROVED_REASON = 'outside_connector_not_approved';
+/** The `reason` on a refusal of a use whose live approval records an isolation condition unmet (RFC Q3). */
+export const OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON = 'outside_connector_isolation_unmet';
 
 type Module = { name: string; content: Uint8Array; contentType: string };
 
@@ -88,7 +90,7 @@ export interface OutsideConnectorApproval {
   readonly approvedBy: string;
   readonly approvedAt: string;
   readonly isolationReview: OutsideConnectorReleaseAuditApproval['isolationReview'];
-  /** The isolation conditions the review recorded unmet (RFC Q3: whether they block is open). */
+  /** The isolation conditions the review recorded unmet. Any one refuses every use of the release (RFC Q3). */
   readonly unmet: readonly OutsideConnectorIsolationCondition[];
 }
 type OutsideConnectorReleaseAuditApproval = Extract<OutsideConnectorReleaseAudit, { action: 'approve' }>;
@@ -335,9 +337,13 @@ export async function revokeOutsideConnectorRelease(input: {
 
 /**
  * The admission a use of a release makes (RFC §2: on every selection and invocation, no cache): the
- * stored bytes are the digest's, and a live approval names that digest. Refused 403 with
- * {@link OUTSIDE_CONNECTOR_NOT_APPROVED_REASON} when none does; 409 when the bytes are not the
- * digest's; 503 when the approvals cannot be read. Nothing calls it yet but the status read.
+ * stored bytes are the digest's, a live approval names that digest, and its isolation review records
+ * every condition met (RFC Q3, owner decision 2026-12-08: an unmet one is recorded, and blocks
+ * activation). Refused 403 with {@link OUTSIDE_CONNECTOR_NOT_APPROVED_REASON} when no approval does,
+ * or {@link OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON} when a condition is unmet; 409 when the bytes
+ * are not the digest's; 503 when the approvals cannot be read. An approval is never edited, so a
+ * condition met later is a revoke and a new approval. Only the admission read and
+ * {@link callOutsideConnector} call it.
  */
 export async function admitOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -350,6 +356,11 @@ export async function admitOutsideConnectorRelease(input: {
   const approval = await liveOutsideConnectorApproval(input);
   if (!approval) {
     throw substratError('forbidden', `release ${input.digest} of outside connector '${input.provider}' has no live approval`, { reason: OUTSIDE_CONNECTOR_NOT_APPROVED_REASON });
+  }
+  if (approval.unmet.length > 0) {
+    throw substratError('forbidden', `the approval of release ${input.digest} of outside connector '${input.provider}' records isolation conditions unmet: ${approval.unmet.join(', ')}`, {
+      reason: OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
+    });
   }
   return { release, approval };
 }
@@ -409,8 +420,8 @@ async function boundedText(response: Response, max: number): Promise<string | nu
  * 1. the call is the protocol's (422): a role a release may serve, for this provider, carrying no
  *    credential value, no configuration and nothing opened;
  * 2. the release is admitted on this call, with nothing cached (`admitOutsideConnectorRelease`): its
- *    bytes are its digest's (409) and a live approval names it (403), or the approvals cannot be read
- *    (503);
+ *    bytes are its digest's (409), a live approval names it and records no isolation condition unmet
+ *    (403), or the approvals cannot be read (503);
  * 3. its manifest declares the call's role (403, {@link OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON}).
  *
  * Then the call is posted to the entry through `transport`, and the answer is held to the protocol: a

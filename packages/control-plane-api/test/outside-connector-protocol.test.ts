@@ -42,7 +42,7 @@ const review = {
   isolationReview: {
     egressLimitedToDeclaredHosts: { met: true, evidence: 'it reaches no network' },
     credentialBehindRelay: { met: true, evidence: 'it is handed no credential' },
-    resourceLimitsEnforced: { met: false, evidence: 'no worker runs it yet' },
+    resourceLimitsEnforced: { met: true, evidence: 'the test runs it in its own process' },
   },
 };
 
