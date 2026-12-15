@@ -249,19 +249,19 @@ export function judgePeerBindingIn(
   if (people && (keepHeld || expectHeld) && rows.some((row) => row.people === 1 && row !== write.held)) {
     return refused('conflict', peerBindingGoneMessage);
   }
+  // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
+  const peopleHeld = peopleColumnAfter(people, write.held?.people);
   if (targetScopeId !== null) {
     // The rule a call resolves the binding by, with the contracts the row will hold, so none is
     // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
     const target = scopes.find((s) => s.id === targetScopeId);
-    if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, !people && contractListOf(held).length > 0)) {
+    if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, !peopleHeld && contractListOf(held).length > 0)) {
       return refused('not_found', 'target is not a live primary instance of this app in this tenant');
     }
   }
   if (keepHeld && previous !== null && previous !== targetScopeId) {
     return refused('conflict', peerBindingHeldMessage(previous));
   }
-  // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
-  const peopleHeld = peopleColumnAfter(people, write.held?.people);
   const changed = write.changed || (targetScopeId !== null && (held !== (write.held?.contracts ?? null) || peopleHeld !== (write.held?.people === 1 ? 1 : null)));
   const put = changed && targetScopeId !== null ? { vertical, targetScopeId, contracts: held, people: peopleHeld } : null;
   // A contract binding moved: what the old target and the new one last delivered names another list.

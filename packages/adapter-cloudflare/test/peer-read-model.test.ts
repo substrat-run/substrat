@@ -534,6 +534,10 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
         expect(entry(true)).toMatchObject({ target: { scope_id: id } });
         expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, { peopleMaster: true, scopeId: id }).row.outcome).toBe('resolved');
       }
+      const named = { peopleMaster: true, scopeId: w.target };
+      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, named).row.outcome).toBe('not-installed');
+      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, { ...named, serving: w.target }).row)
+        .toMatchObject({ outcome: 'resolved', target: { scope_id: w.target }, asks: 'person' });
       sql.exec(`UPDATE peer_bindings SET invalidated = 1 WHERE caller_scope_id = ?`, w.caller);
       expect(read(true)).toMatchObject({ outcome: 'bound-unavailable', target: null });
       expect(entry(true)).toBeNull();

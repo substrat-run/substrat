@@ -19784,7 +19784,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // install calls it as its `people` step; the tenant's alone, as the PUT above. The body may name
   // the master install the tenant chose (`{ targetScopeId }`), for a tenant with several; without
   // one, only a scope with exactly one candidate is written. A write is audited as that PUT is;
-  // every other answer writes nothing, and a binding already held is never replaced.
+  // a held binding can acquire its missing master mark without replacing the tenant's choice.
   const peopleMasterBody = z.object({ targetScopeId: scopeIdSchema.optional() }).strict();
   app.post('/tenants/:tenantId/scopes/:scopeId/people-master', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -19796,7 +19796,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
     const plan = await planPeopleBinding(c.var.admin, actor, scope, body.targetScopeId);
-    if ('done' in plan) return c.json(plan.done);
+    if ('done' in plan) {
+      if (plan.done.outcome !== 'kept' || plan.unmarked === undefined) return c.json(plan.done);
+      const marked = await auditedPeerBinding(c, tenantId, scopeId, plan.unmarked, plan.done.targetScopeId, undefined,
+        { keepHeld: true, expectHeld: true, people: true });
+      return auditedAnswer(c, marked, 'the people binding', (_result, audit) => c.json({ ...plan.done, ...audit }));
+    }
     // Not 404: a caller reads 404 here as a control plane that predates the route.
     if ('refused' in plan) return refuse(c, 'conflict', plan.refused);
     const { master, app, targetScopeId } = plan.bind;

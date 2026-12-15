@@ -351,7 +351,10 @@ export function readPeerCallTarget(
         contractListOf(binding?.contracts).length > 0,
       )
     : perEnvironment === null
-      ? resolveNamedPeerScopeFrom(scopes, tenant, (pick && master?.app) || vertical, named, binding?.targetScopeId ?? null, invalidated, opts?.serving ?? null)
+      ? resolveNamedPeerScopeFrom(
+          scopes, tenant, vertical, named, binding?.targetScopeId ?? null, invalidated, opts?.serving ?? null,
+          pick ? master?.app ?? undefined : undefined,
+        )
       : perEnvironment.outcome === 'resolved' && perEnvironment.instance.scopeId === named
         ? perEnvironment
         : { outcome: 'not-installed' as const, tenantId: tenant.id, vertical };

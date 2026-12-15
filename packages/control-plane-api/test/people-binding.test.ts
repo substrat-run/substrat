@@ -79,6 +79,17 @@ describe('the install binding a dependent to its master (K-63)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('marks a held master once without replacing its binding', async () => {
+    const { t, headers } = await newTenant();
+    const master = await todo(t);
+    const dependent = await notes(t);
+    await host.admin.setPeerBinding(staff, t, dependent, 'todo', master);
+    const kept = { outcome: 'kept', master: 'todo', targetScopeId: master };
+    expect((await bind(t, dependent, headers)).body).toEqual({ ...kept, operationId: expect.any(String) });
+    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, people: true });
+    expect((await bind(t, dependent, headers)).body).toEqual(kept);
+  });
+
   it("binds the tenant's one master install, audited, and keeps it when a second master is installed", async () => {
     const { t, headers } = await newTenant();
     const master = await todo(t);

@@ -12874,18 +12874,18 @@ export class SqliteScopeHost implements ScopeHost {
           if (how?.people && (how.keepHeld || how.expectHeld) && rows.some((row) => row.people && row !== write.held)) {
             throw substratError('conflict', peerBindingGoneMessage);
           }
+          // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
+          const peopleBefore = write.held?.people === true ? 1 : null;
+          const people = peopleColumnAfter(how?.people, peopleBefore);
           if (targetScopeId !== null) {
             // The rule a call resolves the binding by, with the contracts the row will hold, so none is
             // recorded that no call could reach: a child scope only for a contract (D-84 as D-94 amends it).
             const target = scopes.find((s) => s.id === targetScopeId);
-            if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, !how?.people && contractListOf(held).length > 0)) {
+            if (!target || !isBoundPeerTarget(target, scopes, tenant, vertical, !people && contractListOf(held).length > 0)) {
               throw substratError('not_found', 'target is not a live primary instance of this app in this tenant');
             }
           }
           if (how?.keepHeld && previous !== null && previous !== targetScopeId) throw substratError('conflict', peerBindingHeldMessage(previous));
-          // K-63: absent keeps the row's people record, so a binding moved to another install of the master stays its.
-          const peopleBefore = write.held?.people === true ? 1 : null;
-          const people = peopleColumnAfter(how?.people, peopleBefore);
           const changed = write.changed || (targetScopeId !== null && (held !== before || people !== peopleBefore));
           const drop = this.directory.prepare('DELETE FROM peer_bindings WHERE tenant_id = ? AND caller_scope_id = ? AND vertical = ?');
           for (const name of write.drop) drop.run(tenantId, callerScopeId, name);

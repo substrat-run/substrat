@@ -1069,13 +1069,15 @@ export function resolveNamedPeerScopeFrom(
    * its own. A caller bound to it is judged by its binding instead.
    */
   serving: string | null = null,
+  /** The explicit master choice governs the binding only. Serving still uses the requested app. */
+  selectedApp?: string,
 ): VerticalResolution {
   const all = [...scopes];
   const target = all.find((s) => s.id === named);
   const exact = all.some((s) => s.vertical === vertical && isPeerInstanceOf(s, tenant, vertical));
   const mayName = target !== undefined &&
     isBoundPeerTarget(target, all, tenant, vertical, true) &&
-    (!exact || target.vertical === vertical) &&
+    (selectedApp !== undefined ? target.vertical === selectedApp : !exact || target.vertical === vertical) &&
     (boundScopeId === null || (!invalidated && (target.id === boundScopeId || target.parentScopeId === boundScopeId)));
   // A dependent bound to this very install keeps every contract it bound: its binding judges the call.
   // An unbound one naming the install it serves asks the person question, whether or not it could
