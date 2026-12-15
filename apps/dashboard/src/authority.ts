@@ -1336,7 +1336,7 @@ export class TenantNarrowedControlPlane {
         },
         migrations: async (id, baseId) => {
           const res = await this.call<{ migrations?: MigrationDiff | null; review?: PromotionReviewBinding } | undefined>(
-            `/verticals/${encodeURIComponent(verticalSlug)}/versions/${encodeURIComponent(id)}/migrations?base=${encodeURIComponent(baseId)}`,
+            `/verticals/${encodeURIComponent(verticalSlug)}/versions/${encodeURIComponent(id)}/migrations${baseId === null ? '' : `?base=${encodeURIComponent(baseId)}`}`,
           );
           // The same rule as the registry: an OK answer with no readable body is no answer.
           if (!res || typeof res !== 'object' || !('migrations' in res)) {

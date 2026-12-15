@@ -62,6 +62,7 @@ import {
   ENTITY_HELD,
   holdEntityOf,
   holdingRunOf,
+  isAppStarter,
   PROCESS_LEDGER_PREFIX,
   PROCESS_STEP_ABANDONED,
   PROCESS_STEP_STARTED,
@@ -69,6 +70,7 @@ import {
   processApprovalTarget,
   processCompensatedStep,
   processDeadlineOf,
+  processStarterOf,
   totalChanges,
   type HoldTerms,
   type ProcessAnswerTally,
@@ -253,7 +255,10 @@ export interface ProcessRunStatusDeps {
   sql: ScopedSql;
   /** The declared jobs (`declaredJobsOf`). */
   jobs: ReadonlyMap<string, DeclaredJob>;
-  /** Who is asking. Only a person follows a process. */
+  /**
+   * Who is asking: a person following a process, or (rule 12 of `process.ts`) the app that started
+   * one by a queued call, reading its own run through its peer door.
+   */
   subject: CheckSubject;
   /** The asker's check, for the job's start key on the entity the run holds. */
   check: (permission: PermissionKey, entity: EntityRef) => Promise<Decision>;
@@ -268,9 +273,14 @@ const MAX_RUN_ID_LENGTH = 64;
  * the run holds (K-77 Q4). `null` for every other asker, as for a run that does not exist, a run of a
  * job that is not a declared process, and an asker who is not a person, so the answer never tells a
  * stranger that a run is there.
+ *
+ * A run another app started by a queued call (`process.ts` rule 12) answers that app alone, from the
+ * instance that started it, and never a person: not even one holding the start key on the held
+ * entity, since the status address is a person's and the run is not one person's to follow.
  */
 export async function processRunStatusFor(deps: ProcessRunStatusDeps, runId: string): Promise<ProcessRunStatus | null> {
-  if (deps.subject.kind !== 'principal') return null;
+  const asker = processStarterOf(deps.subject);
+  if (asker === null) return null;
   if (typeof runId !== 'string' || runId.length === 0 || runId.length > MAX_RUN_ID_LENGTH) return null;
   const [run] = deps.sql.query<{
     id: string;
@@ -290,7 +300,9 @@ export async function processRunStatusFor(deps: ProcessRunStatusDeps, runId: str
   if (!run) return null;
   const declared = deps.jobs.get(run.job);
   if (!declared?.declaration.process || declared.moduleId !== run.module_id) return null;
-  if (run.started_by === null || run.started_by !== String(deps.subject.id)) {
+  if (run.started_by === null || run.started_by !== asker) {
+    // Rule 12: an app reads only the run it started; a run an app started is not a person's to read.
+    if (deps.subject.kind !== 'principal' || (run.started_by !== null && isAppStarter(run.started_by))) return null;
     if (run.hold_entity_type === null || run.hold_entity_id === null) return null;
     const decision = await deps.check(declared.declaration.start.permission, {
       entityType: run.hold_entity_type,
@@ -397,6 +409,12 @@ export interface JobVerbDeps {
   assertWrites: (verb: string) => void;
   /** Who is calling. A consumer's system actor's checks allow everything, so it may not start a run. */
   subject: CheckSubject;
+  /**
+   * D-90, `process.ts` rule 12 (a proposed K-77 amendment): the call is a queued `peer-invoke` the
+   * platform delivered, as its door says (`InvokeOptions.queued`). Only then may another app, the
+   * `vertical` subject, start a process. Absent, it may not.
+   */
+  queued?: boolean;
   /**
    * Process v0: the call is not the person's own — made under an impersonation session (K-42) or a
    * delegation (#3161). A process acts as its starter for as long as its hold lasts, through their
@@ -586,7 +604,26 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
           reason: 'job_not_declared',
         });
       }
-      if (deps.subject.kind !== 'principal') {
+      if (deps.subject.kind === 'vertical') {
+        // Rule 12 of `process.ts`: another app starts a process, by a queued call, and nothing else.
+        // Its checks are its own grants (`vertical:<slug>`), so the declared key means what it says.
+        if (deps.subject.asks !== undefined) {
+          throw substratError('forbidden', `${VERB}: an app asking who a person is starts nothing`, { reason: 'job_start_asks_person' });
+        }
+        if (!declared.declaration.process) {
+          throw substratError('forbidden', `${VERB}: another app may start a process, and '${job}' is a job that is not one`, {
+            reason: 'job_start_not_principal',
+          });
+        }
+        if (deps.queued !== true) {
+          throw substratError(
+            'forbidden',
+            `${VERB}: another app starts a process only by a queued call (ctx.requestPlatform with a 'peer-invoke' intent); ` +
+              'a synchronous call does not',
+            { reason: 'process_start_not_queued' },
+          );
+        }
+      } else if (deps.subject.kind !== 'principal') {
         throw substratError(
           'forbidden',
           `${VERB}: only an operation's caller may start a run — a ${deps.subject.kind} actor's checks allow everything, ` +
@@ -628,7 +665,7 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
             `carries; they hold '${declared.declaration.start.permission}' only through those roles (D-96)`,
         );
       }
-      const startedBy = process ? String(deps.subject.id) : null;
+      const startedBy = process ? processStarterOf(deps.subject) : null;
       const startedUnder = under ? JSON.stringify(under) : null;
       const hold = process ? await takeHold(deps, job, process, input.holdFor, payload, moduleId, instance) : null;
       // Process v1 (rule 11): a process that holds nothing is bounded by a deadline instead, written

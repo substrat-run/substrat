@@ -64,6 +64,12 @@ export const PROCESS_PEER_KEY = 'pdoc:peer';
  * step's re-check, short enough that the step waiting it out keeps the test under its budget.
  */
 export const PROCESS_LATE_MS = 500;
+/**
+ * Another app of the tenant (the kernel's `process.ts` rule 12): it may start `proc-rename` by a queued
+ * call, renaming the document as itself, so it holds the start key and the write key, and the two
+ * operations its process runs.
+ */
+export const QUEUED_PROCESS_PEER = 'acme/process-caller';
 
 const entities = defineEntities({
   pdoc: { table: 'process_docs', fields: z.object({ id: z.string(), title: z.string(), state: z.enum(['open', 'waiting']) }) },
@@ -203,6 +209,7 @@ const operations = defineOperations(entities, PERMISSIONS)({
       holdless: z.boolean().optional(),
       /** D-90: start once inside a sub-transaction that rolls back, then again. */
       retried: z.boolean().optional(),
+      secondInstance: z.string().optional(),
     }),
     output: z.object({ runId: z.string(), joined: z.boolean(), version: z.number() }),
   },
@@ -236,7 +243,10 @@ export const processMod: ModuleRegistration = {
       consumes: [],
     }),
     ...manifestEntities(entities, {}),
-    peers: [{ vertical: PROCESS_PEER, operations: [], permissions: [PROCESS_PEER_KEY] }],
+    peers: [
+      { vertical: PROCESS_PEER, operations: [], permissions: [PROCESS_PEER_KEY] },
+      { vertical: QUEUED_PROCESS_PEER, operations: ['proc/start', 'proc/rename-doc'], permissions: [PROCESS_START_KEY, PROCESS_WRITE_KEY] },
+    ],
     entitlementKey: 'process',
   }),
   jobs: {
@@ -406,11 +416,11 @@ export const processMod: ModuleRegistration = {
         ctx.jobs.approve(i.job, { instance: i.instance, approval: 'sign', approved: i.approved })) as Handler,
       'proc/resolve': (async (ctx, i: { job: string; instance: string; step: string; outcome: 'retry' | 'abandon' }) =>
         ctx.jobs.resolve(i.job, { instance: i.instance, step: i.step, outcome: i.outcome })) as Handler,
-      'proc/start': (async (ctx, i: { job: string; instance: string; docId: string; title: string; noteId?: string; holdless?: boolean; retried?: boolean }) => {
+      'proc/start': (async (ctx, i: { job: string; instance: string; docId: string; title: string; noteId?: string; holdless?: boolean; retried?: boolean; secondInstance?: string }) => {
         assertAllowed(await ctx.check(P(PROCESS_START_KEY)));
-        const start = () =>
+        const start = (instance = i.instance) =>
           ctx.jobs.start(i.job, {
-            instance: i.instance,
+            instance,
             payload: { docId: i.docId, title: i.title, ...(i.noteId ? { noteId: i.noteId } : {}) },
             ...(i.holdless ? {} : { holdFor: { operation: 'proc/rename-doc', input: { docId: i.docId } } }),
           });
@@ -424,6 +434,7 @@ export const processMod: ModuleRegistration = {
             // The run it started went with it.
           }
         }
+        if (i.secondInstance) await start(i.secondInstance);
         return start();
       }) as Handler,
     },

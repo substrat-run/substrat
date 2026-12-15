@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -3188,6 +3188,10 @@ export class VerticalClient {
    * asynchronous peer call, whose caller the platform took from the scope it drained the
    * intent from. The door at the other end admits it (declared peer, switch on, operation
    * allowlisted) and every check inside runs as `{ vertical, scope }`.
+   *
+   * Said to be queued (`PEER_CALL_QUEUED_HEADER`), since it is: on such a call the calling app may
+   * start a process in the target (K-77 step 3, a proposed amendment), and the door then names the
+   * run beside the result, which `onProcess` is told. A door from before it ignores the header.
    */
   async verticalInvoke(input: {
     caller: VerticalCaller;
@@ -3196,8 +3200,10 @@ export class VerticalClient {
     operation: string;
     input?: unknown;
     idempotencyKey?: string;
+    /** K-77 step 3: the process run the call started in the target, as the calling app reads it. */
+    onProcess?: (run: ProcessRunStatus) => void;
   }): Promise<unknown> {
-    const { result } = await this.postInternal<{ result: unknown }>(
+    const answer = await this.postInternal<unknown>(
       '/internal/vertical-invoke',
       {
         caller: input.caller,
@@ -3208,8 +3214,31 @@ export class VerticalClient {
         ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
       },
       'peer call',
+      undefined,
+      { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED },
     );
-    return result;
+    const parsed = queuedPeerAnswer.safeParse(answer);
+    // The run is a promise the target made about what it is still doing: one that does not parse is
+    // never read as "no process", which would settle the call done while the target is still at it.
+    if (!parsed.success) throw new Error('the peer call was answered in a shape this platform does not read');
+    if (parsed.data.process !== undefined) input.onProcess?.(parsed.data.process);
+    return parsed.data.result;
+  }
+
+  /**
+   * K-77 step 3 (a proposed amendment): follow a process run the calling app started in this
+   * deployment by a queued call (`verticalInvoke`'s `onProcess`). `null` when the deployment does not
+   * know the run as that app's: never read as "ended".
+   */
+  async verticalRunStatus(input: { caller: VerticalCaller; tenantId: TenantId; scopeId: ScopeId; runId: string }): Promise<ProcessRunStatus | null> {
+    const answer = await this.postInternal<unknown>(
+      '/internal/vertical-run-status',
+      { caller: input.caller, tenantId: input.tenantId, scopeId: input.scopeId, runId: input.runId },
+      'peer call',
+    );
+    const parsed = z.object({ run: processRunStatus.nullable() }).safeParse(answer);
+    if (!parsed.success) throw new Error('the process status was answered in a shape this platform does not read');
+    return parsed.data.run;
   }
 
   /**
@@ -3296,7 +3325,7 @@ export class VerticalClient {
   }
 
   /** `deadlineMs` bounds the call (#2064): past it the request is aborted and answered 504. */
-  private async postInternal<T>(path: string, body: unknown, verb: string, deadlineMs?: number): Promise<T> {
+  private async postInternal<T>(path: string, body: unknown, verb: string, deadlineMs?: number, headers?: Record<string, string>): Promise<T> {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     // The request and the reading of its answer are ONE exchange, so a deadline bounds both.
     const exchange = async (signal?: AbortSignal): Promise<T> => {
@@ -3304,6 +3333,7 @@ export class VerticalClient {
         this.options.fetch(`${base}${path}`, {
           method: 'POST',
           headers: {
+            ...headers,
             'content-type': 'application/json',
             [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
           },
