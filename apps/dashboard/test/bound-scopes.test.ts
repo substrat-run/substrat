@@ -438,8 +438,8 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
         ids.push(id);
       }
       const [shelf, label] = ids as [ScopeId, ScopeId];
-      await host.admin.setPeerBinding(staff, T, label, 'bound/shelf', shelf);
-      if (mutual) await host.admin.setPeerBinding(staff, T, shelf, 'bound/label', label);
+      await host.admin.setPeerBinding(staff, T, label, 'bound/shelf', shelf, [person]);
+      if (mutual) await host.admin.setPeerBinding(staff, T, shelf, 'bound/label', label, [tag]);
       const listed = async () =>
         (await dash.invoke<{ entries: { app_scope_id: string }[] }>('dashboard/list-apps', {})).entries.map((a) => a.app_scope_id).sort();
       const names = async () => (await host.admin.listHostnames(staff, { tenantId: T })).map((h) => h.hostname).sort();
@@ -677,6 +677,28 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       { url: `https://cp/api/tenants/${A}/scopes/${S}/rebind-vertical`, method: 'POST', body: { vertical: 'acme/coaching' } },
       { url: `https://cp/api/tenants/${A}/scopes/${S}/rebind-vertical`, method: 'POST', body: { vertical: 'acme/coaching', ackMigrations: true } },
     ]);
+  });
+
+  it.each([
+    ['names the copy the earlier try stored', 409, { reason: 'reap_started', backups: [{ scopeId: 's', capturedAt: '2026-12-11T10:00:00.000Z' }] }, [true, false]],
+    ['names no copy', 409, { reason: 'reap_started' }, [true]],
+    ['says a build is running', 409, { reason: 'workspace_busy' }, [true]],
+  ])('a refused wipe is finished without a second backup only where the refusal %s (D-71)', async (says, status, refusal, asked) => {
+    const seen: boolean[] = [];
+    const cp = new TenantNarrowedControlPlane({
+      baseUrl: 'https://cp/api',
+      credential: 't',
+      tenantId: A,
+      fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+        const { backup } = JSON.parse(String(init?.body)) as { backup: boolean };
+        seen.push(backup);
+        return backup ? new Response(JSON.stringify({ status, detail: says, ...refusal }), { status, headers: { 'content-type': 'application/problem+json' } }) : new Response('{}', { status: 200 });
+      }) as typeof globalThis.fetch,
+    });
+    const reaped = cp.reapScope(scopeId.parse(ulid()));
+    if (asked.length === 2) await reaped;
+    else await expect(reaped).rejects.toMatchObject({ status, message: expect.stringContaining(says) });
+    expect(seen).toEqual(asked);
   });
 
   // -- who may act ------------------------------------------------------------

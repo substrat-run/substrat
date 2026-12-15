@@ -17,6 +17,7 @@ import { Domains } from './views/Domains';
 import { Meters } from './views/Meters';
 import { Observability } from './views/Observability';
 import { Login } from './views/Login';
+import { Regions } from './views/Regions';
 import { Members } from './views/Members';
 import { OpsFailures } from './views/OpsFailures';
 import { SweepRuns } from './views/SweepRuns';
@@ -394,7 +395,7 @@ export function App() {
       {/* Tenants, Scopes and Domains speak for the whole directory (counts, "No tenants
           yet.", the bindable-scope list), so they draw only an answer. A failed first read
           is the error above, never an empty fleet. */}
-      {fleet.state === 'loading' && (view === 'tenants' || view === 'scopes' || view === 'domains') && <FleetSkeleton />}
+      {fleet.state === 'loading' && (view === 'tenants' || view === 'scopes' || view === 'domains' || view === 'regions') && <FleetSkeleton />}
 
       {fleet.state === 'ok' &&
         view === 'tenants' &&
@@ -519,6 +520,9 @@ export function App() {
       {view === 'builder-turns' && <BuilderTurns api={api} tenants={tenantMap} />}
       {view === 'connections' && <ConnectionsHealth api={api} tenants={tenantMap} />}
       {view === 'permissions' && <Permissions api={api} tenants={tenantMap} />}
+      {view === 'regions' && fleet.state === 'ok' && (
+        <Regions api={api} scopes={scopes} tenants={tenantMap} onToast={notify} />
+      )}
       {view === 'members' && <Members api={api} onToast={notify} />}
       {view === 'settings' && <Settings api={api} onToast={notify} />}
       {view === 'services' && (

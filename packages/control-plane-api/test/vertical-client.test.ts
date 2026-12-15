@@ -502,6 +502,15 @@ describe('VerticalClient — the drain read carries the skip across the hop (#16
     expect(read.skipped).toEqual({ count: 1, eventIds: ['e1'] });
   });
 
+  it('#4479: asks from an offset only when given one, and keeps the echo', async () => {
+    const seen: string[] = [];
+    const read = await answering({ events: [{ id: 'e3' }], offset: 2 }, seen).undrainedEvents(s, 2, 2);
+    expect(seen[0]).toContain('&offset=2');
+    expect(read.offset).toBe(2);
+    await answering({ events: [] }, seen).undrainedEvents(s, 2);
+    expect(seen[1]).not.toContain('offset');
+  });
+
   it('a clean read, and an older vertical’s bare array, both come back with no skip at all', async () => {
     const events = [{ id: 'e2' }];
     const clean = await answering({ events }).undrainedEvents(s, 50);
@@ -648,10 +657,12 @@ describe('VerticalClient — database size (#1524)', () => {
 
   it('asks the scope-object-id route (#3316), and refuses anything but a 64-hex id', async () => {
     const seen: string[] = [];
-    await expect(answering(200, JSON.stringify({ objectId: 'f'.repeat(64) }), seen).scopeObjectId(s)).resolves.toBe('f'.repeat(64));
+    await expect(answering(200, JSON.stringify({ objectId: 'f'.repeat(64) }), seen).scopeObjectIds(s)).resolves.toEqual(['f'.repeat(64)]);
+    const both = { objectId: 'f'.repeat(64), supervisedObjectId: 'e'.repeat(64) };
+    await expect(answering(200, JSON.stringify(both)).scopeObjectIds(s)).resolves.toEqual(Object.values(both));
     expect(new URL(seen[0]!).pathname).toBe('/internal/scope-object-id');
-    for (const body of [{}, { objectId: 'F'.repeat(64) }, { objectId: 'f'.repeat(63) }]) {
-      await expect(answering(200, JSON.stringify(body)).scopeObjectId(s)).rejects.toThrow(/without an object id/);
+    for (const body of [{}, { objectId: 'F'.repeat(64) }, { objectId: 'f'.repeat(63) }, { objectId: 'f'.repeat(64), supervisedObjectId: null }]) {
+      await expect(answering(200, JSON.stringify(body)).scopeObjectIds(s)).rejects.toThrow(/without an object id/);
     }
   });
 

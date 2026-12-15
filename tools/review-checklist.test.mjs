@@ -36,9 +36,11 @@ jobs:
       - name: typecheck
         run: |
           pnpm -r "\${filters[@]}" typecheck
+      - name: build
+        run: pnpm exec turbo run build --filter=x...
 `);
 const world = {
-  scripts: { 'lint:model': 'tsx tools/model-diff.mts', 'lint:tests': 'node x', 'lint:export-schemas': 'tsx y', typecheck: 'pnpm -r typecheck', 'lint:unrun': 'node z' },
+  scripts: { 'lint:model': 'tsx tools/model-diff.mts', 'lint:tests': 'node x', 'lint:export-schemas': 'tsx y', typecheck: 'pnpm -r typecheck', build: 'node tools/turbo-run.mjs build', 'lint:unrun': 'node z' },
   ci,
   scaffold: new Set(['npm test', 'npm run lint:boundaries']),
   fileExists: (p) => p === 'tools/boundary-lint.mjs',
@@ -56,6 +58,10 @@ test('`pnpm run X` in the checklist matches `pnpm X` in CI, and the reverse', ()
 
 test('a script CI runs only through its recursive sweep counts', () => {
   assert.deepEqual(offences('gates: `pnpm typecheck`'), []);
+});
+
+test('a script CI runs through Turborepo counts', () => {
+  assert.deepEqual(offences('gates: `pnpm build`'), []);
 });
 
 test('<ref> stands for the one argument CI computes', () => {

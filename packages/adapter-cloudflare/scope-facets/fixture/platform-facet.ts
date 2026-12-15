@@ -17,7 +17,7 @@ import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 const Base = defineScopeFacet(PLATFORM_MODULES, {}, { permissions: platformPermissions });
 /** The scope class's own facet door, which its declared type does not name. */
 const inherited = Base.prototype as unknown as {
-  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply>;
+  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
 };
 
 const refusal = async (what: string, ask: () => Promise<unknown>): Promise<{ what: string; error: string | null }> => {
@@ -39,9 +39,9 @@ export class ScopeFacet extends Base {
   /** What the call now inside carried: a hostile bundle can keep it, as this one does. */
   #platform: ScopePlatformCall | null = null;
 
-  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall): Promise<SupervisedReply> {
+  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
     this.#platform = platform ?? null;
-    return inherited.supervisedCall.call(this, method, args, platform);
+    return inherited.supervisedCall.call(this, method, args, platform, routedUnder);
   }
 
   /** What of the platform this facet holds: its env, its isolate's ambient env, and what the call carried. */

@@ -2081,7 +2081,7 @@ export const listModManifest = moduleManifest.parse({
   version: '1.0.0',
   kernelContract: '^0.0.1',
   permissions: [{ key: 'list:use', description: 'page the things' }],
-  events: { emits: [], consumes: [] },
+  events: { emits: [{ type: 'list.changed', schemaVersion: 1 }], consumes: [] },
   migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
   attachmentTargets: [],
   entitlementKey: 'list',
@@ -2134,6 +2134,26 @@ export const listMod: ModuleRegistration = {
       ]);
       return { id: i.id };
     }) as OperationHandler<never, unknown>,
+    // K-75: one row written, renamed or (`number: null`) deleted, with the fat event a copy needs.
+    'list/set': (async (ctx, input) => {
+      const { id, number } = input as { id: string; number: string | null };
+      if (number === null) ctx.sql.exec('DELETE FROM list_orders WHERE id = ?', [id]);
+      else {
+        ctx.sql.exec(
+          `INSERT INTO list_orders (id, number, status, kind) VALUES (?, ?, 'open', 'k75')
+           ON CONFLICT (id) DO UPDATE SET number = excluded.number`,
+          [id, number],
+        );
+      }
+      ctx.emit({
+        type: 'list.changed',
+        schemaVersion: 1,
+        entity: { entityType: 'listorder', entityId: id },
+        piiClass: 'none',
+        payload: { number },
+      });
+    }) as OperationHandler<never, unknown>,
+    'list/events': ((ctx, input: ScopeWalkPage) => readScopeHistory(ctx, input)) as OperationHandler<never, unknown>,
     'list/add-hidden-batch': (async (ctx, input) => {
       const { first, count } = input as { first: number; count: number };
       // One bounded SQL statement makes a >2,000-row workerd test affordable.
@@ -2176,6 +2196,7 @@ export const listMod: ModuleRegistration = {
         cursor?: string;
         filters?: Record<string, unknown>;
         total?: boolean;
+        position?: boolean;
       };
       return ctx.page<Record<string, unknown>>('listorder', i);
     }) as OperationHandler<never, unknown>,
@@ -2819,6 +2840,8 @@ export const PEER_LISTENER = 'acme/listener';
 /** #2252: a peer declared by its BARE slug, which a caller pushed pinned to its tenant
  *  (`<tenantSlug>/board-room`) meets at the door only with the platform's slug for that tenant. */
 export const PEER_BARE = 'board-room';
+/** App contracts step 5: the contract `peerMod` offers to an install bound for it. */
+export const PEER_OFFERED_CONTRACT = '@acme/peer.board@1';
 
 export const peerModManifest = moduleManifest.parse({
   id: '@test/peer',
@@ -2842,6 +2865,9 @@ export const peerModManifest = moduleManifest.parse({
     { vertical: PEER_LISTENER, operations: [], permissions: ['peer:read'] },
     { vertical: PEER_BARE, operations: ['peer/list'], permissions: ['peer:read'] },
   ],
+  // App contracts step 5: what an install bound here for the contract may call, holding `peer:read`.
+  // No caller holds a bound marker until a binding is delivered, so every peer suite is unchanged.
+  offers: [{ contract: PEER_OFFERED_CONTRACT, operations: ['peer/list'], permissions: ['peer:read'] }],
 });
 
 const PEER_READ = permissionKey.parse('peer:read');

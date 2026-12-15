@@ -53,7 +53,8 @@ export function mintedConnectionDoor(host: Pick<ScopeHost, 'admin' | 'getConnect
 /**
  * The lookup by minted tag (a mail-in address's `+tag`): the live connection of `provider` whose
  * `externalAccountRef` is the tag, as its door, or `null`. The one door here that looks across
- * tenants, because the message that asks names no tenant; it answers one connection, never a list.
+ * tenants, because the message that asks names no tenant: it asks whose the tag is, then reads that
+ * tenant's connections alone (K-68). It answers one connection, never a list.
  */
 export function mintedConnectionsByAccount(
   host: Pick<ScopeHost, 'admin' | 'getConnectorScope' | 'getConnectorAttachments'>,
@@ -61,7 +62,9 @@ export function mintedConnectionsByAccount(
   provider: string,
 ): (externalAccountRef: string) => Promise<MintedConnection | null> {
   return async (externalAccountRef) => {
-    const rows = await host.admin.listConnections(actor, { provider, externalAccountRef });
+    const tenantId = await host.admin.connectionTenant({ mailAddress: externalAccountRef });
+    if (tenantId === null) return null;
+    const rows = await host.admin.listConnections(actor, { tenantId, provider, externalAccountRef });
     const live = rows.find((r) => !r.revokedAt);
     return live ? mintedConnectionDoor(host, live.id, { tenantId: live.tenantId }) : null;
   };

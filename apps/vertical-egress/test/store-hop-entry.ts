@@ -23,9 +23,12 @@ export class ScopeStoreCalls extends WorkerEntrypoint<{
       {
         STORE_CALLER_KEY: this.env.STORE_CALLER_KEY,
         STORE_ACTOR_KEY: this.env.STORE_ACTOR_KEY,
+        PLATFORM_SECRET: 'platform-secret',
         DISPATCH: {
           get: (scriptName) => ({
             fetch: (req) => {
+              // The calling app's deployment, which confirms every proof here; child-store-hop asks a real one.
+              if (scriptName === 'docs-serving') return Promise.resolve(Response.json({ confirmed: true }));
               if (scriptName !== 'substrat-store-graph-docs') {
                 return Promise.resolve(new Response('wrong script', { status: 500 }));
               }

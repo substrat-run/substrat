@@ -719,6 +719,15 @@ export function emitModel<T extends Record<string, EntityDef>>(
     if (e.type in exports) throw new Error(`model: '${e.type}' is exported twice`);
     exports[e.type] = { schemaVersion: e.schemaVersion, readPermission: e.readPermission, payload: e.payload };
   }
+  // K-75: a copy in another app is kept by events, and only an exported type reaches one.
+  for (const [contract, offer] of Object.entries(options.appContracts?.offers ?? {})) {
+    for (const [member, entity] of Object.entries(offer.entities ?? {})) {
+      const kept = Object.values(entity.events).flat().map((e) => e.type).filter((type) => !(type in exports));
+      if (kept.length) {
+        throw new Error(`model: offers ${contract} ${member}, whose events ${kept.join(', ')} this app does not export, so no other app is sent them`);
+      }
+    }
+  }
   const handlers: Record<string, EmittedHandler> = {};
   for (const name of Object.keys(options.operations ?? {}).sort()) {
     const { derive, authored } = (options.operations?.[name] ?? {}) as { derive?: unknown; authored?: unknown };

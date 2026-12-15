@@ -392,6 +392,10 @@ seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
 `GET /platform/retention` answers this window and the archive's (§4.4) to staff, so the console can
 say until when a deleted scope can be restored; `null` there is a window nobody set.
+**The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
+`scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
+deletes the copies whose end has passed, read from those keys alone, so it reaches no backup a person
+took and no copy a reap left, whatever window is set or not set.
 Jurisdiction-pinned scopes are refused outright until a per-jurisdiction store exists
 (K-32), because the reap must not wipe what the platform may not legally copy.
 

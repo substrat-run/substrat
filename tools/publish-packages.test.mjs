@@ -9,6 +9,16 @@ const STAGED = `npm error code E409
 npm error 409 Conflict - PUT https://registry.npmjs.org/@substrat-run%2fmodel-view - Cannot publish over previously staged version "0.6.34".
 `;
 const CONFLICT = 'npm error code TLOG_CREATE_ENTRY_ERROR\n';
+// Release 0.260 (#4397): the log failed, and the retry met a version taken a minute before.
+const LOG_DOWN = `npm error code TLOG_CREATE_ENTRY_ERROR
+npm error error creating tlog entry - (500) unexpected result from transparency log
+npm error cause (500) unexpected result from transparency log
+`;
+const ALREADY_PUBLISHED = `npm error code E403
+npm error 403 403 Forbidden - PUT https://registry.npmjs.org/@substrat-run%2fboundary-lint - You cannot publish over the previously published versions: 0.10.5.
+npm error 403 In most cases, you or one of your dependencies are requesting a package version that is forbidden by your security policy, or on a server you do not have access to.
+`;
+const FORBIDDEN = 'npm error code E403\nnpm error 403 403 Forbidden - PUT https://registry.npmjs.org/@substrat-run%2fnew - You do not have permission to publish "new".\n';
 const NOT_FOUND = 'npm error code E404\nnpm error 404 Not Found - PUT https://registry.npmjs.org/@substrat-run%2fnew\n';
 
 /** A publish whose runs answer in turn, the last repeating, and a wait that records each call. */
@@ -22,9 +32,12 @@ function scripted(...answers) {
 const failed = (failure) => ({ code: 1, failure });
 const passed = { code: 0, failure: null };
 
-test('reads the two failures a later run clears, and no other', () => {
+test('reads the failures a later run clears, and no other', () => {
   assert.equal(failureOf(CONFLICT), 'conflict');
   assert.equal(failureOf(STAGED), 'staged');
+  assert.equal(failureOf(LOG_DOWN), 'log-down');
+  assert.equal(failureOf(ALREADY_PUBLISHED), 'staged');
+  assert.equal(failureOf(FORBIDDEN), null);
   assert.equal(failureOf(NOT_FOUND), null);
   assert.equal(failureOf('npm error code E409\nnpm error 409 Conflict - something else\n'), null);
 });
@@ -38,6 +51,13 @@ test('retries a transparency-log conflict once, without waiting', async () => {
 
 test('waits out a staged version, and passes once npm lists it', async () => {
   const { run, wait, calls } = scripted(failed('staged'), failed('staged'), passed);
+  assert.equal(await publishUntilSettled(run, { wait, waitMs: 5 }), 0);
+  assert.equal(calls.runs, 3);
+  assert.deepEqual(calls.waits, [5, 5]);
+});
+
+test('waits for a log that is down, then for the version the first run had published', async () => {
+  const { run, wait, calls } = scripted(failed(failureOf(LOG_DOWN)), failed(failureOf(ALREADY_PUBLISHED)), passed);
   assert.equal(await publishUntilSettled(run, { wait, waitMs: 5 }), 0);
   assert.equal(calls.runs, 3);
   assert.deepEqual(calls.waits, [5, 5]);

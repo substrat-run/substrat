@@ -44,10 +44,13 @@ import {
   type LakeShipAnswer,
   type UndrainedRead,
 } from '@substrat-run/kernel';
+import { servingScopeStub } from './scope-facet-move.js';
 
 /** The writer's bindings, as the uploader names them. */
 export interface LakeWriterEnv {
   SCOPE?: DurableObjectNamespace;
+  /** The scope supervisor class beside `SCOPE`, in an app that runs both (`servingScopeStub`). */
+  SCOPE_SUPERVISED?: DurableObjectNamespace;
   [OUTBOX_LAKE_BINDING]?: unknown;
   [LAKE_SEALER_BINDING]?: LakeSealerCallsBinding;
   [OUTBOX_LAKE_TRACE_ID_BINDING]?: string;
@@ -55,7 +58,7 @@ export interface LakeWriterEnv {
 
 /** The scope's two reads the writer makes over RPC. */
 interface ScopeLakeRpc {
-  undrainedEventsRead(limit: number): Promise<UndrainedRead>;
+  undrainedEventsRead(limit: number, offset?: number): Promise<UndrainedRead>;
   eventLakeState(id: string): Promise<EventLakeState>;
 }
 
@@ -109,10 +112,11 @@ export async function shipLakeFromScript(env: LakeWriterEnv, m: Pick<BrokerMessa
   // The admission and the seal mode in one ask, before a byte is read.
   const mode = await sealer.seal(tenantId, scopeId, []);
   if (!mode.ok) return null;
-  const scope = ns.get(ns.idFromName(scopeId)) as unknown as ScopeLakeRpc;
+  const scope = servingScopeStub<ScopeLakeRpc>(ns, scopeId, env.SCOPE_SUPERVISED);
   const host: EventDrainHost = {
     admin: {
-      readUndrainedEvents: async (_actor, _t, _s, limit) => undrainedEventsOf(await scope.undrainedEventsRead(limit ?? LAKE_SEALER_MAX_ITEMS)),
+      readUndrainedEvents: async (_actor, _t, _s, limit, options) =>
+        undrainedEventsOf(await scope.undrainedEventsRead(limit ?? LAKE_SEALER_MAX_ITEMS, options?.offset)),
       sealSubjectPayloads: async (_actor, t, s, items) => {
         const cells: (LakeSealedCell | null)[] = [];
         for (const call of sealCallsOf(items)) {

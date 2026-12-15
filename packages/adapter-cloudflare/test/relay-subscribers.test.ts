@@ -35,7 +35,7 @@ const manifest = (extra: { imports?: object[]; importDelivery?: unknown }) =>
 /** One app per case, each installed once in `tenant` on a version whose manifest is `extra`. */
 const APPS: [string, Parameters<typeof manifest>[0]][] = [
   ['acme/billing', { imports: imports(TYPE), importDelivery: [{ from: PRODUCER, type: TYPE, delivery: { attempts: 3, ordered: true } }] }],
-  ['acme/crm', { imports: imports(TYPE) }],
+  ['acme/crm', { imports: [...imports(TYPE), ...imports('shop.item-viewed')] }],
   ['acme/ledger', { imports: imports(TYPE), importDelivery: {} }],
   ['acme/stock', { imports: imports('shop.item-viewed') }],
   ['acme/notes', {}],
@@ -84,6 +84,8 @@ it('answers each install importing the type from the caller, with the policy its
       // A policy that cannot be read is said so, and the app is still a subscriber.
       { app: 'acme/ledger', unreadable: true },
     ],
+    // Everything each imports from the caller, for the number of the event it was due before this one.
+    types: { 'acme/billing': [TYPE], 'acme/crm': [TYPE, 'shop.item-viewed'], 'acme/ledger': [TYPE] },
   });
 });
 
@@ -126,11 +128,12 @@ it("answers a named environment's caller only for a router that asks, with the a
   await host.admin.setEnvironmentPeerPair(staff, staging, 'acme/crm', 'qa');
 
   // A router that does not ask is answered as for every preview: nobody.
-  expect(await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE)).toEqual({ caller: { state: 'not-primary', status: 'active' }, subscribers: [] });
+  expect(await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE)).toEqual({ caller: { state: 'not-primary', status: 'active' }, subscribers: [], types: {} });
   // Asked: billing's staging, and not crm, whose pair is its qa; never billing's production.
   expect(await dir().relaySubscribers(t, shopStaging, PRODUCER, TYPE, { environments: true })).toEqual({
     caller: { state: 'ok', status: 'active' },
     subscribers: [{ app: 'acme/billing' }],
+    types: { 'acme/billing': [TYPE] },
   });
   // Paired by name again, crm's staging is its pair, and imports.
   await host.admin.setEnvironmentPeerPair(staff, staging, 'acme/crm', null);

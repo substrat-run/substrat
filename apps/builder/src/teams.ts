@@ -55,18 +55,23 @@ export async function teamsFor(env: TeamsEnv, sub: string): Promise<Team[]> {
 
 async function teamsForUncached(env: TeamsEnv, sub: string): Promise<Team[]> {
 	// The client reads a refusal's problem document into a `ControlPlaneError` and
-	// parses the answer's shape; what this file adds is the cache around it. The
-	// binding's `fetch` is BOUND: a service binding checks its receiver, as workerd
-	// does the global's (lint:bound-fetch).
-	const cp = new ControlPlaneClient({
+	// parses the answer's shape; what this file adds is the cache around it.
+	return await studioPlaneClient(env).identityTenants(sub);
+}
+
+/**
+ * The control plane over the service binding, as the studio. The binding's `fetch` is BOUND: a
+ * service binding checks its receiver, as workerd does the global's (lint:bound-fetch).
+ */
+export function studioPlaneClient(env: TeamsEnv): ControlPlaneClient {
+	return new ControlPlaneClient({
 		baseUrl: 'https://control-plane',
 		// Never sent: with a service token the plane resolves the subject from the
-		// token, and without one it refuses this route whatever the header says.
+		// token, and without one it refuses these routes whatever the header says.
 		actor: 'builder-studio',
 		serviceToken: env.CP_SERVICE_TOKEN,
 		fetch: env.CONTROL_PLANE_SVC.fetch.bind(env.CONTROL_PLANE_SVC),
 	});
-	return await cp.identityTenants(sub);
 }
 
 /** Test seam: drop the isolate's cache. Never called by the worker. */

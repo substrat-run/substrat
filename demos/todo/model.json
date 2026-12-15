@@ -381,6 +381,56 @@
           }
         }
       }
+    },
+    "@todo/lists@1": {
+      "operations": {
+        "vouch": {
+          "operation": "todo/vouch-access",
+          "input": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string",
+                "minLength": 1
+              },
+              "listId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "itemId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "principal"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "visible": {
+                "type": "boolean"
+              },
+              "listId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "visible",
+              "listId"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
     }
   }
 }

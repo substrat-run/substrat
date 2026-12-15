@@ -62,7 +62,8 @@ import {
 } from './studio-preview.js';
 // The membership read and its per-isolate cache — parsed against the schema the
 // control plane's directory answer is declared as (teams.ts, part of #971).
-import { teamsFor, type Team } from './teams.js';
+import { studioPlaneClient, teamsFor, type Team } from './teams.js';
+import { scopeStudio, type ScopeStudioDeps } from './scope-studio.js';
 import { studioAgentName } from './scope-workspace.js';
 import { paymentRefusal } from './billing-standing.js';
 export type { Team } from './teams.js';
@@ -254,17 +255,24 @@ app.all('/internal/*', async (c) => {
 	// The team's Sandbox objects, for the cost rollup's container backfill (#3316).
 	const sandboxObjectsRead = c.req.method === 'GET' && path === '/internal/sandbox-objects';
 	// A build accepted without a waiting client (#2951): the agent answers once it is stored.
-	const acceptBuild = c.req.method === 'POST' && path === '/internal/builds';
+	// One for a scope (D-94) has a path of its own, so a builder that would lose the scope answers 404.
+	const acceptScopeBuild = c.req.method === 'POST' && path === '/internal/scope-builds';
+	const acceptBuild = acceptScopeBuild || (c.req.method === 'POST' && path === '/internal/builds');
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
 	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
-	if (path !== '/internal/build' && path !== '/internal/projects' && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
+	// D-94: the scope a workspace was for is reaped, so everything in it goes. Asked first whether anything runs there.
+	const reapedWorkspace = (c.req.method === 'GET' || c.req.method === 'DELETE') && path === '/internal/workspace';
+	if (path !== '/internal/build' && path !== '/internal/projects' && !reapedWorkspace && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
 	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
 	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
 	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);
 	if (builtFor && !builtFor.success) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} names no scope`);
+	// A reap, too: a tenant's own workspace is named by leaving the scope out, and is never removed here.
+	if ((acceptScopeBuild || reapedWorkspace) && !builtFor) return refuse(400, `${BUILT_FOR_SCOPE_HEADER} is required`);
 	const agentName = studioAgentName(tenant, builtFor?.data);
 	const url = new URL(c.req.url);
 	if (path === '/internal/projects') url.pathname = '/api/projects';
+	if (acceptScopeBuild) url.pathname = '/internal/builds';
 	const request = new Request(url, c.req.raw);
 	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName));
 	if (acceptBuild) {
@@ -334,7 +342,21 @@ async function builderAnswerOf(env: Env, person: TenantPerson): Promise<BuilderA
 	return (await res.json()) as BuilderAnswer;
 }
 
-/** The one path a person signed in at a scope's issuer reaches today: their own answer. */
+/** What the scope's studio acts through (scope-studio.ts): its own agent, and the plane. */
+function scopeStudioDeps(env: Env, person: TenantPerson): ScopeStudioDeps {
+	return {
+		agent: (request) => env.BUILDER_AGENT.get(env.BUILDER_AGENT.idFromName(studioAgentName(person.tenantId, person.scopeId))).fetch(request),
+		plane: (credential = env.CP_SERVICE_TOKEN ?? '') => (path, init) => {
+			const headers = new Headers(init?.headers);
+			headers.set('x-service-token', credential);
+			return env.CONTROL_PLANE_SVC.fetch(`https://control-plane/api${path}`, { ...init, headers });
+		},
+		install: (tenant, request) => studioPlaneClient(env).studioInstall(tenant, request),
+		assets: (request) => env.ASSETS.fetch(request),
+	};
+}
+
+/** Where a person signed in at a scope's issuer reads the app's answer about them, let in or not. */
 const SCOPE_ACCESS_PATH = '/api/studio/scope-access';
 
 const flowCookie = (origin: string, maxAge: number) => ({ httpOnly: true, secure: origin.startsWith('https:'), sameSite: 'Lax' as const, path: '/', maxAge });
@@ -391,6 +413,9 @@ app.get('/api/auth/callback', async (c, next) => {
 			...(user.emailVerified !== undefined ? { emailVerified: user.emailVerified } : {}),
 		});
 		setCookie(c, TENANT_PERSON_COOKIE, person, flowCookie(origin, TENANT_PERSON_MAXAGE));
+		// The last sign-in is who they are here: the gate reads a platform session first, and one left
+		// from before would open their teams' studio instead of the place they just signed in for.
+		deleteCookie(c, SESSION_COOKIE, { path: '/' });
 		return c.redirect(safePath(returnTo) ?? '/');
 	} catch (error) {
 		// The issuer refused the held secret (another ask ended it, or the client went with a reap
@@ -439,8 +464,8 @@ app.use('*', async (c, next) => {
 	if (!user) {
 		// D-94: a person signed in at a scope's issuer is no platform login. Whether they may build for
 		// the scope is the app's answer to `@substrat/studio.builder@1`, asked here and kept at most 300
-		// seconds; no answer lets nobody in. They reach their own answer (`SCOPE_ACCESS_PATH`) and
-		// nothing else yet: the studio has no workspace for one scope until a push can be bound to it.
+		// seconds; no answer lets nobody in. Let in, they reach the scope's own studio and nothing of
+		// the tenant's (scope-studio.ts); otherwise their own answer (`SCOPE_ACCESS_PATH`) alone.
 		const person = c.env.STUDIO_TENANT_SIGN_IN === 'on'
 			? await verifyTenantPerson(c.env, readCookie(c.req.header('cookie') ?? null, TENANT_PERSON_COOKIE))
 			: null;
@@ -450,6 +475,9 @@ app.use('*', async (c, next) => {
 				if (!answer) return refuse(503, 'the app could not say whether you may build here; try again in a moment');
 				// Named field by field: the answer also carries the studio's push credential, which stays here.
 				return c.json({ tenantId: person.tenantId, scopeId: person.scopeId, allowed: answer.allowed, ...(answer.reason ? { reason: answer.reason } : {}) });
+			}
+			if (answer?.allowed && answer.place && answer.pushToken) {
+				return scopeStudio(scopeStudioDeps(c.env, person), person, { place: answer.place, pushToken: answer.pushToken }, c.req.raw);
 			}
 			const detail = !answer
 				? 'The app could not say whether you may build here. Try again in a moment.'
@@ -550,6 +578,8 @@ app.all('/api/*', async (c) => {
 	// so a browser cannot name somebody else.
 	headers.set('x-substrat-actor', (c.get('user' as never) as SessionUser).id);
 	headers.delete('x-service-token');
+	// Names a scope's own builder, which a team's request never is (scope-studio.ts).
+	headers.delete(BUILT_FOR_SCOPE_HEADER);
 	// `purpose` names this read in the 409 another studio operation gets meanwhile.
 	const projectSource = async (purpose: 'preview' | 'data-preview' | 'release'): Promise<Response> =>
 		await c.env.BUILDER_AGENT.get(id).fetch(new Request(`https://agent/api/project-source?for=${purpose}`, { headers }));

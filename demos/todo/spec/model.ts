@@ -224,6 +224,26 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
     },
   },
 
+  /**
+   * Whether an invite here names the caller's verified address: what open sign-up asks before it lets
+   * a newcomer in (#4578). Todo's sign-up is open only to the people its own invites name, so the mail
+   * `todo/invite` sends ("sign in with this address") is true, and nobody else can let themselves in.
+   * A refusal is answered by the door as not admitted. No `http`: the door is the only caller.
+   */
+  'todo/invited': {
+    summary: 'Whether an invite here names your address',
+    narrows: {
+      reason:
+        'Asked of a newcomer who holds nothing yet, before sign-up seats a role, so a refusal writes ' +
+        'nothing (#4578). The issuer-verified address is the authority, and the answer says only ' +
+        'whether an open invite names that address: nothing of the list, the invite or anyone else.',
+      checks: [],
+      unchecked: true,
+    },
+    query: true,
+    output: z.object({ invited: z.literal(true) }),
+  },
+
   'todo/create-list': {
     summary: 'Create a list',
     permission: 'list:create',
@@ -277,6 +297,22 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
     input: z.object({ listId: z.string() }),
     output: todoEntities.list.fields,
     http: { method: 'GET', path: '/lists/{listId}' },
+  },
+
+  /**
+   * One item, if the caller reaches the list it is on: the list's key, checked on that list, as
+   * ticking it off is. What Notes asks, as the person, before it keeps a note on an item (D-96): the
+   * list the item is on. Reads only. `GET /items/search` is a static segment, so the two do not
+   * collide (#785).
+   */
+  'todo/get-item': {
+    summary: 'One item on a list you own or have been shared',
+    // The id is not in the input: the check is on the LIST this item sits on.
+    permission: { key: 'list:contribute', entity: 'list', resolved: 'the list the item is on' },
+    query: true,
+    input: z.object({ itemId: z.string() }),
+    output: todoEntities.item.fields,
+    http: { method: 'GET', path: '/items/{itemId}' },
   },
 
   'todo/rename-list': {
@@ -723,6 +759,7 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   'todo/resolve-person': {
     summary: 'Who a login is here, for a plugin of this workspace',
     permission: 'people:resolve',
+    query: true,
     input: personResolveInput,
     output: personResolveOutput,
   },
@@ -739,6 +776,7 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   'todo/person-profile': {
     summary: 'What a person is called here, for a plugin of this workspace',
     permission: 'people:resolve',
+    query: true,
     input: personProfileInput,
     output: personProfileOutput,
   },
@@ -755,6 +793,7 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
   'todo/vouch-access': {
     summary: 'Whether a person may see a list or an item, for a plugin of this workspace',
     permission: 'people:vouch',
+    query: true,
     input: z.object({
       principal: z.string().min(1),
       listId: z.string().min(1).optional(),
@@ -765,14 +804,20 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
 });
 
 /**
- * The contracts this app offers (app-contracts §6): the person contract, served by the two
- * operations above. An install of a plugin that uses it is bound to one install of this app, and
- * that binding, not a `peers` entry, is what admits the plugin to them (`offersDeclaredBy` in
- * `src/manifest.ts`). `todo/vouch-access` is no member of it, so Notes stays a declared peer for that.
+ * Todo's own contract, for a plugin that keeps something about its lists: who may see one.
+ */
+export const TODO_LISTS_CONTRACT = '@todo/lists@1';
+
+/**
+ * The contracts this app offers (app-contracts §6): the person contract, and one of its own,
+ * together served by the three operations above. An install of a plugin that uses one is bound to
+ * one install of this app, and that binding, not a `peers` entry, is what admits the plugin to it
+ * (`offersDeclaredBy` in `src/manifest.ts`).
  */
 export const todoContracts = appContractsOf(todoOperations, {
   offers: {
     [IDENTITY_PERSON_CONTRACT]: { operations: { resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
+    [TODO_LISTS_CONTRACT]: { operations: { vouch: 'todo/vouch-access' } },
   },
 });
 

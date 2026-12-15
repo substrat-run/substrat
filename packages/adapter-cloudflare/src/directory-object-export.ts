@@ -6,7 +6,7 @@
  *
  * "Incremental" is per object, not per row: the fleet exports only the objects that changed, and each
  * export is the whole of one object, which is small (one tenant's rows, or the registry's). Restoring
- * one is an import into a fresh object, as `importDump` is for the directory today.
+ * one is an import into a fresh object (`directory-object-restore.ts`).
  *
  * What it carries: every table of the object except the data sets that leave for the lake
  * (`DIRECTORY_LAKE_DATASETS`, K-70; D-78: "no export carries them"), this module's own state row, and the
@@ -322,9 +322,13 @@ export function dumpDirectoryObject(sql: SqlStorage): ScopeDumpTable[] {
 /** `2026-12-07T10:15:00.000Z` → `20261207T101500000Z`: a key segment with nothing to escape. */
 const stampOf = (iso: string): string => iso.replace(/[-:.]/g, '');
 
+/** The prefix a tenant's exports are written under. */
+export const tenantExportPrefix = (tenantId: string, jurisdiction: Jurisdiction): string =>
+  `${DIRECTORY_OBJECT_EXPORT_PREFIX}tenant/${jurisdiction}/${encodeURIComponent(tenantId)}/`;
+
 /** The prefix one object's exports are written under: by kind, jurisdiction and owner. */
 const exportPrefixOf = (id: DirectoryObjectIdentity): string =>
-  `${DIRECTORY_OBJECT_EXPORT_PREFIX}${id.kind === 'registry' ? 'registry' : `tenant/${id.jurisdiction}/${encodeURIComponent(id.tenantId ?? '')}`}/`;
+  id.kind === 'registry' ? `${DIRECTORY_OBJECT_EXPORT_PREFIX}registry/` : tenantExportPrefix(id.tenantId ?? '', id.jurisdiction);
 
 /** The key an export is written under: its object's prefix, then time and change count. */
 export function directoryObjectExportKey(id: DirectoryObjectIdentity, capturedAt: string, changeSeq: number): string {

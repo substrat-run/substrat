@@ -22,6 +22,7 @@ export type {
   OpsFailuresQuery,
   PageQuery,
   PlatformRetention,
+  PlatformMailQuota,
   PlatformRuntime,
   ProvisionScopeInput,
   RebindScopeResult,

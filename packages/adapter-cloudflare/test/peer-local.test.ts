@@ -15,7 +15,7 @@ import {
   tenantId,
 } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod, scheduleMod } from '@substrat-run/contract-tests';
+import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod, scheduleMod, testOperations } from '@substrat-run/contract-tests';
 import { switchCarryFor } from '@substrat-run/control-plane-api';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -57,6 +57,14 @@ describe('the peer door on a CP-less deployment (#1706)', () => {
       roles: [{ key: 'office-admin', permissions: [READ, WRITE], source: 'vertical' }],
       ownerRoleKey: 'office-admin',
     });
+  });
+
+  it('says which of its operations are queries, and nothing about one no module binds (D-90)', () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE });
+    const answer = async () => ({});
+    const operations = testOperations({ 'asked/search': answer, 'asked/change': answer }, { queries: ['asked/search'] });
+    host.registerModule({ manifest: { ...scheduleMod.manifest, schedules: [] }, ...operations });
+    expect(['asked/search', 'asked/change', 'asked/none'].map((o) => host.servesQuery(o))).toEqual([true, false, undefined]);
   });
 
   it('provisioning seats the declared peers’ keys in the projection unit', async () => {
@@ -248,6 +256,24 @@ describe('#2263 — the ownerless reconcile seats the declarations and nothing e
     // Idempotent: the second run changes nothing at all.
     await hostFor().seatScopeLocal({ tenantId: t, scopeId: s, connectionGrants: grants });
     expect(await snapshot(s)).toEqual(after);
+  });
+
+  /**
+   * D-83: a named environment's scope gets its own connection's sealing key here, in place of the one
+   * it held. Keys alone move: the test above holds that a seat handed none leaves them as they were.
+   */
+  it("replaces the sealing keys with an environment's own when they are handed over, and no other projection", async () => {
+    const s = await provision(true);
+    await hostFor().seatScopeLocal({ tenantId: t, scopeId: s });
+    const before = await snapshot(s);
+    const own = { connectionId: 'conn-own', provider: 'acme', keyId: 'k2', publicKey: 'pk2' };
+    expect(await hostFor().seatScopeLocal({ tenantId: t, scopeId: s, connectionKeys: [own] })).toEqual({ sealingKeys: 1 });
+    const after = await snapshot(s);
+    expect(after.spine._substrat_connection_keys?.map((r) => JSON.parse(r))).toEqual([
+      expect.objectContaining({ connection_id: 'conn-own', provider: 'acme', key_id: 'k2', public_key: 'pk2' }),
+    ]);
+    expect({ ...after.spine, _substrat_connection_keys: [] }).toEqual({ ...before.spine, _substrat_connection_keys: [] });
+    expect(after.tuples).toEqual(before.tuples);
   });
 
   /**

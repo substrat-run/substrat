@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -111,6 +111,16 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       },
     }));
   };
+  /** A scope's studio workspace (D-94): asked whether anything runs in it, or deleted. */
+  const workspace = async (method: 'GET' | 'DELETE', tenantId: string, scopeId: string): Promise<void> => {
+    // Nothing was ever built through a service this control plane was not given.
+    if (!service || !token) return;
+    const response = await request(tenantId, 'workspace', { method }, scopeId);
+    if (response.ok) return;
+    // A 404 is a builder from before this route, which may hold the workspace all the same: a failure to repeat.
+    const problem = await response.json().catch(() => null) as { detail?: string } | null;
+    throw new ControlPlaneError(response.status >= 500 || response.status === 404 ? 502 : response.status, problem?.detail ?? 'the build service did not answer for the workspace');
+  };
   const reached = async (tenantId: string, sent: Promise<Response>): Promise<Response> => {
     try {
       return await sent;
@@ -145,6 +155,12 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     form.delete('buildResult');
     return { form, ...metadata.data };
   };
+  /**
+   * Where a build is sent to be accepted. One for a scope has a path of its own (D-94): a builder from
+   * before it keeps the scope would accept the build and hand its release over as the tenant's, outside
+   * the scope's bounds, and answers this path 404 instead.
+   */
+  const acceptPath = (push: SourcePush): string => (push.builtForScope ? 'scope-builds' : 'builds');
   /** The builder's answer to a build it was sent to accept. */
   const acceptedBy = async (tenantId: string, sent: Promise<Response>) => {
     const response = await reached(tenantId, sent);
@@ -191,15 +207,15 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       } as RequestInit, builtForScope);
       return release(tenantId, sent, undefined);
     },
-    accept(tenantId, slug, input) {
-      return acceptedBy(tenantId, request(tenantId, 'builds', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug, request: input }),
-      }));
+    accept(tenantId, slug, input, push) {
+      return acceptedBy(tenantId, request(tenantId, acceptPath(push), {
+        method: 'POST', headers: { 'content-type': 'application/json', [PUSHED_BY_HEADER]: push.actor }, body: JSON.stringify({ slug, request: input }),
+      }, push.builtForScope));
     },
     // The snapshot streams through between a line naming the build and the byte that says it came
     // whole, which is written only once `snapshot` ends: one its caller refused midway never reads
     // as whole to the builder, which keeps it as it arrives and accepts nothing before that byte.
-    acceptStream(tenantId, slug, scalars, snapshot) {
+    acceptStream(tenantId, slug, scalars, snapshot, push) {
       const framed = snapshot.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ slug, scalars })}\n`));
@@ -208,11 +224,11 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
           controller.enqueue(new Uint8Array([SOURCE_STREAM_END]));
         },
       }));
-      return acceptedBy(tenantId, request(tenantId, 'builds', {
-        method: 'POST', headers: { 'content-type': SOURCE_STREAM_TYPE }, body: framed,
+      return acceptedBy(tenantId, request(tenantId, acceptPath(push), {
+        method: 'POST', headers: { 'content-type': SOURCE_STREAM_TYPE, [PUSHED_BY_HEADER]: push.actor }, body: framed,
         // A streamed request body; Node's fetch refuses one without it, workerd ignores it.
         duplex: 'half',
-      } as RequestInit));
+      } as RequestInit, push.builtForScope));
     },
     async record(tenantId, buildId, builtForScope) {
       const response = await request(tenantId, `builds/${encodeURIComponent(buildId)}`, undefined, builtForScope);
@@ -224,6 +240,10 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       const record = sourceBuildRecord.safeParse(await response.json().catch(() => null));
       if (!record.success) throw new ControlPlaneError(502, 'the build service answered a record in a shape this control plane does not know');
       return record.data;
+    },
+    scopeWorkspace: {
+      assertIdle: (tenantId, scopeId) => workspace('GET', tenantId, scopeId),
+      remove: (tenantId, scopeId) => workspace('DELETE', tenantId, scopeId),
     },
     async changes(tenantId, slug) {
       const response = await request(tenantId, `changes?slug=${encodeURIComponent(slug)}`);

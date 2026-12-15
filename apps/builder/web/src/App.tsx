@@ -9,7 +9,7 @@
  * Same for "Create preview PR", which needs the push seam.
  */
 import { Badge, Button } from '@substrat-run/ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, setApiTeam, streamTurn, type BuildPhase, type MeInfo, type PlanAssumption, type SessionInfo, type TeamInfo } from './api.js';
 import { appendEvent, Chat, type ChatItem } from './Chat.js';
 import { ChatBar } from './ChatBar.js';
@@ -22,6 +22,25 @@ import { PreviewPane } from './PreviewPane.js';
 import { ProjectMenu } from './ProjectMenu.js';
 import { rememberedTeam, rememberTeam, TeamMenu } from './TeamMenu.js';
 import { UsagePane } from './UsagePane.js';
+
+// Only a person building for one place installs from here (D-94): nobody else loads its elements.
+// A tab opened before a deploy asks for a file that is gone, and an unhandled failure here blanks the studio.
+const InstallDialog = lazy(() => import('./InstallDialog.js').then((m) => ({ default: m.InstallDialog }), () => ({ default: StudioMoved })));
+
+function StudioMoved(props: { onClose: () => void }) {
+	return (
+		<div className="picker-backdrop" onClick={props.onClose}>
+			<div className="picker prompt-dialog" role="alertdialog" aria-label="The studio was updated" onClick={(e) => e.stopPropagation()}>
+				<h2>The studio was updated</h2>
+				<p>Reload the page to build and install. Your work is saved.</p>
+				<div className="prompt-actions">
+					<button className="pill" onClick={props.onClose}>Close</button>
+					<button className="primary" onClick={() => window.location.reload()}>Reload</button>
+				</div>
+			</div>
+		</div>
+	);
+}
 
 type Tab = 'preview' | 'concept' | 'model' | 'code' | 'database' | 'gates' | 'usage';
 
@@ -78,6 +97,7 @@ function BuilderMark(props: { size?: number }) {
 function toggleTheme(): void {
 	const next = document.documentElement.dataset['theme'] === 'dark' ? 'light' : 'dark';
 	document.documentElement.dataset['theme'] = next;
+	document.documentElement.classList.toggle('wa-dark', next === 'dark');
 	localStorage.setItem('builder-theme', next);
 }
 
@@ -98,8 +118,11 @@ export function App() {
 	const [phase, setPhase] = useState<BuildPhase | null>(null);
 	const [items, setItems] = useState<ChatItem[]>([]);
 	const [busy, setBusy] = useState(false);
-	const [tab, setTab] = useState<Tab>('preview');
+	const [chosenTab, setTab] = useState<Tab>('preview');
+	// A plugin built for one place has no preview (scope-studio.ts), so its studio opens on the concept.
+	const tab: Tab = me?.place && chosenTab === 'preview' ? 'concept' : chosenTab;
 	const [pickerOpen, setPickerOpen] = useState(false);
+	const [installing, setInstalling] = useState(false);
 	const [refreshKey, setRefreshKey] = useState(0);
 	/** Assumption chips the builder tapped — applied later as ONE follow-up turn. */
 	const [queued, setQueued] = useState<PlanAssumption[]>([]);
@@ -310,7 +333,7 @@ export function App() {
 				{me && team && (
 					<>
 						<span className="sep">·</span>
-						<TeamMenu teams={me.teams} current={team} busy={busy} />
+						{me.place ? <span className="slug" title={`Plugins of ${me.place.app}, for your place`}>{team.name}</span> : <TeamMenu teams={me.teams} current={team} busy={busy} />}
 					</>
 				)}
 				<span className="sep">·</span>
@@ -319,6 +342,7 @@ export function App() {
 						name={session.project.name}
 						project={session.project.id}
 						sourceProjects={session.sourceProjects ?? false}
+						place={me?.place !== undefined}
 						dir={session.vertical}
 						base={session.base}
 						busy={busy}
@@ -336,9 +360,13 @@ export function App() {
 				{session?.modelError && <Badge status="danger">model unavailable</Badge>}
 				<span className="spacer" />
 				<button className="icon-btn" onClick={toggleTheme} title="Toggle light/dark theme">◐</button>
-				<span title="Requires the push seam (self-serve-deploy.md) — not wired yet">
-					<Button size="sm" disabled>Create preview PR</Button>
-				</span>
+				{me?.place ? (
+					<Button size="sm" disabled={busy || !session} onClick={() => setInstalling(true)}>Build and install…</Button>
+				) : (
+					<span title="Requires the push seam (self-serve-deploy.md) — not wired yet">
+						<Button size="sm" disabled>Create preview PR</Button>
+					</span>
+				)}
 			</header>
 
 			{session && session.foreign.length > 0 && (
@@ -390,9 +418,11 @@ export function App() {
 				</div>
 				<div className="right-col">
 					<nav className="tabs">
-						<button className={tab === 'preview' ? 'active' : ''} onClick={() => setTab('preview')}>
-							Preview
-						</button>
+						{!me?.place && (
+							<button className={tab === 'preview' ? 'active' : ''} onClick={() => setTab('preview')}>
+								Preview
+							</button>
+						)}
 						<button className={tab === 'concept' ? 'active' : ''} onClick={() => setTab('concept')}>
 							Concept
 						</button>
@@ -442,6 +472,17 @@ export function App() {
 					</div>
 				</div>
 			</div>
+
+			{installing && me?.place && session && (
+				<Suspense fallback={null}><InstallDialog
+					key={session.project.id}
+					project={session.project.id}
+					name={session.project.name}
+					app={me.place.app}
+					base={session.base ?? 'main'}
+					onClose={() => setInstalling(false)}
+				/></Suspense>
+			)}
 
 			{pickerOpen && session && (
 				<ModelPicker

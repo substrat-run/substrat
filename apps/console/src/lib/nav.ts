@@ -20,6 +20,7 @@ export const VIEWS: ViewKey[] = [
   'tenants',
   'scopes',
   'domains',
+  'regions',
   'verticals',
   'observability',
   'meters',

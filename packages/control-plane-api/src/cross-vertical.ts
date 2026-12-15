@@ -1,5 +1,6 @@
 import type { ManifestImports, PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { registryImportCandidates, type CrossVerticalReach, type HostAdmin } from '@substrat-run/kernel';
+import type { ClientScope } from './platform-wire.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -46,7 +47,7 @@ export function hostedCrossVerticalReach(input: {
    */
   importsCache?: Map<string, ManifestImports>;
   /** The ladder (`resolveVerticalForScopeFor` in the control-plane worker). */
-  clientForScope: (scope: {
+  clientForScope: (scope: ClientScope & {
     vertical: string | null;
     verticalVersionId: string | null;
     servingRef?: string | null;

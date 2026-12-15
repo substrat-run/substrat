@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { errorCodeOf, PARENT_REQUEST_ID_HEADER, PEER_CALL_URL, REQUEST_ID_HEADER } from '@substrat-run/contracts';
+import { errorCodeOf, PARENT_REQUEST_ID_HEADER, PEER_CALL_URL, REQUEST_ID_HEADER, scopeId as scopeIdOf } from '@substrat-run/contracts';
 import { peerClient } from '../src/peer-client.js';
 import { withInvocationLog } from '../src/invocation-log.js';
 
@@ -64,6 +64,17 @@ describe('peerClient (#1706)', () => {
     expect(JSON.parse(String((fetchImpl.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({
       vertical: 'acme/crm',
       operation: 'customer/sync',
+    });
+  });
+
+  it('names the scope the call means when given one (D-96)', async () => {
+    const fetchImpl = ok(null);
+    const scopeId = scopeIdOf.parse('01JZ0000000000000000000000');
+    await peerClient('acme/crm', { fetch: fetchImpl as unknown as typeof fetch }).invoke('customer/list', undefined, { scopeId });
+    expect(JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({
+      vertical: 'acme/crm',
+      scopeId,
+      operation: 'customer/list',
     });
   });
 

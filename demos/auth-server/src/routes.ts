@@ -41,6 +41,7 @@ import {
   machineClientRemove,
   MANAGED_CLIENT_PATH,
   managedClientEnsure,
+  managedClientPause,
   managedClientRemove,
   STUDIO_CLIENT_PATH,
   studioClientEnsure,
@@ -638,6 +639,7 @@ app.delete(MACHINE_CLIENT_PATH, async (c) => {
  * and refused by the DO for any scope that is not this tenant's own instance:
  *
  *   - `POST   /internal/managed-client` — ensure the managed app's client; always its secret.
+ *   - `PATCH  /internal/managed-client` — pause it while its app is archived, or resume it.
  *   - `DELETE /internal/managed-client` — remove it, with the app's place and redirect record.
  *
  * A deployment built before these existed answers the 501 below, as for the preview routes.
@@ -646,6 +648,12 @@ app.post(MANAGED_CLIENT_PATH, async (c) => {
   assertPlatform(c.env, c.req.raw);
   const body = managedClientEnsure.parse(await c.req.json());
   return answerPreviewCall(c, stubFor(c.env, body.scopeId).ensureManagedClient(body), 200);
+});
+
+app.patch(MANAGED_CLIENT_PATH, async (c) => {
+  assertPlatform(c.env, c.req.raw);
+  const body = managedClientPause.parse(await c.req.json());
+  return answerPreviewCall(c, stubFor(c.env, body.scopeId).pauseManagedClient(body), 200);
 });
 
 app.delete(MANAGED_CLIENT_PATH, async (c) => {

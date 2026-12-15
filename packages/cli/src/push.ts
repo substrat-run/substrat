@@ -41,6 +41,7 @@ import {
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_FEATURE_SCOPE_FACET,
   PLATFORM_SCOPE_FACET_MODULE,
+  SUPERVISED_SCOPE_CLASS,
   PNPM_LOCKFILE_REQUIRED,
   type AssetEntry,
   type AssetsNeed,
@@ -1446,7 +1447,10 @@ export function assertLayerRules(
   // deploys fine and simply writes nothing the dashboard's logs can attribute, which is a
   // defect to fix and not unsafe code to stop. `substrat-boundary-lint` in CI still fails on it.
   const unlogged = found.filter((v) => v.rule === 'R10');
-  const violations = found.filter((v) => v.rule !== 'R10');
+  // A warning (R14 in an app that declares no client, D-95) is said and never refused.
+  const warned = found.filter((v) => v.rule !== 'R10' && v.warning);
+  const violations = found.filter((v) => v.rule !== 'R10' && !v.warning);
+  if (warned.length > 0) log([`warning: ${warned.length} layer-rule warning(s):`, formatViolations(warned)].join('\n'));
   if (unlogged.length > 0) {
     log(
       [
@@ -1603,15 +1607,48 @@ export async function assertPlaneSuppliesSweeper(
   );
 }
 
-/**
- * Whether the project at `dir` declares supervised scopes (#3466): `substrat.entry.scopes` is
- * `"supervised"`. Read here rather than through `entry.ts`, which imports this module.
- */
-export function declaresSupervisedScopes(dir: string): boolean {
+/** The two spellings of `substrat.entry.scopes` whose release carries a scope facet (#3466, Track B). */
+export const SUPERVISED_SCOPES: ReadonlySet<string> = new Set(['supervised', 'new-supervised']);
+/** The name the generated entry's host reads the supervisor class by, beside `SCOPE`. */
+const SUPERVISED_SCOPE_BINDING = 'SCOPE_SUPERVISED';
+/** The migration step that creates it: a step of its own, so a local run's existing storage takes it too. */
+const SUPERVISED_SCOPE_MIGRATION = 'substrat-supervised-scopes';
+
+/** `substrat.entry.scopes` as package.json spells it. Read here rather than through `entry.ts`, which imports this module. */
+function declaredScopes(dir: string): unknown {
   const pkgPath = join(resolve(dir), 'package.json');
-  if (!existsSync(pkgPath)) return false;
-  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown } } }).substrat;
-  return s?.entry?.scopes === 'supervised';
+  if (!existsSync(pkgPath)) return undefined;
+  return (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { scopes?: unknown } } }).substrat?.entry?.scopes;
+}
+
+/**
+ * Track B: an app that declares `substrat.entry.scopes: "new-supervised"` runs a second scope class its
+ * generated entry exports. Its binding and its class are added here, to the one config the bundler, the
+ * manifest and a local run all read, so the declaration is the only place an app says so. It is the
+ * app's own class, as its `ScopeDO` is. Any other app's config comes back as it was.
+ */
+export function withSupervisedScopeClass(dir: string, cfg: Record<string, unknown>): Record<string, unknown> {
+  if (declaredScopes(dir) !== 'new-supervised') return cfg;
+  const objects = (cfg.durable_objects ?? {}) as { bindings?: { name: string; class_name: string }[] };
+  const bindings = objects.bindings ?? [];
+  const migrations = (cfg.migrations ?? []) as { tag: string; new_sqlite_classes?: string[] }[];
+  if (bindings.some((b) => b.name === SUPERVISED_SCOPE_BINDING || b.class_name === SUPERVISED_SCOPE_CLASS)) {
+    throw new Error(
+      `the deploy config binds '${SUPERVISED_SCOPE_BINDING}' or '${SUPERVISED_SCOPE_CLASS}', which substrat.entry.scopes: "new-supervised" ` +
+        'declares by itself. Remove the store from substrat.runtimeNeeds (or wrangler.jsonc).',
+    );
+  }
+  return {
+    ...cfg,
+    durable_objects: { ...objects, bindings: [...bindings, { name: SUPERVISED_SCOPE_BINDING, class_name: SUPERVISED_SCOPE_CLASS }] },
+    migrations: [...migrations, { tag: SUPERVISED_SCOPE_MIGRATION, new_sqlite_classes: [SUPERVISED_SCOPE_CLASS] }],
+  };
+}
+
+/** Whether the project at `dir` declares supervised scopes (#3466), all of them or the new ones. */
+export function declaresSupervisedScopes(dir: string): boolean {
+  const scopes = declaredScopes(dir);
+  return typeof scopes === 'string' && SUPERVISED_SCOPES.has(scopes);
 }
 
 /**
@@ -1650,7 +1687,7 @@ export async function assertPlaneShipsScopeFacets(
   await res.body?.cancel();
   if (planeSupplies(res.headers, PLATFORM_FEATURE_SCOPE_FACET)) return;
   throw new Error(
-    `substrat.entry.scopes is "supervised", and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
+    `substrat.entry.scopes asks for supervised scopes, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
       `supervised scope's facet (no '${PLATFORM_FEATURE_SCOPE_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
       'Without it the release would deploy and every call on a scope would fail (scope-facets.md §7).\n\n' +
       '  Remove substrat.entry.scopes, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
@@ -1904,8 +1941,8 @@ export function resolveWranglerConfig(
     );
   }
   return needs
-    ? { cfg: wranglerConfigFor(needs), needs }
-    : { cfg: readJsonc(join(dir, 'wrangler.jsonc')), needs: undefined };
+    ? { cfg: withSupervisedScopeClass(dir, wranglerConfigFor(needs)), needs }
+    : { cfg: withSupervisedScopeClass(dir, readJsonc(join(dir, 'wrangler.jsonc'))), needs: undefined };
 }
 
 /**
@@ -1916,9 +1953,9 @@ export function resolveWranglerConfig(
  */
 export function deployConfigIfAny(dir: string): Record<string, unknown> | undefined {
   const needs = readRuntimeNeeds(dir);
-  if (needs) return wranglerConfigFor(needs);
+  if (needs) return withSupervisedScopeClass(dir, wranglerConfigFor(needs));
   const path = join(dir, 'wrangler.jsonc');
-  return existsSync(path) ? readJsonc(path) : undefined;
+  return existsSync(path) ? withSupervisedScopeClass(dir, readJsonc(path)) : undefined;
 }
 
 /** The same Worker import check for push, preview, and push --check. */
@@ -2132,7 +2169,10 @@ export function checkedPeopleDeclaration(people: unknown, calls: readonly unknow
  * anything is uploaded. With no dependencies declared it returns what the app declared, so an app
  * that writes none pushes what it did. Both push paths run it.
  */
-export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people'>): {
+export function checkedDependencies(
+  opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people'>,
+  warn: (message: string) => void = console.warn,
+): {
   dependencies: AppDependencies | undefined;
   calls: readonly unknown[] | undefined;
   people: PeopleDeclaration | undefined;
@@ -2145,11 +2185,41 @@ export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'ca
   }
   // Checked by the fold whenever dependencies are declared; otherwise the app's own `calls` as it was.
   const calls = folded.calls as readonly unknown[] | undefined;
-  return {
-    dependencies: folded.dependencies,
-    calls,
-    people: checkedPeopleDeclaration(folded.people, calls),
-  };
+  const people = checkedPeopleDeclaration(folded.people, calls);
+  const old = oldDependencySpellings(opts, calls, people);
+  if (old) warn(old);
+  return { dependencies: folded.dependencies, calls, people };
+}
+
+/**
+ * D-89: the warning a push prints when package.json still writes `substrat.calls` or
+ * `substrat.people`, the declarations the one dependency replaces, or null when it writes neither.
+ * It names the replacement as the app's own `substrat.dependencies`, worked out from what the push
+ * folds, so pasting it changes nothing the platform runs. The old spellings keep working: refusing
+ * them is a later release, announced at least 90 days ahead (D-89).
+ */
+export function oldDependencySpellings(
+  opts: Pick<PushOptions, 'calls' | 'people'>,
+  calls: readonly unknown[] | undefined,
+  people: PeopleDeclaration | undefined,
+): string | null {
+  const old = [opts.calls !== undefined ? 'substrat.calls' : null, opts.people !== undefined ? 'substrat.people' : null].filter(
+    (name): name is string => name !== null,
+  );
+  if (old.length === 0) return null;
+  const entries = (calls ?? []).map((app) =>
+    people && app === people.master
+      ? { app, people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} }
+      : { app },
+  );
+  const spelled = old.map((name) => `\`${name}\``).join(' and ');
+  return (
+    `package.json ${spelled} ${old.length > 1 ? 'are spellings' : 'is a spelling'} the one dependency replaces (D-89). ` +
+    `${old.length > 1 ? 'They keep' : 'It keeps'} working; a release announced at least 90 days ahead will refuse ${old.length > 1 ? 'them' : 'it'}.\n` +
+    (entries.length > 0
+      ? `  Write instead: "dependencies": ${JSON.stringify(entries)}, and drop ${spelled}.`
+      : `  Drop ${spelled}: an app that depends on no other app declares no dependencies.`)
+  );
 }
 
 export async function push(opts: PushOptions): Promise<PushedRelease> {

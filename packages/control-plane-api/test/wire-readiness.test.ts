@@ -12,10 +12,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, platformActorId, tenantId, type DeploymentWireAuth } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, platformActorId, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import { WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import { createWfpUploader, deploymentRefFor, DEV_ACTOR_HEADER, stableDeploymentRefFor, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import {
@@ -31,7 +31,7 @@ import {
 import type { ScriptBinding, WireSettingsApi } from '../src/wire-settings.js';
 import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
 import { WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUploadSettings } from '../src/wire-upload.js';
-import { WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, type WireCountRow } from '../src/wire-down-channel.js';
+import { wireScriptWindow, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow } from '../src/wire-down-channel.js';
 import type { ObservabilityReader } from '../src/observability.js';
 import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
@@ -152,6 +152,7 @@ describe('the readiness report', () => {
     );
   });
   afterEach(async () => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     await host.close();
@@ -190,7 +191,18 @@ describe('the readiness report', () => {
   /** The lists as given: the key in use and its standby for each issuer. */
   const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ rollout: 'fleet', routerKeys: router.join(','), platformKeys: platform.join(',') });
 
-  const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = `export default {};${NONCE}`) => {
+  /** Moves the clock on, so a version pushed before it has run that long. */
+  const hoursPass = (hours: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + hours * 3_600_000 + 1_000 });
+
+  /** A live scope bound to a version, as a preview of it is: what makes that version's script live. */
+  const bindTo = async (tenant: TenantId, vertical: string, versionId: string, tag = ulid().toLowerCase()) => {
+    const id = scopeId.parse(ulid());
+    await host.provisionScope(person, { tenantId: tenant, scopeId: id, vertical, kind: 'preview', slug: previewScopeSlug(vertical, tag) });
+    await host.admin.activateScope(person, tenant, id);
+    await host.admin.bindScopeVersion(person, tenant, id, versionId);
+    return id;
+  };
+  const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = `export default {};${NONCE}`, everyMinutes?: number) => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
     await host.admin.createTenant(person, { id, slug, name: slug });
@@ -201,28 +213,36 @@ describe('the readiness report', () => {
         version: `0.1.${ulid().toLowerCase()}`,
         entry: 'worker.js',
         compatibilityDate: '2025-01-01',
-        doClasses: ['ScopeDO'],
-        bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+        doClasses: ['ScopeDO', ...(everyMinutes ? ['SweeperDO'] : [])],
+        bindings: ['SCOPE:ScopeDO', ...(everyMinutes ? ['SWEEPER:SweeperDO'] : [])].map((b) => ({ type: 'durable_object_namespace', name: b.split(':')[0]!, class_name: b.split(':')[1]! })),
         digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
         registry: { permissions: [], roles: [], entityGrants: [] },
+        ...(everyMinutes ? { schedules: [{ moduleId: '@acme/jobs', operation: 'jobs/run', cadence: { everyMinutes } }], sweeperClasses: ['SweeperDO'] } : {}),
       });
       fd.set('manifest', JSON.stringify(manifest));
       fd.set('tenant', slug);
       fd.set('worker.js', new Blob([worker], { type: 'application/javascript+module' }), 'worker.js');
       const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person }, body: fd });
       expect(res.status, await res.clone().text()).toBe(201);
-      return (await res.json()) as { id: string; verticalSlug: string };
+      const pushed = (await res.json()) as { id: string; verticalSlug: string };
+      await bindTo(id, pushed.verticalSlug, pushed.id);
+      return pushed;
     };
-    const served = await push();
-    const res = await app.request(`/verticals/${encodeURIComponent(served.verticalSlug)}/channels/prod/promote`, {
-      method: 'POST',
-      headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' },
-      body: JSON.stringify({ versionId: served.id }),
-    });
-    expect(res.status, await res.clone().text()).toBe(200);
+    /** A push and its promote: the serving script, uploaded again. */
+    const release = async () => {
+      const served = await push();
+      const res = await app.request(`/verticals/${encodeURIComponent(served.verticalSlug)}/channels/prod/promote`, {
+        method: 'POST',
+        headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' },
+        body: JSON.stringify({ versionId: served.id }),
+      });
+      expect(res.status, await res.clone().text()).toBe(200);
+      return served;
+    };
+    const served = await release();
     const preview = await push();
     const s = served.verticalSlug;
-    return { slug: s, scripts: [stableDeploymentRefFor(s), deploymentRefFor(s, served.id), deploymentRefFor(s, preview.id)] };
+    return { slug: s, release, scripts: [stableDeploymentRefFor(s), deploymentRefFor(s, served.id), deploymentRefFor(s, preview.id)] };
   };
   const post = (app: ReturnType<typeof createControlPlaneApi>, path: string, body: unknown, headers: Record<string, string> = { [DEV_ACTOR_HEADER]: person }) =>
     app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
@@ -554,36 +574,64 @@ describe('the readiness report', () => {
     expect(WIRE_READINESS_AS_OF).toMatch(/not live: run the confirming pass immediately before any flip or drop, and run the report after it/);
   });
 
-  it('the flip: a walk gives signed-only only on clean counts, an upload follows the walk, a bundle without the nonce store stays dual, and dual reverts', async () => {
-    const line = (outcome: string, legacy: string, count: number, reason: string | null = null): WireCountRow => ({ outcome, reason, fault: null, legacy, count });
-    let rows: WireCountRow[] = [line('signed-accepted', 'valid', 40), line('legacy-accepted', 'valid', 2, 'missing')];
+  it('the flip: a walk gives signed-only script by script, on each one’s own counts; an upload follows the walk, a bundle without the nonce store stays dual, and dual reverts', async () => {
+    let rows: WireCountRow[] = [];
     const observability = {
       wireCounts: async ({ since, until }: { since: string; until: string }) => ({ since, until, rows, sampled: false, complete: true }),
     } as unknown as ObservabilityReader;
-    const asked: WireUploadSettings = { ...fleet(), downChannel: 'signed-only' };
+    const asked: WireUploadSettings = { ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1' };
     const app = appWith(asked, observability);
     const stateOf = async (slug: string, ref: string) => [(await recordOf(slug, ref)).record.state, scripts.get(ref)?.find((b) => b.name === WIRE_STATE_VAR)?.text];
+    const statesOf = (v: { slug: string; scripts: readonly string[] }) => Promise.all(v.scripts.map(async (s) => (await stateOf(v.slug, s)).join()));
     const lastRow = async () => (await host.admin.auditLog(person, { action: 'walkWireAuth', order: 'desc', limit: 1 }))[0]?.after as Record<string, unknown>;
+    const [dual, signed] = ['dual,dual', 'signed-only,signed-only'];
     // Asked, but no walk admitted it: an upload gives dual, and reads no count.
     const v = await vertical(app, 'flip-a');
-    for (const s of v.scripts) expect(await stateOf(v.slug, s), s).toEqual(['dual', 'dual']);
-    // Counts with legacy acceptances hold a walk at dual, and its row says why.
+    expect(await statesOf(v)).toEqual([dual, dual, dual]);
+    // No signed traffic at all shows nothing yet: the whole flip is held, and the walk's row says why.
     await walkAll(app, { apply: true, confirm: true });
-    expect(await lastRow()).toMatchObject({ downChannel: 'dual', downChannelHeld: [expect.stringMatching(/^2 legacy acceptances/), expect.stringMatching(/^2 refused envelopes/)] });
-    for (const s of v.scripts) expect(await stateOf(v.slug, s), s).toEqual(['dual', 'dual']);
-    const held = await report(app);
-    // The two cutover holds, and the per-deployment counts this reader does not read.
-    expect(held.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'counters')).toHaveLength(3);
-    expect(held.first.counts).toMatchObject({ tally: { signedAccepted: 40, legacyAccepted: 2, refused: 2 } });
-    // Clean counts (the noise of a client that sent nothing is not counted): the walk gives signed-only.
-    rows = [line('signed-accepted', 'valid', 40), line('refused', 'absent', 5, 'missing')];
+    expect(await lastRow()).toMatchObject({ downChannel: 'dual', downChannelHeld: [F.noSigned] });
+    expect(await statesOf(v)).toEqual([dual, dual, dual]);
+    // The serving script's own lines hold it. The served version's are another version's (the other
+    // environment's, say), and the preview wrote none: neither is held.
+    const [serving, served, preview] = v.scripts as [string, string, string];
+    const running = (await recordOf(v.slug, serving)).versionId;
+    const line = (deploymentRef: string, versionId: string | null, outcome: string, legacy: string, count: number, reason: string | null = null): WireCountRow => ({ deploymentRef, versionId, outcome, reason, fault: null, legacy, count });
+    rows = [
+      line(serving, running, 'signed-accepted', 'valid', 40),
+      line(serving, running, 'legacy-accepted', 'valid', 2, 'missing'),
+      line(served, 'another-version', 'fault', 'valid', 9),
+    ];
+    // Pushed just now, no script has run for the window: a walk holds each on that alone.
+    const young = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+    expect(young.scripts.map((s) => s.signedOnlyHeld)).toEqual([expect.arrayContaining([WIRE_SCRIPT_WINDOW_HOLDS.young]), [WIRE_SCRIPT_WINDOW_HOLDS.young], [WIRE_SCRIPT_WINDOW_HOLDS.young]]);
+    hoursPass(1);
+    const unflipped = await report(app);
+    expect(unflipped.first.counts).toMatchObject({ tally: { signedAccepted: 40, legacyAccepted: 2, refused: 2, fault: 9 } });
+    const ownLines = [expect.stringMatching(/^2 legacy acceptances/), expect.stringMatching(/^2 refused envelopes/)];
+    // The other two are due for the walk that gives it to them.
+    expect([serving, served, preview].map((s) => reasonsFor(unflipped.signedOnly, s))).toEqual([ownLines, [R.stale], [R.stale]]);
+    // Only the per-deployment counts this reader does not read are left for the fleet.
+    expect(unflipped.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'counters').map((b) => b.reason)).toEqual([R.trafficNoReader]);
+    const dry = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+    expect(dry.scripts.map((s) => s.signedOnlyHeld)).toEqual([ownLines, undefined, undefined]);
     await walkAll(app, { apply: true, confirm: true });
     expect(await lastRow()).toMatchObject({ downChannel: 'signed-only' });
-    for (const s of v.scripts) expect(await stateOf(v.slug, s), s).toEqual(['signed-only', 'signed-only']);
-    // Admitted: the counts are not judged again, so an upload gives signed-only whatever they say now.
-    rows = [line('legacy-accepted', 'valid', 3)];
+    expect(await statesOf(v)).toEqual([dual, signed, signed]);
+    // Pushed again, it starts from no lines, but an upload reads no counts: it waits for the walk.
+    await v.release();
+    expect(await statesOf(v)).toEqual([dual, signed, signed]);
+    hoursPass(1);
+    await walkAll(app, { apply: true, confirm: true });
+    expect(await statesOf(v)).toEqual([signed, signed, signed]);
+    // Flipped: its counts are not judged again, by a walk or an upload, and nor is a new app's.
+    rows = v.scripts.map((s) => line(s, null, 'legacy-accepted', 'valid', 3));
+    rows.push(line(serving, (await recordOf(v.slug, serving)).versionId, 'fault', 'valid', 3));
+    await walkAll(app, { apply: true, confirm: true });
+    await v.release();
+    expect(await statesOf(v)).toEqual([signed, signed, signed]);
     const late = await vertical(app, 'flip-b');
-    for (const s of late.scripts) expect(await stateOf(late.slug, s), s).toEqual(['signed-only', 'signed-only']);
+    expect(await statesOf(late)).toEqual([signed, signed, signed]);
     // Nor is the window: a refused one holds a flip not yet given, never one a walk already gave.
     const typo = appWith({ ...asked, cutoverWindowHours: '24h' }, observability);
     const kept = await vertical(typo, 'flip-e');
@@ -594,6 +642,8 @@ describe('the readiness report', () => {
     // A bundle whose scope host keeps no nonces cannot serve it, and is given dual, by name.
     const bare = await vertical(app, 'flip-c', 'export default {}');
     for (const s of bare.scripts) expect(await stateOf(bare.slug, s), s).toEqual(['dual', 'dual']);
+    // Past the window, so its age holds nothing and the bundle is what is left.
+    hoursPass(1);
     const flipped = await report(app);
     expect(flipped.first.downChannel).toEqual({ asked: 'signed-only', admitted: true, give: 'signed-only', held: [] });
     for (const s of bare.scripts) {
@@ -615,13 +665,59 @@ describe('the readiness report', () => {
     }
   });
 
+  it('an app with a schedule slower than the window is held by name, and goes over a window that holds a run of it', async () => {
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => ({
+        since,
+        until,
+        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        sampled: false,
+        complete: true,
+      }),
+    } as unknown as ObservabilityReader;
+    const over = (hours: string) => appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: hours }, observability);
+    const v = await vertical(over('2'), 'flip-slow', undefined, 180);
+    hoursPass(3);
+    const held = async (hours: string) => ((await (await post(over(hours), '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass).scripts.map((s) => s.signedOnlyHeld);
+    expect(await held('2')).toEqual(v.scripts.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.schedule]));
+    expect(await held('3')).toEqual(v.scripts.map(() => undefined));
+  });
+
+  it('a version is as old on a script as the serve that put it there, however long ago it was pushed or promoted', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'flip-served');
+    const [servingRef, servedRef] = v.scripts as [string, string];
+    const versionId = (await recordOf(v.slug, servingRef)).versionId!;
+    const environment = { tenantId: tenants.at(-1)!, vertical: v.slug, name: 'staging' };
+    await bindTo(environment.tenantId, v.slug, versionId, 'staging');
+    await host.admin.defineEnvironment(person, environment);
+    const own = { vertical: v.slug, versionId, kind: 'serving' } as const;
+    const all = [{ ...own, deploymentRef: servingRef }, { ...own, deploymentRef: `${servingRef}_e1`, tenantId: environment.tenantId }, { ...own, deploymentRef: servedRef, kind: 'version' as const }];
+    const held = async () => {
+      const windowOf = wireScriptWindow(host.admin, person, new Date(), 2);
+      return Promise.all(all.map((script) => windowOf(script)));
+    };
+    // Ten hours on, the version is served again into both: no promote, and a push long past.
+    hoursPass(10);
+    const state = { versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' };
+    await host.admin.setEnvironmentServing(person, environment, { ...state, ref: `${servingRef}_e1` }, null);
+    await host.admin.setVerticalServing(person, v.slug, { ...state, ref: servingRef });
+    hoursPass(1);
+    expect(await held()).toEqual([[WIRE_SCRIPT_WINDOW_HOLDS.young], [WIRE_SCRIPT_WINDOW_HOLDS.young], []]);
+    hoursPass(1);
+    expect(await held()).toEqual([[], [], []]);
+    // A stored manifest that does not parse holds its scripts by name, and fails no page.
+    vi.spyOn(host.admin, 'versionManifest').mockResolvedValue('{');
+    expect(await held()).toEqual(all.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.manifest]));
+  });
+
   it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {
     const windows: number[] = [];
     const observability = {
       wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), {
         since,
         until,
-        rows: [{ outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -639,9 +735,10 @@ describe('the readiness report', () => {
     // A window it cannot read holds the flip, and the counts are read over the week meanwhile.
     windows.length = 0;
     expect(await held({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1h' })).toEqual(['WIRE_CUTOVER_WINDOW_HOURS is a whole number of hours from 1 to 168']);
-    expect(new Set(windows)).toEqual(new Set([168 * 3_600_000]));
+    expect(windows.reduce((sum, w) => sum + w, 0) % (168 * 3_600_000)).toBe(0);
     // Its twin: the same settings fleet-wide flip it, judged over the hour the setting names.
     windows.length = 0;
+    hoursPass(1);
     await walkAll(appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1' }, observability), { apply: true });
     expect(new Set(windows)).toEqual(new Set([3_600_000]));
     for (const s of v.scripts) expect((await recordOf(v.slug, s)).record.state, s).toBe('signed-only');

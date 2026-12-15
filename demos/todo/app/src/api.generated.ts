@@ -64,7 +64,7 @@ export interface ClientOptions {
   /**
    * Pull a message out of an error body.
    *
-   * The one thing here the model does NOT declare: a vertical picks its error
+   * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
    * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
    * answers something else says so here rather than being guessed at.
@@ -176,6 +176,13 @@ export interface TodoClient {
    * `DELETE /lists/{listId}` — `todo/delete-list`
    */
   deleteList(input: { listId: string }): Promise<{ id: string; deleted: boolean }>;
+
+  /**
+   * One item on a list you own or have been shared
+   *
+   * `GET /items/{itemId}` — `todo/get-item`
+   */
+  getItem(input: { itemId: string }): Promise<Item>;
 
   /**
    * One list you own or have been shared
@@ -368,6 +375,8 @@ const read = <M extends keyof TodoClient>(operation: string, method: M, how: { p
 
 /** Every read, named with its input for `live`. Making one sends nothing. */
 export const reads = {
+  /** One item on a list you own or have been shared */
+  getItem: read("todo/get-item", "getItem"),
   /** One list you own or have been shared */
   getList: read("todo/get-list", "getList"),
   /** Who is invited to this list and has not joined */
@@ -500,6 +509,8 @@ export function createClient(options: ClientOptions = {}): TodoClient {
       send(`/items/${encodeURIComponent(String(input.itemId))}`, "DELETE", undefined, omit(input, ["itemId"])),
     deleteList: (input: Args) =>
       send(`/lists/${encodeURIComponent(String(input.listId))}`, "DELETE", undefined, omit(input, ["listId"])),
+    getItem: (input: Args) =>
+      send(`/items/${encodeURIComponent(String(input.itemId))}`, "GET", undefined, omit(input, ["itemId"])),
     getList: (input: Args) =>
       send(`/lists/${encodeURIComponent(String(input.listId))}`, "GET", undefined, omit(input, ["listId"])),
     grantPluginAccess: (input: Args) =>
