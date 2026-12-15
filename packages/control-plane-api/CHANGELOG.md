@@ -1,5 +1,21 @@
 # @substrat-run/control-plane-api
 
+## 0.268.0
+
+### Minor Changes
+
+- 7004cec: Read the latest and served versions of a team's apps together in bounded, audited deployment pages.
+- 59d7da9: Report each deployment's hosted, connected or missing project repository with a single metadata read per workspace page.
+
+### Patch Changes
+
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/kernel@0.268.0
+  - @substrat-run/contracts@0.262.0
+
 ## 0.267.0
 
 ### Minor Changes

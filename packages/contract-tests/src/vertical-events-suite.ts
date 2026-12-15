@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import {
   dataSubjectId,
   eventId,
+  exportedEvent,
   moduleManifest,
   permissionKey,
   platformActorId,
@@ -62,6 +63,9 @@ import { fixtureVersion } from './fixture-version.js';
 
 export const CRM_VERTICAL = 'acme/crm';
 export const BOARD_VERTICAL = 'acme/board';
+/** D-89 (row 14 step 2): an app board names nowhere, whose contract board uses. */
+export const ITEMS_VERTICAL = 'acme/items';
+export const ITEMS_CONTRACT = '@acme/items@1';
 
 const key = (k: string): PermissionKey => permissionKey.parse(k);
 
@@ -248,6 +252,8 @@ export const boardImportModManifest = moduleManifest.parse({
       ...ACCOUNT_EVENTS.map((type) => ({ from: CRM_VERTICAL, type, schemaVersion: 1 })),
     ],
     exports: [{ type: 'board.association-linked', schemaVersion: 1, readPermission: 'association:read' }],
+    // D-89: taken from whichever install the tenant binds for the contract, never named here.
+    uses: [{ use: ITEMS_CONTRACT, event: 'item-added' }],
   },
   // crm is admitted to deliver here, and its handlers' checks run against `association:sync`.
   // `association:read` releases board's own export back to crm.
@@ -330,6 +336,18 @@ export const boardImportMod: ModuleRegistration = {
   },
   withheld: { [CRM_VERTICAL]: accountWithheld },
   imports: {
+    // D-89: runs as this app, so its check is this app's own, and the offering app holds nothing here.
+    [ITEMS_CONTRACT]: {
+      'item-added': async (ctx, event) => {
+        assertAllowed(await ctx.check(key('association:sync')));
+        const item = z.object({ id: z.string(), name: z.string() }).parse(event.payload);
+        if (item.name === 'broken use') throw new Error('board refused the contract event');
+        ctx.sql.exec(
+          `INSERT INTO board_associations (crm_id, name, updated_at, updated_by) VALUES (?, ?, ?, ?)`,
+          [item.id, item.name, ctx.now(), String(ctx.principal)],
+        );
+      },
+    },
     [CRM_VERTICAL]: {
       ...accountImports,
       'crm.customer-created': async (ctx, event) => {
@@ -977,6 +995,72 @@ export function verticalEventsContractSuite(
       });
       await sweep();
       expect((await board(t, c)).associations.map((r) => r.crm_id)).toEqual([during]);
+    });
+
+    it('journals source and use handlers separately on delivery and redelivery, even after a source refusal', async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      const c = await install(t, BOARD_VERTICAL);
+      const stamped = (type: string, name: string, schemaVersion = 1) => {
+        const id = ulid();
+        return exportedEvent.parse({
+          id: ulid(), type, schemaVersion, occurredAt: new Date().toISOString(),
+          entity: { entityType: 'customer', entityId: id }, payload: { id, name }, hops: 1,
+          offered: { contract: ITEMS_CONTRACT, event: 'item-added' },
+        });
+      };
+      // The touch emits a link and the use inserts the association. The other two source imports
+      // fail independently (handler failure and version mismatch), but their uses still run.
+      const events = [
+        stamped('crm.customer-touched', 'Alpha'),
+        stamped('crm.customer-created', 'poison Beta'),
+        stamped('crm.customer-created', 'Gamma', 2),
+        stamped('crm.customer-touched', 'broken use'),
+      ];
+      const next = events[3]!.id;
+      const batch = { source: { vertical: CRM_VERTICAL, scopeId: p }, after: null, next, events, withheld: [] };
+      expect(await fx.consumer.deliverToPeer(t, c, batch)).toMatchObject({ delivered: 5, deadLettered: 3, duplicates: 0, cursor: next });
+      expect(await fx.consumer.deliverToPeer(t, c, { ...batch, after: next })).toMatchObject({ delivered: 0, deadLettered: 0, duplicates: 4 });
+      const letters = await fx.consumer.admin.deadLetters(staff, t, c, {});
+      expect(letters.entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ eventId: events[1]!.id, consumer: '@test/board-import' }),
+        expect.objectContaining({ eventId: next, consumer: `use:${JSON.stringify(['@test/board-import', ITEMS_CONTRACT, 'item-added'])}` }),
+      ]));
+      const view = await board(t, c);
+      expect(view.associations).toHaveLength(3);
+      expect(view.outbox.filter((o) => o.type === 'board.association-linked')).toHaveLength(2);
+    });
+
+    it('an event stamped as a member of a contract this app uses runs that use as this app, from an app it names nowhere (D-89)', async () => {
+      const t = await newTenant();
+      const c = await install(t, BOARD_VERTICAL);
+      const source = { vertical: ITEMS_VERTICAL, scopeId: scopeId.parse(ulid()) };
+      const item = (name: string, stamped: boolean) => {
+        const id = ulid();
+        return exportedEvent.parse({
+          id: ulid(),
+          type: 'items.item-added',
+          schemaVersion: 1,
+          occurredAt: new Date().toISOString(),
+          entity: { entityType: 'item', entityId: id },
+          payload: { id, name },
+          hops: 1,
+          ...(stamped ? { offered: { contract: ITEMS_CONTRACT, event: 'item-added' } } : {}),
+        });
+      };
+      const gamma = item('Gamma', true);
+      expect(await fx.consumer.deliverToPeer(t, c, { source, after: null, next: gamma.id, events: [gamma], withheld: [] })).toMatchObject({
+        delivered: 1,
+        deadLettered: 0,
+      });
+      expect((await board(t, c)).associations).toEqual([{ crm_id: gamma.entity.entityId, name: 'Gamma' }]);
+
+      // The same app's unstamped event is a member of nothing board uses: refused at the door, as before.
+      const delta = item('Delta', false);
+      expect(await fx.consumer.deliverToPeer(t, c, { source, after: gamma.id, next: delta.id, events: [delta], withheld: [] })).toMatchObject({
+        paused: { reason: expect.stringContaining('not a declared peer') },
+      });
+      expect((await board(t, c)).associations).toHaveLength(1);
     });
 
     // -- the replay lever (#1705 PR 3) ---------------------------------------------------------

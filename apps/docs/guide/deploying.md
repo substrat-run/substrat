@@ -556,6 +556,10 @@ When a version changes the database of a private app, the platform copies each o
 before it serves the new code. The order is: every check a promote has, the copies, then the release.
 A version that only changes code is released without a copy.
 
+If the connection drops during a promotion, its outcome is unknown. The CLI reports the version
+the channel currently names and, if different, the version serving traffic. Another release may have
+superseded yours. Check again with `substrat versions <app>` before deciding what to do.
+
 If a copy cannot be taken, the promote is refused and **nothing has changed**: the old version is
 still running. Run the same promote again, or release the version without a copy:
 

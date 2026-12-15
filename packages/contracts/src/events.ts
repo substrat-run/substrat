@@ -451,8 +451,20 @@ export type DeliveryState = z.infer<typeof deliveryState>;
 export const executorConsumerId = z.string().startsWith('executor:').brand<'ExecutorConsumerId'>();
 export type ExecutorConsumerId = z.infer<typeof executorConsumerId>;
 
-/** The two kinds of consumer that `_substrat_deliveries.consumer_module` holds. */
-export const deliveryConsumer = z.union([moduleId, executorConsumerId]);
+/** A contract handler's persisted key, separate from a source import in the same module. */
+export const useConsumerId = z.string().startsWith('use:').refine((key) => {
+  try {
+    const parts: unknown = JSON.parse(key.slice('use:'.length));
+    return Array.isArray(parts) && parts.length === 3 && moduleId.safeParse(parts[0]).success &&
+      parts.slice(1).every((part) => typeof part === 'string' && part.length > 0);
+  } catch {
+    return false;
+  }
+}).brand<'UseConsumerId'>();
+export type UseConsumerId = z.infer<typeof useConsumerId>;
+
+/** The consumer keys that `_substrat_deliveries.consumer_module` holds. */
+export const deliveryConsumer = z.union([moduleId, executorConsumerId, useConsumerId]);
 export type DeliveryConsumer = z.infer<typeof deliveryConsumer>;
 
 /** Read the registered executor ID; a module consumer has none. */
@@ -462,7 +474,7 @@ export function parseExecutorConsumer(consumer: string): string | undefined {
 }
 
 export const eventDelivery = z.object({
-  /** The module whose consumer this row is about — or `executor:<id>`, see `deliveryConsumer`. */
+  /** The module, executor or contract handler this row is about. */
   consumer: deliveryConsumer,
   state: deliveryState,
   /** Delivered: when. Retrying or dead: when it was last attempted. */
@@ -601,7 +613,7 @@ export const deadLetter = z.object({
    * the row predates the column.
    */
   attemptInvocationId: z.string().nullable(),
-  /** The consumer that gave up — a module id, or `executor:<id>` for an executor. */
+  /** The module, executor or contract handler that gave up. */
   consumer: deliveryConsumer,
   /** When it was last attempted, which for a dead row is when it gave up. */
   at: instant,

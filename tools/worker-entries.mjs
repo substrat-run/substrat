@@ -58,7 +58,7 @@ export async function workerEntries() {
     if (!cfg || typeof cfg.main !== 'string') continue;
     // A test pool's harness worker: the pool runs it under its own flags, and nothing deploys it.
     if (cfg.main.startsWith('test/')) continue;
-    // Not a workspace member (`examples/external-vertical` installs from npm): nothing to resolve.
+    // Not a workspace member (an `examples/*` fixture installs from npm): nothing to resolve.
     if (!existsSync(join(abs, 'node_modules'))) continue;
     workers.push({ name: dir, dir: abs, cfg });
   }

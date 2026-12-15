@@ -531,6 +531,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addUpdatedStampPlans',
   'admissionBackoffMs',
   'admissionMissOutcome',
+  // D-89 (row 14 step 2): what a delivered batch runs as; both adapters' import doors.
+  'admitImport',
   'admitPeer',
   'admittedIn',
   'advanceDirectoryLakeBackfill',
@@ -580,6 +582,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertPlatformRequestRoom',
   // Track C: both adapters re-check a process's approval in the scope's invoke.
   'assertProcessApproval',
+  'assertProcessReplay',
   'assertProcessUnchanged',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
@@ -799,6 +802,8 @@ export const INDEX_VALUE_EXPORTS = [
   'denialTotalsQuery',
   'denyAllChecker',
   // RFC wire-signing §7: the capability record's read, which the adapters' listWireAuth runs.
+  // Both directory adapters share the bounded deployment projection and its audit reads.
+  'deploymentPage',
   'deploymentWireAuthOf',
   'deriveMigrationDigestsBatch',
   'deriveVersionMigrationDigest',
@@ -1173,6 +1178,8 @@ export const INDEX_VALUE_EXPORTS = [
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerBindingFor',
+  // K-63: what a binding write that only changes the live row it read (`expectHeld`) is refused with.
+  'peerBindingGoneMessage',
   'peerBindingHeldMessage',
   'peerBindingName',
   'peerBindingOf',
@@ -1183,6 +1190,11 @@ export const INDEX_VALUE_EXPORTS = [
   'peerSubjectRef',
   'peerVerticalSpellings',
   'pendingCopyKeepAliveParams',
+  // K-63: the people-master record on a peer binding, written by both adapters' `setPeerBinding`, and the
+  // rule an enforcing directory refuses an unbound master's call by (adapter-cloudflare's `readPeerCallTarget`).
+  'peopleColumnAfter',
+  'peopleMasterAppIn',
+  'peopleMasterUnbound',
   // #3108: the principal a persona is seated as in a deployed preview, stable across pushes.
   'personaPrincipal',
   // #3316: whether a statement split is the whole call — the scope-work meter splits a batch
@@ -1212,6 +1224,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
   'previewScopeSlug',
   'processDeadlineOf',
+  // K-80: the terms a person's peer call started a process under, which both adapters keep on the run.
+  'processDelegationOf',
   'processDueBy',
   'processPassHolds',
   // D-90: a process run's status, for the person following it (the status address of a declared wait).
@@ -1557,6 +1571,8 @@ export const INDEX_VALUE_EXPORTS = [
   'startAttachmentTextRecheck',
   'startJobRun',
   'startPlatformSweeper',
+  // K-80: those terms read back off the run, which both adapters reopen the person's door under at each step.
+  'startedUnderOf',
   'statefulTablesOf',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'stillClean',
