@@ -1221,6 +1221,35 @@ The pull crosses the platform's trust boundary on purpose, so the server side is
 
 One-way by design: you pull and diverge; nothing syncs back.
 
+## JSON for builder tools
+
+Append `--json` to these commands. On success stdout is one JSON value, with diagnostics
+on stderr. Lists are arrays, including `[]` when empty. Credential values are omitted.
+
+- `whoami` returns `{user: {id, email}, tenants: [{id, slug, name, dashboardUrl}]}`.
+  An unavailable email or dashboard link is `null`.
+- `login --list` returns `[{controlPlaneUrl, defaultTenant, active, kind}]` in origin order.
+  The default workspace can be `null`. The current environment has `active: true`.
+  Credential kind is `session`, `service`, `both` or `none`. Listing does not test the credentials.
+- `installs <slug>` returns `[{scopeId, name, status, hostname, createdAt}]` newest first,
+  excluding forks. Filter out `status === "archived"` to hide archived installs.
+  The hostname is `null` when no active binding is known. Creation times retain the full timestamp.
+- `hostnames <slug>` returns an array of bindings. `hostnames verify <hostname>` and
+  `hostnames bind <slug> --surface <surface>` return one binding.
+  Each has `{hostname, scopeId, surface, canonical, status, statusNote, validationRecords}`.
+  The note can be `null`. Publish the DNS entries in `validationRecords`, an array of
+  `{type, name, value, status}` with type `CNAME` or `TXT` and nullable status.
+- `entitlements list` returns `[{entitlementKey, plan, quota, expiresAt}]`.
+  Unset plan, quota and expiry are `null`.
+
+Exit **3** means no signed-in identity or no configured login. Exit **4** means a stored
+browser identity was rejected or expired. If a workspace request returns 401 but the
+identity is still valid, the command exits 1. Check the workspace selection with `--tenant`.
+The original request is never replayed to check a session. A service token alone has no browser identity.
+When the identity endpoint returns no user, `whoami --json` emits `{"user":null,"tenants":[]}`
+with the corresponding exit code. A missing login or failed request can leave stdout empty.
+Check the exit code before parsing. `login --list --json` succeeds even with no saved logins.
+
 ## Auth resolution
 
 At request time the CLI resolves, in order:

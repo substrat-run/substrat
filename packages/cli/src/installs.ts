@@ -21,24 +21,31 @@ export async function printInstalls(
   header: Record<string, string>,
   tenantId: string,
   slug: string,
+  json = false,
 ): Promise<void> {
   const client = planeFor(controlPlaneUrl, header);
-  const scopes = await walkAll((page) => client.listScopes(tenantId, page));
+  const scopes = await walkAll((page) => client.listScopes(tenantId, page), {controlPlaneUrl, header});
   const installs = scopes
     .filter((s) => !s.forkedFrom && (s.vertical === slug || (s.vertical ?? '').endsWith(`/${slug}`)))
     .sort((a, b) => (a.id < b.id ? 1 : -1)); // ULIDs — newest first
   if (installs.length === 0) {
+    if (json) return console.log('[]');
     console.log(`no installs of '${slug}' in this workspace — check the slug with \`substrat hostnames ${slug}\``);
     return;
   }
   // Join each install's served URL. Canonical-active first, any active as fallback.
   const bindings = await listVerticalHostnames(controlPlaneUrl, header, tenantId, slug).catch(() => []);
-  const urlFor = (scopeId: string): string => {
+  const urlFor = (scopeId: string): string | null => {
     const own = bindings.filter((h) => h.scopeId === scopeId && h.status === 'active');
-    return (own.find((h) => h.canonical) ?? own[0])?.hostname ?? '—';
+    return (own.find((h) => h.canonical) ?? own[0])?.hostname ?? null;
   };
 
-  const rows = installs.map((s) => [s.name, s.status, urlFor(s.id), s.id, s.createdAt.slice(0, 10)]);
+  if (json) {
+    return console.log(JSON.stringify(installs.map(({ id, name, status, createdAt }) => ({
+      scopeId: id, name, status, hostname: urlFor(id), createdAt,
+    }))));
+  }
+  const rows = installs.map((s) => [s.name, s.status, urlFor(s.id) ?? '—', s.id, s.createdAt.slice(0, 10)]);
   const headers = ['NAME', 'STATUS', 'HOSTNAME', 'SCOPE', 'CREATED'];
   const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? '').length)));
   const fmt = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join('  ');
