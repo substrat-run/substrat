@@ -11,7 +11,6 @@ import {
   PLATFORM_REQUEST_HEADER,
   TOKEN_EXCHANGE_GRANT_TYPE,
   resolveScopedEnvSpec,
-  problemForStatus,
   type ScopeDumpTable,
   type ScopeTable,
   type ScopeTablePage,
@@ -225,14 +224,17 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     });
   }
 
-  private async seedAdmin(address?: string, password?: string): Promise<void> {
+  private async seedAdmin(address?: string, password?: string, pending?: Record<string, string>): Promise<void> {
     const email = address?.trim();
     if (!email || !password || !this.needsSetup()) return;
     if (password.length < 8 || password.length > 128) {
       throw new Error('Admin password must be at least 8 and at most 128 characters.');
     }
     try {
-      const auth = this.auth(this.effectiveCfg().PUBLIC_ORIGIN ?? 'http://localhost', { allowSignup: true });
+      const auth = this.auth(pending?.PUBLIC_ORIGIN ?? this.effectiveCfg().PUBLIC_ORIGIN ?? 'http://localhost', {
+        allowSignup: true,
+        ...(pending ? { pending } : {}),
+      });
       const created = await auth.api.signUpEmail({ body: { email, password, name: 'Administrator' } });
       this.ctx.storage.transactionSync(() => {
         const sql = this.ctx.storage.sql;
@@ -249,8 +251,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    *  request's own origin unless PUBLIC_ORIGIN pins it — per-hostname derivation keeps
    *  discovery self-consistent on every hostname bound to this scope (OIDC requires the
    *  advertised `issuer` to match the URL discovery was fetched from). */
-  private auth(origin: string, overrides?: { allowSignup?: boolean }, transport: EmailTransport = this.transport()) {
-    const cfg = this.effectiveCfg();
+  private auth(origin: string, overrides?: { allowSignup?: boolean; pending?: Record<string, string> }, transport: EmailTransport = this.transport()) {
+    const cfg = this.effectiveCfg(overrides?.pending);
     const providers = readProviders(this.ctx.storage.sql);
     const baseURL = cfg.PUBLIC_ORIGIN ?? origin;
     const db = drizzle(this.ctx.storage, { schema });
@@ -781,10 +783,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       }
       if (!this.needsSetup()) return 'Administrator setup is already complete.';
       try {
-        const applied = this.applyConfig(entries);
         const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
-        await this.seedAdmin(values.ADMIN_EMAIL, values.ADMIN_PASSWORD);
-        return applied;
+        await this.seedAdmin(values.ADMIN_EMAIL, values.ADMIN_PASSWORD, values);
+        return this.applyConfig(entries);
       } catch {
         return 'Could not create the administrator. Check the email and password and save again.';
       }
@@ -885,9 +886,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * the shared `resolveScopedEnvSpec` (contracts); this method only supplies the
    * delivered map from THIS DO's own `cfg:` storage.
    */
-  private effectiveCfg(): Record<string, string | undefined> {
+  private effectiveCfg(pending?: Record<string, string>): Record<string, string | undefined> {
     const delivered = deliveredConfig(this.ctx.storage.sql, AUTH_SERVER_ENV);
-    return resolveScopedEnvSpec(AUTH_SERVER_ENV, this.env as Record<string, unknown>, delivered).values;
+    return resolveScopedEnvSpec(AUTH_SERVER_ENV, this.env as Record<string, unknown>, { ...delivered, ...pending }).values;
   }
 
   /** When this object's alarm is set for, as last read or set here: `undefined` until read. */
@@ -1112,13 +1113,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // Never in the way of the request it rides on: a failed arm is retried by the next one.
     await this.armPrune(Date.now()).catch((error: unknown) => log.error('expired-row prune: arming failed', { error }));
     const url = new URL(request.url);
-    if (this.needsSetup()) {
-      if (url.pathname === '/__session') return Response.json(null);
-      return Response.json(problemForStatus(403, 'Waiting for the installer to complete setup.'), {
-        status: 403, headers: { 'content-type': 'application/problem+json' },
-      });
-    }
-    const auth = this.auth(url.origin, undefined, transport);
+    const auth = this.auth(url.origin, this.needsSetup() ? { allowSignup: false } : undefined, transport);
     const session = (headers: Headers): Promise<SessionSubject | null> =>
       auth.api.getSession({ headers }).then((s) => {
         const u = s?.user as { id: string; email?: string; name?: string; role?: string } | undefined;

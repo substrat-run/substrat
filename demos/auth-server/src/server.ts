@@ -245,13 +245,18 @@ await seedAdmin();
  * that tells you the credentials; the previous demo registration (if any) is removed first so
  * restarts do not pile up rows. Nothing outside this demo holds the old id.
  */
-async function seedDemo(): Promise<{ clientId: string; clientSecret: string }> {
+async function seedDemo(): Promise<{ clientId: string; clientSecret: string } | null> {
   const headers = new Headers();
   const signIn = await authFor().api.signInEmail({
     body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
     asResponse: true,
   });
   for (const cookie of signIn.headers.getSetCookie()) headers.append('cookie', cookie.split(';')[0] ?? '');
+  const session = signIn.ok ? await authFor().api.getSession({ headers }) : null;
+  if (!session || !('role' in session.user) || session.user.role !== 'admin') {
+    console.warn('Demo client unchanged. Use the existing administrator credentials to refresh it.');
+    return null;
+  }
   for (const stale of sqlite.prepare('SELECT client_id FROM oauth_client WHERE name = ?').all(DEMO_CLIENT.name) as {
     client_id: string;
   }[]) {
@@ -415,9 +420,11 @@ console.log(`\n  Auth Server demo (OIDC provider)  ${ORIGIN}`);
 console.log(`  admin dashboard                   http://localhost:${WEB_PORT}`);
 console.log(`  discovery                         ${ORIGIN}/.well-known/openid-configuration`);
 console.log(`  administrator configured through environment or demo defaults`);
-console.log(`  demo relying party                client_id=${demo.clientId}`);
-console.log(`                                    client_secret=${demo.clientSecret}  (fresh each boot — stored hashed)`);
-console.log(`                                    redirect ${DEMO_CLIENT.redirectUris[0]}`);
+if (demo) {
+  console.log(`  demo relying party                client_id=${demo.clientId}`);
+  console.log(`                                    client_secret=${demo.clientSecret}  (fresh each boot — stored hashed)`);
+  console.log(`                                    redirect ${DEMO_CLIENT.redirectUris[0]}`);
+}
 if (seededConsole) {
   console.log(`  admin console application         client_id=${CONSOLE_CLIENT_ID}  (theme + sign-in methods for THIS screen)`);
 }

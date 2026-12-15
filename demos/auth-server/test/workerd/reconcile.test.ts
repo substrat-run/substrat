@@ -1465,7 +1465,17 @@ describe('installer setup', () => {
     });
     const entries = Object.entries(config).map(([key, value]) => ({ key, value }));
     expect((await platform('/internal/configure', { scopeId: scope, entries })).status).toBe(403);
+    const refused = await platform('/internal/configure', {
+      scopeId: scope, installerSetup,
+      entries: [
+        { key: 'ADMIN_EMAIL', value: 'member@acme.test' },
+        { key: 'ADMIN_PASSWORD', value: config.ADMIN_PASSWORD },
+        { key: 'ALLOW_SIGNUP', value: 'true' },
+      ],
+    });
+    expect(refused.ok).toBe(false);
     expect((await platform('/internal/configure', { scopeId: scope, entries, installerSetup })).status).toBe(200);
+    expect((await dumpOf(scope))['config']!.some((row) => row.includes('cfg:ALLOW_SIGNUP'))).toBe(false);
     expect((await dumpOf(scope))['user']!.map((row) => JSON.parse(row).role).sort()).toEqual(['admin', 'user']);
   });
 
