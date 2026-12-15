@@ -1,7 +1,7 @@
 import { TENANT_HEADER } from '@substrat-run/control-plane-api';
 import type { BuilderAuth, BuilderIdentity } from '@substrat-run/control-plane-api';
 import { PLATFORM_IDENTITY_PROVIDER, platformActorId, type PlatformActorId, type PrincipalId, type TenantId } from '@substrat-run/contracts';
-import type { ScopeHost } from '@substrat-run/kernel';
+import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { sessionFromHeaders, verifySession, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 
 /**
@@ -91,7 +91,7 @@ export interface StudioTenant extends ResolvedTenant {
  * trial for access.
  */
 export async function studioTenantsFor(
-  host: ScopeHost,
+  host: CloudflareScopeHost,
   user: Pick<SessionUser, 'id'>,
 ): Promise<StudioTenant[]> {
   const tenants = await builderTenantsFor(host, user);
@@ -115,19 +115,14 @@ export async function studioTenantsFor(
  * Reads the shared identity directory; empty when the user has not signed up yet.
  */
 export async function builderTenantsFor(
-  host: ScopeHost,
+  host: CloudflareScopeHost,
   user: Pick<SessionUser, 'id'>,
 ): Promise<ResolvedTenant[]> {
   const admin = host.admin;
   // The pool must exist to ask which tenants a login is in (central topology). Idempotent.
   await admin.registerIdentityPool(BUILDER_RESOLVER, { provider: PROVIDER, topology: 'central', tenantId: null });
-  const ids = await admin.listIdentityTenants(BUILDER_RESOLVER, PROVIDER, user.id);
-  const out: ResolvedTenant[] = [];
-  for (const id of ids) {
-    const t = await admin.getTenant(BUILDER_RESOLVER, id);
-    if (t) out.push({ id, slug: t.slug, name: t.name });
-  }
-  return out;
+  const tenants = await host.identityTenantRows(BUILDER_RESOLVER, PROVIDER, user.id);
+  return tenants.map(({ id, slug, name }) => ({ id, slug, name }));
 }
 
 /**
@@ -136,16 +131,19 @@ export async function builderTenantsFor(
  * several). Null user ⇒ not signed in.
  */
 export async function resolveWhoami(
-  host: ScopeHost,
+  host: CloudflareScopeHost,
   env: OidcEnv,
   request: Request,
-): Promise<{ user: { id: string; email?: string } | null; tenants: ResolvedTenant[] }> {
+): Promise<{ user: { id: string; email?: string } | null; tenants?: ResolvedTenant[] }> {
   const user = await sessionUser(env, request);
   if (!user?.id) return { user: null, tenants: [] };
-  return { user: { id: user.id, email: user.email }, tenants: await builderTenantsFor(host, user) };
+  // The dashboard resolves memberships itself. Only an explicit opt-in skips the directory.
+  const identity = { id: user.id, email: user.email };
+  if (new URL(request.url).searchParams.get('identityOnly') === '1') return { user: identity };
+  return { user: identity, tenants: await builderTenantsFor(host, user) };
 }
 
-export function oidcBuilderReader(host: ScopeHost, env: OidcEnv): BuilderAuth {
+export function oidcBuilderReader(host: CloudflareScopeHost, env: OidcEnv): BuilderAuth {
   return async (request): Promise<BuilderIdentity | null> => {
     const user = await sessionUser(env, request);
     if (!user?.id) return null;

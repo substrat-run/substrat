@@ -4,6 +4,7 @@
  * prompt when a user belongs to several); a bare `whoami` command prints it.
  */
 import type { Whoami } from '@substrat-run/control-plane-client';
+import { SessionExpired } from './config.js';
 import { bodyOrStatus, planeFor, viaPlane } from './plane.js';
 
 export type { Whoami };
@@ -11,6 +12,9 @@ export type { Whoami };
 export async function fetchWhoami(controlPlaneUrl: string, header: Record<string, string>): Promise<Whoami> {
   return viaPlane(
     () => planeFor(controlPlaneUrl, header).whoami(),
-    (e) => new Error(`whoami failed (${e.status}): ${bodyOrStatus(e).slice(0, 200)}`),
+    (e) => {
+      const message = `whoami failed (${e.status}): ${bodyOrStatus(e).slice(0, 200)}`;
+      return e.status === 401 && header.authorization ? new SessionExpired(message) : new Error(message);
+    },
   );
 }

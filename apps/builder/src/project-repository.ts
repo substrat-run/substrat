@@ -8,6 +8,7 @@
  * here, whichever repository it holds; the answer says which, and why nothing changed.
  */
 import type { ProjectRepository, ProjectRepositoryStatus, RepositoryAssociation } from '@substrat-run/contracts';
+import { repositoryAccess, type ArtifactRepositories } from './repositories.js';
 
 interface Project {
 	readonly id: string;
@@ -46,4 +47,14 @@ export function associationPlan(
 	if (same) return { outcome: 'unchanged' };
 	const where = `${r.owner}/${r.repo} (branch ${r.branch}${r.directory === '.' ? '' : `, directory ${r.directory}`})`;
 	return { outcome: 'refused', reason: `this vertical already builds from ${where}; its project is kept as it is` };
+}
+
+/** Only hosted repositories need a credential. Never ask for a connected repository's token. */
+export async function cloneRepository(artifacts: ArtifactRepositories, project: Project | undefined): Promise<Response> {
+	const status = repositoryStatus(project);
+	if (project?.repository.kind !== 'artifacts') return Response.json({ status });
+	const access = await repositoryAccess(artifacts, project.repository, 'read', async () => {
+		throw new Error('Expected a hosted repository.');
+	});
+	return Response.json({ status, access }, { headers: { 'cache-control': 'no-store' } });
 }

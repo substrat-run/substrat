@@ -133,6 +133,7 @@ import {
   roleDefinition,
   scope as scopeSchema,
   tenant as tenantSchema,
+  tenantId as tenantIdSchema,
   tenantRole,
   type WrittenAdminAction,
   type ConnectLink,
@@ -558,6 +559,7 @@ import {
   assertWaitsNameProcesses,
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
+  startedUnderOf,
   type ProcessPass,
   type ProcessPassHooks,
   type DeclaredJob,
@@ -1299,7 +1301,7 @@ export interface ControlPlaneStub {
   readVersionMigrations(
     id: string,
   ): Promise<{ verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined>;
-  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null): Promise<import('@substrat-run/kernel').DeploymentPage | null>;
+  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null, repositories?: ReadonlyMap<string, import('@substrat-run/contracts').ProjectRepositoryStatus>): Promise<import('@substrat-run/kernel').DeploymentPage | null>;
   versionSummary(verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]>;
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
@@ -1620,6 +1622,10 @@ export interface ControlPlaneStub {
     audit?: AdminEntry,
   ): Promise<boolean>;
   identityTenants(provider: string, externalId: string): Promise<string[]>;
+  identityTenantPage(
+    provider: string, externalId: string, cursor: string | null,
+    access: { actor: string; onBehalfOf: OnBehalfOf | null },
+  ): Promise<{ topology: string | null; tenants: Tenant[]; next: string | null; oversized?: string }>;
   identityMemberships(
     provider: string,
     externalId: string,
@@ -4775,11 +4781,18 @@ export class CloudflareScopeHost implements ScopeHost {
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
    * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): ScopeStub {
+  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    // K-77 as amended 2026-12-11: the starter's steps run under the delegation the run started under,
+    // through the calling app's peer door as `personDoor` opens it (the name `peers` uses, the rewind
+    // hold, the pin), so the scope re-applies the ceiling and admits the app at every step. An
+    // approver's door is their own.
+    const under = as === undefined ? startedUnderOf(run.started_under) : undefined;
+    const via = under?.via ? peerCallerAt(collectPeers(this.peerSources), under.via) : undefined;
+    const door = via ? await this.openDoor('peer', via.vertical, scopeId) : undefined;
     return this.buildStub(
-      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
-      undefined, undefined, { runId: run.id, owner: run.lease_owner, approval },
+      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, door, undefined, undefined, undefined, undefined, null,
+      under && via ? Object.freeze({ ...under, via }) : under, undefined, { runId: run.id, owner: run.lease_owner, approval },
     );
   }
 
@@ -9328,6 +9341,24 @@ export class CloudflareScopeHost implements ScopeHost {
     return attributedView(this, { causedBy: eventId }, this.buildAdmin);
   }
 
+  /** Ordered tenant rows for a central login, including non-active tenants as in getTenant. */
+  async identityTenantRows(actor: PlatformActorId, provider: string, externalId: string): Promise<Tenant[]> {
+    const tenants: Tenant[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await this.cp.identityTenantPage(provider, externalId, cursor, { actor, onBehalfOf: this.onBehalfOf });
+      if (page.topology === null) throw substratError('not_found', `identity pool '${provider}' is not registered`);
+      if (page.topology !== 'central') throw substratError('forbidden', `identity pool '${provider}' is tenant-bound`);
+      for (const row of page.tenants) tenants.push(tenantSchema.parse(row));
+      if (page.oversized) {
+        const tenant = await this.admin.getTenant(actor, tenantIdSchema.parse(page.oversized));
+        if (tenant) tenants.push(tenant);
+      }
+      cursor = page.next;
+    } while (cursor !== null);
+    return tenants;
+  }
+
   private buildAdmin(): HostAdmin {
     // The directory row → the `scope` contract. Parsed, not cast: the columns are
     // nullable in the DO's SQLite (ALTER TABLE cannot add NOT NULL to a populated
@@ -10926,8 +10957,8 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
-      deploymentPage: async (actor, owner, cursor, limit) =>
-        this.cp.deploymentPage(owner, cursor, limit, actor, this.onBehalfOf),
+      deploymentPage: async (actor, owner, cursor, limit, repositories) =>
+        this.cp.deploymentPage(owner, cursor, limit, actor, this.onBehalfOf, repositories),
       versionSummary: async (actor, verticalSlug) => {
         const summary = await this.cp.versionSummary(verticalSlug);
         await this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);
@@ -13370,6 +13401,9 @@ export class CloudflareScopeHost implements ScopeHost {
       // promise, which is callable (for pipelining) where `Promise<boolean>` is not (#2131).
       settleUnrecordedOutcome: async (actor, input) =>
         this.cp.settleUnrecordedOutcome({ actor, intentId: input.intentId, error: input.error }),
+      recordProjectClone: async (actor, { tenantId, principal, slug, projectId, operationId, phase }) => {
+        await this.recordAdmin(actor, 'issueProjectClone', { tenantId }, null, { principal, slug, projectId, operationId, phase });
+      },
       /** #2005: one change to a scope's copy marker, written around the vertical's own change. */
       recordCopyMark: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = copyMarkAudit.parse(entry);
