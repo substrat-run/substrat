@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { vertical } from './push-harness.js';
 
-function run(key: string, provisions: string[] = [], upload = false) {
+function run(key: string, provisions: string[] = [], upload = false, slug = 'team/helpdesk') {
   const dir = vertical([{ id: '@acme/helpdesk' }]);
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
   pkg.substrat.provisions = provisions;
@@ -19,7 +19,7 @@ function run(key: string, provisions: string[] = [], upload = false) {
     export const permissions = {modules:[{manifest}], roles:[]};
   `);
   const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
-  const args = upload ? ['--version', '1.0.0'] : ['--check', '--json', '--slug', 'team/helpdesk'];
+  const args = upload ? ['--version', '1.0.0'] : ['--check', '--json', '--slug', slug];
   return spawnSync(process.execPath, ['--input-type=module'], {
     input: `
       process.argv = [process.execPath, ${JSON.stringify(cli)}, 'push', ${JSON.stringify(dir)}, '--skip-lint', ...${JSON.stringify(args)}];
@@ -48,5 +48,14 @@ it.each(['helpdesk', 'metering', 'plan'])('allows %s under the team prefix', (ke
   const r = run(key, key === 'plan' ? ['todo'] : []);
   expect(r.status, r.stderr).toBe(0);
   expect(r.stderr).not.toContain('entitlementKey');
+  expect(JSON.parse(r.stdout)).toBeTruthy();
+});
+
+it('never recommends a reserved bare slug', () => {
+  const r = run('builder', [], false, 'team/builder');
+  expect(r.status, r.stderr).toBe(0);
+  expect(r.stderr).toContain("manifest.ts: entitlementKey 'builder'");
+  expect(r.stderr).toContain('Choose an unreserved app slug and matching key');
+  expect(r.stderr).not.toContain("expected 'builder'");
   expect(JSON.parse(r.stdout)).toBeTruthy();
 });

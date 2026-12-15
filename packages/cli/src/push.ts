@@ -551,7 +551,11 @@ export function warnEntitlementKeys(dir: string, slug: string, registrations?: P
   const keys = registrations?.map(({ manifest }) => manifest.entitlementKey) ?? locations.keys();
   for (const key of new Set(keys)) {
     if (key && !declarableEntitlementKey(slug, key, others)) {
-      console.warn(`⚠ ${locations.get(key) ?? permissions}: entitlementKey '${key}' — expected '${bareSlug(slug)}'. An install may refuse every operation gated by '${key}'.`);
+      const expected = bareSlug(slug);
+      const remedy = declarableEntitlementKey(slug, expected)
+        ? `expected '${expected}'`
+        : `'${expected}' is reserved by the platform. Choose an unreserved app slug and matching key`;
+      console.warn(`⚠ ${locations.get(key) ?? permissions}: entitlementKey '${key}' — ${remedy}. An install may refuse every operation gated by '${key}'.`);
     }
   }
 }
