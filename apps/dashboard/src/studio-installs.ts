@@ -3,7 +3,8 @@ import { defaultHostnameAmong } from '@substrat-run/control-plane-api/app-instal
 import { homeScopeAmong, type ScopeStub } from '@substrat-run/kernel';
 import type { TenantNarrowedControlPlane } from './authority.js';
 import { installEntitlements } from './provision.js';
-import { allApps } from './walk-all.js';
+import type { DashboardAppRow } from './module.js';
+import { allApps, walkAll } from './walk-all.js';
 
 /**
  * The installs of the team's own apps that somebody made through the control plane, joined to its
@@ -45,10 +46,15 @@ export async function adoptStudioInstalls(
     return home && home.status === 'active' && home.verticalVersionId !== null ? [home] : [];
   });
   if (installs.length === 0) return 0;
-  const recorded = new Set((await allApps(dash)).map((a) => a.app_scope_id));
+  const recorded = new Map((await allApps(dash)).map((a) => [a.app_scope_id, a]));
   let adopted = 0;
   for (const install of installs) {
-    if (recorded.has(install.id)) continue;
+    const existing = recorded.get(install.id);
+    if (existing) {
+      if (existing.status === 'failed' && existing.vertical_slug === install.vertical &&
+          await recoverFinishedInstall(dash, cp, existing, live).catch(() => null)) adopted++;
+      continue;
+    }
     let hostname: string | null;
     try {
       hostname = defaultHostnameAmong((await cp.listHostnames(scopeIdSchema.parse(install.id))).filter((h) => h.status === 'active'));
@@ -66,6 +72,24 @@ export async function adoptStudioInstalls(
     if (row.deleted_at === null) adopted++;
   }
   return adopted;
+}
+
+// A bound scope proves completion only for failures before binding. In
+// particular, identity setup can fail on an already active and bound app.
+export async function recoverFinishedInstall(
+  dash: Pick<ScopeStub, 'invoke'>,
+  cp: Pick<TenantNarrowedControlPlane, 'listLiveScopes' | 'listHostnames' | 'listVerticals'>,
+  app: DashboardAppRow,
+  live?: Awaited<ReturnType<TenantNarrowedControlPlane['listLiveScopes']>>,
+): Promise<DashboardAppRow | null> {
+  const appScopeId = app.app_scope_id;
+  const failures = (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).filter((s) => s.status === 'failed');
+  if (!failures.length || failures.some((s) => !['directory', 'provision', 'activate'].includes(s.step))) return null;
+  if (!live && !(await cp.listVerticals()).some((v) => v.slug === app.vertical_slug)) return null;
+  const home = homeScopeAmong((live ?? await cp.listLiveScopes()).filter((s) => s.vertical === app.vertical_slug));
+  if (!home || home.id !== appScopeId || home.status !== 'active' || !home.verticalVersionId) return null;
+  const hostname = defaultHostnameAmong((await cp.listHostnames(home.id)).filter((h) => h.status === 'active'));
+  return dash.invoke<DashboardAppRow>('dashboard/mark-app-active', { appScopeId, ...(hostname ? { hostname } : {}) });
 }
 
 /** A plugin built in the studio that this team has to allow first, and the entitlements it would add. */

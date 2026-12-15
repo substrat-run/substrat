@@ -140,6 +140,58 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect(theirs.entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
   });
 
+  it.each(['directory', 'provision', 'activate', 'identity', 'retry'])(
+    'preserves a CLI-completed home after a dashboard failure (%s)',
+    async (scenario) => {
+      const slug = 'first/desk';
+      const id = scopeId.parse(ulid());
+      const version = ulid();
+      await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
+      await host.admin.publishVersion(staff, {
+        id: version, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p',
+        migrationDigest: 'g', deploymentRef: null, manifestJson: '{}',
+      });
+      await host.admin.admitVersion(staff, version);
+      await host.admin.promoteVersion(staff, slug, 'prod', version);
+      await dash.invoke('dashboard/provision-app', { appScopeId: id, verticalSlug: slug, name: 'Desk' });
+      const step = scenario === 'retry' ? 'activate' : scenario;
+      await dash.invoke('dashboard/record-install-step', { appScopeId: id, step, seq: 1, status: 'failed', error: 'interrupted' });
+      await dash.invoke('dashboard/mark-app-failed', { appScopeId: id, reason: 'interrupted' });
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, name: 'Desk' });
+      await host.admin.activateScope(staff, tenant, id);
+      if (scenario === 'identity') {
+        await host.admin.bindScopeVersion(staff, tenant, id, version);
+      } else {
+        const cli = tenantPlane(host, staff, {
+          authenticateBuilder: async () => ({ actor: staff, tenantId: tenant, tenantSlug: 'first', person: { id: 'sub-owner', verifiedEmail: 'owner@example.test' } }),
+          appManagement: { allowed: async () => true },
+        });
+        const res = await cli.request(`/tenants/${tenant}/installs`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ vertical: slug }),
+        });
+        expect(res.status, await res.clone().text()).toBe(201);
+        expect(await res.json()).toMatchObject({ app_scope_id: id });
+      }
+      if (scenario === 'retry') {
+        const retry = () => app.request(`/api/teams/${tenant}/apps/${id}/retry`, {
+          method: 'POST', headers: { cookie: 'sb_session=sub-owner', 'content-type': 'application/json' },
+        }, env, { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined });
+        const service = env.CONTROL_PLANE_SVC;
+        env.CONTROL_PLANE_SVC = { fetch: async () => Response.json({ detail: 'unavailable' }, { status: 503 }) };
+        expect((await retry()).ok).toBe(false);
+        env.CONTROL_PLANE_SVC = service;
+        const res = await retry();
+        expect(res.status).toBe(201);
+        expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
+      }
+      const { entries } = await json(await get(`/api/teams/${tenant}/apps`));
+      const row = entries.find((a) => a.app_scope_id === id);
+      expect(row?.status).toBe(scenario === 'identity' ? 'failed' : 'active');
+      if (scenario !== 'identity') expect(row?.hostname).toBeTruthy();
+      expect(await host.admin.getScopeRecord(staff, tenant, id)).toMatchObject({ status: 'active', verticalVersionId: version });
+    },
+  );
+
   it('an install of the team’s own app made outside the dashboard joins its list, once, and stays deleted (D-94, #4599, D-80)', async () => {
     // A finished install: active, and bound to the version its install pinned.
     const scopeOf = async (slug: string, bound = true) => {

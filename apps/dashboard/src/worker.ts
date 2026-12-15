@@ -79,7 +79,7 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
-import { adoptStudioInstalls, approveStudioPlugin, studioApprovals } from './studio-installs.js';
+import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
 import { delegationsReconcile, logDelegations, reconcileDelegations, runningDelegationsReader, type DelegationsReconcile } from './delegations.js';
@@ -4479,6 +4479,7 @@ async function removeAppHostnameIn(ctx: TeamContext, appScopeId: string, hostnam
       appScopeId: scopeId.parse(appRow.app_scope_id),
       hostname,
       defaultHostname: appRow.hostname,
+      ...installBaseDomain(c.env),
       controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
     });
   } catch (e) {
@@ -4815,6 +4816,10 @@ async function retryAppIn(
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   if (appRow.status !== 'failed') throw new HTTPException(409, { message: 'only a failed app can be retried' });
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  // Retry normally tears down the old scope. A CLI install may have finished it
+  // since the page loaded, even if nobody has refreshed the Apps list yet.
+  const recovered = await recoverFinishedInstall(dash, cp, appRow);
+  if (recovered) return recovered;
   // Judged as an install is, and before the failed attempt is torn down, so a refused retry leaves the
   // failed app there to retry with another choice.
   const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
