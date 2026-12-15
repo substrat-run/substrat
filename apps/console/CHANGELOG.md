@@ -1,5 +1,18 @@
 # @substrat-run/console
 
+## 0.14.186
+
+### Patch Changes
+
+- e093f4c: Show staff the stored fleet prefix and signing public key before placing an installation.
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/kernel@0.268.0
+  - @substrat-run/control-plane-api@0.268.0
+  - @substrat-run/contracts@0.262.0
+
 ## 0.14.185
 
 ### Patch Changes

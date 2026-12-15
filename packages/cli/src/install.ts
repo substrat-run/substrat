@@ -74,7 +74,9 @@ export async function installApp(opts: {
   console.log(
     answer.ownerSeat === 'reserved'
       ? '  the owner seat waits for your sign-in: open it and sign in as yourself'
-      : '  this app could not hold its owner seat for you: the first person to sign in takes it, so sign in first',
+      : answer.ownerSeat === 'unknown'
+        ? '  This install resumed after provisioning. The owner seat reservation could not be verified.'
+        : '  this app could not hold its owner seat for you: the first person to sign in takes it, so sign in first',
   );
   for (const problem of answer.problems) console.log(`⚠ ${problem}`);
   return answer;

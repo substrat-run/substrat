@@ -36,7 +36,7 @@ export const appInstallAnswer = z.object({
   hostname: z.string().nullable(),
   status: z.literal('active'),
   /** Whether the owner seat waits for the person's verified address (#3723), so they sign in straight away. */
-  ownerSeat: z.enum(['reserved', 'none']),
+  ownerSeat: z.enum(['reserved', 'none', 'unknown']),
   /** What the install could not finish and left for the team to choose, as the dashboard records it on the install. */
   problems: z.array(z.string()),
 });

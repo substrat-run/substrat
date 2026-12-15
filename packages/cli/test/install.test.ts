@@ -27,6 +27,15 @@ describe('substrat install and update (#4599)', () => {
     vi.restoreAllMocks();
   });
 
+  it('does not claim the first sign-in gets ownership after a resumed binding', async () => {
+    answer(() => json({ ...row, ownerSeat: 'unknown' }, 201));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await installApp({ ...auth, slug: 'todo', config: [], use: [], json: false });
+    const output = log.mock.calls.flat().join(' ');
+    expect(output).toContain('reservation could not be verified');
+    expect(output).not.toMatch(/first person|sign in first|waits for your sign-in/);
+  });
+
   it('sends the settings and the contract choices, and prints the app row with --json', async () => {
     answer(() => json(row, 201));
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});

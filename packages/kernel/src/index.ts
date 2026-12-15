@@ -1195,6 +1195,7 @@ export {
 } from './store-driver-releases.js';
 export type { SplitManifest } from './version-migrations.js';
 export {
+  admitImport,
   admitPeer,
   applyContractBindings,
   boundMarker,
@@ -1209,6 +1210,9 @@ export {
   contractsColumnOf,
   contractsToInstalls,
   peerBindingOf,
+  peopleColumnAfter,
+  peopleMasterAppIn,
+  peopleMasterUnbound,
   seatedContractsOf,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
@@ -1278,8 +1282,8 @@ export type { HomeClaimFacts } from './home-scope.js';
 // The same rule over scope rows already read (a list, not a directory): what an adoption of an install keys on (#4599).
 export { homeScopeAmong, isHomeScopeCandidate } from './home-scope-candidate.js';
 export type { ChildDoorActor } from './scope-types.js';
-export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingGoneMessage, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -1452,6 +1456,9 @@ export {
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
   jobSystemKeysOf,
+  assertProcessReplay,
+  processDelegationOf,
+  startedUnderOf,
 } from './job-start.js';
 // D-85, K-70: a pass record's way to the usage ledger — closed, lost at a takeover or when an erasure or a copy
 // settles its run, egress counted — announced as job.pass-ended.
@@ -1468,6 +1475,7 @@ export type {
   JobStartInput,
   JobStarted,
   JobVerbs,
+  ProcessDelegation,
 } from './job-start.js';
 export {
   ENTITY_HELD,
@@ -1945,6 +1953,7 @@ export {
   CrossVerticalRegistry,
   type ExportRow,
   type RegisteredImport,
+  type RegisteredUse,
 } from './vertical-events.js';
 export { attributedView, type ConsumerDelivery, type HostAttribution } from './attribution.js';
 export {

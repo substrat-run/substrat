@@ -348,12 +348,23 @@ export function contractsColumnAfter(given: string | null, held: string | null |
   return contractListOf(given).length === 0 ? null : given;
 }
 
+/**
+ * K-63: the `peer_bindings.people` value a write leaves. `true` records that the tenant bound this
+ * install as the caller's people master, `false` takes the record off, and absent keeps what the row
+ * already holds, so a binding moved to another install of the master stays the master's. A cleared
+ * binding takes it with it. Null where the row holds none, which every row written before it was.
+ */
+export function peopleColumnAfter(given: boolean | undefined, held: number | null | undefined): 1 | null {
+  if (given === undefined) return held === 1 ? 1 : null;
+  return given ? 1 : null;
+}
+
 /** A `peer_bindings` row as `HostAdmin.peerBinding` answers it. */
 export function peerBindingOf(
   tenantId: TenantId,
   callerScopeId: ScopeId,
   vertical: string,
-  row: { target_scope_id: string; invalidated: number; contracts?: string | null },
+  row: { target_scope_id: string; invalidated: number; contracts?: string | null; people?: number | null },
 ): PeerBinding {
   const contracts = contractListOf(row.contracts);
   return {
@@ -363,7 +374,45 @@ export function peerBindingOf(
     targetScopeId: row.target_scope_id as ScopeId,
     invalidated: row.invalidated === 1,
     ...(contracts.length > 0 ? { contracts } : {}),
+    ...(row.people === 1 ? { people: true as const } : {}),
   };
+}
+
+/**
+ * K-63: the app a people master's name reaches in `tenant`, as a call by that name reaches it: the app
+ * registered as exactly that name where one is live, else the tenant's pinned `<tenantSlug>/<name>`
+ * where that is live, else the name itself. `scopes` are the tenant's scopes registered under a spelling
+ * of `master`. Two apps a tenant runs as `crm` and `<tenantSlug>/crm` are two apps, and only one of them
+ * is the master. A tenant's marked pick takes precedence. A stale or foreign pick has no answer.
+ */
+export function peopleMasterAppIn(
+  scopes: Iterable<VerticalInstanceCandidate>, tenant: PeerTenant, master: string, pick?: HeldPeerBinding,
+): string | null {
+  const live = [...scopes].filter((s) => isPeerInstanceOf(s, tenant, master));
+  if (pick) {
+    if (pick.invalidated || !samePeerVertical(pick.vertical, master, tenant.slug)) return null;
+    return live.find((s) => s.id === pick.targetScopeId && samePeerVertical(s.vertical, pick.vertical, tenant.slug))?.vertical ?? null;
+  }
+  if (live.some((s) => s.vertical === master)) return master;
+  return live.find((s) => s.vertical !== null)?.vertical ?? master;
+}
+
+/**
+ * K-63: whether a call that reached the app `targetApp` (its registered name) is the caller's people
+ * master asked through a binding the tenant did not make as one. `masterApp` is the app the caller's
+ * running version takes its people from, as its name reaches it (`peopleMasterAppIn`; null: none);
+ * `binding` is the caller's row the call's name reaches (`peerBindingFor`), with its `people` record.
+ * True only for a call to that very app whose row is absent or does not record the tenant's choice: a
+ * master the platform resolved by name, or a row an older write left, which the backfill records. The
+ * refusal itself is the caller's to switch on (`PEOPLE_MASTER_BINDING=enforce`).
+ */
+export function peopleMasterUnbound(
+  masterApp: string | null | undefined,
+  targetApp: string | null | undefined,
+  binding: { readonly people?: boolean | number | null } | undefined,
+): boolean {
+  if (!masterApp || masterApp !== targetApp) return false;
+  return binding?.people !== true && binding?.people !== 1;
 }
 
 /** What `applyContractBindings` did to one scope. */
@@ -583,6 +632,43 @@ export function boundToPeerDeclarations(
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set<string>();
+
+/**
+ * What a delivered batch runs as (#1705, and D-89 row 14 step 2), or why nothing of it runs.
+ *
+ * `peer` is `admitPeer`'s subject for a delivery: the producer is a declared peer here, or bound for a
+ * contract this app offers, with its switch on. Its `from` imports run as it, as they always have.
+ *
+ * `peer: null` admits a batch whose only handlers here are a USE's (`events.uses`): the producer is no
+ * peer of this app, and needs to be none. The tenant bound this install to it for the contract, the
+ * platform's directory chose this scope as the receiver from that binding, and the router vouched for
+ * the producer, as D-96's person question is admitted by no declaration and no marker. The kill switch
+ * still holds. Those handlers run as this app, so the producer is granted nothing here.
+ *
+ * Anything else pauses the whole batch, as before: a batch that also carries an event or a withheld
+ * row a `from` import would handle must not run half, since the pull path then moves the watermark past
+ * the half that did not.
+ */
+export type ImportAdmission = { peer: CheckSubject | null } | { paused: string };
+
+export function admitImport(
+  db: SwitchSql,
+  peers: PeerDeclarations,
+  caller: VerticalCaller,
+  offers: OfferDeclarations | undefined,
+  wants: { peerHandled: boolean; useHandled: boolean },
+): ImportAdmission {
+  try {
+    return { peer: admitPeer(db, peers, caller, null, offers) };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (wants.peerHandled || !wants.useHandled) return { paused: reason };
+    if (subjectSwitchedOff(db, peerSubjectRef(caller.vertical))) {
+      return { paused: `app '${caller.vertical}' is switched off on this scope — restoreToPeer turns it back on` };
+    }
+    return { peer: null };
+  }
+}
 
 /**
  * The door's admission (#1706), run inside the scope's own serialized task on every call, so a
@@ -944,6 +1030,9 @@ export function peerBindingName(input: {
   return names.includes(app) ? app : (names[0] ?? app);
 }
 
+/** What a write that only changes a row it read (`setPeerBinding`'s `expectHeld`) is refused with when the row went. */
+export const peerBindingGoneMessage = 'this app holds no live binding to that install any more';
+
 /** What a write that may not move a binding (`setPeerBinding`'s `keepHeld`) is refused with. */
 export const peerBindingHeldMessage = (heldScopeId: string): string => `this app is already bound to ${heldScopeId}`;
 
@@ -1017,13 +1106,15 @@ export function resolveNamedPeerScopeFrom(
    * its own. A caller bound to it is judged by its binding instead.
    */
   serving: string | null = null,
+  /** The explicit master choice governs the binding only. Serving still uses the requested app. */
+  selectedApp?: string,
 ): VerticalResolution {
   const all = [...scopes];
   const target = all.find((s) => s.id === named);
   const exact = all.some((s) => s.vertical === vertical && isPeerInstanceOf(s, tenant, vertical));
   const mayName = target !== undefined &&
     isBoundPeerTarget(target, all, tenant, vertical, true) &&
-    (!exact || target.vertical === vertical) &&
+    (selectedApp !== undefined ? target.vertical === selectedApp : !exact || target.vertical === vertical) &&
     (boundScopeId === null || (!invalidated && (target.id === boundScopeId || target.parentScopeId === boundScopeId)));
   // A dependent bound to this very install keeps every contract it bound: its binding judges the call.
   // An unbound one naming the install it serves asks the person question, whether or not it could

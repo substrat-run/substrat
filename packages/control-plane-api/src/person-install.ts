@@ -252,7 +252,7 @@ export async function personInstallFor(
     vertical: app.slug,
     hostname: hostname ?? null,
     status: 'active',
-    ownerSeat: ownerAddressReserved ? 'reserved' : 'none',
+    ownerSeat: resumeBinding ? 'unknown' : ownerAddressReserved ? 'reserved' : 'none',
     problems,
   };
 }
@@ -265,6 +265,9 @@ export async function personUpdateFor(
   const scope = (await plane.listActiveScopes()).find((s) => s.id === input.appScopeId);
   if (!scope?.vertical || scope.forkedFrom || scope.kind === 'preview') {
     throw new PersonInstallRefused('not_found', `no install ${input.appScopeId} in this workspace`);
+  }
+  if (scope.verticalVersionId === null) {
+    throw new PersonInstallRefused('conflict', `This install is unfinished. Rerun \`substrat install ${scope.vertical}\` before updating it.`);
   }
   // The bind route refuses a move that breaks another install's imports (#1756) unless acknowledged,
   // with the listing a promote's refusal carries; it is relayed as it is.

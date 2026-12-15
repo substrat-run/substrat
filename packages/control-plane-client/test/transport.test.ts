@@ -404,6 +404,15 @@ describe('read(): a JSON answer that says what it was when it is not', () => {
     await expect(make(fetch).read2('/x')).resolves.toEqual({ a: 1 });
   });
 
+  it('retains the cause of an interrupted 2xx body as a transport failure', async () => {
+    const cause = new TypeError('stream reset');
+    const { fetch } = spy(() => new Response(new ReadableStream({ start(controller) { controller.error(cause); } })));
+    const err = await make(fetch).read2('/x').catch((e) => e);
+    expect(err).toMatchObject({ status: 0, malformed: false, url: `${BASE}/x` });
+    if (!(err instanceof ControlPlaneError)) throw err;
+    expect(err.cause).toBe(cause);
+  });
+
   it('flags a 2xx HTML page as malformed, with the body, URL and status', async () => {
     const { fetch } = spy(() => new Response('<!doctype html><html>', { status: 200 }));
     const err = await make(fetch).read2('/x').catch((e) => e);

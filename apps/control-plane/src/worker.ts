@@ -1083,6 +1083,7 @@ export { RelayGateway } from './relay-gateway.js';
 
 interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   SOURCE_BUILDER?: Fetcher;
+  STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
@@ -1893,6 +1894,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * provision-child drain). Unset, a move takes only the scope it names, as before.
    */
   CHILD_SCOPES_FOLLOW?: string;
+  /**
+   * K-63: `enforce` answers an install's peer call to its people master only through the install the tenant
+   * bound as its master (`peer_bindings.people`), in the directory and the routing read model. Unset, a call
+   * resolves as before. Switch it on only once `PEOPLE_BINDING_BACKFILL` has recorded the bindings made before.
+   */
+  PEOPLE_MASTER_BINDING?: string;
+  /** K-63: `on` lets `POST /people-bindings/backfill` write (`peopleBindingBackfill`). Unset, it runs dry only. */
+  PEOPLE_BINDING_BACKFILL?: string;
   /**
    * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
    * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
@@ -8001,6 +8010,7 @@ export default {
           ? { authenticateTenantService: tenantTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR) }
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
+        appManagement: env.STUDIO_ACCESS,
         // #4599: a model setting on an install from the CLI is judged against the platform's list.
         selectableModel,
         resolveRegionalConfig: (scope) => regionalConfig(env.AUTH_DB, scope, env),
@@ -8077,6 +8087,7 @@ export default {
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,
         managedTenantList: 'on' as const,
+        ...(env.PEOPLE_BINDING_BACKFILL === 'on' ? { peopleBindingBackfill: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),

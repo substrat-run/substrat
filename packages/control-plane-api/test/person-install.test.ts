@@ -1,5 +1,6 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as tokens from '../src/tenant-token.js';
 import { TenantPlane } from '../src/tenant-plane.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,6 +41,8 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   let tenant: TenantId;
+  const allowed = vi.fn<(team: string, subject: string) => Promise<boolean>>();
+  let makeApi: (access?: { allowed: typeof allowed }) => typeof app;
   let provisioned: { scopeId: string; owner: string; ownerEmail?: string; config?: unknown }[];
   /** What reached a running install through its live-config door, as the Environment tab delivers. */
   let configured: { scopeId: string; entries: unknown }[];
@@ -91,7 +94,9 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
       },
       configureInstance: async (input: { scopeId: string; entries: unknown }) => void configured.push({ scopeId: input.scopeId, entries: input.entries }),
     };
-    app = createControlPlaneApi({
+    allowed.mockReset().mockResolvedValue(true);
+    makeApi = (access) => createControlPlaneApi({
+      ...(access ? { appManagement: access } : {}),
       host,
       // Only the builder reader answers a request with no credential: every call here is the person's.
       authenticate: async (req) => (req.headers.get('x-substrat-dev-actor') ? UNSAFE_devPlatformActorAuth()(req) : null),
@@ -102,6 +107,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
       selectableModel: (id) => id === 'listed-model',
       verticals: { [TODO]: deployment, 'acme/people': deployment } as never,
     });
+    app = makeApi({ allowed });
     await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
     await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: PERSON, principal: owner, tenantId: tenant });
@@ -112,6 +118,34 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it.each(['viewer', 'stranger', 'offline', 'missing binding'])(
+    'refuses a %s on both routes before minting a credential or writing',
+    async (reason) => {
+      const current = await publish(TODO);
+      const scope = await liveInstall(TODO, current);
+      await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+      const mint = vi.spyOn(tokens, 'mintTenantToken');
+      const before = await host.admin.auditLog(staff);
+      if (reason === 'missing binding') app = makeApi();
+      if (reason === 'offline') allowed.mockRejectedValue(new Error('unreachable'));
+      if (reason === 'viewer') allowed.mockResolvedValue(false);
+      if (reason === 'stranger') as = { person: { id: 'unknown' } };
+      const unavailable = reason === 'offline' || reason === 'missing binding';
+      for (const response of [
+        await install({ vertical: 'todo', config: { GREETING: 'hello' } }),
+        await post(`/tenants/${tenant}/installs/${scope}/update`, {}),
+      ]) {
+        expect(response.status).toBe(unavailable ? 503 : 403);
+        expect((await response.json() as { detail: string }).detail).toMatch(unavailable ? /try again/i : /app management/i);
+      }
+      expect(mint).not.toHaveBeenCalled();
+      expect(await host.admin.auditLog(staff)).toEqual(before);
+      expect(provisioned).toEqual([]);
+      expect(configured).toEqual([]);
+      expect(await installOf(TODO)).toMatchObject([{ id: scope, verticalVersionId: current }]);
+    },
+  );
 
   it('installs the app the workspace owns at its prod version, with the owner seat reserved for the person’s verified address', async () => {
     const v = await publish(TODO);
@@ -182,9 +216,13 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     expect(home?.verticalVersionId).toBeNull();
     const people = vi.spyOn(TenantPlane.prototype, 'bindPeopleMaster');
     const contracts = vi.spyOn(TenantPlane.prototype, 'bindContracts');
+    const update = await post(`/tenants/${tenant}/installs/${home!.id}/update`, {});
+    expect(update.status).toBe(409);
+    expect((await update.json() as { detail: string }).detail).toContain(`substrat install ${TODO}`);
+    expect((await installOf(TODO))[0]?.verticalVersionId).toBeNull();
     const retry = await install(request);
     expect(retry.status).toBe(201);
-    expect(await retry.json()).toMatchObject({ app_scope_id: home!.id, hostname: 'todo-acme.global.substrat.test', problems: [] });
+    expect(await retry.json()).toMatchObject({ app_scope_id: home!.id, ownerSeat: 'unknown', hostname: 'todo-acme.global.substrat.test', problems: [] });
     expect(await installOf(TODO)).toMatchObject([{ id: home!.id, verticalVersionId: version }]);
     expect(provisioned).toHaveLength(1);
     expect(configured).toMatchObject([{ scopeId: home!.id }]);
@@ -234,7 +272,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     expect(await host.admin.peerBinding(staff, tenant, app_scope_id, 'acme/people')).toMatchObject({ targetScopeId: b });
   });
 
-  it('moves an install to the prod version, and says so when there is nothing to move', async () => {
+  it('a permitted person can install and update until access is removed', async () => {
     const v1 = await publish(TODO);
     await host.admin.promoteVersion(staff, TODO, 'prod', v1);
     const { app_scope_id } = (await (await install({ vertical: TODO, config: { GREETING: 'hello' } })).json()) as { app_scope_id: ScopeId };
@@ -250,6 +288,12 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     });
     expect(await host.admin.getScopeRecord(staff, tenant, app_scope_id)).toMatchObject({ verticalVersionId: v2 });
     expect(await (await update()).json()).toMatchObject({ updated: false, version: label(v2) });
+    expect(allowed.mock.calls).toEqual(Array(3).fill([tenant, PERSON]));
+    allowed.mockResolvedValue(false);
+    const mint = vi.spyOn(tokens, 'mintTenantToken');
+    expect((await update()).status).toBe(403);
+    expect((await install({ vertical: TODO })).status).toBe(403);
+    expect(mint).not.toHaveBeenCalled();
   });
 
   it('refuses an update that would break another install’s imports, with the listing a promote is refused with', async () => {
