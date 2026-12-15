@@ -904,7 +904,7 @@ for a workspace whose key you cannot grant yourself.
 
 A version that changes the database of a private app is released only after the platform has copied
 each install's data, and the promote prints the copies it took. When a copy fails the promote is
-refused, nothing has changed, and the refusal prints the same command with `--without-copy`, which
+refused, nothing has changed, and the refusal prints a command with `--review` and `--without-copy`. The review must still match the channel, including when nothing serves yet. The waiver
 releases the version without one and is recorded with the acknowledgements. See
 [a release that changes the database](/guide/deploying#copy-before-the-release).
 

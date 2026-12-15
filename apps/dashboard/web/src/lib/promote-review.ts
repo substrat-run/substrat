@@ -28,7 +28,7 @@ export interface PromoteReviewWire {
   /**
    * #2333: what an acknowledgement of THIS review is bound to — read in the same answer as
    * `migrations`, so it names exactly the diff shown. Sent with the promote, which the registry
-   * refuses once prod has moved. Absent or null: nothing serves, or an older worker.
+   * refuses once prod has moved. An older worker can omit it or return null.
    */
   review?: PromotionReviewBinding | null;
 }
@@ -362,7 +362,7 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
         if (sent.exportBreak === true) throw e;
         checkpoint = { ...checkpoint, exportBreak: { kind: 'server-reported', summary: refusal.summary } };
       } else if (refusal.kind === 'copy-failed') {
-        if (sent.withoutCopy === true) throw e;
+        if (sent.withoutCopy === true || !review.review) throw e;
         checkpoint = { ...checkpoint, copyFailed: { summary: refusal.summary } };
       } else {
         const flag = refusal.kind === 'permission' ? 'permissionChange' : 'migrationChange';

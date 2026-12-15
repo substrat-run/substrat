@@ -667,6 +667,7 @@ describe('a review that needs all three acknowledgements', () => {
 });
 
 describe('a safety copy that failed (K-79)', () => {
+  const binding = { base: 'v1', digest: 'a'.repeat(64) };
   const REFUSED = 'nothing was changed: the safety copy of install s1 could not be taken (reference r1). Try again, or release it without a copy';
   /** The real gate's order: the migration acknowledgement first, then the copy. */
   const copyGate = () => {
@@ -684,14 +685,14 @@ describe('a safety copy that failed (K-79)', () => {
   it('asks on its own, after the change was acknowledged, and goes on only when ticked', async () => {
     const g = copyGate();
     const d = dialog({ migrationChange: true }, { withoutCopy: true });
-    expect(await promoteWithCheckpoint({ review: async () => review(), promote: g.promote, ask: d.ask })).toBe('promoted');
+    expect(await promoteWithCheckpoint({ review: async () => review({ review: binding }), promote: g.promote, ask: d.ask })).toBe('promoted');
     expect(d.shown.map((c) => c.copyFailed ?? null)).toEqual([null, { summary: REFUSED }]);
-    expect(g.sent.slice(1)).toEqual([{ migrationChange: true }, { migrationChange: true, withoutCopy: true }]);
+    expect(g.sent.slice(1)).toEqual([{ migrationChange: true, review: binding }, { migrationChange: true, withoutCopy: true, review: binding }]);
 
     for (const answer of [null, {}, { migrationChange: true }] as const) {
       const stopped = copyGate();
       const asked = dialog({ migrationChange: true }, answer);
-      expect(await promoteWithCheckpoint({ review: async () => review(), promote: stopped.promote, ask: asked.ask })).toBe('cancelled');
+      expect(await promoteWithCheckpoint({ review: async () => review({ review: binding }), promote: stopped.promote, ask: asked.ask })).toBe('cancelled');
       expect(stopped.sent.some((a) => a?.withoutCopy)).toBe(false);
     }
   });
@@ -700,8 +701,9 @@ describe('a safety copy that failed (K-79)', () => {
     expect(honour({ permission: null, migration: null, acknowledged: {} }, { withoutCopy: true })).toEqual({});
     const sent: Array<Acks | undefined> = [];
     const d = dialog({ withoutCopy: true });
+    const first = { ...binding, base: null };
     const outcome = await promoteWithCheckpoint({
-      review: async () => review({ serving: null }),
+      review: async () => review({ serving: null, review: first }),
       promote: async (ack) => {
         sent.push(ack);
         if (!ack?.withoutCopy) throw Object.assign(new Error(REFUSED), { body: { reason: 'pre_promote_copy_failed' } });
@@ -709,7 +711,14 @@ describe('a safety copy that failed (K-79)', () => {
       ask: d.ask,
     });
     expect(outcome).toBe('promoted');
-    expect(sent).toEqual([undefined, { withoutCopy: true }]);
+    expect(sent).toEqual([{ review: first }, { withoutCopy: true, review: first }]);
+  });
+
+  it('does not waive a copy when an older worker returns no binding', async () => {
+    const g = copyGate();
+    const d = dialog({ migrationChange: true }, { withoutCopy: true });
+    await expect(promoteWithCheckpoint({ review: async () => review({ review: null }), promote: g.promote, ask: d.ask })).rejects.toThrow(REFUSED);
+    expect(g.sent.some((ack) => ack?.withoutCopy)).toBe(false);
   });
 });
 

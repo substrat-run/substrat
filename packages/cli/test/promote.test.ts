@@ -492,6 +492,13 @@ describe('substrat promote — the acknowledgement answers the review it printed
 describe('substrat promote — a safety copy that failed (K-79)', () => {
   const REFUSED = 'nothing was changed: the safety copy of install s1 could not be taken (the copy holds no tables). Try again';
 
+  it('prints a waiver bound to an empty channel on a first release', async () => {
+    const digest = 'a'.repeat(64);
+    const seen = plane({ serving: null, refusal: REFUSED, reason: 'pre_promote_copy_failed', migrations: null, review: { base: null, digest } });
+    expect(await refusalOf()).toContain(`--review -:${digest} --without-copy`);
+    expect(seen.at(-1)).toMatch(/\/migrations$/);
+  });
+
   it('prints why, and the same promote without the copy; no diff is read, since none is in question', async () => {
     const bodies: unknown[] = [];
     const seen = plane({ refusal: REFUSED, migrations: diff(), reason: 'pre_promote_copy_failed', bodies });

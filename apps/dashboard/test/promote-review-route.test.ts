@@ -221,7 +221,7 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
         incomingRegistry: null,
         migrations: null,
         exportBreaks: null,
-        review: null,
+        review: { base: null, digest: expect.stringMatching(/^[0-9a-f]{64}$/) },
       });
     });
 
@@ -343,12 +343,36 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       };
     };
 
+    it('refuses a first-release waiver after prod moves and drops the tick on reread', async () => {
+      const shown: Checkpoint[] = [];
+      const sent: Array<SentAcks | undefined> = [];
+      const outcome = await promoteWithCheckpoint({
+        review: () => review(v.v1),
+        promote: async (ack) => {
+          sent.push(ack);
+          if (sent.length === 1) throw Object.assign(new Error('copy failed'), { body: { reason: 'pre_promote_copy_failed' } });
+          await host.admin.promoteVersion(staff, SLUG, 'prod', v.v1, ack);
+        },
+        ask: async (checkpoint) => {
+          shown.push(checkpoint);
+          if (shown.length > 1) return null;
+          await promoteTo(v.v2);
+          return { withoutCopy: true };
+        },
+      });
+      expect(outcome).toBe('cancelled');
+      expect(sent[1]).toMatchObject({ withoutCopy: true, review: { base: null } });
+      expect(shown[1]).toMatchObject({ reviewMoved: true, acknowledged: {} });
+      expect(await prod()).toBe(v.v2);
+    });
+
     it('no change → no dialog, and the same request as before', async () => {
       await promoteTo(v.v1);
       const d = drive(v.v1);
       expect(await d.run()).toBe('promoted');
       expect(d.shown).toEqual([]);
       expect(sentAcks).toEqual([undefined]);
+      expect(sentReviews[0]?.base).toBe(v.v1);
     });
 
     it('permission-only → the diff, one tick, permissionChange alone; the channel moves', async () => {
