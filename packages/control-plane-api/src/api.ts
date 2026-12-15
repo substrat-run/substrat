@@ -6405,6 +6405,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const answer = await personInstallFor(
         {
           plane: as.plane,
+          versionManifest: (slug, id) => c.var.admin.versionManifest(c.get('actor'), slug, id),
           tenantSlug: (c.get('principal') as { tenantSlug: string }).tenantSlug,
           baseDomain: options.platformHostnameDomain,
           selectableModel: options.selectableModel,

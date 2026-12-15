@@ -58,6 +58,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
       manifestJson: JSON.stringify({
         version, entry: 'worker.js', compatibilityDate: '2026-06-01', doClasses: ['ScopeDO'], bindings: [], migrations: [], calls: [],
         digests: { manifest: `m-${id}`, permission: 'p', migration: 'g' },
+        envSpec: SETTINGS,
         ...manifest,
       }),
     }));
@@ -182,10 +183,10 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
   });
 
   it.each(['blocked', 'supplied issuer', 'default issuer'])('refuses %s before the directory write', async (reason) => {
-    if (reason === 'default issuer') {
-      await registerApp(TODO, { envSpec: SETTINGS.map((s) => s.key === 'OIDC_ISSUER' ? { ...s, default: 'invalid' } : s) });
-    }
-    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+    const envSpec = reason === 'default issuer'
+      ? SETTINGS.map((s) => s.key === 'OIDC_ISSUER' ? { ...s, default: 'invalid' } : s)
+      : SETTINGS;
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO, { envSpec }));
     if (reason === 'blocked') await host.admin.setVerticalInstallsBlocked(staff, TODO, true);
     const directory = vi.spyOn(TenantPlane.prototype, 'provisionScope');
     const grant = vi.spyOn(TenantPlane.prototype, 'grantEntitlement');
@@ -243,6 +244,48 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     const again = await install({ vertical: TODO, config: { GREETING: 'hello' } });
     expect(again.status).toBe(409);
     expect(((await again.json()) as { detail: string }).detail).toContain(`substrat update ${stuck}`);
+  });
+
+  it('validates sign-in and delivers settings from prod despite an unpromoted push', async () => {
+    const prod = await publish(TODO);
+    await host.admin.promoteVersion(staff, TODO, 'prod', prod);
+    const envSpec = [{ key: 'OTHER', description: 'another setting', required: true }];
+    await registerApp(TODO, { envSpec, requires: ['oidc-issuer'] });
+    await publish(TODO, { envSpec, requires: ['oidc-issuer'] });
+    expect((await install({ vertical: TODO, config: { OTHER: 'later' } })).status).toBe(400);
+    const res = await install({ vertical: TODO, config: { GREETING: 'hello' } });
+    expect(res.status).toBe(201);
+    expect(provisioned[0]?.config).toEqual({ GREETING: 'hello' });
+    expect(configured[0]?.entries).toEqual([{ key: 'GREETING', value: 'hello' }]);
+    expect((await installOf(TODO))[0]?.verticalVersionId).toBe(prod);
+  });
+
+  it('leaves the install retryable if prod changes between validation and binding', async () => {
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO));
+    const next = await publish(TODO);
+    const activate = TenantPlane.prototype.activateScope;
+    vi.spyOn(TenantPlane.prototype, 'activateScope').mockImplementationOnce(async function (this: TenantPlane, id) {
+      await activate.call(this, id);
+      await host.admin.promoteVersion(staff, TODO, 'prod', next);
+    });
+    const request = { vertical: TODO, config: { GREETING: 'hello' } };
+    const res = await install(request);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ detail: expect.stringMatching(/prod version changed/i) });
+    expect((await installOf(TODO))[0]?.verticalVersionId).toBeNull();
+    expect((await install(request)).status).toBe(201);
+    expect((await installOf(TODO))[0]?.verticalVersionId).toBe(next);
+  });
+
+  it('refuses an update without prod and leaves a directly bound version alone', async () => {
+    const version = await publish(TODO);
+    const id = await liveInstall(TODO, version);
+    const channels = vi.spyOn(TenantPlane.prototype, 'listChannels');
+    const res = await post(`/tenants/${tenant}/installs/${id}/update`, {});
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ detail: expect.stringMatching(/promote.*prod/i) });
+    expect(channels).toHaveBeenCalledWith(TODO, 'throw');
+    expect((await installOf(TODO))[0]?.verticalVersionId).toBe(version);
   });
 
   it('refuses an app with no prod version', async () => {

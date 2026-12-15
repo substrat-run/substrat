@@ -1,5 +1,8 @@
 import {
+  z,
   APP_INSTALL_CHOICE_REASON,
+  errorCodeOf,
+  moduleManifest,
   SIGN_IN_PROVIDER_SETTING,
   signInSetupOf,
   type AppInstallAnswer,
@@ -74,6 +77,7 @@ export class PersonInstallRefused extends Error {
 export interface PersonInstallDeps {
   /** The plane as the tenant, minted for the person, so every write names them. */
   plane: TenantPlane;
+  versionManifest(slug: string, versionId: string): Promise<string | null>;
   /** The workspace's slug: a bare app name is looked up as `<slug>/<name>`. */
   tenantSlug: string;
   /** The domain an install's hostname is minted under; the sequence's own default when absent. */
@@ -101,13 +105,10 @@ async function deliverSettings(plane: TenantPlane, scopeId: ScopeId, entries: Ar
   }
 }
 
-interface DeclaredSetting {
-  key: string;
-  required?: boolean;
-  secret?: boolean;
-  kind?: string;
-  default?: string;
-}
+const installDeclarations = z.object({
+  envSpec: moduleManifest.shape.envSpec,
+  requires: moduleManifest.shape.requires,
+});
 
 export async function personInstallFor(
   deps: PersonInstallDeps,
@@ -136,7 +137,15 @@ export async function personInstallFor(
   }
   const appScopeId = (home?.id as ScopeId | undefined) ?? input.appScopeId;
 
-  const spec = (app.envSpec ?? []) as DeclaredSetting[];
+  // The catalog follows the latest push, which may never be promoted.
+  const json = await deps.versionManifest(app.slug, prod.versionId);
+  let declarations;
+  try {
+    declarations = installDeclarations.parse(json && JSON.parse(json));
+  } catch {
+    throw new PersonInstallRefused('conflict', `Cannot read the settings declared by the prod version of '${app.slug}'.`);
+  }
+  const spec = declarations.envSpec ?? [];
   const config = Object.fromEntries(Object.entries(request.config ?? {}).filter(([, v]) => v.trim() !== ''));
   const undeclared = Object.keys(request.config ?? {}).filter((k) => !spec.some((s) => s.key === k));
   if (undeclared.length > 0) {
@@ -160,7 +169,7 @@ export async function personInstallFor(
       `${signIn.reason} Pass its sign-in with --config ${SIGN_IN_PROVIDER_SETTING}=oidc --config OIDC_ISSUER=<issuer>, or install it from the dashboard to choose an issuer.`,
     );
   }
-  if (signIn.state === 'not-applicable' && (app.requires ?? []).includes('oidc-issuer')) {
+  if (signIn.state === 'not-applicable' && (declarations.requires ?? []).includes('oidc-issuer')) {
     throw new PersonInstallRefused('conflict', `'${app.slug}' takes its sign-in from an issuer it is registered at: install it from the dashboard, which chooses one`);
   }
 
@@ -216,7 +225,7 @@ export async function personInstallFor(
       plane,
       {
         appScopeId,
-        requireProd: true,
+        expectedProdVersionId: prod.versionId,
         resumeBinding,
         verticalSlug: app.slug,
         name,
@@ -230,6 +239,7 @@ export async function personInstallFor(
       step,
     ));
   } catch (e) {
+    if (errorCodeOf(e) === 'conflict') throw e;
     const why = e instanceof Error ? e.message : String(e);
     const message = `the install ${appScopeId} of '${app.slug}' stopped at its ${at} step: ${why}; run the same command again to finish it`;
     throw e instanceof ControlPlaneError ? new ControlPlaneError(e.status, message, e.probe, { body: e.body, cause: e }) : new Error(message, { cause: e });

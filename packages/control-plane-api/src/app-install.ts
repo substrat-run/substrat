@@ -13,6 +13,7 @@ import {
   bareSlug,
   declarableEntitlementKey,
   parseHostname,
+  substratError,
   type BindAcknowledgement,
   type PeopleMasterBinding,
   type PrincipalId,
@@ -28,8 +29,8 @@ export * from './tenant-plane.js';
 
 /** What an install on the plane needs: the app, the names it goes by, and who owns it. */
 export interface PlaneInstallInput {
-  /** A CLI install needs a prod binding even when the channel read fails. */
-  requireProd?: boolean;
+  /** The version whose settings the CLI install validated before provisioning. */
+  expectedProdVersionId?: string;
   /** An active, unbound home already completed provisioning and activation. */
   resumeBinding?: boolean;
   /** The new install's scope id, minted by the caller. */
@@ -345,8 +346,10 @@ export async function provisionOnPlane(
     // no-op and the router serves via the static `VERTICAL_<slug>` binding. It is the
     // ONLY thing that differs between the static bring-up and dynamic dispatch, so the
     // dashboard needs NO change when WfP flips on — only the deploy mechanism does.
-    const prod = (await cp.listChannels(input.verticalSlug, input.requireProd ? 'throw' : 'empty')).find((ch) => ch.channel === 'prod');
-    if (!prod && input.requireProd) throw new Error('the prod channel has no version to bind');
+    const prod = (await cp.listChannels(input.verticalSlug, input.expectedProdVersionId ? 'throw' : 'empty')).find((ch) => ch.channel === 'prod');
+    if (input.expectedProdVersionId && prod?.versionId !== input.expectedProdVersionId) {
+      throw substratError('conflict', 'The prod version changed during installation. Rerun install to check its settings.');
+    }
     if (prod) await cp.bindScopeVersion(input.appScopeId, prod.versionId);
   });
 
@@ -531,8 +534,8 @@ export async function updateOnPlane(
 ): Promise<UpdateAppResult> {
   // The channel first, then the binding: a promote landing between the two reads then shows as a move to
   // make rather than as "already current". The binding is read strictly, since an unread one is not "none".
-  const prodVersionId = (await cp.listChannels(input.verticalSlug)).find((ch) => ch.channel === 'prod')?.versionId;
-  if (!prodVersionId) throw new Error(`app '${input.verticalSlug}' has no prod version to update to`);
+  const prodVersionId = (await cp.listChannels(input.verticalSlug, 'throw')).find((ch) => ch.channel === 'prod')?.versionId;
+  if (!prodVersionId) throw substratError('conflict', `'${input.verticalSlug}' has no version on its prod channel. Promote a version to prod before updating.`);
   const [boundVersionId, versions] = await Promise.all([
     cp.boundVersionId(input.appScopeId, { strict: true }),
     cp.listVersions(input.verticalSlug),
