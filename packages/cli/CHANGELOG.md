@@ -1,5 +1,20 @@
 # @substrat-run/cli
 
+## 0.95.0
+
+### Minor Changes
+
+- 982b7b0: Add `substrat clone` for hosted app source. People who can manage apps can clone the project branch, and the workspace audit records each issued read.
+- 2bc6243: `substrat whoami` prints each workspace's dashboard address, read from the dashboard's new team `about` route, since the dashboard addresses a team by a slug of its own. The dashboard's install page takes `?app=<slug>` and opens on that app's Configure step.
+- d3387b4: List latest and served app versions across readable workspaces with `substrat dashboard deployments --all-workspaces`.
+
+### Patch Changes
+
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/contracts@0.262.0
+
 ## 0.94.1
 
 ### Patch Changes
