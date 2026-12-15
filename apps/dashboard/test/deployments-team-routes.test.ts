@@ -716,6 +716,29 @@ describe('a plane newer than this dashboard (version skew)', () => {
     expect(effects).toEqual([`POST /verticals/${encodeURIComponent(a.vertical)}/previews`]);
   });
 
+  it('retains individual and grouped deployments during a repository outage', async () => {
+    const { a, b } = await teams();
+    builder.mockRejectedValue(new Error('offline'));
+    const repository = { state: 'unknown', kind: 'unknown' };
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(await response.json()).toMatchObject([{ slug: a.vertical, repository }]);
+    const grouped = await req('GET', '/api/workspaces/deployments');
+    expect(await grouped.json()).toEqual(expect.arrayContaining([a, b].map((t) =>
+      expect.objectContaining({ id: t.tenant, deployments: [expect.objectContaining({ slug: t.vertical, repository })] }))));
+  });
+
+  it.each(['', '?versions=2', '?versions=all'])('never joins team metadata to a scope project %s', async (query) => {
+    const { a } = await teams();
+    const slug = 'acme/scoped';
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: a.tenant, builtForScope: a.dashScope });
+    builder.mockResolvedValueOnce(Response.json([{ slug, status: { state: 'artifacts', projectId: 'draft', branch: 'main' } }]));
+    const response = await req('GET', inTeam(a, '/deployments' + query));
+    expect(await response.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slug, repository: { state: 'unknown', kind: 'unknown' } }),
+    ]));
+    expect(builder).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps listing when the older builder requires a slug', async () => {
     const { a } = await teams();
     builder.mockResolvedValueOnce(new Response('slug is required', { status: 400 }));

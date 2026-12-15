@@ -13326,7 +13326,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const projects = p.kind === 'tenant' && c.req.query('repositories') === '1' &&
         c.req.query('ownerTenant') === p.tenantId && c.req.query('visibleTo') === undefined &&
         options.sourceBuilds?.repositories
-      ? await options.sourceBuilds.repositories(p.tenantId)
+      // A repository outage must not hide healthy deployments. Directory errors still propagate.
+      ? await options.sourceBuilds.repositories(p.tenantId).catch(() => undefined)
       : undefined;
     const repositories = projects && new Map(projects.map(({ slug, status }) => [slug, status]));
     // An opt-in projection of the tenant credential's own catalog. Never take the
@@ -13367,7 +13368,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : visible.map((v) => (v.entitlements ? { ...v, entitlements: grantableOf(v, slugs) } : v));
     const result = pageSlice(rows, page, (v) => v.slug);
     if (!repositories || p.kind !== 'tenant') return c.json(result);
-    const entries = result.entries.map((row) => row.ownerTenant === p.tenantId
+    const entries = result.entries.map((row) => row.ownerTenant === p.tenantId && !row.builtForScope
       ? { ...row, repository: repositories.get(row.slug) ?? { state: 'none' } }
       : row);
     return c.json({ ...result, entries });

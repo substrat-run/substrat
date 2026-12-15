@@ -276,7 +276,7 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       return index.data;
     },
     async repositories(tenantId) {
-      const response = await request(tenantId, 'project-repository?list=1');
+      const response = await request(tenantId, 'project-repository?list=1', { signal: AbortSignal.timeout(5000) });
       // A builder predating the projection requires a single slug on this route.
       if (response.status === 400) return undefined;
       if (!response.ok) throw new ControlPlaneError(502, 'The builder could not list project repositories.');

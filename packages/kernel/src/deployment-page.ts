@@ -47,7 +47,7 @@ export async function deploymentPage(
 ): Promise<DeploymentPage | null> {
   const size = Math.min(50, limit);
   const apps = db.all(
-    `SELECT slug, name, source, listed, serving_version_id FROM verticals
+    `SELECT slug, name, source, listed, serving_version_id, built_for_scope FROM verticals
       WHERE owner_tenant = ? AND slug > ? ORDER BY slug LIMIT ?`,
     ownerTenant, cursor, size + 1,
   );
@@ -99,7 +99,7 @@ export async function deploymentPage(
       });
     }
     const row: DeploymentSnapshot = {
-      ...(repositories && { repository: repositories.get(slug) ?? { state: 'none' } }),
+      ...(repositories && !app.built_for_scope && { repository: repositories.get(slug) ?? { state: 'none' } }),
       slug, ownerTenant, name: String(app.name), source: String(app.source), listed: !!app.listed,
       ...summary, channels, versions,
     };
