@@ -21,7 +21,7 @@ export async function requestClone(login: { dashboardUrl: string; bearerToken: s
 }
 
 /** Use no ambient configuration, templates, trace files, credential helpers or filter drivers. */
-function cloneBranch(dir: string, branch: string, remote: string, authorization: string): string {
+function cloneBranch(dir: string, branch: string, remote: string, authorization: string): string | null {
   const env = {
     PATH: process.env.PATH,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1',
@@ -38,8 +38,12 @@ function cloneBranch(dir: string, branch: string, remote: string, authorization:
     GIT_CONFIG_KEY_2: 'http.followRedirects', GIT_CONFIG_VALUE_2: 'false',
     GIT_CONFIG_KEY_3: 'http.extraHeader', GIT_CONFIG_VALUE_3: `Authorization: ${authorization}`,
   });
-  git(['-C', dir, 'reset', '--hard', 'HEAD']);
-  return git(['-C', dir, 'rev-parse', 'HEAD']);
+  try {
+    git(['-C', dir, 'reset', '--hard', 'HEAD']);
+    return git(['-C', dir, 'rev-parse', 'HEAD']);
+  } catch {
+    return null;
+  }
 }
 
 export async function cloneProject(
@@ -82,6 +86,10 @@ export async function cloneProject(
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.artifacts.cloudflare.net') ||
         url.username || url.password || url.search || url.hash || access.remote.includes(access.authorization.slice(7))) throw new Error();
     const revision = cloneBranch(dir, status.branch, access.remote, access.authorization);
+    if (!revision) return {
+      error: `Git fetched the source but could not finish checkout in ${dir}. Inspect the partial clone before retrying in an empty directory.`,
+      repository,
+    };
     if (/^[0-9a-f]{40}$/.test(revision)) return { slug: data.slug, dir, repository, revision };
   } catch {
     // Neither Git diagnostics nor the response body are safe to print.

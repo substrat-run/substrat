@@ -19,7 +19,7 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 // Interpose only to redirect the provider URL to a local fixture. Git still writes the entire clone.
-function run(status: object, fail = false, extra: string[] = []) {
+function run(status: object, fail: boolean | 'checkout' = false, extra: string[] = []) {
   const result = spawnSync(process.execPath, ['--input-type=module'], {
     cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root },
     input: `
@@ -34,7 +34,8 @@ function run(status: object, fail = false, extra: string[] = []) {
         appendFileSync('calls', JSON.stringify({ args, header: env.GIT_CONFIG_VALUE_3 === 'Authorization: Bearer ${token}',
           prompt: env.GIT_TERMINAL_PROMPT, helper: env.GIT_CONFIG_VALUE_0 }) + '\\n');
         const out = original(file, args.map(a => a === '${remote}' ? './source' : a), options);
-        if (${fail} && args[0] === 'clone') throw new Error(env.GIT_CONFIG_VALUE_3);
+        if (${fail === 'checkout'} && args.includes('reset')) throw new Error('checkout failed');
+        if (${fail === true} && args[0] === 'clone') throw new Error(env.GIT_CONFIG_VALUE_3);
         return out;
       };
       syncBuiltinESMExports();
@@ -52,7 +53,7 @@ function run(status: object, fail = false, extra: string[] = []) {
   return { code: result.status, json };
 }
 
-it.each([false, true])('keeps credentials out of Git metadata and output (failure=%s)', (fail) => {
+it.each([false, true, 'checkout'] as const)('keeps credentials out of Git metadata and output (failure=%s)', (fail) => {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'main', 'source');
   git('-C', 'source', 'checkout', '-qb', 'published');
@@ -66,7 +67,10 @@ it.each([false, true])('keeps credentials out of Git metadata and output (failur
   const { code, json } = run({ state: 'artifacts', branch: 'published', projectId: 'one' }, fail);
   const dir = join(root, 'todo');
   expect(code).toBe(fail ? 1 : 0);
-  if (fail) expect(json.error).toContain('Could not clone');
+  if (fail === 'checkout') {
+    expect(json.error).toContain(dir);
+    expect(json.error).toContain('partial clone');
+  } else if (fail) expect(json.error).toContain('Could not clone');
   else {
     expect(json).toEqual({ slug: 'acme/todo', dir, repository: { kind: 'artifacts', branch: 'published' }, revision });
     expect(readFileSync(join(dir, 'file'), 'utf8')).toBe('tip');
