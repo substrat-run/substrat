@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { moduleId, permissionKey, verticalSlug } from './ids.js';
 import { eventType } from './events.js';
 import { uploadLinkPolicy } from './attachments.js';
-import { offerSpec, peerSpec } from './peer.js';
+import { offerSpec, peerSpec, useSpec } from './peer.js';
 import { parseContractName } from './app-contracts.js';
 import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
 import { connectionLandingSpec } from './connection-landing.js';
@@ -762,6 +762,13 @@ export const moduleManifest = z.object({
   //
   // Optional: additive-only surface (D-28) — every earlier manifest still parses.
   offers: z.array(offerSpec).optional(),
+  // USES (D-89 Q3): the contracts this module's app uses, each with whom a call through it is made as
+  // and whether a person's data reaches the app through it, derived from the model by `usesDeclaredBy`.
+  // PERMISSIONS.md renders every one, so acting as the person, or receiving personal data, is part of
+  // the reviewed permission diff. See `useSpec`.
+  //
+  // Optional: additive-only surface (D-28) — every earlier manifest still parses.
+  uses: z.array(useSpec).optional(),
   // DELEGATIONS (#3161): other apps of the same tenant that may act for a PERSON here — a master
   // calling its plugin as the signed-in person, with that person's token exchanged at the issuer
   // — each with the keys of this vertical it may act with. Where `peers` seats keys for the app
@@ -1004,6 +1011,21 @@ export const moduleManifest = z.object({
           "`delivery: { key: 'entity' }` on each in `events.emits` (`deliveryDeclaredBy`), so one entity's events are sent in order",
       });
     }
+  }
+  // D-89 Q3: one entry per contract, spelled canonically, as an offer's.
+  const used = new Set<string>();
+  for (const [i, u] of (m.uses ?? []).entries()) {
+    if (parseContractName(u.contract)?.canonical !== u.contract) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['uses', i, 'contract'],
+        message: `module '${m.id}' uses '${u.contract}', which is not a contract name in its canonical @<owner>/<name>@<major> spelling`,
+      });
+    }
+    if (used.has(u.contract)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['uses', i, 'contract'], message: `module '${m.id}' uses ${u.contract} more than once — declare it once` });
+    }
+    used.add(u.contract);
   }
   // #3161: one entry per actor, for the reason `peers` has one per vertical: two would be read
   // as their union, and a reviewer reading the second would not see the first.

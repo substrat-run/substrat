@@ -1453,6 +1453,9 @@ export {
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
   jobSystemKeysOf,
+  assertProcessReplay,
+  processDelegationOf,
+  startedUnderOf,
 } from './job-start.js';
 // D-85, K-70: a pass record's way to the usage ledger — closed, lost at a takeover or when an erasure or a copy
 // settles its run, egress counted — announced as job.pass-ended.
@@ -1469,6 +1472,7 @@ export type {
   JobStartInput,
   JobStarted,
   JobVerbs,
+  ProcessDelegation,
 } from './job-start.js';
 export {
   ENTITY_HELD,
