@@ -21197,6 +21197,11 @@
                                 "type": "string",
                                 "format": "starts_with",
                                 "pattern": "^executor:.*"
+                              },
+                              {
+                                "type": "string",
+                                "format": "starts_with",
+                                "pattern": "^use:.*"
                               }
                             ]
                           },
@@ -36026,6 +36031,11 @@
                       "type": "string",
                       "format": "starts_with",
                       "pattern": "^executor:.*"
+                    },
+                    {
+                      "type": "string",
+                      "format": "starts_with",
+                      "pattern": "^use:.*"
                     }
                   ]
                 },

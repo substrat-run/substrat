@@ -341,6 +341,7 @@ export const boardImportMod: ModuleRegistration = {
       'item-added': async (ctx, event) => {
         assertAllowed(await ctx.check(key('association:sync')));
         const item = z.object({ id: z.string(), name: z.string() }).parse(event.payload);
+        if (item.name === 'broken use') throw new Error('board refused the contract event');
         ctx.sql.exec(
           `INSERT INTO board_associations (crm_id, name, updated_at, updated_by) VALUES (?, ?, ?, ?)`,
           [item.id, item.name, ctx.now(), String(ctx.principal)],
@@ -1014,14 +1015,20 @@ export function verticalEventsContractSuite(
         stamped('crm.customer-touched', 'Alpha'),
         stamped('crm.customer-created', 'poison Beta'),
         stamped('crm.customer-created', 'Gamma', 2),
+        stamped('crm.customer-touched', 'broken use'),
       ];
-      const next = events[2]!.id;
+      const next = events[3]!.id;
       const batch = { source: { vertical: CRM_VERTICAL, scopeId: p }, after: null, next, events, withheld: [] };
-      expect(await fx.consumer.deliverToPeer(t, c, batch)).toMatchObject({ delivered: 4, deadLettered: 2, duplicates: 0, cursor: next });
-      expect(await fx.consumer.deliverToPeer(t, c, { ...batch, after: next })).toMatchObject({ delivered: 0, deadLettered: 0, duplicates: 3 });
+      expect(await fx.consumer.deliverToPeer(t, c, batch)).toMatchObject({ delivered: 5, deadLettered: 3, duplicates: 0, cursor: next });
+      expect(await fx.consumer.deliverToPeer(t, c, { ...batch, after: next })).toMatchObject({ delivered: 0, deadLettered: 0, duplicates: 4 });
+      const letters = await fx.consumer.admin.deadLetters(staff, t, c, {});
+      expect(letters.entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ eventId: events[1]!.id, consumer: '@test/board-import' }),
+        expect.objectContaining({ eventId: next, consumer: `use:${JSON.stringify(['@test/board-import', ITEMS_CONTRACT, 'item-added'])}` }),
+      ]));
       const view = await board(t, c);
       expect(view.associations).toHaveLength(3);
-      expect(view.outbox.filter((o) => o.type === 'board.association-linked')).toHaveLength(1);
+      expect(view.outbox.filter((o) => o.type === 'board.association-linked')).toHaveLength(2);
     });
 
     it('an event stamped as a member of a contract this app uses runs that use as this app, from an app it names nowhere (D-89)', async () => {

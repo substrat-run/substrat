@@ -112,6 +112,8 @@ describe("the team routes, read with the CLI's sign-in", () => {
   const app1 = scopeId.parse(ulid());
   let planeCalls: string[];
   let whoamiCalls: string[];
+  let login: string;
+  let legacy: boolean;
   let background: Promise<unknown>[];
   let env: Record<string, unknown>;
   /** A fresh token per test: the dashboard remembers a token's login for the whole isolate. */
@@ -124,6 +126,8 @@ describe("the team routes, read with the CLI's sign-in", () => {
     for (const m of MODULES) host.registerModule(m);
     planeCalls = [];
     whoamiCalls = [];
+    login = 'sub-owner';
+    legacy = false;
     background = [];
     token = `cli-${ulid()}`;
 
@@ -147,7 +151,9 @@ describe("the team routes, read with the CLI's sign-in", () => {
           if (u.pathname === '/api/auth/whoami') {
             const asked = bearerToken(new Headers(init?.headers).get('authorization')) ?? '';
             whoamiCalls.push(asked);
-            return Response.json({ user: asked === token ? { id: 'sub-owner' } : null, tenants: [] });
+            if (u.search !== '?identityOnly=1') return new Response(null, { status: 400 });
+            const user = asked === token ? { id: login } : null;
+            return Response.json(legacy ? { user, tenants: [{ id: stranger, slug: 'stranger', name: 'Stranger' }] } : { user });
           }
           const path = u.pathname.replace(/^\/api/, '') + u.search;
           planeCalls.push(`${init?.method ?? 'GET'} ${path}`);
@@ -178,6 +184,23 @@ describe("the team routes, read with the CLI's sign-in", () => {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'New' }),
     })).status).toBe(401);
     expect(whoamiCalls).toEqual([token]);
+  });
+
+  it.each([false, true])('a login without membership sees nothing (legacy plane: %s)', async (oldPlane) => {
+    login = 'sub-nobody';
+    legacy = oldPlane;
+    const headers = bearer(token);
+    const res = await call('/api/workspaces/deployments', { headers });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([]);
+    expect((await call(`/api/teams/${stranger}/apps`, { headers })).status).toBe(401);
+    expect(planeCalls).toEqual([]);
+  });
+
+  it('ignores the tenant list returned by an older plane', async () => {
+    legacy = true;
+    const res = await call('/api/workspaces/deployments', { headers: bearer(token) });
+    expect(await res.json()).toEqual([{ id: tenant, slug: 'first', name: 'first', deployments: [] }]);
   });
 
   it("answers a read as the person the token signs in, through the team's own resolution", async () => {
