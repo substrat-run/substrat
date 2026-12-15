@@ -69,6 +69,8 @@ import {
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
   foldDependencies,
+  foldProtocolContracts,
+  PLATFORM_PROTOCOL_CONTRACTS,
   type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
@@ -1770,6 +1772,10 @@ export interface PushOptions {
   entitlements?: readonly unknown[];
   provides?: readonly unknown[];
   requires?: readonly unknown[];
+  /** The platform protocol contracts the app offers and uses (D-89, row 14 step 4), from package.json
+   *  `substrat.offers`/`substrat.uses`: folded into `provides`/`requires` ({@link checkedProtocolContracts}). */
+  offers?: unknown;
+  uses?: unknown;
   /** Declared provisioner intent (#455), from package.json `substrat.provisions`: the target
    *  verticals this manager provisions tenants of. A request the console reviews — the
    *  tenant-provisioner capability itself stays a staff-flipped registry flag. */
@@ -2222,6 +2228,34 @@ export function oldDependencySpellings(
   );
 }
 
+/**
+ * The app's platform protocol contracts (D-89, row 14 step 4), `substrat.offers`/`substrat.uses`,
+ * folded into the capabilities that run today, `provides` and `requires`, by contracts'
+ * `foldProtocolContracts`. Refused before anything is uploaded; a capability still written the old
+ * way is warned about, naming the contract that replaces it. Both push paths run it.
+ */
+export function checkedProtocolContracts(
+  opts: Pick<PushOptions, 'offers' | 'uses' | 'provides' | 'requires'>,
+  warn: (message: string) => void = console.warn,
+): { provides: readonly unknown[] | undefined; requires: readonly unknown[] | undefined } {
+  const folded = foldProtocolContracts(opts);
+  if (folded.problems.length > 0) {
+    throw new Error(`package.json \`substrat.offers\`/\`substrat.uses\` cannot be carried:\n${folded.problems.map((p) => `  - ${p}`).join('\n')}`);
+  }
+  const contractOf = (capability: string) =>
+    Object.entries(PLATFORM_PROTOCOL_CONTRACTS).find(([, p]) => p.capability === capability)?.[0] ?? capability;
+  for (const [field, old] of [['offers', 'provides'], ['uses', 'requires']] as const) {
+    const replaceable = folded.replaceable[field];
+    if (replaceable.length === 0) continue;
+    warn(
+      `package.json \`substrat.${old}\` names ${replaceable.map((c) => `'${c}'`).join(', ')}, which a platform contract replaces (D-89). ` +
+        `It keeps working; a release announced at least 90 days ahead will refuse it.\n` +
+        `  Write instead: "${field}": ${JSON.stringify(replaceable.map(contractOf))}, and drop ${replaceable.map((c) => `'${c}'`).join(', ')} from \`substrat.${old}\`.`,
+    );
+  }
+  return { provides: folded.provides as readonly unknown[] | undefined, requires: folded.requires as readonly unknown[] | undefined };
+}
+
 export async function push(opts: PushOptions): Promise<PushedRelease> {
   // The build runs on the platform, which judges the manifest by its own registry (#2813). Judge
   // the declared scope stores by that registry first, here, so a refusal costs no upload; a tree
@@ -2234,6 +2268,7 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // K-63 and target §3: the platform builds the release, so the dependencies and the people
   // declaration they fold into are judged here, before upload.
   checkedDependencies(opts);
+  checkedProtocolContracts(opts);
   // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
   // says it uploads the facet with its loader.
   assertNoSupervisedBroker(opts.dir);
@@ -2420,6 +2455,7 @@ export async function buildRelease(
   }
   const declared = checkedDependencies(opts);
   const declaredPeople = declared.people;
+  const capabilities = checkedProtocolContracts(opts);
   const parseManifest = (input: unknown) => {
     try {
       return deployManifest.parse(input);
@@ -2477,8 +2513,8 @@ export async function buildRelease(
     // installs without a hardcoded catalog entry. Metadata, not code; not in any digest.
     ...(opts.ownerGrants ? { ownerGrants: opts.ownerGrants } : {}),
     ...(opts.entitlements ? { entitlements: opts.entitlements } : {}),
-    ...(opts.provides ? { provides: opts.provides } : {}),
-    ...(opts.requires ? { requires: opts.requires } : {}),
+    ...(capabilities.provides ? { provides: capabilities.provides } : {}),
+    ...(capabilities.requires ? { requires: capabilities.requires } : {}),
     ...(opts.provisions ? { provisions: opts.provisions } : {}),
     ...(opts.sendsEmail ? { sendsEmail: true } : {}),
     ...(opts.lifecycle !== undefined ? { lifecycle: opts.lifecycle } : {}),
@@ -2856,6 +2892,9 @@ export interface VerticalMeta {
   entitlements: readonly unknown[] | undefined;
   provides: readonly unknown[] | undefined;
   requires: readonly unknown[] | undefined;
+  /** package.json `substrat.offers`/`substrat.uses` (D-89): platform protocol contracts, as written. */
+  offers: unknown;
+  uses: unknown;
   /** Declared provisioner intent (#455), from package.json `substrat.provisions`. */
   provisions: readonly unknown[] | undefined;
   /** Declared email-sender intent (#303), from package.json `substrat.sendsEmail`. */
@@ -2896,7 +2935,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   let pkg: {
     name?: string;
     version?: string;
-    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
+    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; offers?: unknown; uses?: unknown; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
   } = {};
   try {
     pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as typeof pkg;
@@ -2918,6 +2957,8 @@ export function readVerticalMeta(dir: string): VerticalMeta {
     entitlements: s?.entitlements,
     provides: s?.provides,
     requires: s?.requires,
+    offers: s?.offers,
+    uses: s?.uses,
     provisions: s?.provisions,
     sendsEmail: s?.sendsEmail,
     lifecycle: s?.lifecycle,

@@ -42,6 +42,12 @@ and child scopes under a parent (`getChildScope`, see
 [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes)) — surfaces
 the rest of these docs introduce where they belong.
 
+A queued peer write can start a process on a person's behalf if that person has the
+start permission without the roles carried by the call. The run records the calling app
+and the limits of its delegation. Each step runs as the person within those limits and
+checks that the peer is still enabled. A direct start by the same person cannot join
+that delegated run.
+
 `getSystemScope(moduleId, tenantId, scopeId)` is the mirror of `getConnectorScope`: a door
 for a non-human caller. Where a connection's stub stamps `{ connection }` on its events, a
 system stub stamps `{ system: moduleId }` and checks against `system:<moduleId>` grants — so
