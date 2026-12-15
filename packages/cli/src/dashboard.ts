@@ -58,6 +58,7 @@ export async function readDashboard(opts: {
   bearerToken: string;
   teamId: string;
   path: string;
+  signal?: AbortSignal;
   fetch?: Fetch;
 }): Promise<unknown> {
   const route = teamRoute(opts.teamId, opts.path);
@@ -70,7 +71,7 @@ export async function readDashboard(opts: {
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
   });
   const url = dashboard.urlFor(route);
-  const res = await dashboard.request(route, { method: 'GET' });
+  const res = await dashboard.request(route, { method: 'GET', ...(opts.signal ? { signal: opts.signal } : {}) });
   const body = await res.text();
   if (!res.ok) {
     const hint =
@@ -108,7 +109,7 @@ export async function dashboardTeams(opts: {
   const origin = opts.dashboardUrl.replace(/\/+$/, '');
   const read = async (teamId: string): Promise<[string, string | null]> => {
     try {
-      const team = (await readDashboard({ ...opts, teamId, path: 'about' })) as { slug?: unknown };
+      const team = (await readDashboard({ ...opts, teamId, path: 'about', signal: AbortSignal.timeout(3000) })) as { slug?: unknown };
       return [teamId, typeof team?.slug === 'string' && team.slug ? `${origin}/${encodeURIComponent(team.slug)}` : null];
     } catch {
       return [teamId, null];

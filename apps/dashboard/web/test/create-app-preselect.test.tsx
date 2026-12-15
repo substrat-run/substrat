@@ -44,3 +44,15 @@ it('names an entry by its exact slug, else by the team’s own prefixed one, and
   expect(preselectedIn(catalog, 'draft')).toBeUndefined();
   expect(preselectedIn(catalog, 'missing')).toBeUndefined();
 });
+
+it('seeds only newly added fields when the catalog refreshes on Configure', async () => {
+  const catalog = (fields: Record<string, string>) => requestOk([{
+    ...entry('board'),
+    envSpec: Object.entries(fields).map(([key, value]) => ({ key, label: key, required: true, secret: false, default: value })),
+  } as CatalogEntry]);
+  const value = (label: string) => container.querySelector<HTMLInputElement>(`wa-input[label="${label}"]`)?.value;
+  await render(catalog({ FIRST: 'original' }), 'board');
+  await render(catalog({ FIRST: 'changed', SECOND: 'new' }), 'board');
+  expect(value('FIRST')).toBe('original');
+  expect(value('SECOND')).toBe('new');
+});

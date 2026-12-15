@@ -278,9 +278,13 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   // declared default; secrets always start blank.
   // A model setting (#1054) starts blank instead: its declared default is preselected only once the
   // catalog says it is listed, since the install refuses a model the catalog does not price.
-  const [config, setConfig] = useState<Record<string, string>>(() =>
-    Object.fromEntries(source.envSpec.map((s) => [s.key, s.secret || s.kind === 'model' ? '' : s.default ?? ''])),
-  );
+  const [config, setConfig] = useState<Record<string, string>>(() => initialConfig(source.envSpec));
+  useEffect(() => {
+    // A catalog refresh can add fields. Keep even an explicitly cleared value.
+    setConfig((current) => source.envSpec.every((s) => Object.hasOwn(current, s.key))
+      ? current
+      : { ...initialConfig(source.envSpec), ...current });
+  }, [source.envSpec]);
   const declaresModel = source.envSpec.some((s) => s.kind === 'model');
   const [modelCatalog, setModelCatalog] = useState<ModelCatalogOption[]>([]);
   const [modelCatalogError, setModelCatalogError] = useState<string>();
@@ -533,4 +537,8 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
       </div>
     </Page>
   );
+}
+
+function initialConfig(fields: EnvVarSpec[]): Record<string, string> {
+  return Object.fromEntries(fields.map((s) => [s.key, s.secret || s.kind === 'model' ? '' : s.default ?? '']));
 }
