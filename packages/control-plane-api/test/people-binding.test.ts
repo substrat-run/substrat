@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -174,6 +174,26 @@ describe('the install binding a dependent to its master (K-63)', () => {
     // Todo calls Notes, and takes its people from nobody.
     expect((await pick(master, 'notes', dependent)).status).toBe(200);
     expect((await host.admin.peerBinding(staff, t, master, 'notes'))?.people).toBeUndefined();
+  });
+
+  it('keeps an explicit pick made after the install planned an initial binding', async () => {
+    const { t, headers } = await newTenant();
+    await todo(t);
+    const name = `people-${t.toLowerCase()}/todo`;
+    await host.admin.registerVertical(staff, { slug: name, name, source: 'cli' });
+    const pinned = await install(t, name, { calls: ['notes'] });
+    const dependent = await notes(t);
+    const write = host.admin.setPeerBinding.bind(host.admin);
+    const race = vi.spyOn(host.admin, 'setPeerBinding').mockImplementationOnce(async (...args) => {
+      await write(staff, t, dependent, name, pinned, undefined, { people: true });
+      return write(...args);
+    });
+    try {
+      expect((await bind(t, dependent, headers)).status).toBe(409);
+      expect(await host.admin.peerBindings(staff, t, dependent)).toMatchObject([{ vertical: name, targetScopeId: pinned, people: true }]);
+    } finally {
+      race.mockRestore();
+    }
   });
 
   it('keeps the explicit master under either registered name and never falls back from an archived pick', async () => {

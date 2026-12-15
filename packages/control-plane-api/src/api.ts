@@ -19811,7 +19811,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ('refused' in plan) return refuse(c, 'conflict', plan.refused);
     const { master, app, targetScopeId } = plan.bind;
     const name = await bindingNameOf(c, scope, app, { asked: master });
-    const done = await auditedPeerBinding(c, tenantId, scopeId, name, targetScopeId, undefined, { people: true });
+    const done = await auditedPeerBinding(c, tenantId, scopeId, name, targetScopeId, undefined, { keepHeld: true, people: true });
     return auditedAnswer(c, done, 'the people binding', (result, audit) =>
       c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
   });
