@@ -1,5 +1,12 @@
 # @substrat-run/cli
 
+## 0.94.1
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
 ## 0.94.0
 
 ### Minor Changes

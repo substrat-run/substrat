@@ -1,5 +1,12 @@
 # @substrat-run/dev-issuer
 
+## 0.15.5
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
 ## 0.15.4
 
 ### Patch Changes

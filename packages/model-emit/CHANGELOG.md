@@ -1,5 +1,12 @@
 # @substrat-run/model-emit
 
+## 0.30.3
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+
 ## 0.30.2
 
 ### Patch Changes
