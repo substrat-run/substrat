@@ -524,11 +524,18 @@ export class BuilderAgent extends DurableObject<Env> {
 	async #prepareWorkspace(entry: ProjectEntry, chat: ChatEntry): Promise<number> {
 		const deadline = Date.now() + BUILD_COMMAND_TIMEOUT_MS;
 		const access = await beforeDeadline(deadline, () => this.#access(entry, 'read', this.#tenant));
-		const sb = sandboxLike(this.#sandboxPair(entry).raw, deadline);
+		const { raw } = this.#sandboxPair(entry);
+		const sb = {
+			...sandboxLike(raw, deadline),
+			// A fetch can exhaust the preparation budget. Always give its
+			// credential cleanup a separate, short command budget.
+			removeCredential: async (file: string) => {
+				await checkedExec(sandboxLike(raw, Date.now() + 5000), `rm -f ${shellQuote(file)}`);
+			},
+		};
 		const root = this.#repoRoot(entry);
 		const key = `preparing:${entry.id}`;
 		const rebuild = await this.ctx.storage.get(key);
-		await this.ctx.storage.put(key, true);
 		if (rebuild) {
 			// A crash can leave any branch or a half-written tree. Never park
 			// that tree over a good snapshot or trust its index on retry.
@@ -540,7 +547,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (left && !(await this.#saveSnapshot(sb, entry, left, 'work'))) {
 				throw new SourceBuildError('Could not save the current chat before switching branches.');
 			}
-		});
+		}, () => this.ctx.storage.put(key, true));
 		const head = await sb.exec('git rev-parse --verify HEAD', { cwd: root });
 		const at = head.exitCode === 0 ? head.stdout.trim() : null;
 		if (at && (chat.revision !== at || (fromBase && chat.startRevision !== at))) {

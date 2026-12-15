@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { BUILD_COMMAND_TIMEOUT_MS } from '../src/build-queue.js';
 import { BuilderAgent } from '../src/agent.js';
 
 const fixture = vi.hoisted(() => ({ sandbox: {} as unknown, next: vi.fn() }));
@@ -25,6 +26,8 @@ const scenarios = [
 ];
 const cases = scenarios.flatMap(({ name, stages }) => stages.flatMap(stage =>
 	['deny', 'crash'].map(failure => ({ name, stage, failure }))));
+cases.push({ name: 'dirty switch', stage: 'rejected park', failure: 'crash' });
+cases.push({ name: 'existing chat', stage: 'timeout', failure: 'crash' });
 cases.push(...['before', 'after'].map(stage => ({ name: 'dirty switch', stage, failure: 'deny' })));
 
 it.each(cases)('$failure during $stage of $name preserves both chats on retry', async ({ name, stage, failure }) => {
@@ -77,6 +80,7 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 	const storage = {
 		get: async (key: string) => structuredClone(kept.get(key)),
 		put: async (key: string, value: unknown) => {
+			if (key === 'snapshot:a') await interrupt('rejected park');
 			kept.set(key, structuredClone(value));
 			if (key === 'snapshot:a') await interrupt('park');
 		},
@@ -88,6 +92,10 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 		exec: async (command: string, options: { cwd?: string }) => {
 			if (/\b(commit|push|install|generate)\b/.test(command)) writes.push(command);
 			const cmd = local(command).replace('https://fixture.artifacts.cloudflare.net/repo', remote);
+			if (command.includes("'clone'") && stage === 'timeout' && !failed) {
+				vi.setSystemTime(Date.now() + BUILD_COMMAND_TIMEOUT_MS + 1);
+				await interrupt('timeout');
+			}
 			const result = spawnSync('/bin/sh', ['-c', cmd], { cwd: options.cwd ? local(options.cwd) : dir, encoding: 'utf8' });
 			if (command.startsWith('rm -rf --')) rebuilds++;
 			for (const [part, point] of [
@@ -126,8 +134,14 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 	expect(failed).toBe(true);
 	expect(fixture.next).not.toHaveBeenCalled();
 	expect(writes).toEqual([]);
-	expect(kept.has('preparing:p')).toBe(failure === 'crash');
-	if (failure === 'crash') {
+	const rebuild = failure === 'crash' && !stage.includes('park');
+	expect(kept.has('preparing:p')).toBe(rebuild);
+	expect(readdirSync(dir).filter(f => f.startsWith('git-'))).toEqual([]);
+	if (stage === 'rejected park') {
+		expect(readFileSync(join(root, 'a'), 'utf8')).toBe('saved');
+		expect(kept.get('snapshot:a')).toContain('older');
+	}
+	if (rebuild) {
 		mkdirSync(root, { recursive: true });
 		writeFileSync(join(root, 'partial'), 'must never be parked');
 	}
@@ -146,5 +160,5 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 			expect(readFileSync(join(root, id), 'utf8')).toBe('saved');
 		}
 	}
-	expect(rebuilds).toBe(failure === 'crash' ? 1 : 0);
+	expect(rebuilds).toBe(rebuild ? 1 : 0);
 }, 30_000);
