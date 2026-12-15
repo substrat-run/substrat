@@ -16,12 +16,13 @@
  */
 import { diffRegistries, hasRegistryChange, isPrereleaseVersion, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
 import type { ExportBreaks, PromoteReviewBinding } from '@substrat-run/control-plane-client';
-import { exportBreakLines, formatMigrationDiff, formatRegistryDiff, idOf, reviewToken } from './promote.js';
+import { exportBreakLines, formatMigrationDiff, formatRegistryDiff, idOf, reviewToken, type PromotionWaiting } from './promote.js';
 import { planeFor, viaPlane, walkAll } from './plane.js';
 import { readRefused } from './problem.js';
 
 /** The acknowledgements a promote can need, as the flags that give them. */
-export type AckFlag = '--ack-permissions' | '--ack-migrations' | '--ack-export-break';
+const ACK_FLAGS = ['--ack-permissions', '--ack-migrations', '--ack-export-break', '--ack-entitlement-change', '--without-copy'] as const;
+export type AckFlag = (typeof ACK_FLAGS)[number];
 
 export interface PromoteReview {
   slug: string;
@@ -131,6 +132,14 @@ export async function readPromoteReview(opts: {
   return { ...partial, needs, command: commandFor(partial, needs) };
 }
 
+// The gate can see a digest change the stored diffs do not show, or a stranded
+// install after the channel moved. Keep those decisions in the command and the review.
+export function refusedReview(review: PromoteReview, refusal: PromotionWaiting): PromoteReview {
+  const needs = ACK_FLAGS.filter((flag) => review.needs.includes(flag) || refusal.needs.includes(flag));
+  const exportBreaks = refusal.exportBreaks ?? review.exportBreaks;
+  return { ...review, needs, exportBreaks, command: commandFor(review, needs) };
+}
+
 /** The promote a person runs once they have read the review: its flags and, with any, its token. */
 function commandFor(r: { slug: string; incoming: { versionId: string }; review: string | null }, needs: readonly AckFlag[]): string {
   const token = needs.length > 0 && r.review !== null ? ` --review ${r.review}` : '';
@@ -140,6 +149,14 @@ function commandFor(r: { slug: string; incoming: { versionId: string }; review: 
 /** The review as a terminal prints it — the same sections a refused promote prints. */
 export function formatPromoteReview(r: PromoteReview): string[] {
   const label = (v: { versionId: string; version: string | null }) => `${idOf(v.versionId)}${v.version ? ` (${v.version})` : ''}`;
+  if (r.needs.length && (!r.serving || r.serving.versionId === r.incoming.versionId)) {
+    return [
+      r.serving ? `${r.channel} already serves ${label(r.incoming)}. The promotion still needs acknowledgement.`
+        : `Promoting ${label(r.incoming)} needs acknowledgement.`,
+      ...(r.exportBreaks ? exportBreakLines(r.exportBreaks) : []),
+      '', r.command,
+    ];
+  }
   if (r.serving === null) {
     return [`${r.channel} serves nothing yet; promoting ${label(r.incoming)} is a first promotion and asks for no acknowledgement.`, '', r.command];
   }
@@ -152,10 +169,10 @@ export function formatPromoteReview(r: PromoteReview): string[] {
     'permission changes:',
     ...(r.servingRegistry === null || r.incomingRegistry === null
       ? [`  cannot compare: ${r.servingRegistry === null ? 'the serving' : 'the incoming'} version carries no permission registry`]
-      : formatRegistryDiff(r.servingRegistry, r.incomingRegistry, false).map((l) => `  ${l}`)),
+      : formatRegistryDiff(r.servingRegistry, r.incomingRegistry, r.needs.includes('--ack-permissions')).map((l) => `  ${l}`)),
     '',
     'migration changes:',
-    ...formatMigrationDiff(r.migrations, false, r.incomingRegistry?.scopeTypes).map((l) => `  ${l}`),
+    ...formatMigrationDiff(r.migrations, r.migrations?.total === 0 && r.needs.includes('--ack-migrations'), r.incomingRegistry?.scopeTypes).map((l) => `  ${l}`),
   ];
   if (r.exportBreaks) {
     lines.push('', 'apps this promotion breaks (an export they import, dropped or re-versioned):', ...exportBreakLines(r.exportBreaks));

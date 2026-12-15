@@ -26,14 +26,18 @@ function run(mode: string, exit: number) {
           if (path.endsWith('/promote')) {
             if (mode === 'lost') throw new Error('connection lost');
             if (mode === 'denied') return Response.json({detail:'forbidden'}, {status:403});
+            if (mode === 'stranded') return Response.json({detail:'install not moved', exportBreaks:{affected:[
+              {scopeId:'s1', vertical:'todo', type:'ticket.opened', schemaVersion:1, incoming:null},
+            ]}}, {status:409});
+            if (mode === 'digest') return Response.json({detail:'promotion changes migrations — acknowledge it explicitly to promote'}, {status:409});
             if (mode === 'waiting' || mode === 'unreadable') return Response.json({detail:'promotion changes migrations — acknowledge it explicitly to promote'}, {status:409});
             return Response.json({channel:'prod',versionId:'v2'});
           }
           if (mode === 'unreadable') return Response.json({detail:'unavailable'}, {status:503});
           if (path.endsWith('/versions')) return page(['v1','v2','v3'].map(id=>({id,version:id,admission:'admitted'})));
-          if (path.endsWith('/channels')) return page([{channel:'prod',versionId:'v1'}]);
-          if (path.endsWith('/registry')) return Response.json({registry:null});
-          if (path.endsWith('/migrations')) return Response.json({migrations:null,review:{base:'v1',digest:'a'.repeat(64)}});
+          if (path.endsWith('/channels')) return page([{channel:'prod',versionId:mode === 'stranded' ? 'v2' : 'v1'}]);
+          if (path.endsWith('/registry')) return Response.json({registry:mode === 'digest' ? {permissions:[], roles:[], entityGrants:[]} : null});
+          if (path.endsWith('/migrations')) return Response.json({migrations:mode === 'digest' ? {baseline:'version',added:[],changed:[],total:0,truncated:false} : null,review:{base:'v1',digest:'a'.repeat(64)}});
           if (path.endsWith('/promote-impact')) return Response.json({affected:[]});
           throw new Error(path);
         };
@@ -69,4 +73,21 @@ it('returns the exact review of the pushed version, even after another push', ()
 
 it('keeps the existing check artifact', () => {
   expect(Object.keys(run('check', 0)).sort()).toEqual(['digest','registry']);
+});
+
+it('keeps the migration gate when only the class digest changed', () => {
+  const {needs, review} = run('digest', 2);
+  expect(needs).toEqual(['--ack-migrations']);
+  expect(review.needs).toEqual(needs);
+  expect(review.command).toContain('--ack-migrations --review v1:');
+  expect(review.text).toContain('classes moved the digest');
+});
+
+it('shows affected apps when the channel moved but an install could not', () => {
+  const {needs, review} = run('stranded', 2);
+  expect(needs).toEqual(['--ack-export-break']);
+  expect(review.exportBreaks.affected[0]).toMatchObject({scopeId:'s1', vertical:'todo'});
+  expect(review.command).toContain('--ack-export-break');
+  expect(review.text).toContain('todo (scope s1)');
+  expect(review.text).not.toContain('nothing to promote');
 });

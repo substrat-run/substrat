@@ -75,7 +75,7 @@ import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import { exportBreakLines, parseReviewToken, promote, PromotionWaiting, safetyCopyLines, type PromoteResult } from './promote.js';
-import { formatPromoteReview, readPromoteReview } from './promote-review.js';
+import { formatPromoteReview, readPromoteReview, refusedReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
 import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
 import { cloneProject, requestClone } from './clone.js';
@@ -1037,11 +1037,9 @@ async function reportPushed(
     } catch (e) {
       if (!(e instanceof PromotionWaiting)) throw e;
       console.error(e.message);
-      const review = reviewJson(await readPromoteReview(opts));
-      const needs: string[] = [...review.needs];
-      if (e.extra && !needs.includes(e.extra)) needs.push(e.extra);
+      const review = reviewJson(refusedReview(await readPromoteReview(opts), e));
       process.exitCode = 2;
-      return pushResult('waiting', needs, review);
+      return pushResult('waiting', review.needs, review);
     }
     if (jsonPush && (ch.channel !== promoteTo || ch.versionId !== v.id)) {
       throw new Error('promotion did not confirm the pushed version');

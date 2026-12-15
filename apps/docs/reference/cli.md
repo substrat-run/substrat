@@ -710,9 +710,11 @@ separate permission artifact.
 - `version` is the published version ID for `promote --version`, or `null` before publication.
 - `live` (exit 0) means the requested channel confirmed that version.
 - `waiting` with `--promote` (exit 2) means admission or a human decision is required.
-  For pending admission, `needs` is `["admission"]`. For a review, `review` is the same object
+  For pending admission, `needs` is `["admission"]`. For a review, `review` has the same fields
   as `promote --review-only --version <id> --json`, including its text and review binding.
-  Show it to the person making the decision. `needs` lists the acknowledgement flags, including
+  It also retains acknowledgements and affected apps from the refusal, even if a fresh
+  comparison shows no changes or the channel has already moved. Check `review.exportBreaks`
+  for installs that still need a decision. Show the review to the person making the decision. `needs` lists the acknowledgement flags, including
   any additional choice reported by the refusal, such as `--without-copy` or `--ack-entitlement-change`.
   Never apply those flags automatically.
 - Without `--promote`, a successful push exits 0 with `waiting` and `["promotion"]` or

@@ -54,13 +54,14 @@ import {
   type PromoteResult,
   type PromoteReviewBinding,
 } from '@substrat-run/control-plane-client';
+import type { AckFlag } from './promote-review.js';
 import { planeFor, viaPlane, walkAll } from './plane.js';
 import { failureMessage, readRefused } from './problem.js';
 
 // A tool reads the review as data itself. Do not fetch a second, possibly different
 // review just to render the terminal explanation first.
 export class PromotionWaiting extends Error {
-  constructor(message: string, readonly extra?: '--without-copy' | '--ack-entitlement-change' | '--ack-export-break') {
+  constructor(message: string, readonly needs: AckFlag[], readonly exportBreaks?: ExportBreaks | null) {
     super(message);
   }
 }
@@ -148,11 +149,18 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
         : '';
     const message = failureMessage('promote failed', e.status, body);
     const needsReview = message.includes(NEEDS_ACK) || promoteReviewReasonIn(parsed) !== undefined;
+    const refused = {
+      permission: message.includes('changes the permission surface'),
+      migration: message.includes('changes migrations'),
+    };
     if (opts.structuredReview && e.status >= 400 && e.status < 500) {
-      if (isPrePromoteCopyRefusal(body)) throw new PromotionWaiting(message, '--without-copy');
-      if (parsed.entitlementRename) throw new PromotionWaiting(message, '--ack-entitlement-change');
-      if (listing) throw new PromotionWaiting(message, '--ack-export-break');
-      if (needsReview) throw new PromotionWaiting(message);
+      const needs: AckFlag[] = [];
+      if (needsReview && refused.permission) needs.push('--ack-permissions');
+      if (needsReview && refused.migration) needs.push('--ack-migrations');
+      if (listing) needs.push('--ack-export-break');
+      if (parsed.entitlementRename) needs.push('--ack-entitlement-change');
+      if (isPrePromoteCopyRefusal(body)) needs.push('--without-copy');
+      if (needsReview || needs.length) throw new PromotionWaiting(message, needs, parsed.exportBreaks);
     }
     if (isPrePromoteCopyRefusal(body)) {
       throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand(opts)}`);
@@ -163,10 +171,7 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
       // An export break alone waits on a person too; anything else is a failure, said as it is.
       throw new Error(listing ? `${message}${listing}\n\n${waitingLine(opts.slug)}` : message);
     }
-    const lines = await explainRefusal(opts, {
-      permission: message.includes('changes the permission surface'),
-      migration: message.includes('changes migrations'),
-    });
+    const lines = await explainRefusal(opts, refused);
     throw new Error(`${message}${listing}\n\n${lines.join('\n')}\n\n${waitingLine(opts.slug)}`);
   }
 }
