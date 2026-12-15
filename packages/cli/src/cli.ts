@@ -214,7 +214,7 @@ Usage:
                                                answers them from the recording; the app's own calls
                                                are refused a host package.json substrat.outbound
                                                does not declare, as hosted: --any-outbound sends them
-  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--tenant <slug>]
+  substrat serve    [dir] [--port <n>] [--issuer <url>] [--peer <dir>[=<port>]]… [--no-models] [--any-outbound] [--peer-query-only] [--tenant <slug>]
                                                run the declared worker entry locally in workerd, as the
                                                platform runs it: one scope provisioned, its sample world
                                                seated, sign-in at the dev issuer, mail written to
@@ -225,7 +225,10 @@ Usage:
                                                --peer serves another app beside it, and carries
                                                peer calls between them as the platform does; with
                                                peers, each signs in as the OIDC client named by its slug;
-                                               outbound calls are held as with dev
+                                               outbound calls are held as with dev;
+                                               --peer-query-only lets a peer call made as the
+                                               calling app reach only declared queries (D-90),
+                                               as PEER_CALLS_QUERY_ONLY=on does hosted
   substrat recording scrub <in> <out> [--secret-env <NAME>]…
                                                a recording fit to leave .data/: credentials, e-mail
                                                addresses and files removed; read it before you commit it
@@ -325,6 +328,7 @@ Usage:
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat dashboard deployments [--versions <all|count>]
   substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
                                               one of the dashboard's team reads as JSON, with
                                               your browser login: \`apps\`, \`apps/<appId>/members\`,
@@ -1100,7 +1104,9 @@ async function cmdDashboard(): Promise<void> {
     auth.header,
     defaultWorkspace(auth.controlPlaneUrl),
   );
-  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path }), null, 2));
+  const versions = optionValue('versions');
+  const route = path === 'deployments' && versions ? `deployments?versions=${encodeURIComponent(versions)}` : path;
+  console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path: route }), null, 2));
 }
 
 /** `substrat changes [slug]` — the open pull requests or chat branches, checks and previews. */
@@ -2221,8 +2227,8 @@ async function cmdClient(): Promise<void> {
 }
 
 /**
- * The client half of `substrat surface`: 0 when there is nothing to say against it. The platform's
- * build does not judge the client, so a model-emit too old to render one is said here, not refused.
+ * The client half of `substrat surface`: 0 when there is nothing to say against it. A model-emit too
+ * old to render one is said here, not refused, as the platform's build says it (`clientVerdict`).
  */
 async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
   if (!declaresClient(dir)) return 0;
@@ -2240,7 +2246,7 @@ async function surfaceClient(dir: string, check: boolean): Promise<0 | 1> {
 /**
  * `substrat surface [dir] [--check]` — the reviewed surface re-emitted from source (D-76, #3623):
  * the check the platform build runs before it assembles a release, and the fix it names. Offline.
- * An app that declares a browser client has it held here too; the platform build does not ask.
+ * An app that declares a browser client has it held here too, as the platform build holds it (D-95).
  */
 async function cmdSurface(): Promise<void> {
   const dir = positional(0, ['check']) ?? '.';
@@ -2400,12 +2406,13 @@ async function main(): Promise<void> {
       // The shape `tools/launch-emit.mts` reads a scaffold's API port from (`portFrom: '@substrat-run/cli'`).
       const port = Number(flag('port') ?? process.env.PORT ?? DEFAULT_SERVE_PORT);
       process.exitCode = await serve({
-        dir: positional(0, ['no-models', 'any-outbound']),
+        dir: positional(0, ['no-models', 'any-outbound', 'peer-query-only']),
         port,
         issuer: flag('issuer') ?? process.env.OIDC_ISSUER ?? `http://localhost:${process.env.ISSUER_PORT ?? 8879}`,
         peers: argv.flatMap((tok, i) => (tok === '--peer' && argv[i + 1] ? [parsePeerSpec(argv[i + 1]!)] : [])),
         models: !argv.includes('--no-models'),
         anyOutbound: argv.includes('--any-outbound'),
+        peerQueryOnly: argv.includes('--peer-query-only'),
         ...(flag('tenant') ? { tenant: flag('tenant') } : {}),
       });
       return;

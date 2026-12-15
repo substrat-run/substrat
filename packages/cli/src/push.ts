@@ -1447,7 +1447,10 @@ export function assertLayerRules(
   // deploys fine and simply writes nothing the dashboard's logs can attribute, which is a
   // defect to fix and not unsafe code to stop. `substrat-boundary-lint` in CI still fails on it.
   const unlogged = found.filter((v) => v.rule === 'R10');
-  const violations = found.filter((v) => v.rule !== 'R10');
+  // A warning (R14 in an app that declares no client, D-95) is said and never refused.
+  const warned = found.filter((v) => v.rule !== 'R10' && v.warning);
+  const violations = found.filter((v) => v.rule !== 'R10' && !v.warning);
+  if (warned.length > 0) log([`warning: ${warned.length} layer-rule warning(s):`, formatViolations(warned)].join('\n'));
   if (unlogged.length > 0) {
     log(
       [

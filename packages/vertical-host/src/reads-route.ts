@@ -16,12 +16,13 @@
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { serializeWithoutRowCursors, substratError, z, type Problem } from '@substrat-run/contracts';
-import { isUpgradeRequest, READ_TOGETHER_LIMITS, shapeReadInput, type ReadTable, type ReadTogetherLimits, type ScopeStub, type TogetherRead } from '@substrat-run/kernel';
+import { isAcceptedReadSignals, isUpgradeRequest, READ_TOGETHER_LIMITS, shapeReadInput, type ReadTable, type ReadTogetherLimits, type ScopeStub, type TogetherRead } from '@substrat-run/kernel';
 import { classifyError, problemOf, refuse, withRequestIdMember } from './errors.js';
 import { INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { carriesAct, routeAnsweringAt, servedPathOf, type RegisteredRoute } from './mcp-guard.js';
 import { refuseLivePoll, refuseNotAnUpgrade } from './live.js';
 import { sameOrigin } from './same-origin.js';
+import { readSignalsUpgradeOf } from './read-signals-upgrade.js';
 
 /** The exchange's own version, apart from any package's: the first a page and an app can both speak. */
 export const READS_VERSION = 1;
@@ -216,7 +217,14 @@ export function mountReads(
     }
     const stub = await resolveStub(c);
     if (!stub.watchReads) return refuseLivePoll(c, 'signals for reads are not offered here; poll instead');
-    return (await stub.watchReads(c.req.raw, table)) as Response;
+    const watched = await stub.watchReads(c.req.raw, table);
+    // #4591: a host that hands the socket to the runtime (the node host): the server completes the upgrade.
+    if (isAcceptedReadSignals(watched)) {
+      const upgrade = readSignalsUpgradeOf(c.env);
+      if (!upgrade) return refuseLivePoll(c, 'signals for reads need a server that completes the upgrade (serveNode); poll instead');
+      return upgrade(watched);
+    }
+    return watched as Response;
   });
 
   app.post(path, async (c) => {

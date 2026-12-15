@@ -46,7 +46,7 @@ export interface ClientOptions {
   /**
    * Pull a message out of an error body.
    *
-   * The one thing here the model does NOT declare: a vertical picks its error
+   * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
    * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
    * answers something else says so here rather than being guessed at.
@@ -231,6 +231,8 @@ export interface DeploymentRow {
   listed: boolean;
   versions: DeploymentVersion[];
   channels: ({ channel: string; versionId: string; servingVersionId?: string | null })[];
+  versionsTotal: number;
+  gitRepo: string | null;
 }
 
 /** `deploymentVersion` — a published schema, not a stored row. */
@@ -472,10 +474,10 @@ export interface ProcessMapView {
 
 /** `promotionReviewRow` — a published schema, not a stored row. */
 export interface PromotionReviewRow {
-  serving: { versionId: string } | null;
-  incoming: { versionId: string };
-  servingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[] }[]; delegations?: ({ actor: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[] } | null;
-  incomingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[] }[]; delegations?: ({ actor: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[] } | null;
+  serving: { versionId: string; version?: string } | null;
+  incoming: { versionId: string; version?: string };
+  servingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[] }[]; delegations?: ({ actor: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; offers?: { contract: string; operations: string[]; permissions: string[]; declaredBy: string[] }[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[] } | null;
+  incomingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[] }[]; delegations?: ({ actor: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; offers?: { contract: string; operations: string[]; permissions: string[]; declaredBy: string[] }[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[] } | null;
   migrations: { baseline: "version" | "none" | "unavailable"; added: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; changed: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; total: number; truncated: boolean } | null;
   exportBreaks: { affected: ({ tenantId: string; scopeId: string; vertical: string; version: string | null; type: string; schemaVersion: number; incoming: number | null })[]; otherTenants?: number } | null;
   review: { base: string | null; digest: string } | null;
@@ -1282,11 +1284,11 @@ export interface DashboardClient {
   listDeploymentIssues(input: { slug: string }): Promise<FailureGroupRow[]>;
 
   /**
-   * The verticals this team pushed, with their versions and where the prod channel points
+   * Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions.
    *
    * `GET /deployments` — `dashboard/list-deployments`
    */
-  listDeployments(): Promise<DeploymentRow[]>;
+  listDeployments(input: { versions?: string }): Promise<DeploymentRow[]>;
 
   /**
    * One page of this team's custom domains (the platform default each app rides is not listed)
@@ -1979,7 +1981,7 @@ export const reads = {
   listDeploymentFailures: read("dashboard/list-deployment-failures", "listDeploymentFailures"),
   /** A vertical's failures grouped by shape, over the evidence window */
   listDeploymentIssues: read("dashboard/list-deployment-issues", "listDeploymentIssues"),
-  /** The verticals this team pushed, with their versions and where the prod channel points */
+  /** Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions. */
   listDeployments: read("dashboard/list-deployments", "listDeployments"),
   /** One page of this team's custom domains (the platform default each app rides is not listed) */
   listDomains: read("dashboard/list-domains", "listDomains"),
@@ -2328,8 +2330,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/deployments/${encodeURIComponent(String(input.slug))}/failures`, "GET", undefined, omit(input, ["slug"])),
     listDeploymentIssues: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/issues`, "GET", undefined, omit(input, ["slug"])),
-    listDeployments: () =>
-      send("/deployments", "GET", undefined, undefined),
+    listDeployments: (input: Args) =>
+      send("/deployments", "GET", undefined, input),
     listDomains: (input: Args) =>
       send("/domains", "GET", undefined, input),
     listEntitlements: () =>

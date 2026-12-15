@@ -1399,6 +1399,25 @@ export interface OrphanAttachmentSweepOptions {
   dryRunWindowMs?: number;
   /** The instant the dry-run window is judged against. Default the wall clock. */
   now?: () => string;
+  /**
+   * K-69 (#3540): who visits the scopes, in place of the pass. Set, the phase still takes its window
+   * exactly as it would visit it and hands those scopes to the owner instead, so each is swept by its
+   * tenant's alarm ({@link visitOrphanAttachmentScope}, the visit the pass makes). Nothing is recorded
+   * for a scope handed over: the window is drawn again next pass, which is the check. Unset, the pass
+   * visits, as before.
+   */
+  owner?: OrphanAttachmentOwner;
+}
+
+/** K-69 (#3540): who sweeps the scopes the orphan-attachment phase takes, when the pass does not. */
+export interface OrphanAttachmentOwner {
+  /**
+   * Make each scope's visit due on its owner, now, and answer the tenants whose owner could not be
+   * reached (logged by the owner). Their scopes count as not handed over: each is an
+   * `attachment-sweep` error of this pass, and some later window draws it again. A throw reads as
+   * every tenant in `scopes` failing.
+   */
+  handOver(scopes: readonly Scope[]): Promise<{ failedTenants: readonly string[] }>;
 }
 
 /** The orphan-attachment phase's per-pass bound when `batch` is unset (#2314). */
@@ -1446,6 +1465,8 @@ export interface OrphanAttachmentSweepReport {
   refused: { count: number; scopeIds: string[] };
   /** Scopes whose deployment predates the pass. Standing, never an error. */
   unsupported: { count: number; scopeIds: string[] };
+  /** K-69 (#3540): of `visited`, the scopes handed to their {@link OrphanAttachmentOwner}. Absent without one. */
+  handedOver?: number;
 }
 
 /** One pass of the access-log drain (K-24, control-plane.md §4.4). */
@@ -4338,7 +4359,7 @@ const pushCapped = (bucket: { count: number; scopeIds: string[] }, id: string): 
 async function hasRecentDryRun(
   host: ScopeHost,
   actor: PlatformActorId,
-  scope: Scope,
+  scope: Pick<Scope, 'id' | 'tenantId'>,
   since: string,
 ): Promise<boolean> {
   const rows = await host.admin.auditLog(actor, {
@@ -4352,18 +4373,11 @@ async function hasRecentDryRun(
   return rows.some((r) => (r.after as { dryRun?: unknown } | null)?.dryRun === true);
 }
 
-/** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served. */
-async function sweepOrphanAttachmentWindow(
-  host: ScopeHost,
-  options: PlatformSweepOptions,
-  phase: OrphanAttachmentSweepOptions,
-  scopes: readonly Scope[],
-  report: PlatformSweepReport,
-): Promise<OrphanAttachmentSweepReport> {
-  const batch = phase.batch ?? ORPHAN_ATTACHMENT_SWEEP_BATCH;
-  const out: OrphanAttachmentSweepReport = {
-    mode: phase.mode,
-    eligible: scopes.length,
+/** An orphan-attachment report with nothing counted yet (#2314), for a window or one scope's visit. */
+export function emptyOrphanAttachmentReport(mode: 'dry-run' | 'delete'): OrphanAttachmentSweepReport {
+  return {
+    mode,
+    eligible: 0,
     visited: 0,
     deferred: 0,
     dryRuns: 0,
@@ -4377,62 +4391,109 @@ async function sweepOrphanAttachmentWindow(
     refused: { count: 0, scopeIds: [] },
     unsupported: { count: 0, scopeIds: [] },
   };
+}
+
+/**
+ * One scope's orphan-attachment visit (#2314): a dry run unless delete mode finds the admin log's
+ * licence, the dry run at once when the scope's own licence is missing (#2350), and the admin-log row
+ * when the pass found or deleted anything. Counted into `out`; a failure throws. The pass makes it for
+ * each scope in its window, and a tenant's alarm for each scope the pass handed it (K-69, #3540), so
+ * both hold every rule the same way.
+ */
+export async function visitOrphanAttachmentScope(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  phase: Pick<OrphanAttachmentSweepOptions, 'mode' | 'sweepScopeFn' | 'dryRunWindowMs' | 'now'>,
+  s: Pick<Scope, 'id' | 'tenantId'>,
+  out: OrphanAttachmentSweepReport,
+): Promise<void> {
+  const nowMs = Date.parse(phase.now?.() ?? new Date().toISOString());
+  const since = new Date(nowMs - (phase.dryRunWindowMs ?? ORPHAN_SWEEP_DRY_RUN_WINDOW_MS)).toISOString();
+  let dryRun = true;
+  if (phase.mode === 'delete') {
+    dryRun = !(await hasRecentDryRun(host, actor, s, since));
+    if (dryRun) out.awaitingDryRun += 1;
+  }
+  let outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun });
+  // The scope's own licence is missing or spent (#2350): its next pass is the dry run, now.
+  if ('unlicensed' in outcome && !dryRun) {
+    out.awaitingDryRun += 1;
+    outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun: true });
+  }
+  if ('refused' in outcome || 'unlicensed' in outcome) return pushCapped(out.refused, s.id);
+  if ('unsupported' in outcome) return pushCapped(out.unsupported, s.id);
+  const r = outcome.swept;
+  // The deployment's word on what it did, never the mode asked for: a deployment that ignored
+  // the flag is reported as what it was.
+  if (r.dryRun) out.dryRuns += 1;
+  else out.deletes += 1;
+  if (r.bucket === 'none') pushCapped(out.noStore, s.id);
+  if (r.fencedUntil !== undefined) out.fenced += 1;
+  if (r.consumeFailed) out.consumeFailed += 1;
+  out.orphans += r.orphans;
+  out.deleted += r.deleted;
+  if (r.orphans > 0 || r.deleted > 0) {
+    const entry = {
+      tenantId: s.tenantId,
+      scopeId: s.id,
+      dryRun: r.dryRun,
+      listed: r.listed,
+      candidates: r.candidates,
+      orphans: r.orphans,
+      deleted: r.deleted,
+      keys: r.keys,
+      ...(r.fencedUntil !== undefined ? { fencedUntil: r.fencedUntil } : {}),
+    };
+    try {
+      await host.admin.recordOrphanSweep(actor, entry);
+    } catch (err) {
+      // The bytes are already gone when a real pass deleted any: this line is then the only
+      // record of which ones, so it carries the whole entry, keys and all, before the error.
+      if (r.deleted > 0) {
+        console.error(`orphan-attachment sweep: deleted ${r.deleted} object(s) but the admin-log row was not written: ${JSON.stringify(entry)}`);
+      }
+      throw new Error(
+        `the admin-log row was not written (${message(err)})` +
+          (r.deleted > 0 ? `; ${r.deleted} object(s) were deleted, and the log line names them` : ''),
+      );
+    }
+  }
+}
+
+/** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served, or handed to its owner. */
+async function sweepOrphanAttachmentWindow(
+  host: ScopeHost,
+  options: PlatformSweepOptions,
+  phase: OrphanAttachmentSweepOptions,
+  scopes: readonly Scope[],
+  report: PlatformSweepReport,
+): Promise<OrphanAttachmentSweepReport> {
+  const batch = phase.batch ?? ORPHAN_ATTACHMENT_SWEEP_BATCH;
+  const out = emptyOrphanAttachmentReport(phase.mode);
+  out.eligible = scopes.length;
   const window = reconcileWindow(scopes, batch, phase.rng ?? Math.random);
   out.visited = window.length;
   out.deferred = scopes.length - window.length;
-  const nowMs = Date.parse(phase.now?.() ?? new Date().toISOString());
-  const since = new Date(nowMs - (phase.dryRunWindowMs ?? ORPHAN_SWEEP_DRY_RUN_WINDOW_MS)).toISOString();
+  if (phase.owner) {
+    // K-69: the window's scopes go to their tenants' alarms, which make the visit below.
+    let failed: ReadonlySet<string>;
+    let cause = '';
+    try {
+      failed = new Set((await phase.owner.handOver(window)).failedTenants);
+    } catch (err) {
+      failed = new Set(window.map((s) => s.tenantId));
+      cause = ` (${message(err)})`;
+    }
+    out.handedOver = 0;
+    for (const s of window) {
+      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; a later window draws it again` });
+      else out.handedOver += 1;
+    }
+    return out;
+  }
   await mapBounded(window, options.concurrency ?? 8, async (s) => {
     try {
-      let dryRun = true;
-      if (phase.mode === 'delete') {
-        dryRun = !(await hasRecentDryRun(host, options.actor, s, since));
-        if (dryRun) out.awaitingDryRun += 1;
-      }
-      let outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun });
-      // The scope's own licence is missing or spent (#2350): its next pass is the dry run, now.
-      if ('unlicensed' in outcome && !dryRun) {
-        out.awaitingDryRun += 1;
-        outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun: true });
-      }
-      if ('refused' in outcome || 'unlicensed' in outcome) return pushCapped(out.refused, s.id);
-      if ('unsupported' in outcome) return pushCapped(out.unsupported, s.id);
-      const r = outcome.swept;
-      // The deployment's word on what it did, never the mode asked for: a deployment that ignored
-      // the flag is reported as what it was.
-      if (r.dryRun) out.dryRuns += 1;
-      else out.deletes += 1;
-      if (r.bucket === 'none') pushCapped(out.noStore, s.id);
-      if (r.fencedUntil !== undefined) out.fenced += 1;
-      if (r.consumeFailed) out.consumeFailed += 1;
-      out.orphans += r.orphans;
-      out.deleted += r.deleted;
-      if (r.orphans > 0 || r.deleted > 0) {
-        const entry = {
-          tenantId: s.tenantId,
-          scopeId: s.id,
-          dryRun: r.dryRun,
-          listed: r.listed,
-          candidates: r.candidates,
-          orphans: r.orphans,
-          deleted: r.deleted,
-          keys: r.keys,
-          ...(r.fencedUntil !== undefined ? { fencedUntil: r.fencedUntil } : {}),
-        };
-        try {
-          await host.admin.recordOrphanSweep(options.actor, entry);
-        } catch (err) {
-          // The bytes are already gone when a real pass deleted any: this line is then the only
-          // record of which ones, so it carries the whole entry, keys and all, before the error.
-          if (r.deleted > 0) {
-            console.error(`orphan-attachment sweep: deleted ${r.deleted} object(s) but the admin-log row was not written: ${JSON.stringify(entry)}`);
-          }
-          throw new Error(
-            `the admin-log row was not written (${message(err)})` +
-              (r.deleted > 0 ? `; ${r.deleted} object(s) were deleted, and the log line names them` : ''),
-          );
-        }
-      }
+      await visitOrphanAttachmentScope(host, options.actor, phase, s, out);
     } catch (err) {
       report.errors.push({ kind: 'attachment-sweep', id: s.id, error: message(err) });
     }

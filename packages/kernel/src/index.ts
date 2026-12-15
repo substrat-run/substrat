@@ -7,6 +7,7 @@ export type {
   AuditLogFilter,
   ConsumerHandler,
   ImportHandler,
+  WithheldHandler,
   ExecutorDrainReport,
   ExecutorHandler,
   ExecutorOutcome,
@@ -293,6 +294,7 @@ export {
   assertBoundOperations,
   checkHeldOperationsOf,
   operationsFor,
+  sharedReadChecksOf,
   undeclaredOperations,
   type BoundOperations,
   type HandlerMap,
@@ -508,13 +510,22 @@ export type {
 } from './read-together.js';
 export {
   EVERY_TABLE, OutsideStopped, WriteNotes, emptyRecord, isRefusalCode, markOf, recordStatement, refusalText, schemaOf,
-  stillClean, tablesNamed, tablesWritten, textMarks,
+  StatementTables, stillClean, tablesNamed, tablesWritten, textMarks,
 } from './read-filter.js';
-export type { AnswerKind, CheckedAt, LiveMark, ReadRecord, SchemaRow, ScopeSchema, TableSet, TextMarks } from './read-filter.js';
+export type { AnswerKind, CheckedAt, LiveMark, ReadRecord, SchemaRow, ScopeSchema, StatementSeen, TableSet, TextMarks } from './read-filter.js';
 export {
-  pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_VERSION, readTableSchema, shapeReadInput,
+  pageSignalSchema, READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_BINDING, READ_SIGNALS_ON, READ_SIGNALS_VERSION, readTableSchema,
+  shapeReadInput,
 } from './read-signals.js';
 export type { PageSignal, ReadShape, ReadSignalLimits, ReadTable, ScopeSignal, WatchRequest } from './read-signals.js';
+// #4591: the signal socket's session, so every host that opens one answers it the same way.
+export {
+  isAcceptedReadSignals, judgeReadAnswers, markOutsideMembers, outsideGate, ReadSignalSession, socketStateOf,
+} from './read-signal-session.js';
+export type {
+  AcceptedReadSignals, ReadRecorder, ReadSignalChannel, ReadSignalHost, ReadSignalPeer, ReadSignalRun, SignalSocket, SocketState,
+  WatchedCheck, WatchState,
+} from './read-signal-session.js';
 export { createAtomic } from './sub-transaction.js';
 export type { RunSub, AtomicMarks } from './sub-transaction.js';
 export {
@@ -832,7 +843,7 @@ export {
   type RoleState,
   type StoredRoles,
 } from './reserved-roles.js';
-export { ENTITY_SEQ_SQL, entitySeqParams } from './entity-seq.js';
+export { ENTITY_SEQ_SQL, entitySeqParams, rowSequencesOf } from './entity-seq.js';
 export { repointScopeGrants, type RepointSource } from './scope-repoint.js';
 export {
   OUTBOX_PRUNED_DDL,
@@ -1549,6 +1560,9 @@ export {
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
   ORPHAN_ATTACHMENT_SWEEP_BATCH,
   ORPHAN_SWEEP_DRY_RUN_WINDOW_MS,
+  // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
+  visitOrphanAttachmentScope,
+  emptyOrphanAttachmentReport,
   runCrossVerticalFrom,
   registryImportCandidates,
   crossVerticalHealth,
@@ -1629,6 +1643,7 @@ export type {
   OrphanAttachmentOutcome,
   OrphanAttachmentSweepOptions,
   OrphanAttachmentSweepReport,
+  OrphanAttachmentOwner,
 } from './platform-sweep.js';
 // #1653: which scopes are the real install, and which version runs on them — shared so
 // every receipt writer and the sweep answer both questions the same way.
@@ -2063,3 +2078,5 @@ export {
   type EventRowShape,
   type PipelineColumn,
 } from './pipelines-sink.js';
+export { deploymentPage, type DeploymentPage, type DeploymentSnapshot } from './deployment-page.js';
+export { versionSummary } from './version-summary.js';

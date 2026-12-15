@@ -89,10 +89,12 @@ describe('the signal socket', () => {
     await wait();
     expect(items.asks).toBe(2);
     expect(socket!.said.at(-1)).toEqual({ v: 1, have: [{ id: 'r1', token: items.token }] });
-    // An answer the page already holds says nothing more.
+    // A re-read that comes back with the answer the page already holds (a change undone before it) is
+    // still named: the scope holds the watch until it hears the page has read again (#4577).
     socket!.tell({ stale: ['r1'] });
     await wait();
-    expect(socket!.said).toHaveLength(2);
+    expect(items.asks).toBe(3);
+    expect(socket!.said.slice(2)).toEqual([{ v: 1, have: [{ id: 'r1', token: items.token }] }]);
     items.end();
     expect(socket!.said.at(-1)).toEqual({ v: 1, unwatch: ['r1'] });
   });

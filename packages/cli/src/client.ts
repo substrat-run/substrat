@@ -21,7 +21,7 @@ import { dirname, join, resolve } from 'node:path';
 import { CannotRun } from './changeset.js';
 import { pinnedModelEmit } from './entry.js';
 import { importBundledAsData } from './push.js';
-import { firstDifference } from './surface.js';
+import { firstDifference, workingTree, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
 /** The first `@substrat-run/model-emit` that exports `renderClientFrom`; the release carrying #4361 publishes it. */
@@ -99,9 +99,17 @@ async function emitterOf(dir: string): Promise<{ emit: Required<ClientEmitter>; 
 /** The app pins a model-emit from before `renderClientFrom`. */
 export class ClientRendererMissing extends CannotRun {}
 
-/** Emit (or with `check`, diff) every client the app at `dirArg` declares. Throws `CannotRun`. */
-export async function emitClients(dirArg: string, opts: { readonly check?: boolean } = {}): Promise<ClientResult> {
+/**
+ * Emit (or with `check`, diff) every client the app at `dirArg` declares. Throws `CannotRun`.
+ * `read` is the copy `check` holds the files to: the working tree, or the committed revision the
+ * platform build judges (`clientVerdict`).
+ */
+export async function emitClients(
+  dirArg: string,
+  opts: { readonly check?: boolean; readonly read?: RevisionReader } = {},
+): Promise<ClientResult> {
   const dir = resolve(dirArg);
+  const read = opts.read ?? workingTree(dir);
   const { app, declared } = declaredClient(dir);
   if (!declared) {
     throw new CannotRun(
@@ -150,7 +158,7 @@ export async function emitClients(dirArg: string, opts: { readonly check?: boole
   const files = rendered.map(({ out, content, operations }): ClientFileResult => {
     const path = join(dir, out);
     // A CRLF checkout is git's line-ending conversion of the same file, as `substrat entry` reads it.
-    const current = existsSync(path) ? readFileSync(path, 'utf8').replace(/\r\n/g, '\n') : undefined;
+    const current = read(out)?.replace(/\r\n/g, '\n');
     if (opts.check) {
       if (current === undefined) return { out, operations, status: 'missing' };
       const diff = firstDifference(current, content);
@@ -162,6 +170,62 @@ export async function emitClients(dirArg: string, opts: { readonly check?: boole
     return { out, operations, status: 'written' };
   });
   return { code: files.some((f) => f.status === 'drifted' || f.status === 'missing') ? 1 : 0, version, files };
+}
+
+export interface ClientVerdict {
+  readonly line: string;
+  /** The sentence the release is refused with (D-95), or null when the client is current or not judged. */
+  readonly refusal: string | null;
+}
+
+/**
+ * The platform build's half of the check (D-95): the re-emit `substrat client --check` makes, by
+ * the model-emit the app pins, held to the files the revision carries (`read`, the committed
+ * copy), so a release `substrat push` uploads and one the studio builds are held alike. An app
+ * declaring no client is not judged (undefined). One whose model-emit predates the renderer cannot
+ * be compared, and is said so rather than refused, as `substrat surface` says it.
+ */
+export async function clientVerdict(dirArg: string, read: RevisionReader): Promise<ClientVerdict | undefined> {
+  const dir = resolve(dirArg);
+  if (!declaresClient(dir)) return undefined;
+  const fix =
+    "Fix: in the app's directory run `substrat client`, which re-emits it from substrat.client with the " +
+    `${MODEL_EMIT} the app pins. Commit the result and push again.`;
+  let result: ClientResult;
+  try {
+    result = await emitClients(dir, { check: true, read });
+  } catch (err) {
+    if (!(err instanceof CannotRun)) throw err;
+    const why = err.message.replace(/\n\s*/g, ' ');
+    if (err instanceof ClientRendererMissing) return { line: `client (D-95): not judged\n  – ${why}`, refusal: null };
+    return {
+      line: `client (D-95): refused\n  ✗ ${why}`,
+      refusal:
+        `the release's browser client cannot be re-emitted from its declarations (D-95): ${why} ` +
+        "Run `substrat client --check` in the app's directory to see the same.",
+    };
+  }
+  const by = `${MODEL_EMIT}${result.version ? ` ${result.version}` : ''}`;
+  const lines = result.files.map((f) =>
+    f.status === 'clean'
+      ? `  ✓ ${f.out} matches its declarations (rendered by ${by})`
+      : f.status === 'missing'
+        ? `  ✗ ${f.out} is not in the revision`
+        : `  ✗ ${f.out} differs from what ${by} renders, first at line ${f.diff!.line}`,
+  );
+  const wrong = result.files.filter((f) => f.status !== 'clean');
+  if (wrong.length === 0) return { line: `client (D-95): held\n${lines.join('\n')}`, refusal: null };
+  const why = wrong.map((f) =>
+    f.status === 'missing'
+      ? `${f.out} is not in the revision, and package.json substrat.client declares it: a missing file is a difference.`
+      : `${f.out} is not what ${by} renders from substrat.client, first at line ${f.diff!.line}: the revision has ` +
+        `${f.diff!.committed === null ? 'nothing there' : JSON.stringify(f.diff!.committed)} where re-emitting gives ` +
+        `${f.diff!.emitted === null ? 'nothing' : JSON.stringify(f.diff!.emitted)}.`,
+  );
+  return {
+    line: `client (D-95): refused\n${lines.join('\n')}`,
+    refusal: `the release's browser client is not what its declarations render (D-95). ${why.join(' ')} ${fix}`,
+  };
 }
 
 /** The result as the command prints it. */

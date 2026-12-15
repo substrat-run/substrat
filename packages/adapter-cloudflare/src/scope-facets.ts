@@ -132,6 +132,64 @@ export interface SupervisedReply<T = unknown> {
   readonly tenant: string | null;
   /** The call named a route a later rollback or move has touched this facet since: nothing ran. */
   readonly moved?: true;
+  /**
+   * #4361 row 9 (RFC live-client §9): with signals for reads on, which writes the facet has seen, as
+   * `<start>:<count>`: an id drawn when the facet started, and every write since. The supervisor holds
+   * the signal sockets and runs a pass when this moved. Absent, or a call that failed, and a pass is
+   * due: a missing mark means unknown, never unchanged.
+   */
+  readonly writes?: string;
+}
+
+/** A signal socket the supervisor holds, as it hands it to the facet: its tag and the state kept with it. */
+export interface SupervisedReadsSocket {
+  readonly sid: string;
+  /** The socket's attachment (`SocketState` in `read-signals.ts`), as the facet last wrote it. */
+  readonly state: unknown;
+}
+
+/** What the facet decided for one signal socket: the state to keep, the frames to send, and a close. */
+export interface ReadsSocketTurn {
+  /** The state to keep with the socket, or null to leave it as it is. */
+  readonly state: unknown;
+  /** Frames to send, in order (`ScopeSignal`, as JSON). */
+  readonly frames: string[];
+  /** Close the socket after sending, with this code and reason. */
+  readonly close?: { readonly code: number; readonly reason: string };
+}
+
+/** The facet's answer to a signal socket's handshake: a refusal, or the state to keep with the new socket. */
+export type ReadsAdmission =
+  | {
+      readonly admitted: false;
+      readonly status: number;
+      readonly headers: [string, string][];
+      readonly body: string;
+    }
+  | {
+      readonly admitted: true;
+      readonly state: unknown;
+      /** How many signal sockets one person may hold on this scope. */
+      readonly perPerson: number;
+      /** The wait before a pass (`passEveryMs`, or longer after a costly pass). */
+      readonly passMs: number;
+    };
+
+/** The facet's answer to one message on a signal socket. */
+export interface ReadsMessageAnswer extends ReadsSocketTurn {
+  /** A pass is due. */
+  readonly pass: boolean;
+  readonly passMs: number;
+}
+
+/** The facet's answer to a pass over every signal socket the supervisor holds. */
+export interface ReadsPassAnswer {
+  readonly turns: Record<string, ReadsSocketTurn>;
+  /** The facet's write mark when the pass began (`SupervisedReply.writes`). */
+  readonly writes: string;
+  /** Some watch could not be decided: another pass is due. */
+  readonly again: boolean;
+  readonly passMs: number;
 }
 
 /**
@@ -155,6 +213,8 @@ export interface ScopePlatformSwitches {
   readonly processResume?: string;
   /** `SUBSTRAT_INTENT_CAPS` (B18). */
   readonly intentCaps?: string;
+  /** #4361 row 9: `SUBSTRAT_READ_SIGNALS=on`, signals for reads, whose sockets the supervisor holds. */
+  readonly readSignals?: boolean;
   /** `SWEEPER` is bound: the due alarm has a sweeper to ask. */
   readonly sweeper: boolean;
   /** The scope may ask for its own drains (K-69): the drain door is bound (K-58), or both halves of the older ask are set. */
@@ -251,6 +311,9 @@ export const SUPERVISOR_OWNED = [
   'supervisedCall',
   'liveAdmit',
   'liveCatchUp',
+  'readsAdmit',
+  'readsMessage',
+  'readsPass',
 ] as const;
 
 export type SupervisorOwnedMethod = (typeof SUPERVISOR_OWNED)[number];
