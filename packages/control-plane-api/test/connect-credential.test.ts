@@ -237,6 +237,29 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     expect(events.map((h) => h.type)).toEqual(outcome === 'event' ? [CONNECTION_CREDENTIAL_STORED] : []);
   });
 
+  it('settles a request as stored when its settle was lost after the credential was stored, expired or with the setting off', async () => {
+    const id = await ask({ provider: 'acme-files', fields: FIELDS, ttlSeconds: 60 });
+    const deaf = {
+      getPendingPlatformRequest: (t: typeof t1, s: typeof s1, id: string) => client.getPendingPlatformRequest(t, s, id),
+      settlePlatformRequest: async () => {
+        throw Object.assign(new Error('reset'), { status: 503 });
+      },
+    };
+    expect(await submitConnectCredentialForm(deps({ clientFor: async () => deaf }), ids(id), values(PASTED))).toMatchObject({ kind: 'stored' });
+    const request = await intent(id);
+    expect(request.status).toBe('pending');
+
+    const later = { now: () => Date.now() + 61_000 };
+    expect(await openConnectCredentialForm(deps(later), ids(id))).toEqual({ kind: 'stored', location: null });
+    const ctx = { tenantId: t1, scopeId: s1, vertical: 'files-app' };
+    for (const opts of [{ enabled: true, ...later }, { enabled: false }]) {
+      expect(await connectCredentialDrainHandler({ host, actor, ...opts })(ctx, request)).toMatchObject({
+        status: 'done',
+        event: { type: CONNECTION_CREDENTIAL_STORED, payload: { request: id, connectionId: expect.any(String) } },
+      });
+    }
+  });
+
   // A scope that is not an install: a preview reads reach `none`; a named environment given connections
   // of its own reads `own`, which only its switch admits, whether or not the drain has reached it.
   it.each([
@@ -297,14 +320,14 @@ describe('a pasted credential asked for by writing (#3476)', () => {
   it('the drain leaves a fresh request to the form, settles an expired one, and refuses every one while off', async () => {
     const id = await ask({ provider: 'acme-files', fields: FIELDS, ttlSeconds: 60 });
     const request = await intent(id);
-    const ctx = {} as Parameters<ReturnType<typeof connectCredentialDrainHandler>>[0];
-    expect(await connectCredentialDrainHandler({ enabled: true })(ctx, request)).toEqual({ status: 'deferred' });
-    expect(await connectCredentialDrainHandler({ enabled: true, now: () => Date.now() + 61_000 })(ctx, request)).toMatchObject({
+    const ctx = { tenantId: t1, scopeId: s1, vertical: 'files-app' };
+    expect(await connectCredentialDrainHandler({ host, actor, enabled: true })(ctx, request)).toEqual({ status: 'deferred' });
+    expect(await connectCredentialDrainHandler({ host, actor, enabled: true, now: () => Date.now() + 61_000 })(ctx, request)).toMatchObject({
       status: 'failed',
       expected: true,
       event: { type: CONNECTION_CREDENTIAL_REFUSED, payload: { status: 410 } },
     });
-    expect(await connectCredentialDrainHandler({ enabled: false })(ctx, request)).toMatchObject({
+    expect(await connectCredentialDrainHandler({ host, actor, enabled: false })(ctx, request)).toMatchObject({
       status: 'failed',
       event: { type: CONNECTION_CREDENTIAL_REFUSED, payload: { status: 503 } },
     });

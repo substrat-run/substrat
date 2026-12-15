@@ -15,7 +15,7 @@
  * refused with 413 before it is read when its `Content-Length` says so, and at the limit when it
  * does not), verified as the text those bytes decode to, and those same bytes are what the driver
  * receives. The entry makes no string of its own. The driver's request carries no header of the
- * caller's: its headers are `storeDriverHeaders`, which add the signed actor of a version 2 call (K-67).
+ * caller's: its headers are `storeDriverHeaders`, which add the signed actor (K-67).
  *
  * What this is not: a boundary against a hostile driver. The driver's module is evaluated in this
  * isolate, before this module's body, and its class runs with the object's `ctx`. A driver that

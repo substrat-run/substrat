@@ -220,8 +220,8 @@ export const ALTERED_SHAPES: readonly DirectoryShape[] = [
   {
     table: "tenants",
     since: "created 2026-07-15, ALTERed forward by ensureDirectoryColumns",
-    ddl: "CREATE TABLE tenants (tenant_id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL, deleting_at TEXT, provisioned_by_tenant TEXT REFERENCES tenants(tenant_id), serving_held_until TEXT)",
-    columns: ["tenant_id", "slug", "name", "status", "created_at", "deleting_at", "provisioned_by_tenant", "serving_held_until"],
+    ddl: "CREATE TABLE tenants (tenant_id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL, deleting_at TEXT, provisioned_by_tenant TEXT REFERENCES tenants(tenant_id), serving_held_until TEXT, serving_checked_at TEXT, serving_notice TEXT)",
+    columns: ["tenant_id", "slug", "name", "status", "created_at", "deleting_at", "provisioned_by_tenant", "serving_held_until", "serving_checked_at", "serving_notice"],
   },
   {
     table: "hostnames",

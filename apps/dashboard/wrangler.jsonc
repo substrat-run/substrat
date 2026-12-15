@@ -148,10 +148,15 @@
 				"CP_PUBLIC_URL": "https://console-test.substrat.net/api", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; app-test.substrat.net must be on its origin list
 				"PLATFORM_BASE_DOMAINS": "substrat.run", // same zones as prod
+				// An install's hostname is <label>.global.test.substrat.run, the name the TEST router
+				// answers; absent in prod, which mints under the first base domain.
+				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
 				// Scope-local permissions (#1343): TEST earns this before prod does.
 				// Off in prod (absent above) — flipping it changes how a live app
 				// answers ctx.check, so it is a config decision, not a deploy.
 				"SCOPE_LOCAL_PERMISSIONS": "1", // differs
+				// D-88 (#3186), TEST only, with the control plane's BILLING_GATE: see the prod entry.
+				"BILLING_TEAM_LIMIT": "on", // differs
 				"AI_EXPLANATIONS": "1" // same as prod
 			},
 			"send_email": [{ "name": "EMAIL" }],

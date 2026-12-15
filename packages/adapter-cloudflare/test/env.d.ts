@@ -45,6 +45,8 @@ declare namespace Cloudflare {
     LIVE_SCOPE: DurableObjectNamespace;
     /** #3466: the same class behind its listed RPC surface — listed-scope-object.test.ts. */
     LISTED_LIVE_SCOPE: DurableObjectNamespace;
+    /** #4361 row 6: the contract-test scope with signals for reads on — read-signals.test.ts. */
+    SIGNALS_SCOPE: DurableObjectNamespace;
     /** #2055: the scope class carrying only `causedByMod` — the caused-by contract suite. */
     CAUSED_BY_SCOPE: DurableObjectNamespace;
     /** #1705: the cross-vertical suite's two deployments and their own directory. */
@@ -107,6 +109,9 @@ declare namespace Cloudflare {
     /** #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts. */
     PURGE_DUE_SCOPE: DurableObjectNamespace;
     PURGE_DUE_SWEEPER: DurableObjectNamespace;
+    /** K-69: `CadenceDueScopeDO` and `CadenceDueSweeperDO` — cadence-due.test.ts. */
+    CADENCE_DUE_SCOPE: DurableObjectNamespace;
+    CADENCE_DUE_SWEEPER: DurableObjectNamespace;
     /** #2993 part 3: scopes of a class that declares two scope types — scope-types.test.ts. */
     SCOPE_TYPES_SCOPE: DurableObjectNamespace;
     /** K-74: scopes over the recording broker, over the holding broker, and with none bound; the two brokers. */

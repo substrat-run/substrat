@@ -21,7 +21,7 @@ import { patchRows, rewrittenPlane, SERVICE_TOKEN, tenantPlane } from './tenant-
 // The mocks are hoisted above the imports; the host they hand out is set per test.
 const shared = vi.hoisted(() => ({ host: null as unknown }));
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},

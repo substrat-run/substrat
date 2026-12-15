@@ -189,9 +189,10 @@ den, så exporter, läsnyckeln, klassificeringen och versionen avgör en skjuten
 de avgör en hämtad, och varje hopp tar bort dubbletter efter meddelandets id. Ingen driftsättning
 har fått det reläet än, så det är hämtningen som beskrevs ovan som körs.
 
-Den nuvarande upplösaren för händelseströmmar kräver fortfarande att varje ände är sin apps enda
-primära instans i den tenanten. **Instansbindningen för peer-anrop binder inte också en
-händelseström.** Två giltiga installationer lämnar en kant olöst.
+Varje ände av en händelseström är sin apps hemscope i den tenanten: av flera installationer den
+äldsta som lever. De andra installationerna skickar och tar emot ingenting. **Instansbindningen för
+peer-anrop binder inte också en händelseström.** En kant lämnas olöst när hemscopet inte är aktivt
+och flera andra installationer är det.
 
 Dashboarden och konsolen visar kantens hälsa: ikapp, efter, pausad, olöst eller otillgänglig. De
 erbjuder också omuppspelning och överhoppning. En omuppspelning kör med avsikt hanterarna igen, så
@@ -294,9 +295,10 @@ längre är en `503`, aldrig en gissning.
 
 En anteckning på en Todo-uppgift är pluginets rad om den första appens entitet. Notes behåller
 anteckningen och uppgiftens id; Todo behåller uppgiften och vet vem som får se den. Så innan Notes
-visar eller lägger till en uppgiftsanteckning ställer dess dörr en andra fråga till Todo,
-`todo/vouch-access`, och svarar `403` när Todo inte går i god för den, likadant för en uppgift som
-inte finns. Modulkod kan inte fråga: en operation har inget nätverk (kapitel 4). Kontrollen sker
+visar eller lägger till en uppgiftsanteckning ber dess dörr Todo, som den inloggade personen, att
+läsa listan eller uppgiften (`todo/get-list`, `todo/get-item`), och svarar `403` när Todo nekar,
+likadant för en uppgift som inte finns. Todos `delegations` låter Notes göra det anropet, och Todo
+håller det till läsningar (D-96). Modulkod kan inte fråga: en operation har inget nätverk (kapitel 4). Kontrollen sker
 vid dörren, och operationen bakom den litar på att dörren frågade.
 
 Den tilliten har en följd som nästa avsnitt stöter på.

@@ -4,6 +4,7 @@
  * `BuildEvent` union the terminal does (§5.2: the union is the boundary).
  */
 import type { BuildEvent, PlanAssumption } from '@substrat-run/builder-generator';
+import type { InstallAnswer } from './install.js';
 import type { GateRun } from '@substrat-run/builder-workspace';
 import type { ReleaseProgress } from './release-follow.js';
 
@@ -122,6 +123,11 @@ export interface MeInfo {
 	/** Platform staff (vs a team's builder) — drives the studio-wide usage tab. */
 	staff: boolean;
 	teams: TeamInfo[];
+	/**
+	 * D-94: the person builds for one scope of an app and is a member of no team: `teams` is the one
+	 * tenant holding the scope. Their projects are plugins of `app`, which they build and install here.
+	 */
+	place?: { scopeId: string; app: string };
 }
 
 /**
@@ -252,6 +258,14 @@ export const api = {
 		}
 		return { release: await j<{ id: string; admission: string }>(r) };
 	},
+	/**
+	 * Install a built version of the open plugin for the person's place (D-94). Without `review`, or
+	 * with one that no longer holds, the answer is the review to confirm and nothing was installed.
+	 */
+	installPlugin: (versionId: string, review?: Extract<InstallAnswer, { outcome: 'review' }>['confirm']) =>
+		f('/api/studio/install', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ versionId, ...(review ? { review } : {}) }),
+		}).then((r) => j<InstallAnswer>(r)),
 	/** Where an accepted release has got to; the slug is the one its 202 answered. */
 	releaseProgress: (buildId: string, slug: string) =>
 		f(`/api/release/${encodeURIComponent(buildId)}?slug=${encodeURIComponent(slug)}`).then((r) => j<ReleaseProgress>(r)),

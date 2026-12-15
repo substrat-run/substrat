@@ -58,7 +58,11 @@ export async function grantedEntitiesForContext(
   /** #3161: a delegated call's ceiling — a key outside it reads as one the caller holds nowhere. */
   ceiling?: ReadonlySet<string>,
 ): Promise<GrantedEntitiesPage> {
-  if (withheld?.has(permission) || outsideCeiling(ceiling, permission)) return { kind: 'ids', ids: [], nextCursor: null };
+  // D-96 (#3436): a person question holds its offer's keys node-wide for its one call, and enumerates
+  // nothing: it names one login. Judged before the node-wide answer below, which would read as `all`.
+  if (withheld?.has(permission) || outsideCeiling(ceiling, permission) || (subject.kind === 'vertical' && subject.asks === 'person')) {
+    return { kind: 'ids', ids: [], nextCursor: null };
+  }
   if ((await runCheck(permission)).allowed) {
     return nodeOverride || nodeWideTupleCheckers.has(checker)
       ? { kind: 'all' }

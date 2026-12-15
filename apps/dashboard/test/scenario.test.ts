@@ -1025,6 +1025,71 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect((await stepOf(stuck))?.status).toBe('done');
   });
 
+  it("binds an app's contract uses as the install's last step, with the person's choice, and a refused one still installs (app-contracts §6)", async () => {
+    const acme = await bootstrap('acme-contracts-step');
+    const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
+    const offering = scopeId.parse(ulid());
+    type Answer = Awaited<ReturnType<TenantNarrowedControlPlane['bindContracts']>>;
+    const stubCp = (answer: Answer | Error, asked: Array<[string, unknown]>) => ({
+      tenantId: acme.tenantId,
+      ensureTenant: async () => {},
+      grantEntitlement: async () => {},
+      provisionScope: async () => {},
+      provisionInstance: async () => {},
+      activateScope: async () => {},
+      listChannels: async () => [],
+      bindHostname: async () => {},
+      setHostnameStatus: async () => {},
+      bindPeopleMaster: async () => ({ outcome: 'no-master' }),
+      bindContracts: async (s: string, choice?: unknown) => {
+        asked.push([s, choice]);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    }) as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+    const bound: Answer = { outcome: 'bound', bindings: [{ app: 'shelf', targetScopeId: offering, contracts: ['@substrat/identity.person@1'], written: null }] };
+    const cases: Array<[Answer | Error, { host: string } | undefined, { status: string; error: RegExp | null } | null]> = [
+      [bound, { host: offering }, { status: 'done', error: null }],
+      // Refused at the step (something moved since the install route judged it): recorded, and the app still installs.
+      [new ControlPlaneError(409, 'binding_held: this app is already bound to another install'), undefined, { status: 'failed', error: /binding_held/ }],
+      // The offering install stopped being active between the plan and the write.
+      [new ControlPlaneError(409, `binding_unavailable: shelf (${offering}): target is not a live primary instance`), undefined, { status: 'failed', error: /binding_unavailable/ }],
+      [{ outcome: 'no-uses', bindings: [] }, undefined, null],
+      // A control plane without the route binds nothing, which says nothing about the app.
+      [new ControlPlaneError(404, 'not found'), undefined, null],
+    ];
+    const stepOf = async (appScopeId: ScopeId) =>
+      (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).find((s) => s.step === 'contracts');
+    for (const [answer, choice, expected] of cases) {
+      const appScopeId = scopeId.parse(ulid());
+      const asked: Array<[string, unknown]> = [];
+      const app = await createApp(host, {
+        node: acme, appScopeId, verticalSlug: 'meridian', name: `Contracts ${appScopeId}`,
+        appEntitlements: ['meridian'], appOwnerGrants: [], controlPlane: stubCp(answer, asked),
+        ...(choice ? { contracts: choice } : {}),
+      });
+      expect(app.status).toBe('active');
+      expect(asked).toEqual([[appScopeId, choice]]);
+      const row = await stepOf(appScopeId);
+      if (expected === null) expect(row).toBeUndefined();
+      else expect({ status: row?.status, error: row?.last_error ?? null }).toEqual({
+        status: expected.status, error: expected.error ? expect.stringMatching(expected.error) : null,
+      });
+    }
+
+    // A resume binds too, with the choice made there.
+    const stuck = scopeId.parse(ulid());
+    await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck' });
+    const asked: Array<[string, unknown]> = [];
+    const resumed = await resumeApp(host, {
+      node: acme, appScopeId: stuck, verticalSlug: 'meridian', name: 'Contracts stuck', appEntitlements: ['meridian'],
+      appOwnerGrants: [], controlPlane: stubCp(bound, asked), contracts: { host: offering },
+    });
+    expect(resumed.status).toBe('active');
+    expect(asked).toEqual([[stuck, { host: offering }]]);
+    expect((await stepOf(stuck))?.status).toBe('done');
+  });
+
   it('re-running a step bumps attempts on ITS OWN row and keeps a failure verbatim until it settles', async () => {
     const acme = await bootstrap('acme-step-attempts');
     const appScopeId = scopeId.parse(ulid());
@@ -1217,6 +1282,74 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(calls).toEqual([`unbind ${appScopeId}`]);
   });
 
+  it.each([
+    ['backup_empty', /^The backup .* came out empty, so the data was kept/],
+    ['kept_copy', /^An earlier version .* so the data was kept/],
+    ['backup_failed', /^No backup could be made .* so the data was kept/],
+    ['reap_started', /^An earlier delete stopped partway, .* what is left was kept/],
+    ['workspace_busy', /^A build or an agent .* still working .* Wait until that is done and delete it again/],
+    [undefined, /^Deleting the data did not finish/],
+  ])('a delete whose wipe is refused (%s) says the data is kept, why, and whom to ask, in no API terms', async (reason, why) => {
+    const acme = await bootstrap(`acme-kept-${ulid().toLowerCase()}`);
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Kept',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    const refusal = new ControlPlaneError(409, 'reap this scope with backup=false', undefined, { body: JSON.stringify({ reason }) });
+    const cp = {
+      tenantId: acme.tenantId,
+      scopeStatus: async () => ({ status: 'archived' }),
+      listVerticals: async () => [],
+      assertNothingBoundTo: async () => {},
+      unbindScopeHostnames: async () => {},
+      listSnapshots: async () => [],
+      reapScope: async () => { throw refusal; },
+    } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
+
+    const kept = await deleteApp(host, { node: acme, appScopeId, controlPlane: cp });
+    expect(kept).toMatch(why);
+    expect(kept).toMatch(new RegExp(`ontact Substrat support (to finish it, )?and quote this app id: ${appScopeId}$`));
+    expect(kept).not.toContain('backup=false');
+    // The app is off the team's list either way, which is why a throw would have told it nothing true.
+    expect(await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).toHaveLength(0);
+  });
+
+  it('a delete that archived a plugin but could not turn its sign-in off finishes that before it releases the name (D-94)', async () => {
+    const acme = await bootstrap('acme-plugin-delete');
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Plugin',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    const calls: string[] = [];
+    let status = 'active';
+    let down = true;
+    const cp = (builtForScope: string | null) =>
+      ({
+        tenantId: acme.tenantId,
+        assertNothingBoundTo: async () => {},
+        scopeStatus: async () => ({ status, vertical: 'protocol' }),
+        listVerticals: async () => [{ slug: 'protocol', builtForScope }],
+        archiveScope: async () => {
+          calls.push('archive');
+          status = 'archived';
+          if (down) throw new Error('its sign-in is still on');
+        },
+        unbindScopeHostnames: async () => void calls.push('unbind'),
+      }) as unknown as Parameters<typeof deprovisionApp>[1]['controlPlane'];
+
+    await expect(deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(ulid()) })).rejects.toThrow(/still on/);
+    down = false;
+    await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(ulid()) });
+    expect(calls).toEqual(['archive', 'archive', 'unbind']);
+
+    // Any other archived app is left as it is.
+    calls.length = 0;
+    await deprovisionApp(host, { node: acme, appScopeId, controlPlane: cp(null) });
+    expect(calls).toEqual(['unbind']);
+  });
+
   it('deleting an app whose scope was already reaped out-of-band cleans up, does not throw', async () => {
     // The split-brain the incident left behind: a scope reaped straight from the console
     // while the dashboard app row still existed. deleteApp used to blindly re-archive it
@@ -1241,7 +1374,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect((await host.admin.getScopeRecord(staff, acme.tenantId, appScopeId))!.status).toBe('reaped');
 
     // Deleting the app now SUCCEEDS and drops the orphan row, rather than throwing.
-    await expect(deleteApp(host, { node: acme, appScopeId })).resolves.toBeUndefined();
+    await expect(deleteApp(host, { node: acme, appScopeId })).resolves.toBeNull();
     const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
     expect(await allApps(dash)).toHaveLength(0);
   });
@@ -1668,8 +1801,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     expect(mine.map((d) => d.slug)).toEqual(['helpdesk']); // not callout, not billing
     const hd = mine[0]!;
     expect(hd.displaySlug).toBe('helpdesk');
-    // Newest-first: 0.2.0 (v2) before 0.1.0 (v1).
-    expect(hd.versions.map((v) => v.id)).toEqual([v2, v1]);
+    expect(hd.versions.map((v) => v.id)).toEqual([v2]);
     // No in-place serve ran (host.admin.promoteVersion moves the pointer only), so
     // servingVersionId stays null (#321 advances it only after a successful serve).
     expect(hd.channels).toContainEqual({ channel: 'prod', versionId: v2, servingVersionId: null });

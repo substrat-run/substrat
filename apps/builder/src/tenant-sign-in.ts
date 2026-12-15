@@ -31,12 +31,13 @@
  *   be read as one. With a separate key neither token verifies as the other, whatever claims it
  *   carries.
  *
- * Signing in admits nobody yet. Who may build for the scope is the app's answer to
- * `@substrat/studio.builder@1`, which comes next; until then the studio tells such a person that
- * building with this sign-in is not open. Behind `STUDIO_TENANT_SIGN_IN=on`, unset in every
+ * Signing in admits nobody. Who may build for the scope is the app's answer to
+ * `@substrat/studio.builder@1` (`HeldBuilderAnswers`), and one it lets build gets the scope's own
+ * studio (scope-studio.ts). Behind `STUDIO_TENANT_SIGN_IN=on`, unset in every
  * environment, with the control plane's setting of the same name.
  */
 import { signEphemeral, verifyEphemeral, type OidcEnv } from '@substrat-run/oidc-rp';
+import type { StudioBuilderResponse } from '@substrat-run/control-plane-api';
 import { scopeId as scopeIdSchema, tenantId as tenantIdSchema, type ScopeId, type TenantId } from '@substrat-run/contracts';
 
 /** What the control plane answers for a scope: the issuer, the studio's client there and its secret. */
@@ -198,6 +199,51 @@ export class HeldSignIns {
 		if (!at || this.now() - at.askedAt >= HELD_SIGN_IN_TTL_MS) return undefined;
 		return this.storage.get<HeldSignIn>(issuerKey(at.issuer));
 	}
+}
+
+/** The app's answer to whether a login may build for a scope (D-94), as the studio keeps it. */
+export interface BuilderAnswer {
+	allowed: boolean;
+	reason?: 'not_offered';
+	/** D-94: the studio's credential for this login's pushes to the scope. Never sent to the browser. */
+	pushToken?: string;
+	/** What an allowed login builds for, absent from a plane of before it was told. */
+	place?: StudioBuilderResponse['place'];
+}
+
+/** The most answers one tenant's object keeps; the oldest goes first. Losing one costs one ask. */
+export const BUILDER_ANSWERS_MAX = 512;
+
+/**
+ * One tenant's kept answers to `@substrat/studio.builder@1`, per scope and login, in memory: each
+ * kept at most `ttlMs` (the contract's 300 seconds), then asked again. An ask that fails is thrown,
+ * never turned into a kept answer, so a caller lets nobody in on it, and an expired answer is
+ * never used in its place: when the app does not answer, nobody is let in. Held in memory rather
+ * than storage, so nothing accumulates; an evicted object only asks again.
+ */
+export class HeldBuilderAnswers {
+	readonly #kept = new Map<string, { answer: BuilderAnswer; at: number }>();
+
+	constructor(
+		private readonly ttlMs: number,
+		private readonly now: () => number = Date.now,
+	) {}
+
+	async answer(person: Pick<TenantPerson, 'scopeId' | 'issuer' | 'sub'>, ask: () => Promise<BuilderAnswer>): Promise<BuilderAnswer> {
+		const key = JSON.stringify([person.scopeId, person.issuer, person.sub]);
+		const kept = this.#kept.get(key);
+		if (kept && this.now() - kept.at < this.ttlMs) return kept.answer;
+		this.#kept.delete(key);
+		const answer = await ask();
+		this.#kept.set(key, { answer, at: this.now() });
+		if (this.#kept.size > BUILDER_ANSWERS_MAX) this.#kept.delete(this.#kept.keys().next().value!);
+		return answer;
+	}
+}
+
+/** The address a person's issuer verified for them, or null: what the app may match on. */
+export function verifiedEmailOf(person: Pick<TenantPerson, 'email' | 'emailVerified'>): string | null {
+	return person.emailVerified === true && person.email ? person.email : null;
 }
 
 /** Whether a failed round failed because the issuer refused the held client or its secret (a 400 or 401 `invalid_client`). */

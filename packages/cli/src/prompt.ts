@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { Writable } from 'node:stream';
 
 export interface PromptIo {
   input: NodeJS.ReadableStream;
@@ -45,4 +46,24 @@ export function ask(question: string, io: Partial<PromptIo> = {}): Promise<strin
     });
     rl.on('close', () => resolve(undefined));
   });
+}
+
+/**
+ * The value of a setting that may be a secret, kept out of the shell's history and off the screen:
+ * asked for without echo on a terminal, read from stdin when it is piped (`… < file`, less one trailing
+ * newline). `undefined` when nothing was given.
+ */
+export async function readHidden(question: string, io: Partial<PromptIo> = {}): Promise<string | undefined> {
+  const { input, output, terminal, onInterrupt } = { ...processIo(), ...io };
+  if (!terminal) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of input) chunks.push(Buffer.from(chunk));
+    return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '') || undefined;
+  }
+  output.write(question);
+  // readline writes what is typed to its output: give it one that keeps nothing.
+  const silent = new Writable({ write: (_chunk, _encoding, done) => done() });
+  const answer = await ask('', { input, output: silent, terminal, onInterrupt });
+  output.write('\n');
+  return answer || undefined;
 }

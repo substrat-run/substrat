@@ -4,14 +4,14 @@
   "kid": "fX5Yi3zNBp0",
   "script": "substrat-store-graph-vertical",
   "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
-  "canonical": "1\ncaller\nfX5Yi3zNBp0\nsubstrat-store-graph-vertical\ntenant/vertical/scope/graph\nread\n7fdf8652b427f7d58b8b0c197dc8d8083dd60644b6761efc4d1c3c800b9f6426\n1700000000\nAAAAAAAAAAAAAAAAAAAAAA",
-  "signature": "9HQF1WNplPco-byNA5Ip8ZsdHlcvuM1sjrL_Nnj0ITdDAyTm3AKjuEyCyRSbzfY09_4i1m-tUPp5rSLqEyPKBw",
-  "header": "MQpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
-  "staleCanonical": "1\ncaller\nfX5Yi3zNBp0\nsubstrat-store-graph-vertical\ntenant/vertical/scope/graph\nread\n7fdf8652b427f7d58b8b0c197dc8d8083dd60644b6761efc4d1c3c800b9f6426\n1699999880\nAAAAAAAAAAAAAAAAAAAAAA",
-  "staleSignature": "-GLxfCxqPzd9q3hiTEkJv7hib8tnp1bMwLJNVTnDhSozu038TL5zKKjOVMr-DOJkJJPCqd4AFlACM2SwrwxuCA",
+  "canonical": "2\ncaller\nfX5Yi3zNBp0\nsubstrat-store-graph-vertical\ntenant/vertical/scope/graph\nread\napp\n7fdf8652b427f7d58b8b0c197dc8d8083dd60644b6761efc4d1c3c800b9f6426\n1700000000\nAAAAAAAAAAAAAAAAAAAAAA",
+  "signature": "pTK-Yv0DqJqnoVSdyqBIGQJFWe5vZq1HPU92G0zZRu_NfltLgNPs8RtOl9AN5IDUVqubR6NVJh8SrhWnjgiODQ",
+  "header": "MgpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKYXBwCjdmZGY4NjUyYjQyN2Y3ZDU4YjhiMGMxOTdkYzhkODA4M2RkNjA2NDRiNjc2MWVmYzRkMWMzYzgwMGI5ZjY0MjYKMTcwMDAwMDAwMApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
+  "staleCanonical": "2\ncaller\nfX5Yi3zNBp0\nsubstrat-store-graph-vertical\ntenant/vertical/scope/graph\nread\napp\n7fdf8652b427f7d58b8b0c197dc8d8083dd60644b6761efc4d1c3c800b9f6426\n1699999880\nAAAAAAAAAAAAAAAAAAAAAA",
+  "staleSignature": "PTlleHGF0LmkYEMd3VHeD-nmRYCAFMpSiJ-KI_TQJQFPNsIQRPNHPQDw371kaNCX-4XfQgXu4sP_ZL8aZ5ywAA",
   "windowSeconds": 60,
   "version2": {
-    "about": "Version 2 of the store envelope (K-67): ten lines, the actor after the operation line, the tag 2. A caller carries app or person:<kid>:<64 lowercase hex>, the platform carries platform. The caller key is the top-level key; the platform key is this section's own. Each vector must verify at now, with the caller key listed for caller and the platform key for platform, and name its actor. Each entry of invalid must be refused, for the reason given, under the same keys at the same now.",
+    "about": "The store envelope (K-67): ten lines, the tag 2, the actor after the operation line. A caller carries app or person:<kid>:<64 lowercase hex>, the platform carries platform. The caller key is the top-level key; the platform key is this section's own. Each vector must verify at now, with the caller key listed for caller and the platform key for platform, and name its actor. Each entry of invalid must be refused, for the reason given, under the same keys at the same now.",
     "now": 1700000000,
     "platform": {
       "privateKeyPkcs8": "MC4CAQAwBQYDK2VwBCIEIKTEiuVTfV7svIrF7zK6xUKqY4scC3-m8X1xqBIgtdFD",
@@ -51,6 +51,14 @@
       }
     ],
     "invalid": [
+      {
+        "name": "a version 1 envelope: nine lines, no actor, validly signed (the retired form)",
+        "aud": "caller",
+        "body": "{\"objectName\":\"tenant/vertical/scope/graph\",\"operation\":\"read\",\"input\":{}}",
+        "header": "MQpjYWxsZXIKZlg1WWkzek5CcDAKc3Vic3RyYXQtc3RvcmUtZ3JhcGgtdmVydGljYWwKdGVuYW50L3ZlcnRpY2FsL3Njb3BlL2dyYXBoCnJlYWQKN2ZkZjg2NTJiNDI3ZjdkNThiOGIwYzE5N2RjOGQ4MDgzZGQ2MDY0NGI2NzYxZWZjNGQxYzNjODAwYjlmNjQyNgoxNzAwMDAwMDAwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "signature": "9HQF1WNplPco-byNA5Ip8ZsdHlcvuM1sjrL_Nnj0ITdDAyTm3AKjuEyCyRSbzfY09_4i1m-tUPp5rSLqEyPKBw",
+        "reason": "malformed"
+      },
       {
         "name": "the actor changed from app to a person under the original signature",
         "aud": "caller",

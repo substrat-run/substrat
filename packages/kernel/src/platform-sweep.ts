@@ -1,4 +1,4 @@
-import { drainedEvent, instant, scopeId as scopeIdSchema, substratError } from '@substrat-run/contracts';
+import { drainedEvent, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
   AccessLogEntry,
@@ -10,6 +10,7 @@ import type {
   Scope,
   StaleScopeFindingKind,
   ScopeId,
+  ScopeStatus,
   TenantId,
   DrainedEvent,
   LakeSealedPayload,
@@ -26,7 +27,7 @@ import type {
   ManifestImports,
   WantedEvent,
 } from '@substrat-run/contracts';
-import type { ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
+import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
 import {
@@ -72,13 +73,12 @@ import {
 } from './cost-rollup.js';
 import type { CloudflareUsageDay } from '@substrat-run/contracts';
 import { backoffAt, fetchLikeOf, type FetchLike } from './connector-transport.js';
-import { budgetedFetch, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
+import { budgetedFetch, budgetSpentIn, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
 import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from './retention.js';
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
-import { UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
+import { UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
 import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './outbox-prune.js';
-import { resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
-import { soleInstance } from './sole-instance.js';
+import { contractsToInstalls, resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { provisionReconcileTarget } from './provision-reconcile.js';
@@ -105,7 +105,8 @@ declare const clearTimeout: (handle: unknown) => void;
  * sweeper }` to the registry, and a provider with no entry is simply skipped.
  */
 export interface ConnectorSweeper {
-  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike }): Promise<unknown>;
+  /** `of`: the connection's tenant, off the row the pass read (K-68), for the sweeper's own calls on it. */
+  (host: ScopeHost, connectionId: ConnectionId, opts: { fetch: FetchLike; of?: ConnectionOfTenant }): Promise<unknown>;
 }
 
 /**
@@ -169,10 +170,26 @@ interface SweepFailure {
   landing?: boolean;
 }
 
+/** #3324: a connection's share of the pass ran out. Not a failure of what it was landing, so never said as one. */
+const spentSentence = (spent: 'time' | 'size'): string => `this connection's ${spent} limit for one pass ran out`;
+
+/** What became of the bindings a poll did not finish: those that failed, then those the pass's share ran out on. */
+function pollSaid(failed: readonly { error: string; said?: string }[], found: number): string[] {
+  const spent = failed.map((f) => budgetSpentIn(f.error)).find((s) => s !== null);
+  const refused = failed.filter((f) => budgetSpentIn(f.error) === null);
+  const of = counted(found, 'binding');
+  return [
+    ...(refused.length > 0 ? [`${refused.length} of ${of} did not land${saidOf(refused)}`] : []),
+    ...(spent ? [`${spentSentence(spent)} before ${failed.length - refused.length} of ${of} finished; what was landed is kept`] : []),
+  ];
+}
+
 /** #3235: what a failed binding's tenant row says, in the platform's words. */
 function tenantSentence(provider: string, f: SweepFailure): string {
   if (f.landing) return `the ${provider} connection's declared landing could not be granted or bound for this app`;
   const said = f.said ? `: ${f.said.slice(0, SAID_LIMIT)}` : '';
+  const spent = budgetSpentIn(f.error);
+  if (spent) return `${spentSentence(spent)} before the ${provider} sweep finished in this app; what it landed is kept`;
   return `the ${provider} sweep did not land in this app${said}`;
 }
 
@@ -231,8 +248,11 @@ export interface EventSink {
    * Ship one scope's batch and return an opaque reference to where it landed. The
    * scope is passed alongside because a lake partitions by it — the sink decides
    * how, the kernel only reports the reference back.
+   *
+   * `refused` are the ids of the events the target cannot hold. The sink left them out and shipped
+   * the rest; they are not stamped, so they stay in the outbox, and are counted as skipped.
    */
-  ship(scope: { tenantId: TenantId; scopeId: ScopeId }, events: DrainedEvent[]): Promise<{ ref: string }>;
+  ship(scope: { tenantId: TenantId; scopeId: ScopeId }, events: DrainedEvent[]): Promise<{ ref: string; refused?: string[] }>;
 }
 
 /** How many access rows one access-log batch ships, and prunes, by default. */
@@ -420,6 +440,14 @@ export interface PlatformSweepOptions {
    */
   provisionReconcileWakeOnly?: string;
   /**
+   * K-69: who reconciles the installs this phase selects, when the pass does not. Handed the window the
+   * phase would have reconciled, it makes each install due on its tenant's alarm, whose run judges the
+   * install again. Answers how many it could not hand over; a throw is all of them. Those, and one that
+   * is still open, are behind on the next pass too and are handed over again, so this is how installs
+   * behind from before the owner took over reach it. Unset, the pass reconciles the window itself.
+   */
+  provisionReconcileOwner?: { handOver(installs: readonly { tenantId: TenantId; scopeId: ScopeId }[]): Promise<number> };
+  /**
    * Where the #1172 window starts, as a number in [0, 1) — `Math.random` unless given.
    *
    * The behind scopes are ordered by id and the pass takes a contiguous window of
@@ -531,6 +559,23 @@ export interface PlatformSweepOptions {
    * `event-drain` error and ships nothing for it either. UNSET: the phase ships every scope.
    */
   eventDrainDelegate?: (scope: Scope) => Promise<boolean>;
+  /**
+   * #4364: who ships the rest of a scope whose batch came back full. The pass ships one batch per
+   * scope and never loops, so without this a scope that writes faster than one batch a pass falls
+   * behind for good. UNSET: the rest waits for the next pass, as it always has.
+   *
+   * - `handOver` is called once the pass has shipped AND stamped a full batch, so nothing of it is
+   *   still in flight when the other runner reads.
+   * - `resume` is asked when the pass read events of a scope, before it ships them: `true` means the
+   *   other runner has the scope, or had it a moment ago, so this read may hold events it is
+   *   shipping. The pass then ships nothing for the scope, and the other runner was asked to finish.
+   *   It costs nothing for a scope with no events. A throw is that scope's `event-drain` error, and
+   *   ships nothing for it: a late event is recoverable, a second copy in the lake is not.
+   */
+  eventDrainBacklog?: {
+    handOver: (scope: Scope) => Promise<void>;
+    resume: (scope: Scope) => Promise<boolean>;
+  };
   /**
    * Days a drained outbox row is kept before the drain phase prunes it (#1334). Default
    * `OUTBOX_RETENTION_DAYS` (90). Only with `eventSink`: a scope that never drains is never pruned.
@@ -685,7 +730,8 @@ export interface MigrationSweepReport extends MigrationProgress {
 export interface ProvisionReconcileReport {
   /**
    * Scopes whose running version differed from the one their provision last ran against
-   * this pass. Always `reconciled + failed + unsupported + deferred`.
+   * this pass. Always `reconciled + failed + unsupported + deferred`, plus `handedOver` and
+   * `leftToWake` where those are set.
    */
   behind: number;
   /** Of those, the ones whose reconcile succeeded and were marked. */
@@ -700,6 +746,8 @@ export interface ProvisionReconcileReport {
   unsupported: { count: number; scopeIds: string[] };
   /** Of those, the ones past this pass's `provisionReconcileBatch`. Next pass's work. */
   deferred: number;
+  /** K-69: of those, the ones handed to `provisionReconcileOwner` instead of reconciled here. Present only when set. */
+  handedOver?: number;
   /**
    * #3540: of those, the ones `provisionReconcileWakeOnly` left to the on-wake reconcile. Not in
    * `deferred`, since no later pass takes them while it names their vertical. Present only when set.
@@ -1164,10 +1212,11 @@ export interface RequestRollupSweepReport {
  */
 export interface ScopeObjectsSweepOptions {
   /**
-   * The object id the target's data script derives for it: 64 lowercase hex characters. A throw
+   * The object id the target's data script derives for it: 64 lowercase hex characters. An app that
+   * runs both scope classes (#3466) has an object of each, and answers both. A throw
    * (a deployment built before the route, an unreachable script) is the target's failed attempt.
    */
-  read: (target: ScopeObjectTarget) => Promise<string>;
+  read: (target: ScopeObjectTarget) => Promise<string | readonly string[]>;
   /** The most scopes asked per pass. Default `SCOPE_OBJECTS_PER_PASS`. */
   batch?: number;
   /** How long a failed scope waits before it is asked again. Default `SCOPE_OBJECT_RETRY_MS`. */
@@ -1211,6 +1260,12 @@ export interface CostRollupSweepOptions {
   pruneBatch?: number;
   /** The instant the pass judges days against. Default the wall clock. */
   now?: () => string;
+  /**
+   * Called once for each day the pass records, after its rows are written: D-88's serving ceiling
+   * reads the teams with usage on it (#3186). A throw is reported as the day's error and changes
+   * nothing the pass recorded; the next day is still read.
+   */
+  onRecorded?: (day: string) => Promise<void>;
 }
 
 /** What the cost rollup did in one pass (#3316): the request rollup's report, without saturation. */
@@ -1344,6 +1399,25 @@ export interface OrphanAttachmentSweepOptions {
   dryRunWindowMs?: number;
   /** The instant the dry-run window is judged against. Default the wall clock. */
   now?: () => string;
+  /**
+   * K-69 (#3540): who visits the scopes, in place of the pass. Set, the phase still takes its window
+   * exactly as it would visit it and hands those scopes to the owner instead, so each is swept by its
+   * tenant's alarm ({@link visitOrphanAttachmentScope}, the visit the pass makes). Nothing is recorded
+   * for a scope handed over: the window is drawn again next pass, which is the check. Unset, the pass
+   * visits, as before.
+   */
+  owner?: OrphanAttachmentOwner;
+}
+
+/** K-69 (#3540): who sweeps the scopes the orphan-attachment phase takes, when the pass does not. */
+export interface OrphanAttachmentOwner {
+  /**
+   * Make each scope's visit due on its owner, now, and answer the tenants whose owner could not be
+   * reached (logged by the owner). Their scopes count as not handed over: each is an
+   * `attachment-sweep` error of this pass, and some later window draws it again. A throw reads as
+   * every tenant in `scopes` failing.
+   */
+  handOver(scopes: readonly Scope[]): Promise<{ failedTenants: readonly string[] }>;
 }
 
 /** The orphan-attachment phase's per-pass bound when `batch` is unset (#2314). */
@@ -1391,6 +1465,8 @@ export interface OrphanAttachmentSweepReport {
   refused: { count: number; scopeIds: string[] };
   /** Scopes whose deployment predates the pass. Standing, never an error. */
   unsupported: { count: number; scopeIds: string[] };
+  /** K-69 (#3540): of `visited`, the scopes handed to their {@link OrphanAttachmentOwner}. Absent without one. */
+  handedOver?: number;
 }
 
 /** One pass of the access-log drain (K-24, control-plane.md §4.4). */
@@ -1441,6 +1517,17 @@ export interface EventDrainReport {
    * shipped nothing for. ABSENT when none were.
    */
   delegated?: number;
+  /**
+   * #4364: scopes whose events another runner is still shipping (`eventDrainBacklog`), so the pass
+   * shipped nothing for them. ABSENT when none.
+   */
+  backlogRunning?: number;
+  /**
+   * #4364: how far behind the worst scope with more waiting is (`incomplete` or `backlogRunning`):
+   * its events up to about this instant have shipped, and later ones are still waiting. Read off the batch in hand, so it costs no read. ABSENT when
+   * no scope has more waiting.
+   */
+  behindSince?: string;
   /**
    * Scopes whose deployment cannot prune yet: it predates the verb (#1334), so their drained rows
    * stay until it is redeployed. ABSENT when none. Not an error: nothing failed, and nothing is lost.
@@ -1550,7 +1637,7 @@ export const CROSS_VERTICAL_CONSUMERS_PER_PASS = 100;
  * - `paused`: one side refused the other. The producer's principal check or the consumer's
  *   door answered no, so nothing moved and the backlog waits in the producer's outbox.
  * - `unresolved`: the platform could not name both ends. The producer is not installed in
- *   the tenant, or either vertical has more than one primary instance there.
+ *   the tenant, the consumer is not its app's home scope there, or an app has several installs there and its home scope is not active.
  * - `stale`: the consumer's watermark moved under this pass, and the batch was refused.
  * - `failed`: a transport or host error. Also in `errors`.
  */
@@ -2101,6 +2188,7 @@ async function runPlatformSweepPass(
       (s) => isPrimaryScope(s) && !failedThisPass.has(s.id),
     );
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
+    const contractsTo = await contractsToInstalls(host.admin, options.actor);
     const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
     const wakeOnly = options.provisionReconcileWakeOnly;
     let leftToWake = 0;
@@ -2108,8 +2196,8 @@ async function runPlatformSweepPass(
       // The one rule (`provisionReconcileTarget`), shared with the on-wake reconcile (K-69) and
       // the progress count: no running version ⇒ nothing to target; a null receipt is "unknown",
       // never "up to date"; and a receipt whose retirements (#2185) or bound shapes (#2184) were
-      // not reported for the version it runs is behind too.
-      const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null);
+      // not reported for the version it runs is behind too, as is one whose contract bindings moved.
+      const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null, contractsTo && (contractsTo.get(s.id) ?? []));
       if (!due) continue;
       // #3540: an install of the one vertical left to the wake, behind on a receipt that names a
       // version, is the wake's: counted here, never reconciled here.
@@ -2136,7 +2224,20 @@ async function runPlatformSweepPass(
     const first = reconcileWindow(receiptBehind, batch - owed, rng);
     const window = [...first, ...reconcileWindow(retirementsOnly, batch - first.length, rng)];
     provisionReconcile.deferred = behind.length - window.length;
-    await mapBounded(window, concurrency, async (s) => {
+    const owner = options.provisionReconcileOwner;
+    if (owner) {
+      let refused = 0;
+      try {
+        if (window.length > 0) refused = await owner.handOver(window.map((s) => ({ tenantId: s.tenantId, scopeId: s.id })));
+        if (refused > 0) report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: `${refused} of ${window.length} installs could not be handed over` });
+      } catch (err) {
+        refused = window.length;
+        report.errors.push({ kind: 'provision-reconcile', id: 'handoff', error: message(err) });
+      }
+      provisionReconcile.handedOver = window.length - refused;
+      provisionReconcile.failed = refused;
+    }
+    await mapBounded(owner ? [] : window, concurrency, async (s) => {
       try {
         const outcome = await reconcile(s.tenantId, s.id, s.target);
         if (outcome === 'unsupported') {
@@ -2488,14 +2589,21 @@ async function runPlatformSweepPass(
         // A6: a scope whose lake its broker owns is shipped by its own runner, never beside it here.
         const delegated = options.eventDrainDelegate ? await options.eventDrainDelegate(s) : false;
         if (delegated) report.eventDrain!.delegated = (report.eventDrain!.delegated ?? 0) + 1;
-        const { shipped, skipped, held } = delegated
-          ? { shipped: 0, skipped: undefined, held: undefined }
+        const backlog = options.eventDrainBacklog;
+        const { shipped, skipped, held, left } = delegated
+          ? { shipped: 0, skipped: undefined, held: undefined, left: undefined }
           : await drainScopeEvents(host, options, sink, {
               tenantId: s.tenantId,
               scopeId: s.id,
               budget,
               ...(holdFrom ? { holdFrom } : {}),
+              ...(backlog ? { ownedElsewhere: () => backlog.resume(s) } : {}),
             });
+        if (left) {
+          const { behindSince } = report.eventDrain!;
+          if (behindSince === undefined || left.behindSince < behindSince) report.eventDrain!.behindSince = left.behindSince;
+          if (left.elsewhere) report.eventDrain!.backlogRunning = (report.eventDrain!.backlogRunning ?? 0) + 1;
+        }
         if (held) {
           report.eventDrain!.check!.held += 1;
           report.eventDrain!.check!.heldEvents += held;
@@ -2506,9 +2614,13 @@ async function runPlatformSweepPass(
         if (shipped > 0) {
           report.eventDrain!.scopes += 1;
           report.eventDrain!.shipped += shipped;
-          // A full batch means the scope has more waiting. Reported, never looped:
-          // one busy scope must not starve every other scope in the pass.
-          if (shipped === budget) report.eventDrain!.incomplete += 1;
+          // A full batch means the scope has more waiting. Reported and handed over (#4364), never
+          // looped: one busy scope must not starve every other scope in the pass. Read off `left`, not
+          // off `shipped`: a full batch with an event the sink refused ships fewer than the budget.
+          if (left && !left.elsewhere) {
+            report.eventDrain!.incomplete += 1;
+            await backlog?.handOver(s);
+          }
         }
         if (host.admin.pruneDrainedEvents) {
           const pruned = await host.admin.pruneDrainedEvents(options.actor, s.tenantId, s.id, {
@@ -2689,16 +2801,14 @@ async function sweepCrossVertical(
   //
   // A producer-scoped run reads only that tenant's scopes: both ends of an edge are in one
   // tenant, so nothing outside it can be a consumer of this producer or change how it resolves.
-  const scopes = (
-    await listScopes({ status: 'active', ...(only ? { tenantId: only.tenantId } : {}) })
-  ).filter((s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null);
+  const { scopes, judged } = edgeScopes(await listScopes({ status: [...EDGE_SCOPE_STATUSES], ...(only ? { tenantId: only.tenantId } : {}) }));
   // The kick names a scope, and the edges run are the ones whose producer RESOLVES to it. A
   // fork, a preview, a second install or a scope of another tenant is not a producer, so a
   // kick naming one runs nothing (the sweep would resolve the same way).
   let from: string | null = null;
   if (only) {
     const named = scopes.find((s) => s.id === only.scopeId && s.tenantId === only.tenantId);
-    const resolved = named ? soleInstanceOf(scopes, exactIn(named.tenantId), named.vertical) : null;
+    const resolved = named ? resolveVerticalInstanceFrom(judged, exactIn(named.tenantId), named.vertical) : null;
     if (!named || resolved?.outcome !== 'resolved' || resolved.instance.scopeId !== named.id) return out;
     from = named.vertical;
   }
@@ -2824,7 +2934,7 @@ async function sweepCrossVertical(
     // Sequential per consumer: its edges share the consumer's serialization queue anyway,
     // and one consumer with many sources must not hold more than one slot of the pass.
     for (const [from, wants] of [...bySource.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      record(await sweepEdge(reach, scopes, consumer, from, wants, state, budget));
+      record(await sweepEdge(reach, judged, consumer, from, wants, state, budget));
     }
   });
   return out;
@@ -2912,16 +3022,28 @@ export function registryImportCandidates(input: {
 /** A tenant read with names matched exactly — the edges' rule (see `edgeEnds`). */
 const exactIn = (id: TenantId): PeerTenant => ({ id, slug: null });
 
-/** The edge's reading of #1706's rule (`soleInstance`): two installs hold the edge, home or not (#3625). */
-function soleInstanceOf(scopes: readonly Scope[], tenant: PeerTenant, vertical: string): VerticalResolution {
-  return soleInstance(resolveVerticalInstanceFrom(scopes, tenant, vertical));
+/**
+ * The scope statuses an edge's ends are judged over: every live one (all but `archived` and `reaped`,
+ * as `isHomeScopeCandidate` reads it). A suspended home scope is what makes several others
+ * `ambiguous`: left out of the list, the next install would take its events (K-64, #3625). A peer call's directory read holds them too.
+ */
+const EDGE_SCOPE_STATUSES: readonly ScopeStatus[] = scopeStatus.options.filter((s) => s !== 'archived' && s !== 'reaped');
+
+/**
+ * The listed scopes an edge reads: `judged`, the primary ones its ends resolve over, and `scopes`, the
+ * active ones among them, which alone are asked, read from or delivered to.
+ */
+function edgeScopes(listed: readonly Scope[]): Record<'scopes' | 'judged', (Scope & { vertical: string })[]> {
+  const judged = listed.filter((s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null);
+  return { judged, scopes: judged.filter((s) => s.status === 'active') };
 }
 
 /**
  * The two ends of the edge from `from` into `consumer`, by #1706's one rule
- * (`resolveVerticalInstanceFrom`: same tenant, active, primary; two are `ambiguous`, refused rather
- * than guessed). The producer is who is read. The consumer is who the producer's grant names, and a
- * grant naming a slug cannot tell two installs of it apart. Shared by the sweep and the health read,
+ * (`resolveVerticalInstanceFrom`: same tenant, active, primary, and of several the app's home scope,
+ * as a peer call's target is, K-64). Several without an active home scope are `ambiguous`,
+ * refused rather than guessed. The producer is who is read. The consumer is who the producer's grant
+ * names: a grant naming a slug means that app's home scope. Shared by the sweep and the health read,
  * so the view cannot disagree with the next pass about where an edge points, or why it points
  * nowhere.
  *
@@ -2936,19 +3058,20 @@ function edgeEnds(
 ): { source: { vertical: string; scopeId: ScopeId } } | { reason: string } {
   const vertical = consumer.vertical!;
   if (from === vertical) return { reason: `'${vertical}' imports from itself — an import names ANOTHER app` };
-  const self = soleInstanceOf(scopes, exactIn(consumer.tenantId), vertical);
-  if (self.outcome !== 'resolved' || self.instance.scopeId !== consumer.id) {
-    return {
-      reason: `this tenant has more than one primary instance of '${vertical}', so the producer cannot tell which one its grant names`,
-    };
+  const self = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), vertical);
+  if (self.outcome === 'resolved' && self.instance.scopeId !== consumer.id) {
+    return { reason: `events from '${from}' reach this tenant's home scope of '${vertical}', not this install` };
   }
-  const producer = soleInstanceOf(scopes, exactIn(consumer.tenantId), from);
+  if (self.outcome !== 'resolved') {
+    return { reason: `'${vertical}' has several installs and no active home scope in this tenant — delivery waits until it has one` };
+  }
+  const producer = resolveVerticalInstanceFrom(scopes, exactIn(consumer.tenantId), from);
   if (producer.outcome !== 'resolved') {
     return {
       reason:
         producer.outcome === 'not-installed'
           ? `'${from}' is not installed in this tenant`
-          : `this tenant has more than one primary instance of '${from}' — delivery waits until one is chosen`,
+          : `'${from}' has several installs and no active home scope in this tenant — delivery waits until it has one`,
     };
   }
   return { source: { vertical: from, scopeId: producer.instance.scopeId } };
@@ -3142,17 +3265,15 @@ export async function crossVerticalHealth(
   };
 
   const listed = await (async () => {
-      const scopes = (await host.admin.listScopes(actor, { status: 'active', tenantId })).filter(
-        (s): s is Scope & { vertical: string } => isPrimaryScope(s) && s.vertical !== null,
-      );
-      if (options.focus === undefined) return { scopes, candidates: await candidatesOf(scopes, { known }) };
+      const { scopes, judged } = edgeScopes(await host.admin.listScopes(actor, { status: [...EDGE_SCOPE_STATUSES], tenantId }));
+      if (options.focus === undefined) return { judged, candidates: await candidatesOf(scopes, { known }) };
       const focus = scopes.find((s) => s.id === options.focus);
-      if (!focus) return { scopes, candidates: [] as readonly Scope[] };
+      if (!focus) return { judged, candidates: [] as readonly Scope[] };
       const [into, outOf] = await Promise.all([
         candidatesOf([focus], { known }),
         candidatesOf(scopes, { from: focus.vertical, known }),
       ]);
-      return { scopes, focus, candidates: [...into, ...outOf.filter((c) => c.id !== focus.id)] };
+      return { judged, focus, candidates: [...into, ...outOf.filter((c) => c.id !== focus.id)] };
     })().then(
       (v) => ({ ok: true as const, ...v }),
       (err: unknown) => ({ ok: false as const, error: message(err) }),
@@ -3161,7 +3282,7 @@ export async function crossVerticalHealth(
     report.unavailable = `could not list this tenant's apps that import events: ${listed.error}`;
     return report;
   }
-  const { scopes, candidates } = listed;
+  const { judged, candidates } = listed;
   const focusScope = 'focus' in listed ? listed.focus : undefined;
   const focusVertical = focusScope?.vertical;
 
@@ -3239,7 +3360,7 @@ export async function crossVerticalHealth(
     });
 
     async function edgeHealthOf(from: string, wants: WantedEvent[]): Promise<EdgeHealth> {
-      const ends = edgeEnds(scopes, consumer, from);
+      const ends = edgeEnds(judged, consumer, from);
       if ('reason' in ends) return edge(from, { state: 'unresolved', reason: ends.reason });
       const { source } = ends;
       const cursor = state.cursors.find((c) => c.source === source.scopeId) ?? null;
@@ -3360,6 +3481,11 @@ export async function crossVerticalHealth(
  * this parse a corrupt one would still ship — the invariant would hold only for verticals
  * new enough to hold it themselves. An event that fails is treated exactly as the read's
  * own skips are: not shipped, not stamped, and folded into `skipped`.
+ *
+ * **A full batch with nothing in it the lake took is stepped past** (#4479). Those events stay
+ * undrained, so they would be every later batch too and the scope would stand still. The drain reads
+ * the batch behind them, by offset, up to `UNDRAINED_SCAN_FACTOR` reads, and `skipped` counts what all
+ * of them left out. A scope refused that deep ships nothing and says how much it is holding.
  */
 /**
  * The three directory calls one event drain makes. A `ScopeHost` is one; so is a script-side lake
@@ -3377,48 +3503,107 @@ export async function drainScopeEvents(
    * `brokerOverdueBefore` (G, #3473) counts the held events older than it (`overdue`): those the
    * backstop's own hold would have shipped, which a retired scope leaves to its broker instead.
    */
-  input: { tenantId: TenantId; scopeId: ScopeId; budget: number; holdFrom?: string; brokerHoldFrom?: string; brokerOverdueBefore?: string },
-): Promise<{ shipped: number; skipped?: UndrainedSkipped; held?: number; overdue?: number }> {
-  const read = await host.admin.readUndrainedEvents(
-    options.actor,
-    input.tenantId,
-    input.scopeId,
-    input.budget,
-  );
-  // A plain array to the sink, of the published schema's own output: nothing typed as a
-  // DrainedEvent reaches the lake unless the schema accepted it here.
-  const events: DrainedEvent[] = [];
-  const refused: string[] = [];
-  for (const event of read) {
-    const parsed = drainedEvent.safeParse(event);
-    if (parsed.success) events.push(parsed.data);
-    else refused.push(String((event as { id?: unknown } | null)?.id));
+  input: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    budget: number;
+    holdFrom?: string;
+    brokerHoldFrom?: string;
+    brokerOverdueBefore?: string;
+    /** #4364: asked after the read and before the ship, only when there is something to ship. `true` ships nothing. */
+    ownedElsewhere?: () => Promise<boolean>;
+  },
+): Promise<{
+  shipped: number;
+  /** Events the scope really stamped. ABSENT when nothing shipped. Fewer than `shipped`: some were stamped already. */
+  stamped?: number;
+  skipped?: UndrainedSkipped;
+  held?: number;
+  overdue?: number;
+  /** #4364: the scope has more waiting, since about this instant; `elsewhere`, another runner ships it. */
+  left?: { behindSince: string; elsewhere?: true };
+}> {
+  // #4479: a full batch the lake refused whole, schema or sink, would be the next pass's batch too, and
+  // the events behind it would never ship. So the drain reads the batch behind it, up to the read's own
+  // depth, and counts what it stepped over in all of them. Only past refusals: a held event stops it,
+  // since the events behind it are younger still, and so does a host that did not take the offset.
+  let offset = 0;
+  let before: UndrainedSkipped | undefined;
+  for (let step = 1; ; step += 1) {
+    const read = await host.admin.readUndrainedEvents(
+      options.actor,
+      input.tenantId,
+      input.scopeId,
+      input.budget,
+      ...(offset > 0 ? [{ offset }] : []),
+    );
+    if (offset > 0 && read.offset !== offset) return { shipped: 0, ...(before ? { skipped: before } : {}) };
+    const looked = read.length + (read.skipped?.count ?? 0);
+    const behind = step < UNDRAINED_SCAN_FACTOR && (read.length === input.budget || looked >= input.budget * UNDRAINED_SCAN_FACTOR);
+    // A plain array to the sink, of the published schema's own output: nothing typed as a
+    // DrainedEvent reaches the lake unless the schema accepted it here.
+    const events: DrainedEvent[] = [];
+    const refused: string[] = [];
+    for (const event of read) {
+      const parsed = drainedEvent.safeParse(event);
+      if (parsed.success) events.push(parsed.data);
+      else refused.push(String((event as { id?: unknown } | null)?.id));
+    }
+    let skipped = skippedSum(before, skippedOf(read.skipped, refused));
+    if (events.length === 0) {
+      if (behind) {
+        offset += looked;
+        before = skipped;
+        continue;
+      }
+      return { shipped: 0, skipped };
+    }
+    // IDs keep rising when the wall clock steps back, so even the first event may be held while an
+    // older one later in the batch can ship. Only the events we send may be stamped.
+    const { holdFrom, brokerHoldFrom } = input;
+    if (holdFrom !== undefined && events.every((event) => event.occurredAt >= holdFrom)) return { shipped: 0, skipped, held: events.length };
+    const due = brokerHoldFrom === undefined ? events : events.filter((event) => event.occurredAt < brokerHoldFrom);
+    const held = events.length - due.length;
+    const overdueBefore = input.brokerOverdueBefore;
+    const overdue = brokerHoldFrom === undefined || overdueBefore === undefined
+      ? 0
+      : events.filter((event) => event.occurredAt >= brokerHoldFrom && event.occurredAt < overdueBefore).length;
+    const late = overdue > 0 ? { overdue } : {};
+    if (due.length === 0) return { shipped: 0, skipped, held, ...late };
+    if (input.ownedElsewhere && (await input.ownedElsewhere())) {
+      return { shipped: 0, skipped, left: { behindSince: due[0]!.occurredAt, elsewhere: true } };
+    }
+    // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
+    // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
+    const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
+    const answer = await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
+    const unfit = new Set(answer.refused);
+    const landed = unfit.size === 0 ? due : due.filter((e) => !unfit.has(e.id));
+    if (unfit.size > 0) skipped = skippedSum(before, skippedOf(read.skipped, [...refused, ...unfit]));
+    // Nothing landed: the batch is all events the lake cannot hold, and there is nothing to stamp.
+    if (landed.length === 0) {
+      if (held === 0 && behind) {
+        offset += looked;
+        before = skipped;
+        continue;
+      }
+      return { shipped: 0, skipped, ...(held > 0 ? { held } : {}), ...late };
+    }
+    const stamped = await host.admin.markEventsDrained(
+      options.actor,
+      input.tenantId,
+      input.scopeId,
+      landed.map((e) => e.id),
+    );
+    return {
+      shipped: landed.length,
+      stamped,
+      skipped,
+      ...(held > 0 ? { held } : {}),
+      ...late,
+      ...(due.length === input.budget ? { left: { behindSince: due[due.length - 1]!.occurredAt } } : {}),
+    };
   }
-  const skipped = skippedOf(read.skipped, refused);
-  if (events.length === 0) return { shipped: 0, skipped };
-  // IDs keep rising when the wall clock steps back, so even the first event may be held while an
-  // older one later in the batch can ship. Only the events we send may be stamped.
-  const { holdFrom, brokerHoldFrom } = input;
-  if (holdFrom !== undefined && events.every((event) => event.occurredAt >= holdFrom)) return { shipped: 0, skipped, held: events.length };
-  const due = brokerHoldFrom === undefined ? events : events.filter((event) => event.occurredAt < brokerHoldFrom);
-  const held = events.length - due.length;
-  const overdueBefore = input.brokerOverdueBefore;
-  const overdue = brokerHoldFrom === undefined || overdueBefore === undefined
-    ? 0
-    : events.filter((event) => event.occurredAt >= brokerHoldFrom && event.occurredAt < overdueBefore).length;
-  const late = overdue > 0 ? { overdue } : {};
-  if (due.length === 0) return { shipped: 0, skipped, held, ...late };
-  // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
-  // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
-  const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
-  await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
-  await host.admin.markEventsDrained(
-    options.actor,
-    input.tenantId,
-    input.scopeId,
-    due.map((e) => e.id),
-  );
-  return { shipped: due.length, skipped, ...(held > 0 ? { held } : {}), ...late };
 }
 
 /**
@@ -3472,6 +3657,12 @@ function skippedOf(read: UndrainedSkipped | undefined, refused: string[]): Undra
   const count = (read?.count ?? 0) + refused.length;
   if (count === 0) return undefined;
   return { count, eventIds: [...(read?.eventIds ?? []), ...refused].slice(0, UNDRAINED_SKIPPED_IDS) };
+}
+
+/** #4479: two batches' skips as one, the count exact and the ids capped as one read caps them. */
+function skippedSum(a: UndrainedSkipped | undefined, b: UndrainedSkipped | undefined): UndrainedSkipped | undefined {
+  if (!a || !b) return a ?? b;
+  return { count: a.count + b.count, eventIds: [...a.eventIds, ...b.eventIds].slice(0, UNDRAINED_SKIPPED_IDS) };
 }
 
 /**
@@ -3942,9 +4133,10 @@ async function sweepScopeObjects(
       out.asked += 1;
       const attemptedAt = new Date().toISOString();
       try {
-        const objectId = await options.read(target);
-        await admin.recordScopeObject!(actor, { ...target, attemptedAt, objectId });
-        out.recorded += 1;
+        for (const objectId of [await options.read(target)].flat()) {
+          await admin.recordScopeObject!(actor, { ...target, attemptedAt, objectId });
+          out.recorded += 1;
+        }
       } catch (err) {
         out.failed += 1;
         const error = message(err);
@@ -3995,6 +4187,11 @@ async function sweepCostRollup(
           out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage })).recorded;
           out.read += 1;
           previous = NO_ATTEMPT;
+          if (rollup.onRecorded) {
+            await rollup.onRecorded(day).catch((err: unknown) => {
+              report.errors.push({ kind: 'cost-rollup', id: `${day}:after`, error: message(err) });
+            });
+          }
         } catch (err) {
           const error = message(err);
           const attemptedAt = now();
@@ -4162,7 +4359,7 @@ const pushCapped = (bucket: { count: number; scopeIds: string[] }, id: string): 
 async function hasRecentDryRun(
   host: ScopeHost,
   actor: PlatformActorId,
-  scope: Scope,
+  scope: Pick<Scope, 'id' | 'tenantId'>,
   since: string,
 ): Promise<boolean> {
   const rows = await host.admin.auditLog(actor, {
@@ -4176,18 +4373,11 @@ async function hasRecentDryRun(
   return rows.some((r) => (r.after as { dryRun?: unknown } | null)?.dryRun === true);
 }
 
-/** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served. */
-async function sweepOrphanAttachmentWindow(
-  host: ScopeHost,
-  options: PlatformSweepOptions,
-  phase: OrphanAttachmentSweepOptions,
-  scopes: readonly Scope[],
-  report: PlatformSweepReport,
-): Promise<OrphanAttachmentSweepReport> {
-  const batch = phase.batch ?? ORPHAN_ATTACHMENT_SWEEP_BATCH;
-  const out: OrphanAttachmentSweepReport = {
-    mode: phase.mode,
-    eligible: scopes.length,
+/** An orphan-attachment report with nothing counted yet (#2314), for a window or one scope's visit. */
+export function emptyOrphanAttachmentReport(mode: 'dry-run' | 'delete'): OrphanAttachmentSweepReport {
+  return {
+    mode,
+    eligible: 0,
     visited: 0,
     deferred: 0,
     dryRuns: 0,
@@ -4201,62 +4391,109 @@ async function sweepOrphanAttachmentWindow(
     refused: { count: 0, scopeIds: [] },
     unsupported: { count: 0, scopeIds: [] },
   };
+}
+
+/**
+ * One scope's orphan-attachment visit (#2314): a dry run unless delete mode finds the admin log's
+ * licence, the dry run at once when the scope's own licence is missing (#2350), and the admin-log row
+ * when the pass found or deleted anything. Counted into `out`; a failure throws. The pass makes it for
+ * each scope in its window, and a tenant's alarm for each scope the pass handed it (K-69, #3540), so
+ * both hold every rule the same way.
+ */
+export async function visitOrphanAttachmentScope(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  phase: Pick<OrphanAttachmentSweepOptions, 'mode' | 'sweepScopeFn' | 'dryRunWindowMs' | 'now'>,
+  s: Pick<Scope, 'id' | 'tenantId'>,
+  out: OrphanAttachmentSweepReport,
+): Promise<void> {
+  const nowMs = Date.parse(phase.now?.() ?? new Date().toISOString());
+  const since = new Date(nowMs - (phase.dryRunWindowMs ?? ORPHAN_SWEEP_DRY_RUN_WINDOW_MS)).toISOString();
+  let dryRun = true;
+  if (phase.mode === 'delete') {
+    dryRun = !(await hasRecentDryRun(host, actor, s, since));
+    if (dryRun) out.awaitingDryRun += 1;
+  }
+  let outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun });
+  // The scope's own licence is missing or spent (#2350): its next pass is the dry run, now.
+  if ('unlicensed' in outcome && !dryRun) {
+    out.awaitingDryRun += 1;
+    outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun: true });
+  }
+  if ('refused' in outcome || 'unlicensed' in outcome) return pushCapped(out.refused, s.id);
+  if ('unsupported' in outcome) return pushCapped(out.unsupported, s.id);
+  const r = outcome.swept;
+  // The deployment's word on what it did, never the mode asked for: a deployment that ignored
+  // the flag is reported as what it was.
+  if (r.dryRun) out.dryRuns += 1;
+  else out.deletes += 1;
+  if (r.bucket === 'none') pushCapped(out.noStore, s.id);
+  if (r.fencedUntil !== undefined) out.fenced += 1;
+  if (r.consumeFailed) out.consumeFailed += 1;
+  out.orphans += r.orphans;
+  out.deleted += r.deleted;
+  if (r.orphans > 0 || r.deleted > 0) {
+    const entry = {
+      tenantId: s.tenantId,
+      scopeId: s.id,
+      dryRun: r.dryRun,
+      listed: r.listed,
+      candidates: r.candidates,
+      orphans: r.orphans,
+      deleted: r.deleted,
+      keys: r.keys,
+      ...(r.fencedUntil !== undefined ? { fencedUntil: r.fencedUntil } : {}),
+    };
+    try {
+      await host.admin.recordOrphanSweep(actor, entry);
+    } catch (err) {
+      // The bytes are already gone when a real pass deleted any: this line is then the only
+      // record of which ones, so it carries the whole entry, keys and all, before the error.
+      if (r.deleted > 0) {
+        console.error(`orphan-attachment sweep: deleted ${r.deleted} object(s) but the admin-log row was not written: ${JSON.stringify(entry)}`);
+      }
+      throw new Error(
+        `the admin-log row was not written (${message(err)})` +
+          (r.deleted > 0 ? `; ${r.deleted} object(s) were deleted, and the log line names them` : ''),
+      );
+    }
+  }
+}
+
+/** The orphan-attachment phase (#2314): one window of scopes, each swept where it is served, or handed to its owner. */
+async function sweepOrphanAttachmentWindow(
+  host: ScopeHost,
+  options: PlatformSweepOptions,
+  phase: OrphanAttachmentSweepOptions,
+  scopes: readonly Scope[],
+  report: PlatformSweepReport,
+): Promise<OrphanAttachmentSweepReport> {
+  const batch = phase.batch ?? ORPHAN_ATTACHMENT_SWEEP_BATCH;
+  const out = emptyOrphanAttachmentReport(phase.mode);
+  out.eligible = scopes.length;
   const window = reconcileWindow(scopes, batch, phase.rng ?? Math.random);
   out.visited = window.length;
   out.deferred = scopes.length - window.length;
-  const nowMs = Date.parse(phase.now?.() ?? new Date().toISOString());
-  const since = new Date(nowMs - (phase.dryRunWindowMs ?? ORPHAN_SWEEP_DRY_RUN_WINDOW_MS)).toISOString();
+  if (phase.owner) {
+    // K-69: the window's scopes go to their tenants' alarms, which make the visit below.
+    let failed: ReadonlySet<string>;
+    let cause = '';
+    try {
+      failed = new Set((await phase.owner.handOver(window)).failedTenants);
+    } catch (err) {
+      failed = new Set(window.map((s) => s.tenantId));
+      cause = ` (${message(err)})`;
+    }
+    out.handedOver = 0;
+    for (const s of window) {
+      if (failed.has(s.tenantId)) report.errors.push({ kind: 'attachment-sweep', id: s.id, error: `its tenant's alarm could not be armed${cause}; a later window draws it again` });
+      else out.handedOver += 1;
+    }
+    return out;
+  }
   await mapBounded(window, options.concurrency ?? 8, async (s) => {
     try {
-      let dryRun = true;
-      if (phase.mode === 'delete') {
-        dryRun = !(await hasRecentDryRun(host, options.actor, s, since));
-        if (dryRun) out.awaitingDryRun += 1;
-      }
-      let outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun });
-      // The scope's own licence is missing or spent (#2350): its next pass is the dry run, now.
-      if ('unlicensed' in outcome && !dryRun) {
-        out.awaitingDryRun += 1;
-        outcome = await phase.sweepScopeFn(s.tenantId, s.id, { dryRun: true });
-      }
-      if ('refused' in outcome || 'unlicensed' in outcome) return pushCapped(out.refused, s.id);
-      if ('unsupported' in outcome) return pushCapped(out.unsupported, s.id);
-      const r = outcome.swept;
-      // The deployment's word on what it did, never the mode asked for: a deployment that ignored
-      // the flag is reported as what it was.
-      if (r.dryRun) out.dryRuns += 1;
-      else out.deletes += 1;
-      if (r.bucket === 'none') pushCapped(out.noStore, s.id);
-      if (r.fencedUntil !== undefined) out.fenced += 1;
-      if (r.consumeFailed) out.consumeFailed += 1;
-      out.orphans += r.orphans;
-      out.deleted += r.deleted;
-      if (r.orphans > 0 || r.deleted > 0) {
-        const entry = {
-          tenantId: s.tenantId,
-          scopeId: s.id,
-          dryRun: r.dryRun,
-          listed: r.listed,
-          candidates: r.candidates,
-          orphans: r.orphans,
-          deleted: r.deleted,
-          keys: r.keys,
-          ...(r.fencedUntil !== undefined ? { fencedUntil: r.fencedUntil } : {}),
-        };
-        try {
-          await host.admin.recordOrphanSweep(options.actor, entry);
-        } catch (err) {
-          // The bytes are already gone when a real pass deleted any: this line is then the only
-          // record of which ones, so it carries the whole entry, keys and all, before the error.
-          if (r.deleted > 0) {
-            console.error(`orphan-attachment sweep: deleted ${r.deleted} object(s) but the admin-log row was not written: ${JSON.stringify(entry)}`);
-          }
-          throw new Error(
-            `the admin-log row was not written (${message(err)})` +
-              (r.deleted > 0 ? `; ${r.deleted} object(s) were deleted, and the log line names them` : ''),
-          );
-        }
-      }
+      await visitOrphanAttachmentScope(host, options.actor, phase, s, out);
     } catch (err) {
       report.errors.push({ kind: 'attachment-sweep', id: s.id, error: message(err) });
     }
@@ -4597,10 +4834,17 @@ async function sweepConnections(
     try {
       // #2498: a sized stream body the connector sends reaches the injected fetch converted.
       // #3324: and the connection reads no more than its share of the pass (`budgetedFetch`).
-      result = await sweeper(host, c.id, { fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }) });
+      result = await sweeper(host, c.id, {
+        fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }),
+        of: { tenantId: c.tenantId },
+      });
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
-      fail([...landingSaid, 'the sweep did not complete'], [...landingFailures, { error: message(err) }]);
+      const spent = budgetSpentIn(message(err));
+      fail(
+        [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete'],
+        [...landingFailures, { error: message(err) }],
+      );
       return;
     }
     const answer = options.connectionLandings && binderOf(options.connectionLandings, c) ? connectorSweepAnswerOf(result) : null;
@@ -4619,7 +4863,7 @@ async function sweepConnections(
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
     if (landingFailed.length > 0 || pollFailed.length > 0) {
       fail(
-        [...landingSaid, ...(pollFailed.length > 0 ? [`${pollFailed.length} of ${counted(answer!.found, 'binding')} did not land${saidOf(pollFailed)}`] : [])],
+        [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0)],
         [...landingFailures, ...pollFailed],
         unsupportedDetail || undefined,
       );

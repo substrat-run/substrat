@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, delegationNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, credentialsTheAppSees, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -1477,6 +1477,7 @@ export function PermissionDiffView({ review }: { review: PermissionReview }) {
       ...grantShapeHolderNotes(g).map((n) => `  ${n}`),
     ]),
     ...diff.delegationChanges.map((c) => `! ${delegationNote(c)}`),
+    ...diff.offerChanges.map((c) => `! ${offerNote(c)}`),
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '−' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
     ...unitemised.map((f) => `~ ${f} (not itemised)`),
@@ -1590,6 +1591,35 @@ export function InstallReviewView({ review }: { review: InstallReview }) {
               )),
       )}
       {section(
+        'Contracts',
+        review.contracts === null ? (
+          quiet('Declares none.')
+        ) : (
+          <>
+            {review.contracts.plugin && <div>A plugin: every contract it uses binds to one host install.</div>}
+            {(
+              [
+                ['Uses', review.contracts.uses],
+                ['Offers', review.contracts.offers],
+                ['Defines', review.contracts.contracts],
+              ] as const
+            ).map(([label, declared]) =>
+              declared && Object.keys(declared).length > 0 ? (
+                <div key={label}>
+                  {label}:{' '}
+                  {Object.entries(declared).map(([name, members]) => (
+                    <div key={name} style={{ marginLeft: 12 }}>
+                      <Tag mono>{reviewLine(name)}</Tag>{' '}
+                      {tags([...Object.keys(members.operations ?? {}), ...Object.keys(members.events ?? {})].sort())}
+                    </div>
+                  ))}
+                </div>
+              ) : null,
+            )}
+          </>
+        ),
+      )}
+      {section(
         'Reaches outside the platform',
         <>
           <div>
@@ -1607,6 +1637,11 @@ export function InstallReviewView({ review }: { review: InstallReview }) {
                   <div key={c.provider} style={{ marginLeft: 12 }}>
                     <Tag mono>{reviewLine(c.provider)}</Tag> {reviewLine(c.label)}
                     {c.grants.length > 0 && <> — grants {tags(c.grants)}</>}
+                    {credentialsTheAppSees(c).map((f) => (
+                      <div key={f.key} style={{ marginLeft: 12 }}>
+                        This app sees this credential: {reviewLine(f.label)}
+                      </div>
+                    ))}
                   </div>
                 ))}
           </div>

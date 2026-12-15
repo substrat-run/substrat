@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ETAG_HEADER, IF_MATCH_HEADER } from './concurrency.js';
+import { processRunStatus, WAIT_DEFAULT_SECONDS, WAIT_MAX_SECONDS } from './declared-wait.js';
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_MAX_LENGTH } from './idempotency.js';
 import {
   LIST_PAGE_DEFAULT,
@@ -8,6 +9,7 @@ import {
   PAGE_LINK_HEADER,
   PAGE_TOTAL_HEADER,
 } from './pagination.js';
+import { oneSchemaShape } from './schema-shape.js';
 import { RATE_LIMIT_HEADER, RATE_LIMIT_POLICY_HEADER, RETRY_AFTER_HEADER } from './rate-limit.js';
 import {
   DOCUMENTED_ERROR_CODES,
@@ -84,6 +86,14 @@ interface ApiOperationFields {
    * client reads it and builds a retry it does not have.
    */
   idempotency?: false;
+  /**
+   * Declared by an operation whose route waits for the process it starts (D-90, `declared-wait.ts`).
+   * On a declared route the document then describes the two answers that route gives, the 200
+   * `{ outcome: 'done', result, run }` and the 202 `{ outcome: 'accepted', handle, result }` with a
+   * `Location`, the `Prefer` header that sets the wait, and once per document the
+   * `GET /api/runs/{runId}` status address the 202 points at.
+   */
+  waits?: { job: string };
   /** Response headers the success carries beside its body (a declared route's `responseHeaders`). */
   responseHeaders?: readonly string[];
   /**
@@ -175,6 +185,8 @@ const VERTICAL_SECURITY: ApiDocumentSecurity = {
 
 /** Where the one problem schema lives in the document, referenced from every failure. */
 const PROBLEM_SCHEMA_REF = '#/components/schemas/Problem';
+/** A process run's status (D-90), documented once when any declared route waits. */
+const RUN_STATUS_SCHEMA_REF = '#/components/schemas/RunStatus';
 
 /**
  * Prose per status. Generated descriptions would read like a type listing; these say
@@ -282,10 +294,9 @@ const jsonSchema = (
   owner: string,
   sink: Record<string, unknown>,
 ): Record<string, unknown> => {
-  const { $schema: _, $defs, ...rest } = z.toJSONSchema(schema, { io, target: 'draft-2020-12' }) as Record<
-    string,
-    unknown
-  > & { $defs?: Record<string, unknown> };
+  const { $schema: _, $defs, ...rest } = oneSchemaShape(
+    z.toJSONSchema(schema, { io, target: 'draft-2020-12' }),
+  ) as Record<string, unknown> & { $defs?: Record<string, unknown> };
   const root = `${owner}.${io}`;
   let selfReferring = false;
   const rewrite = (value: unknown): unknown => {
@@ -376,6 +387,8 @@ export function buildOpenApiDocument(
   const paths: Record<string, unknown> = {};
   /** The definitions recursive schemas hoist out of their operations (see `jsonSchema`). */
   const hoisted: Record<string, unknown> = {};
+  /** Whether any declared route waits (D-90): the status address is documented once, then. */
+  let anyWaits = false;
   for (const [name, op] of Object.entries(catalog)) {
     const url = op.http ? `/api${op.http.path}` : `/api/op/${name}`;
     const verb = op.http ? op.http.method.toLowerCase() : 'post';
@@ -502,6 +515,23 @@ export function buildOpenApiDocument(
         schema: { type: 'string', maxLength: IDEMPOTENCY_KEY_MAX_LENGTH },
       });
     }
+    // D-90: how long a route declared to wait waits, the caller's to say. Only on a declared
+    // route, the one the host mounts the wait on; the `/api/op/{name}` convention answers at once.
+    const waits = op.waits !== undefined && op.http !== undefined;
+    if (waits) {
+      anyWaits = true;
+      params.push({
+        name: 'Prefer',
+        in: 'header',
+        required: false,
+        description:
+          `How long to wait for the process this call starts (RFC 7240): \`wait=N\` seconds, at most ` +
+          `${WAIT_MAX_SECONDS}, or \`respond-async\` for no wait. ${WAIT_DEFAULT_SECONDS} seconds when ` +
+          'absent. A process that has not ended by then is answered 202, to be followed at its ' +
+          '`Location`.',
+        schema: { type: 'string' },
+      });
+    }
     // A GET or DELETE carries its input in the QUERY STRING, and the document has to
     // say so (#830). It used to emit every input field as a `requestBody` regardless of
     // verb, so a paged read documented `limit`/`cursor` twice — once as the parameters
@@ -573,6 +603,45 @@ export function buildOpenApiDocument(
           }
         : {}),
     };
+    // D-90: a route declared to wait answers its result inside the outcome, beside the run.
+    const result = waits && op.output ? jsonSchema(op.output, 'output', operationId, hoisted) : {};
+    const answered = waits
+      ? {
+          '200': {
+            description: 'The process this call started has ended, or the call started none (`run` is then null).',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    outcome: { const: 'done' },
+                    result,
+                    run: { oneOf: [{ $ref: RUN_STATUS_SCHEMA_REF }, { type: 'null' }] },
+                  },
+                  required: ['outcome', 'result', 'run'],
+                  additionalProperties: false,
+                },
+              },
+            },
+          },
+          '202': {
+            description:
+              'The process has not ended within the wait. `result` is the call’s own, committed ' +
+              'already; follow the run at `Location` until its `status` is no longer `running`.',
+            headers: { Location: { description: 'The run’s status address.', schema: { type: 'string' } } },
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: { outcome: { const: 'accepted' }, handle: { type: 'string' }, result },
+                  required: ['outcome', 'handle', 'result'],
+                  additionalProperties: false,
+                },
+              },
+            },
+          },
+        }
+      : Object.fromEntries((op.statuses ?? [op.status ?? 200]).map((status) => [String(status), success]));
     const existing = (paths[url] ?? {}) as Record<string, unknown>;
     paths[url] = {
       ...existing,
@@ -595,7 +664,7 @@ export function buildOpenApiDocument(
             }
           : {}),
         responses: {
-          ...Object.fromEntries((op.statuses ?? [op.status ?? 200]).map((status) => [String(status), success])),
+          ...answered,
           ...ERROR_RESPONSES,
           // #129: the 412 joins the documented set for THIS operation only —
           // `precondition_failed` is excluded from `DOCUMENTED_ERROR_CODES`
@@ -614,6 +683,25 @@ export function buildOpenApiDocument(
       },
     };
   }
+  if (anyWaits) {
+    paths['/api/runs/{runId}'] = {
+      get: {
+        operationId: 'run-status',
+        summary: 'Read a process run a call declared to wait started',
+        description:
+          'Readable by the person who started the run, and by whoever holds the job’s start key on ' +
+          'the entity it holds; to anyone else the run does not exist (404).',
+        parameters: [{ name: 'runId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': {
+            description: 'Where the run is.',
+            content: { 'application/json': { schema: { $ref: RUN_STATUS_SCHEMA_REF } } },
+          },
+          ...ERROR_RESPONSES,
+        },
+      },
+    };
+  }
   return {
     openapi: '3.1.0',
     info,
@@ -622,7 +710,11 @@ export function buildOpenApiDocument(
       // One problem schema, referenced by every failure response above — the same
       // object `toProblem` builds and validates, so the documented failure shape
       // cannot drift from the emitted one.
-      schemas: { Problem: jsonSchema(problem, 'output', 'Problem', hoisted), ...hoisted },
+      schemas: {
+        Problem: jsonSchema(problem, 'output', 'Problem', hoisted),
+        ...(anyWaits ? { RunStatus: jsonSchema(processRunStatus, 'output', 'RunStatus', hoisted) } : {}),
+        ...hoisted,
+      },
       responses: ERROR_RESPONSE_COMPONENTS,
       securitySchemes: security.schemes,
     },
@@ -682,6 +774,9 @@ export function apiCatalogFrom(
             concurrency: (op as { concurrency: NonNullable<ApiOperationDoc['concurrency']> })
               .concurrency,
           }
+        : {}),
+      ...((op as { waits?: ApiOperationDoc['waits'] }).waits
+        ? { waits: { job: (op as { waits: NonNullable<ApiOperationDoc['waits']> }).waits.job } }
         : {}),
       ...((op as { idempotency?: unknown }).idempotency === false
         ? { idempotency: false as const }

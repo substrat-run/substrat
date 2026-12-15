@@ -9,9 +9,9 @@
  * Every prompt it asks becomes a field of one request to the Pipelines API, so the whole
  * shape can live here instead, in a file a reviewer reads and a diff shows.
  *
- *   node scripts/lake-provision.mjs --dry-run          # compare, print what would run
- *   node scripts/lake-provision.mjs                    # create whatever is missing
- *   node scripts/lake-provision.mjs --recreate         # only while the lake is EMPTY
+ *   node scripts/lake-provision.mjs                    # compare, print the plan; changes nothing
+ *   node scripts/lake-provision.mjs --apply            # create whatever is missing
+ *   node scripts/lake-provision.mjs --recreate --apply # only while the lake is EMPTY
  *   node scripts/lake-provision.mjs --file <env file>  # default secrets/platform.prod.env
  *   node scripts/lake-provision.mjs --lake directory   # the directory's lake (K-70); default events
  *   node scripts/lake-provision.mjs --no-epilogue      # no next steps: the caller records the id
@@ -93,25 +93,43 @@ import { dirname, join, resolve } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
+import { lakeArgsOrExit } from './lake/args.mjs';
 import { LAKES } from './lake/lakes.mjs';
 import { streamSchemaIdentity } from './lake/schema-identity.mjs';
 import { declareLakeStream, streamDrift } from './lake/stream-drift.mjs';
 
-const argv = process.argv.slice(2);
-const has = (n) => argv.includes(`--${n}`);
-const flag = (n) => {
-  const i = argv.indexOf(`--${n}`);
-  return i >= 0 ? argv[i + 1] : undefined;
-};
-const dryRun = has('dry-run');
+const HELP = `The Tier-2 lakes: compare the production account with the declaration, and create what is missing.
+
+  node scripts/lake-provision.mjs                     compare and print the plan; changes nothing
+  node scripts/lake-provision.mjs --apply             create whatever is missing
+
+  --lake <${Object.keys(LAKES).join('|')}>   which lake (default events)
+  --recreate                          delete the lake's pipeline, sink, stream and TABLE, and make them again
+  --discard-history=<account>/<bucket>/<namespace>.<table>
+                                      with --recreate, on a table that holds data: the value is the confirmation
+  --file <env file>                   default secrets/platform.prod.env
+  --no-epilogue                       print the stream id alone, no next steps
+  --dry-run                           the default, said out loud
+  --help                              this text
+
+It acts as your wrangler login. A recreated events lake is empty until it is refilled (pnpm lake:redrain).`;
+const { on, value } = lakeArgsOrExit(
+  process.argv.slice(2),
+  { flags: ['apply', 'dry-run', 'recreate', 'no-epilogue', 'help'], values: ['lake', 'file', 'discard-history'] },
+  HELP,
+);
+const has = (n) => on.has(n);
+const flag = (n) => value[n];
+if (has('apply') && has('dry-run')) fail('--apply and --dry-run contradict each other');
+// A run changes nothing unless it says so: this script can delete the audit lake.
+const dryRun = !has('apply');
 const recreate = has('recreate');
 const secretsFile = flag('file') ?? 'secrets/platform.prod.env';
 // Which declared lake this run provisions or checks: the events lake only when no `--lake` is
-// given. A `--lake` with no name, or a flag where its name should be, is refused below rather than
-// read as the default — with `--recreate`, the default is a different lake's teardown.
-const lakeEq = argv.find((a) => a.startsWith('--lake='));
-const lakeName = lakeEq !== undefined ? lakeEq.slice('--lake='.length) : has('lake') ? flag('lake') : 'events';
-if (typeof lakeName !== 'string' || !Object.prototype.hasOwnProperty.call(LAKES, lakeName)) fail(`--lake must be one of ${Object.keys(LAKES).join(', ')}`);
+// given. A `--lake` with no name is refused above rather than read as the default: with
+// `--recreate`, the default is a different lake's teardown.
+const lakeName = flag('lake') ?? 'events';
+if (!Object.prototype.hasOwnProperty.call(LAKES, lakeName)) fail(`--lake must be one of ${Object.keys(LAKES).join(', ')}`);
 const LAKE = LAKES[lakeName];
 
 function fail(msg) {
@@ -202,7 +220,7 @@ if (!catalogToken && (!dryRun || recreate)) {
   );
 }
 
-console.log(`Lake: ${LAKE.bucket} → ${LAKE.namespace}.${LAKE.table}  (account ${account})${dryRun ? '  [dry-run]' : ''}`);
+console.log(`Lake: ${LAKE.bucket} → ${LAKE.namespace}.${LAKE.table}  (account ${account})${dryRun ? '  [dry-run: nothing changes without --apply]' : ''}`);
 console.log(
   credential.type === 'oauth'
     ? 'As:   your wrangler login\n'
@@ -325,6 +343,13 @@ function drift(kind, live) {
 
 const drifted = [];
 
+/** Days an outbox keeps an event once it is shipped (`OUTBOX_RETENTION_DAYS` in the kernel). */
+const OUTBOX_DAYS = 90;
+
+/** The read that fails while a scope holds events shipped before this stream existed. */
+const refillCheck = (live) =>
+  `pnpm lake:redrain --dry-run --expect-none --drained-before=${live?.created_at ?? '<when the new stream was created, ISO 8601>'}`;
+
 /**
  * Create a resource unless it exists; when it exists, compare. `existing` is the live
  * resource or null, `path` and `body` are the POST that would create it.
@@ -420,12 +445,7 @@ async function tableSnapshotCount() {
  * the Iceberg warehouse name is built from — restores it: a value copied out of one
  * account's runbook is refused against another's.
  */
-// Both spellings, because `--discard-history=<…>` is the natural one for a flag whose
-// value IS the confirmation, and the shared `flag()` only reads the separated form.
-const discardTarget = (() => {
-  const eq = argv.find((a) => a.startsWith('--discard-history='));
-  return eq ? eq.slice('--discard-history='.length) : flag('discard-history');
-})();
+const discardTarget = flag('discard-history');
 const DISCARD_TOKEN = `${account}/${LAKE.bucket}/${LAKE.namespace}.${LAKE.table}`;
 const discarding = discardTarget === DISCARD_TOKEN;
 if (discardTarget !== undefined && !discarding) {
@@ -566,6 +586,13 @@ const stream = await ensure('stream', await lookup('streams', LAKE.stream), '/pi
 await ensure('sink', await lookup('sinks', LAKE.sink), '/pipelines/v1/sinks', DECLARED.sink);
 await ensure('pipeline', await lookup('pipelines', LAKE.pipeline), '/pipelines/v1/pipelines', DECLARED.pipeline);
 
+// #1334: the one thing no other check sees. A recreate whose refill was skipped leaves a lake that
+// matches its declaration and lacks every event shipped before its stream existed. So every plain
+// check names the command that answers it, with the live stream's own date in it.
+if (lakeName === 'events' && !stream.created) {
+  console.log(`· refilled since the stream was created ${stream.live?.created_at ?? ''}? This run does not read the outboxes. Ask:\n    ${refillCheck(stream.live)}`);
+}
+
 if (drifted.length > 0) {
   fail(
     `${drifted.join(', ')} differ${drifted.length === 1 ? 's' : ''} from the declaration above — reported, not changed.\n` +
@@ -643,7 +670,12 @@ the shell carries on past a failure and can publish the old id:
        — note the time it FINISHES; step 4 needs it
   4. ${lakeName === 'directory'
     ? 'set DIRECTORY_LAKE_CAPTURE=off for one pass, then remove it (capture starts over), then\n       node scripts/directory-lake-backfill.mjs --apply  (the directory has no redrain: its\n       outbox deletes what it shipped, so the rows still in the directory are backfilled again)'
-    : 'pnpm lake:redrain --drained-before=<that time, ISO 8601>'}
+    : `pnpm lake:redrain --drained-before=<that time, ISO 8601>
+  5. ${refillCheck(stream.live)}
+       (exits 1 while a scope still holds history this table never got, 2 when one could not be asked)
+
+THE LAKE IS NOT RECREATED UNTIL STEP 5 PASSES. The table is empty now, and an outbox deletes an event
+${OUTBOX_DAYS} days after it was first shipped, so a refill left for later loses history for good.`}
 
 Step 2 is the one that is easy to skip and the most expensive. CI reads the repository
 VARIABLE and never the secrets file, so skipping it leaves every release failing on the

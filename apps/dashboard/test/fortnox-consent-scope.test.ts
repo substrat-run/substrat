@@ -8,7 +8,7 @@ import { signConnectState } from '@substrat-run/control-plane-api';
  * and cannot widen it later, so this reads the redirect's own `scope` parameter.
  */
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},

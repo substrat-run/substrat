@@ -265,8 +265,8 @@ export interface ProcessPassHooks {
   resume?(): Promise<boolean>;
 }
 
-/** The longest hold a process may declare: a week, the longest an approval is asked to wait. */
-export const PROCESS_HOLD_MAX_MS = 7 * 24 * 60 * 60_000;
+/** The longest hold a process may declare: 14 days, as long as a dead letter is kept (K-77 Q3, K-74). */
+export const PROCESS_HOLD_MAX_MS = 14 * 24 * 60 * 60_000;
 
 /** The refusal's reason, on the `conflict` an event about a held entity meets. */
 export const ENTITY_HELD = 'entity_held';

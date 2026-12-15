@@ -11,7 +11,8 @@
  *   wrong key was refused for opens under the right key, so nothing was minted for them meanwhile;
  * - **seeding is the mode's**: `fresh-only` refuses a directory that already holds a sealed secret and
  *   seeds an empty one; `adopt-oldest` seeds a directory with sealed secrets only from a key that
- *   opens the oldest of them, a connection's credential or a subject's key alike;
+ *   opens the oldest of them, a connection's credential, a subject's key or a named environment's
+ *   secret alike (D-83, #3530), which a wrong key is refused to open too, by its name;
  * - **the preflight seeds nothing** (`HostAdmin.secretBoxCanaryPreflight`), in a mode that would seed
  *   on a seal, and leaves one K-24 access receipt per call, of verdicts only: what it opened (0 or 1),
  *   no secret, no ciphertext, and no tenant, scope, subject or connection id.
@@ -29,7 +30,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { ulid, unconfiguredSecretBox, webCryptoSecretBox, type ScopeHost, type SecretBox, type SecretBoxCanaryMode } from '@substrat-run/kernel';
+import { previewScopeSlug, ulid, unconfiguredSecretBox, webCryptoSecretBox, type ScopeHost, type SecretBox, type SecretBoxCanaryMode } from '@substrat-run/kernel';
 
 export interface SecretBoxCanaryDirectory {
   /** A host over this directory, holding `box`, told `mode`. */
@@ -116,6 +117,25 @@ export function secretBoxCanaryContractSuite(adapterName: string, makeFixture: (
       const empty = await world();
       await connect(empty.dir.host(right, 'fresh-only'), empty.t, 'y');
       await expect(connect(empty.dir.host(wrong, 'fresh-only'), empty.t, 'z')).rejects.toMatchObject(refused);
+    });
+
+    it('a directory whose only sealed secret is a named environment’s: adopted by the key that opens it, and no other', async () => {
+      const { dir, setup, t, s } = await world();
+      const preview = scopeId.parse(ulid());
+      await setup.provisionScope(staff, {
+        tenantId: t, scopeId: preview, vertical: dir.vertical, kind: 'preview', slug: previewScopeSlug(dir.vertical, 'staging'), forkedFrom: s, forkedAt: new Date().toISOString(),
+      });
+      await setup.admin.activateScope(staff, t, preview);
+      const input = { tenantId: t, vertical: dir.vertical, name: 'staging' };
+      await setup.admin.defineEnvironment(staff, input);
+      await setup.admin.setEnvironmentSecret(staff, input, 'API_TOKEN', 'token-value');
+
+      const wrongHost = dir.host(wrong, 'adopt-oldest');
+      await expect(wrongHost.admin.setEnvironmentSecret(staff, input, 'OTHER', 'x')).rejects.toMatchObject(refused);
+      await expect(wrongHost.admin.openEnvironmentSecrets(staff, input, ['API_TOKEN'])).rejects.toMatchObject({ code: 'unavailable', message: expect.stringMatching(/'API_TOKEN'/) });
+      const rightHost = dir.host(right, 'adopt-oldest');
+      await rightHost.admin.setEnvironmentSecret(staff, input, 'OTHER', 'x');
+      expect(await rightHost.admin.openEnvironmentSecrets(staff, input, ['API_TOKEN', 'OTHER'])).toEqual({ API_TOKEN: 'token-value', OTHER: 'x' });
     });
 
     it('the preflight seeds nothing, and leaves one access receipt of verdicts: one opened, or none', async () => {

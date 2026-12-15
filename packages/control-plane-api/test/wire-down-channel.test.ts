@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   readWireCounts,
   wireCutoverHolds,
+  wireScriptCutoverHolds,
   wireCutoverTally,
   wireDownChannelAdmitted,
   wireCutoverWindowOf,
@@ -21,7 +22,10 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { wireNonceStoreOf, wireSignedOnlyHolds, WIRE_SIGNED_ONLY_SCRIPT_HOLDS as S } from '../src/wire-upload.js';
 
+/** The script most rows here are of, at the version it runs. */
+const SCRIPT = { deploymentRef: 'acme', versionId: 'v2' };
 const row = (outcome: string | null, legacy: string | null, count: number, extra: Partial<WireCountRow> = {}): WireCountRow => ({
+  ...SCRIPT,
   outcome,
   reason: null,
   fault: null,
@@ -55,10 +59,10 @@ describe('the cutover counts (RFC §8)', () => {
   it('hold nothing over signed traffic, and leave out the noise of clients that sent nothing', () => {
     const clean = counts([row('signed-accepted', 'valid', 12), row('refused', 'absent', 4, { reason: 'missing' })]);
     expect(wireCutoverTally(clean.rows)).toEqual({ signedAccepted: 12, legacyAccepted: 0, dualMismatch: 0, fault: 0, refused: 0, noise: 4, unknown: 0 });
-    expect(wireCutoverHolds(clean)).toEqual([]);
+    expect([wireCutoverHolds(clean), wireScriptCutoverHolds(clean, SCRIPT)]).toEqual([[], []]);
   });
 
-  it('name each kind of line that holds the flip, a refusal read on its reason whatever its outcome', () => {
+  it('name each kind of line that holds its own script and no other, a refusal read on its reason whatever its outcome', () => {
     const dirty = counts([
       row('signed-accepted', 'valid', 9),
       // An envelope missing beside a valid legacy credential: the router sent no signature. Not noise.
@@ -68,24 +72,31 @@ describe('the cutover counts (RFC §8)', () => {
       row('refused', 'absent', 5, { reason: 'expired' }),
       row('throttled', 'valid', 1),
     ]);
-    expect(wireCutoverHolds(dirty)).toEqual([
+    expect(wireScriptCutoverHolds(dirty, SCRIPT)).toEqual([
       `2 legacy acceptances ${days}`,
       `1 dual-mismatches ${days}`,
       `3 faults ${days}`,
       `7 refused envelopes outside client noise ${days}`,
       `1 lines of an outcome this control plane does not know ${days}`,
     ]);
+    // The fleet is not held by one script's lines, nor is another script, the same name at another
+    // version (a push since, or the other environment's), or a script that wrote none.
+    expect(wireCutoverHolds(dirty)).toEqual([]);
+    for (const other of [{ ...SCRIPT, deploymentRef: 'tenant-a' }, { ...SCRIPT, versionId: 'v3' }]) expect(wireScriptCutoverHolds(dirty, other)).toEqual([]);
+    // With no version to match, every line under its name is its own.
+    expect(wireScriptCutoverHolds(dirty, { ...SCRIPT, versionId: null })).toHaveLength(5);
   });
 
   it('hold the flip with no signed traffic, counts that are estimated or cut short, and counts it could not read', async () => {
     expect(wireCutoverHolds(counts([row('refused', 'absent', 4, { reason: 'missing' })]))).toEqual([H.noSigned]);
-    expect(wireCutoverHolds(counts([row('signed-accepted', 'valid', 1)], { sampled: true, complete: false }))).toEqual([H.sampled, H.incomplete]);
+    const partial = counts([row('signed-accepted', 'valid', 1)], { sampled: true, complete: false });
+    expect([wireCutoverHolds(partial), wireScriptCutoverHolds(partial, SCRIPT)]).toEqual([[H.sampled, H.incomplete], [H.sampled, H.incomplete]]);
     expect(await readWireCounts(undefined, new Date())).toEqual({ unread: H.noReader });
     const failing = await readWireCounts(async () => {
       throw new Error('upstream said something');
     }, new Date());
     expect(failing).toEqual({ unread: H.unread });
-    expect(wireCutoverHolds(failing)).toEqual([H.unread]);
+    expect([wireCutoverHolds(failing), wireScriptCutoverHolds(failing, SCRIPT)]).toEqual([[H.unread], [H.unread]]);
     // The log store client's failures say their kind, and never the store's own text.
     const kinds: [ControlPlaneError, string][] = [
       [new ControlPlaneError(504, 'the log store timed out answering this query — try a shorter window'), `${H.unread}: the log store timed out`],
@@ -100,14 +111,21 @@ describe('the cutover counts (RFC §8)', () => {
     }
   });
 
-  it('are read over the window ending now', async () => {
+  it('are read over the window ending now, hour by hour and added up; an hour still estimated is read in halves, down to a floor', async () => {
     const now = new Date('2026-12-07T00:00:00.000Z');
-    const read = await readWireCounts(async (w) => counts([], w), now);
+    const minutes: number[] = [];
+    const read = await readWireCounts(async (w) => (minutes.push((Date.parse(w.until) - Date.parse(w.since)) / 60_000), counts([row('signed-accepted', 'valid', 1)], w)), now);
+    expect(minutes).toEqual(Array(WIRE_CUTOVER_WINDOW_DAYS * 24).fill(60));
+    expect(wireCutoverTally((read as WireCounts).rows).signedAccepted).toBe(WIRE_CUTOVER_WINDOW_DAYS * 24);
+    const split = (over: number) => async (w: { since: string; until: string }) => counts([row('signed-accepted', 'valid', 1)], { ...w, sampled: Date.parse(w.until) - Date.parse(w.since) > over * 60_000 });
+    const halves = await readWireCounts(split(30), now, 1);
+    expect(halves).toMatchObject({ sampled: false, rows: [{ count: 1 }, { count: 1 }] });
+    expect(await readWireCounts(split(5), now, 1)).toMatchObject({ sampled: true });
     expect(read).toMatchObject({ until: now.toISOString(), since: new Date(now.getTime() - WIRE_CUTOVER_WINDOW_DAYS * 86_400_000).toISOString() });
     // A shorter window is read, and named, in hours.
     const hour = await readWireCounts(async (w) => counts([], w), now, 1);
     expect(hour).toMatchObject({ since: new Date(now.getTime() - 3_600_000).toISOString() });
-    expect(wireCutoverHolds(counts([row('signed-accepted', 'valid', 1), row('legacy-accepted', 'valid', 2)]), 1)).toEqual(['2 legacy acceptances in the last 1 hour']);
+    expect(wireScriptCutoverHolds(counts([row('signed-accepted', 'valid', 1), row('legacy-accepted', 'valid', 2)]), SCRIPT, 1)).toEqual(['2 legacy acceptances in the last 1 hour']);
   });
 });
 

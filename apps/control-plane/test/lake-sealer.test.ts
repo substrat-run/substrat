@@ -55,8 +55,7 @@ describe('lake sealer (K-74)', () => {
 
   it('gives the uploader a writer only with an app listed, a stream id and the sealer service; names why otherwise', () => {
     const ready = { DELIVERY_BROKER_LAKE_WRITER_APPS: app, OUTBOX_LAKE_STREAM: 'a'.repeat(32), LAKE_SEALER_SERVICE: 'substrat-control-plane' };
-    expect(lakeWriterOf(ready)).toEqual({ state: 'ready', writer: { stream: 'a'.repeat(32), service: 'substrat-control-plane', apps: new Set([app]), traceId: false } });
-    expect(lakeWriterOf({ ...ready, LAKE_EVENTS_TRACE_ID: 'on' })).toMatchObject({ writer: { traceId: true } });
+    expect(lakeWriterOf(ready)).toEqual({ state: 'ready', writer: { stream: 'a'.repeat(32), service: 'substrat-control-plane', apps: new Set([app]), traceId: true } });
     expect(lakeWriterOf({ OUTBOX_LAKE_STREAM: 'a'.repeat(32) })).toEqual({ state: 'unset' });
     for (const bad of [
       { ...ready, DELIVERY_BROKER_LAKE_WRITER_APPS: 'all' },

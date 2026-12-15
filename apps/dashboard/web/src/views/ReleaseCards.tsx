@@ -1,7 +1,8 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, teamApi, type AppDeployments, type AppMigrationsView, type AppRow, type DeploymentVersion, type ReleaseComparison, type ReleaseSide } from '../lib/api';
 import { DEV_MOCK, MOCK_APP_MIGRATIONS, MOCK_APP_PERMISSIONS } from '../lib/mock';
-import { MOCK_APP_MODEL_UPDATE, MOCK_APP_RELEASES, MOCK_APP_RELEASE_COMPARISON, MOCK_PROD_HISTORY } from '../lib/mock-deployments';
+import { MOCK_APP_MODEL_UPDATE, MOCK_APP_RELEASE_COMPARISON } from '../lib/mock-deployments';
+import { reads, useLive } from '../lib/live';
 import { promoteReviewOf } from '../lib/promote-review';
 import { diffRegistries } from '../lib/registry-diff';
 import {
@@ -57,32 +58,20 @@ export interface Ledger {
  * joined to prod's move history; one installed from another team gets only the registry's
  * version list, because the go-live record is the publisher's (the worker refuses it).
  */
-export function useLedger(teamId: string, dep: AppDeployments | null): Ledger | null {
-  const [ledger, setLedger] = useState<Ledger | null>(null);
-  const prodId = dep?.channels.find((c) => c.channel === 'prod')?.versionId ?? null;
-  useEffect(() => {
-    if (!dep) return;
-    if (DEV_MOCK) {
-      setLedger({ rows: ledgerRows(MOCK_APP_RELEASES, MOCK_PROD_HISTORY), source: 'ledger', failed: false });
-      return;
+export function useLedger(dep: AppDeployments | null): Ledger | null {
+  const owned = dep?.owned ? dep.slug : null;
+  const releases = useLive(owned ? reads.getDeploymentReleases({ slug: owned }) : undefined);
+  const history = useLive(owned ? reads.listChannelHistory({ slug: owned, channel: 'prod' }) : undefined);
+  return useMemo(() => {
+    if (!dep) return null;
+    const unread = releases.status === 'refused' || releases.status === 'failed';
+    if (!dep.owned || unread) {
+      const prodId = dep.channels.find((c) => c.channel === 'prod')?.versionId ?? null;
+      return { rows: registryLedgerRows(dep.versions, prodId), source: 'registry', failed: unread };
     }
-    const registry = (failed: boolean): Ledger => ({ rows: registryLedgerRows(dep.versions, prodId), source: 'registry', failed });
-    if (!dep.owned) {
-      setLedger(registry(false));
-      return;
-    }
-    let live = true;
-    setLedger(null);
-    Promise.all([teamApi(teamId).getDeploymentReleases({ slug: dep.slug }), teamApi(teamId).listChannelHistory({ slug: dep.slug, channel: 'prod' }).catch(() => null)])
-      .then(([view, history]) => live && setLedger({ rows: ledgerRows(view, history), source: 'ledger', failed: false }))
-      .catch(() => live && setLedger(registry(true)));
-    return () => {
-      live = false;
-    };
-    // The versions list only matters for the registry fallback; a refetch after Update
-    // hands a new `dep` whose prod pointer or version count is what actually moved.
-  }, [teamId, dep?.slug, dep?.owned, prodId, dep?.versions.length]);
-  return ledger;
+    if (releases.status !== 'ready' || history.status === 'loading') return null;
+    return { rows: ledgerRows(releases.data, history.data ?? null), source: 'ledger', failed: false };
+  }, [dep, releases, history]);
 }
 
 /** A column of the comparison: its rows, or the sentence saying why there are none to show. */

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-todo",
-  "version": "1.1.8",
+  "version": "1.3.3",
   "private": true,
   "description": "The smallest vertical that is still a real one — a shared todo app, built forward from its model",
   "license": "Apache-2.0",
@@ -30,10 +30,12 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/app-client": "workspace:*",
     "@substrat-run/cli": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@substrat-run/control-plane-api": "workspace:*",
     "@substrat-run/model-emit": "workspace:*",
+    "@tanstack/query-core": "^5.90.0",
     "@types/node": "catalog:",
     "@vitest/ui": "catalog:",
     "concurrently": "^9.0.0",
@@ -48,8 +50,10 @@
     "sendsEmail": true,
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
-    "calls": [
-      "notes"
+    "dependencies": [
+      {
+        "app": "notes"
+      }
     ],
     "client": {
       "model": "spec/model.ts",
@@ -64,6 +68,10 @@
       "operations": "todoOperations",
       "ownerRole": "admin",
       "join": "todo/join",
+      "signUp": {
+        "role": "member",
+        "admits": "todo/invited"
+      },
       "world": "src/world.ts",
       "document": "src/api.ts",
       "routes": "src/export-routes.ts",

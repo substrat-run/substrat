@@ -1,14 +1,21 @@
 /** A submitted snapshot, kept from an accepted build's acceptance until it no longer needs it (#2951). */
 import type { SandboxLike } from '@substrat-run/builder-workspace/edge';
 import { describe, expect, it } from 'vitest';
-import { dropSource, keepSource, KEPT_SOURCE_PREFIX, stageKeptSource, type KeptSourceStorage } from '../src/kept-source.js';
+import { dropSource, dropUnfinished, keepSource, KEPT_SOURCE_PREFIX, KEPT_SOURCE_SYNC_CHUNKS, stagedDirectory, stageKeptSource, type KeptSourceStorage } from '../src/kept-source.js';
 
-function memory(): KeptSourceStorage & { data: Map<string, unknown> } {
+function memory(): KeptSourceStorage & { data: Map<string, unknown>; unsynced: { now: number; most: number } } {
 	const data = new Map<string, unknown>();
+	/** Characters put since the last sync, and the most there ever were: what one transaction holds. */
+	const unsynced = { now: 0, most: 0 };
 	return {
-		data,
+		data, unsynced,
 		get: async <T>(key: string) => structuredClone(data.get(key)) as T | undefined,
-		put: async (key, value) => { data.set(key, structuredClone(value)); },
+		put: async (key, value) => {
+			data.set(key, structuredClone(value));
+			if (typeof value === 'string') unsynced.most = Math.max(unsynced.most, (unsynced.now += value.length));
+		},
+		list: async <T>({ prefix }: { prefix: string }) => new Map([...data].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, v as T])),
+		sync: async () => { unsynced.now = 0; },
 		delete: async (keys) => {
 			// A Durable Object's storage takes at most 128 keys a call.
 			if (keys.length > 128) throw new Error('too many keys');
@@ -74,5 +81,44 @@ describe('a kept snapshot', () => {
 		expect(await stageKeptSource(storage, 'b1', sandbox(), '/build/snapshot.json')).toBe(false);
 		await dropSource(storage, 'b1');
 		expect([...storage.data.keys()]).toEqual([]);
+	});
+
+	it('is kept from the pieces it streams in as, with no more than a few chunks outside a finished write', async () => {
+		const storage = memory();
+		const json = JSON.stringify(snapshot);
+		// Pieces of every size against a chunk of 97, one inside the next chunk and one spanning several.
+		async function* pieces() {
+			for (let at = 0, size = 1; at < json.length; at += size, size = (size * 7) % 401 || 1) yield json.slice(at, at + size);
+		}
+		const index = await keepSource(storage, 'b1', pieces(), 97);
+		expect(index.chars).toBe(json.length);
+		expect(storage.unsynced.most).toBeLessThanOrEqual(KEPT_SOURCE_SYNC_CHUNKS * 97);
+		expect(json.length).toBeGreaterThan(2 * KEPT_SOURCE_SYNC_CHUNKS * 97);
+		const sb = sandbox();
+		expect(await stageKeptSource(storage, 'b1', sb, '/build/snapshot.json', 500)).toBe(true);
+		expect(sb.files.get('/build/snapshot.json')).toBe(json);
+	});
+
+	it('cut short by a reset is dropped by the next keep, and one still arriving is left alone', async () => {
+		const storage = memory();
+		async function* cut() {
+			yield JSON.stringify(snapshot);
+			throw new Error('the isolate was reset');
+		}
+		await expect(keepSource(storage, 'lost', cut(), 97)).rejects.toThrow(/reset/);
+		await expect(keepSource(storage, 'arriving', cut(), 97)).rejects.toThrow(/reset/);
+		await keepSource(storage, 'whole', snapshot, 97);
+		await dropUnfinished(storage, new Set(['arriving']));
+		const left = new Set([...storage.data.keys()].map((k) => k.split(':')[1]));
+		expect(left).toEqual(new Set(['arriving', 'whole']));
+	});
+
+	it('names the directory it builds from, read where it is staged, and only one inside it', async () => {
+		const answering = (stdout: string, exitCode = 0) => ({ ...sandbox(), exec: async () => ({ stdout, stderr: '', exitCode }) });
+		expect(await stagedDirectory(answering('"demos/todo"'), '/build/snapshot.json')).toBe('demos/todo');
+		await expect(stagedDirectory(answering('"../outside"'), '/build/snapshot.json')).rejects.toThrow(/not one inside it/);
+		await expect(stagedDirectory(answering('null'), '/build/snapshot.json')).rejects.toThrow(/not a snapshot/);
+		// The container's own failure is not told as the source's.
+		await expect(stagedDirectory(answering('', 1), '/build/snapshot.json')).rejects.not.toThrow(/submitted source/);
 	});
 });

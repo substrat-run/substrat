@@ -21,7 +21,7 @@ import { MODULES, ROLES, provisionDashboard } from '../src/index.js';
  */
 const shared = vi.hoisted(() => ({ host: null as unknown }));
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
   defineScopeSweeperDO: () => class {},

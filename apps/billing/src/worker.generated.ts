@@ -124,7 +124,7 @@ app.use(
 door.mount(app);
 
 app.onError((err, c) => problemResponse(c, err));
-mountOperations(app, billingOperations, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules } });
+mountOperations(app, billingOperations, stub, { docs: { document: API_DOCUMENT, modules: permissions.modules }, reads: true });
 
 mountPlatformSurface<Env>(app, {
   platformSecret: (env) => env.PLATFORM_SECRET,

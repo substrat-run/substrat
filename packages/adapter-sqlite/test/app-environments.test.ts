@@ -2,13 +2,13 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { UNSAFE_allowAllChecker } from '@substrat-run/kernel';
+import { UNSAFE_allowAllChecker, webCryptoSecretBox } from '@substrat-run/kernel';
 import { appEnvironmentsContractSuite, homeScopeContractSuite } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 
 const fixture = async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-app-environments-'));
-  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
   return {
     host,
     cleanup: async () => {

@@ -517,9 +517,36 @@ token at the issuer — `curl -XPOST localhost:8879/dev/token -d '{"sub":"dev|gr
 sending it as `Authorization: Bearer …`. The moment the attack fails is the demo; make sure
 the user sees it.
 
-If they want a UI, scaffold a minimal Vite + React app under `app/` with typed wrappers over
-the routes and a sign-in button that redirects to `/api/auth/login`. Ask first — it roughly
-doubles the work.
+If they want a UI, scaffold a minimal Vite + React app under `app/` with a sign-in button that
+redirects to `/api/auth/login`. Ask first — it roughly doubles the work.
+
+**Its pages call the API through a generated client, never a `fetch` you write.** Every operation
+with an `http` binding becomes a typed method. Declare it, run `npx substrat client`, and commit
+the file:
+
+```jsonc
+"substrat": {
+  "client": {
+    "model": ["src/entities.ts", "src/operations.ts"],
+    "entities": "bikeShopEntities",
+    // the same bags `substrat.entry.operations` names
+    "operations": ["bikeShopOperations", "bikeShopEngineRoutes", "bikeShopInvoicingRoutes"],
+    "out": "app/src/api.generated.ts",
+    "name": "BikeShop"
+  }
+}
+```
+
+```ts
+import { createClient } from './api.generated';
+const api = createClient();
+const page = await api.listCustomers();   // page.entries, and api.follow(page.next) for the rest
+```
+
+Run it again after changing an operation. `npx substrat client --check` says whether the file is
+current, so put it beside the other checks in CI. A call written by hand is a second description
+of the route: it keeps compiling when a field moves or a list gains pages, and the screen is
+wrong with nothing red.
 
 **The same change that creates `app/` declares it** — before a single component is written.
 A UI ships as NATIVE assets: `substrat push` runs the declared build, hashes the output and
@@ -552,7 +579,7 @@ Two more that each fail silently:
 - **`runWorkerFirst` must list every worker-owned prefix.** With
   `notFoundHandling: "single-page-application"`, a missing `/api/*` entry answers every API
   call with `index.html` — the app then reports parse errors instead of denials.
-- **The app calls its own origin** (`fetch('/api' + path)`), never a baked base URL. The Vite
+- **The app calls its own origin** (the generated client's default, `/api`), never a baked base URL. The Vite
   `proxy` block is a dev-only convenience; `VITE_API_URL` or `localhost:8891` works on the
   author's machine and reaches nothing from a phone.
 

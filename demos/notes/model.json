@@ -201,6 +201,52 @@
           }
         }
       }
+    },
+    "@todo/lists@1": {
+      "operations": {
+        "vouch": {
+          "input": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "string"
+              },
+              "listId": {
+                "type": "string"
+              },
+              "itemId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "principal"
+            ],
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "visible": {
+                "type": "boolean"
+              },
+              "listId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "visible",
+              "listId"
+            ]
+          }
+        }
+      }
     }
   },
   "plugin": true

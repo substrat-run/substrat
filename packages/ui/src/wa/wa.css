@@ -124,3 +124,32 @@ sub-entity-table::part(header-cell) {
   text-transform: uppercase;
   color: var(--text-tertiary);
 }
+
+/* The install review (InstallReview.tsx): sections of short sentences, read top to bottom. */
+.ui-install-review {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: var(--text-base);
+  color: var(--text-secondary);
+}
+.ui-install-review h3 {
+  margin: 0 0 4px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.ui-install-review ul {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+.ui-install-review li {
+  overflow-wrap: anywhere;
+}
+.ui-install-review li wa-badge {
+  margin-inline-start: 8px;
+  vertical-align: middle;
+}
+.ui-install-review-warn {
+  color: var(--status-danger-fg);
+}

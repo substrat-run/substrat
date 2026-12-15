@@ -59,6 +59,7 @@ import {
   type DrainedEvent,
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
+  MAIL_IN_PROVIDER,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -2016,6 +2017,11 @@ export function scopeHostContractSuite(
           // A larger budget reaches past it.
           const wider = await host.admin.readUndrainedEvents(staff, t1, s, 2);
           expect(wider.map((e) => e.id)).toEqual([event.id]);
+          // So does a read started past them (#4479), which says where it started.
+          const stepped = await host.admin.readUndrainedEvents(staff, t1, s, 1, { offset: 10 });
+          expect(stepped.map((e) => e.id)).toEqual([event.id]);
+          expect(stepped.offset).toBe(10);
+          expect(stepped.skipped).toBeUndefined();
         });
       });
     });
@@ -6343,6 +6349,18 @@ export function scopeHostContractSuite(
         expect(await host.admin.openConnection(t2, 'callout', 'scrive')).toBeUndefined();
       });
 
+      it('names the tenant of a connection id or a minted mail tag, revoked or not, and nobody’s as null (K-68)', async () => {
+        const [address, tag, code] = [connectionId.parse(ulid()), `docs-${ulid().toLowerCase()}`, `5566-${ulid()}`];
+        await host.admin.createConnection(staff, { id: address, tenantId: t2, vertical: 'callout', provider: MAIL_IN_PROVIDER, label: tag, externalAccountRef: tag, secret: { address: tag } });
+        await host.admin.revokeConnection(staff, address);
+        expect(await host.admin.connectionTenant({ connectionId: address })).toBe(t2);
+        expect(await host.admin.connectionTenant({ mailAddress: tag })).toBe(t2);
+        // Another provider's account is not an address, whoever holds it.
+        await host.admin.createConnection(staff, { id: connectionId.parse(ulid()), tenantId: t2, vertical: 'callout', provider: 'fortnox', label: 'F', externalAccountRef: code, secret: { token: 'x' } });
+        expect(await host.admin.connectionTenant({ mailAddress: code })).toBeNull();
+        expect(await host.admin.connectionTenant({ connectionId: connectionId.parse(ulid()) })).toBeNull();
+      });
+
       // -- multi-account providers (the Vercel git-namespace shape) ------------
       //
       // Live-uniqueness is per (tenant, vertical, provider, ACCOUNT): a tenant
@@ -8594,6 +8612,22 @@ export function scopeHostContractSuite(
         expect(await prodOf(slug)).toBe(a);
         await host.admin.promoteVersion(staff, slug, 'prod', c, { migrationChange: true, review: shown });
         expect(await prodOf(slug)).toBe(c);
+      });
+
+      it('`judgeOnly` refuses what the promote would refuse, and otherwise moves and records nothing (K-79)', async () => {
+        const { slug, put, a } = await fresh();
+        const c = await put('pA', 'gC', [MIGRATION({ c: 'gone' })]);
+        const judged = (ack?: Parameters<typeof host.admin.promoteVersion>[4]) => host.admin.promoteVersion(staff, slug, 'prod', c, ack, { judgeOnly: true });
+        await expect(judged()).rejects.toThrow(/acknowledge it explicitly/);
+        const ack = { migrationChange: true, withoutCopy: true, review: await reviewOf(slug, c) };
+        await judged(ack);
+        expect(await prodOf(slug)).toBe(a);
+        const recorded = async () => (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(c));
+        expect(await recorded()).toEqual([]);
+        // The promote itself is judged again, and records what it was given.
+        await host.admin.promoteVersion(staff, slug, 'prod', c, ack);
+        expect(await prodOf(slug)).toBe(c);
+        expect((await recorded()).map((e) => (e.after as { acknowledged?: unknown }).acknowledged)).toEqual([ack]);
       });
 
       it('a permission change needs a bound review', async () => {
@@ -13437,6 +13471,22 @@ export function scopeHostContractSuite(
       };
       const createdAtOf = async (slug: string) => (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)!.createdAt;
 
+      it('a registration for one scope is refused on an app not recorded as built for it, which keeps what it declared (D-94)', async () => {
+        const owner = await newOwner();
+        const [store, other] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+        const [own, built] = [newSlug(), newSlug()];
+        const board = { name: 'Board', source: 'cli' as const, ownerTenant: owner };
+        await host.admin.registerVertical(staff, { ...board, slug: own, provides: ['kept'] });
+        await host.admin.registerVertical(staff, { ...board, slug: built, builtForScope: store });
+        await host.admin.registerVertical(staff, { ...board, slug: built, builtForScope: store });
+        for (const slug of [own, built]) {
+          await expect(host.admin.registerVertical(staff, { ...board, slug, builtForScope: other })).rejects.toThrow(/was not built for scope/);
+        }
+        const rows = await host.admin.listVerticals(staff);
+        expect(rows.find((v) => v.slug === own)).toMatchObject({ provides: ['kept'] });
+        expect(rows.find((v) => v.slug === built)?.builtForScope).toBe(store);
+      });
+
       it('opens a period with the registration and closes it with the delete; a slug registered again opens a new one', async () => {
         const [first, second] = [await newOwner(), await newOwner()];
         const slug = newSlug();
@@ -13826,6 +13876,20 @@ export function scopeHostContractSuite(
       expect(mine.map((t) => t.id)).toEqual(ids);
       expect(await host.admin.listTenants(staff, { provisionedByTenant: manager, limit: 1, cursor: ids[0] })).toEqual([mine[1]]);
       expect(await host.admin.listTenants(staff, { provisionedByTenant: a })).toEqual([]);
+    });
+
+    it("orders a fleet's payers by when the serving ceiling last checked them (D-88)", async () => {
+      const [long, short, never, managed] = Array.from({ length: 4 }, () => tenantId.parse(ulid())) as [TenantId, TenantId, TenantId, TenantId];
+      for (const [id, parent] of [[long, null], [short, null], [never, null], [managed, long]] as const) {
+        await host.admin.createTenant(staff, { id, slug: `due-${id.toLowerCase()}`, name: 'due', provisionedByTenant: parent });
+      }
+      const at = (hour: number) => `2026-12-01T0${hour}:00:00.000Z`;
+      // The managed tenant's claim stamps its payer, which is asked for through it alone.
+      await host.admin.claimServingCheck!(staff, managed, at(1), at(0));
+      await host.admin.claimServingCheck!(staff, short, at(2), at(0));
+      const due = (notBefore: string) => host.admin.servingPayersDue!(staff, [short, managed, never, tenantId.parse(ulid())], notBefore);
+      expect(await due(at(3))).toEqual([never, long, short]);
+      expect(await due(at(1))).toEqual([never, long]);
     });
 
     it('walks a list to completion by cursor, visiting every row exactly once', async () => {

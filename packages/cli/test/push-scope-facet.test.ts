@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURES_HEADER, PLATFORM_SCOPE_FACET_MODULE } from '@substrat-run/contracts';
+import { PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURES_HEADER, PLATFORM_SCOPE_FACET_MODULE, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { built, pushJsUrl, vertical } from './push-harness.js';
-import { assertPlaneShipsScopeFacets } from '../src/push.js';
+import { assertPlaneShipsScopeFacets, withSupervisedScopeClass } from '../src/push.js';
 
 /**
  * Track B (#3466): a supervised entry's scope code rides the release as a Text module, packaged from
@@ -31,13 +31,13 @@ const EMITTER = `export function renderScopeFacet({ provision }) {
 const ADAPTER = `export function defineScopeFacet() { return class { static pinned = 'adapter-cloudflare 7.7.7-pinned'; }; }\n`;
 
 /** The harness's vertical, its provision module a `.ts` file as the facet's packaging requires. */
-function deskVertical(supervised: boolean): string {
+function deskVertical(scopes?: 'supervised' | 'new-supervised'): string {
   const dir = vertical([{ id: 'helpdesk' }]);
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
   write(dir, 'perms.ts', readFileSync(join(dir, 'perms.mjs'), 'utf8'));
   pkg.substrat.permissions = 'perms.ts';
   pkg.substrat.slug = 'helpdesk';
-  if (supervised) pkg.substrat.entry = { scopes: 'supervised' };
+  if (scopes) pkg.substrat.entry = { scopes };
   write(dir, 'package.json', JSON.stringify(pkg));
   pin(dir, '@substrat-run/model-emit', '9.9.9-pinned', EMITTER);
   pin(dir, '@substrat-run/adapter-cloudflare', '7.7.7-pinned', ADAPTER);
@@ -57,7 +57,7 @@ for (const [name, value] of form.entries()) {
 process.stdout.write('\\nRELEASE ' + JSON.stringify({ manifest: JSON.parse(form.get('manifest')), parts }) + '\\n');
 `;
 
-function release(dir: string): { status: number | null; stderr: string; out?: { manifest: { digests: { manifest: string } }; parts: { name: string; type: string; text: string }[] } } {
+function release(dir: string): { status: number | null; stderr: string; out?: { manifest: { digests: { manifest: string }; doClasses: string[]; bindings: { name: string }[] }; parts: { name: string; type: string; text: string }[] } } {
   const runner = join(mkdtempSync(join(tmpdir(), 'substrat-cli-facet-')), 'run.mjs');
   writeFileSync(runner, RUNNER);
   const r = spawnSync(process.execPath, [runner, pushJsUrl, dir], { encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: '' } });
@@ -70,7 +70,7 @@ const sha256 = async (bytes: Uint8Array) =>
 
 describe.runIf(built)('a supervised entry\'s release carries its scope facet (#3466)', () => {
   it('as a Text module packaged from the vertical\'s pins, inside the bundle digest; an object-form release carries none', async () => {
-    const r = release(deskVertical(true));
+    const r = release(deskVertical('supervised'));
     expect(r.status, r.stderr).toBe(0);
     const facet = r.out!.parts.find((p) => p.name === PLATFORM_SCOPE_FACET_MODULE);
     expect(facet?.type).toBe('text/plain');
@@ -80,9 +80,23 @@ describe.runIf(built)('a supervised entry\'s release carries its scope facet (#3
     const bytes = new TextEncoder().encode(modules.map((p) => p.text).join(''));
     expect(await sha256(bytes)).toMatch(new RegExp(`^${r.out!.manifest.digests.manifest}`));
 
-    const plain = release(deskVertical(false));
+    const plain = release(deskVertical());
     expect(plain.status, plain.stderr).toBe(0);
     expect(plain.out!.parts.map((p) => p.name)).not.toContain(PLATFORM_SCOPE_FACET_MODULE);
+    expect(plain.out!.manifest.doClasses).toEqual(['ScopeDO']);
+  });
+
+  it('and, where only new scopes are supervised, the second scope class and its binding beside the app\'s own', () => {
+    const r = release(deskVertical('new-supervised'));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.out!.parts.map((p) => p.name)).toContain(PLATFORM_SCOPE_FACET_MODULE);
+    expect(r.out!.manifest.doClasses).toEqual(['ScopeDO', SUPERVISED_SCOPE_CLASS]);
+    expect(r.out!.manifest.bindings.map((b) => b.name)).toEqual(['SCOPE', 'SCOPE_SUPERVISED']);
+
+    // The declaration is the one place an app says so: a store of its own under those names is refused.
+    const cfg = { durable_objects: { bindings: [{ name: 'SCOPE_SUPERVISED', class_name: 'Mine' }] } };
+    expect(() => withSupervisedScopeClass(deskVertical('new-supervised'), cfg)).toThrow(/declares by itself/);
+    expect(withSupervisedScopeClass(deskVertical('supervised'), cfg)).toBe(cfg);
   });
 });
 

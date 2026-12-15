@@ -23,6 +23,13 @@ test('waves put every public package after the workspace packages it installs', 
   assert.deepEqual(installClosure(['@s/cli', '@s/app'], MEMBERS).map((t) => t.name), ['@s/cli', '@s/contracts', '@s/kernel']);
 });
 
+test('the scaffold goes out alone and last, once every other public package is served', () => {
+  const members = new Map([['create-substrat', membersOf({ 'create-substrat': ['0.2.0'] }).get('create-substrat')], ...MEMBERS]);
+  const waves = publishWaves(members);
+  assert.deepEqual(waves, [...publishWaves(MEMBERS), ['create-substrat']]);
+  assert.deepEqual(needsBefore(waves.at(-1), members).map((t) => t.name), ['@s/cli', '@s/contracts', '@s/engine', '@s/kernel', '@s/pinned']);
+});
+
 test('a runtime cycle has no wave order, and names its members', () => {
   const cyclic = membersOf({ a: ['1.0.0', { b: 'workspace:*' }], b: ['1.0.0', { a: 'workspace:*' }], c: ['1.0.0'] });
   assert.throws(() => publishWaves(cyclic), /depend on each other at runtime.*: a, b$/);

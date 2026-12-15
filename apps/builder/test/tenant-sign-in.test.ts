@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { mintSession, signEphemeral, verifySession, type OidcEnv } from '@substrat-run/oidc-rp';
 import { scopeId, tenantId } from '@substrat-run/contracts';
 import {
+	BUILDER_ANSWERS_MAX,
+	HeldBuilderAnswers,
+	verifiedEmailOf,
 	clientRefused,
 	HELD_SIGN_IN_TTL_MS,
 	HeldSignIns,
@@ -112,5 +115,48 @@ describe("the studio's sign-in at a tenant's issuer (D-94)", () => {
 		expect(clientRefused(new Error('token exchange failed (400): {"error":"invalid_grant"}'))).toBe(false);
 		expect(clientRefused(new Error('token exchange failed (503): invalid_client'))).toBe(false);
 		expect(clientRefused(new Error('nonce mismatch'))).toBe(false);
+	});
+});
+
+describe('HeldBuilderAnswers — the app\u2019s answer is kept at most its lifetime, and a failed ask lets nobody in (D-94)', () => {
+	const scope = scopeId.parse('01J00000000000000000000001');
+	const person = { scopeId: scope, issuer: 'https://login.manager.test', sub: 'owner-1' };
+
+	it('keeps an answer for less than its lifetime, then asks again; a failed ask throws and is not kept', async () => {
+		let now = 0;
+		const held = new HeldBuilderAnswers(300_000, () => now);
+		let asks = 0;
+		const ask = async () => ({ allowed: ++asks === 1 });
+		expect(await held.answer(person, ask)).toEqual({ allowed: true });
+		now = 299_999;
+		expect(await held.answer(person, ask)).toEqual({ allowed: true });
+		now = 300_000;
+		expect(await held.answer(person, ask)).toEqual({ allowed: false });
+		expect(asks).toBe(2);
+		// Expired, and the app does not answer: the throw reaches the caller, and no stale answer stands in.
+		now = 600_000;
+		await expect(held.answer(person, async () => { throw new Error('app down'); })).rejects.toThrow('app down');
+		expect(await held.answer(person, ask)).toEqual({ allowed: false });
+		expect(asks).toBe(3);
+		// Another login for the same scope is its own answer.
+		expect(await held.answer({ ...person, sub: 'owner-2' }, ask)).toEqual({ allowed: false });
+		expect(asks).toBe(4);
+	});
+
+	it('keeps at most BUILDER_ANSWERS_MAX answers, the oldest going first', async () => {
+		const held = new HeldBuilderAnswers(300_000, () => 0);
+		let asks = 0;
+		const ask = async () => (asks++, { allowed: true });
+		for (let i = 0; i <= BUILDER_ANSWERS_MAX; i++) await held.answer({ ...person, sub: `p${i}` }, ask);
+		await held.answer({ ...person, sub: `p${BUILDER_ANSWERS_MAX}` }, ask);
+		expect(asks).toBe(BUILDER_ANSWERS_MAX + 1);
+		await held.answer({ ...person, sub: 'p0' }, ask);
+		expect(asks).toBe(BUILDER_ANSWERS_MAX + 2);
+	});
+
+	it('hands the app only an address the issuer verified', () => {
+		expect(verifiedEmailOf({ email: 'a@b.test', emailVerified: true })).toBe('a@b.test');
+		expect(verifiedEmailOf({ email: 'a@b.test', emailVerified: false })).toBeNull();
+		expect(verifiedEmailOf({ email: 'a@b.test' })).toBeNull();
 	});
 });

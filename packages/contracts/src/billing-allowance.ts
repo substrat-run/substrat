@@ -89,6 +89,12 @@ export const teamBillingAllowance = z.object({
     until: instant,
   }),
   /**
+   * D-88's serving ceiling (amended 2026-12-09), present only while it is switched on and the read
+   * is the current month: the ceiling, and the hold on the team's serving with when it lapses, or
+   * null. A team with a card is never held, and reads `heldUntil: null`.
+   */
+  servingCeiling: z.object({ ceilingUsd: usd, heldUntil: instant.nullable() }).optional(),
+  /**
    * D-80: the tenants this team provisioned, each one's month at the platform's price, already in
    * `usedUsd`. Amounts only: no app, model or scope. Absent from a plane that predates it, and from a
    * managed tenant's own read.

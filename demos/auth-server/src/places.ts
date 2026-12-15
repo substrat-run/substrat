@@ -106,6 +106,10 @@ function dropApp(sql: SqlExec, appScopeId: string): void {
  *
  *   - An app the team no longer names (deleted, or signing in elsewhere now) is dropped, with
  *     every entry under it. That is how a removed app leaves every list at once.
+ *     One exception: an app whose client the platform registered here itself (`managed_client`)
+ *     may have been listed by that registration rather than by the team (D-94), and the team's set
+ *     does not know it. It stays, and leaves with its client (`removeManagedClient`). An EMPTY set
+ *     clears it too: that is what a managed tenant's end delivers, and nothing is to stay listed.
  *   - A hostname or name change updates in place; the entries follow, since they are joins.
  *   - A CLIENT change drops the app's entries. They were admitted on evidence of issuance to
  *     the old client, and the new one re-earns them as its users sign in.
@@ -123,64 +127,79 @@ export function syncPlaceRegistrations(sql: SqlExec, delivery: PlacesDelivery, n
   const mine = sql
     .exec('SELECT app_scope_id, tenant_id, client_id, hostname, name FROM place_app WHERE tenant_id = ?', tenantId)
     .toArray() as unknown as AppRow[];
+  const registeredHere = new Set(
+    registrations.length === 0
+      ? []
+      : sql.exec('SELECT app_scope_id FROM managed_client WHERE app_tenant_id = ?', tenantId).toArray().map((r) => String(r['app_scope_id'])),
+  );
   for (const row of mine) {
-    if (wanted.has(row.app_scope_id)) continue;
+    if (wanted.has(row.app_scope_id) || registeredHere.has(row.app_scope_id)) continue;
     dropApp(sql, row.app_scope_id);
     result.cleared.push(row.app_scope_id);
   }
 
   for (const reg of registrations) {
-    // Another team's stale claim on this scope or this client — never this team's own row
-    // for the same app, which is updated below.
-    const stale = sql
-      .exec(
-        'SELECT app_scope_id FROM place_app WHERE (app_scope_id = ? AND tenant_id <> ?) OR (client_id = ? AND app_scope_id <> ?)',
-        reg.appScopeId,
-        tenantId,
-        reg.clientId,
-        reg.appScopeId,
-      )
-      .toArray() as unknown as Pick<AppRow, 'app_scope_id'>[];
-    for (const s of stale) dropApp(sql, s.app_scope_id);
+    const did = registerPlace(sql, tenantId, reg, nowMs);
+    if (did !== 'unchanged') result[did].push(reg.appScopeId);
+  }
+  return result;
+}
 
-    const current = (
-      sql
-        .exec('SELECT app_scope_id, tenant_id, client_id, hostname, name FROM place_app WHERE app_scope_id = ?', reg.appScopeId)
-        .toArray() as unknown as AppRow[]
-    )[0];
-    if (!current) {
-      sql.exec(
-        'INSERT INTO place_app (app_scope_id, tenant_id, client_id, hostname, name, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-        reg.appScopeId,
-        tenantId,
-        reg.clientId,
-        reg.hostname,
-        reg.name,
-        nowMs,
-      );
-      result.registered.push(reg.appScopeId);
-      continue;
-    }
-    if (current.client_id === reg.clientId && current.hostname === reg.hostname && current.name === reg.name) continue;
-    if (current.client_id !== reg.clientId) sql.exec('DELETE FROM place_member WHERE app_scope_id = ?', reg.appScopeId);
+/**
+ * List one app under one team, or bring its row up to date. The one writer of `place_app`, for a
+ * team's whole set above and for an app listed with its client (`ensureManagedClient`). The caller
+ * owns the transaction.
+ */
+export function registerPlace(sql: SqlExec, tenantId: string, reg: PlaceRegistration, nowMs: number): 'registered' | 'updated' | 'unchanged' {
+  // Another team's stale claim on this scope or this client — never this team's own row
+  // for the same app, which is updated below.
+  const stale = sql
+    .exec(
+      'SELECT app_scope_id FROM place_app WHERE (app_scope_id = ? AND tenant_id <> ?) OR (client_id = ? AND app_scope_id <> ?)',
+      reg.appScopeId,
+      tenantId,
+      reg.clientId,
+      reg.appScopeId,
+    )
+    .toArray() as unknown as Pick<AppRow, 'app_scope_id'>[];
+  for (const s of stale) dropApp(sql, s.app_scope_id);
+
+  const current = (
+    sql
+      .exec('SELECT app_scope_id, tenant_id, client_id, hostname, name FROM place_app WHERE app_scope_id = ?', reg.appScopeId)
+      .toArray() as unknown as AppRow[]
+  )[0];
+  if (!current) {
     sql.exec(
-      'UPDATE place_app SET client_id = ?, hostname = ?, name = ?, updated_at = ? WHERE app_scope_id = ?',
+      'INSERT INTO place_app (app_scope_id, tenant_id, client_id, hostname, name, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      reg.appScopeId,
+      tenantId,
       reg.clientId,
       reg.hostname,
       reg.name,
       nowMs,
-      reg.appScopeId,
     );
-    result.updated.push(reg.appScopeId);
+    return 'registered';
   }
-  return result;
+  if (current.client_id === reg.clientId && current.hostname === reg.hostname && current.name === reg.name) return 'unchanged';
+  if (current.client_id !== reg.clientId) sql.exec('DELETE FROM place_member WHERE app_scope_id = ?', reg.appScopeId);
+  sql.exec(
+    'UPDATE place_app SET client_id = ?, hostname = ?, name = ?, updated_at = ? WHERE app_scope_id = ?',
+    reg.clientId,
+    reg.hostname,
+    reg.name,
+    nowMs,
+    reg.appScopeId,
+  );
+  return 'updated';
 }
 
 /**
  * THE read: the places of one `sub`, and nothing else. Its only parameter is the subject,
  * and its only caller takes that from the signed-in session, so there is no request shape in
  * which it answers for someone else. Each row is parsed through `place` on the way out, which
- * is what holds the entry to exactly its four keys.
+ * is what holds the entry to exactly its four keys. An app whose client the platform paused is
+ * archived (`pauseManagedClient`), so it is no place to go until it is restored.
  */
 export function placesOf(sql: SqlExec, sub: string): Place[] {
   const rows = sql
@@ -188,6 +207,7 @@ export function placesOf(sql: SqlExec, sub: string): Place[] {
       `SELECT a.tenant_id AS tenantId, a.app_scope_id AS scopeId, a.hostname AS hostname, a.name AS name
          FROM place_member m JOIN place_app a ON a.app_scope_id = m.app_scope_id
         WHERE m.sub = ?
+          AND NOT EXISTS (SELECT 1 FROM managed_client p WHERE p.client_id = a.client_id AND p.paused_disabled_before IS NOT NULL)
         ORDER BY a.name, a.app_scope_id`,
       sub,
     )

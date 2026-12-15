@@ -10,7 +10,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import type { ScopeAttachments, ScopeHost, ScopeStub } from '@substrat-run/kernel';
+import type { ConnectionOfTenant, ScopeAttachments, ScopeHost, ScopeStub } from '@substrat-run/kernel';
 import { connectionStateOf, type FirstPartyConnectionState } from './first-party-connections.js';
 
 /**
@@ -38,22 +38,23 @@ export interface MintedConnection {
   recordUse(outcome: { ok: true } | { ok: false; error: string }): Promise<void>;
 }
 
-/** The door for one minted connection id. Throws on an id that is not one. */
-export function mintedConnectionDoor(host: Pick<ScopeHost, 'admin' | 'getConnectorScope' | 'getConnectorAttachments'>, id: string): MintedConnection {
+/** The door for one minted connection id. Throws on an id that is not one. `of`: its tenant, where the caller read its row (K-68). */
+export function mintedConnectionDoor(host: Pick<ScopeHost, 'admin' | 'getConnectorScope' | 'getConnectorAttachments'>, id: string, of?: ConnectionOfTenant): MintedConnection {
   const connectionId = connectionIdSchema.parse(id);
   return {
     connectionId,
-    state: connectionStateOf(host.admin, connectionId),
-    scope: (scopeId) => host.getConnectorScope(connectionId, scopeIdSchema.parse(scopeId)),
-    attachments: (scopeId) => host.getConnectorAttachments(connectionId, scopeIdSchema.parse(scopeId)),
-    recordUse: (outcome) => host.admin.recordConnectionUse(connectionId, outcome),
+    state: connectionStateOf(host.admin, connectionId, of),
+    scope: (scopeId) => host.getConnectorScope(connectionId, scopeIdSchema.parse(scopeId), of),
+    attachments: (scopeId) => host.getConnectorAttachments(connectionId, scopeIdSchema.parse(scopeId), undefined, of),
+    recordUse: (outcome) => host.admin.recordConnectionUse(connectionId, outcome, of),
   };
 }
 
 /**
  * The lookup by minted tag (a mail-in address's `+tag`): the live connection of `provider` whose
  * `externalAccountRef` is the tag, as its door, or `null`. The one door here that looks across
- * tenants, because the message that asks names no tenant; it answers one connection, never a list.
+ * tenants, because the message that asks names no tenant: it asks whose the tag is, then reads that
+ * tenant's connections alone (K-68). It answers one connection, never a list.
  */
 export function mintedConnectionsByAccount(
   host: Pick<ScopeHost, 'admin' | 'getConnectorScope' | 'getConnectorAttachments'>,
@@ -61,9 +62,11 @@ export function mintedConnectionsByAccount(
   provider: string,
 ): (externalAccountRef: string) => Promise<MintedConnection | null> {
   return async (externalAccountRef) => {
-    const rows = await host.admin.listConnections(actor, { provider, externalAccountRef });
+    const tenantId = await host.admin.connectionTenant({ mailAddress: externalAccountRef });
+    if (tenantId === null) return null;
+    const rows = await host.admin.listConnections(actor, { tenantId, provider, externalAccountRef });
     const live = rows.find((r) => !r.revokedAt);
-    return live ? mintedConnectionDoor(host, live.id) : null;
+    return live ? mintedConnectionDoor(host, live.id, { tenantId: live.tenantId }) : null;
   };
 }
 
@@ -115,7 +118,7 @@ export function mintedConnectionBook(host: ScopeHost, actor: PlatformActorId, te
       for (const r of rows) known.add(r.id);
       return rows;
     },
-    address: (id) => mintedConnectionDoor(host, held(id)),
+    address: (id) => mintedConnectionDoor(host, held(id), { tenantId: tenant }),
     scope: (scopeId) => host.admin.getScopeRecord(actor, tenant, scopeId),
     mint: async (input) => {
       await host.admin.createConnection(actor, {
@@ -139,6 +142,6 @@ export function mintedConnectionBook(host: ScopeHost, actor: PlatformActorId, te
       if (!row) throw new Error(`the connection for ${input.label} was created and cannot be read back`);
       return row;
     },
-    revoke: async (id) => host.admin.revokeConnection(actor, held(id)),
+    revoke: async (id) => host.admin.revokeConnection(actor, held(id), { tenantId: tenant }),
   };
 }

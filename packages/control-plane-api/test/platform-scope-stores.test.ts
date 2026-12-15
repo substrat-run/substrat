@@ -10,11 +10,10 @@ const vector = JSON.parse(
 
 describe('callPlatformScopeStore', () => {
   const script = scopeStoreScriptName('acme/crm', 'graph');
-  it.each([[undefined, 1], ['another-store-script', 1], [script, 2], ['all', 2]] as const)('signs for the addressed script with %s selected and envelope v%s', async (envelopeV2Script, version) => {
+  it('signs envelope version 2 with the platform actor for the addressed script', async () => {
     let seen: { script: string; header: string; signature: string; raw: string; body: { objectName?: string } } | undefined;
     const dispatch = {
       platformKey: vector.privateKeyPkcs8,
-      envelopeV2Script,
       fetch: async (scriptName: string, request: Request) => {
         const raw = await request.text();
         seen = {
@@ -47,9 +46,8 @@ describe('callPlatformScopeStore', () => {
     });
     expect(verdict).toMatchObject({
       ok: true,
-      envelope: { v: version, aud: 'platform', script, name: 'T/acme/crm/S/GRAPH', op: 'substrat.size' },
+      envelope: { v: 2, aud: 'platform', script, name: 'T/acme/crm/S/GRAPH', op: 'substrat.size', actor: 'platform' },
     });
-    expect(verdict.ok && verdict.envelope.actor).toBe(version === 2 ? 'platform' : undefined);
   });
 });
 

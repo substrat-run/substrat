@@ -57,7 +57,9 @@ export function unreadableScopeRowContractSuite(
       archived = await provision();
       await host.admin.archiveScope(staff, t, archived);
       for (const column of columns) planted[column] = await provision();
-    });
+      // Six scopes, one after another: about 0.8 s each on a CI runner and up to 2.6 s on a slow one,
+      // which passed the default 10 s.
+    }, 45_000);
 
     afterAll(async () => {
       for (const column of columns) await write(planted[column], column, 'restored');

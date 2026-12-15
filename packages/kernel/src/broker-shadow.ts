@@ -605,8 +605,11 @@ export const intentStateQuery = (id: string): { sql: string; params: unknown[] }
 export const intentStateOf = (rows: readonly { status?: unknown }[]): IntentState =>
   rows.length === 0 ? 'absent' : rows[0]!.status === 'pending' ? 'pending' : 'settled';
 
-/** What the platform answered the live receiver's ask: it ran (or queued) the drain, or the tenant is not live. */
-export type DriveAnswer = 'driven' | 'not-live';
+/**
+ * What the platform answered the live receiver's ask: it ran (or queued) the drain, it did and comes
+ * back for what that drain leaves pending (`kept`), or the tenant is not live.
+ */
+export type DriveAnswer = 'driven' | 'kept' | 'not-live';
 
 export interface LiveIntentReceiverDeps {
   /** The intent's state in its scope, now. */
@@ -630,6 +633,10 @@ export const LIVE_SETTLE_WAITS_MS: readonly number[] = [500, 1_000, 2_000, 4_000
  * under its policy. An event is never owed here (`receiversFor`), and is delivered as a no-op if one
  * ever is.
  *
+ * `kept`: pending is no failure where the platform comes back for it. An intent can wait for hours (a
+ * provider's `Retry-After`, a person who has not given consent), and counting that as failed attempts
+ * paused this receiver for every other intent of the app, then gave up on one that was only waiting.
+ *
  * `not-live`: the platform says this tenant is not live (a cut-back). The intent is the drain's
  * again, and the delivery settles here, so the broker never asks twice for what it no longer owns.
  */
@@ -641,11 +648,13 @@ export function liveIntentReceiver(deps: LiveIntentReceiverDeps): DeliveryReceiv
     deliver: async (m) => {
       if (m.kind !== 'intent') return;
       if ((await deps.state(m)) !== 'pending') return;
-      if ((await deps.drive(m)) === 'not-live') return;
+      const answer = await deps.drive(m);
+      if (answer === 'not-live') return;
       for (const ms of waits) {
         await sleep(ms);
         if ((await deps.state(m)) !== 'pending') return;
       }
+      if (answer === 'kept') return;
       throw new DeliveryFailure(`intent ${m.id} is still pending after the drain was asked to run it`, { status: 503 });
     },
   };

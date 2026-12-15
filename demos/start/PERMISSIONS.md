@@ -80,7 +80,7 @@ schedule can do exactly this and no more.
 | Operation | Cadence | System principal | Permissions |
 | --- | --- | --- | --- |
 | `start/radera-dialog` — purges a trashed `dialog` after 1 days | every 60 min | `system:@substrat-run/demo-start` | `start:rensa` |
-| `start/utga` | every 60 min | `system:@substrat-run/demo-start` | `start:rensa` |
+| `start/utga` | when its work is due, else every 60 min | `system:@substrat-run/demo-start` | `start:rensa` |
 
 A purge horizon's grant is scope-wide, and narrower than it reads: a key the system
 principal holds only for a purge is refused to it everywhere except the purge sweep's own

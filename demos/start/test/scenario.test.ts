@@ -63,9 +63,9 @@ async function refusal(p: Promise<unknown>): Promise<{ code: string | undefined;
   );
 }
 
-async function world(limits: Partial<StartLimits>, clock: ManualClock) {
+async function world(limits: Partial<StartLimits>, clock: ManualClock, options: { purgeDue?: 'cadence' | 'event' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'start-scenario-'));
-  const host = buildStartHost(dir, [createStartModule({ ...DEFAULT_LIMITS, ...limits })], clock.read);
+  const host = buildStartHost(dir, [createStartModule({ ...DEFAULT_LIMITS, ...limits })], clock.read, options);
   const w = await seedStart(host);
   const as = (principal: string, at: Install = w.substrat) =>
     host.getScope(principal as never, at.tenantId, at.scopeId);
@@ -636,5 +636,47 @@ describe('start: a visitor forgets their dialog, and it is gone', () => {
     });
     expect(x.rows('SELECT status FROM start_dialoger WHERE id = ?', [b.id])).toEqual([{ status: 'overtagen' }]);
     expect(x.rows('SELECT COUNT(*) AS n FROM start_utkast WHERE dialog_id = ?', [b.id])).toEqual([{ n: 1 }]);
+  });
+});
+
+describe('start: the expiry is due by event, so a scope nobody talks to is not woken (K-69)', () => {
+  it('wakes for the day\'s counts, then for the draft, then for nothing', async () => {
+    const clock = manualClock('2026-12-09T08:00:00.000Z');
+    const x = await world({ utgangPerPass: 1 }, clock, { purgeDue: 'event' });
+    const { tenantId, scopeId } = x.w.substrat;
+    const alarm = () => x.host.dueAlarmAt(tenantId, scopeId);
+    const pass = async () => (await x.host.runDueSchedules(START, tenantId, scopeId)).fired;
+    try {
+      // The first run, on the cadence, puts the schedules on the form; with no dialog nothing is due.
+      await pass();
+      expect(await alarm()).toBeNull();
+
+      const s = await x.svc();
+      for (const besokare of ['203.0.113.1', '203.0.113.2']) await s.besokare.invoke('start/starta', { sprak: 'sv', besokare });
+      // The 9th's counts are kept on the 10th and the 11th, and go when the 12th starts.
+      expect(await alarm()).toBe('2026-12-12T00:00:00.000Z');
+      clock.set('2026-12-12T00:00:00.000Z');
+      expect(await pass()).toBe(1);
+      expect(x.rows('SELECT COUNT(*) AS n FROM start_dygnssalt')).toEqual([{ n: 0 }]);
+
+      expect(await alarm()).toBe('2027-01-08T08:00:00.000Z');
+      clock.set('2027-01-08T08:00:00.000Z');
+      await pass();
+      // One a run here: the second draft is past its date, so the schedule is due again at once.
+      expect(x.rows(`SELECT status FROM start_dialoger ORDER BY status`).map((r) => r.status)).toEqual(['oppen', 'utgangen']);
+      expect(await alarm()).toBe('2027-01-08T08:00:00.000Z');
+      await pass();
+      expect(x.rows(`SELECT COUNT(*) AS n FROM start_dialoger WHERE status = 'utgangen'`)).toEqual([{ n: 2 }]);
+
+      // What is left is the purge a day later, and after it the scope rests.
+      clock.advance(DAY + HOUR);
+      await pass();
+      await pass();
+      expect(x.rows('SELECT COUNT(*) AS n FROM start_dialoger')).toEqual([{ n: 0 }]);
+      expect(await alarm()).toBeNull();
+    } finally {
+      await x.host.close();
+      rmSync(x.dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,5 +1,17 @@
 # @substrat-run/boundary-lint
 
+## 0.11.0
+
+### Minor Changes
+
+- f700a10: R14: an app's pages call its own API through the generated client. A hand-written `fetch`, `WebSocket` or `EventSource` to `/api…` is refused in an app that declares `substrat.client` and a warning elsewhere; a reasoned `boundary-lint-allow R14` block opts a call out (D-95). `substrat push` reports the warning and pushes.
+
+## 0.10.5
+
+### Patch Changes
+
+- 0e2dbbe: `boundary-lint` and `substrat push` let an app's own connector file (`substrat.connectors`) call the `fetch` its context hands it; the global `fetch` there, and any `fetch` in module code, are still refused
+
 ## 0.10.4
 
 ### Patch Changes

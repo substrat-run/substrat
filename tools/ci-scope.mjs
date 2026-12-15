@@ -386,6 +386,13 @@ export const BUILD_READS = [
     packages: ['@substrat-run/demo-meridian', '@substrat-run/demo-ticket0'],
     suite: 'packages/cli/test/push-attachment-store.test.ts',
   },
+  // The store hops bundle the router's store-call source, which imports the adapter's built
+  // `routing` entry (K-64, #2995).
+  {
+    reader: '@substrat-run/vertical-egress',
+    packages: ['@substrat-run/adapter-cloudflare'],
+    suite: 'apps/vertical-egress/test/child-store-hop.workerd.test.ts',
+  },
 ];
 
 /**
@@ -486,6 +493,13 @@ export const READS = [
     reader: '@substrat-run/vertical-egress',
     paths: /^apps\/router\/src\/store-calls/,
     suite: 'apps/vertical-egress/test/store-hop.workerd.test.ts',
+  },
+  // A child's store from a deployed app (K-64, #2995): the router's entrypoint and the adapter's host,
+  // scope object and directory object, all bundled from source, over contract-tests' typed modules.
+  {
+    reader: '@substrat-run/vertical-egress',
+    paths: /^(apps\/router\/src\/(store-|child-store-scope|wire-version)|packages\/adapter-cloudflare\/src\/(host|scope-do|control-plane-do|route-resolver)\.ts$|packages\/contract-tests\/src\/(scope-types-module|test-operations)\.ts$)/,
+    suite: 'apps/vertical-egress/test/child-store-hop.workerd.test.ts',
   },
   // The connector-script hop (docs/rfc/connector-scripts.md) bundles the router's connector-call
   // source and the egress worker as auxiliary workers. Neither is a package the control plane can

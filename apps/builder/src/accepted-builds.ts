@@ -20,6 +20,9 @@
  * - A build that waited out its vertical's queue is not failed, as a waited-for build is (that
  *   caller retries the 409): it stays stored, the wait does not count as an attempt, and the next
  *   alarm queues it again, until `ACCEPTED_EXPIRY_MS` after it was accepted.
+ * - A build pushed for one scope (D-94) may be started for `ACCEPTED_SCOPE_EXPIRY_MS` only, what a
+ *   waited-for build may wait. Its pusher's right to build there was asked when the push arrived and
+ *   is not asked again, so accepting the build must not make that answer good for longer.
  * - A build that built keeps its release (kept-release.ts) and moves to its second stage: the
  *   release is handed to the control plane, which publishes it as the deploy route does and meters
  *   its minutes. A hand-over the control plane did not answer is tried again by the next alarm
@@ -37,10 +40,11 @@
  * The storage, the run and the clock are passed in, so the rules above are tested in node; the
  * agent wires them to its Durable Object storage and to `#build`.
  */
-import { sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
+import { problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
+import { BUILD_WAIT_MS } from './build-queue.js';
 
 /** Storage key of one accepted build. Listed by prefix: entries never hold a snapshot, which is kept apart. */
 export const ACCEPTED_PREFIX = 'accepted-build:';
@@ -50,6 +54,8 @@ export const ACCEPTED_ATTEMPTS = 3;
 export const ACCEPTED_HEARTBEAT_MS = 30_000;
 /** How long after acceptance a build may still be started, queue waits included. */
 export const ACCEPTED_EXPIRY_MS = 2 * 60 * 60_000;
+/** The same for a build pushed for one scope (D-94): a waited-for build's queue wait, and no longer. */
+export const ACCEPTED_SCOPE_EXPIRY_MS = BUILD_WAIT_MS;
 /** Hand-overs of a kept release, the first included, before the build ends without being published. */
 export const ACCEPTED_DELIVERIES = 5;
 
@@ -61,13 +67,20 @@ export interface AcceptedBuild {
 	 */
 	tenant: string;
 	slug: string;
+	/** The scope it was pushed for (D-94), named at the hand-over so its release is judged within that scope's bounds. */
+	builtForScope?: string;
+	/** The audited actor whose push it is, named at the hand-over so the release is recorded as theirs. */
+	pushedBy?: string;
 	/**
 	 * A pinned revision, or, for submitted source, the request with its snapshot taken out: the
 	 * snapshot is tens of MB and is kept in chunks of its own (`submitted`).
 	 */
 	request: SourceBuildRequest;
-	/** Set when the build is of a submitted snapshot, kept apart under the build's id: where it builds from. */
-	submitted?: { directory: string };
+	/**
+	 * Set when the build is of a submitted snapshot, kept apart under the build's id: where it builds
+	 * from, absent for one that streamed in unread, which names it itself.
+	 */
+	submitted?: { directory?: string };
 	/** Epoch ms. */
 	acceptedAt: number;
 	/** Starts so far, the running one included. */
@@ -93,6 +106,16 @@ export type DeliveryOutcome = 'finished' | { retry: string };
 /** Why an accepted build was given up without an outcome of its own. */
 export type AbandonReason = 'interrupted' | 'expired' | 'undelivered';
 
+/** How long after its acceptance this build may be started. */
+export function startWindowMs(build: Pick<AcceptedBuild, 'builtForScope'>, expiryMs = ACCEPTED_EXPIRY_MS): number {
+	return build.builtForScope ? Math.min(expiryMs, ACCEPTED_SCOPE_EXPIRY_MS) : expiryMs;
+}
+
+/** How long a start may wait for its vertical: a build's queue wait, or what is left of its window. */
+export function queueWaitMs(startBy: number, now: number): number {
+	return Math.max(0, Math.min(BUILD_WAIT_MS, startBy - now));
+}
+
 /** The slice of Durable Object storage this needs. */
 export interface AcceptedStorage {
 	get<T>(key: string): Promise<T | undefined>;
@@ -101,6 +124,9 @@ export interface AcceptedStorage {
 	list<T>(options: { prefix: string }): Promise<Map<string, T>>;
 	setAlarm(scheduledTime: number): Promise<void>;
 }
+
+/** A snapshot to keep: parsed, or its JSON in the pieces it streams in as (streamed-source.ts). */
+export type SubmittedSnapshot = NonNullable<SourceBuildRequest['snapshot']> | AsyncIterable<string>;
 
 export interface AcceptedBuildsOptions {
 	/** Runs one start of the build. `build.attempts` above 1 means an earlier start was lost to a reset. */
@@ -117,7 +143,7 @@ export interface AcceptedBuildsOptions {
 	 * (kept-source.ts). Without it, only a pinned revision is accepted.
 	 */
 	source?: {
-		keep(buildId: string, snapshot: NonNullable<SourceBuildRequest['snapshot']>): Promise<void>;
+		keep(buildId: string, snapshot: SubmittedSnapshot): Promise<void>;
 		drop(buildId: string): Promise<void>;
 	};
 	attempts?: number;
@@ -146,18 +172,20 @@ export class AcceptedBuilds {
 
 	/**
 	 * Stores the build and sets the alarm to now. Nothing runs before the caller has its answer. A
-	 * submitted snapshot is kept before the build is stored, so a stored build always has its source.
+	 * submitted snapshot is kept before the build is stored, so a stored build always has its source:
+	 * the request's own, or `streamed`, its JSON as it arrives, which is kept to its end first.
 	 */
-	async accept(build: { buildId: string; tenant: string; slug: string; request: SourceBuildRequest }): Promise<void> {
-		const { snapshot, ...request } = build.request;
+	async accept(build: { buildId: string; tenant: string; slug: string; builtForScope?: string; pushedBy?: string; request: SourceBuildRequest }, streamed?: AsyncIterable<string>): Promise<void> {
+		const { snapshot: parsed, ...request } = build.request;
+		const snapshot = streamed ?? parsed;
 		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
 		if (snapshot) {
 			if (!this.opts.source) throw new Error('an accepted build pins a revision');
-			const entry: AcceptedBuild = { ...build, request, submitted: { directory: snapshot.directory }, acceptedAt: this.#now(), attempts: 0 };
 			// Until the entry is stored, nothing owns the kept snapshot: a failure up to then drops it.
 			try {
 				await this.opts.source.keep(build.buildId, snapshot);
-				await this.storage.put(key, entry);
+				// Accepted once the source is here: the time it took to arrive is not the build's to lose.
+				await this.storage.put(key, { ...build, request, submitted: { directory: streamed ? undefined : parsed?.directory }, acceptedAt: this.#now(), attempts: 0 } satisfies AcceptedBuild);
 			} catch (error) {
 				await this.opts.source.drop(build.buildId);
 				throw error;
@@ -168,6 +196,11 @@ export class AcceptedBuilds {
 		}
 		// Outside the try: a stored entry keeps its snapshot even if setting the alarm fails.
 		await this.storage.setAlarm(this.#now());
+	}
+
+	/** An accepted build that has not ended, whether it waits, builds or is being handed over. */
+	async first(): Promise<AcceptedBuild | undefined> {
+		return (await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values().next().value;
 	}
 
 	/** The alarm: start what is stored and not running here, then come back while anything is left. */
@@ -191,7 +224,7 @@ export class AcceptedBuilds {
 				left++;
 				continue;
 			}
-			if (this.#now() - build.acceptedAt > this.#expiryMs) {
+			if (this.#now() - build.acceptedAt >= startWindowMs(build, this.#expiryMs)) {
 				await this.#giveUp(build, 'expired');
 				continue;
 			}
@@ -267,6 +300,19 @@ export function abandonedRecord(kept: BuildRecord | undefined, build: AcceptedBu
 		// A record that already ended is the truer account, and is kept as it is.
 		return interruptedRecord(kept, build.buildId, sentence) ?? kept!;
 	}
+	if (build.builtForScope) {
+		// A lost start may have ended before its build was forgotten: that record is the truer account.
+		if (kept && kept.outcome !== 'building') return kept;
+		const limit = `${startWindowMs(build, expiryMs) / 60_000} minutes`;
+		// `failed`, a lost start too: its pusher is shown this sentence, and never an interruption's.
+		return {
+			...(kept ?? { buildId: build.buildId, slug: build.slug, steps: [] }),
+			outcome: 'failed',
+			detail: build.attempts > 0
+				? `the build stopped before it finished, and was not started again because more than ${limit} had passed since the push; push again (build ${build.buildId})`
+				: `the build could not start within ${limit} of the push, because something else was being done on the same app; push again (build ${build.buildId})`,
+		};
+	}
 	return {
 		...(kept ?? { buildId: build.buildId, slug: build.slug, steps: [] }),
 		outcome: 'failed',
@@ -286,6 +332,17 @@ export function handedOverRecord(kept: BuildRecord | undefined, build: AcceptedB
 		: { ...base, outcome: 'failed', detail: `the control plane refused the release: ${answer.refused} (build ${build.buildId})` };
 	console.log('source.build.log', JSON.stringify(record));
 	return record;
+}
+
+/**
+ * Whether the control plane's refusal of a hand-over is its decision on this release, which handing
+ * it over again cannot change. A 429 is not, nor is a 409 that names no code: that one is a hold
+ * somebody else has for a moment. A 409 whose problem says `conflict` is one, such as a push that
+ * would start a second app of the same name.
+ */
+export function refusedForGood(status: number, answer: unknown): boolean {
+	if (status < 400 || status >= 500 || status === 429) return false;
+	return status !== 409 || problemCodeOf(answer) === 'conflict';
 }
 
 /**

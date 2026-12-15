@@ -80,3 +80,9 @@ export const relaySubscriber = z
   })
   .strict();
 export type RelaySubscriber = z.infer<typeof relaySubscriber>;
+
+/**
+ * Every type each listed app imports from the calling app, by app: the answer's `types`, beside the
+ * list. Absent from a router built before it, and read as "not known" (`ExportReadInput.due`).
+ */
+export const relaySubscribedTypes = z.record(z.string(), z.array(eventType));

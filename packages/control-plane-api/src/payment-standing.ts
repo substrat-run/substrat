@@ -2,7 +2,7 @@
  * `set-payment-standing` (D-88, #3186): the platform's billing app says whether a team has a card on
  * file, and the control plane grants or revokes that team's `payment-method` entitlement, through the
  * audited `grantEntitlement` / `revokeEntitlement`, so each change is an admin-log row. The change gate
- * (`billingGate` in api.ts) is the key's only reader.
+ * (`billingGate` in api.ts) and the serving ceiling read the key, and a card grant ends a serving hold.
  *
  * This is the narrow bridge #3186 asked for. `set-entitlements` reaches only tenants a manager
  * provisioned, and dashboard teams are provisioned by nobody; rather than make every team a managed
@@ -24,6 +24,7 @@ import {
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { deliveryPathOf, type PlatformRequestHandler } from './platform-drain.js';
+import { releaseServingHoldOnCard } from './serving-ceiling.js';
 
 export interface PaymentStandingDeps {
   admin: HostAdmin;
@@ -62,8 +63,13 @@ export function setPaymentStandingHandler(deps: PaymentStandingDeps): PlatformRe
     // Both are idempotent: Stripe repeats and reorders its hints, and the app re-reads before asking.
     // A card is standing until the app says otherwise, so the grant clears any expiry an earlier
     // grant carried: `{}` would leave it, and the team would lapse on a date nobody chose.
-    if (parsed.data.hasCard) await admin.grantEntitlement(actor, tenantId, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
-    else await admin.revokeEntitlement(actor, tenantId, PAYMENT_METHOD_ENTITLEMENT);
+    if (parsed.data.hasCard) {
+      await admin.grantEntitlement(actor, tenantId, PAYMENT_METHOD_ENTITLEMENT, { expiresAt: null });
+      // D-88's serving ceiling: a card ends the team's hold at once, as a staff grant does.
+      await releaseServingHoldOnCard(admin, actor, tenantId);
+    } else {
+      await admin.revokeEntitlement(actor, tenantId, PAYMENT_METHOD_ENTITLEMENT);
+    }
     return { status: 'done', result: { tenantId, hasCard: parsed.data.hasCard, ...deliveryPathOf(ctx) } };
   };
 }

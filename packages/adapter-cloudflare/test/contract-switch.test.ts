@@ -49,6 +49,7 @@ import {
   scheduleMod,
   jobRunContractSuite,
   jobStartContractSuite,
+  platformContractSuite,
   processContractSuite,
   systemSwitchContractSuite,
   heldVersion,
@@ -4173,6 +4174,16 @@ describe('#1823 — an OFF that throws after the scope moved keeps its record', 
 // D-85 (#3752): `ctx.jobs.start` in the operation's transaction, and a declared job with no handler
 // failed on its record. The default checker: the start key is the caller's own check.
 jobStartContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// D-94: a contract the platform calls, answered as the offering module with the keys its offer seated.
+platformContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

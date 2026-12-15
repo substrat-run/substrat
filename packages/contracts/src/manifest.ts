@@ -379,6 +379,13 @@ export const PLATFORM_PASS_JOBS_KEY = 'substrat.container-pass-jobs';
  * facet carries the kernel.
  */
 export const PLATFORM_SCOPE_FACET_MODULE = 'substrat-scope-facet.txt';
+
+/**
+ * The class name of the scope supervisor in an app that runs it beside the object form (#3466,
+ * `substrat.entry.scopes: "new-supervised"`): what the generated entry exports, the CLI declares and
+ * the cost ledger reads a billed object's class as.
+ */
+export const SUPERVISED_SCOPE_CLASS = 'SupervisedScopeDO';
 export const PLATFORM_SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
 /** The `Symbol.for` key the platform entry publishes a supervised scope's facet text under. */
 export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';
@@ -986,6 +993,17 @@ export const moduleManifest = z.object({
       });
     }
     offered.add(o.contract);
+    // K-75 Q3: out of order, a loss and a late event look the same to a copy.
+    const unkeyed = (o.copied ?? []).filter((type) => !m.events.emits.some((e) => e.type === type && e.delivery?.key === 'entity'));
+    if (unkeyed.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['offers', i, 'copied'],
+        message:
+          `module '${m.id}' offers ${o.contract}, whose copies follow ${unkeyed.join(', ')} — declare ` +
+          "`delivery: { key: 'entity' }` on each in `events.emits` (`deliveryDeclaredBy`), so one entity's events are sent in order",
+      });
+    }
   }
   // #3161: one entry per actor, for the reason `peers` has one per vertical: two would be read
   // as their union, and a reviewer reading the second would not see the first.

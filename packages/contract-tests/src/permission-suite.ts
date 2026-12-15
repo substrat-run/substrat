@@ -2761,7 +2761,7 @@ export function permissionContractSuite(
             node: { tenantId: otherTenant, scopeId: otherScope },
             grantedBy: staff,
           }),
-        ).rejects.toThrow(/cannot be granted anything in/);
+        ).rejects.toThrow(/belongs? to tenant/);
       });
 
       it('stops working the moment the connection is revoked', async () => {

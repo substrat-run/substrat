@@ -621,6 +621,13 @@ it('opens retained failure details without relying on the recent schedule histor
   expect(onNav).toHaveBeenLastCalledWith(expect.objectContaining({ ...destination, tpl: undefined, level: undefined, search: undefined, invocationId: undefined }));
 });
 
+it('counts the mail waiting for the daily quota beside the failures (#4374)', async () => {
+  vi.spyOn(teamApi('team-a'), 'getAppFailures').mockResolvedValue({ entries: [], unavailableSources: [], incompleteSources: [], quotaWaiting: 3 });
+  await act(async () => root.render(<Observability teamId="team-a" apps={requestOk([])} query="app=app-a&view=failures" scopeId="app-a" view="failures" cursor={null} focusEventType={null} onNav={vi.fn()} />));
+  expect(container.textContent).toContain("Waiting for tomorrow's quota: 3 mails.");
+  expect(container.textContent).toContain('No failures recorded');
+});
+
 it('shows a failure read error and does not claim that no failures exist', async () => {
   vi.spyOn(teamApi('team-a'), 'getAppFailures').mockRejectedValue(new Error('unavailable'));
   await act(async () => root.render(<Observability teamId="team-a" apps={requestOk([])} query="app=app-a&view=failures" scopeId="app-a" view="failures" cursor={null} focusEventType={null} onNav={vi.fn()} />));

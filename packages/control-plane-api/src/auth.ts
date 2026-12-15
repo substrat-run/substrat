@@ -1,4 +1,4 @@
-import { platformActorId, type OnBehalfOf, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, type OnBehalfOf, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 
 /**
  * The identity seam for the control plane (control-plane.md §6).
@@ -164,6 +164,19 @@ export interface BuilderIdentity {
    * round-trip to prefix. A builder never types this; they push `--slug <name>`.
    */
   tenantSlug: string;
+  /**
+   * D-94: set for a person the app holding a scope let build in the studio. Such a builder pushes
+   * only a plugin for that scope, whose uses bind to the app serving it, and reaches only the
+   * deploy routes (`scope-builder-token.ts`). Absent for a team's builder.
+   */
+  scope?: ScopeBuilderBound;
+}
+
+/** D-94: the scope a scope builder is bound to, and the login the app let build there. */
+export interface ScopeBuilderBound {
+  scopeId: ScopeId;
+  issuer: string;
+  sub: string;
 }
 
 /**
@@ -238,7 +251,7 @@ export type TenantServiceAuth = (
  */
 export type Principal =
   | { kind: 'staff'; actor: PlatformActorId }
-  | { kind: 'builder'; actor: PlatformActorId; tenantId: TenantId; tenantSlug: string }
+  | { kind: 'builder'; actor: PlatformActorId; tenantId: TenantId; tenantSlug: string; scope?: ScopeBuilderBound }
   // No `tenantSlug`: the only thing that reads one is the builder's bare-slug
   // prefixing (#417), and a tenant principal resolves a slug through the
   // `x-substrat-tenant` header instead — which the plane pins to this same tenant.

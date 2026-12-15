@@ -1,12 +1,13 @@
 import { errorCodeOf, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import type { ClientScope } from './platform-wire.js';
 import type { VerticalClient } from './vertical-client.js';
 
 export interface ScopeCopyCleanup {
   admin: HostAdmin;
   actor: PlatformActorId;
-  resolveRef: (scriptRef: string) => Promise<VerticalClient | undefined>;
+  resolveRef: (scriptRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
 }
 
 /**
@@ -98,7 +99,7 @@ async function retryEligibleCopy(
   if (!scope) return 'skipped'; // a reap must drain before it removes the row
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
   if (!route || route === copy.scriptRef) return 'skipped';
-  const holder = await input.resolveRef(copy.scriptRef);
+  const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
@@ -225,7 +226,7 @@ async function settledStateOf(input: ScopeCopyCleanup, copy: ScopeScriptCopy): P
   const route = await routeOf(input, copy.tenantId, copy.scopeId);
   if (route === copy.scriptRef) return 'done';
   if (copy.role !== 'destination' || !copy.loadStamp) return 'retained';
-  const holder = await input.resolveRef(copy.scriptRef);
+  const holder = await input.resolveRef(copy.scriptRef, scope);
   if (!holder) throw new Error(`copy script '${copy.scriptRef}' cannot be reached`);
   const result = await holder.wipeCarriedCopy({
     scopeId: copy.scopeId,
@@ -323,7 +324,7 @@ export async function drainScopeScriptCopies(
   if (current) refs.add(current);
   let storageStranded = false;
   for (const ref of refs) {
-    const client = await input.resolveRef(ref);
+    const client = await input.resolveRef(ref, { tenantId, id: scopeId });
     if (!client) throw new Error(`copy script '${ref}' cannot be reached for reap`);
     try {
       await client.deleteScope({ tenantId, scopeId });

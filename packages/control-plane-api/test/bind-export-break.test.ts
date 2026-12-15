@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import {
@@ -470,7 +471,7 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
       exportScopeStamped: async (sc: string) => ({ tables: ensure(ref).get(sc) ?? [], loadStamp: null }),
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
         const tables = ensure(ref).get(sourceScopeId);
-        if (!tables) throw new Error('snapshot source missing from deployment');
+        if (!tables) throw new ControlPlaneError(502, 'snapshot source missing from deployment');
         ensure(ref).set(newScopeId, structuredClone(tables));
         return { tables: tables.length };
       },
@@ -666,6 +667,46 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
       listScopes.mockRestore();
     }
     expect(scripts.get(stable)?.get(legacy)?.[0]?.rows).toEqual([['Acme AB']]);
+  });
+
+  it('a promote that is live but could not move an install says so, and never that the serve failed', async () => {
+    const pin = `copy-${ulid().slice(-6).toLowerCase()}`;
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: pin, name: pin });
+    const v1 = await push(pin, manifest('0.1.0', false));
+    const slug = v1.verticalSlug;
+    expect((await promote(slug, v1.id)).status).toBe(200);
+    const stable = stableDeploymentRefFor(slug);
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.bindScopeVersion(staff, t, s, v1.id);
+    const v2 = await push(pin, manifest('0.2.0', false, 'g2'));
+    const failed = async () => {
+      const res = await promote(slug, v2.id, { permissionChange: true, migrationChange: true, review: await reviewFor(slug, v2.id) });
+      expect(res.status).toBe(502);
+      const { error, reference } = (await res.json()) as { error: string; reference: string };
+      expect(error).toMatch(/^promoted and live, but /);
+      expect((await host.admin.getScopeRecord(staff, t, s))?.verticalVersionId).toBe(v1.id);
+      const row = await vi.waitFor(async () => {
+        const rows = await host.admin.listOpsFailures(staff, { operation: 'promote.serve', vertical: slug });
+        const found = rows.find((r) => r.reference === reference);
+        expect(found).toBeDefined();
+        return found!;
+      });
+      return { error, stage: row.stage };
+    };
+
+    // The copy lands and the new code is served, and the install's version record does not move.
+    ensure(stable).set(s, [{ name: 'customers', ddl: 'CREATE TABLE customers(name TEXT)', columns: ['name'], rows: [] }]);
+    const bind = vi.spyOn(host.admin, 'bindScopeVersion').mockImplementation(async (_a, _t, scope) => {
+      if (scope === s) throw new Error('the directory did not answer');
+    });
+    try {
+      expect(await failed()).toMatchObject({ stage: 'adopt', error: expect.stringContaining('moving the installed apps onto it did not finish') });
+    } finally {
+      bind.mockRestore();
+    }
   });
 
   // An owned install still on a version that exports TYPE, beside an app that imports it, while the

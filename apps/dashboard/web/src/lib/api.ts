@@ -33,6 +33,13 @@ export type ConnectorCallsBucket = ConnectorCallsView['buckets'][number];
 export type PublicReadsView = Awaited<ReturnType<DashboardClient['publicReads']>>;
 /** K-63: where a new install would take its people from, and the team's installs it may be bound to. */
 export type PeopleMasterChoices = Awaited<ReturnType<DashboardClient['peopleMasterChoices']>>;
+/** App-contracts guard 2: what a new install would bind its contract uses to, for the form to ask. */
+export type ContractChoices = Awaited<ReturnType<DashboardClient['contractChoices']>>;
+/** The form's answer: a plugin's host, or the install each use binds to. */
+export interface ContractChoice {
+  host?: string;
+  uses?: Record<string, string>;
+}
 export type BusinessVolumeRow = BusinessVolumesView['rows'][number];
 export type OverlayMarker = AppOverlays['markers'][number];
 export type OverlaySpan = AppOverlays['spans'][number];
@@ -202,7 +209,7 @@ export interface AppModelView {
 /** One PITR rewind point an app recorded before a migration pass (#286). */
 export type MigrationBookmark = Out<'listAppBookmarks'>[number];
 
-export type Deployment = DeploymentRow;
+export type Deployment = Omit<DeploymentRow, 'versionsTotal' | 'gitRepo'>;
 
 
 
@@ -276,6 +283,8 @@ export interface AppHealthRow {
   lastSweepAt: string | null;
   /** A setting the app cannot run without and does not have (#3462), with its remedy. */
   setup: { setting: 'sign-in'; reason: string; remedy: string } | null;
+  /** The app this one is a plugin of (D-84). Null for an app of its own. */
+  hostScopeId: string | null;
 }
 
 /**

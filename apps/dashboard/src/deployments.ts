@@ -52,6 +52,11 @@ export interface Deployment {
   channels: Array<{ channel: string; versionId: string; servingVersionId?: string | null }>;
 }
 
+export interface DeploymentRow extends Deployment {
+  versionsTotal: number;
+  gitRepo: string | null;
+}
+
 interface RawVertical {
   slug: string;
   name: string;
@@ -66,6 +71,7 @@ interface RawVersion {
   admissionNote?: string | null;
   deploymentRef?: string | null;
   migrationDigest?: string;
+  previousDigest?: string | null;
   origin?: VersionOrigin | null;
   retiresAt?: string | null;
   createdAt?: string;
@@ -90,12 +96,10 @@ function shape(
       const chrono = [...versions].sort((a, b) => (a.id < b.id ? -1 : 1));
       const changed = new Map<string, boolean>(
         chrono.map((r, i) => {
-          const prev = i > 0 ? chrono[i - 1] : undefined;
+          const previousDigest = r.previousDigest === undefined ? chrono[i - 1]?.migrationDigest : r.previousDigest;
           return [
             r.id,
-            prev !== undefined &&
-              r.migrationDigest !== undefined &&
-              r.migrationDigest !== prev.migrationDigest,
+            previousDigest != null && r.migrationDigest !== undefined && r.migrationDigest !== previousDigest,
           ];
         }),
       );
@@ -123,16 +127,47 @@ function shape(
 }
 
 /** From the shared control plane (connected mode). `cp.listVerticals()` is tenant-filtered. */
-export async function listDeploymentsFromCp(cp: TenantNarrowedControlPlane): Promise<Deployment[]> {
+export async function listDeploymentsFromCp(
+  cp: TenantNarrowedControlPlane,
+  history: string = '1',
+): Promise<DeploymentRow[]> {
   const owned = await cp.listVerticals();
-  // Versions and channels are independent reads, so every vertical's pair goes out at
-  // once — one stage of round trips after the vertical list, not two per vertical.
-  return Promise.all(
-    owned.map(async (v) => {
+  return Promise.all(owned.map(async (v) => {
+    if (history === 'all') {
       const [versions, channels] = await Promise.all([cp.listVersions(v.slug), cp.listChannels(v.slug)]);
-      return shape(v, versions, channels);
-    }),
-  );
+      const row = shape(v, versions, channels);
+      const git = row.versions.find(({ origin }) => origin?.source === 'git' && origin.gitRepo);
+      return { ...row, versionsTotal: row.versions.length, gitRepo: git?.origin?.gitRepo ?? null };
+    }
+    const count = Number(history);
+    const [page, channels] = await Promise.all([
+      cp.listVersionsPage(v.slug, { limit: Math.min(count, LIST_PAGE_MAX), order: 'desc' }, true),
+      cp.listChannels(v.slug),
+    ]);
+    const versions: RawVersion[] = [...page.entries];
+    let tail = page;
+    while (tail.nextCursor && versions.length < count) {
+      tail = await cp.listVersionsPage(v.slug, {
+        limit: Math.min(count - versions.length, LIST_PAGE_MAX), cursor: tail.nextCursor, order: 'desc',
+      }, true);
+      versions.push(...tail.entries);
+    }
+    const last = versions.at(-1);
+    if (last && tail.previousDigest !== undefined) last.previousDigest = tail.previousDigest;
+    const missing = new Set<string>();
+    for (const { versionId, servingVersionId } of channels) {
+      missing.add(versionId);
+      if (servingVersionId) missing.add(servingVersionId);
+    }
+    for (const { id } of versions) missing.delete(id);
+    const served = await Promise.all([...missing].map((id) => cp.versionById(v.slug, id)));
+    for (const version of served) if (version) versions.push(version);
+    return {
+      ...shape(v, versions, channels),
+      versionsTotal: page.versionsTotal ?? versions.length,
+      gitRepo: page.gitRepo ?? null,
+    };
+  }));
 }
 
 /**

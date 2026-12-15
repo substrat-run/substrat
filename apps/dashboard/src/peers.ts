@@ -1,5 +1,5 @@
-import type { PeerGrantsStatusEntry, Scope, ScopeId } from '@substrat-run/contracts';
-import { isPeerInstanceOf, resolvePeerInstanceFrom, samePeerVertical, type PeerTenant } from '@substrat-run/kernel';
+import type { PeerBinding, PeerGrantsStatusEntry, Scope, ScopeId } from '@substrat-run/contracts';
+import { isBoundPeerTarget, peerBindingFor, resolvePeerInstanceFrom, samePeerVertical, type PeerTenant } from '@substrat-run/kernel';
 
 /**
  * The install disclosure (#1706) — what a tenant is told about one app's reach into its
@@ -56,22 +56,43 @@ export function targetScopeOf(
   vertical: string,
   boundScopeId: ScopeId | null = null,
   invalidated = false,
+  contractBound = false,
 ): { scopeId: string } | { ambiguous: true; count: number } | { boundUnavailable: true } | null {
-  const resolution = resolvePeerInstanceFrom(scopes, tenant, vertical, boundScopeId, invalidated);
+  const resolution = resolvePeerInstanceFrom(scopes, tenant, vertical, boundScopeId, invalidated, contractBound);
   if (resolution.outcome === 'resolved') return { scopeId: resolution.instance.scopeId };
   if (resolution.outcome === 'ambiguous') return { ambiguous: true, count: resolution.count };
   if (resolution.outcome === 'bound-unavailable') return { boundUnavailable: true };
   return null;
 }
 
-/** The instances a binding may choose for `vertical`: the kernel's peer rule, without the pick. */
+/**
+ * The names the panel lists: each app the version declares it calls, with the binding a call by that name
+ * uses (the kernel's `peerBindingFor`, whichever of the app's names the row carries), then each binding no
+ * declared name reaches. `scopes` include the installs the bindings name that are gone.
+ */
+export function heldTargetsOf(
+  declared: readonly string[],
+  bindings: readonly PeerBinding[],
+  scopes: readonly Scope[],
+  tenant: PeerTenant,
+): { vertical: string; binding: PeerBinding | undefined }[] {
+  const called = [...new Set(declared)].map((vertical) => ({ vertical, binding: peerBindingFor(bindings, scopes, tenant, vertical) }));
+  const rest = bindings.filter((b) => !called.some((t) => t.binding === b));
+  return [...called, ...rest.map((binding) => ({ vertical: binding.vertical, binding }))];
+}
+
+/**
+ * The instances a binding may choose for `vertical`: the kernel's peer rule, without the pick. One
+ * made for a contract (`contractBound`) may also choose a child scope, a store of the app say.
+ */
 export function peerChoicesOf(
   scopes: readonly Scope[],
   tenant: PeerTenant,
   vertical: string,
+  contractBound = false,
 ): { scopeId: string; name: string }[] {
   return scopes
-    .filter((s) => isPeerInstanceOf(s, tenant, vertical))
+    .filter((s) => isBoundPeerTarget(s, scopes, tenant, vertical, contractBound))
     .map((s) => ({ scopeId: s.id, name: s.name }));
 }
 

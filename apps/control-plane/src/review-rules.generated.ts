@@ -3,7 +3,7 @@
 
 /** SHA-256 over the checklist's bytes followed by the procedure's (procedure.md, "Rules digest"). */
 export const REVIEW_RULES_DIGEST = '5c17a8aa82289238b16ca23df0583446fba735c9537156ac91d42b076f8fdcff';
-export const REVIEW_PLUGIN_VERSION = '0.13.0';
+export const REVIEW_PLUGIN_VERSION = '0.13.1';
 
 export interface ReviewItemRule { readonly id: string; readonly title: string; readonly severity: 'blocking' | 'advisory'; readonly gates: readonly string[]; readonly judgement: boolean }
 export const REVIEW_ITEMS: readonly ReviewItemRule[] = [

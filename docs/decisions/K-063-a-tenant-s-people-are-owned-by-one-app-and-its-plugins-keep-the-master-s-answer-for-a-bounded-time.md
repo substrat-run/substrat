@@ -16,6 +16,11 @@ tracking: ["#3161"]
 > [one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md) (§7.3, §7.4), in phase 0 of
 > that RFC. The door, the contract and the call made as a person are built on both hosts (#3161).
 > What is not built is listed below.
+>
+> **Amended by [D-96](./D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md) on 2026-12-11:** where a host calls a dependent as a person, the
+> answer is kept for the install that made the call, and the roles in it hold for that call alone. They
+> are not seated. A person's own sign-in to the dependent seats roles as below. This is not built: every
+> answer is still kept and seated as below.
 
 **One app of the tenant owns its people: the master.** It decides who exists, who is blocked and
 which base roles each person has. A plugin that takes its people from it (a dependent) owns none. It

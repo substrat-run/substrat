@@ -22,7 +22,12 @@ import {
 
 const ACTOR = 'client-todo';
 
-export function delegationCeilingContractSuite(adapterName: string, makeFixture: () => Promise<ScopeHostFixture>): void {
+export function delegationCeilingContractSuite(
+  adapterName: string,
+  makeFixture: () => Promise<ScopeHostFixture>,
+  /** Runs `fn` with a scope whose object has no RPC for a read-only call, as one on older code. */
+  options?: { withoutReadOnlyRpc(fn: () => Promise<void>): Promise<void> },
+): void {
   describe(`delegated call ceiling (#3161): ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
     let host: ScopeHost;
@@ -241,6 +246,28 @@ export function delegationCeilingContractSuite(adapterName: string, makeFixture:
         expect(await (await through(`ceiling-tenant/${CEILING_PEER}`, 'ceiling-tenant')).invoke('ceiling/a')).toEqual({ ok: true });
       });
 
+      it('roles carried with the call hold for it alone, under the ceiling, and are seated nowhere (D-96)', async () => {
+        // Bob holds nothing here: what he may do comes with each call, from the app that made it.
+        const bob = principalId.parse(ulid());
+        const carrying = (roles: string[]) =>
+          host.getScope(bob, t, p, { delegation: { actor: ACTOR, scope: [CEILING_A], via: via(), roles } });
+        const stub = await carrying([CEILING_ROLE]);
+        expect(await stub.invoke('ceiling/a')).toEqual({ ok: true });
+        expect(await codeOf(stub.invoke('ceiling/b'))).toBe('permission_denied');
+        // Nothing stayed: a call carrying none, and his own, hold nothing; nor does a role this tenant never defined.
+        for (const next of [await carrying([]), await host.getScope(bob, t, p), await carrying(['ceiling-undefined'])]) {
+          expect(await codeOf(next.invoke('ceiling/a'))).toBe('permission_denied');
+        }
+      });
+
+      it('a key held only through carried roles mints no capability, which would outlive the call (D-96)', async () => {
+        const bob = principalId.parse(ulid());
+        const stub = await host.getScope(bob, t, p, { delegation: { actor: ACTOR, scope: [CEILING_A], via: via(), roles: [CEILING_ROLE] } });
+        expect(await codeOf(stub.invoke('ceiling/mint'))).toBe('permission_denied');
+        // The twin: Alice holds A standing, so the same call mints.
+        expect(await (await through()).invoke('ceiling/mint')).toEqual({ ok: true });
+      });
+
       it('a vertical this one does not declare as a peer is refused', async () => {
         expect(await codeOf((await through('ceiling-stranger')).invoke('ceiling/a'))).toBe('forbidden');
       });
@@ -260,12 +287,45 @@ export function delegationCeilingContractSuite(adapterName: string, makeFixture:
       });
     });
 
+    describe('a call that may only read (`readOnly`, D-96)', () => {
+      const reader = () => host.getScope(alice, t, s, { delegation: { actor: ACTOR, scope: [CEILING_A], readOnly: true } });
+
+      it('reads within its keys, and the stub says the host holds it to reads', async () => {
+        const stub = await reader();
+        expect(stub.readOnly).toBe(true);
+        expect(await stub.invoke('ceiling/rows')).toEqual({ rows: await rows() });
+        expect(await codeOf(stub.invoke('ceiling/b'))).toBe('permission_denied');
+        expect((await as([CEILING_A])).readOnly).toBeUndefined();
+      });
+
+      it('an operation that wrote a row or emitted an event is refused, and leaves neither', async () => {
+        const stub = await reader();
+        const before = await rows();
+        expect(await codeOf(stub.invoke('ceiling/mark'))).toBe('forbidden');
+        expect(await rows()).toBe(before);
+        const id = ulid();
+        expect(await codeOf(stub.invoke('ceiling/note', { id }))).toBe('forbidden');
+        expect((await host.admin.entityHistory(staff, t, s, { entityType: CEILING_NOTE_ENTITY, entityId: id })).entries).toEqual([]);
+      });
+
+      if (options) {
+        it('a scope that cannot hold a call to reads runs none of it', async () => {
+          const before = await rows();
+          await options.withoutReadOnlyRpc(async () => {
+            await expect((await reader()).invoke('ceiling/mark')).rejects.toThrow(/does not implement/);
+          });
+          expect(await rows()).toBe(before);
+        });
+      }
+    });
+
     it('a malformed delegation is refused at the door, never ignored', async () => {
       for (const delegation of [
         { actor: '', scope: [CEILING_A] },
         { actor: ACTOR, scope: CEILING_A },
         { actor: ACTOR },
         { actor: ACTOR, scope: [CEILING_A], via: { vertical: CEILING_PEER } },
+        { actor: ACTOR, scope: [CEILING_A], readOnly: false },
       ]) {
         expect(await codeOf(host.getScope(alice, t, s, { delegation } as never))).toBe('validation_failed');
       }

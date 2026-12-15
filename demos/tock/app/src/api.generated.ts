@@ -37,6 +37,23 @@ export interface Paged<T> {
   total: number | null;
 }
 
+/**
+ * A read that is named and not made: which one, with what input. `reads` builds them and
+ * `@substrat-run/app-client` takes them; a plain object, so it can be compared and kept.
+ */
+export interface ReadOf<T> {
+  readonly operation: string;
+  /** The method of this client that makes the same read by itself. */
+  readonly method: string;
+  readonly input?: Record<string, unknown>;
+  /** Answers a page of rows, and can be asked for more of them. */
+  readonly paged?: true;
+  /** Always made by its own method, because the answer carries headers this client has to see. */
+  readonly alone?: true;
+  /** Only a type: what the read answers. Never set. */
+  readonly answers?: T;
+}
+
 export interface ClientOptions {
   /** Prefixed to every declared path. Matches `mountOperations`' own default. */
   baseUrl?: string;
@@ -47,7 +64,7 @@ export interface ClientOptions {
   /**
    * Pull a message out of an error body.
    *
-   * The one thing here the model does NOT declare: a vertical picks its error
+   * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
    * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
    * answers something else says so here rather than being guessed at.
@@ -272,6 +289,23 @@ export interface FinalMeasurementCount {
   count: number;
 }
 
+/** The signed-in person, as `GET /me` answers. */
+export interface Session {
+  principal: string;
+  /** The name to show: the person's name, else their address. */
+  display: string;
+  email?: string;
+}
+
+/** Nobody holds the app's owner seat yet: a sign-in may claim it. */
+export interface NeedsSetup {
+  status: 'needs-setup';
+  /** Whether a plain sign-in still claims the seat. */
+  firstSignInOpen: boolean;
+  /** The seat is kept for the address its owner asked with. */
+  ownerAddressReserved?: true;
+}
+
 /** Every operation this app binds to HTTP, one method each. */
 export interface TockClient {
   /**
@@ -490,7 +524,69 @@ export interface TockClient {
    * already carries the filters, so there is nothing left for a caller to restate.
    */
   follow<T>(next: string): Promise<Paged<T>>;
+
+  /**
+   * Many reads in one request, `POST /reads`. `@substrat-run/app-client` writes the body and
+   * reads the answer; an app calls `live` instead of this.
+   */
+  askReads(body: unknown): Promise<Response>;
+
+  /**
+   * Who is signed in, `GET /me` (the session route `@substrat-run/vertical-auth` mounts).
+   * `null` when nobody is (401), and `NeedsSetup` when nobody holds the app's owner seat yet.
+   * `Extra` is the app's own fields, which its route adds and the model does not declare.
+   */
+  me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;
 }
+
+/** What a read answers: the rows of a page, and anything else as its method answers it. */
+type AnswerOf<M extends keyof TockClient> = TockClient[M] extends (...args: never[]) => Promise<infer A>
+  ? A extends { entries: infer Rows; next: string | null } ? Rows : A
+  : never;
+
+const read = <M extends keyof TockClient>(operation: string, method: M, how: { paged?: true; alone?: true } = {}) =>
+  (...[input]: TockClient[M] extends (...args: infer P) => unknown ? P : never): ReadOf<AnswerOf<M>> =>
+    ({ operation, method, ...(input === undefined ? {} : { input: input as Record<string, unknown> }), ...how });
+
+/** Every read, named with its input for `live`. Making one sends nothing. */
+export const reads = {
+  /** Where a source declared shape and its data disagree */
+  deviations: read("tock/deviations", "deviations"),
+  /** When a field started arriving, and how much history predates it */
+  fieldCoverage: read("tock/field-coverage", "fieldCoverage"),
+  /** When a field first and last arrived, across every run */
+  fieldHistory: read("tock/field-history", "fieldHistory"),
+  /** One run, and how it got where it is */
+  getRun: read("tock/get-run", "getRun"),
+  /** Final ad-insertion counts, one per closed day and rule */
+  listFinalMeasurements: read("tock/list-final-measurements", "listFinalMeasurements", { paged: true }),
+  /** How each kind becomes an output shape */
+  listMappings: read("tock/list-mappings", "listMappings", { paged: true }),
+  /** What arrived in one run, field by field */
+  listObservations: read("tock/list-observations", "listObservations", { paged: true }),
+  /** The stable shapes declared for a source */
+  listOutputSchemas: read("tock/list-output-schemas", "listOutputSchemas", { paged: true }),
+  /** Intraday ad-insertion counts, kept apart from the finals */
+  listProvisionalMeasurements: read("tock/list-provisional-measurements", "listProvisionalMeasurements", { paged: true }),
+  /** The mapped rows of one run */
+  listRows: read("tock/list-rows", "listRows", { paged: true }),
+  /** The runs over a source, newest first */
+  listRuns: read("tock/list-runs", "listRuns", { paged: true }),
+  /** Every version of a source shape */
+  listSchemas: read("tock/list-schemas", "listSchemas", { paged: true }),
+  /** The sources in this workspace */
+  listSources: read("tock/list-sources", "listSources", { paged: true }),
+  /** The record kinds declared for a source */
+  listVariants: read("tock/list-variants", "listVariants"),
+  /** Final ad-insertion counts by campaign, flight, creative, episode or show */
+  measurementReport: read("tock/measurement-report", "measurementReport"),
+  /** Download the file a run was made from */
+  readSourceFile: read("tock/read-source-file", "readSourceFile"),
+  /** Counts for one grain and grouping over a period */
+  report: read("tock/report", "report"),
+  /** The rules in force when a run was counted */
+  runRules: read("tock/run-rules", "runRules"),
+};
 
 /**
  * The plumbing below is deliberately untyped against the interface above, and cast
@@ -642,6 +738,11 @@ export function createClient(options: ClientOptions = {}): TockClient {
       send(`/sources/${encodeURIComponent(String(input.sourceKey))}/outputs`, "POST", omit(input, ["sourceKey"]), undefined),
     saveSchema: (input: Args) =>
       send(`/sources/${encodeURIComponent(String(input.sourceKey))}/schemas`, "POST", omit(input, ["sourceKey"]), undefined),
+    askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
+    me: async () => {
+      const res = await raw(`${baseUrl}/me`, 'GET', undefined);
+      return res.status === 401 ? null : await parse(res);
+    },
     follow: async (next: string) => {
       // The link names the API's OWN origin, which under a dev proxy is not the origin
       // this page was served from. So the path is kept and the origin is taken from
