@@ -51,6 +51,7 @@ function run(mode: string, exit: number) {
       `,
     });
     expect(r.status, r.stderr).toBe(exit);
+    if (mode === 'lost') expect(r.stderr).toContain('The outcome of this request is unknown. prod names v1.');
     expect(r.stdout + r.stderr).not.toContain('fixture-only');
     return JSON.parse(r.stdout);
   } finally {

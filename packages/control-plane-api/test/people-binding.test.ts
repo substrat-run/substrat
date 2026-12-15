@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -61,19 +61,33 @@ describe('the install binding a dependent to its master (K-63)', () => {
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-people-binding-'));
-    host = new SqliteScopeHost({ dir });
+    host = new SqliteScopeHost({
+      dir,
+      permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] },
+    });
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       authenticateTenantService: tenantTokenAuth(TENANT_SECRET, serviceActor),
       tenantTokenSecret: TENANT_SECRET,
     });
-    for (const slug of ['todo', 'notes']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+    for (const slug of ['todo', 'notes', 'jot']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
   });
 
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('marks a held master once without replacing its binding', async () => {
+    const { t, headers } = await newTenant();
+    const master = await todo(t);
+    const dependent = await notes(t);
+    await host.admin.setPeerBinding(staff, t, dependent, 'todo', master);
+    const kept = { outcome: 'kept', master: 'todo', targetScopeId: master };
+    expect((await bind(t, dependent, headers)).body).toEqual({ ...kept, operationId: expect.any(String) });
+    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, people: true });
+    expect((await bind(t, dependent, headers)).body).toEqual(kept);
   });
 
   it("binds the tenant's one master install, audited, and keeps it when a second master is installed", async () => {
@@ -87,7 +101,8 @@ describe('the install binding a dependent to its master (K-63)', () => {
       status: 200,
       body: { outcome: 'bound', master: 'todo', targetScopeId: master, changed: true, operationId: expect.any(String) },
     });
-    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, invalidated: false });
+    // K-63: the row records that it is the master's, which is what an enforcing directory reads.
+    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, invalidated: false, people: true });
     const log = await app.request(`/admin-log?tenantId=${t}&scopeId=${dependent}&action=setPeerBinding`, { headers: asStaff });
     expect(((await log.json()) as { entries: { after: { phase: string } }[] }).entries.map((r) => r.after.phase)).toEqual(['intent', 'applied']);
 
@@ -146,5 +161,136 @@ describe('the install binding a dependent to its master (K-63)', () => {
     // The held binding is the tenant's earlier choice: a later one does not replace it.
     expect((await bind(t, dependent, headers, a)).body).toEqual({ outcome: 'kept', master: 'todo', targetScopeId: b });
     expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: b });
+  });
+
+  it("records the master on a person's pick of it on the peers panel, and on no other pick", async () => {
+    const { t, headers } = await newTenant();
+    const master = await todo(t);
+    const dependent = await notes(t);
+    const pick = (caller: ScopeId, vertical: string, target: ScopeId) =>
+      app.request(`/tenants/${t}/scopes/${caller}/peer-bindings`, { method: 'PUT', headers, body: JSON.stringify({ vertical, targetScopeId: target }) });
+    expect((await pick(dependent, 'todo', master)).status).toBe(200);
+    expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, people: true });
+    // Todo calls Notes, and takes its people from nobody.
+    expect((await pick(master, 'notes', dependent)).status).toBe(200);
+    expect((await host.admin.peerBinding(staff, t, master, 'notes'))?.people).toBeUndefined();
+  });
+
+  it('keeps an explicit pick made after the install planned an initial binding', async () => {
+    const { t, headers } = await newTenant();
+    await todo(t);
+    const name = `people-${t.toLowerCase()}/todo`;
+    await host.admin.registerVertical(staff, { slug: name, name, source: 'cli' });
+    const pinned = await install(t, name, { calls: ['notes'] });
+    const dependent = await notes(t);
+    const write = host.admin.setPeerBinding.bind(host.admin);
+    const race = vi.spyOn(host.admin, 'setPeerBinding').mockImplementationOnce(async (...args) => {
+      await write(staff, t, dependent, name, pinned, undefined, { people: true });
+      return write(...args);
+    });
+    try {
+      expect((await bind(t, dependent, headers)).status).toBe(409);
+      expect(await host.admin.peerBindings(staff, t, dependent)).toMatchObject([{ vertical: name, targetScopeId: pinned, people: true }]);
+    } finally {
+      race.mockRestore();
+    }
+  });
+
+  it('keeps the explicit master under either registered name and never falls back from an archived pick', async () => {
+    const { t, headers } = await newTenant();
+    const exact = await todo(t);
+    const name = `people-${t.toLowerCase()}/todo`;
+    await host.admin.registerVertical(staff, { slug: name, name, source: 'cli' });
+    const pinned = await install(t, name, { calls: ['notes'] });
+    const dependent = await notes(t);
+    for (const [vertical, targetScopeId] of [['todo', exact], [name, pinned], ['todo', exact], [name, pinned]] as const) {
+      const res = await app.request(`/tenants/${t}/scopes/${dependent}/peer-bindings`, {
+        method: 'PUT', headers, body: JSON.stringify({ vertical, targetScopeId }),
+      });
+      expect(res.status).toBe(200);
+      const marked = (await host.admin.peerBindings(staff, t, dependent)).filter((row) => row.people);
+      expect(marked).toMatchObject([{ vertical, targetScopeId }]);
+      expect((await bind(t, dependent, headers)).body).toMatchObject({ outcome: 'kept', targetScopeId });
+    }
+    await host.admin.archiveScope(staff, t, pinned);
+    expect((await bind(t, dependent, headers)).body).toMatchObject({ outcome: 'bound-unavailable', targetScopeId: pinned });
+  });
+
+  // K-63: rows written before a binding recorded the master. Jot takes its people from Todo, as Notes does.
+  it('backfills the master record on held rows and the one-install binds, dry by default, and writes only where switched on', async () => {
+    const jot = (t: TenantId) => install(t, 'jot', { calls: ['todo'], people: { master: 'todo' } });
+    const held = await newTenant();
+    const heldMaster = await todo(held.t);
+    const heldJot = await jot(held.t);
+    await host.admin.setPeerBinding(staff, held.t, heldJot, 'todo', heldMaster);
+    const single = await newTenant();
+    const singleMaster = await todo(single.t);
+    const singleJot = await jot(single.t);
+    const several = await newTenant();
+    await todo(several.t);
+    await todo(several.t);
+    const severalJot = await jot(several.t);
+    // A preview of Jot is no install: it holds no binding, and the backfill leaves it out.
+    const preview = scopeId.parse(ulid());
+    await host.provisionScope(staff, {
+      tenantId: single.t, scopeId: preview, kind: 'preview', slug: `jot--${preview.toLowerCase()}`, vertical: 'jot',
+      expiresAt: new Date(Date.now() + 72 * 3600_000).toISOString(),
+    });
+    await host.admin.activateScope(staff, single.t, preview);
+    // It runs the same Jot version as the install beside it, so only its being a preview keeps it out.
+    await host.admin.bindScopeVersion(staff, single.t, preview, (await host.admin.getScopeRecord(staff, single.t, singleJot))!.verticalVersionId!);
+    const marked = await newTenant();
+    const markedMaster = await todo(marked.t);
+    const markedJot = await jot(marked.t);
+    await host.admin.setPeerBinding(staff, marked.t, markedJot, 'todo', markedMaster, undefined, { people: true });
+
+    const childTenant = await newTenant();
+    const parent = await todo(childTenant.t);
+    const child = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: childTenant.t, scopeId: child, vertical: 'todo', parentScopeId: parent, scopeType: 'record' });
+    await host.admin.activateScope(staff, childTenant.t, child);
+    const childJot = await jot(childTenant.t);
+    await host.admin.setPeerBinding(staff, childTenant.t, childJot, 'todo', child, ['@todo/lists@1']);
+    const childRows = await host.admin.peerBindings(staff, childTenant.t, childJot);
+
+    const backfill = async (api: typeof app, body: object) => {
+      const res = await api.request('/people-bindings/backfill', { method: 'POST', headers: asStaff, body: JSON.stringify({ vertical: 'jot', ...body }) });
+      return { status: res.status, body: (await res.json()) as { installs?: { scopeId: string; outcome: string }[] } };
+    };
+    const outcomes = (b: { installs?: { scopeId: string; outcome: string }[] }) => Object.fromEntries((b.installs ?? []).map((i) => [i.scopeId, i.outcome]));
+    const rows = async () => Promise.all([[held.t, heldJot], [single.t, singleJot], [several.t, severalJot]].map(async ([t, s]) =>
+      host.admin.peerBindings(staff, t as TenantId, s as ScopeId)));
+
+    const before = await rows();
+    const dry = await backfill(app, {});
+    expect(dry.status).toBe(200);
+    expect(outcomes(dry.body)).toEqual({ [heldJot]: 'would-mark', [singleJot]: 'would-bind', [severalJot]: 'undecided', [markedJot]: 'current', [childJot]: 'undecided' });
+    expect(await rows()).toEqual(before);
+    // A tenant's token never reaches it, and a real run is refused where it is not switched on.
+    expect((await app.request('/people-bindings/backfill', { method: 'POST', headers: held.headers, body: JSON.stringify({ vertical: 'jot' }) })).status).toBe(403);
+    expect((await backfill(app, { dryRun: false })).status).toBe(501);
+    expect(await rows()).toEqual(before);
+
+    const switched = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateTenantService: tenantTokenAuth(TENANT_SECRET, serviceActor),
+      tenantTokenSecret: TENANT_SECRET,
+      peopleBindingBackfill: 'on',
+    });
+    // Every page of a real run, two installs at a time.
+    const seen: Record<string, string> = {};
+    let cursor: string | null = null;
+    do {
+      const page = await backfill(switched, { dryRun: false, limit: 2, ...(cursor ? { cursor } : {}) });
+      Object.assign(seen, outcomes(page.body));
+      cursor = (page.body as { nextCursor: string | null }).nextCursor;
+    } while (cursor);
+    expect(seen).toEqual({ [heldJot]: 'marked', [singleJot]: 'bound', [severalJot]: 'undecided', [markedJot]: 'current', [childJot]: 'undecided' });
+    expect(await host.admin.peerBinding(staff, held.t, heldJot, 'todo')).toMatchObject({ targetScopeId: heldMaster, people: true });
+    expect(await host.admin.peerBinding(staff, single.t, singleJot, 'todo')).toMatchObject({ targetScopeId: singleMaster, people: true });
+    expect(await host.admin.peerBindings(staff, several.t, severalJot)).toEqual([]);
+    expect(await host.admin.peerBindings(staff, childTenant.t, childJot)).toEqual(childRows);
+    expect(Object.values(outcomes((await backfill(switched, {})).body)).sort()).toEqual(['current', 'current', 'current', 'undecided', 'undecided']);
   });
 });
