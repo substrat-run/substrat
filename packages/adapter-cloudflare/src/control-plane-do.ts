@@ -693,11 +693,6 @@ export type ServingCheckClaim = { payer: string } & ServingCheck;
 
 export type { PeerBindingSet } from './directory-tenant-row.js';
 
-export interface IdentityTenantCursor {
-  after: string;
-  linked: number;
-}
-
 interface TenantRow {
   tenant_id: string;
   slug: string;
@@ -8335,37 +8330,52 @@ export class ControlPlaneDO extends DurableObject {
   async identityTenantPage(
     provider: string,
     externalId: string,
-    cursor: IdentityTenantCursor | null,
+    cursor: string | null,
     access: { actor: string; onBehalfOf: OnBehalfOf | null },
-  ): Promise<{ topology: string | null; tenants: Tenant[]; next: IdentityTenantCursor | null; oversized?: string }> {
+  ): Promise<{ topology: string | null; tenants: Tenant[]; next: string | null; oversized?: string }> {
     const topology = this.readPool(provider)?.topology ?? null;
     if (topology !== 'central') return { topology, tenants: [], next: null };
     const limit = 16;
-    const rows = this.sql.exec(
-      `SELECT i.tenant_id, t.slug, t.name, t.status, t.created_at, t.deleting_at, t.provisioned_by_tenant
-         FROM _substrat_identities i LEFT JOIN tenants t ON t.tenant_id = i.tenant_id
-        WHERE i.provider = ? AND i.external_id = ? AND i.tenant_id > ?
-        ORDER BY i.tenant_id LIMIT ?`,
-      provider, externalId, cursor?.after ?? '', limit + 1,
-    );
+    const ids = this.sql.exec(
+      `SELECT tenant_id FROM _substrat_identities
+        WHERE provider = ? AND external_id = ? AND tenant_id > ?
+        ORDER BY tenant_id LIMIT ?`,
+      provider, externalId, cursor ?? '', limit + 1,
+    ).toArray().map(row => String(row.tenant_id));
+    const more = ids.length > limit;
+    if (more) ids.pop();
+    const next = more ? ids[limit - 1]! : null;
+    if (cursor === null) {
+      // Preserve the list audit even if a subsequent tenant read fails. Only an
+      // overflowing first page needs a count, and only for the remaining range.
+      const remaining = next === null ? 0 : Number(this.sql.exec(
+        `SELECT count(*) AS n FROM _substrat_identities
+          WHERE provider = ? AND external_id = ? AND tenant_id > ?`,
+        provider, externalId, next,
+      ).one().n);
+      this.recordAccess({
+        ...access, id: ulid(), at: new Date().toISOString(), method: 'listIdentityTenants',
+        tenantId: null, scopeId: null, params: JSON.stringify({ provider }).slice(0, 500), resultCount: ids.length + remaining,
+      });
+    }
     const tenants: Tenant[] = [];
+    if (!ids.length) return { topology, tenants, next: null };
+    // Join only the bounded keys, preserving missing rows for their zero-result access records.
+    const rows = this.sql.exec(
+      `SELECT page.value AS tenant_id, t.slug, t.name, t.status, t.created_at, t.deleting_at, t.provisioned_by_tenant
+         FROM json_each(?) page LEFT JOIN tenants t ON t.tenant_id = page.value ORDER BY page.key`,
+      JSON.stringify(ids),
+    );
     // The envelope and two fixed-length tenant IDs take less than 256 bytes.
     let remaining = 1024 * 1024 - 256;
-    // Carry the linked count, including missing and oversized tenants. The lookahead
-    // belongs to the next page. A separate COUNT would scan the whole index again.
-    let next = cursor;
-    let seen = 0;
     for (const row of rows) {
-      if (seen === limit) return { topology, tenants, next };
-      seen++;
       const id = String(row.tenant_id);
-      next = { after: id, linked: (cursor?.linked ?? 0) + seen };
       const tenant = this.tenantRowCutOver(id)
         ? await this.getTenant(id)
         : row.slug == null ? undefined : this.mapTenant(row as unknown as TenantRow);
       if (tenant) {
         const size = new TextEncoder().encode(JSON.stringify(tenant)).length + 1;
-        if (size > remaining) return { topology, tenants, oversized: id, next };
+        if (size > remaining) return { topology, tenants, oversized: id, next: id };
         remaining -= size;
         tenants.push(tenant);
       }
@@ -8374,11 +8384,7 @@ export class ControlPlaneDO extends DurableObject {
         tenantId: id, scopeId: null, params: null, resultCount: tenant ? 1 : 0,
       });
     }
-    this.recordAccess({
-      ...access, id: ulid(), at: new Date().toISOString(), method: 'listIdentityTenants',
-      tenantId: null, scopeId: null, params: JSON.stringify({ provider }).slice(0, 500), resultCount: next?.linked ?? 0,
-    });
-    return { topology, tenants, next: null };
+    return { topology, tenants, next };
   }
 
   /**
