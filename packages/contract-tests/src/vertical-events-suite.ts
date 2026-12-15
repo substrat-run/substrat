@@ -1096,6 +1096,11 @@ export function verticalEventsContractSuite(
       const bound = await read({ offered });
       expect(bound.paused).toBeNull();
       expect(bound.events.map((e) => [e.entity.entityId, e.offered])).toEqual([[a, { contract: CUSTOMERS_CONTRACT, event: 'customer-created' }]]);
+      const peer = { vertical: READER_VERTICAL, node: { tenantId: t, scopeId: p }, reason: 'pause event release' };
+      await fx.producer.admin.revokeFromPeer(staff, peer);
+      expect(await read({ offered })).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
+      await fx.producer.admin.restoreToPeer(staff, peer);
+      expect((await read({ offered })).events).toEqual(bound.events);
       // Asked for without naming the member, the binding releases nothing.
       expect(await read({})).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
       // A type the directory names as a member that crm's running offer does not list (a marker that

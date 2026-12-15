@@ -3574,6 +3574,11 @@ export interface HostAdmin {
    * `keepHeld` is a writer that may make a binding and never move one: a row already naming another
    * install is refused (`conflict`), judged in the write's own transaction, so of two such writes at
    * once the later cannot take the row off the earlier.
+   * `people` (K-63) records that the tenant bound this install as the caller's people master (`true`),
+   * or takes that record off (`false`); absent keeps the row's, so a moved binding stays the master's.
+   * `expectHeld` is a writer that only changes a row it read: the caller's live row for the app must
+   * already name `targetScopeId`, or the write is refused (`conflict`), so a row cleared, moved or
+   * invalidated since it was read is never written back.
    */
   setPeerBinding(
     actor: PlatformActorId,
@@ -3582,7 +3587,7 @@ export interface HostAdmin {
     vertical: string,
     targetScopeId: ScopeId | null,
     contracts?: readonly string[],
-    how?: { readonly keepHeld?: boolean },
+    how?: { readonly keepHeld?: boolean; readonly expectHeld?: boolean; readonly people?: boolean },
   ): Promise<{ changed: boolean; previous: ScopeId | null }>;
   /**
    * App contracts step 5: the live contract bindings pointing at `targetScopeId`

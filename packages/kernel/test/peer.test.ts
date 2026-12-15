@@ -29,6 +29,7 @@ import {
   samePeerVertical,
   peerVerticalSpellings,
   peerBindingName,
+  peopleMasterAppIn,
   peerCallerAt,
   resolveVerticalInstanceFrom,
   seatScopeTuple,
@@ -245,8 +246,11 @@ describe('a bound install is admitted to the contract it is bound for (app contr
     bind(db);
     expect(boundContractsOfApp(sql, NOTES)).toEqual([CONTRACT]);
     expect(boundContractsOfApp(sql, CALLER)).toEqual([]);
-    switchPeer(sql, { vertical: NOTES, scopeId: S, to: 'off', at: '2026-12-12T00:00:00.000Z', tenantHeld: true });
+    const peer = { vertical: NOTES, scopeId: S, at: '2026-12-12T00:00:00.000Z' };
+    expect(switchPeer(sql, { ...peer, to: 'off' })).toMatchObject({ held: true, changed: true, permissions: [] });
     expect(boundContractsOfApp(sql, NOTES)).toEqual([]);
+    expect(switchPeer(sql, { ...peer, to: 'on' })).toMatchObject({ held: true, changed: true, permissions: [] });
+    expect(boundContractsOfApp(sql, NOTES)).toEqual([CONTRACT]);
   });
 
   it('admits the bound install to the offer’s operations only; unbound, another install, or an unoffered contract, nothing', () => {
@@ -411,6 +415,22 @@ describe('resolveVerticalInstanceFrom (#1706)', () => {
     parentScopeId: null,
     createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, made++)).toISOString(),
     ...over,
+  });
+
+  it('uses the marked people master alone, with no fallback from a stale or foreign choice', () => {
+    const tenant = { id: T, slug: 'acme' };
+    const bare = row({ vertical: 'crm' });
+    const pinned = row();
+    const foreign = row({ tenantId: U });
+    const scopes = [bare, pinned, foreign];
+    const pick = (target: VerticalInstanceCandidate) => ({ vertical: target.vertical!, targetScopeId: target.id, invalidated: false });
+    expect(peopleMasterAppIn(scopes, tenant, 'crm')).toBe('crm');
+    expect(peopleMasterAppIn([pinned], tenant, 'crm')).toBe('acme/crm');
+    expect(peopleMasterAppIn(scopes, tenant, 'crm', pick(bare))).toBe('crm');
+    expect(peopleMasterAppIn(scopes, tenant, 'crm', pick(pinned))).toBe('acme/crm');
+    expect(peopleMasterAppIn(scopes, tenant, 'crm', pick(foreign))).toBeNull();
+    expect(peopleMasterAppIn(scopes, tenant, 'crm', { ...pick(pinned), invalidated: true })).toBeNull();
+    expect(peopleMasterAppIn([bare], tenant, 'crm', pick(pinned))).toBeNull();
   });
 
   it('exactly one primary, active instance of that vertical in that tenant resolves', () => {

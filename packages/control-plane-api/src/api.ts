@@ -342,7 +342,7 @@ import {
 } from './contract-binding.js';
 import { seatContractTarget } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
-import { planPeopleBinding } from './people-binding.js';
+import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
@@ -1193,6 +1193,11 @@ export interface ControlPlaneApiOptions {
    * hosted control plane always has it on. Unset, the route answers 501.
    */
   managedTenantList?: 'on';
+  /**
+   * K-63: whether `POST /people-bindings/backfill` may write (`PEOPLE_BINDING_BACKFILL=on` on the control
+   * plane). Unset, a dry run still reads and answers what it would record, and a real run answers 501.
+   */
+  peopleBindingBackfill?: 'on';
   /**
    * D-88 (#3186): whether staff may charge a closed month's overage (`POST /billing/overage/:month`):
    * each card-holding team past its free allowance is charged the amount over, cut to whole cents,
@@ -19617,11 +19622,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const peopleAtChild = async (c: ReqCtx, scope: Scope, target: Scope | null | undefined): Promise<string | undefined> => {
     if (!target?.vertical || target.parentScopeId == null) return undefined;
+    const master = await peopleMasterAt(c, scope, target);
+    return master ? `people_at_home_scope: ${peopleAtHomeScopeText(master, target.id)}` : undefined;
+  };
+
+  /** The people master `scope`'s running version names, when `target` is an install of it (K-63); else undefined. */
+  const peopleMasterAt = async (c: ReqCtx, scope: Scope, target: Scope | null | undefined): Promise<string | undefined> => {
+    if (!target?.vertical) return undefined;
     const [admin, actor] = [c.var.admin, c.get('actor')];
     const { versionId } = await runningVersionOf(admin, actor, scope);
     const master = scope.vertical && versionId ? peopleOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.master : undefined;
-    if (!master || !samePeerVertical(target.vertical, master, (await admin.getTenant(actor, scope.tenantId))?.slug ?? null)) return undefined;
-    return `people_at_home_scope: ${peopleAtHomeScopeText(master, target.id)}`;
+    return master && samePeerVertical(target.vertical, master, (await admin.getTenant(actor, scope.tenantId))?.slug ?? null) ? master : undefined;
   };
 
   /**
@@ -19639,12 +19650,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     targetScopeId: ScopeId | null,
     /** App contracts step 5b: the contracts a contract binding records; absent keeps the row's own. */
     contracts?: readonly string[],
-    /** The write may make a binding, never move one a write beside this one made. */
-    how?: { readonly keepHeld?: boolean },
+    /**
+     * `keepHeld`: the write may make a binding, never move one a write beside this one made. `people` (K-63):
+     * the write records the target as the scope's people master.
+     */
+    how?: { readonly keepHeld?: boolean; readonly expectHeld?: true; readonly people?: true },
   ) => {
     const actor = c.get('actor');
     const operationId = ulid();
-    const base = { tenantId, scopeId, operationId, vertical, targetScopeId, ...(contracts ? { contracts: [...contracts] } : {}) };
+    const base = {
+      tenantId, scopeId, operationId, vertical, targetScopeId,
+      ...(contracts ? { contracts: [...contracts] } : {}),
+      ...(how?.people ? { people: true as const } : {}),
+    };
     return auditedChange({
       flow: 'peer-binding', operationId,
       run: async () => {
@@ -19746,7 +19764,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // (guard 2: a person confirms a match, an update does not). An app that uses none passes none.
     const contracts = reaches ? await pickedContracts(c, scope, target!) : undefined;
     const rows = await heldBindingsOf(c.var.admin, actor, { tenantId, scopeId });
-    let done = await auditedPeerBinding(c, tenantId, scopeId, name, body.targetScopeId, contracts?.carried);
+    // K-63: a person picking an install of the app this one takes its people from binds its people master.
+    const master = reaches ? await peopleMasterAt(c, scope, target) : undefined;
+    let done = await auditedPeerBinding(c, tenantId, scopeId, name, body.targetScopeId, contracts?.carried, master ? { people: true } : undefined);
     // A use is bound to one install, so the rows of other apps this pick takes a use from are written with
     // it: else the install it left would still admit this one (`usesMovedBy`).
     for (const { row, to, contracts: left } of contracts ? usesMovedBy(rows, { name, app: app!, ...contracts }) : []) {
@@ -19769,7 +19789,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // install calls it as its `people` step; the tenant's alone, as the PUT above. The body may name
   // the master install the tenant chose (`{ targetScopeId }`), for a tenant with several; without
   // one, only a scope with exactly one candidate is written. A write is audited as that PUT is;
-  // every other answer writes nothing, and a binding already held is never replaced.
+  // a held binding can acquire its missing master mark without replacing the tenant's choice.
   const peopleMasterBody = z.object({ targetScopeId: scopeIdSchema.optional() }).strict();
   app.post('/tenants/:tenantId/scopes/:scopeId/people-master', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -19781,12 +19801,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
     const plan = await planPeopleBinding(c.var.admin, actor, scope, body.targetScopeId);
-    if ('done' in plan) return c.json(plan.done);
+    if ('done' in plan) {
+      if (plan.done.outcome !== 'kept' || plan.unmarked === undefined) return c.json(plan.done);
+      const marked = await auditedPeerBinding(c, tenantId, scopeId, plan.unmarked, plan.done.targetScopeId, undefined,
+        { keepHeld: true, expectHeld: true, people: true });
+      return auditedAnswer(c, marked, 'the people binding', (_result, audit) => c.json({ ...plan.done, ...audit }));
+    }
     // Not 404: a caller reads 404 here as a control plane that predates the route.
     if ('refused' in plan) return refuse(c, 'conflict', plan.refused);
     const { master, app, targetScopeId } = plan.bind;
     const name = await bindingNameOf(c, scope, app, { asked: master });
-    const done = await auditedPeerBinding(c, tenantId, scopeId, name, targetScopeId);
+    const done = await auditedPeerBinding(c, tenantId, scopeId, name, targetScopeId, undefined, { keepHeld: true, people: true });
     return auditedAnswer(c, done, 'the people binding', (result, audit) =>
       c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
   });
@@ -19970,6 +19995,76 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
     const answer: ContractBackfillPage = { vertical: body.vertical, dryRun: body.dryRun, nextCursor: page.length < body.limit ? null : page.at(-1)!.id, installs };
+    return c.json(answer);
+  });
+
+  // K-63: the people bindings of installs made before a binding recorded that it is the master's. One page of
+  // one dependent app's active installs per call, resumed with the `nextCursor` it answers; a dry run unless
+  // the body says otherwise, and a real run only where `PEOPLE_BINDING_BACKFILL=on` (`peopleBindingBackfill`).
+  // It decides nothing for a tenant: it records the master on the live row an install already holds, with the
+  // target unchanged, and binds where the tenant runs exactly one live install of the master, the one its
+  // calls reach today (`planPeopleBinding`). Every other install is answered `undecided`, for the tenant to
+  // choose. Each write is audited as the tenant's own are. Staff only, by default-deny: on neither
+  // BUILDER_ROUTES nor TENANT_ROUTES.
+  const peopleBackfillBody = z.object({
+    vertical: verticalSlug,
+    dryRun: z.boolean().default(true),
+    cursor: z.string().min(1).optional(),
+    limit: z.number().int().min(1).max(PEOPLE_BACKFILL_PAGE_MAX).default(PEOPLE_BACKFILL_PAGE_MAX),
+  }).strict();
+  app.post('/people-bindings/backfill', async (c) => {
+    const body = await readJsonBody(c, peopleBackfillBody);
+    if (!body.dryRun && options.peopleBindingBackfill !== 'on') {
+      return refuseStatus(c, 501, 'the people-binding backfill writes only where it is switched on; a dry run reads');
+    }
+    const actor = c.get('actor');
+    const page = await c.var.admin.listScopes(actor, {
+      vertical: body.vertical, status: ['active'], limit: body.limit, ...(body.cursor ? { cursor: body.cursor } : {}),
+    });
+    const failedText = (e: unknown) => (e instanceof ControlPlaneError ? e.message : 'the binding could not be written; see the admin log');
+    const installs: PeopleBackfillEntry[] = [];
+    for (const scope of page) {
+      // A child scope takes its people as its parent does, and a preview or a fork is no install: only an
+      // install holds the binding (the directory refuses any other caller).
+      if (scope.parentScopeId != null || !isPrimaryScope(scope)) continue;
+      const node = { tenantId: scope.tenantId, scopeId: scope.id };
+      const plan = await planPeopleBinding(c.var.admin, actor, scope);
+      if ('refused' in plan) continue; // only a choice is refused, and the backfill makes none
+      if ('done' in plan) {
+        const done = plan.done;
+        if (done.outcome === 'no-version' || done.outcome === 'no-master') continue;
+        if (done.outcome !== 'kept') {
+          installs.push({ ...node, outcome: 'undecided', master: done.master, reason: done.outcome });
+          continue;
+        }
+        if (plan.unmarked === undefined) {
+          installs.push({ ...node, outcome: 'current', master: done.master, targetScopeId: done.targetScopeId });
+          continue;
+        }
+        if (body.dryRun) {
+          installs.push({ ...node, outcome: 'would-mark', master: done.master, targetScopeId: done.targetScopeId });
+          continue;
+        }
+        // The row's own name and target: only the record changes. `expectHeld` refuses, in the write's own unit,
+        // a row moved, cleared or invalidated meanwhile, rather than writing one the tenant took away.
+        const marked = await auditedPeerBinding(c, scope.tenantId, scope.id, plan.unmarked, done.targetScopeId, undefined, { keepHeld: true, expectHeld: true, people: true });
+        installs.push('error' in marked
+          ? { ...node, outcome: 'failed', master: done.master, reason: failedText(marked.error) }
+          : { ...node, outcome: 'marked', master: done.master, targetScopeId: done.targetScopeId });
+        continue;
+      }
+      const { master, app: boundApp, targetScopeId } = plan.bind;
+      if (body.dryRun) {
+        installs.push({ ...node, outcome: 'would-bind', master, targetScopeId });
+        continue;
+      }
+      const name = await bindingNameOf(c, scope, boundApp, { asked: master });
+      const bound = await auditedPeerBinding(c, scope.tenantId, scope.id, name, targetScopeId, undefined, { keepHeld: true, people: true });
+      installs.push('error' in bound
+        ? { ...node, outcome: 'failed', master, reason: failedText(bound.error) }
+        : { ...node, outcome: 'bound', master, targetScopeId });
+    }
+    const answer: PeopleBackfillPage = { vertical: body.vertical, dryRun: body.dryRun, nextCursor: page.length < body.limit ? null : page.at(-1)!.id, installs };
     return c.json(answer);
   });
 

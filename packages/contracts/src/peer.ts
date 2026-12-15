@@ -204,6 +204,13 @@ export const peerBinding = z.object({
    * people binding, which admits by the target's `peers` declaration instead.
    */
   contracts: z.array(z.string().min(1)).optional(),
+  /**
+   * K-63: the tenant bound this install as the caller's people master, by the install's people step,
+   * a person's pick on the peers panel, or the backfill. Absent on any other binding, and on a master's
+   * binding written before the record existed. A router switched to enforce it
+   * (`PEOPLE_MASTER_BINDING=enforce`) refuses a dependent's call to its master without it.
+   */
+  people: z.literal(true).optional(),
 });
 export type PeerBinding = z.infer<typeof peerBinding>;
 
