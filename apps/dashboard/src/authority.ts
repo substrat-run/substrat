@@ -893,12 +893,12 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /** Older planes ignore the projection and return ordinary registry rows. */
-  async deploymentSnapshots(): Promise<DeploymentSnapshot[] | null> {
+  async deploymentSnapshots(): Promise<Array<DeploymentSnapshot & { repository?: ProjectRepositoryStatus }> | null> {
     const rows: DeploymentSnapshot[] = [];
     let cursor: string | undefined;
     do {
       const page = await this.page<DeploymentSnapshot>(
-        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1`,
+        `/verticals?ownerTenant=${encodeURIComponent(this.tenantId)}&deployments=1&repositories=1`,
         { limit: LIST_PAGE_MAX, cursor },
       );
       if (!('deployments' in page) || page.deployments !== true) return null;
