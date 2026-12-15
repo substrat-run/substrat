@@ -1261,6 +1261,7 @@ async function teamCatalogIn(ctx: TeamContext) {
 
 /** What every team-less route runs against: the signed-in login, in no team in particular. */
 interface SessionContext {
+  readonly started: number;
   readonly c: Context<{ Bindings: Env }>;
   readonly user: SessionUser;
 }
@@ -1270,31 +1271,44 @@ interface SessionContext {
  * callers these routes exist for — a login with no team yet, an invitee joining one.
  */
 async function sessionContext(c: Context<{ Bindings: Env }>): Promise<SessionContext> {
+  const started = performance.now();
   const cookie = getCookie(c, SESSION_COOKIE);
   // Only this account read accepts a CLI login. A supplied cookie always decides alone.
   const user = cookie === undefined && c.req.method === 'GET' && c.req.path === '/api/workspaces/deployments'
     ? await cliReader(c)
     : await verifySession(c.env, cookie);
   if (!user) throw new HTTPException(401, { message: 'unauthorized' });
-  return { c, user };
+  return { c, user, started };
 }
+
+// Two groups of six let live scope checks overlap service calls waiting for headers.
+// Bound the burst against the shared directory even for a login with many teams.
+const WORKSPACE_READ_CONCURRENCY = 12;
 
 /**
  * Enumerate once from the directory. Neither the switcher's published view nor a
  * cached team node can vouch for a membership that may have ended in the meantime.
- * Keep the directory order even when the four workers finish out of order.
+ * Keep the directory order even when the workers finish out of order.
  */
-async function allWorkspaceDeployments({ c, user }: SessionContext) {
+async function allWorkspaceDeployments({ c, user, started }: SessionContext) {
+  const loggedIn = performance.now();
   const host = hostFor(c.env);
   const memberships = await loginMemberships(host, STAFF, resolveMemoFor(c.env.CONTROL_PLANE), user.id);
+  const enumerated = performance.now();
   const groups: z.infer<typeof workspaceDeployments>[] = [];
   let next = 0;
+  // The last worker to finish determines elapsed time. Accumulate its stages only:
+  // summing parallel workers would charge the same millisecond several times.
+  let critical = { permission: 0, deployments: 0 };
   async function worker() {
+    const elapsed = { permission: 0, deployments: 0 };
     while (next < memberships.length) {
       const index = next++;
       const member = memberships[index]!;
       if (member.tenant.status !== 'active') continue;
       const id = member.tenant.id;
+      const checking = performance.now();
+      let authorized: number | undefined;
       let workspace;
       try {
         const [who, tenant] = await Promise.all([
@@ -1310,6 +1324,7 @@ async function allWorkspaceDeployments({ c, user }: SessionContext) {
         // returning any data. Never mint a tenant credential on a failed check.
         const dash = await host.getScope(who.principal, id, scope.id);
         await dash.invoke('dashboard/list-apps', { limit: 1 });
+        authorized = performance.now();
         workspace = { id, name: tenant.name, slug: tenant.slug };
         const deployments = await listDeploymentsFromCp(controlPlaneFor(c.env, id, who.principal), '1', { aggregate: true });
         groups[index] = workspaceDeployments.parse({ ...workspace, deployments });
@@ -1319,11 +1334,21 @@ async function allWorkspaceDeployments({ c, user }: SessionContext) {
         if (workspace && !isPermissionDenial(error)) {
           groups[index] = { ...workspace, deployments: [], error: 'Could not load deployments' };
         }
+      } finally {
+        const finished = performance.now();
+        elapsed.permission += (authorized ?? finished) - checking;
+        if (authorized !== undefined) elapsed.deployments += finished - authorized;
       }
     }
+    critical = elapsed;
   }
-  await Promise.all(Array.from({ length: Math.min(4, memberships.length) }, worker));
-  return groups.filter(Boolean);
+  await Promise.all(Array.from({ length: Math.min(WORKSPACE_READ_CONCURRENCY, memberships.length) }, worker));
+  const result = groups.filter(Boolean);
+  const durations = {
+    login: loggedIn - started, enumeration: enumerated - loggedIn, ...critical, total: performance.now() - started,
+  };
+  c.header('Server-Timing', Object.entries(durations).map(([stage, ms]) => `${stage};dur=${Math.round(ms)}`).join(', '));
+  return result;
 }
 
 /**
