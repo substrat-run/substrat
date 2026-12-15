@@ -262,7 +262,10 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
       expect(issue).toHaveBeenCalledTimes(1);
       const audit = await host.admin.auditLog(staff, { tenantId: tenant });
       expect(audit.filter((r) => r.action === 'issueProjectClone')).toMatchObject([
-        { at: expect.any(String), after: { principal: member, slug: 'acme/hr', projectId: 'one' } },
+        {
+          at: expect.any(String), actor: staff, onBehalfOf: { tenantId: tenant, principal: member },
+          after: { principal: member, slug: 'acme/hr', projectId: 'one' },
+        },
       ]);
       expect(JSON.stringify(audit)).not.toContain(credential);
     });

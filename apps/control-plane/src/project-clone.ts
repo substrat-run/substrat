@@ -25,7 +25,8 @@ export async function projectClone(
     v.ownerTenant === tenantId && (v.slug === slug || v.slug.slice(v.slug.indexOf('/') + 1) === slug));
   if (!vertical) return refuse('not_found', 'No such app in this workspace.');
   const unavailable = () => refuseStatus(503, 'Source access is unavailable.');
-  if (!builder || !admin.recordProjectClone) return unavailable();
+  const attributed = admin.attributed?.({ tenantId, principal });
+  if (!builder || !attributed?.recordProjectClone) return unavailable();
   try {
     const response = await builder.fetch(new Request(
       'https://builder/internal/project-repository?slug=' + encodeURIComponent(vertical.slug),
@@ -38,7 +39,7 @@ export async function projectClone(
     const slug = vertical.slug;
     if (status.state !== 'artifacts') return Response.json({ slug, status });
     if (!access) return unavailable();
-    await admin.recordProjectClone(actor, { tenantId, principal, slug, projectId: status.projectId });
+    await attributed.recordProjectClone(actor, { tenantId, principal, slug, projectId: status.projectId });
     return Response.json({ slug, status, access }, { headers: { 'cache-control': 'no-store' } });
   } catch {
     // Provider errors and malformed replies may contain authentication material.
