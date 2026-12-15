@@ -370,6 +370,7 @@ export const scope = z.object({
    * `archived` scope older than the retention window has its DO storage reaped and moves
    * to `reaped`. History-only for a `reaped` scope: the bytes are already gone.
    */
+  // An emergency archive without a verified copy also leaves this null to hold retention.
   archivedAt: instant.nullable(),
   /**
    * The status the scope was archived FROM (#1524), written when it enters `archived` and

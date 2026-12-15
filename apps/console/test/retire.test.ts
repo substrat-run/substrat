@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HostnameBinding, Scope } from '@substrat-run/contracts';
-import { retireScope } from '../src/lib/retire';
+import { ApiError } from '../src/lib/api';
+import { ArchiveBackupFailed, retireScope } from '../src/lib/retire';
 
 describe('retireScope', () => {
   const root = { id: 'S', tenantId: 'T', status: 'active', lifecycleRevision: { epoch: 0, tenant: 0, scope: 1 } } as Scope;
@@ -25,6 +26,18 @@ describe('retireScope', () => {
     const confirmedScopeAction = vi.fn().mockRejectedValue(new Error('Connection lost.'));
     await expect(retireScope({ confirmedScopeAction }, root, [], [])).rejects.toThrow(/Reload and check/);
     expect(confirmedScopeAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers an exception only for a complete archive failure and sends it only after acknowledgement', async () => {
+    const failed = new ApiError(502, 'backup failed', undefined, { body: JSON.stringify({ reason: 'archive_backup_failed' }) });
+    const confirmedScopeAction = vi.fn().mockRejectedValueOnce(failed).mockResolvedValueOnce({ status: 'archived', archivedAt: null });
+    await expect(retireScope({ confirmedScopeAction }, root, [], [], 'archive')).rejects.toBeInstanceOf(ArchiveBackupFailed);
+    expect(confirmedScopeAction.mock.calls[0]![2]).not.toHaveProperty('archiveWithoutBackup');
+    await retireScope({ confirmedScopeAction }, root, [], [], 'archive', true);
+    expect(confirmedScopeAction.mock.calls[1]![2]).toMatchObject({ archiveWithoutBackup: true });
+    confirmedScopeAction.mockRejectedValueOnce(failed);
+    await expect(retireScope({ confirmedScopeAction }, root, [], [], 'reap', true)).rejects.not.toBeInstanceOf(ArchiveBackupFailed);
+    expect(confirmedScopeAction.mock.calls[2]![2]).not.toHaveProperty('archiveWithoutBackup');
   });
 
   it('requires a revision before making the request', async () => {

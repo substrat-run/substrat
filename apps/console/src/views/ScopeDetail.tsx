@@ -10,7 +10,7 @@ import {
   statusLabel,
   statusTone,
 } from '../lib/fleet';
-import { affectedScopes, retireScope } from '../lib/retire';
+import { ArchiveBackupFailed, affectedScopes, retireScope } from '../lib/retire';
 import { portalUrl } from '../lib/portal';
 import {
   d1DatabaseUrl,
@@ -87,9 +87,11 @@ export function ScopeDetail({ api, scope, scopes, tenants, hostnames, runtime, o
   const [confirmReap, setConfirmReap] = useState(false);
   const [reapArmed, setReapArmed] = useState('');
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [failedArchive, setFailedArchive] = useState<Scope | null>(null);
   // Never carry an armed dialog onto a refreshed directory snapshot.
   useEffect(() => {
     setConfirmArchive(false);
+    setFailedArchive(null);
     setConfirmReap(false);
     setReapArmed('');
   }, [scope, scopes, hostnames]);
@@ -191,6 +193,21 @@ export function ScopeDetail({ api, scope, scopes, tenants, hostnames, runtime, o
   // The scope class comes first from the API, so the head is the namespace holding this
   // scope's data. Nothing resolved ⇒ null ⇒ the DO link falls back to the list.
   const scopeNamespace = doNamespaces?.[0] ?? null;
+
+  async function archive(withoutBackup: boolean) {
+    setConfirmArchive(false);
+    setFailedArchive(null);
+    try {
+      const result = await retireScope(api, scope, scopes, hostnames, 'archive', withoutBackup);
+      onChanged();
+      onToast('Scope archived', result.archivedAt === null
+        ? 'No verified backup. Data retained and automatic reap held until manual action.'
+        : 'Fresh backup verified. Archive retention applies.');
+    } catch (e) {
+      if (e instanceof ArchiveBackupFailed) setFailedArchive(scope);
+      else onToast('Archive not confirmed', (e as Error).message, 'danger');
+    }
+  }
 
   async function run<T>(fn: () => Promise<T>, title: string, detail?: string | ((result: T) => string)) {
     try {
@@ -547,6 +564,20 @@ export function ScopeDetail({ api, scope, scopes, tenants, hostnames, runtime, o
         </div>
       </Dialog>
 
+      <Dialog
+        open={failedArchive === scope}
+        title={`Backup failed for ${scopeHandle(scope, tenants)}`}
+        danger
+        confirmLabel="Archive without a backup"
+        onCancel={() => setFailedArchive(null)}
+        onConfirm={() => void archive(true)}
+      >
+        The scope and its addresses have not changed. Archiving takes the app offline.
+        The server will try the backup again. If it still fails, the data stays in place,
+        automatic reap is held for newly archived scopes and this decision is audited.
+        A successful backup starts normal archive retention, which may be zero days.
+      </Dialog>
+
       {/* Archive confirmation — archive is reversible (Restore replays migrations on next
           access), but a serving scope stops resolving the moment it archives. Name the
           hostnames going dark so "Archive" on a live install is a decision, not a reflex. */}
@@ -555,10 +586,7 @@ export function ScopeDetail({ api, scope, scopes, tenants, hostnames, runtime, o
         title={`Archive ${scopeHandle(scope, tenants)}?`}
         confirmLabel={bound.length > 0 ? 'Take offline & archive' : 'Archive'}
         width={520}
-        onConfirm={() => {
-          setConfirmArchive(false);
-          void run(() => retireScope(api, scope, scopes, hostnames, 'archive'), 'Scope archived', scope.slug);
-        }}
+        onConfirm={() => void archive(false)}
         onCancel={() => setConfirmArchive(false)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

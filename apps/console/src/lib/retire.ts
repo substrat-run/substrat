@@ -1,5 +1,7 @@
 import type { HostnameBinding, Scope } from '@substrat-run/contracts';
-import type { Api } from './api';
+import { ApiError, type Api } from './api';
+
+export class ArchiveBackupFailed extends Error {}
 
 type Action = Parameters<Api['confirmedScopeAction']>[2]['action'];
 
@@ -14,12 +16,20 @@ export async function retireScope(
   scopes: Scope[],
   bindings: HostnameBinding[],
   action: Action = 'retire',
+  archiveWithoutBackup = false,
 ) {
   const family = affectedScopes(scope, scopes, action).map(({ id, status, lifecycleRevision }) => {
     if (!lifecycleRevision) throw new Error('Lifecycle revision unavailable. Reload before continuing.');
     return { id, status, lifecycleRevision, addresses: bindings.filter((h) => h.scopeId === id) };
   });
-  const result = await plane.confirmedScopeAction(scope.tenantId, scope.id, { action, family }).catch((e: unknown) => {
+  const result = await plane.confirmedScopeAction(scope.tenantId, scope.id, {
+    action, family, ...(action === 'archive' && archiveWithoutBackup ? { archiveWithoutBackup: true } : {}),
+  }).catch((e: unknown) => {
+    if (action === 'archive' && !archiveWithoutBackup && e instanceof ApiError && e.status === 502 && e.body) {
+      let reason: unknown;
+      try { reason = JSON.parse(e.body)?.reason; } catch { /* an interrupted response cannot authorize an exception */ }
+      if (reason === 'archive_backup_failed') throw new ArchiveBackupFailed(e.message);
+    }
     const detail = e instanceof Error ? e.message : 'Outcome unknown.';
     throw new Error(`${detail} Reload and check the scope and addresses before retrying.`, { cause: e });
   });

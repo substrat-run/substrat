@@ -11555,9 +11555,13 @@ export class SqliteScopeHost implements ScopeHost {
         // re-archive dates from the new event; `reaped` keeps it as terminal history.
         // #1524: the status it left is recorded beside the stamp and cleared with it.
         if (to === 'archived') {
+          if (afterExtra?.backupError) {
+            const pinned = this.directory.prepare('UPDATE scopes SET expires_at = NULL WHERE scope_id = ? AND reap_claimed_at IS NULL').run(scopeId);
+            if (!pinned.changes) throw substratError('conflict', 'Archive refused because a reap has already claimed this scope');
+          }
           this.directory
             .prepare('UPDATE scopes SET status = ?, archived_at = ?, archived_from_status = ? WHERE scope_id = ?')
-            .run(to, new Date().toISOString(), row.status, scopeId);
+            .run(to, afterExtra?.backupError ? null : new Date().toISOString(), row.status, scopeId);
         } else if (to === 'active') {
           this.directory
             .prepare('UPDATE scopes SET status = ?, archived_at = NULL, archived_from_status = NULL WHERE scope_id = ?')
@@ -15310,7 +15314,7 @@ export class SqliteScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
-      archiveScope: async (actor, tenantId, scopeId) =>
+      archiveScope: async (actor, tenantId, scopeId, opts) =>
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
@@ -15320,9 +15324,9 @@ export class SqliteScopeHost implements ScopeHost {
         // archives none of them. A child already archived stays as it is.
         this.directory.transaction(() => {
           for (const child of this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended'])) {
-            transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
+            transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId, ...opts });
           }
-          transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
+          transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived', opts);
         })(),
       unarchiveScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active'),

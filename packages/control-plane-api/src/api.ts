@@ -2150,6 +2150,7 @@ class ReapBackupRefused extends ControlPlaneError {
 
 const retirementBody = z.object({
   action: z.enum(['archive', 'unarchive', 'reap', 'retire']),
+  archiveWithoutBackup: z.literal(true).optional(),
   family: z.array(z.object({
     id: scopeIdSchema,
     status: scopeStatus,
@@ -9696,7 +9697,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       transition(c, tenantIdSchema.parse(c.req.param('tenantId')), scopeIdSchema.parse(c.req.param('scopeId')), action));
   }
 
-  async function transition(c: Context<{ Variables: Vars }>, tenantId: TenantId, scopeId: ScopeId, action: keyof typeof transitions) {
+  async function transition(c: Context<{ Variables: Vars }>, tenantId: TenantId, scopeId: ScopeId, action: keyof typeof transitions, backupError?: string) {
     const run = transitions[action];
     // #2005: a copy made before the copy marker existed holds none, and a CP-less host that
     // finds none runs its effects. So a copy is marked BEFORE it comes back to life, and a
@@ -9751,7 +9752,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const settled = action === 'archive' ? 'archived' : action === 'unarchive' ? 'active' : null;
     const before = settled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
     const plugin = before?.vertical && isPrimaryScope(before) ? (await builtForScopeOf(c.var.admin, c.get('actor'), before.vertical)) !== null : false;
-    if (!(plugin && before!.status === settled)) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+    if (action === 'archive' && backupError) {
+      await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { backupError });
+    } else if (!(plugin && before!.status === settled)) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
     if (plugin) {
       try {
         await pauseManagedSignIn(managedSignInDeps(c), tenantId, scopeId, settled === 'archived');
@@ -11639,7 +11642,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const actor = c.get('actor');
-    const { action, family } = await readJsonBody(c, retirementBody);
+    const { action, family, archiveWithoutBackup } = await readJsonBody(c, retirementBody);
+    if (archiveWithoutBackup && action !== 'archive') return refuseStatus(c, 400, 'Only archive can keep data in place without a verified backup.');
     const expected = new Map(family.map((m) => [m.id, m]));
     const changed = () => new ControlPlaneError(409, 'Scope family, status, revision or addresses changed. Reload and confirm again.');
     const addresses = async (id: ScopeId) => {
@@ -11676,10 +11680,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const fenced = await refuseBackupOfFenced(c, targets);
     if (fenced) return fenced;
     const copies = new Map<string, ScopeBackup>();
-    try {
-      for (const member of targets) copies.set(member.id, await backupScope(c, tenantId, member, true));
-    } catch {
-      return refuseStatus(c, 502, 'A fresh recovery copy could not be written and verified. No scope or address was changed.', { reason: 'backup_failed' });
+    for (const member of targets) {
+      try {
+        copies.set(member.id, await backupScope(c, tenantId, member, true));
+      } catch (error) {
+        // A failed attempt can take just as long as a successful one. Never offer or apply
+        // the exception to a different plan. Keep provider text out of the audit log.
+        await members();
+        if (archiveWithoutBackup) {
+          const reason = error instanceof ReapBackupRefused ? error.reason
+            : error instanceof ControlPlaneError ? `backup_failed_http_${error.status}`
+            : 'backup_write_or_verification_failed';
+          return transition(c, tenantId, scopeId, 'archive', `${member.id}: ${reason}`);
+        }
+        const hint = action === 'archive' ? ' Open Scope Detail to acknowledge an archive without a backup.' : '';
+        return refuseStatus(c, 502, 'A fresh recovery copy could not be written and verified. No scope or address was changed.' + hint,
+          { reason: action === 'archive' ? 'archive_backup_failed' : 'backup_failed' });
+      }
     }
     await members();
     if (action === 'archive' || action === 'unarchive') return transition(c, tenantId, scopeId, action);

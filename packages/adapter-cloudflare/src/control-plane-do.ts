@@ -5212,12 +5212,13 @@ export class ControlPlaneDO extends DurableObject {
     scopeId: string,
     from: string[],
     action: string,
+    holdRetention = false,
   ): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> {
-    const at = new Date().toISOString();
+    const at = holdRetention ? null : new Date().toISOString();
     const armArchived = (outcome: FamilyArchiveOutcome): FamilyArchiveOutcome | Promise<FamilyArchiveOutcome> => {
       if (!outcome.ok) return outcome;
       const archived = [scopeId, ...outcome.children.map((child) => child.scopeId)];
-      const dueAt = this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
+      const dueAt = holdRetention ? undefined : this.autoReapAt('SCOPE_RETENTION_DAYS', Date.now());
       if (dueAt !== undefined) this.armTenantDueWork(tenantId, archived.map((unit) => ({ kind: 'retention', unit, dueAt })));
       this.armOrphanHostnames(tenantId, archived);
       return this.armingReconciles<FamilyArchiveOutcome>(outcome, this.contractTargetsOf(tenantId, archived));

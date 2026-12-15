@@ -1,4 +1,5 @@
 ---
+'@substrat-run/kernel': patch
 '@substrat-run/contracts': patch
 '@substrat-run/adapter-cloudflare': patch
 '@substrat-run/adapter-sqlite': patch

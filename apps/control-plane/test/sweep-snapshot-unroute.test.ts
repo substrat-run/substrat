@@ -72,6 +72,19 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     return { stores, seen };
   };
 
+  it('an emergency archive holds both fork expiry and an already scheduled retention reap', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const { t, fork, hostname } = await routedFork(host);
+    await host.admin.setScopeExpiresAt(staff, t, fork, new Date(Date.now() + 1000).toISOString());
+    await host.admin.archiveScope(staff, t, fork, { backupError: 'backup_failed_http_400' });
+    const { stores, seen } = witness(host, () => hostname);
+    await expect(reapRetainedScope({ host, stores, drivers: [graph] }, t, fork)).rejects.toThrow(/held/);
+    expect(seen).toEqual([]);
+    expect(await host.admin.getScopeRecord(staff, t, fork)).toMatchObject({ status: 'archived', archivedAt: null, expiresAt: null });
+    const log = await host.admin.auditLog(staff, { tenantId: t, limit: 50 });
+    expect(log.find((e) => e.action === 'archiveScope')?.after).toMatchObject({ backupError: 'backup_failed_http_400' });
+  });
+
   it('a retention reap fences the stores of an archived scope, and the scope ends reaped (D-71)', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const { t, fork: scope, hostname } = await routedFork(host);
