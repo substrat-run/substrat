@@ -149,15 +149,20 @@ export async function checkoutBranch(
   branch: string,
   base: string,
   park?: (from: string) => Promise<void>,
+  beforeSwitch?: () => Promise<void>,
 ): Promise<{ fresh: boolean; from: string | null; fromBase: boolean }> {
   for (const name of [branch, base]) await checkedExec(sb, `git check-ref-format --branch ${shellQuote(name)}`);
   const fresh = (await sb.exec(`test -d ${shellQuote(`${root}/.git`)}`)).exitCode !== 0;
-  if (fresh) await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, root]);
+  if (fresh) {
+    await beforeSwitch?.();
+    await repositoryGit(sb, access, ['clone', '--no-checkout', access.remote, root]);
+  }
   const current = fresh ? null : (await sb.exec('git symbolic-ref --short -q HEAD', { cwd: root })).stdout.trim() || null;
   if (current === branch) {
     await checkoutRepository(sb, access, root, branch);
     return { fresh: false, from: null, fromBase: false };
   }
+  if (!fresh) await beforeSwitch?.();
   if (current && (await checkedExec(sb, 'git status --porcelain', root)) && current.startsWith(CHAT_BRANCH_PREFIX)) {
     await park?.(current);
     await checkedExec(sb, 'git -c core.hooksPath=/dev/null reset -q --hard && git clean -fdq', root);

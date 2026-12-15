@@ -8,12 +8,14 @@ const fixture = vi.hoisted(() => ({
 	hit: async (_stage: string) => {},
 	sandbox: {} as unknown,
 	repair: false,
+	meter: vi.fn(),
 }));
 vi.mock('cloudflare:workers', () => ({
 	DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} },
 	RpcTarget: class {}, WorkerEntrypoint: class {}, env: {},
 }));
 vi.mock('@cloudflare/sandbox', () => ({ getSandbox: () => fixture.sandbox, Sandbox: class {} }));
+vi.mock('../src/metering.js', () => ({ reportTurnUsage: fixture.meter }));
 vi.mock('../src/providers-worker.js', () => ({ resolveModelHosted: () => ({}) }));
 vi.mock('../src/record.js', () => ({
 	TurnRecord: { open: async () => { await fixture.hit('record'); return null; } },
@@ -40,7 +42,11 @@ vi.mock('@substrat-run/builder-generator', async (original) => ({
 		passes = 0;
 		async *run({ signal }: { signal: AbortSignal }) {
 			await fixture.hit(this.passes++ ? (fixture.repair ? 'repair' : 'continuation') : 'model');
-			if (signal.aborted) return;
+			if (signal.aborted) {
+				yield { type: 'project-named', name: 'discarded' };
+				yield { type: 'usage', inputTokens: 7, outputTokens: 3 };
+				return;
+			}
 			await fixture.hit('retry delay');
 			if (signal.aborted) return;
 			if (!fixture.repair) yield { type: 'truncated' };
@@ -65,6 +71,7 @@ it.each([
 	'write-access', 'credential', 'push', 'commit snapshot', 'final state', 'stop',
 ])('stops new work when access is lost during %s', async (stage) => {
 	vi.useFakeTimers();
+	fixture.meter.mockReset().mockResolvedValue(undefined);
 	fixture.repair = stage === 'repair';
 	const events: string[] = [];
 	const headers = { 'x-substrat-tenant': 'team', 'x-substrat-actor': 'login' };
@@ -86,7 +93,9 @@ it.each([
 		id: 'p', slug: 'team/app', name: 'App', directory: '.', dir: 'app',
 		repository: { kind: 'artifacts', name: 'repo', branch: 'main' }, currentChatId: chat.id, chats: [chat],
 	}] });
-	if (stage === 'restore') kept.set('snapshot:chat', JSON.stringify({ work: true, files: { file: 'saved' } }));
+	const tree = new Map([['deleted', 'old']]);
+	let fresh = stage === 'fresh clone' || stage === 'restore';
+	if (stage === 'restore') kept.set('snapshot:chat', JSON.stringify({ work: true, files: { first: 'one', second: 'two' } }));
 	const storage = {
 		get: async (key: string) => structuredClone(kept.get(key)),
 		put: async (key: string, value: unknown) => {
@@ -101,8 +110,10 @@ it.each([
 	let credentials = 0;
 	fixture.sandbox = {
 		exec: async (cmd: string) => {
-			if (cmd.startsWith('test -d') && ['fresh clone', 'restore'].includes(stage)) return { exitCode: 1, stdout: '', stderr: '' };
-			if (cmd.includes("'clone'")) await fixture.hit('fresh clone');
+			if (cmd.startsWith('test -d') && fresh) return { exitCode: 1, stdout: '', stderr: '' };
+			if (cmd.includes("'clone'")) { fresh = false; await fixture.hit('fresh clone'); }
+			if (cmd.includes('git ls-files')) return { exitCode: 0, stdout: 'deleted', stderr: '' };
+			if (cmd.includes("rm -f -- 'deleted'")) tree.delete('deleted');
 			if (cmd.startsWith('rm -f ')) credentials--;
 			if (cmd.startsWith('git check-ref-format')) await fixture.hit('checkout');
 			if (['install', 'generate', 'gate', 'commit'].includes(cmd)) await fixture.hit(cmd);
@@ -110,10 +121,15 @@ it.each([
 			return { exitCode: 0, stdout: cmd.includes('symbolic-ref') ? chat.branch : cmd.includes('rev-parse') ? 'tip' : '', stderr: '' };
 		},
 		mkdir: async () => {},
-		readFile: async () => { await fixture.hit('skill'); return 'skill'; },
-		writeFile: async (path: string) => {
-			if (!path.startsWith('/tmp/')) await fixture.hit(stage === 'restore' ? 'restore' : 'write');
-			else {
+		readFile: async (path: string) => {
+			if (path.endsWith('/skill')) await fixture.hit('skill');
+			return tree.get(path.split('/').at(-1)!) ?? 'skill';
+		},
+		writeFile: async (path: string, value: string) => {
+			if (!path.startsWith('/tmp/')) {
+				tree.set(path.split('/').at(-1)!, value);
+				await fixture.hit(stage === 'restore' ? 'restore' : 'write');
+			} else {
 				credentials++;
 				if (events.includes('write-access')) await fixture.hit('credential');
 			}
@@ -140,12 +156,30 @@ it.each([
 	expect(interrupted, events.join(', ')).toBe(true);
 	expect(credentials).toBe(0);
 	expect(vi.getTimerCount()).toBe(0);
-	if (stage === 'restore') expect(events).not.toContain('phase');
+	if (stage === 'model') {
+		expect(fixture.meter).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ inputTokens: 7, outputTokens: 3 }));
+		expect(kept.get('source-registry')).toMatchObject({ projects: [{ name: 'App' }] });
+	}
 	if (stage === 'stop') {
 		expect(events).toContain('push');
 		expect(events).not.toContain('continuation');
 	} else {
 		expect(events.slice(events.indexOf(stage) + 1)).toEqual([]);
 		if (stage === 'push' || stage === 'commit snapshot') expect(kept.has('snapshot:chat')).toBe(false);
+	}
+	if (stage === 'restore') {
+		expect(events).not.toContain('phase');
+		expect(tree).toEqual(new Map([['deleted', 'old'], ['first', 'one']]));
+		expect(kept.get('recovering:chat')).toBe(true);
+		// Reopen on the same sandbox and branch without another clone.
+		const next = await agent.fetch(request('turn'));
+		const body = next.text();
+		await Promise.all(tasks);
+		await body;
+		expect(events.filter((e) => e === 'fresh clone')).toHaveLength(1);
+		expect(tree.get('first')).toBe('one');
+		expect(tree.get('second')).toBe('two');
+		expect(tree.has('deleted')).toBe(false);
+		expect(kept.has('recovering:chat')).toBe(false);
 	}
 });

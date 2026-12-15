@@ -504,9 +504,17 @@ export class BuilderAgent extends DurableObject<Env> {
 		const root = this.#repoRoot(entry);
 		// One checkout per project, on the current chat's branch. The chat it leaves keeps its
 		// unfinished work in its own snapshot, put back below when that chat is next opened.
-		const { fresh, from, fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant, revoked), root, chat.branch, entry.repository.branch, async (branch) => {
+		// The branch can already be selected when a restore is interrupted.
+		// Keep the full recovery copy until all writes and deletions finish.
+		const pending = `recovering:${chat.id}`;
+		const { fromBase } = await checkoutBranch(pair.sb, await this.#access(entry, 'read', this.#tenant, revoked), root, chat.branch, entry.repository.branch, async (branch) => {
 			const left = entry.chats?.find((c) => c.branch === branch);
-			if (left) await this.#saveSnapshot(pair.sb, entry, left, 'work', revoked);
+			if (left && !(await this.ctx.storage.get(`recovering:${left.id}`))) {
+				await this.#saveSnapshot(pair.sb, entry, left, 'work', revoked);
+			}
+		}, async () => {
+			revoked?.throwIfAborted();
+			await this.ctx.storage.put(pending, true);
 		});
 		const head = await pair.sb.exec('git rev-parse --verify HEAD', { cwd: root });
 		const at = head.exitCode === 0 ? head.stdout.trim() : null;
@@ -516,8 +524,12 @@ export class BuilderAgent extends DurableObject<Env> {
 			await this.#putEntry(entry, revoked);
 		}
 		revoked?.throwIfAborted();
-		const work = fresh || from !== null ? workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat))) : null;
-		return work ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+		if (!(await this.ctx.storage.get(pending))) return 0;
+		const work = workIn(await this.ctx.storage.get<string>(this.#snapshotKey(chat)));
+		const restored = work ? await restoreWork(this.#sourceWs(pair.sb, entry), entry.directory, work) : 0;
+		revoked?.throwIfAborted();
+		await this.ctx.storage.delete(pending);
+		return restored;
 	}
 
 	/** Push the chat's commit to the chat's branch — never the base (chats.ts). */
@@ -1108,14 +1120,6 @@ export class BuilderAgent extends DurableObject<Env> {
 						history: [...state.history.slice(-24), ...transcript],
 						signal,
 					})) {
-						revoked.signal.throwIfAborted();
-						if (event.type === 'project-named' && entry.nameSource !== 'user') {
-							entry.name = event.name;
-							entry.nameSource = 'ai';
-							entry.updatedAt = new Date().toISOString();
-							await this.#putEntry(entry, revoked.signal);
-						}
-						if (event.type === 'file-written' && snapshotDue(lastSnapshot, Date.now())) await shareWork();
 						if (event.type === 'usage') {
 							// Best-effort by design: the turn's product is the commit, and
 							// the meter must never take it down. waitUntil, not await — the
@@ -1141,6 +1145,22 @@ export class BuilderAgent extends DurableObject<Env> {
 								}),
 							);
 						}
+						// Drain already billed usage even if revocation interrupted a
+						// snapshot or a project update while handling an earlier event.
+						if (revoked.signal.aborted) continue;
+						try {
+							if (event.type === 'project-named' && entry.nameSource !== 'user') {
+								entry.name = event.name;
+								entry.nameSource = 'ai';
+								entry.updatedAt = new Date().toISOString();
+								await this.#putEntry(entry, revoked.signal);
+							}
+							if (event.type === 'file-written' && snapshotDue(lastSnapshot, Date.now())) await shareWork();
+						} catch (error) {
+							if (revoked.signal.aborted) continue;
+							throw error;
+						}
+						if (revoked.signal.aborted) continue;
 						emit(event);
 						if (event.type === 'truncated') truncated = true;
 						if (event.type === 'assistant-text') assistant += event.text;
@@ -1149,6 +1169,7 @@ export class BuilderAgent extends DurableObject<Env> {
 						const marker = historyMarker(event);
 						if (marker) assistant += `${assistant ? '\n\n' : ''}${marker}`;
 					}
+					revoked.signal.throwIfAborted();
 					transcript.push({ role: 'user', text });
 					if (assistant) transcript.push({ role: 'assistant', text: assistant });
 					record?.pass(Date.now() - passStarted);
