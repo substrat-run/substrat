@@ -1,5 +1,35 @@
 # @substrat-run/builder
 
+## 0.19.7
+
+### Patch Changes
+
+- 81ab4c6: Require current app management permission for team Studio access and stop active turns when access is lost.
+- Updated dependencies [e7fa814]
+- Updated dependencies [9162c12]
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [aaad075]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [c978bdd]
+- Updated dependencies [5b7bbae]
+- Updated dependencies [e36b63b]
+- Updated dependencies [0e9a03c]
+- Updated dependencies [477bc89]
+  - @substrat-run/adapter-cloudflare@0.269.0
+  - @substrat-run/cli@0.96.0
+  - @substrat-run/control-plane-api@0.269.0
+  - @substrat-run/contracts@0.263.0
+  - @substrat-run/kernel@0.269.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.44
+  - @substrat-run/model-providers@0.6.48
+  - @substrat-run/builder-generator@0.12.80
+
 ## 0.19.6
 
 ### Patch Changes
