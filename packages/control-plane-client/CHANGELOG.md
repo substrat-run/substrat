@@ -1,5 +1,23 @@
 # @substrat-run/control-plane-client
 
+## 0.20.0
+
+### Minor Changes
+
+- 39fbd5d: `substrat install <slug>` installs an app the workspace owns at its prod version, and `substrat update <slug|scopeId>` moves an install to the current prod version, with no visit to the dashboard. Both require the signed-in person to have permission to manage apps in the selected workspace. A resumed binding reports an unknown owner-seat reservation. An install that needs a choice the workspace leaves open is refused, naming the flag that makes it; an update that would break another install's imports is refused with the listing, unless `--ack-export-break`. Running `substrat install` again finishes an install an earlier attempt left part way. Installs made this way appear in the dashboard's Apps list once they finish. The kernel exports the home-scope rule over scope rows already read (`homeScopeAmong`, `isHomeScopeCandidate`).
+
+### Patch Changes
+
+- 99d1d55: A promote refused because its safety copy failed asks, in the promote dialog, whether to release it without a copy (K-79).
+- c978bdd: A promote whose answer is lost reports the current channel and any different serving version while leaving the request outcome unknown, and a promote may use more CPU time to copy a large app.
+- Updated dependencies [39fbd5d]
+- Updated dependencies [06c68d8]
+- Updated dependencies [175d316]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/contracts@0.263.0
+
 ## 0.19.6
 
 ### Patch Changes
