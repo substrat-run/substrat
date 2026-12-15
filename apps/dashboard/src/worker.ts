@@ -804,6 +804,23 @@ export class BillingNotices extends WorkerEntrypoint<Env> {
   }
 }
 
+// Private service binding. The builder supplies its verified OIDC subject, never a browser principal.
+export class StudioAccess extends WorkerEntrypoint<Env> {
+  async allowed(team: string, subject: string): Promise<boolean> {
+    const host = hostFor(this.env);
+    const id = tenantId.parse(team);
+    const identity = await host.admin.resolveIdentity(id, PROVIDER, subject);
+    if (!identity?.scopeId) return false;
+    try {
+      await assertMayManageApps(host, { tenantId: id, scopeId: identity.scopeId, principal: identity.principal });
+      return true;
+    } catch (error) {
+      if (errorCodeOf(error) === 'permission_denied') return false;
+      throw error;
+    }
+  }
+}
+
 export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true }) });
 
 /**

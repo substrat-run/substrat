@@ -65,7 +65,8 @@ vi.mock('@substrat-run/oidc-rp', async (importOriginal) => ({
 // typechecked by `tsconfig.worker.json`, where declaration emit is off), and a literal
 // specifier would pull it back into the config that cannot compile it.
 const workerModule = '../src/worker.js';
-const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
+const { default: app, StudioAccess } = (await import(/* @vite-ignore */ workerModule)) as {
+  StudioAccess: { prototype: { allowed(team: string, subject: string): Promise<boolean> } };
   default: { request(path: string, init: RequestInit, env: unknown, ctx?: unknown): Response | Promise<Response> };
 };
 
@@ -182,6 +183,33 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
       env,
       { waitUntil: () => undefined, passThroughOnException: () => undefined },
     );
+
+  it('resolves Studio membership and checks current app management access for each call', async () => {
+    const allowed = (subject: string) => StudioAccess.prototype.allowed.call({ env }, tenant, subject);
+    const admin = principalId.parse(ulid());
+    const node = { tenantId: tenant, scopeId: null };
+    await host.admin.assignRole(staff, { principalId: admin, roleKey: 'admin', node });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-admin', principal: admin, tenantId: tenant, scopeId: dashScope });
+    const before = await host.admin.auditLog(staff);
+    const scopeReads = await host.admin.accessLog(staff, { method: 'listScopes' });
+    expect(await allowed('sub-admin')).toBe(true);
+    expect(await allowed(subs.owner)).toBe(true);
+    expect(await allowed(subs.member)).toBe(true);
+    expect(await allowed(subs.viewer)).toBe(false);
+    expect(await allowed('unknown')).toBe(false);
+    expect(await host.admin.auditLog(staff)).toEqual(before);
+    expect(await host.admin.accessLog(staff, { method: 'listScopes' })).toEqual(scopeReads);
+    const member = (await host.admin.resolveIdentity(tenant, PROVIDER, subs.member))!.principal;
+    await host.admin.unassignRole(staff, { principalId: member, roleKey: 'member', node });
+    expect(await allowed(subs.member)).toBe(false);
+  });
+
+  it('does not expose the named Studio check over HTTP', async () => {
+    for (const method of ['GET', 'POST']) {
+      const response = await asRole('owner', method, '/api/StudioAccess/allowed');
+      expect(response.status).toBe(404);
+    }
+  });
 
   /** The declared routes name their team in the path (#2170). */
   const inTeam = `/api/teams/${tenant}`;
