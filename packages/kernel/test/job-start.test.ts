@@ -81,6 +81,33 @@ describe('ctx.jobs.start', () => {
   });
 });
 
+describe('ctx.jobs.start by another app (process.ts rule 12)', () => {
+  const app = { kind: 'vertical', id: 'acme/caller', scope: '01KBZ00000000000000000SC02' };
+  const verbs = (subject: object, queued?: boolean) =>
+    createJobVerbs({
+      sql: { exec: vi.fn(), query: () => [] } as never,
+      jobs: declaredJobsOf([
+        { manifest: { id: '@a/one', permissions: [{ key: 'a:start' }] }, jobs: { encode: job(), review: { ...job(), process: { holdMs: 1000 } } } },
+      ]),
+      check: async () => ({ allowed: true }) as never,
+      now: '2026-12-02T00:00:00.000Z' as never,
+      mintId: () => 'run-1',
+      assertWrites: () => {},
+      subject: subject as never,
+      minted: [],
+      ...(queued === undefined ? {} : { queued }),
+    });
+
+  // The admitted start is held on both adapters, through the peer door (`processContractSuite`).
+  it.each([
+    ['a person question, even queued', { ...app, asks: 'person' }, true, 'review', 'job_start_asks_person'],
+    ['a synchronous call', app, undefined, 'review', 'process_start_not_queued'],
+    ['a job that is no process, even queued', app, true, 'encode', 'job_start_not_principal'],
+  ])('refuses %s', async (_, subject, queued, name, reason) => {
+    await expect(verbs(subject, queued).start(name)).rejects.toMatchObject({ code: 'forbidden', extensions: { reason } });
+  });
+});
+
 describe('jobRunEndedOutbox (D-85)', () => {
   const stamp = {
     tenantId: '01KBZ00000000000000000TEN1' as never,
