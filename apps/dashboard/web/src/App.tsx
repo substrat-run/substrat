@@ -1168,6 +1168,7 @@ export function App() {
           loadModelCatalog={loadModelCatalog}
           loadPeopleChoices={loadPeopleChoices}
           loadContractChoices={loadContractChoices}
+          preselect={new URLSearchParams(window.location.search).get('app')}
         />
       ) : route.section === 'apps' && openApp ? (
         <AppDetail

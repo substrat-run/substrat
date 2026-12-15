@@ -62,6 +62,24 @@ Login is [OIDC](/concepts/identity#two-real-choices-made-differently) through th
 gate, the Dashboard does a **JIT tenant bootstrap**: a new user's first sign-in provisions their
 own tenant and dashboard scope, and makes them its owner.
 
+## Addresses {#addresses}
+
+Every page is addressed under the team, so a link opens the same page for anyone in that team:
+
+| Page | Address |
+|---|---|
+| The team's apps | `/<team>/apps` |
+| Install an app | `/<team>/apps/new`, or `/<team>/apps/new?app=<slug>` to open on that app's Configure step |
+| One install | `/<team>/apps/<app_scope_id>/<tab>`, `<tab>` one of `overview`, `deployments`, `data`, `settings` |
+| One install, a named environment | `/<team>/apps/<app_scope_id>/<tab>?env=<name>` (no `env` is production) |
+
+`<team>` is the dashboard's own slug for the team: its name and the tail of its workspace id
+(`acme-x1y2z3`), which is not the workspace slug the control plane uses. `substrat whoami`
+prints each workspace's dashboard address, and `substrat installs <slug>` prints each install's
+`app_scope_id`. `?app=` takes an app's slug as the catalog lists it, or the name after the
+team's own prefix when only one app has it. An app that is not installable yet opens the
+picker instead.
+
 ## The app detail: four tabs
 
 Opening an app lands on its detail page, whose tab bar is the four nouns every service page in

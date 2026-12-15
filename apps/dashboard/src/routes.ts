@@ -2040,6 +2040,16 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'DELETE', path: '/apps/{scopeId}/hostnames/{hostname}' },
   },
 
+  // -- the team itself (#4599) ------------------------------------------------
+  // Any member may read it, as `/api/me` shows every member their teams: the CLI's sign-in
+  // reads it to print the segment the team's pages are addressed by (`/<slug>/apps/…`).
+  'dashboard/get-team': {
+    summary: "This team's id, name and the slug its dashboard pages are addressed by",
+    input: z.object({}),
+    output: z.object({ id: z.string(), name: z.string(), slug: z.string() }),
+    http: { method: 'GET', path: '/about' },
+  },
+
   // -- members & invites (#2170) ----------------------------------------------
   // Each invokes the dashboard-scope operation the cookie route invoked, as the caller, so the
   // checks are that operation's: the roster read is `dashboard:read`; inviting, re-sending,
@@ -2642,6 +2652,11 @@ export const accountView = z.object({
   roleKey: z.string().nullable(),
 });
 
+export const workspaceDeployments = teamSummary.extend({
+  deployments: z.array(deploymentRow),
+  error: z.string().optional(),
+});
+
 /**
  * The team-less routes (#2170): the ones that are about the signed-in LOGIN rather than one
  * team, so no path can name a team for them — who am I, make a team, pick the team `/` opens
@@ -2660,6 +2675,11 @@ export const accountView = z.object({
  * (their callers are providers or a top-level navigation, not this app's client).
  */
 export const accountRoutes = defineRoutes({
+  'dashboard/workspace-deployments': {
+    summary: 'Latest and served deployments grouped by workspace the signed-in person can read',
+    output: z.array(workspaceDeployments),
+    http: { method: 'GET', path: '/workspaces/deployments' },
+  },
   'dashboard/me': {
     summary: 'Who is signed in: their teams and the current one, or that they have none yet',
     output: z.union([onboardingView, accountView]),
