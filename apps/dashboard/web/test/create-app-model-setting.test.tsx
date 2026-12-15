@@ -67,3 +67,17 @@ it('includes both installer settings for an issuer', async () => {
   await act(async () => button('Create app')!.click());
   expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config }));
 });
+
+it('checks live values on submit for required settings on any app', async () => {
+  const onCreate = vi.fn(async () => {});
+  const entry = { ...widgets, envSpec: [{ key: 'COLOR', description: 'Color', required: true, secret: false }] };
+  await act(async () => {
+    root.render(<CreateApp catalog={requestOk([entry])} preselect={entry.slug} authServers={[]} onCancel={() => {}} onCreate={onCreate} />);
+  });
+  await act(async () => button('Create app')!.click());
+  expect(onCreate).not.toHaveBeenCalled();
+  expect(container.querySelector('[role=alert]')?.textContent).toContain('COLOR');
+  container.querySelector<HTMLInputElement>('wa-input[label="COLOR"]')!.value = 'blue';
+  await act(async () => button('Create app')!.click());
+  expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config: { COLOR: 'blue' } }));
+});

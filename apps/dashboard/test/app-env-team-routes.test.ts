@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { registerDashboardMembership } from '../src/membership.js';
+import { orgId, PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { walkAll } from '../src/walk-all.js';
@@ -127,24 +128,38 @@ it('validates issuer credentials before install and limits later setup to the cr
     const team = tenantId.parse(ulid());
     const owner = principalId.parse(ulid());
     const scope = scopeId.parse(ulid());
-    const issuer = { verticalSlug: 'auth-server', name: 'Issuer' };
+    const issuer = { verticalSlug: 'acme/auth-server', name: 'Issuer' };
+    const envSpec = ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].map((key) => ({ key, description: key, required: false, secret: key === 'ADMIN_PASSWORD' }));
     await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     await host.admin.registerVertical(staff, {
       slug: issuer.verticalSlug, name: issuer.name, source: 'cli',
-      envSpec: ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].map((key) => ({ key, description: key, required: false, secret: key === 'ADMIN_PASSWORD' })),
+      ownerTenant: tenantId.parse(ulid()), envSpec: [],
     });
     await provisionDashboard(host, { tenantId: team, scopeId: scope, owner, slug: 'fixture', name: 'Fixture' });
     await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal: owner, tenantId: team, scopeId: scope });
     const dash = await host.getScope(owner, team, scope);
     const own = ulid();
     const other = ulid();
+    const org = orgId.parse(ulid());
+    await host.admin.createOrg(staff, { id: org, tenantId: team, slug: 'fixture', name: 'Fixture' });
+    await dash.invoke('dashboard/init-team', { orgId: org, ownerEmail: 'owner@acme.test' });
+    registerDashboardMembership(host);
+    const installer = principalId.parse(ulid());
+    const email = 'installer@acme.test';
+    const { invitationId } = await dash.invoke<{ invitationId: string }>('dashboard/invite-member', { email, roleKey: 'member' });
+    const member = await host.getScope(installer, team, scope);
+    await member.invoke('dashboard/accept-invite', { invitationId, identifier: email });
     await dash.invoke('dashboard/provision-app', { ...issuer, appScopeId: own });
-    await dash.invoke('dashboard/adopt-app', { ...issuer, appScopeId: other, hostname: null });
+    await member.invoke('dashboard/provision-app', { ...issuer, appScopeId: other });
     const deliveries: { installer?: string }[] = [];
     const env = {
       SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: 'test-service-token',
       CONTROL_PLANE_SVC: { fetch: async (url: string, init: RequestInit) => {
         if (url.endsWith('/tenant-tokens')) return Response.json({ token: 'test' });
+        if (new URL(url).pathname.endsWith('/verticals')) return Response.json({
+          entries: [{ slug: issuer.verticalSlug, name: issuer.name, source: 'cli', listed: false, ownerTenant: team, envSpec }],
+          nextCursor: null,
+        });
         if (url.endsWith('/configure')) deliveries.push(JSON.parse(String(init.body)));
         return Response.json({});
       } },
@@ -154,6 +169,20 @@ it('validates issuer credentials before install and limits later setup to the cr
       body: JSON.stringify(body),
     }, env);
     const config = { ADMIN_EMAIL: 'admin@acme.test', ADMIN_PASSWORD: 'short' };
+    for (const key of Object.keys(config)) {
+      const partial = Object.fromEntries(Object.entries(config).filter(([k]) => k !== key));
+      const missing = await send('POST', '', { ...issuer, config: partial });
+      expect(missing.status).toBe(400);
+      expect(await missing.text()).toContain(key);
+    }
+    await host.admin.registerVertical(staff, { slug: vertical, name: 'Widgets', source: 'cli', ownerTenant: team,
+      envSpec: [{ key: 'COLOR', description: 'Color', required: true, secret: false }] });
+    const missing = await send('POST', '', { verticalSlug: vertical, name: 'Widgets', config: { COLOR: ' ' } });
+    expect(missing.status).toBe(400);
+    expect(await missing.text()).toContain('COLOR');
+    const dropped = await send('POST', '', { verticalSlug: vertical, name: 'Widgets', config: { COLOR: 'red', OLD: 'stale' } });
+    expect(dropped.status).toBe(400);
+    expect(await dropped.text()).toContain('OLD');
     const refused = await send('POST', '', { ...issuer, config });
     expect(refused.status).toBe(400);
     expect(await refused.text()).toContain('at least 8');
@@ -163,6 +192,12 @@ it('validates issuer credentials before install and limits later setup to the cr
     expect(deliveries).toEqual([]);
     expect((await send('PUT', '/' + own + '/env', { entries })).status).toBe(200);
     expect(deliveries).toMatchObject([{ installer: owner }]);
+    expect((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: own })).map((entry) => entry.key)).toEqual(['ADMIN_EMAIL']);
+    const row = (await walkAll(dash, 'dashboard/list-members')).find((r) => r.principal === installer)!;
+    expect(row.status).toBe('active');
+    await dash.invoke('dashboard/remove-member', { memberId: row.id });
+    expect((await send('PUT', '/' + other + '/env', { entries })).status).toBe(200);
+    expect(deliveries[1]).toMatchObject({ installer: owner, predecessor: installer });
   } finally {
     await host.close();
     rmSync(dir, { recursive: true, force: true });

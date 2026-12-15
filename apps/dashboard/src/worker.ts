@@ -1177,7 +1177,9 @@ async function installSpecFor(
   slug: string,
   cp: TenantNarrowedControlPlane,
 ): Promise<{ entitlements: string[]; ownerGrants: PermissionKey[]; envSpec: EnvVarSpec[] }> {
-  const registered = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === slug);
+  // A private local row belonging to a different tenant was never offered by the picker.
+  const registered = (await readCatalog(host.admin, STAFF)).find((v) =>
+    v.slug === slug && (v.listed || !v.ownerTenant || v.ownerTenant === cp.tenantId));
   const cat = CATALOG[slug];
   if (registered || cat) {
     return {
@@ -1717,6 +1719,7 @@ async function listAppsPage(c: Context<{ Bindings: Env }>, host: CloudflareScope
     if (
       dir?.status === 'active' &&
       a.status === 'provisioning' &&
+      !isAuthServer(a.vertical_slug) &&
       Date.parse(a.created_at) < Date.now() - RECONCILE_AFTER_MS
     ) {
       const live = (await cp.listHostnames(sid).catch(() => [])).find((h) => h.status === 'active');
@@ -3100,7 +3103,8 @@ async function getAppEnvIn(ctx: TeamContext, appScopeId: string) {
   // pushed vertical registers on the SHARED plane, not this deployment's registry —
   // same lookup ladder as installSpecFor: local registry, the hardcoded catalog, then
   // the shared plane's catalog.
-  const registered = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === appRow.vertical_slug);
+  const registered = (await readCatalog(host.admin, STAFF)).find((v) =>
+    v.slug === appRow.vertical_slug && (v.listed || !v.ownerTenant || v.ownerTenant === node.tenantId));
   let spec = registered?.envSpec ?? CATALOG[appRow.vertical_slug]?.envSpec;
   if (!spec) {
     const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
@@ -3110,7 +3114,7 @@ async function getAppEnvIn(ctx: TeamContext, appScopeId: string) {
   const values = await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id });
   return {
     spec,
-    values,
+    values: isAuthServer(appRow.vertical_slug) ? values.filter((entry) => entry.key !== 'ADMIN_PASSWORD') : values,
     modelCatalog: modelCatalogOptions(),
   };
 }
@@ -3132,9 +3136,24 @@ function validateModelEntries(
   refuseUnlistedModels(entries, modelKeys, (key) => stored.find((v) => v.key === key)?.value);
 }
 
+function isAuthServer(slug: string): boolean {
+  return slug.split('/').at(-1) === 'auth-server';
+}
+
+async function installerRecovery(dash: Pick<ScopeStub, 'invoke'>, creator: string, caller: string) {
+  if (creator === caller) return undefined;
+  const roster = await walkAll(dash, 'dashboard/list-members');
+  if (principalId.safeParse(creator).success &&
+      roster.some((r) => r.principal === caller && r.status === 'active' && r.role_key === 'owner') &&
+      !roster.some((r) => r.principal === creator && (r.status === 'active' || r.status === 'joining'))) {
+    return principalId.parse(creator);
+  }
+  throw new HTTPException(403, { message: 'Only the installer or, after they leave, the current owner can finish setup.' });
+}
+
 function validateIssuerSetup(entries: Array<{ key: string; value: string }>) {
   const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
-  if (!values.ADMIN_PASSWORD) return;
+  if (!values.ADMIN_PASSWORD || !values.ADMIN_PASSWORD.trim()) throw new HTTPException(400, { message: 'Enter ADMIN_PASSWORD.' });
   if (values.ADMIN_PASSWORD.length < 8 || values.ADMIN_PASSWORD.length > 128) {
     throw new HTTPException(400, { message: 'Admin password must be at least 8 and at most 128 characters.' });
   }
@@ -3148,15 +3167,15 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   if (entries.length === 0) return { saved: 0, delivered: false };
   const { spec, values } = await getAppEnvIn(ctx, appScopeId);
-  const setup = appRow.vertical_slug === 'auth-server' && entries.some((entry) => entry.key === 'ADMIN_PASSWORD');
+  const setup = isAuthServer(appRow.vertical_slug) && entries.some((entry) => entry.key === 'ADMIN_PASSWORD');
+  const predecessor = setup ? await installerRecovery(dash, appRow.created_by, node.principal) : undefined;
   if (setup) {
-    if (appRow.created_by !== node.principal) throw new HTTPException(403, { message: 'Only the installer can set the initial admin password.' });
     validateIssuerSetup(entries);
-    for (const entry of entries) if (entry.key === 'ADMIN_PASSWORD') entry.secret = true;
   }
   validateModelEntries(spec, entries, values);
   const modelKeys = spec.filter((s) => s.kind === 'model').map((s) => s.key);
-  const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', { appScopeId: appRow.app_scope_id, entries, modelKeys });
+  const authored = setup ? entries.filter((entry) => entry.key !== 'ADMIN_PASSWORD') : entries;
+  const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', { appScopeId: appRow.app_scope_id, entries: authored, modelKeys });
   // DELIVER to the running app scope (vertical-auth-detach.md §2.2), not just author:
   // the control plane routes the entries to the deployment holding the scope's DO. This
   // is a LIVE delivery, not a next-deploy binding — env-spec `default:` values ride as
@@ -3175,6 +3194,7 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
       scopeId.parse(appRow.app_scope_id),
       entries.map((e) => ({ key: e.key, value: e.value })),
       setup ? node.principal : undefined,
+      predecessor,
     );
     delivered = true;
   } catch (e) {
@@ -4720,10 +4740,20 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   const appConfig = envSpec
     .filter((s) => (body.config?.[s.key] ?? '') !== '')
     .map((s) => ({ key: s.key, value: body.config![s.key]!, secret: s.secret }));
-  if (body.verticalSlug === 'auth-server') {
+  for (const [key, value] of Object.entries(body.config ?? {})) {
+    if (value && !appConfig.some((entry) => entry.key === key)) {
+      throw new HTTPException(400, { message: 'Setting no longer declared: ' + key + '. Refresh the install form.' });
+    }
+  }
+  for (const field of envSpec) {
+    if (field.required && !body.config?.[field.key]?.trim()) {
+      throw new HTTPException(400, { message: 'Missing required setting: ' + field.key });
+    }
+  }
+  if (isAuthServer(body.verticalSlug)) {
     for (const key of ['ADMIN_EMAIL', 'ADMIN_PASSWORD']) {
-      if (body.config?.[key] && !appConfig.some((e) => e.key === key && (key !== 'ADMIN_PASSWORD' || e.secret))) {
-        throw new HTTPException(400, { message: 'Administrator settings have changed. Refresh the install form before continuing.' });
+      if (!appConfig.some((e) => e.key === key && e.value.trim() && (key !== 'ADMIN_PASSWORD' || e.secret))) {
+        throw new HTTPException(400, { message: 'Missing required setting: ' + key + '. Refresh the install form and enter it again.' });
       }
     }
     validateIssuerSetup(appConfig);
@@ -4750,6 +4780,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     installIssuers = await teamIssuersFor(host, cp, apps);
   }
   return createApp(host, {
+    installBox: secretBoxFor(c.env),
     node,
     appScopeId: scopeId.parse(ulid()),
     verticalSlug: body.verticalSlug,
@@ -4898,6 +4929,7 @@ async function retryAppIn(
   const appRow = await appByScopeId(dash, failedScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   if (appRow.status !== 'failed') throw new HTTPException(409, { message: 'only a failed app can be retried' });
+  if (isAuthServer(appRow.vertical_slug)) await installerRecovery(dash, appRow.created_by, node.principal);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // Judged as an install is, and before the failed attempt is torn down, so a refused retry leaves the
   // failed app there to retry with another choice.
@@ -4906,6 +4938,7 @@ async function retryAppIn(
   const { entitlements, ownerGrants, envSpec } = await installSpecFor(host, appRow.vertical_slug, cp);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
   return retryApp(host, {
+    installBox: secretBoxFor(c.env),
     node,
     failedScopeId: scopeId.parse(appRow.app_scope_id),
     newScopeId: scopeId.parse(ulid()),
@@ -4944,9 +4977,7 @@ async function resumeAppIn(
   if (appRow.status !== 'provisioning') {
     throw new HTTPException(409, { message: 'only an app stuck provisioning can be resumed' });
   }
-  if (appRow.vertical_slug === 'auth-server' && appRow.created_by !== node.principal) {
-    throw new HTTPException(403, { message: 'Only the installer can resume this issuer installation.' });
-  }
+  if (isAuthServer(appRow.vertical_slug)) await installerRecovery(dash, appRow.created_by, node.principal);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // The choices as the install takes them. Only a pair that disagrees is refused, for the person to choose
   // again: anything else the plan would refuse is the step's to record, so that a resume still converges.
@@ -4957,6 +4988,7 @@ async function resumeAppIn(
   const { entitlements, ownerGrants } = await installSpecFor(host, appRow.vertical_slug, cp);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
   return resumeApp(host, {
+    installBox: secretBoxFor(c.env),
     node,
     appScopeId: scopeId.parse(appRow.app_scope_id),
     verticalSlug: appRow.vertical_slug,

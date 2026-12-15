@@ -17,7 +17,7 @@ import {
   type TenantId,
   type Vertical,
 } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 /**
  * HARNESS ONLY — these mounts are this test's stand-in for the separate deployments an app
@@ -894,6 +894,47 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(detail).toContain('no live-config support');
     expect(detail).toContain('Builtin');
     expect(detail).toContain('/internal/configure');
+  });
+
+  it.each(['auth-server', 'acme/auth-server'])('keeps %s settings sealed through retry and resume until confirmed', async (verticalSlug) => {
+    const node = await bootstrap('issuer-retry');
+    const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    const scope = scopeId.parse(ulid());
+    const installBox = webCryptoSecretBox('test', crypto.getRandomValues(new Uint8Array(32)));
+    const config = { ADMIN_EMAIL: 'admin@acme.test', ADMIN_PASSWORD: 'initial-credentials' };
+    const seen: unknown[] = [];
+    const cp = {
+      tenantId: node.tenantId,
+      ensureTenant: async () => {}, grantEntitlement: async () => {}, provisionScope: async () => {},
+      assertNothingBoundTo: async () => {}, activateScope: async () => {}, listChannels: async () => [],
+      bindHostname: async () => {}, setHostnameStatus: async () => {},
+      provisionInstance: async (_slug: string, input: { config: unknown }) => {
+        seen.push(input.config);
+        return seen.length === 1 ? {} : { result: { administratorReady: 'true' } };
+      },
+    } as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+    const common = { node, verticalSlug, name: 'Issuer', controlPlane: cp, installBox };
+    await expect(createApp(host, { ...common, appScopeId: scope,
+      appConfig: Object.entries(config).map(([key, value]) => ({ key, value, secret: key === 'ADMIN_PASSWORD' })),
+    })).rejects.toThrow('did not confirm');
+    expect((await allApps(dash))[0]?.status).toBe('failed');
+    const pending = (appScopeId: string) => dash.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
+    const { sealed } = await pending(scope);
+    expect(sealed).toBeTruthy();
+    expect(sealed).not.toContain(config.ADMIN_PASSWORD);
+    expect((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: scope })).map((entry) => entry.key)).toEqual(['ADMIN_EMAIL']);
+    const fresh = scopeId.parse(ulid());
+    expect((await retryApp(host, { ...common, failedScopeId: scope, newScopeId: fresh })).status).toBe('active');
+    expect((await pending(scope)).sealed).toBeNull();
+    expect((await pending(fresh)).sealed).toBeNull();
+
+    const stuck = scopeId.parse(ulid());
+    const saved = JSON.parse(await installBox.open(JSON.parse(sealed!)));
+    const sealedInstall = JSON.stringify(await installBox.seal(JSON.stringify({ ...saved, scope: stuck })));
+    await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug, name: common.name, sealedInstall });
+    expect((await resumeApp(host, { ...common, appScopeId: stuck })).status).toBe('active');
+    expect((await pending(stuck)).sealed).toBeNull();
+    expect(seen).toEqual([config, config, config]);
   });
 
   it('retrying a failed app tears down the failed attempt and provisions a fresh, active one', async () => {

@@ -644,7 +644,8 @@ Seeded dev admin: `admin@auth.test` / `admin-demo-pass`. Demo relying party:
 
 On a hosted install, enter **Admin email** and **Admin password** together. The password
 must be 8–128 characters. If setup is pending after installation or an update, sign in
-to the dashboard with the account that installed the app. Open **Settings → Environment**,
+to the dashboard with the account that installed the app. If that person has left, the current
+owner can finish setup. Open **Settings → Environment**,
 enter both values and save. Use an unused email address. Refresh the issuer and sign in.
 Saving settings again does not change an existing administrator’s password.
 

@@ -283,6 +283,10 @@ export function AppDetail({
         onEnvironment={(name) => onEnvironment?.(name)}
       />
 
+      {app.status === 'failed' && app.vertical_slug.split('/').at(-1) === 'auth-server' && (
+        <div role="alert">Installation needs attention. Check the provision step in Activity before retrying.</div>
+      )}
+
       <Tabs
         tabs={APP_TABS.map((t) => ({ value: t.value, label: t.label, ...(t.count !== undefined ? { count: t.count } : {}) }))}
         value={main}

@@ -216,10 +216,16 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         this.authSecret = btoa(String.fromCharCode(...bytes));
         ctx.storage.sql.exec("INSERT INTO config (key, value) VALUES ('auth_secret', ?)", this.authSecret);
       }
+      // Earlier versions stored delivered bootstrap credentials alongside ordinary settings.
+      ctx.storage.sql.exec("DELETE FROM config WHERE key = 'cfg:ADMIN_PASSWORD'");
       // Only a standalone operator's own bindings can seed on wake. Hosted setup requires
       // a fresh installer delivery, including on upgrade from older stored settings.
       if (!this.env.ROUTER_SECRET && !this.env.PLATFORM_SECRET && !this.env.CONTROL_PLANE_URL && !this.instanceMeta()) {
-        await this.seedAdmin(this.env.ADMIN_EMAIL, this.env.ADMIN_PASSWORD);
+        try {
+          await this.seedAdmin(this.env.ADMIN_EMAIL, this.env.ADMIN_PASSWORD);
+        } catch {
+          log.error('Standalone administrator setup failed. Check the email and 8–128 character password.');
+        }
       }
     });
   }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { signInSetupOf } from '@substrat-run/contracts';
 import { RequestIdNote, requestIdOf } from '../components/RequestIdNote';
 import { Button, Input, RequestView, Select, Skeleton, SkeletonRegion, mapOk, valueOr, type RequestState } from '@substrat-run/ui/wa';
@@ -162,7 +162,12 @@ function sourceOf(entry: CatalogEntry): Source {
     accent: meta.accent,
     defaultName: entry.name,
     verticalSlug: entry.slug,
-    envSpec: entry.envSpec ?? [],
+    envSpec: (entry.envSpec ?? []).map((field) => {
+      if (entry.slug.split('/').at(-1) !== 'auth-server') return field;
+      if (field.key === 'ADMIN_EMAIL') return { ...field, required: true };
+      if (field.key === 'ADMIN_PASSWORD') return { ...field, required: true, secret: true, description: 'Use 8–128 characters.' };
+      return field;
+    }),
     provides: entry.provides ?? [],
     requires: entry.requires ?? [],
   };
@@ -345,7 +350,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   const contractsSent = contractChoiceSent(contractChoices, contracts);
   // A plugin whose host its people can come from is asked once: the host answers both.
   const hostPeople = peopleFromHost(contractChoices, contracts, peopleChoices);
-  const requiredMissing = source.envSpec.filter((s) => s.required && !(config[s.key] ?? '').trim());
+  const fields = useRef(new Map<string, HTMLDivElement>());
   const configGroups = new Map<string, EnvVarSpec[]>();
   for (const s of source.envSpec) {
     const g = s.group ?? 'Configuration';
@@ -399,12 +404,26 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   const externalIncomplete = identity === 'external' && (!issuer.trim() || !clientId.trim());
 
   const submit = async () => {
+    setErrorRequestId(undefined);
+    // Autofill can update only the native input or only its custom element, without
+    // firing an input event. Prefer the changed native value, including a cleared one.
+    const filled: Record<string, string> = {};
+    const missing: string[] = [];
+    for (const spec of source.envSpec) {
+      const field = fields.current.get(spec.key)?.querySelector<HTMLElement & { value?: string }>('wa-input');
+      const native = field?.shadowRoot?.querySelector('input');
+      const stored = config[spec.key] ?? '';
+      const value = native && native.value !== stored ? native.value : field?.value ?? stored;
+      if (value.trim()) filled[spec.key] = value;
+      else if (spec.required) missing.push(spec.label ?? spec.key);
+    }
+    if (missing.length) return setError('Fill ' + missing.join(', ') + ' to continue.');
+    const password = filled.ADMIN_PASSWORD;
+    if (source.verticalSlug.split('/').at(-1) === 'auth-server' && password && (password.length < 8 || password.length > 128)) {
+      return setError('Admin password must be at least 8 and at most 128 characters.');
+    }
     setBusy(true);
     setError(undefined);
-    setErrorRequestId(undefined);
-    // Only touched fields ride: an empty optional stays undelivered, so the vertical's
-    // own defaults apply instead of an explicit empty string overriding them.
-    const filled = sent;
     try {
       await onCreate({
         verticalSlug: source.verticalSlug,
@@ -463,16 +482,17 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
                   : s.description && <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{s.description}</div>}
               </div>
             ) : (
-              <Input
-                key={s.key}
-                label={`${s.label ?? s.key}${s.required ? '' : ' (optional)'}`}
-                type={s.secret ? 'password' : 'text'}
-                value={config[s.key] ?? ''}
-                onChange={(e) => setConfig((m) => ({ ...m, [s.key]: e.target.value }))}
-                placeholder={s.placeholder ?? ''}
-                hint={s.description}
-                style={{ maxWidth: 420 }}
-              />
+              <div key={s.key} ref={(el) => { if (el) fields.current.set(s.key, el); else fields.current.delete(s.key); }}>
+                <Input
+                  label={`${s.label ?? s.key}${s.required ? '' : ' (optional)'}`}
+                  type={s.secret ? 'password' : 'text'}
+                  value={config[s.key] ?? ''}
+                  onChange={(e) => setConfig((m) => ({ ...m, [s.key]: e.target.value }))}
+                  placeholder={s.placeholder ?? ''}
+                  hint={s.description}
+                  style={{ maxWidth: 420 }}
+                />
+              </div>
             ))}
             <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
               Delivered with provisioning, so the app starts configured. Editable later under Settings → Environment.
@@ -522,16 +542,11 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
 
         {contractChoices && <ContractPicker choices={contractChoices} value={contracts} onChange={setContracts} />}
 
-        {error && <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{error}</div>}
+        {error && <div role="alert" style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{error}</div>}
         <RequestIdNote id={errorRequestId} />
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
-          <Button onClick={submit} disabled={busy || disabled || externalIncomplete || requiredMissing.length > 0 || contractsBlocked}>{busy ? 'Creating…' : 'Create app'}</Button>
-          {requiredMissing.length > 0 && !busy && (
-            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-              Fill {requiredMissing.map((s) => s.label ?? s.key).join(', ')} to continue.
-            </span>
-          )}
+          <Button onClick={submit} disabled={busy || disabled || externalIncomplete || contractsBlocked}>{busy ? 'Creating…' : 'Create app'}</Button>
           <Button variant="ghost" onClick={onBack}>Back</Button>
           <div style={{ flex: 1 }} />
           <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Appears in your grid immediately — provisions in the background.</div>

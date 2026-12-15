@@ -36,6 +36,7 @@ import {
   VerticalClient,
 } from '../src/index.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { environmentSettingKind } from '../src/api.js';
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -499,6 +500,18 @@ it('carries only declared non-secret Env values from the parent on each preview 
     expect(config).not.toHaveProperty('REGION');
     expect(config).not.toHaveProperty('API_KEY');
   }
+});
+
+it('reserves the issuer administrator password across named environment writes and serves', () => {
+  const manifest = JSON.stringify({ envSpec: [
+    { key: 'ADMIN_PASSWORD', description: 'Setup', secret: true },
+    { key: 'THEME', description: 'Theme', secret: false },
+  ] });
+  for (const slug of ['auth-server', 'private/auth-server']) {
+    expect(environmentSettingKind(manifest, 'ADMIN_PASSWORD', slug)).toMatchObject({ refused: expect.stringContaining('ADMIN_PASSWORD') });
+    expect(environmentSettingKind(manifest, 'THEME', slug)).toBe('plain');
+  }
+  expect(environmentSettingKind(manifest, 'ADMIN_PASSWORD', APP)).toBe('secret');
 });
 
 it("delivers a named environment's own settings at once and on every serve, over production's carried value (D-83, #3530)", async () => {

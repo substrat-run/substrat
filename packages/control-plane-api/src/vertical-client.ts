@@ -543,6 +543,8 @@ export interface VerticalClientOptions {
 
 /** Only on a platform-authenticated call made for the installer. Never an editable setting. */
 export interface InstallerSetup {
+  /** Original creator when the dashboard confirmed ownership after their departure. */
+  predecessor?: PrincipalId;
   scopeId: ScopeId;
   principal: PrincipalId;
   expiresAt: number;
@@ -972,7 +974,10 @@ export class VerticalClient {
    * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
    */
   async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
-    await this.postInternal<unknown>('/internal/configure', input, 'configure', options.deadlineMs);
+    const ack = await this.postInternal<{ administratorReady?: boolean }>('/internal/configure', input, 'configure', options.deadlineMs);
+    if (input.installerSetup && ack?.administratorReady !== true) {
+      throw new ControlPlaneError(409, 'The issuer did not confirm administrator setup. Check the installed version and save again.');
+    }
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */

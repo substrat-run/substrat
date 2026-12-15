@@ -148,7 +148,7 @@ function assertPlatform(env: Env, req: Request): void {
 }
 
 // Accepted only inside an authenticated platform call. Never read from config.
-const installerSetup = z.object({ scopeId, principal: principalId, expiresAt: z.number().int() });
+const installerSetup = z.object({ scopeId, principal: principalId, predecessor: principalId.optional(), expiresAt: z.number().int() });
 
 function checkSetup(scope: string, entries: { key: string; value: string }[], proof?: z.infer<typeof installerSetup>, owner?: string) {
   const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
@@ -446,12 +446,14 @@ app.post('/internal/provision', async (c) => {
   const body = provisionInstanceBody.parse(await c.req.json());
   const config = body.config ? Object.entries(body.config).map(([key, value]) => ({ key, value })) : undefined;
   checkSetup(body.scopeId, config ?? [], body.installerSetup, body.owner);
-  await stubFor(c.env, body.scopeId).provisionInstance(
+  const issuer = stubFor(c.env, body.scopeId);
+  await issuer.provisionInstance(
     { tenantId: body.tenantId, scopeId: body.scopeId, slug: body.slug, name: body.name },
     config,
     body.installerSetup?.principal,
   );
-  return c.json({ tenantId: body.tenantId, scopeId: body.scopeId, owner: body.owner }, 201);
+  const result = body.installerSetup ? { administratorReady: !(await issuer.issuerState()).needsSetup } : undefined;
+  return c.json({ tenantId: body.tenantId, scopeId: body.scopeId, owner: body.owner, result }, 201);
 });
 
 /**
@@ -504,12 +506,15 @@ app.post('/internal/configure', async (c) => {
   assertPlatform(c.env, c.req.raw);
   const body = configureInstanceBody.parse(await c.req.json());
   checkSetup(body.scopeId, body.entries, body.installerSetup);
-  const outcome = await stubFor(c.env, body.scopeId).setInstanceConfig(body.entries, body.installerSetup?.principal);
+  const issuer = stubFor(c.env, body.scopeId);
+  const proof = body.installerSetup;
+  const outcome = await issuer.setInstanceConfig(body.entries, proof?.predecessor ?? proof?.principal);
   // Everything else in the delivery is applied. The relay entry was not, and the detail says why:
   // no secret held or one rotated out (the platform rotates and sends it again), or a secret older
   // than the one held (`@substrat-run/contracts`, social-relay.ts; #3275).
   if (outcome?.socialRelayRefused) return problemResponse(c, substratError('conflict', outcome.socialRelayRefused));
-  return c.json({ applied: body.entries.length });
+  const administratorReady = proof ? !(await issuer.issuerState()).needsSetup : undefined;
+  return c.json({ applied: body.entries.length, administratorReady });
 });
 
 /**

@@ -25,7 +25,7 @@ import {
   bareSlug,
   declarableEntitlementKey,
 } from '@substrat-run/contracts';
-import { bindExportBreakRefusal, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
@@ -234,6 +234,7 @@ export function installEntitlements(
 export async function createApp(
   host: ScopeHost,
   input: {
+    installBox?: SecretBox | undefined;
     /** The caller's dashboard node — ambient, from their session. The tenant comes from HERE. */
     node: DashboardNode;
     /** The app's own scope id (minted by the caller). */
@@ -328,7 +329,16 @@ export async function createApp(
   //    "can they?" half of §4 — the kernel's permission check, in the caller's scope
   //    — and it runs the same in both modes, before any effect.
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const issuer = input.verticalSlug.split('/').at(-1) === 'auth-server';
+  const entries = input.appConfig ?? [];
+  if (issuer && entries.some((e) => e.key === 'ADMIN_PASSWORD') && !input.installBox) {
+    throw new Error('Administrator settings require encrypted dashboard storage.');
+  }
+  const sealedInstall = input.installBox && entries.length ? JSON.stringify(await input.installBox.seal(JSON.stringify({
+    tenant: input.node.tenantId, scope: input.appScopeId, vertical: input.verticalSlug, entries,
+  }))) : undefined;
   await scope.invoke('dashboard/provision-app', {
+    ...(sealedInstall ? { sealedInstall } : {}),
     appScopeId: input.appScopeId,
     verticalSlug: input.verticalSlug,
     name: input.name,
@@ -338,11 +348,11 @@ export async function createApp(
   });
 
   // 1.5. AUTHOR the install form's config before any platform effect (#426), so what
-  //      the user typed survives even a failed install (visible on the Env tab, ready
-  //      for a retry) — the whole point of the form is that these values never exist
-  //      only in one in-flight request.
-  if (input.appConfig?.length) {
-    await scope.invoke('dashboard/set-app-env', { appScopeId: input.appScopeId, entries: input.appConfig, modelKeys: input.modelKeys ?? [] });
+  //      the user typed survives a failed install. The bootstrap password belongs
+  //      exclusively in the encrypted retry payload, never in Environment.
+  const authored = issuer ? entries.filter((e) => e.key !== 'ADMIN_PASSWORD') : entries;
+  if (authored.length) {
+    await scope.invoke('dashboard/set-app-env', { appScopeId: input.appScopeId, entries: authored, modelKeys: input.modelKeys ?? [] });
   }
 
   // 2. Effect the app scope IN THE CALLER'S OWN TENANT (node.tenantId, ambient —
@@ -849,6 +859,22 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
   return null;
 }
 
+async function pendingSettings(
+  host: ScopeHost,
+  input: { node: DashboardNode; verticalSlug: string; installBox?: SecretBox | undefined },
+  appScopeId: ScopeId,
+): Promise<Pick<CreateAppInput, 'appConfig'>> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const { sealed } = await scope.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
+  if (!sealed) return {};
+  if (!input.installBox) throw new Error('Encrypted installation settings are unavailable.');
+  const saved = JSON.parse(await input.installBox.open(JSON.parse(sealed)));
+  if (saved.scope !== appScopeId || saved.tenant !== input.node.tenantId || saved.vertical !== input.verticalSlug) {
+    throw new Error('These settings belong to a different install.');
+  }
+  return { appConfig: saved.entries };
+}
+
 /**
  * Retry a FAILED app: best-effort tear down the failed attempt, then re-provision
  * fresh under a NEW scope with the same vertical + name. Composing the proven
@@ -864,6 +890,7 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
 export async function retryApp(
   host: ScopeHost,
   input: {
+    installBox?: SecretBox | undefined;
     node: DashboardNode;
     /** The failed app's current scope, released (with its hostnames) before the fresh attempt. */
     failedScopeId: ScopeId;
@@ -885,6 +912,7 @@ export async function retryApp(
     contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
+  const settings = await pendingSettings(host, input, input.failedScopeId);
   await deprovisionApp(host, {
     node: input.node,
     appScopeId: input.failedScopeId,
@@ -893,6 +921,8 @@ export async function retryApp(
     if (isInstallBound(e)) throw e;
   });
   return createApp(host, {
+    ...settings,
+    installBox: input.installBox,
     node: input.node,
     appScopeId: input.newScopeId,
     verticalSlug: input.verticalSlug,
@@ -925,6 +955,7 @@ export async function retryApp(
 export async function resumeApp(
   host: ScopeHost,
   input: {
+    installBox?: SecretBox | undefined;
     node: DashboardNode;
     /** The stuck app's scope — resumed in place, never re-minted. */
     appScopeId: ScopeId;
@@ -962,7 +993,7 @@ export async function resumeApp(
   let provisioned: ProvisionOutcome;
   try {
     provisioned = input.controlPlane
-      ? await provisionOnSharedPlane(input.controlPlane, input, step)
+      ? await provisionOnSharedPlane(input.controlPlane, { ...input, ...await pendingSettings(host, input, input.appScopeId) }, step)
       : await provisionEmbedded(host, input, step);
   } catch (e) {
     // A resume that still can't come up is a REAL failure: mark it so (unlocking Retry)
@@ -1446,8 +1477,8 @@ async function provisionOnSharedPlane(
   // The vertical round-trip: tenant stores minted + bound and /internal/provision called
   // (control-plane side). A failure here carries the vertical's refusal VERBATIM (#428) —
   // recorded on this step, so the diagnosis survives the toast.
-  const provision = (ownerEmail?: string) =>
-    cp.provisionInstance(input.verticalSlug, {
+  const provision = async (ownerEmail?: string) => {
+    const ack = await cp.provisionInstance(input.verticalSlug, {
       scopeId: input.appScopeId,
       owner: input.node.principal,
       slug,
@@ -1455,6 +1486,11 @@ async function provisionOnSharedPlane(
       ...(Object.keys(config).length > 0 ? { config } : {}),
       ...(ownerEmail ? { ownerEmail } : {}),
     });
+    if (input.verticalSlug.split('/').at(-1) === 'auth-server' && ack?.result?.administratorReady !== 'true') {
+      throw new Error('The issuer did not confirm administrator setup. Check the installed version and retry.');
+    }
+    return ack;
+  };
   // #3723: the seat is reserved for the installer's verified address, so their first sign-in
   // claims it whenever it comes, with no window to miss. A vertical that cannot reserve refuses
   // with 501 before it writes a seat, or after recording a window; either way provisioning again

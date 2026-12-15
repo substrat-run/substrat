@@ -13,6 +13,7 @@
  * issuer's SQLite, table by table and row by row, after one provision and after a second
  * provision plus two reconciles (the drain's retry, then the sweep on two promotes).
  */
+import { AuthServerDO } from '../../src/auth-do.js';
 import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { MCP_RESOURCES_CONFIG_PREFIX, mcpResourceOf, scopeId, tenantId } from '@substrat-run/contracts';
@@ -1440,6 +1441,14 @@ describe("an app's client follows the hostnames the platform delivers (#2904)", 
 });
 
 describe('installer setup', () => {
+  it('keeps standalone setup state available when the password needs correction', async () => {
+    await runInDurableObject(stubOf(ulid()), async (_instance, state) => {
+      const standalone = new AuthServerDO(state, { ADMIN_EMAIL: install(ulid()).config.ADMIN_EMAIL, ADMIN_PASSWORD: 'short' });
+      await state.blockConcurrencyWhile(async () => {});
+      expect(await standalone.issuerState()).toMatchObject({ needsSetup: true, signupEnabled: false });
+    });
+  });
+
   it('requires the installing account and a current delivery for this scope', async () => {
     const scope = ulid();
     const { config, installerSetup, ...meta } = install(scope);
@@ -1477,6 +1486,21 @@ describe('installer setup', () => {
     expect((await platform('/internal/configure', { scopeId: scope, entries, installerSetup })).status).toBe(200);
     expect((await dumpOf(scope))['config']!.some((row) => row.includes('cfg:ALLOW_SIGNUP'))).toBe(false);
     expect((await dumpOf(scope))['user']!.map((row) => JSON.parse(row).role).sort()).toEqual(['admin', 'user']);
+  });
+
+  it('confirms the provision result and accepts the authenticated owner after a change of installer', async () => {
+    const scope = ulid();
+    const { config, ...meta } = install(scope);
+    const pending = await platform('/internal/provision', meta);
+    expect(await pending.json()).toMatchObject({ result: { administratorReady: false } });
+    const recovery = await platform('/internal/configure', {
+      scopeId: scope,
+      installerSetup: { ...meta.installerSetup, predecessor: owner, principal: ulid() },
+      entries: Object.entries(config).map(([key, value]) => ({ key, value })),
+    });
+    expect(await recovery.json()).toMatchObject({ administratorReady: true });
+    const confirmed = await platform('/internal/provision', meta);
+    expect(await confirmed.json()).toMatchObject({ result: { administratorReady: true } });
   });
 
   it('serializes late settings and preserves the first credential on replay', async () => {
