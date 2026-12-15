@@ -19,7 +19,7 @@
  * SLOT, released from the saved revision by the worker's /api/preview (#2895,
  * studio-preview.ts), so nothing in the sandbox has to run or be exposed.
  */
-import { watchTurnAccess, type StudioAccessEnv } from './studio-access.js';
+import { watchTurnStream, type StudioAccessEnv } from './studio-access.js';
 import { DurableObject } from 'cloudflare:workers';
 import { getSandbox, type Sandbox } from '@cloudflare/sandbox';
 import {
@@ -969,10 +969,7 @@ export class BuilderAgent extends DurableObject<Env> {
 		const running = this.#abort;
 		const stopWatching = req.headers.has(BUILT_FOR_SCOPE_HEADER) || req.headers.get('x-substrat-studio-staff') === '1'
 			? undefined
-			: watchTurnAccess(this.env, this.#tenant, actor ?? '', () => {
-				running.abort();
-				void writer.abort().catch(() => undefined);
-			});
+			: watchTurnStream(this.env, this.#tenant, actor ?? '', running, writer);
 		const enc = new TextEncoder();
 		const emit = (e: BuildEvent): void => {
 			record?.event(e);

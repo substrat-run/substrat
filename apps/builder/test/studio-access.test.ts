@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { watchTurnAccess } from '../src/studio-access.js';
+import { watchTurnAccess, watchTurnStream } from '../src/studio-access.js';
 import app from '../src/worker.js';
 
 vi.mock('cloudflare:workers', () => ({
@@ -66,9 +66,9 @@ it('stops a running turn when permission disappears and releases the timer', asy
 	allowed.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
 	const revoke = vi.fn();
 	watchTurnAccess(env, 'team', 'login', revoke);
-	await vi.advanceTimersByTimeAsync(5000);
+	await vi.advanceTimersByTimeAsync(30000);
 	expect(revoke).not.toHaveBeenCalled();
-	await vi.advanceTimersByTimeAsync(10000);
+	await vi.advanceTimersByTimeAsync(30000);
 	expect(revoke).toHaveBeenCalledTimes(1);
 	expect(vi.getTimerCount()).toBe(0);
 });
@@ -85,9 +85,62 @@ it('does not revoke a finished turn when a slow check comes back', async () => {
 	allowed.mockImplementation(() => new Promise<boolean>((resolve) => { finish = resolve; }));
 	const revoke = vi.fn();
 	const stop = watchTurnAccess(env, 'team', 'login', revoke);
-	await vi.advanceTimersByTimeAsync(5000);
+	await vi.advanceTimersByTimeAsync(30000);
 	stop();
 	finish(false);
-	await vi.advanceTimersByTimeAsync(5000);
+	await vi.advanceTimersByTimeAsync(30000);
 	expect(revoke).not.toHaveBeenCalled();
+});
+
+it('renders an explanation to a viewer and refuses an upgrade before dispatch', async () => {
+	const page = await app.request('/', { headers: { accept: 'text/html' } }, env);
+	expect(page.status).toBe(403);
+	expect(await page.text()).toContain('Ask a team administrator');
+	const socket = await app.request('/api/turn', { headers: { upgrade: 'websocket', 'x-substrat-tenant': 'team' } }, env);
+	expect(socket.status).toBe(403);
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
+it('passes an authorized login through selection, source, chats and turns without the staff flag', async () => {
+	allowed.mockResolvedValue(true);
+	for (const [method, path] of [['POST', 'projects/select'], ['GET', 'files'], ['GET', 'chats'], ['POST', 'turn']] as const) {
+		expect(await (await send(method, path)).text()).toBe('0');
+	}
+});
+
+it('resets the outage counter on recovery and stops on the third consecutive failure', async () => {
+	vi.useFakeTimers();
+	const offline = new Error('offline');
+	allowed.mockRejectedValue(offline).mockRejectedValueOnce(offline).mockRejectedValueOnce(offline).mockResolvedValueOnce(true);
+	const revoke = vi.fn();
+	watchTurnAccess(env, 'team', 'login', revoke, 100);
+	await vi.advanceTimersByTimeAsync(500);
+	expect(revoke).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(100);
+	expect(revoke).toHaveBeenCalledTimes(1);
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+it('refuses a new request on timeout', async () => {
+	vi.useFakeTimers();
+	allowed.mockImplementation(() => new Promise<boolean>(() => {}));
+	const pending = send('GET', 'files');
+	await vi.advanceTimersByTimeAsync(5000);
+	expect((await pending).status).toBe(403);
+	expect(dispatch).not.toHaveBeenCalled();
+});
+
+it('aborts the running turn and closes the stream on the first definite denial', async () => {
+	vi.useFakeTimers();
+	const running = new AbortController();
+	const stream = new TransformStream<Uint8Array>();
+	const reader = stream.readable.getReader();
+	const closed = expect(reader.read()).rejects.toThrow('manage apps');
+	watchTurnStream(env, 'team', 'login', running, stream.writable.getWriter());
+	await vi.advanceTimersByTimeAsync(29_999);
+	expect(allowed).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(1);
+	expect(running.signal.aborted).toBe(true);
+	await closed;
+	expect(vi.getTimerCount()).toBe(0);
 });
