@@ -57,7 +57,16 @@ import {
 import { planeFor, viaPlane, walkAll } from './plane.js';
 import { failureMessage, readRefused } from './problem.js';
 
+// A tool reads the review as data itself. Do not fetch a second, possibly different
+// review just to render the terminal explanation first.
+export class PromotionWaiting extends Error {
+  constructor(message: string, readonly extra?: '--without-copy' | '--ack-entitlement-change' | '--ack-export-break') {
+    super(message);
+  }
+}
+
 export interface PromoteOptions {
+  structuredReview?: boolean;
   controlPlaneUrl: string;
   header: Record<string, string>;
   slug: string;
@@ -126,7 +135,7 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     // checkpoints answer 4xx with the digests that need acknowledging (#971) — and, since
     // #1677, with the two diffs those digests stand for, so `--ack-*` is an informed answer.
     // An export-break refusal (#1705 PR 3) carries its own listing of the apps it breaks.
-    let parsed: { exportBreaks?: ExportBreaks | null; exportBreaksUnavailable?: string } = {};
+    let parsed: { entitlementRename?: unknown; exportBreaks?: ExportBreaks | null; exportBreaksUnavailable?: string } = {};
     try {
       parsed = JSON.parse(body) as typeof parsed;
     } catch {
@@ -138,13 +147,19 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
         ? `\n  (${parsed.exportBreaksUnavailable}; re-run with --ack-export-break to promote anyway)`
         : '';
     const message = failureMessage('promote failed', e.status, body);
+    const needsReview = message.includes(NEEDS_ACK) || promoteReviewReasonIn(parsed) !== undefined;
+    if (opts.structuredReview && e.status >= 400 && e.status < 500) {
+      if (isPrePromoteCopyRefusal(body)) throw new PromotionWaiting(message, '--without-copy');
+      if (parsed.entitlementRename) throw new PromotionWaiting(message, '--ack-entitlement-change');
+      if (listing) throw new PromotionWaiting(message, '--ack-export-break');
+      if (needsReview) throw new PromotionWaiting(message);
+    }
     if (isPrePromoteCopyRefusal(body)) {
       throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand(opts)}`);
     }
     // A review that moved under the acknowledgement, or an acknowledgement sent with none
     // (#2333), is answered like a digest refusal: by the diffs as they stand now, and their token.
-    const review = promoteReviewReasonIn(parsed);
-    if (!message.includes(NEEDS_ACK) && review === undefined) {
+    if (!needsReview) {
       // An export break alone waits on a person too; anything else is a failure, said as it is.
       throw new Error(listing ? `${message}${listing}\n\n${waitingLine(opts.slug)}` : message);
     }

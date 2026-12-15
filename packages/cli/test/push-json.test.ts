@@ -1,0 +1,72 @@
+import { spawnSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
+import { expect, it } from 'vitest';
+import { vertical } from './push-harness.js';
+
+const cli = new URL('../dist/cli.js', import.meta.url).href;
+function run(mode: string, exit: number) {
+  const dir = vertical([{ id: '@acme/helpdesk' }]);
+  const args = mode === 'review' ? ['promote', 'helpdesk', '--review-only', '--version', 'v2']
+    : ['push', dir, '--skip-lint', '--version', '1.0.0', ...(mode === 'check' ? ['--check'] : mode === 'plain' ? [] : ['--promote', 'prod'])];
+  try {
+    const r = spawnSync(process.execPath, ['--input-type=module'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: dir, USERPROFILE: dir, SUBSTRAT_CP_URL: 'https://cp.example.test/api', SUBSTRAT_SERVICE_TOKEN: 'fixture-only' },
+      input: `
+        process.argv = [process.execPath, 'cli', ...${JSON.stringify(args)}, '--json'];
+        const mode = ${JSON.stringify(mode)};
+        const page = entries => Response.json({ entries, nextCursor:null });
+        globalThis.fetch = async (url, init) => {
+          const path = new URL(url).pathname;
+          if (path.endsWith('/deploy')) {
+            if (mode === 'failed') return Response.json({detail:'bad build'}, {status:422});
+            return Response.json({id:'v2',verticalSlug:'helpdesk',admission:mode === 'pending' ? 'pending' : 'admitted',
+              deploymentRef:'r',warnings:['warning'],dataLoss:{status:'skipped',why:'fixture'}});
+          }
+          if (path.endsWith('/promote')) {
+            if (mode === 'lost') throw new Error('connection lost');
+            if (mode === 'denied') return Response.json({detail:'forbidden'}, {status:403});
+            if (mode === 'waiting' || mode === 'unreadable') return Response.json({detail:'promotion changes migrations — acknowledge it explicitly to promote'}, {status:409});
+            return Response.json({channel:'prod',versionId:'v2'});
+          }
+          if (mode === 'unreadable') return Response.json({detail:'unavailable'}, {status:503});
+          if (path.endsWith('/versions')) return page(['v1','v2','v3'].map(id=>({id,version:id,admission:'admitted'})));
+          if (path.endsWith('/channels')) return page([{channel:'prod',versionId:'v1'}]);
+          if (path.endsWith('/registry')) return Response.json({registry:null});
+          if (path.endsWith('/migrations')) return Response.json({migrations:null,review:{base:'v1',digest:'a'.repeat(64)}});
+          if (path.endsWith('/promote-impact')) return Response.json({affected:[]});
+          throw new Error(path);
+        };
+        await import(${JSON.stringify(cli)});
+      `,
+    });
+    expect(r.status, r.stderr).toBe(exit);
+    expect(r.stdout + r.stderr).not.toContain('fixture-only');
+    return JSON.parse(r.stdout);
+  } finally {
+    rmSync(dir, {recursive:true, force:true});
+  }
+}
+
+it.each([
+  ['live', 0, 'live', 'v2', []],
+  ['plain', 0, 'waiting', 'v2', ['promotion']],
+  ['pending', 2, 'waiting', 'v2', ['admission']],
+  ['failed', 1, 'failed', null, []],
+  ['denied', 1, 'failed', 'v2', []],
+  ['unreadable', 1, 'failed', 'v2', []],
+  ['lost', 1, 'failed', 'v2', []],
+] as const)('reports %s as one result', (mode, exit, outcome, version, needs) => {
+  expect(run(mode, exit)).toEqual({ outcome, version, needs, review:null });
+});
+
+it('returns the exact review of the pushed version, even after another push', () => {
+  const review = run('review', 0);
+  expect(review.incoming.versionId).toBe('v2');
+  expect(review.needs).toEqual(['--ack-permissions', '--ack-migrations']);
+  expect(run('waiting', 2)).toEqual({ outcome:'waiting', version:'v2', needs:review.needs, review });
+});
+
+it('keeps the existing check artifact', () => {
+  expect(Object.keys(run('check', 0)).sort()).toEqual(['digest','registry']);
+});
