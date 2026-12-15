@@ -94,15 +94,21 @@ export async function checkoutRepository(
     // changed files, so an interview turn leaves the remote empty. Fetching it would fail.
     const refs = await repositoryGit(sb, access, ['ls-remote', '--heads', access.remote, `refs/heads/${branch}`], root);
     if (!refs) return;
-    await beforeChange?.();
+    await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${branch}`], root);
     const head = await sb.exec('git rev-parse --verify HEAD', { cwd: root });
     if (head.exitCode !== 0) {
       // Another writer initialized the branch since this empty clone was opened.
-      await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${branch}`], root);
+      await beforeChange?.();
       await checkedExec(sb, `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(branch)} FETCH_HEAD`, root);
       return;
     }
-    await repositoryGit(sb, access, ['fetch', access.remote, `refs/heads/${branch}`], root);
+    // A rejected editor push leaves a clean tree with a local-only commit.
+    // Only mark the checkout rebuildable when the remote contains that commit.
+    if (await isAncestor(sb, root, 'FETCH_HEAD', 'HEAD')) return;
+    if (!(await isAncestor(sb, root, 'HEAD', 'FETCH_HEAD'))) {
+      throw new SourceBuildError('The local and remote branches have diverged. The local commit was preserved.');
+    }
+    await beforeChange?.();
     await checkedExec(sb, 'git -c core.hooksPath=/dev/null merge --ff-only FETCH_HEAD', root);
     return;
   }

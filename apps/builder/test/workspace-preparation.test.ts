@@ -30,7 +30,7 @@ cases.push({ name: 'dirty switch', stage: 'rejected park', failure: 'crash' });
 cases.push({ name: 'existing chat', stage: 'timeout', failure: 'crash' });
 cases.push(...['before', 'after'].map(stage => ({ name: 'dirty switch', stage, failure: 'deny' })));
 
-it.each(cases)('$failure during $stage of $name preserves both chats on retry', async ({ name, stage, failure }) => {
+function workspace({ name, stage, failure }: typeof cases[number]) {
 	vi.useFakeTimers();
 	fixture.next.mockReset();
 	const dir = mkdtempSync(join(tmpdir(), 'studio-prepare-'));
@@ -51,7 +51,7 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 		git('-C', seed, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'seed');
 		git('-C', seed, 'push', remote, 'HEAD');
 	}
-	if (name !== 'existing chat') git('clone', '-q', '-b', 'builder/a', remote, root);
+	if (name !== 'existing chat') git('clone', '-q', '-b', name === 'editor' ? 'builder/b' : 'builder/a', remote, root);
 	if (dirty) {
 		writeFileSync(join(root, 'a'), 'saved');
 		rmSync(join(root, 'deleted'));
@@ -96,6 +96,14 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 				vi.setSystemTime(Date.now() + BUILD_COMMAND_TIMEOUT_MS + 1);
 				await interrupt('timeout');
 			}
+			if (name === 'editor' && command.includes("'push'")) {
+				if (stage === 'diverged') {
+					const seed = join(dir, 'b');
+					writeFileSync(join(seed, 'b'), 'concurrent');
+					git('-C', seed, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qam', 'other writer');
+					git('-C', seed, 'push', remote, 'HEAD');
+				} else return { stdout: '', stderr: '', exitCode: 1 };
+			}
 			const result = spawnSync('/bin/sh', ['-c', cmd], { cwd: options.cwd ? local(options.cwd) : dir, encoding: 'utf8' });
 			if (command.startsWith('rm -rf --')) rebuilds++;
 			for (const [part, point] of [
@@ -125,13 +133,40 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 		}) },
 	} as never);
 	const headers = { 'x-substrat-tenant': 'team', 'x-substrat-actor': 'login' };
+	return { agent, headers, tasks, writes, dir, root, kept, project, newChat, git,
+		get failed() { return failed; }, get rebuilds() { return rebuilds; }, allow: () => { denied = false; } };
+}
+
+it.each(['diverged', 'ahead'])('two file reads preserve an unpushed editor commit when the branch is %s', async stage => {
+	const state = workspace({ name: 'editor', stage, failure: 'push' });
+	const { agent, headers, root, git, kept } = state;
+	const save = await agent.fetch(new Request('https://agent/api/file', {
+		method: 'PUT', headers, body: JSON.stringify({ path: 'projects/p/b', content: 'unsent' }),
+	}));
+	expect(save.ok).toBe(false);
+	const head = () => git('-C', root, 'rev-parse', 'HEAD').toString().trim();
+	const commit = head();
+	expect(git('-C', root, 'show', 'HEAD:b').toString()).toBe('unsent');
+	for (let i = 0; i < 2; i++) {
+		const read = await agent.fetch(new Request('https://agent/api/files', { headers }));
+		expect(read.ok).toBe(stage === 'ahead');
+		expect(head()).toBe(commit);
+		expect(readFileSync(join(root, 'b'), 'utf8')).toBe('unsent');
+		expect(kept.has('preparing:p')).toBe(false);
+		expect(state.rebuilds).toBe(0);
+	}
+});
+
+it.each(cases)('$failure during $stage of $name preserves both chats on retry', async ({ name, stage, failure }) => {
+	const state = workspace({ name, stage, failure });
+	const { agent, headers, tasks, writes, dir, root, kept, project, newChat } = state;
 	const response = await agent.fetch(new Request('https://agent/api/turn', {
 		method: 'POST', headers, body: JSON.stringify({ message: 'build' }),
 	}));
 	const drain = response.text().catch(() => '');
 	await Promise.all(tasks);
 	await drain;
-	expect(failed).toBe(true);
+	expect(state.failed).toBe(true);
 	expect(fixture.next).not.toHaveBeenCalled();
 	expect(writes).toEqual([]);
 	const rebuild = failure === 'crash' && !stage.includes('park');
@@ -145,7 +180,7 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 		mkdirSync(root, { recursive: true });
 		writeFileSync(join(root, 'partial'), 'must never be parked');
 	}
-	denied = false;
+	state.allow();
 	for (const id of ['b', 'a', 'b']) {
 		const registry = kept.get('source-registry') as { projects: typeof project[] };
 		registry.projects[0]!.currentChatId = id;
@@ -160,5 +195,5 @@ it.each(cases)('$failure during $stage of $name preserves both chats on retry', 
 			expect(readFileSync(join(root, id), 'utf8')).toBe('saved');
 		}
 	}
-	expect(rebuilds).toBe(rebuild ? 1 : 0);
+	expect(state.rebuilds).toBe(rebuild ? 1 : 0);
 }, 30_000);
