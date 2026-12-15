@@ -301,10 +301,12 @@ describe('promote', () => {
     expect(seen).toHaveLength(1);
   });
 
-  it('a network failure is the error fetch threw; a web page names the likely fix', async () => {
+  it('a network failure says what fetch said and keeps its error as the cause; a web page names the likely fix', async () => {
     const boom = new TypeError('fetch failed');
     plane(boom);
-    await expect(promote(opts)).rejects.toBe(boom);
+    const lost = await promote(opts).then(() => null, (e: Error) => e);
+    expect(lost?.message).toContain('no answer from the control plane (fetch failed)');
+    expect(lost?.cause).toBe(boom);
     plane(new Response('<html>', { status: 200 }));
     await expect(promote(opts)).rejects.toThrow(/got HTML, not JSON/);
   });

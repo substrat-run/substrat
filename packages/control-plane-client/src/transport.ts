@@ -328,7 +328,13 @@ export class ControlPlaneTransport {
    */
   protected async read<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await this.send(path, init);
-    const text = await res.text();
+    // Headers can arrive before a reset. Only a complete body can be malformed JSON.
+    const text = await res.text().catch((cause: unknown) => {
+      throw new ControlPlaneError(0, 'control plane response interrupted', undefined, {
+        cause,
+        url: this.urlFor(path),
+      });
+    });
     try {
       return JSON.parse(text) as T;
     } catch {
