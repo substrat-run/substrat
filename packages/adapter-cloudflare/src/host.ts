@@ -1303,7 +1303,7 @@ export interface ControlPlaneStub {
   readVersionMigrations(
     id: string,
   ): Promise<{ verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined>;
-  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null): Promise<import('@substrat-run/kernel').DeploymentPage | null>;
+  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null, repositories?: ReadonlyMap<string, import('@substrat-run/contracts').ProjectRepositoryStatus>): Promise<import('@substrat-run/kernel').DeploymentPage | null>;
   versionSummary(verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]>;
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
@@ -10930,8 +10930,8 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
       },
-      deploymentPage: async (actor, owner, cursor, limit) =>
-        this.cp.deploymentPage(owner, cursor, limit, actor, this.onBehalfOf),
+      deploymentPage: async (actor, owner, cursor, limit, repositories) =>
+        this.cp.deploymentPage(owner, cursor, limit, actor, this.onBehalfOf, repositories),
       versionSummary: async (actor, verticalSlug) => {
         const summary = await this.cp.versionSummary(verticalSlug);
         await this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);
