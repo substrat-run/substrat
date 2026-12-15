@@ -24,6 +24,7 @@ function run(mode: string, exit: number) {
               deploymentRef:'r',warnings:['warning'],dataLoss:{status:'skipped',why:'fixture'}});
           }
           if (path.endsWith('/promote')) {
+            if (mode.startsWith('waiver')) return Response.json({reason:'pre_promote_copy_failed', detail:'copy failed'}, {status:412});
             if (mode === 'lost') throw new Error('connection lost');
             if (mode === 'denied') return Response.json({detail:'forbidden'}, {status:403});
             if (mode === 'counts' || mode === 'other') return Response.json({
@@ -41,6 +42,14 @@ function run(mode: string, exit: number) {
           }
           if (mode === 'unreadable') return Response.json({detail:'unavailable'}, {status:503});
           if (path.endsWith('/versions')) return page(['v1','v2','v3'].map(id=>({id,version:id,admission:'admitted'})));
+          if (mode.startsWith('waiver')) {
+            if (path.endsWith('/channels')) return page(mode === 'waiver-first' ? [] : [{channel:'prod',versionId:'v2'}]);
+            if (path.endsWith('/migrations')) {
+              const base = new URL(url).searchParams.get('base');
+              const review = mode === 'waiver-unbound' ? undefined : {base, digest:'b'.repeat(64)};
+              return Response.json({migrations:null,review});
+            }
+          }
           if (path.endsWith('/channels')) return page([{channel:'prod',versionId:mode === 'stranded' || mode === 'counts' ? 'v2' : 'v1'}]);
           if (path.endsWith('/registry')) return Response.json({registry:mode === 'digest' ? {permissions:[], roles:[], entityGrants:[]} : null});
           if (path.endsWith('/migrations')) return Response.json({migrations:mode === 'digest' ? {baseline:'version',added:[],changed:[],total:0,truncated:false} : null,review:{base:'v1',digest:'a'.repeat(64)}});
@@ -65,6 +74,7 @@ it.each([
   ['failed', 1, 'failed', null, []],
   ['other', 1, 'failed', 'v2', []],
   ['denied', 1, 'failed', 'v2', []],
+  ['waiver-unbound', 1, 'failed', 'v2', []],
   ['unreadable', 1, 'failed', 'v2', []],
   ['lost', 1, 'failed', 'v2', []],
 ] as const)('reports %s as one result', (mode, exit, outcome, version, needs) => {
@@ -105,4 +115,11 @@ it('keeps the host counts when no affected app list is available after serving',
   expect(review.exportBreakCounts).toEqual({eventTypes:2, apps:3});
   expect(review.command).toContain('--ack-export-break');
   expect(review.text).toContain('2 exported event type(s) imported by 3 installed app(s)');
+});
+
+it.each([['waiver-first', '-'], ['waiver-same', 'v2']])('binds a copy waiver even without a diff (%s)', (mode, base) => {
+  const { needs, review } = run(mode, 2);
+  expect(needs).toEqual(['--without-copy']);
+  expect(review.review).toBe(`${base}:${'b'.repeat(64)}`);
+  expect(review.command).toContain(`--without-copy --review ${review.review}`);
 });
