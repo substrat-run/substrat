@@ -157,7 +157,7 @@ it('validates issuer credentials before install and limits later setup to the cr
       CONTROL_PLANE_SVC: { fetch: async (url: string, init: RequestInit) => {
         if (url.endsWith('/tenant-tokens')) return Response.json({ token: 'test' });
         if (new URL(url).pathname.endsWith('/verticals')) return Response.json({
-          entries: [{ slug: issuer.verticalSlug, name: issuer.name, source: 'cli', listed: false, ownerTenant: team, envSpec }],
+          entries: [{ slug: issuer.verticalSlug, name: issuer.name, source: 'cli', listed: false, ownerTenant: team, provides: ['oidc-issuer'], envSpec }],
           nextCursor: null,
         });
         if (url.endsWith('/configure')) deliveries.push(JSON.parse(String(init.body)));

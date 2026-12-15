@@ -81,3 +81,15 @@ it('checks live values on submit for required settings on any app', async () => 
   await act(async () => button('Create app')!.click());
   expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config: { COLOR: 'blue' } }));
 });
+
+it('keeps ordinary settings optional for another app with the same short name', async () => {
+  const onCreate = vi.fn(async () => {});
+  const entry = { ...widgets, slug: 'other/auth-server', provides: [], envSpec:
+    ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].map((key) => ({ key, description: key, required: false, secret: false })) };
+  await act(async () => {
+    root.render(<CreateApp catalog={requestOk([entry])} authServers={[]} onCancel={() => {}} onCreate={onCreate} />);
+  });
+  await act(async () => button('Install')!.click());
+  await act(async () => button('Create app')!.click());
+  expect(onCreate).toHaveBeenCalledOnce();
+});

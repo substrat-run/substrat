@@ -1131,6 +1131,7 @@ function rememberModelKeys(ctx: OperationContext, appScopeId: string, given: rea
 }
 
 const setAppEnvInput = z.object({
+  sealedInstall: z.string().optional(),
   appScopeId: z.string().min(1),
   /**
    * The vertical's `kind: 'model'` keys, from its env-spec — required, so no caller can leave the
@@ -1154,6 +1155,15 @@ const setAppEnvOp: OperationHandler<z.infer<typeof setAppEnvInput>, { saved: num
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = setAppEnvInput.parse(raw);
   const now = ctx.now();
+  if (input.sealedInstall) {
+    ctx.sql.exec(
+      `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
+       SELECT ?, ?, ?, ?, 1, ?, ? WHERE EXISTS (
+         SELECT 1 FROM dashboard_apps WHERE app_scope_id = ? AND status IN ('failed', 'provisioning') AND deleted_at IS NULL
+       ) ON CONFLICT (app_scope_id, key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [ulid(), input.appScopeId, PENDING_INSTALL, input.sealedInstall, ctx.principal, now, input.appScopeId],
+    );
+  }
   const saved: string[] = [];
   const modelKeys = rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
   refuseUnlistedModels(input.entries, modelKeys, (key) => storedEnvValue(ctx, input.appScopeId, key));

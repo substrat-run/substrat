@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { runPlatformSweep, ulid, webCryptoSecretBox, type SecretBox } from '@substrat-run/kernel';
 import {
+  usesInstallerSetup,
   MCP_RESOURCES_CONFIG_PREFIX,
   PREVIEW_CLIENT_PATH,
   SHARED_ISSUER_CONFIG_KEY,
@@ -508,10 +509,11 @@ it('reserves the issuer administrator password across named environment writes a
     { key: 'THEME', description: 'Theme', secret: false },
   ] });
   for (const slug of ['auth-server', 'private/auth-server']) {
-    expect(environmentSettingKind(manifest, 'ADMIN_PASSWORD', slug)).toMatchObject({ refused: expect.stringContaining('ADMIN_PASSWORD') });
-    expect(environmentSettingKind(manifest, 'THEME', slug)).toBe('plain');
+    const issuer = usesInstallerSetup(slug, ['oidc-issuer'], [{ key: 'ADMIN_EMAIL' }, { key: 'ADMIN_PASSWORD' }]);
+    expect(environmentSettingKind(manifest, 'ADMIN_PASSWORD', issuer)).toMatchObject({ refused: expect.stringContaining('ADMIN_PASSWORD') });
+    expect(environmentSettingKind(manifest, 'THEME', issuer)).toBe('plain');
   }
-  expect(environmentSettingKind(manifest, 'ADMIN_PASSWORD', APP)).toBe('secret');
+  expect(environmentSettingKind(manifest, 'ADMIN_PASSWORD', usesInstallerSetup('private/auth-server'))).toBe('secret');
 });
 
 it("delivers a named environment's own settings at once and on every serve, over production's carried value (D-83, #3530)", async () => {

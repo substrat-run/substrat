@@ -1,4 +1,5 @@
 ---
+"@substrat-run/contracts": patch
 "@substrat-run/control-plane-api": patch
 "@substrat-run/dashboard": patch
 "@substrat-run/dashboard-web": patch

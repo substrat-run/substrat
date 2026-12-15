@@ -187,6 +187,8 @@ export function AppDetail({
   onPromote?: (versionId: string) => Promise<void>;
 }) {
   const meta = verticalMeta(app.vertical_slug);
+  const steps = useLive(app.status === 'provisioning' ? reads.getAppInstallSteps({ scopeId: app.app_scope_id }) : undefined);
+  const attention = steps.data?.find((step) => step.status === 'failed')?.last_error;
   const statusKind = app.status === 'provisioning' ? 'info' : app.status === 'failed' ? 'danger' : 'success';
   const statusLabel = app.status === 'provisioning' ? 'Provisioning' : app.status === 'failed' ? 'Failed' : 'Active';
   const [main, sub] = resolveTab(tab).split('/');
@@ -283,7 +285,8 @@ export function AppDetail({
         onEnvironment={(name) => onEnvironment?.(name)}
       />
 
-      {app.status === 'failed' && app.vertical_slug.split('/').at(-1) === 'auth-server' && (
+      {attention && <div role="alert">Installation needs attention. {attention}</div>}
+      {app.status === 'failed' && (
         <div role="alert">Installation needs attention. Check the provision step in Activity before retrying.</div>
       )}
 

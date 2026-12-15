@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { signInSetupOf } from '@substrat-run/contracts';
+import { signInSetupOf, usesInstallerSetup } from '@substrat-run/contracts';
 import { RequestIdNote, requestIdOf } from '../components/RequestIdNote';
 import { Button, Input, RequestView, Select, Skeleton, SkeletonRegion, mapOk, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { type AppAuthChoice, type AppRow, type CatalogEntry, type ContractChoice, type ContractChoices, type EnvVarSpec, type ModelCatalogOption, type PeopleMasterChoices } from '../lib/api';
@@ -163,7 +163,7 @@ function sourceOf(entry: CatalogEntry): Source {
     defaultName: entry.name,
     verticalSlug: entry.slug,
     envSpec: (entry.envSpec ?? []).map((field) => {
-      if (entry.slug.split('/').at(-1) !== 'auth-server') return field;
+      if (!usesInstallerSetup(entry.slug, entry.provides, entry.envSpec)) return field;
       if (field.key === 'ADMIN_EMAIL') return { ...field, required: true };
       if (field.key === 'ADMIN_PASSWORD') return { ...field, required: true, secret: true, description: 'Use 8–128 characters.' };
       return field;
@@ -419,7 +419,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
     }
     if (missing.length) return setError('Fill ' + missing.join(', ') + ' to continue.');
     const password = filled.ADMIN_PASSWORD;
-    if (source.verticalSlug.split('/').at(-1) === 'auth-server' && password && (password.length < 8 || password.length > 128)) {
+    if (usesInstallerSetup(source.verticalSlug, source.provides, source.envSpec) && password && (password.length < 8 || password.length > 128)) {
       return setError('Admin password must be at least 8 and at most 128 characters.');
     }
     setBusy(true);

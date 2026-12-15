@@ -27,6 +27,7 @@ import {
 } from '@substrat-run/contracts';
 import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
+import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
@@ -234,6 +235,7 @@ export function installEntitlements(
 export async function createApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
     installBox?: SecretBox | undefined;
     /** The caller's dashboard node — ambient, from their session. The tenant comes from HERE. */
     node: DashboardNode;
@@ -329,13 +331,16 @@ export async function createApp(
   //    "can they?" half of §4 — the kernel's permission check, in the caller's scope
   //    — and it runs the same in both modes, before any effect.
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
-  const issuer = input.verticalSlug.split('/').at(-1) === 'auth-server';
+  const issuer = input.issuer ?? input.verticalSlug === 'auth-server';
   const entries = input.appConfig ?? [];
   if (issuer && entries.some((e) => e.key === 'ADMIN_PASSWORD') && !input.installBox) {
     throw new Error('Administrator settings require encrypted dashboard storage.');
   }
-  const sealedInstall = input.installBox && entries.length ? JSON.stringify(await input.installBox.seal(JSON.stringify({
-    tenant: input.node.tenantId, scope: input.appScopeId, vertical: input.verticalSlug, entries,
+  // Plain settings are read from Environment at retry time. Secret fields are
+  // write-only there, so keep a sealed copy while the installation is pending.
+  const secrets = entries.filter((e) => e.secret || (issuer && e.key === 'ADMIN_PASSWORD'));
+  const sealedInstall = input.installBox && secrets.length ? JSON.stringify(await input.installBox.seal(JSON.stringify({
+    tenant: input.node.tenantId, scope: input.appScopeId, vertical: input.verticalSlug, entries: secrets,
   }))) : undefined;
   await scope.invoke('dashboard/provision-app', {
     ...(sealedInstall ? { sealedInstall } : {}),
@@ -367,6 +372,7 @@ export async function createApp(
       ? await provisionOnSharedPlane(input.controlPlane, input, step)
       : await provisionEmbedded(host, input, step);
   } catch (e) {
+    if (e instanceof UnsupportedIssuerVersion) throw e;
     // Record WHY on the app's audit trail (e.g. "no deployment is bound for vertical 'meridian'"),
     // not just the toast — so the failure is visible on the app's Activity panel afterward.
     const reason = e instanceof Error ? e.message : String(e);
@@ -859,20 +865,53 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
   return null;
 }
 
+// Keep the scope resumable until the publisher ships a version that can confirm setup.
+class UnsupportedIssuerVersion extends Error {}
+
+type InstallEntry = NonNullable<CreateAppInput['appConfig']>[number];
+
+async function openPending(box: SecretBox | undefined, sealed: string, node: DashboardNode, scope: string, vertical: string) {
+  if (!box) throw new Error('Encrypted installation settings are unavailable.');
+  const saved = JSON.parse(await box.open(JSON.parse(sealed)));
+  if (saved.scope !== scope || saved.tenant !== node.tenantId || saved.vertical !== vertical) {
+    throw new Error('These settings belong to a different install.');
+  }
+  return saved.entries as InstallEntry[];
+}
+
+/** Replace edited write-only fields in the same Environment save. Never expose them to the tab. */
+export async function updatedPendingSecrets(
+  host: ScopeHost, node: DashboardNode, appScopeId: string, vertical: string, box: SecretBox | undefined,
+  changes: Array<{ key: string; value: string; secret?: boolean }>,
+) {
+  if (!box || !changes.some((e) => e.value && e.secret)) return undefined;
+  const scope = await host.getScope(node.principal, node.tenantId, node.scopeId);
+  const { sealed } = await scope.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
+  const entries = sealed ? await openPending(box, sealed, node, appScopeId, vertical) : [];
+  const next = new Map(entries.filter((e) => e.secret).map((e) => [e.key, e]));
+  for (const e of changes) if (e.value && e.secret) next.set(e.key, { ...e, secret: true });
+  return JSON.stringify(await box.seal(JSON.stringify({ tenant: node.tenantId, scope: appScopeId, vertical, entries: [...next.values()] })));
+}
+
 async function pendingSettings(
   host: ScopeHost,
-  input: { node: DashboardNode; verticalSlug: string; installBox?: SecretBox | undefined },
+  input: Pick<CreateAppInput, 'node' | 'verticalSlug' | 'installBox' | 'issuer'>,
   appScopeId: ScopeId,
 ): Promise<Pick<CreateAppInput, 'appConfig'>> {
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   const { sealed } = await scope.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
-  if (!sealed) return {};
-  if (!input.installBox) throw new Error('Encrypted installation settings are unavailable.');
-  const saved = JSON.parse(await input.installBox.open(JSON.parse(sealed)));
-  if (saved.scope !== appScopeId || saved.tenant !== input.node.tenantId || saved.vertical !== input.verticalSlug) {
-    throw new Error('These settings belong to a different install.');
+  const secrets = sealed ? await openPending(input.installBox, sealed, input.node, appScopeId, input.verticalSlug) : [];
+  const current = await walkAll(scope, 'dashboard/list-app-env', { appScopeId });
+  const issuer = input.issuer ?? input.verticalSlug === 'auth-server';
+  const appConfig: InstallEntry[] = [];
+  for (const row of current) {
+    if (issuer && row.key === 'ADMIN_PASSWORD') continue;
+    const value = row.isSecret ? secrets.find((e) => e.key === row.key)?.value : row.value;
+    if (value) appConfig.push({ key: row.key, value, secret: row.isSecret });
   }
-  return { appConfig: saved.entries };
+  const password = secrets.find((e) => e.key === 'ADMIN_PASSWORD');
+  if (issuer && password) appConfig.push(password);
+  return { appConfig };
 }
 
 /**
@@ -890,6 +929,7 @@ async function pendingSettings(
 export async function retryApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
     installBox?: SecretBox | undefined;
     node: DashboardNode;
     /** The failed app's current scope, released (with its hostnames) before the fresh attempt. */
@@ -922,6 +962,7 @@ export async function retryApp(
   });
   return createApp(host, {
     ...settings,
+    issuer: input.issuer,
     installBox: input.installBox,
     node: input.node,
     appScopeId: input.newScopeId,
@@ -955,6 +996,7 @@ export async function retryApp(
 export async function resumeApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
     installBox?: SecretBox | undefined;
     node: DashboardNode;
     /** The stuck app's scope — resumed in place, never re-minted. */
@@ -993,9 +1035,10 @@ export async function resumeApp(
   let provisioned: ProvisionOutcome;
   try {
     provisioned = input.controlPlane
-      ? await provisionOnSharedPlane(input.controlPlane, { ...input, ...await pendingSettings(host, input, input.appScopeId) }, step)
+      ? await provisionOnSharedPlane(input.controlPlane, { ...input, ...await pendingSettings(host, input, input.appScopeId) }, step, true)
       : await provisionEmbedded(host, input, step);
   } catch (e) {
+    if (e instanceof UnsupportedIssuerVersion) throw e;
     // A resume that still can't come up is a REAL failure: mark it so (unlocking Retry)
     // and record why on the Activity trail, exactly like a failed create.
     const reason = e instanceof Error ? e.message : String(e);
@@ -1442,6 +1485,7 @@ async function provisionOnSharedPlane(
   cp: TenantNarrowedControlPlane,
   input: CreateAppInput,
   step: RunInstallStep = unrecorded,
+  resume = false,
 ): Promise<ProvisionOutcome> {
   const nameSlug = slugify(input.name);
   const scopeTail = input.appScopeId.toLowerCase().slice(-6);
@@ -1478,15 +1522,24 @@ async function provisionOnSharedPlane(
   // (control-plane side). A failure here carries the vertical's refusal VERBATIM (#428) —
   // recorded on this step, so the diagnosis survives the toast.
   const provision = async (ownerEmail?: string) => {
-    const ack = await cp.provisionInstance(input.verticalSlug, {
+    const issuer = input.issuer ?? input.verticalSlug === 'auth-server';
+    const send = (deliver: boolean) => cp.provisionInstance(input.verticalSlug, {
       scopeId: input.appScopeId,
       owner: input.node.principal,
       slug,
       name: input.name,
-      ...(Object.keys(config).length > 0 ? { config } : {}),
+      ...(deliver && Object.keys(config).length > 0 ? { config } : {}),
       ...(ownerEmail ? { ownerEmail } : {}),
     });
-    if (input.verticalSlug.split('/').at(-1) === 'auth-server' && ack?.result?.administratorReady !== 'true') {
+    // A previous attempt can already be live. Ask before replaying any settings
+    // so edits made directly in the issuer are kept even after a lost response.
+    const probe = issuer && resume;
+    let ack = await send(!probe);
+    if (probe && ack?.result?.administratorReady === 'false') ack = await send(true);
+    if (issuer && ack?.result?.administratorReady === undefined) {
+      throw new UnsupportedIssuerVersion('This issuer version does not support administrator confirmation. Update the issuer and resume installation.');
+    }
+    if (issuer && ack?.result?.administratorReady !== 'true') {
       throw new Error('The issuer did not confirm administrator setup. Check the installed version and retry.');
     }
     return ack;

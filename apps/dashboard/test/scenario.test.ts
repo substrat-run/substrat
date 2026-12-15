@@ -901,7 +901,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
     const scope = scopeId.parse(ulid());
     const installBox = webCryptoSecretBox('test', crypto.getRandomValues(new Uint8Array(32)));
-    const config = { ADMIN_EMAIL: 'admin@acme.test', ADMIN_PASSWORD: 'initial-credentials' };
+    const config = { ADMIN_EMAIL: 'admin@acme.test', ADMIN_PASSWORD: 'initial-credentials', ALLOW_SIGNUP: 'true' };
     const seen: unknown[] = [];
     const cp = {
       tenantId: node.tenantId,
@@ -910,10 +910,11 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       bindHostname: async () => {}, setHostnameStatus: async () => {},
       provisionInstance: async (_slug: string, input: { config: unknown }) => {
         seen.push(input.config);
-        return seen.length === 1 ? {} : { result: { administratorReady: 'true' } };
+        if (seen.length === 4 || seen.length === 7) return {};
+        return { result: { administratorReady: [1, 5].includes(seen.length) ? 'false' : 'true' } };
       },
     } as unknown as Parameters<typeof createApp>[1]['controlPlane'];
-    const common = { node, verticalSlug, name: 'Issuer', controlPlane: cp, installBox };
+    const common = { node, verticalSlug, issuer: true, name: 'Issuer', controlPlane: cp, installBox };
     await expect(createApp(host, { ...common, appScopeId: scope,
       appConfig: Object.entries(config).map(([key, value]) => ({ key, value, secret: key === 'ADMIN_PASSWORD' })),
     })).rejects.toThrow('did not confirm');
@@ -922,7 +923,10 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     const { sealed } = await pending(scope);
     expect(sealed).toBeTruthy();
     expect(sealed).not.toContain(config.ADMIN_PASSWORD);
-    expect((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: scope })).map((entry) => entry.key)).toEqual(['ADMIN_EMAIL']);
+    expect((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: scope })).map((entry) => entry.key)).toEqual(['ADMIN_EMAIL', 'ALLOW_SIGNUP']);
+    await dash.invoke('dashboard/set-app-env', {
+      appScopeId: scope, modelKeys: [], entries: [{ key: 'ALLOW_SIGNUP', value: 'false' }],
+    });
     const fresh = scopeId.parse(ulid());
     expect((await retryApp(host, { ...common, failedScopeId: scope, newScopeId: fresh })).status).toBe('active');
     expect((await pending(scope)).sealed).toBeNull();
@@ -934,7 +938,19 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     await dash.invoke('dashboard/provision-app', { appScopeId: stuck, verticalSlug, name: common.name, sealedInstall });
     expect((await resumeApp(host, { ...common, appScopeId: stuck })).status).toBe('active');
     expect((await pending(stuck)).sealed).toBeNull();
-    expect(seen).toEqual([config, config, config]);
+    expect(seen).toEqual([config, { ...config, ALLOW_SIGNUP: 'false' }, undefined]);
+
+    const older = scopeId.parse(ulid());
+    await expect(createApp(host, { ...common, appScopeId: older,
+      appConfig: Object.entries(config).map(([key, value]) => ({ key, value, secret: key === 'ADMIN_PASSWORD' })),
+    })).rejects.toThrow('Update the issuer');
+    expect((await allApps(dash)).find((a) => a.app_scope_id === older)?.status).toBe('provisioning');
+    await dash.invoke('dashboard/delete-app-env', { appScopeId: older, key: 'ALLOW_SIGNUP' });
+    expect((await resumeApp(host, { ...common, appScopeId: older })).status).toBe('active');
+    expect(seen.slice(3)).toEqual([config, undefined, { ADMIN_EMAIL: config.ADMIN_EMAIL, ADMIN_PASSWORD: config.ADMIN_PASSWORD }]);
+
+    const unrelated = scopeId.parse(ulid());
+    expect((await createApp(host, { ...common, issuer: false, verticalSlug: 'other/auth-server', appScopeId: unrelated })).status).toBe('active');
   });
 
   it('retrying a failed app tears down the failed attempt and provisions a fresh, active one', async () => {
