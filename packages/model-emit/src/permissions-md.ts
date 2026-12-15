@@ -736,7 +736,7 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `| --- | --- | --- | --- |${receives ? ' --- |' : ''}`,
       ...offers.map(
         (o) =>
-          `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map(code).join(', ') || '— none —'} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |${
+          `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map((op) => code(op).replaceAll('|', '\\|')).join(', ') || '— none —'} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |${
             receives ? ` ${o.receives.join(', ') || '— none —'} |` : ''
           }`,
       ),

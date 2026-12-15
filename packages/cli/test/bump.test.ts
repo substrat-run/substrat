@@ -896,7 +896,7 @@ describe('PERMISSIONS.md', () => {
       '', '## 6. Offered to bound installs', '',
       '| Contract | Declared by | May invoke | Holds |' + (events ? ' Receives |' : ''),
       '| --- | --- | --- | --- |' + (events ? ' --- |' : ''),
-      '| `@fixture/crm.customers@1` | `@fixture/crm` | `crm/list` | ' + keys + ' |' + (events ? ' ' + events + ' |' : ''),
+      '| `@fixture/crm.customers@1` | `@fixture/crm` | `crm/list\\|search` | ' + keys + ' |' + (events ? ' ' + events + ' |' : ''),
       '| `@fixture/crm.orders@1` | `@fixture/crm` | `crm/orders` | `order:list` |' + (events ? ' — none — |' : ''),
       '',
     ].join('\n');

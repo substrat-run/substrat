@@ -130,6 +130,15 @@ describe('renderPermissionsMd', () => {
     expect(md).toContain('| `@acme/people.person@1` | `desk` | **the person** | **received** |');
   });
 
+  it('keeps a pipe in an offered operation inside the May invoke cell', () => {
+    const mod = {
+      manifest: { ...modules[0]!.manifest, offers: [{ contract: '@acme/desk.ticket@1', operations: ['desk/a|b'], permissions: ['ticket:read'] }] },
+      operations: { handlers: { 'desk/a|b': () => null } },
+    };
+    const md = renderPermissionsMd({ pkg: 'desk', entry: 'src/provision.ts', permissions: { modules: [mod], roles, entityGrants } });
+    expect(md).toContain('| `desk/a\\|b` | `ticket:read` |');
+  });
+
   it('shows each event member an offer releases with the read key it skips, and refuses one the module does not export (D-89)', () => {
     const offering = (events: string[]) => [
       {
