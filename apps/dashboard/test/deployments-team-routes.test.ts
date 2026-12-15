@@ -313,10 +313,15 @@ describe('GET /api/workspaces/deployments', () => {
     expect(planeCalls.join()).not.toContain(b.tenant);
   });
 
-  it('isolates a failed workspace and never echoes backend details', async () => {
+  it.each(['catalog', 'versions', 'channels'])('isolates a failed %s read and never echoes backend details', async (read) => {
     const { a, b, c } = await teams();
-    planeAnswers = (_, path, url) => path === '/verticals' && url.searchParams.get('ownerTenant') === b.tenant
-      ? new Response(c.vertical + ' ' + c.tenant, { status: 503 }) : undefined;
+    legacyCatalog = read !== 'catalog';
+    planeAnswers = (_, path, url) => {
+      const fail = legacyCatalog
+        ? path === `/verticals/${encodeURIComponent(b.vertical)}/${read}`
+        : path === '/verticals' && url.searchParams.get('ownerTenant') === b.tenant;
+      return fail ? new Response(c.vertical + ' ' + c.tenant, { status: 503 }) : undefined;
+    };
     const res = await req('GET', '/api/workspaces/deployments');
     expect(res.status).toBe(200);
     const groups = await res.json() as { id: string }[];

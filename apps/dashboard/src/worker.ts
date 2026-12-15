@@ -1282,7 +1282,7 @@ async function allWorkspaceDeployments({ c, user }: SessionContext) {
         const dash = await host.getScope(who.principal, id, scope.id);
         await dash.invoke('dashboard/list-apps', { limit: 1 });
         workspace = { id, name: tenant.name, slug: tenant.slug };
-        const deployments = await listDeploymentsFromCp(controlPlaneFor(c.env, id, who.principal), '1', { serialFallback: true });
+        const deployments = await listDeploymentsFromCp(controlPlaneFor(c.env, id, who.principal), '1', { aggregate: true });
         groups[index] = workspaceDeployments.parse({ ...workspace, deployments });
       } catch (error) {
         // Until authorized even a workspace name in an error is a disclosure.

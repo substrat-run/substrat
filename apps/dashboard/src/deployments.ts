@@ -130,7 +130,7 @@ function shape(
 export async function listDeploymentsFromCp(
   cp: TenantNarrowedControlPlane,
   history: string = '1',
-  options: { serialFallback?: boolean } = {},
+  options: { aggregate?: boolean } = {},
 ): Promise<DeploymentRow[]> {
   if (history === '1') {
     const snapshots = await cp.deploymentSnapshots();
@@ -139,24 +139,26 @@ export async function listDeploymentsFromCp(
     }));
   }
   const owned = await cp.listVerticals();
+  // The aggregate must distinguish an empty workspace from a failed read.
+  const onError = options.aggregate ? 'throw' : 'empty';
   const read = async (v: RawVertical): Promise<DeploymentRow> => {
     if (history === 'all') {
-      const [versions, channels] = await Promise.all([cp.listVersions(v.slug), cp.listChannels(v.slug)]);
+      const [versions, channels] = await Promise.all([cp.listVersions(v.slug, onError), cp.listChannels(v.slug, onError)]);
       const row = shape(v, versions, channels);
       const git = row.versions.find(({ origin }) => origin?.source === 'git' && origin.gitRepo);
       return { ...row, versionsTotal: row.versions.length, gitRepo: git?.origin?.gitRepo ?? null };
     }
     const count = Number(history);
     const [page, channels] = await Promise.all([
-      cp.listVersionsPage(v.slug, { limit: Math.min(count, LIST_PAGE_MAX), order: 'desc' }, true),
-      cp.listChannels(v.slug),
+      cp.listVersionsPage(v.slug, { limit: Math.min(count, LIST_PAGE_MAX), order: 'desc' }, true, onError),
+      cp.listChannels(v.slug, onError),
     ]);
     const versions: RawVersion[] = [...page.entries];
     let tail = page;
     while (tail.nextCursor && versions.length < count) {
       tail = await cp.listVersionsPage(v.slug, {
         limit: Math.min(count - versions.length, LIST_PAGE_MAX), cursor: tail.nextCursor, order: 'desc',
-      }, true);
+      }, true, onError);
       versions.push(...tail.entries);
     }
     const last = versions.at(-1);
@@ -177,7 +179,7 @@ export async function listDeploymentsFromCp(
   };
   // Across workspaces the caller already runs several teams at once. An older
   // plane or oversized row must not multiply that fan-out by the app count.
-  if (!options.serialFallback) return Promise.all(owned.map(read));
+  if (!options.aggregate) return Promise.all(owned.map(read));
   const rows: DeploymentRow[] = [];
   for (const app of owned) rows.push(await read(app));
   return rows;
