@@ -130,7 +130,7 @@ export function entryVia(e: Pick<AuditEntry, 'actor' | 'onBehalfOf'>): string | 
 }
 
 /** "assigned role on Acme HR" — the sentence after the actor's bold name. */
-const SCOPE_PERMISSION_ACTIONS = new Set(['assignRole', 'unassignRole', 'grant', 'grantToOrg', 'grantToSystem', 'grantEntityShape', 'mintCapability']);
+const SCOPE_PERMISSION_ACTIONS = new Set(['issueProjectClone', 'assignRole', 'unassignRole', 'grant', 'grantToOrg', 'grantToSystem', 'grantEntityShape', 'mintCapability']);
 const scopePermissionPhase = (e: Pick<AuditEntry, 'action'> & Partial<Pick<AuditEntry, 'after'>>): string | null =>
   SCOPE_PERMISSION_ACTIONS.has(e.action) && e.after && typeof e.after === 'object' && 'phase' in e.after
     ? String(e.after.phase) : null;
@@ -138,6 +138,7 @@ const scopePermissionPhase = (e: Pick<AuditEntry, 'action'> & Partial<Pick<Audit
 export function entrySentence(e: Pick<AuditEntry, 'action' | 'scopeId'> & Partial<Pick<AuditEntry, 'after'>>, appName: (scopeId: string) => string | null): string {
   const app = e.scopeId ? appName(e.scopeId) : null;
   const phase = scopePermissionPhase(e);
+  if (e.action === 'issueProjectClone' && phase === 'intent') return 'requested read access to clone the source';
   const prefix = phase === 'intent' ? 'requested: ' : phase === 'unknown' ? 'outcome unknown: ' : phase === 'refused' ? 'refused: ' : phase === 'failed' ? 'failed: ' : '';
   const joint = WRITTEN_SENTENCES.get(e.action)?.app ?? 'on';
   return `${prefix}${actionWords(e.action)}${app ? ` ${joint} ${app}` : ''}`;

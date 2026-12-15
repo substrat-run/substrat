@@ -82,6 +82,7 @@ describe('audit activity derivations (#1825)', () => {
       onBehalfOf: { tenantId: 't', principal },
     });
     const personName = (id: string) => id === principal ? 'ann@acme.com' : null;
+    expect(entrySentence({ ...grant, after: { phase: 'intent' } }, appName)).toBe('requested read access to clone the source');
     expect(entryActorOf(grant, personName)).toMatchObject({ kind: 'person', name: 'ann@acme.com' });
     expect(filterEntries([grant], { kind: 'person', text: 'ann@', appName, personName })).toEqual([grant]);
   });

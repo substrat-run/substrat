@@ -220,6 +220,8 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
             fetch: async (builder: Request) => {
               expect(builder.headers.get('x-substrat-tenant')).toBe(tenant);
               expect(new URL(builder.url).searchParams.get('slug')).toBe('acme/hr');
+              if (builder.method === 'GET') return Response.json({ status: { state: 'artifacts', projectId: 'one', branch: 'main' } });
+              expect(new URL(builder.url).searchParams.get('projectId')).toBe('one');
               const result = await cloneRepository({
                 get: async (name: string) => {
                   expect(name).toBe('project');
@@ -263,13 +265,38 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
       expect((await clone('member')).ok).toBe(false);
       expect(issue).toHaveBeenCalledTimes(1);
       const audit = await host.admin.auditLog(staff, { tenantId: tenant });
-      expect(audit.filter((r) => r.action === 'issueProjectClone')).toMatchObject([
+      const grants = audit.filter((r) => r.action === 'issueProjectClone');
+      const operationId = (grants[0]!.after as { operationId: string }).operationId;
+      expect(operationId).toBeTruthy();
+      expect(grants).toMatchObject([
+        { after: { phase: 'intent', operationId, projectId: 'one', principal: member } },
         {
           at: expect.any(String), actor: staff, onBehalfOf: { tenantId: tenant, principal: member },
-          after: { principal: member, slug: 'acme/hr', projectId: 'one' },
+          after: { phase: 'applied', operationId, principal: member, slug: 'acme/hr', projectId: 'one' },
         },
       ]);
       expect(JSON.stringify(audit)).not.toContain(credential);
+    });
+
+    it.each(['intent', 'applied'])('withholds credentials when the %s audit write fails', async (failure) => {
+      const original = host.admin.attributed!.bind(host.admin);
+      const spy = vi.spyOn(host.admin, 'attributed').mockImplementation((who) => {
+        const view = original(who);
+        const write = view.recordProjectClone!.bind(view);
+        view.recordProjectClone = async (actor, entry) => {
+          if (entry.phase === failure) throw new Error(credential);
+          await write(actor, entry);
+        };
+        return view;
+      });
+      try {
+        const response = await clone('member');
+        expect(response.status).toBe(503);
+        expect(await response.text()).not.toContain(credential);
+        expect(issue).toHaveBeenCalledTimes(failure === 'intent' ? 0 : 1);
+        const rows = (await host.admin.auditLog(staff, { tenantId: tenant })).filter((r) => r.action === 'issueProjectClone');
+        expect(rows).toMatchObject(failure === 'intent' ? [] : [{ after: { phase: 'intent', projectId: 'one', operationId: expect.any(String) } }]);
+      } finally { spy.mockRestore(); }
     });
 
     it('never relays or logs provider diagnostics', async () => {

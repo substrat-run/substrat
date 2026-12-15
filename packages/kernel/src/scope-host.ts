@@ -5697,6 +5697,7 @@ export interface HostAdmin {
   /** Hosted source read issued to one dashboard principal. Never accept repository credentials here. */
   recordProjectClone?(actor: PlatformActorId, entry: {
     tenantId: TenantId; principal: string; slug: string; projectId: string;
+    operationId: string; phase: 'intent' | 'applied';
   }): Promise<void>;
 
   /**

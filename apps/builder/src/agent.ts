@@ -442,6 +442,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (!slug) return refuse(400, 'slug is required');
 			const project = (await this.#registry()).projects.find((p) => p.slug === slug);
 			if (req.method === 'POST') {
+				if (!project || project.id !== url.searchParams.get('projectId')) return refuse(409, 'Project changed. Try again.');
 				try {
 					return await cloneRepository(this.env.ARTIFACTS, project);
 				} catch {
