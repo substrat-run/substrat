@@ -5,9 +5,11 @@ import { createRequire } from 'node:module';
 import { join, basename, delimiter, dirname, extname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash, webcrypto } from 'node:crypto';
+import { scanOutboundHosts } from './outbound-scan.js';
 import { build } from 'esbuild';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import {
+  bareSlug, declarableEntitlementKey,
   migrationDigestOf,
   DECLARED_OUTPUT_FIELDS_MAX,
   ASSET_PART_PREFIX,
@@ -528,7 +530,39 @@ export async function importBundledAsData<T>(dir: string, stem: string, contents
   }
 }
 
-export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurface> {
+// A source upload must not execute the project's code. Follow local imports from the
+// permissions entry for literal manifest keys. During --check the loaded registrations
+// decide which keys count, including computed ones, with the entry as a fallback location.
+export function warnEntitlementKeys(dir: string, slug: string, registrations?: PermissionsInput['modules']): void {
+  const { permissions, provisions } = readVerticalMeta(dir);
+  if (!slug || typeof permissions !== 'string') return;
+  const locations = new Map<string, string>();
+  scanOutboundHosts(dir, permissions, (node, file) => {
+    if (node.type !== 'ObjectExpression' || file.startsWith('../')) return;
+    const fields = new Map<string, { type: string; value?: string }>();
+    for (const prop of node.properties as { type: string; key?: { name?: string; value?: string }; value: { type: string } }[]) {
+      if (prop.type === 'ObjectProperty') fields.set(prop.key?.name ?? prop.key?.value ?? '', prop.value);
+    }
+    const key = fields.get('entitlementKey');
+    if (fields.has('id') && (fields.has('permissions') || fields.has('kernelContract')) && key?.type === 'StringLiteral' && key.value) {
+      locations.set(key.value, file);
+    }
+  });
+  // Only the server knows which other app slugs a provisioner's plan SKUs collide with.
+  const others = provisions?.length ? [] : undefined;
+  const keys = registrations?.map(({ manifest }) => manifest.entitlementKey) ?? locations.keys();
+  for (const key of new Set(keys)) {
+    if (key && !declarableEntitlementKey(slug, key, others)) {
+      const expected = bareSlug(slug);
+      const remedy = declarableEntitlementKey(slug, expected)
+        ? `expected '${expected}'`
+        : `'${expected}' is reserved by the platform. Choose an unreserved app slug and matching key`;
+      console.warn(`⚠ ${locations.get(key) ?? permissions}: entitlementKey '${key}' — ${remedy}. An install may refuse every operation gated by '${key}'.`);
+    }
+  }
+}
+
+export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): Promise<DeclaredSurface> {
   const pkgPath = join(dir, 'package.json');
   // Named rather than left as an ENOENT trace: `substrat push --check` (#1205) is run from
   // wherever a CI job happens to stand, and "wrong directory" is the likeliest reason there
@@ -604,6 +638,7 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
         `\`const permissions = definePermissions({ modules, roles, entityGrants })\`.`,
     );
   }
+  if (warnForSlug) warnEntitlementKeys(dir, warnForSlug, mod.permissions.modules);
   let spec: EnvVarSpec[] | undefined;
   if (mod.envSpec !== undefined) {
     if (!Array.isArray(mod.envSpec)) {
@@ -906,7 +941,7 @@ export async function checkPermissionSurface(
   /** The registry the scope stores are judged against; the built-in one when absent (#2813). */
   drivers?: readonly StoreDriverRegistration[],
 ): Promise<PermissionSurface> {
-  const { registry, modules, envSpec: derived, schedules, replay, declaresAttachments } = await deriveDeclaredSurface(dir);
+  const { registry, modules, envSpec: derived, schedules, replay, declaresAttachments } = await deriveDeclaredSurface(dir, vertical);
   // The data-loss replay (#2321) a push makes, so `--check` is still the whole local gate. Its
   // narration goes where the caller's other notes go (stderr under `--json`).
   await checkMigrationDataLoss(replay, { require: dataLoss.require, log: dataLoss.log });
@@ -2273,6 +2308,7 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // says it uploads the facet with its loader.
   assertNoSupervisedBroker(opts.dir);
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
+  warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
   // the workspace root, which is where a member's lockfile lives.
@@ -2864,6 +2900,7 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: 
 
 /** Push defaults read from a vertical's package.json, so `substrat push` needs no flags. */
 export interface VerticalMeta {
+  permissions?: string;
   /** Registry slug: an explicit `substrat.slug`, else the package name with scope + a leading `demo-` stripped. */
   slug: string;
   /**
@@ -2935,7 +2972,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   let pkg: {
     name?: string;
     version?: string;
-    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; offers?: unknown; uses?: unknown; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
+    substrat?: { permissions?: string; slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; offers?: unknown; uses?: unknown; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
   } = {};
   try {
     pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as typeof pkg;
@@ -2948,6 +2985,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   const s = pkg.substrat;
   return {
     slug,
+    ...(s?.permissions ? { permissions: s.permissions } : {}),
     slugExplicit: s?.slug !== undefined,
     name: s?.name ?? title,
     tenant: s?.tenant,

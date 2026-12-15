@@ -326,6 +326,19 @@ describe('peerInvokeHandler (#1706)', () => {
       expect(settles).toEqual([expect.objectContaining({ status, event: ended(type, rest) })]);
     });
 
+    it('journals an accepted process even on the final delivery attempt', async () => {
+      const id = ulid();
+      const client = {
+        verticalInvoke: async (input: Parameters<VerticalClient['verticalInvoke']>[0]) => {
+          input.onProcess?.({ id, job: 'proc/rename', status: 'running', startedAt: '2026-12-12T10:00:00.000Z', endedAt: null });
+          return null;
+        },
+      } as unknown as VerticalClient;
+      const { settles } = await settlesOf({ client }, MAX_PLATFORM_REQUEST_ATTEMPTS - 1);
+      expect(settles).toMatchObject([{ status: 'pending', result: { process: { runId: id } } }]);
+      expect(settles[0]).not.toHaveProperty('event');
+    });
+
     it('a call still being tried announces nothing', async () => {
       const { settles } = await settlesOf({ client: answering(503) });
       expect(settles).toEqual([expect.objectContaining({ status: 'pending' })]);
@@ -518,7 +531,7 @@ describe('peerInvokeHandler (#1706)', () => {
       const { c, invokes, reads } = starting(running, () => status);
       const first = await following(c)(ctx, intent({ payload }));
       const follow = { invoked: 'doc/rename', result: { renamed: true }, process: { runId, scopeId: target } };
-      expect(first).toEqual({ status: 'pending', result: follow });
+      expect(first).toEqual({ status: 'pending', result: follow, acceptedProcess: true });
 
       // Still running: nothing was attempted, so the pass counts no attempt.
       const again = intent({ payload, result: follow, attempts: 1 });
@@ -550,7 +563,8 @@ describe('peerInvokeHandler (#1706)', () => {
       const requestedAt = '2026-12-01T00:00:00.000Z';
       const follow = { invoked: 'doc/rename', result: null, process: { runId, scopeId: target } };
       const request = intent({ payload, result: follow, requestedAt: requestedAt as PlatformRequest['requestedAt'] });
-      const inside = new Date(Date.parse(requestedAt) + PEER_PROCESS_FOLLOW_MAX_MS);
+      // Delayed delivery does not consume any of the target run's lifetime.
+      const inside = new Date(Date.parse(running.startedAt) + PEER_PROCESS_FOLLOW_MAX_MS);
       expect(await following(c, inside)(ctx, request)).toEqual({ status: 'deferred' });
       const past = new Date(inside.getTime() + 1);
       expect(await following(c, past)(ctx, request)).toMatchObject({ status: 'failed', failure: { code: 'precondition_failed' } });

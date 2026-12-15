@@ -197,6 +197,8 @@ export interface PlatformRequestOutcome {
    * this pass. The drain decides that, after the handler has answered.
    */
   gaveUpEvent?: PlatformOutcomeEvent;
+  /** A successful delivery that must persist its follow record even on the last attempt. */
+  acceptedProcess?: true;
   /**
    * WHO refused (#841) — journaled beside `error` so a reader never has to infer it from the
    * message. A handler that does not attribute leaves this undefined and the column stays
@@ -655,7 +657,7 @@ export async function drainScopePlatformRequests(
     // leaves the intent pending: `withheldTransientReference`).
     const withheld = outcome.withheld;
     let journaled = outcome.error ?? null;
-    if (outcome.status === 'pending' && attempts + 1 >= maxAttempts) {
+    if (outcome.status === 'pending' && !outcome.acceptedProcess && attempts + 1 >= maxAttempts) {
       const gaveUp = `gave up after ${attempts + 1} drain attempts`;
       outcome = {
         status: 'failed',
@@ -1332,7 +1334,6 @@ function settleFollowedProcess(
   follow: { invoked: string; result: unknown; process: { runId: string; scopeId: ScopeId } },
   run: ProcessRunStatus | null,
   deliveryPath: PlatformRequestContext['deliveryPath'],
-  requestedAt: string,
   now: Date,
 ): PlatformRequestOutcome {
   const call = `the call to '${payload.vertical}' (operation '${payload.operation}')`;
@@ -1340,7 +1341,7 @@ function settleFollowedProcess(
     return peerRefused('not_found', `${call} started process run ${follow.process.runId}, which its deployment no longer reports as this app's`);
   }
   if (run.status === 'running') {
-    if (now.getTime() - Date.parse(requestedAt) > PEER_PROCESS_FOLLOW_MAX_MS) {
+    if (now.getTime() - Date.parse(run.startedAt) > PEER_PROCESS_FOLLOW_MAX_MS) {
       return peerRefused('precondition_failed', `${call} started process run ${run.id}, which has not ended within the longest a process may hold`);
     }
     // The target answered accepted, and still does: nothing was attempted, so no attempt is counted.
@@ -1489,7 +1490,7 @@ function peerInvokeDelivery(
       } catch (e) {
         return withheldThrow(e, `the process the call to '${payload.vertical}' started could not be read at its deployment`);
       }
-      return settleFollowedProcess(payload, follow.data, run, ctx.deliveryPath, request.requestedAt, deps.now?.() ?? new Date());
+      return settleFollowedProcess(payload, follow.data, run, ctx.deliveryPath, deps.now?.() ?? new Date());
     }
     // Revalidate on every delivery, including direct kicks and intents queued before suspension.
     let caller: Scope | undefined;
@@ -1644,8 +1645,8 @@ function peerInvokeDelivery(
       const follow = { invoked: payload.operation, result: result ?? null, process: { runId: started.id, scopeId: resolution.instance.scopeId } };
       // Still running: the target answered accepted. The intent stays pending with the run journaled,
       // so every later pass follows it (above) instead of calling again.
-      if (started.status === 'running') return { status: 'pending', result: follow };
-      return settleFollowedProcess(payload, follow, started, ctx.deliveryPath, request.requestedAt, deps.now?.() ?? new Date());
+      if (started.status === 'running') return { status: 'pending', result: follow, acceptedProcess: true };
+      return settleFollowedProcess(payload, follow, started, ctx.deliveryPath, deps.now?.() ?? new Date());
     }
     // #3473: the drain's own trigger while the app runs broker-live, as a sweep-runs landing records it.
     return {

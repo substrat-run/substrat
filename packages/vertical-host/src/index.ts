@@ -3339,6 +3339,9 @@ export function mountPlatformSurface<Env extends object>(
         // K-77 step 3: the call started a process here, so the answer names the run as the calling
         // app reads it. A run still going is this app answering accepted; the platform follows it.
         const run = processes[0];
+        if (processes.some((other) => other.runId !== run?.runId)) {
+          throw substratError('conflict', 'a queued peer call reported more than one process');
+        }
         if (run !== undefined) {
           if (!host.verticalRunStatusLocal) {
             throw substratError('unavailable', 'this deployment started a process it cannot report on — redeploy it');

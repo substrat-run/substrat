@@ -461,6 +461,20 @@ export function processContractSuite(
     const startAsApp = async (s: ScopeId, queued: boolean) =>
       (await host.getVerticalScope(app, t, s)).invoke('proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' }, queued ? { queued: true } : undefined) as Promise<JobStarted>;
 
+    it('rolls back distinct queued starts but permits joining the same run', async () => {
+      const s = await newScope();
+      const stub = await host.getVerticalScope(app, t, s);
+      const heard: string[] = [];
+      const startTwice = (secondInstance: string) => stub.invoke('proc/start', {
+        job: 'proc-unheld', instance: 'i1', secondInstance, holdless: true, docId: 'd1', title: 'B',
+      }, { queued: true, onProcessStarted: (run) => heard.push(run.runId) });
+      expect(await refusal(() => startTwice('i2'))).toMatchObject({ code: 'conflict', reason: 'multiple_queued_processes' });
+      expect(await host.jobRuns(t, s)).toEqual([]);
+      expect(heard).toEqual([]);
+      const answer = await startTwice('i1') as JobStarted;
+      expect([...new Set(heard)]).toEqual([answer.runId]);
+    });
+
     it('is started by another app only on a queued call, runs each step as that app, and stops at the next step once its grant is revoked', async () => {
       const s = await newScope();
       expect(await refusal(() => startAsApp(s, false))).toEqual({ code: 'forbidden', reason: 'process_start_not_queued' });
