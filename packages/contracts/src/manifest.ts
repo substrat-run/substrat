@@ -985,7 +985,7 @@ export const moduleManifest = z.object({
     }
   }
   // D-89: one entry per (contract, member), the contract spelled canonically, as an offer's is.
-  const used = new Set<string>();
+  const usedEvents = new Set<string>();
   for (const [i, u] of (m.events.uses ?? []).entries()) {
     if (parseContractName(u.use)?.canonical !== u.use) {
       ctx.addIssue({
@@ -995,14 +995,14 @@ export const moduleManifest = z.object({
       });
     }
     const key = `${u.use}\u0000${u.event}`;
-    if (used.has(key)) {
+    if (usedEvents.has(key)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['events', 'uses', i],
         message: `module '${m.id}' takes '${u.event}' through ${u.use} twice — one entry per contract and member`,
       });
     }
-    used.add(key);
+    usedEvents.add(key);
   }
   const exported = new Set<string>();
   for (const [i, e] of (m.events.exports ?? []).entries()) {
