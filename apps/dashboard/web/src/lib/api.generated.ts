@@ -231,6 +231,7 @@ export interface DeploymentRow {
   listed: boolean;
   versions: DeploymentVersion[];
   channels: ({ channel: string; versionId: string; servingVersionId?: string | null })[];
+  repository: { state: string; kind: string; projectId?: string; branch?: string; owner?: string; repo?: string; directory?: string };
   versionsTotal: number;
   gitRepo: string | null;
 }
@@ -1095,6 +1096,13 @@ export interface DashboardClient {
   getPromotionReview(input: { slug: string; versionId: string }): Promise<PromotionReviewRow>;
 
   /**
+   * This team's id, name and the slug its dashboard pages are addressed by
+   *
+   * `GET /about` — `dashboard/get-team`
+   */
+  getTeam(input: Record<string, never>): Promise<{ id: string; name: string; slug: string }>;
+
+  /**
    * One trace through every hop it has in this team's apps: the request, each app's operation, the calls between apps, the calls each made, the events they emitted and the broker's deliveries, in order, with no payload. `at` is the request's time, which the trace is read around. Each source says whether it was read, and a hop not received yet is listed as awaited
    *
    * `GET /traces/{traceId}` — `dashboard/get-trace`
@@ -1935,6 +1943,8 @@ export const reads = {
   getProcessNote: read("dashboard/get-process-note", "getProcessNote"),
   /** What promoting a version to prod would change in the permission surface and the SQL, read before the acknowledgement is given */
   getPromotionReview: read("dashboard/get-promotion-review", "getPromotionReview"),
+  /** This team's id, name and the slug its dashboard pages are addressed by */
+  getTeam: read("dashboard/get-team", "getTeam"),
   /** One trace through every hop it has in this team's apps: the request, each app's operation, the calls between apps, the calls each made, the events they emitted and the broker's deliveries, in order, with no payload. `at` is the request's time, which the trace is read around. Each source says whether it was read, and a hop not received yet is listed as awaited */
   getTrace: read("dashboard/get-trace", "getTrace"),
   /** One PR of a linked repo and its preview: what the Build preview page shows */
@@ -2276,6 +2286,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/processes/note`, "GET", undefined, omit(input, ["scopeId"])),
     getPromotionReview: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/promote-review`, "GET", undefined, omit(input, ["slug"])),
+    getTeam: (input: Args) =>
+      send("/about", "GET", undefined, input),
     getTrace: (input: Args) =>
       send(`/traces/${encodeURIComponent(String(input.traceId))}`, "GET", undefined, omit(input, ["traceId"])),
     githubPreviewRequest: (input: Args) =>
