@@ -1,4 +1,4 @@
-import { credentialInsert, regionCredential } from './region-credentials.js';
+import { credentialInsert, publicDeployment, regionCredential, type Envelope } from './region-credentials.js';
 import { pollRegion } from './region-health.js';
 import { deployRegion } from './region-deploy.js';
 import { Hono } from 'hono';
@@ -9,22 +9,28 @@ import {
 import { refuse, refuseStatus } from './problem.js';
 
 type Region = FleetRegistry['regions'][number];
+type RegistryRow = Omit<Region, 'nodes' | 'deployment' | 'encrypted'> &
+  (Envelope | { key_version: null; wrapped_key: null; ciphertext: null });
 type Placement = FleetRegistry['placements'][number];
 
-async function registry(db: D1Database): Promise<FleetRegistry> {
+async function registry(db: D1Database, bindings: object): Promise<FleetRegistry> {
   const [regions, nodes, placements] = await db.batch([
     db.prepare(`SELECT id, provider, zone, bucket, bucket_region AS bucketRegion, endpoint,
       base_domain AS baseDomain, status, bucket_key_ref AS bucketKeyRef, platform_secret_ref AS platformSecretRef,
-      EXISTS (SELECT 1 FROM fleet_region_credentials WHERE region_id = fleet_regions.id) AS encrypted
-      FROM fleet_regions ORDER BY id`),
+      key_version, wrapped_key, ciphertext
+      FROM fleet_regions LEFT JOIN fleet_region_credentials ON region_id = fleet_regions.id ORDER BY id`),
     db.prepare('SELECT region_id AS regionId, node_id AS nodeId FROM fleet_region_nodes ORDER BY node_id'),
     db.prepare(`SELECT tenant_id AS tenantId, vertical_slug AS vertical, region_id AS regionId
       FROM fleet_app_placements JOIN fleet_tenant_regions USING (tenant_id) ORDER BY tenant_id, vertical_slug`),
-  ]) as [D1Result<Omit<Region, 'nodes'>>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement>];
+  ]) as [D1Result<RegistryRow>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement>];
   return {
-    regions: regions.results.map(({ encrypted, ...r }) => ({
-      ...(encrypted ? { encrypted: true } : {}),
-      ...r, nodes: nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId),
+    regions: await Promise.all(regions.results.map(async ({ key_version, wrapped_key, ciphertext, ...r }) => {
+      const envelope = key_version === null ? null : { key_version, wrapped_key, ciphertext };
+      return {
+        ...r, ...(envelope ? { encrypted: true } : {}),
+        deployment: await publicDeployment(bindings, r, envelope),
+        nodes: nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId),
+      };
     })),
     placements: placements.results,
   };
@@ -52,7 +58,10 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
     return next();
   });
 
-  routes.get('/', async c => c.json(await registry(c.var.db)));
+  routes.get('/', async c => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await registry(c.var.db, bindings));
+  });
 
   routes.post('/', async c => {
     const input = fleetRegionSubmission.safeParse(await c.req.json().catch(() => null));
@@ -77,7 +86,7 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
       if (String(error).includes('UNIQUE constraint failed')) return refuse('conflict', 'Region, domain or bucket already registered.');
       throw error;
     }
-    return c.json(await registry(db), 201);
+    return c.json(await registry(db, bindings), 201);
   });
 
   routes.get('/:id/health', async c => {
@@ -90,7 +99,8 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
   });
 
   routes.post('/:id/deploy', async c => {
-    const region = (await registry(c.var.db)).regions.find(r => r.id === c.req.param('id'));
+    const region = await c.var.db.prepare(`SELECT id, bucket, bucket_region AS bucketRegion, endpoint, bucket_key_ref AS bucketKeyRef
+      FROM fleet_regions WHERE id = ?`).bind(c.req.param('id')).first<Pick<Region, 'id' | 'bucket' | 'bucketRegion' | 'endpoint' | 'bucketKeyRef'>>();
     if (!region) return refuse('not_found', 'Unknown fleet region.');
     const key = await regionCredential(c.var.db, bindings, region.id, 'bucket', region.bucketKeyRef).catch(() => undefined);
     const response = await deployRegion(region, {
@@ -122,7 +132,7 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
         ON CONFLICT (tenant_id, vertical_slug) DO NOTHING`).bind(vertical, actor, tenantId, regionId),
     ]);
     if (!placed!.meta.changes) return refuse('conflict', 'Check the registered region and existing tenant and app placements.');
-    return c.json(await registry(db), 201);
+    return c.json(await registry(db, bindings), 201);
   });
   return routes;
 }
