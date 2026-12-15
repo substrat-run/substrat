@@ -89,7 +89,9 @@ is the foundation; 2 and 3 can proceed in parallel once it lands; 4 is the join.
 - **Slice 1 — done.** `@substrat-run/control-plane-api` is published; `apps/control-plane`
   is the deployable worker over `ControlPlaneDO`.
 - **Slice 2 — done.** `examples/external-vertical` builds a vertical from published
-  packages (disconnected from the workspace), verified as a clean external install.
+  packages (disconnected from the workspace), verified as a clean external install. Since
+  removed: the post-release scaffold check installs a fresh `npm create substrat` from the
+  registry and runs `substrat push --check` on it.
 - **Slice 4 seam — built and prototyped locally.** `ControlPlaneClient` (the vertical side
   of the connect seam) and the demo's connected mode land the registration + remote-gating
   semantics; see the note under Slice 4.

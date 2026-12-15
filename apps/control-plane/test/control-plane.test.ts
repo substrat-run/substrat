@@ -5,6 +5,7 @@ import { DEV_ACTOR_HEADER } from '@substrat-run/control-plane-api';
 import { PLATFORM_IDENTITY_PROVIDER, connectionId, platformActorId, principalId, scopeId as scopeIdSchema, tenantId, type Scope } from '@substrat-run/contracts';
 import { previewScopeSlug, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
+import { resolveWhoami } from '../src/builder-auth.js';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
 import worker, { delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
@@ -285,6 +286,64 @@ describe('builder auth — live self-serve path', () => {
     const body = (await res.json()) as { user: { id: string } | null; tenants: { slug: string }[] };
     expect(body.user?.id).toBe(userId);
     expect(body.tenants.map((t) => t.slug)).toContain('acme-co');
+  });
+
+  const whoamiRequest = (token: string, query = '?identityOnly=1') =>
+    new Request(`https://cp.test/api/auth/whoami${query}`, { headers: { authorization: `Bearer ${token}` } });
+
+  it('only skips the directory on an explicit identity-only lookup', async () => {
+    const token = await sessionFor(userId, email);
+    const res = await SELF.fetch(whoamiRequest(token));
+    expect(await res.json()).toEqual({ user: { id: userId, email } });
+
+    // Count actual directory RPCs (including access records) on each uncached lookup.
+    let calls = 0;
+    const directory = env.CONTROL_PLANE;
+    const host = new CloudflareScopeHost({
+      scope: env.SCOPE,
+      controlPlane: {
+        idFromName: (name: string) => directory.idFromName(name),
+        get: (id: DurableObjectId) => new Proxy(directory.get(id), {
+          get(stub, key) {
+            const method = Reflect.get(stub, key, stub);
+            return (...args: unknown[]) => {
+              calls++;
+              return Reflect.apply(method, stub, args);
+            };
+          },
+        }),
+      } as typeof directory,
+    });
+    try {
+      const full = await resolveWhoami(host, oidcEnv, whoamiRequest(token, ''));
+      expect(full.tenants).toHaveLength(1);
+      expect(calls).toBe(6);
+      calls = 0;
+      expect(await resolveWhoami(host, oidcEnv, whoamiRequest(token))).toEqual({ user: full.user });
+      expect(calls).toBe(0);
+    } finally {
+      await host.close();
+    }
+  });
+
+  it('rejects invalid, expired and key-revoked CLI sessions with or without the opt-in', async () => {
+    // CLI sessions are stateless. Rotating the signing secret revokes outstanding bearers.
+    const previous = { ...oidcEnv, SESSION_SECRET: 'retired-test-secret' };
+    const revoked = await mintSession(previous, { id: userId });
+    const expired = await mintSession(oidcEnv, { id: userId }, 0);
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    try {
+      expect((await resolveWhoami(host, previous, whoamiRequest(revoked))).user?.id).toBe(userId);
+    } finally {
+      await host.close();
+    }
+    for (const token of ['invalid', expired, revoked]) {
+      for (const query of ['', '?identityOnly=1']) {
+        const res = await SELF.fetch(whoamiRequest(token, query));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ user: null, tenants: [] });
+      }
+    }
   });
 
   it('whoami is empty for no session', async () => {
