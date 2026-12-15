@@ -556,6 +556,7 @@ substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer 
 substrat serve --tenant acme-co   # model calls for this workspace instead
 substrat serve --no-models        # leave model access out
 substrat serve --any-outbound     # let the app call a host it does not declare, in this run
+substrat serve --peer ../crm --peer-query-only   # a peer call made as the app reaches only queries
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -627,6 +628,14 @@ part. The call is refused unless your `substrat.calls` names the target (with th
 would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration,
 the contracts it offers and its switch decide what runs, as on the platform. A target you do not
 serve answers as an app not installed in the tenant.
+
+`serve` marks calls as the platform's router does. With `--peer-query-only` (or
+`PEER_CALLS_QUERY_ONLY=on`, the router's own switch), a call your app makes as itself reaches only an
+operation the target declares a query, and anything else is refused before it runs, as it will be
+once the platform turns its switch on (D-90). It is off by default, as it is hosted. A call made for
+a person is never held this way. And an app answering a call made for a person by another app may
+ask that app who the person is, naming the scope the call came from, as a question about a person
+alone (D-96).
 
 **Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
 it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that

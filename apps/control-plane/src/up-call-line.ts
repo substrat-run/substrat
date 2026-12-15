@@ -12,6 +12,10 @@
  *
  * - `admitted`: `credential` (the shared value), `per-deployment` (Q10's own value, with the script
  *   holding it), or `proof` (the egress gateway's caller, no credential: #3374 (d)(2)).
+ * - `proven`: whether the egress gateway proved who called (`relayCallerOf`), whatever let it in. On a
+ *   route the proof alone cannot open, a worker's call arrives `credential` or `per-deployment` and
+ *   `proven`; one made from inside a Durable Object, or off the dispatch, arrives unproven. This is
+ *   what tells, before `RELAY_REQUIRE_CALLER` goes on, which calls it would refuse.
  * - `origin`: `binding` for a request whose URL names no public host (a service binding's
  *   placeholder, as the router's drain kick sends), else `public`. The router's kick is the
  *   platform's own call, not an app's, so a reader leaves `binding` out of an app's count.
@@ -22,9 +26,15 @@
  *   whatever its origin (the egress gateway is an entrypoint too).
  *
  * Counting only: it never decides a call, and a lookup that fails writes the line unattributed.
+ *
+ * The refusal line (`{ substrat: 'relay-refused' }`) is its other half: one for every call the caller
+ * check refuses (`checkRelayCaller`), `unproven` (with `RELAY_REQUIRE_CALLER` on) or `other-scope` (a
+ * proven caller naming a scope it does not serve). It names the app the gateway proved, if any, and
+ * the script serving the named scope, which for an unproven refusal is the app the call claimed to
+ * be for: the one to look at when the switch refuses something it should not.
  */
 import { WIRE_UP_CALLS, type WireUpCall } from '@substrat-run/contracts';
-import type { DeploymentScript, DeploymentValues, PlatformCallAdmission } from './relay-caller.js';
+import { relayCallerOf, type DeploymentScript, type DeploymentValues, type PlatformCallAdmission } from './relay-caller.js';
 
 /** The family a route path belongs to, from the table the uploader reads route text with. */
 const FAMILY_OF: ReadonlyMap<string, WireUpCall> = new Map(
@@ -42,10 +52,28 @@ export interface UpCallLine {
   readonly family: WireUpCall | null;
   readonly path: string;
   readonly admitted: 'credential' | 'per-deployment' | 'proof';
+  readonly proven: boolean;
   readonly origin: 'public' | 'binding';
   readonly vertical: string | null;
   readonly deploymentRef: string | null;
 }
+
+/** One refusal of the caller check, as written. */
+export interface RelayRefusedLine {
+  readonly substrat: 'relay-refused';
+  readonly family: WireUpCall | null;
+  readonly path: string;
+  readonly reason: 'unproven' | 'other-scope';
+  readonly origin: 'public' | 'binding';
+  /** The app the gateway proved made the call, or `null` for an unproven one. */
+  readonly caller: string | null;
+  /** The script serving the scope the call named. */
+  readonly vertical: string | null;
+  readonly deploymentRef: string | null;
+}
+
+/** A public origin is a hostname with a dot in it; a service binding's placeholder has none. Only for counting. */
+const originOf = (url: URL): 'public' | 'binding' => (url.hostname.includes('.') ? 'public' : 'binding');
 
 /** How long one isolate keeps a scope's serving script, and how many it keeps. */
 const SERVING_FOR_MS = 60_000;
@@ -75,9 +103,7 @@ export async function upCallLineOf(
 ): Promise<UpCallLine | undefined> {
   if ('refusal' in admission) return undefined;
   const url = new URL(request.url);
-  // A public origin is a hostname with a dot in it; a service binding's placeholder (`control-plane`)
-  // has none. Only for counting: it authorizes nothing.
-  const origin = url.hostname.includes('.') ? 'public' : 'binding';
+  const origin = originOf(url);
   const script =
     admission.admitted === 'per-deployment'
       ? admission.holder
@@ -89,6 +115,7 @@ export async function upCallLineOf(
     family: upCallFamilyOf(url.pathname),
     path: url.pathname,
     admitted: admission.admitted,
+    proven: admission.admitted === 'proof' || relayCallerOf(request) !== undefined,
     origin,
     vertical: script?.vertical ?? (admission.admitted === 'proof' ? admission.caller.vertical : null),
     deploymentRef: script?.deploymentRef ?? null,
@@ -106,6 +133,42 @@ export async function writeUpCallLine(
   try {
     const line = await upCallLineOf(request, admission, named, values);
     if (line) log(JSON.stringify(line));
+  } catch {
+    // An unreadable URL cannot reach a route; nothing to count.
+  }
+}
+
+/** The line for a call the caller check refused. Async only for the serving script's read: run it after the answer. */
+export async function relayRefusedLineOf(
+  request: Request,
+  named: { tenantId: string; scopeId: string },
+  values: DeploymentValues,
+  nowMs: number = Date.now(),
+): Promise<RelayRefusedLine> {
+  const url = new URL(request.url);
+  const caller = relayCallerOf(request);
+  const script = await servingScriptOf(values, named, nowMs);
+  return {
+    substrat: 'relay-refused',
+    family: upCallFamilyOf(url.pathname),
+    path: url.pathname,
+    reason: caller ? 'other-scope' : 'unproven',
+    origin: originOf(url),
+    caller: caller?.vertical ?? null,
+    vertical: script?.vertical ?? null,
+    deploymentRef: script?.deploymentRef ?? null,
+  };
+}
+
+/** Write the line for a refused call, never throwing: counting must not fail what it counts. */
+export async function writeRelayRefusedLine(
+  request: Request,
+  named: { tenantId: string; scopeId: string },
+  values: DeploymentValues,
+  log: (line: string) => void = console.log,
+): Promise<void> {
+  try {
+    log(JSON.stringify(await relayRefusedLineOf(request, named, values)));
   } catch {
     // An unreadable URL cannot reach a route; nothing to count.
   }

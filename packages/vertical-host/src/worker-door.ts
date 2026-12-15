@@ -269,8 +269,9 @@ export interface WorkerDoorDeps<E extends object> {
    * The caller is an app one of them names on the `peer` channel, which the modules' `peers` admit
    * and `substrat.calls` names (its client id is asked of it). The person is who this app's own
    * directory says the login is: a login bound to nobody here is refused, never let in, and claims
-   * no seat. The call reads within the declared keys and never writes, since the door is not told
-   * whether one owner runs both apps. Omit it and every such call is refused. Not with `people`.
+   * no seat. The call reads within the declared keys, and writes within them only when the router
+   * says the registry holds both apps under one owner (D-96). Omit it and every such call is
+   * refused. Not with `people`.
    */
   delegations?: DoorPeople['delegations'];
   /**
@@ -1196,10 +1197,12 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * A peer call made for a person of an app that owns its people (D-96): admitted from an app its
    * `delegations` name, with a token the issuer minted for THIS app whose actor is that app's own
    * client, for a login this directory already binds. The read of the binding claims no seat, and
-   * nothing is admitted or written. Read-only whatever the keys, as {@link WorkerDoorDeps.delegations} says.
+   * nothing is admitted or written. Read-only whatever the keys, as {@link WorkerDoorDeps.delegations}
+   * says, unless the router says one owner holds the caller's app and this one (`facts.oneOwner`):
+   * then the call may write, within the same keys (D-96).
    */
   const delegatedToOwner = (delegations: DoorPeople['delegations']): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
-    async (env, node, caller, token) => {
+    async (env, node, caller, token, facts) => {
       // The entry's own spelling, for a caller pushed pinned to the tenant, as above.
       const actor = delegations.find((d) => d.actor !== undefined && samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
       const ceiling = actor === undefined ? null : peerDelegationCeiling(delegations, actor);
@@ -1228,7 +1231,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         scope: ceiling === null ? [] : delegated.filter((k) => ceiling.has(k)),
         ...(bound.length > 0 ? { bound } : {}),
         actor: subject.delegation.actor,
-        readOnly: true,
+        ...(facts?.oneOwner === true ? {} : { readOnly: true as const }),
       };
     };
 

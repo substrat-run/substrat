@@ -8,8 +8,10 @@
   "substrat": {
     "slug": "edge-ask",
     "permissions": "src/provision.ts",
-    "calls": [
-      "edge-answer"
+    "dependencies": [
+      {
+        "app": "edge-answer"
+      }
     ],
     "entry": {
       "out": "src/worker.generated.ts",

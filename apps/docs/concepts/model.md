@@ -404,8 +404,13 @@ hands the position to `readScopeHistory` as `cursor`. If [retention](/concepts/e
 removed an event after it by then, the read refuses with `cursor_restart`, and the reader starts
 over from the list's first page.
 
+Every page of such a list also carries `rowSequences`, by index beside `entries`: each row's
+entity's newest number in its own stream, `0` for one no event has named. A copy keeps it beside
+the row, so the first event it takes about the row says whether one was lost after the read.
+
 A handler that composes its own page, or filters it with `pageVisible`, takes the position from
-the kernel, **before** it reads any row: `const position = streamPosition(ctx, input)`. It is
+the kernel, **before** it reads any row: `const position = streamPosition(ctx, input)`, and the
+numbers over the rows it read: `rowSequencesOf(ctx, 'customer', page.entries.map((r) => r.id))`. Both are
 part of the operation's answer, so another app's call and an MCP tool receive it. The HTTP
 route does not carry it, since its body is the entries alone. It says when anything last happened
 in the scope, also to a caller who may see few of its rows, so declare it where a copy needs it
@@ -475,7 +480,10 @@ Every one of these is a compile error, not a lint:
 - **a field-bag update declares `concurrency`** — an input with one required field naming
   the row and every other field optional over that entity's own columns is the shape that
   loses updates, and one with no `concurrency` is refused at module load, the same way a
-  bare-array list output is
+  bare-array list output is. "Naming the row" means the entity's id (`id`, `<entity>Id`, or the
+  `idFrom` of a permission narrowed to it) or its natural key. A create has the same shape and
+  is not refused: a `derive: 'create'`, or an input carrying neither, adds a row whose id the
+  platform mints, so there is no earlier version to overwrite
 - **an entity-narrowed check takes its id once**: an operation whose `permission` is
   `{ entity, idFrom }` may not take a second input field that spells the same id, so
   `{ dealId, deal_id }` beside `idFrom: 'dealId'` is refused at module load, and so is `dealId`

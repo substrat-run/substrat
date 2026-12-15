@@ -393,8 +393,8 @@ describe('an app that owns its people takes a call made for one of them (D-96)',
     const directory = { ...directoryOf(), boundPrincipal: vi.fn(async () => bound) };
     const host = hostOf();
     const door = workerDoor<object>({ directory: () => directory as never, nodeFor: () => node, hostFor: () => host as never, envSpec: [], delegations });
-    return { door, directory, host, call: (vertical: string, token = GOOD, tenantSlug?: string) =>
-      door.platform.delegatedPeer!({}, node, { vertical, scope: scopeId.parse(ulid()), ...(tenantSlug ? { tenantSlug } : {}) }, token) };
+    return { door, directory, host, call: (vertical: string, token = GOOD, tenantSlug?: string, facts?: { oneOwner?: true }) =>
+      door.platform.delegatedPeer!({}, node, { vertical, scope: scopeId.parse(ulid()), ...(tenantSlug ? { tenantSlug } : {}) }, token, facts) };
   };
   beforeEach(() => {
     identity = { mode: 'oidc', issuer: ISSUER, clientId: 'owner-client' };
@@ -410,6 +410,12 @@ describe('an app that owns its people takes a call made for one of them (D-96)',
     expect(host.assignScopeRole).not.toHaveBeenCalled();
     expect(net.peer.map((p) => p['operation'])).toEqual([PEER_CLIENT_OPERATION]);
     expect(await ownerApp(ada, [{ actor: 'todo', permissions: ['notes:write'], channels: ['peer'] }]).call('todo')).toMatchObject({ scope: [] });
+  });
+
+  it('lets the call write, within the same keys, when the router says one owner holds both apps (D-96)', async () => {
+    const { call } = ownerApp();
+    expect(await call('todo', GOOD, undefined, { oneOwner: true })).toEqual({ admitted: true, principal: ada, scope: ['notes:read'], actor: 'todo-client' });
+    expect(await call('stranger', GOOD, undefined, { oneOwner: true })).toEqual({ admitted: false, reason: 'not-delegated' });
   });
 
   it.each([

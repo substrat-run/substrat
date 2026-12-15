@@ -51,16 +51,14 @@ export function teamRoute(teamId: string, path: string): string {
 
 export type Fetch = typeof globalThis.fetch;
 
-/** Read one team route. Throws the dashboard's refusal, read as every other command reads one. */
+// The account read has one fixed path. Arbitrary paths always stay under a team.
 export async function readDashboard(opts: {
   dashboardUrl: string;
   /** The browser login, as `substrat login` stored it. */
   bearerToken: string;
-  teamId: string;
-  path: string;
   fetch?: Fetch;
-}): Promise<unknown> {
-  const route = teamRoute(opts.teamId, opts.path);
+} & ({ teamId: string; path: string } | { allWorkspaces: true })): Promise<unknown> {
+  const route = 'allWorkspaces' in opts ? '/api/workspaces/deployments' : teamRoute(opts.teamId, opts.path);
   const dashboard = new ControlPlaneTransport({
     baseUrl: opts.dashboardUrl.replace(/\/+$/, ''),
     actor: null,
