@@ -2040,6 +2040,16 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'DELETE', path: '/apps/{scopeId}/hostnames/{hostname}' },
   },
 
+  // -- the team itself (#4599) ------------------------------------------------
+  // Any member may read it, as `/api/me` shows every member their teams: the CLI's sign-in
+  // reads it to print the segment the team's pages are addressed by (`/<slug>/apps/…`).
+  'dashboard/get-team': {
+    summary: "This team's id, name and the slug its dashboard pages are addressed by",
+    input: z.object({}),
+    output: z.object({ id: z.string(), name: z.string(), slug: z.string() }),
+    http: { method: 'GET', path: '/about' },
+  },
+
   // -- members & invites (#2170) ----------------------------------------------
   // Each invokes the dashboard-scope operation the cookie route invoked, as the caller, so the
   // checks are that operation's: the roster read is `dashboard:read`; inviting, re-sending,

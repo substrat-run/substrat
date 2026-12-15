@@ -254,6 +254,11 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     }
   });
 
+  it("answers the path team's dashboard slug to a member, and a team they are not in as 404 (#4599)", async () => {
+    expect(await (await get(`/api/teams/${second}/about`, tenant)).json()).toEqual({ id: second, name: 'second', slug: 'second' });
+    expect((await get(`/api/teams/${stranger}/about`, tenant)).status).toBe(404);
+  });
+
   it("the install catalog lists the path team's own verticals, whatever the cookie pins", async () => {
     await host.admin.registerVertical(staff, { slug: 'first/desk', name: 'Desk', source: 'cli', ownerTenant: tenant });
     await host.admin.registerVertical(staff, { slug: 'second/shop', name: 'Shop', source: 'cli', ownerTenant: second });

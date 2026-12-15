@@ -77,8 +77,8 @@ import { containerPassesModule, formatBundledPasses } from './container-passes.j
 import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
+import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
 import { cloneProject, requestClone } from './clone.js';
-import { dashboardUrlFor, readDashboard } from './dashboard.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
 import { isReleaseSha, packedFilesOf, packStoreDriverDir, parseWaitMs, publishStoreDriver, rebuildStoreDriver, rollBackStoreDriver, skippedInstallerMarkersOf, sourceCommitOf, rollOutStoreDriver, storeDriverPackLines, storeDriverRebuildLines, storeDriverStatus, storeDriverStatusLines, uploadStoreDriverRelease } from './store-driver.js';
@@ -204,7 +204,8 @@ Usage:
                                               Node, the project's wrangler, and on Windows
                                               long paths. --fix turns long paths on (Windows
                                               asks you to allow it, once)
-  substrat whoami                             show who you are + your workspaces
+  substrat whoami                             show who you are + your workspaces, each with
+                                              its dashboard address (/<team>/…)
   substrat workspaces                         list your workspaces (alias of whoami)
   substrat version                            print the CLI version (also --version, -v)
   substrat review upload [dir] [--base <ref>] [--slug <s>] [--json]
@@ -2405,15 +2406,25 @@ function cmdDoctor(): void {
 }
 
 async function cmdWhoami(): Promise<void> {
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const { user, tenants } = await fetchWhoami(controlPlaneUrl, header);
+  const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const { user, tenants } = await fetchWhoami(auth.controlPlaneUrl, auth.header);
   if (!user) {
     console.log('not signed in.');
     return;
   }
   console.log(`signed in as ${user.email ?? user.id}`);
   if (tenants.length === 0) console.log('  no workspaces yet.');
-  for (const t of tenants) console.log(`  ${t.name}  [${t.slug}]`);
+  // #4599: each workspace's dashboard address, whose team segment is the dashboard's own and is
+  // read from it with the browser login. A service token, or a plane no dashboard pairs with, prints none.
+  const bearerToken = auth.kind === 'session' ? environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken : undefined;
+  const dashboardUrl = optionValue('dashboard') ?? process.env.SUBSTRAT_DASHBOARD_URL ?? dashboardUrlFor(auth.controlPlaneUrl);
+  const teams = bearerToken && dashboardUrl && tenants.length > 0
+    ? await dashboardTeams({ dashboardUrl, bearerToken, teamIds: tenants.map((t) => t.id) })
+    : new Map<string, string | null>();
+  for (const t of tenants) {
+    const page = teams.get(t.id);
+    console.log(`  ${t.name}  [${t.slug}]${page ? `  ${page}` : ''}`);
+  }
 }
 
 async function cmdReview(): Promise<void> {

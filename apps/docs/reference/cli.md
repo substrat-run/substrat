@@ -667,12 +667,16 @@ the copy before you commit it.
 ```bash
 substrat whoami
 # signed in as you@acme.com
-#   acme-co   (Acme Co)
-#   side-org  (Side Org)
+#   Acme Co  [acme-co]  https://app.substrat.net/acme-co-x1y2z3
+#   Side Org  [side-org]  https://app.substrat.net/side-org-a4b5c6
 ```
 
 Prints the signed-in identity and every workspace you can build for — useful before a push if
-you're unsure which workspace a project will act as.
+you're unsure which workspace a project will act as. Each workspace's slug is in brackets,
+followed by its dashboard address. The dashboard addresses a team by a slug of its own, so the
+address is read from the dashboard with your browser login: with a service token, or a control
+plane no dashboard pairs with (`--dashboard <url>` or `SUBSTRAT_DASHBOARD_URL` names one), none
+is printed. The [dashboard's addresses](/platform/dashboard#addresses) continue under it.
 
 ### `push`
 
