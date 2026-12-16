@@ -39,7 +39,7 @@ export interface OutsideConnectorDispatchDeps {
 export const outsideConnectorDeliveryKey = (tenantId: string, scopeId: string, requestId: string): string => `${tenantId}/${scopeId}/${requestId}`;
 
 export function outsideConnectorDispatchHandler(provider: string, deps: OutsideConnectorDispatchDeps): PlatformRequestHandler {
-  return async (ctx, request) => {
+  const deliver: PlatformRequestHandler = async (ctx, request) => {
     const payload = connectorDispatchPayload.parse(request.payload);
     if (payload.event.tenantId !== ctx.tenantId || payload.event.scopeId !== ctx.scopeId) {
       return {
@@ -56,63 +56,70 @@ export function outsideConnectorDispatchHandler(provider: string, deps: OutsideC
       };
     }
     const admin = deps.host.admin;
+    const live = await admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null });
+    // Thrown: the drain retries, as it does a first-party delivery whose connection is not made yet.
+    if (live.length === 0) throw new Error(`tenant ${ctx.tenantId} has no live ${provider} connection for ${ctx.vertical} yet`);
+    if (live.length > 1) {
+      return {
+        status: 'failed',
+        error: `tenant ${ctx.tenantId} holds ${live.length} live ${provider} connections for ${ctx.vertical}, and a routed event names no account`,
+        failure: { origin: 'platform', code: 'precondition_failed', permission: null },
+      };
+    }
+    const connection = live[0]!;
+    if (!connection.releaseDigest) throw new Error(`connection ${connection.id} of outside connector '${provider}' selects no release yet`);
+    const call: ConnectorScriptCallRequest = {
+      role: 'dispatch',
+      provider,
+      connection: {
+        id: connection.id,
+        tenantId: ctx.tenantId,
+        vertical: ctx.vertical,
+        provider,
+        externalAccountRef: connection.externalAccountRef ?? null,
+        expiresAt: connection.expiresAt ?? null,
+        secret: {},
+      },
+      scopeId: ctx.scopeId,
+      binding: null,
+      event: payload.event,
+      state: [],
+    } as ConnectorScriptCallRequest;
+    const answer = await callOutsideConnector({
+      admin,
+      actor: deps.actor,
+      bytes: deps.bytes,
+      provider,
+      digest: connection.releaseDigest,
+      call,
+      transport: deps.transport({ tenantId: ctx.tenantId, vertical: ctx.vertical, connectionId: connection.id }),
+      delivery: { key: outsideConnectorDeliveryKey(ctx.tenantId, ctx.scopeId, request.id), tenantId: ctx.tenantId },
+      ...(deps.leaseMs === undefined ? {} : { leaseMs: deps.leaseMs }),
+    });
+    if (!answer.ok) throw new ConnectorCallFailed(answer);
+    if (answer.state.length > 0) {
+      return {
+        status: 'failed',
+        error: `outside connector '${provider}' answered state writes to a dispatch handed no state, which it may not write`,
+        failure: { origin: 'platform', code: 'precondition_failed', permission: null },
+      };
+    }
+    return { status: 'done', result: { eventId: payload.event.id } };
+  };
+
+  // The stamp is settled wherever the outcome is final, so no ending leaves it behind to refuse a revoke:
+  // every answer done or failed (a retry may reach a refusal after an earlier attempt stamped), a
+  // terminal throw, and the drain's last attempt.
+  return async (ctx, request) => {
     const key = outsideConnectorDeliveryKey(ctx.tenantId, ctx.scopeId, request.id);
     const settle = async () => {
-      await admin.settleOutsideConnectorDelivery?.(key);
+      await deps.host.admin.settleOutsideConnectorDelivery?.(key);
     };
     const last = request.attempts + 1 >= (deps.maxAttempts ?? MAX_PLATFORM_REQUEST_ATTEMPTS);
     try {
-      const live = await admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null });
-      // Thrown: the drain retries, as it does a first-party delivery whose connection is not made yet.
-      if (live.length === 0) throw new Error(`tenant ${ctx.tenantId} has no live ${provider} connection for ${ctx.vertical} yet`);
-      if (live.length > 1) {
-        return {
-          status: 'failed',
-          error: `tenant ${ctx.tenantId} holds ${live.length} live ${provider} connections for ${ctx.vertical}, and a routed event names no account`,
-          failure: { origin: 'platform', code: 'precondition_failed', permission: null },
-        };
-      }
-      const connection = live[0]!;
-      if (!connection.releaseDigest) throw new Error(`connection ${connection.id} of outside connector '${provider}' selects no release yet`);
-      const call: ConnectorScriptCallRequest = {
-        role: 'dispatch',
-        provider,
-        connection: {
-          id: connection.id,
-          tenantId: ctx.tenantId,
-          vertical: ctx.vertical,
-          provider,
-          externalAccountRef: connection.externalAccountRef ?? null,
-          expiresAt: connection.expiresAt ?? null,
-          secret: {},
-        },
-        scopeId: ctx.scopeId,
-        binding: null,
-        event: payload.event,
-        state: [],
-      } as ConnectorScriptCallRequest;
-      const answer = await callOutsideConnector({
-        admin,
-        actor: deps.actor,
-        bytes: deps.bytes,
-        provider,
-        digest: connection.releaseDigest,
-        call,
-        transport: deps.transport({ tenantId: ctx.tenantId, vertical: ctx.vertical, connectionId: connection.id }),
-        delivery: { key, tenantId: ctx.tenantId },
-        ...(deps.leaseMs === undefined ? {} : { leaseMs: deps.leaseMs }),
-      });
-      if (!answer.ok) throw new ConnectorCallFailed(answer);
-      if (answer.state.length > 0) {
-        await settle();
-        return {
-          status: 'failed',
-          error: `outside connector '${provider}' answered state writes to a dispatch handed no state, which it may not write`,
-          failure: { origin: 'platform', code: 'precondition_failed', permission: null },
-        };
-      }
-      await settle();
-      return { status: 'done', result: { eventId: payload.event.id } };
+      const outcome = await deliver(ctx, request);
+      if (outcome.status === 'done' || outcome.status === 'failed') await settle();
+      return outcome;
     } catch (e) {
       if (isTerminalDispatchFailure(e)) {
         await settle();
