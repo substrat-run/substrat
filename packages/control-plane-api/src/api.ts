@@ -3,7 +3,7 @@ import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
-import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, callOutsideConnector, currentOutsideConnectorRelease, outsideConnectorCatalogEntry, outsideConnectorProviders, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
+import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, callOutsideConnector, outsideConnectorCatalogEntry, outsideConnectorReleaseOf, outsideConnectorProviders, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
@@ -5691,7 +5691,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           probeCandidate,
           prepareCandidate,
           accountFromProbe,
-          outsideRelease: outsideReleaseOf(c.var.admin, c.get('actor')),
+          ...withOutsideRelease(c.var.admin, c.get('actor')),
           ...(options.verticalConnectorDeclaration ? { declarationOf: options.verticalConnectorDeclaration } : {}),
           ...(options.onConnectionUpserted
             ? { onUpserted: (connection) => afterResponse(c, options.onConnectionUpserted!(connection)) }
@@ -5743,6 +5743,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             probeCandidate,
             prepareCandidate,
             accountFromProbe,
+            ...withOutsideRelease(c.var.admin, c.get('actor')),
             ...(options.onConnectionUpserted
               ? { onUpserted: (connection) => afterResponse(c, options.onConnectionUpserted!(connection)) }
               : {}),
@@ -5925,24 +5926,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * `digest` names, admitted, or the provider's current release. A compiled or namespaced provider, or
    * one with no admitted release, is no outside connector here, and is connected as before.
    */
-  const outsideReleaseOf =
-    (admin: HostAdmin, actor: PlatformActorId): OutsideConnectorReleaseOf =>
-    async (provider, digest) => {
-      const outside = options.outsideConnectorReleases;
-      if (!outside || options.connectionInspectors?.[provider] || !outsideConnectorProvider.safeParse(provider).success) return undefined;
-      try {
-        const admitted = digest
-          ? await admitOutsideConnectorRelease({ admin, actor, bytes: outside.bytes, provider, digest })
-          : await currentOutsideConnectorRelease({ admin, actor, bytes: outside.bytes, provider });
-        if (!admitted) return undefined;
-        return { digest: admitted.release.digest, approvalId: admitted.approval.approvalId, manifest: admitted.release.manifest };
-      } catch (e) {
-        if (e instanceof SubstratError || e instanceof ControlPlaneError) {
-          return { refused: `the release this '${provider}' connection runs cannot be used: ${e.message}` };
-        }
-        throw e;
-      }
-    };
+  const withOutsideRelease = (admin: HostAdmin, actor: PlatformActorId): { outsideRelease?: OutsideConnectorReleaseOf } =>
+    options.outsideConnectorReleases
+      ? { outsideRelease: outsideConnectorReleaseOf({ admin, actor, bytes: options.outsideConnectorReleases.bytes, compiled: (provider) => !!options.connectionInspectors?.[provider] }) }
+      : {};
   /**
    * The connect-time gate (#605), as the relay consumes it: ask the provider about a
    * candidate credential, or answer `undefined` when this platform has no probe for it —

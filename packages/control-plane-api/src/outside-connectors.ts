@@ -41,6 +41,7 @@ import {
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_CONNECTOR_RELEASE_MAX_BYTES,
   outsideConnectorManifest,
+  outsideConnectorProvider,
   outsideConnectorReleaseUpload,
   SubstratError,
   substratError,
@@ -52,6 +53,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { bundleDigestOf } from './bundle-digest.js';
+import type { OutsideConnectorReleaseOf } from './connection-relay.js';
 import { PLATFORM_MODULES } from './platform-entry.js';
 import { newestAdminRow } from './store-releases.js';
 
@@ -317,6 +319,36 @@ export async function currentOutsideConnectorRelease(input: {
     },
   });
   return digest === undefined ? undefined : admitOutsideConnectorRelease({ ...input, digest });
+}
+
+/**
+ * #2614 (RFC §3): the release an outside provider's connection is held to at every door into the
+ * upsert relay (the tenant's, a consent round's, a vertical's own relay): the one `digest` names,
+ * admitted, or the provider's current release. A provider `compiled` names, a provider no outside
+ * connector may be, or one with no admitted release, is no outside connector here, and is connected
+ * as before. One function, so no door holds a connection to the caller's grants by leaving it out.
+ */
+export function outsideConnectorReleaseOf(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  compiled: (provider: string) => boolean;
+}): OutsideConnectorReleaseOf {
+  return async (provider, digest) => {
+    if (input.compiled(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
+    try {
+      const admitted = digest
+        ? await admitOutsideConnectorRelease({ admin: input.admin, actor: input.actor, bytes: input.bytes, provider, digest })
+        : await currentOutsideConnectorRelease({ admin: input.admin, actor: input.actor, bytes: input.bytes, provider });
+      if (!admitted) return undefined;
+      return { digest: admitted.release.digest, approvalId: admitted.approval.approvalId, manifest: admitted.release.manifest };
+    } catch (e) {
+      if (e instanceof SubstratError || e instanceof ControlPlaneError) {
+        return { refused: `the release this '${provider}' connection runs cannot be used: ${e.message}` };
+      }
+      throw e;
+    }
+  };
 }
 
 /**
