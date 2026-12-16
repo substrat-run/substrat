@@ -309,7 +309,7 @@ export const adminAction = z.enum([
   // answered and the class serving it after. No data: the move copies within the app's deployment.
   'requestScopeFacetMove',
   'withdrawScopeFacetMove',
-  'rollbackScopeFacet',
+  'rollBackScopeFacet',
   // #3474 — a person resent or discarded a message the app's delivery broker gave up on (K-74): the
   // tenant's admin from the dashboard, or staff from the console. Names the app instance it was asked
   // through, the message, the receiver when one was named, and how many deliveries moved. No content.

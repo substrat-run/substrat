@@ -42,7 +42,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   const post = (s: string, path: string) => app.request(`/tenants/${t}/scopes/${s}/${path}`, { method: 'POST', headers: auth });
   const audited = async (s: string) =>
     (await host.admin.auditLog(staff, { tenantId: t, scopeId: s }))
-      .filter((r) => ['requestScopeFacetMove', 'withdrawScopeFacetMove', 'rollbackScopeFacet'].includes(r.action))
+      .filter((r) => ['requestScopeFacetMove', 'withdrawScopeFacetMove', 'rollBackScopeFacet'].includes(r.action))
       .map((r) => [r.action, r.after]);
 
   beforeAll(async () => {
@@ -78,7 +78,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
       expect.arrayContaining([
         ['requestScopeFacetMove', { outcome: 'registered' }],
         ['withdrawScopeFacetMove', { outcome: 'withdrawn', class: 'object' }],
-        ['rollbackScopeFacet', { outcome: 'rolled-back', class: 'object' }],
+        ['rollBackScopeFacet', { outcome: 'rolled-back', class: 'object' }],
       ]),
     );
   });
