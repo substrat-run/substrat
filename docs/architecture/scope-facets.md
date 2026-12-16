@@ -292,7 +292,7 @@ since that run may still route it), and `POST …/facet-rollback` rolls a moved 
 request waits. Registering and rolling back are refused for an app the setting does not name, before the
 app is asked; reading and withdrawing are not, so what was registered can always be seen and stopped.
 Each write is in the admin log with the scope's own answer (`requestScopeFacetMove`,
-`withdrawScopeFacetMove`, `rollbackScopeFacet`). The door's answers are held to one vocabulary,
+`withdrawScopeFacetMove`, `rollBackScopeFacet`). The door's answers are held to one vocabulary,
 `scope-facet-move.ts` in `@substrat-run/contracts`.
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
