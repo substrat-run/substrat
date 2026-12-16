@@ -2562,7 +2562,7 @@ function storeReleasesFor(env: Env) {
  */
 function outsideConnectorReleasesFor(
   env: Env,
-): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader } | undefined {
+): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader; namespace?: OutsideConnectorNamespace } | undefined {
   const bucket = env.STORE_RELEASES;
   if (env.OUTSIDE_CONNECTOR_RELEASES !== 'on' || !bucket) return undefined;
   // RFC Q1: a release's script goes up only to a namespace named for outside connectors, never the verticals'.
@@ -2572,7 +2572,8 @@ function outsideConnectorReleasesFor(
       ? createOutsideConnectorScriptUploader({ accountId: env.CF_ACCOUNT_ID, namespace, apiToken: env.CF_API_TOKEN })
       : undefined;
   return {
-    ...(deploy ? { deploy } : {}),
+    // The binding is used only beside the namespace scripts are put up in, so a call reaches what was deployed.
+    ...(deploy ? { deploy, ...(env.OUTSIDE_CONNECTORS ? { namespace: env.OUTSIDE_CONNECTORS } : {}) } : {}),
     bytes: {
       get: async (key: string) => {
         const object = await bucket.get(key);

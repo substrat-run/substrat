@@ -287,6 +287,96 @@ export async function liveOutsideConnectorApproval(input: {
 }
 
 /**
+ * The release a new connection of `provider` runs (RFC §3, Q2): its newest live approval that records
+ * no isolation condition unmet, admitted on this read. Approving is the staff action that sets it, so a
+ * newer approval becomes the default for new connections and an existing connection stays where it is
+ * until it is moved. Undefined when no such approval is among the newest rows read.
+ */
+export async function currentOutsideConnectorRelease(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+  scan?: number;
+}): Promise<{ release: OutsideConnectorRelease; approval: OutsideConnectorApproval } | undefined> {
+  // The newest row naming a digest is its state: an approval is live, a revoke is not.
+  const seen = new Set<string>();
+  const digest = await newestAdminRow<string>({
+    admin: input.admin,
+    actor: input.actor,
+    action: [OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke],
+    max: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+    unreadable: `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
+    match: (entry) => {
+      const after = entry.after as Partial<OutsideConnectorReleaseAudit> | null;
+      if (after?.provider !== input.provider || typeof after.digest !== 'string' || seen.has(after.digest)) return undefined;
+      seen.add(after.digest);
+      if (entry.action !== OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve) return undefined;
+      const review = (after as OutsideConnectorReleaseAuditApproval).isolationReview;
+      return OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS.every((c) => review?.[c]?.met === true) ? after.digest : undefined;
+    },
+  });
+  return digest === undefined ? undefined : admitOutsideConnectorRelease({ ...input, digest });
+}
+
+/**
+ * The providers an approval names among the newest rows read, newest first: the outside connectors
+ * the catalog may list. Each is then read through {@link outsideConnectorCatalogEntry}, which leaves out
+ * one with no admitted release.
+ */
+export async function outsideConnectorProviders(input: { admin: HostAdmin; actor: PlatformActorId; scan?: number }): Promise<string[]> {
+  const providers: string[] = [];
+  await newestAdminRow<never>({
+    admin: input.admin,
+    actor: input.actor,
+    action: OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve,
+    max: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+    unreadable: 'the approvals of outside connectors could not be read; try again shortly',
+    match: (entry) => {
+      const provider = (entry.after as Partial<OutsideConnectorReleaseAudit> | null)?.provider;
+      if (typeof provider === 'string' && !providers.includes(provider)) providers.push(provider);
+      return undefined;
+    },
+  });
+  return providers;
+}
+
+/** One provider's entry in the catalog a connect form reads: what its current release asks for. */
+export interface OutsideConnectorCatalogEntry {
+  readonly provider: string;
+  readonly digest: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly roles: readonly string[];
+  readonly grants: readonly string[];
+  readonly outbound: readonly string[];
+  /** The credential's fields; a value is sent only to its hosts, added by the relay. */
+  readonly credentialFields: readonly { readonly name: string; readonly sentTo: readonly string[] }[];
+}
+
+/** The catalog entry of `provider`, from its current release (RFC §3), or undefined when it has none. */
+export async function outsideConnectorCatalogEntry(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+}): Promise<OutsideConnectorCatalogEntry | undefined> {
+  const current = await currentOutsideConnectorRelease(input);
+  if (!current) return undefined;
+  const { manifest } = current.release;
+  return {
+    provider: input.provider,
+    digest: current.release.digest,
+    packageName: manifest.packageName,
+    packageVersion: manifest.packageVersion,
+    roles: manifest.roles,
+    grants: manifest.grants,
+    outbound: manifest.outbound,
+    credentialFields: manifest.credentialFields.map((f) => ({ name: f.name, sentTo: f.sentTo })),
+  };
+}
+
+/**
  * A person approves stored bytes (RFC §2). The bytes are read back and hashed again first, so an
  * approval names bytes the platform holds, and the manifest recorded is the one those bytes carry.
  * At most one live approval per digest: approving a live one is refused (409).
