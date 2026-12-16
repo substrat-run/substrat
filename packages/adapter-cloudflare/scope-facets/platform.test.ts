@@ -124,7 +124,7 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms = 3_
 /** Every K-69 kick that left this isolate for the control plane: only the supervisor can send one. */
 const kicks: { secret: string | null; body: WakeKick }[] = [];
 /** What the control plane adds to its wake answer for a scope: a delivery mode, its environment, who drains. */
-type KickAnswer = { broker: 'off' | 'shadow' | 'live'; brokerEnvironment?: string; events?: 'scope' | 'pass' };
+type KickAnswer = { broker: 'off' | 'live'; brokerEnvironment?: string; events?: 'scope' | 'pass' };
 const kickAnswers = new Map<string, KickAnswer>();
 
 /** Reset the whole object, facet included, as a crash or an eviction would. */
@@ -387,10 +387,10 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
   });
 
   it('keeps a confirmed environment through an off answer, and erases through its broker; an off answer confirms nothing', async () => {
-    // Confirmed by a shadow answer, which records production as a live one does, leaving the drain
-    // to the scope (`events: 'scope'`) so its next wake kicks again and can carry the off answer.
+    // Confirmed by a live answer, which records production, leaving the drain to the scope
+    // (`events: 'scope'`) so its next wake kicks again and can carry the off answer.
     const confirmed = await pinnedScope(unconfirmed);
-    await kickWith(confirmed, { broker: 'shadow', events: 'scope' }, unconfirmed, e.UNCONFIRMED_SCOPE);
+    await kickWith(confirmed, { broker: 'live', events: 'scope' }, unconfirmed, e.UNCONFIRMED_SCOPE);
     await kickWith(confirmed, { broker: 'off' }, unconfirmed, e.UNCONFIRMED_SCOPE);
     // No guard either, so only the confirmed broker can answer this erasure.
     expect(await guardRow(confirmed.s, false)).toBe(false);
@@ -523,27 +523,17 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     const before = await request('before');
     expect((await brokerMarks(t, s)).intent).toBeUndefined();
 
-    // The first trusted kick, in shadow: the drain stays the real path, and the window starts past `before`.
-    await kickWith(scope, { broker: 'shadow' }, unconfirmed, e.UNCONFIRMED_SCOPE);
+    // The first trusted kick, live: the window starts past `before`, which stays the drain's.
+    await kickWith(scope, { broker: 'live' }, unconfirmed, e.UNCONFIRMED_SCOPE);
     expect(await brokerIntents()).toBe(0);
     await drain();
     expect(runs).toEqual([before]);
 
-    // Work after the window reaches the broker; handed off in shadow, it stays the drain's to deliver.
-    const inShadow = await request('in-shadow');
-    expect((await brokerMarks(t, s)).intent).toBe(inShadow);
-    expect(await brokerIntents()).toBe(1);
-
-    // The cut over to live, kicked while `inShadow` is pending, keeps the window: nothing from before
-    // it is handed off again, and the drain delivers what was handed off in shadow.
-    await kickWith(scope, { broker: 'live' }, unconfirmed, e.UNCONFIRMED_SCOPE);
-    expect(await brokerIntents()).toBe(1);
-    await drain();
-    expect(runs).toEqual([before, inShadow]);
+    // Work after the window reaches the broker, and nothing from before it is handed off.
     const live = await request('live');
     expect((await brokerMarks(t, s)).intent).toBe(live);
-    expect(await brokerIntents()).toBe(2);
-    expect(before < inShadow && inShadow < live).toBe(true);
+    expect(await brokerIntents()).toBe(1);
+    expect(before < live).toBe(true);
 
     // Exactly once: `before` ran once, by the drain, and is settled; the broker never took it in.
     expect(runs.filter((id) => id === before)).toHaveLength(1);

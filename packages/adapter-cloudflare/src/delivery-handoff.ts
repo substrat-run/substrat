@@ -3,7 +3,7 @@
  * (`DELIVERY_HANDOFF_KEY`), and the retry decision its alarm runs on. The decision is here, with no
  * I/O, so a test runs it on its own clock, as `scope-wake.ts` does for the wake.
  */
-import { HANDOFF_RETRY_MS, retryAfter, type HandoffMarks } from '@substrat-run/kernel';
+import { HANDOFF_RETRY_MS, retryAfter, type DeliveryMode, type HandoffMarks } from '@substrat-run/kernel';
 
 /** The storage key. Storage KV, never SQL: dumps and module SQL cannot see it. */
 export const DELIVERY_HANDOFF_KEY = 'delivery-handoff';
@@ -109,11 +109,11 @@ export function mergeHandoff(fresh: HandoffState | null, next: HandoffState): Ha
 export const DELIVERY_MODE_KEY = 'delivery-mode';
 
 export interface DeliveryModeState {
-  mode: 'shadow' | 'live';
-  /** The marks the handoff was seeded at when the mode went on: the comparison window's start. */
-  start: HandoffMarks;
-  /** The broker has not yet acknowledged a handoff carrying `start`. */
-  startPending?: true;
+  /**
+   * Live. A state a scope stored before K-74 may say `shadow` (and carry the comparison window's
+   * `start`): read as off, so it hands off nothing, and going live from it seeds again.
+   */
+  mode: 'live' | 'shadow';
   /**
    * #3639 (D-83): the named environment the control plane told this scope it belongs to
    * (`wake.brokerEnvironment`), whose broker it hands off to. Absent: production's.
@@ -132,13 +132,13 @@ export interface DeliveryModeState {
 }
 
 /**
- * The mode state after the control plane answered `mode`. Off clears it. Going on from off seeds:
- * the handoff starts at what the scope holds now (`seed`), so nothing committed while it was off is
- * handed off, and a new comparison window starts there. Shadow ⇄ live keeps the window.
+ * The mode state after the control plane answered `mode`. Off clears it. Going live from off (or
+ * from a shadow state stored before K-74) seeds: the handoff starts at what the scope holds now
+ * (`seed`), so nothing committed while it was not live is handed off.
  */
 export function deliveryModeAfter(
   prior: DeliveryModeState | null,
-  mode: 'off' | 'shadow' | 'live',
+  mode: DeliveryMode,
   seed: () => HandoffMarks,
   /** #3639: the named environment the answer named, or undefined for production. */
   environment?: string,
@@ -150,16 +150,14 @@ export function deliveryModeAfter(
   if (mode === 'off') return { next: null, seeded: null };
   const env = environment ? { environment } : {};
   const owned = {
-    ...(mode === 'live' && lake === true ? { lake: true as const } : {}),
-    ...(mode === 'live' && relay === true ? { relay: true as const } : {}),
+    ...(lake === true ? { lake: true as const } : {}),
+    ...(relay === true ? { relay: true as const } : {}),
   };
-  if (prior) {
-    if (prior.mode === mode && prior.environment === environment && prior.lake === owned.lake && prior.relay === owned.relay) {
+  if (prior?.mode === 'live') {
+    if (prior.environment === environment && prior.lake === owned.lake && prior.relay === owned.relay) {
       return { next: prior, seeded: null };
     }
-    const { environment: _was, lake: _had, relay: _relayed, ...rest } = prior;
-    return { next: { ...rest, mode, ...env, ...owned }, seeded: null };
+    return { next: { mode, ...env, ...owned }, seeded: null };
   }
-  const start = seed();
-  return { next: { mode, start, startPending: true, ...env, ...owned }, seeded: start };
+  return { next: { mode, ...env, ...owned }, seeded: seed() };
 }
