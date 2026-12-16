@@ -343,8 +343,10 @@ export function outsideConnectorReleaseOf(input: {
       if (!admitted) return undefined;
       return { digest: admitted.release.digest, approvalId: admitted.approval.approvalId, manifest: admitted.release.manifest };
     } catch (e) {
-      if (e instanceof SubstratError || e instanceof ControlPlaneError) {
-        return { refused: `the release this '${provider}' connection runs cannot be used: ${e.message}` };
+      // A refusal of the release (403, 404, 409) is the caller's answer. An unreadable admin log
+      // (503), or any other 5xx, is the platform's: it reaches the boundary as itself, to be retried.
+      if ((e instanceof SubstratError || e instanceof ControlPlaneError) && e.status < 500) {
+        return { refused: `the release '${provider}' would run cannot be used: ${e.message}` };
       }
       throw e;
     }
