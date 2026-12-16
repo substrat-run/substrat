@@ -111,7 +111,7 @@ labels and return to the count when needed. Excluding the segment spike removes 
 | 10 | Data that grows with tenants times time leaves the objects | `ratified` K-70 | `partly` |
 | 10 | Recovery by point-in-time restore and an incremental export | `ratified` D-78 | `partly` |
 | 10 | A tenant at rest costs storage only | `ratified` D-79 | a rule, held in review |
-| 11 | A trace id follows a call through every hop | `ratified` D-92 | `switched` |
+| 11 | A trace id follows a call through every hop | `ratified` D-92 | `built` |
 | 11 | A local run speaks the hosted contract | `ratified` D-93 | `switched` |
 
 ---
