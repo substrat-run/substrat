@@ -1663,13 +1663,6 @@ export interface SqliteScopeHostOptions {
    */
   passRecords?: boolean;
   /**
-   * Process v1 (`process.ts` rules 10 and 11): a write a process's hold admitted on the entity it
-   * addresses is recorded on the run, and the process takes its failure path at its next step rather
-   * than go on over it; a process that holds nothing fails once its deadline passes. The hosted switch
-   * is the scope object's `SUBSTRAT_PROCESS_RESUME=on`. Default off: a process behaves as v0.
-   */
-  processResume?: boolean;
-  /**
    * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way, so it
    * refuses at nothing (the drain reads in pages, #4183), while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
    * (`applyDeliveryMode`) and production's broker (`intentCapsLifted`). The hosted switch is the scope
@@ -3048,8 +3041,6 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly containerPasses: ContainerPassLauncher | undefined;
   /** D-85: whether container passes are recorded (`SqliteScopeHostOptions.passRecords`). */
   private readonly passRecords: boolean;
-  /** Process v1: `SqliteScopeHostOptions.processResume`. */
-  private readonly processResume: boolean;
   /** B18: `SqliteScopeHostOptions.intentCaps`. */
   private readonly intentCaps: boolean;
   private readonly wrapBlobStore: (store: TenantBlobStore, ref: string) => TenantBlobStore;
@@ -3122,7 +3113,6 @@ export class SqliteScopeHost implements ScopeHost {
     this.attachmentExtractors = options.attachmentExtractors ?? [];
     this.containerPasses = options.containerPasses;
     this.passRecords = options.passRecords === true;
-    this.processResume = options.processResume === true;
     this.intentCaps = options.intentCaps === INTENT_CAPS_BROKER;
     this.wrapBlobStore = options.wrapBlobStore ?? ((store) => store);
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
@@ -8658,7 +8648,7 @@ export class SqliteScopeHost implements ScopeHost {
             // Process v1 (rule 10): a process's invoke — a step's, or a compensation's — re-reads the
             // change mark in its own transaction, so an admitted write that committed after the step's
             // re-check stops it here, and a compensation addressing that entity never undoes over it.
-            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass, ctx.now(), target, parsed);
+            if (processPass) assertProcessUnchanged(spineSql(rt.db), processPass, ctx.now(), target, parsed);
             // #129, and the SPLIT here is the whole subtlety: the version is
             // snapshotted before the handler, and compared after it.
             //
@@ -8711,7 +8701,7 @@ export class SqliteScopeHost implements ScopeHost {
             checks.calls = 0;
             // Process holds: an operation addressing a held entity is watched, so a write that
             // changes rows and announces nothing is refused like one that emits (`process.ts`).
-            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers, this.processResume);
+            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<I | undefined, O>)(ctx, parsed as I | undefined);
             // #2387: a declared-permission operation that asked nothing. Recorded; refused only
             // under a test run's flag, and then it rolls back like any throw from here.
@@ -9604,7 +9594,6 @@ export class SqliteScopeHost implements ScopeHost {
   private processHooks(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ProcessPassHooks {
     return {
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
-      resume: async () => this.processResume,
       openAs: (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async () => {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
@@ -9619,23 +9608,19 @@ export class SqliteScopeHost implements ScopeHost {
 
   /**
    * Process v0: the start key checked for the starter in the scope, in its own turn, and the hold's
-   * expiry. Process v1, under `processResume`: also a change the hold admitted and the deadline of a
+   * expiry. Process v1: also a change the hold admitted and the deadline of a
    * run that holds nothing, off the run's terms read fresh in the scope's turn — other operations
    * write the change while the pass runs, after the claim this row was read at.
    */
   private async processStepRefusalOf(rt: ScopeRuntime, run: JobRunRow): Promise<string | null> {
     const startKey = this.declaredJobs.get(run.job)?.declaration.start.permission;
-    const resume = this.processResume;
     return rt.actor.enqueue(async () => {
-      const fresh = resume
-        ? rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined
-        : undefined;
+      const fresh = rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined;
       const note = await processStepRefusal(
         fresh ? { ...run, hold_terms: fresh.hold_terms } : run,
         this.clock(),
         async (starter) => startKey !== undefined &&
           (await this.checker.check(starter, startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId })).allowed,
-        resume,
       );
       if (note !== null || run.started_under == null) return note;
       // A callback may act before its first invoke, or never invoke the scope at all.
@@ -18197,7 +18182,7 @@ export class SqliteScopeHost implements ScopeHost {
       assertNoSecret('ctx.emit', input, minted);
       // Process v0: a write announcing itself on an entity a process holds is refused, unless it is
       // that process's own step or an operation the holding run admits.
-      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation, this.processResume);
+      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation);
       const full = domainEvent.parse({
         ...input,
         // #956: from the operation's instant, not the wall clock. `ORDER BY id`
@@ -18597,7 +18582,6 @@ export class SqliteScopeHost implements ScopeHost {
           : {}),
         minted,
         ...(answers ? { answers } : {}),
-        processResume: this.processResume,
         // §6 row 30: the call's trace, recorded on a run it starts.
         traceId: rt.traceId,
         // D-90: noted for the call's `onProcessStarted`, when it asked.
