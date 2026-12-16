@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
-  PEER_CALL_BOUND_HOST,
-  PEER_CALL_BOUND_HOST_HEADER,
   PEER_CALL_DEPTH_MAX,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_URL,
@@ -61,8 +59,12 @@ describe('localPeerRouter', () => {
     const person = { ...request, onBehalf: { token: 't' } };
     await call(host.slug, person);
     await call(host.slug, request);
-    await call(stranger.slug, person, { [PEER_CALL_BOUND_HOST_HEADER]: PEER_CALL_BOUND_HOST });
-    expect(sent.map((s) => s.headers.get(PEER_CALL_BOUND_HOST_HEADER))).toEqual([PEER_CALL_BOUND_HOST, null, null]);
+    await call(stranger.slug, person);
+    expect(sent.map((s) => s.body.caller)).toEqual([
+      { vertical: host.slug, scope: node.scopeId, personWrite: { boundHost: true } },
+      { vertical: host.slug, scope: node.scopeId },
+      { vertical: stranger.slug, scope: node.scopeId },
+    ]);
   });
 
   it("dispatches a declared call to the target's door behind its secret, as the vertical this process serves", async () => {

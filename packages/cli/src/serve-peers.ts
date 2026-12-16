@@ -37,8 +37,6 @@
  */
 import {
   PARENT_REQUEST_ID_HEADER,
-  PEER_CALL_BOUND_HOST,
-  PEER_CALL_BOUND_HOST_HEADER,
   PEER_CALL_DEPTH_MAX,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
@@ -200,11 +198,14 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
           'x-substrat-vertical': target.slug,
           ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
           ...(held ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
-          ...(boundHost ? { [PEER_CALL_BOUND_HOST_HEADER]: PEER_CALL_BOUND_HOST } : {}),
           [TRACEPARENT_HEADER]: trace.traceparent,
         },
         body: JSON.stringify({
-          caller: { vertical: caller.slug, scope: deps.node.scopeId },
+          caller: {
+            vertical: caller.slug,
+            scope: deps.node.scopeId,
+            ...(boundHost ? { personWrite: { boundHost: true } } : {}),
+          },
           ...(asks ? { asks: 'person' } : {}),
           tenantId: deps.node.tenantId,
           scopeId: deps.node.scopeId,

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handlePeerCall, type Env } from '../src/worker.js';
-import { namedScopeRefusedMessage, PEER_CALL_BOUND_HOST, PEER_CALL_BOUND_HOST_HEADER, SERVING_HELD_DETAIL } from '@substrat-run/contracts';
+import { namedScopeRefusedMessage, SERVING_HELD_DETAIL } from '@substrat-run/contracts';
 
 /**
  * The router's peer entrypoint (#1706) — the hop that says WHO is calling.
@@ -251,6 +251,9 @@ describe('a call for a person between two apps of one owner is marked so, and no
     const d = dispatch();
     expect(await entrypoint({ CONTROL_PLANE: directory(shape), DISPATCH: d as never }).invoke(caller(), request(over))).toMatchObject({ ok: true });
     expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-owner')).toBe(mark);
+    const body = await d.seen()[0]!.request!.json();
+    if (mark === 'one') expect(body).toHaveProperty('caller.personWrite', { oneOwner: true });
+    else expect(body).not.toHaveProperty('caller.personWrite');
   });
 });
 
@@ -267,14 +270,17 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect(await invoke.invoke(caller(), forPerson)).toMatchObject({ ok: true });
     expect(get).not.toHaveBeenCalled();
     expect(cp.asked()).toEqual([expect.objectContaining({ personCall: true }), expect.objectContaining({ personCall: true })]);
-    expect(d.seen().map((s) => s.request!.headers.get(PEER_CALL_BOUND_HOST_HEADER))).toEqual([PEER_CALL_BOUND_HOST, null]);
+    const [bound, unbound] = await Promise.all(d.seen().map((s) => s.request!.json()));
+    expect(bound).toHaveProperty('caller.personWrite', { boundHost: true });
+    expect(unbound).not.toHaveProperty('caller.personWrite');
   });
 
   it('does not stamp the bound-host marker on a call made as the app', async () => {
     const d = dispatch();
     const cp = directory({ boundHost: true });
     expect(await entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never }).invoke(caller(), request())).toMatchObject({ ok: true });
-    expect(d.seen()[0]!.request!.headers.get(PEER_CALL_BOUND_HOST_HEADER)).toBeNull();
+    const body = await d.seen()[0]!.request!.json();
+    expect(body).not.toHaveProperty('caller.personWrite');
   });
 
   it('keeps the unbound singleton on one directory round trip', async () => {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { problemForStatus, PROBLEM_CONTENT_TYPE } from '@substrat-run/contracts';
+import { principalId, problemForStatus, PROBLEM_CONTENT_TYPE } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
@@ -21,6 +21,7 @@ import {
   WIRE_STATE_VAR,
   WIRE_STREAM_CALLS,
   wireEndpoint,
+  wirePersonActor,
   wireRequestBinding,
   wireVerifiedCallerOf,
   type WireEnvelopeInput,
@@ -28,7 +29,7 @@ import {
   type WireSigningKey,
   type WireVerificationLine,
 } from '@substrat-run/contracts/wire-signing';
-import { readRoutedNode, withInvocationLog } from '@substrat-run/vertical-host';
+import { mountPlatformSurface, readRoutedNode, withInvocationLog, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import {
   WIRE_CLAIM_TIMEOUT_MS,
   WIRE_FAULT_BODY,
@@ -1353,6 +1354,39 @@ describe('both envelope versions (K-66)', () => {
     await g.fetch(invoke(forged, true), envOf('dual'));
     expect(g.seen).toHaveLength(2);
     for (const seen of g.seen) expect(wireVerifiedCallerOf(seen)).toBeNull();
+  });
+
+  it.each([
+    ['signed-only', 1], ['signed-only', 2], ['dual', 2],
+  ] as const)('%s wire v%s delivers the signed peer write facts to the door without a legacy credential', async (state, v) => {
+    const principal = principalId.parse(OTHER_SCOPE);
+    const delegatedPeer = vi.fn(async () => ({ admitted: true as const, principal, actor: 'todo-client', scope: ['notes:write'] }));
+    const invokeOperation = vi.fn(async () => 'written');
+    const app = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface(app, {
+      platformSecret: (env) => env['CALL_SECRET'],
+      hostFor: () => ({ getScope: async () => ({ invoke: invokeOperation }) }) as unknown as VerticalScopeHost,
+      roles: [],
+      ownerRoleKey: 'owner',
+      delegatedPeer,
+    });
+    const g = gated(stored, { worker: app, seen: [] });
+    const env = envOf(state);
+    const caller = { vertical: 'acme/notes', scope: CALLER_SCOPE };
+    const token = 'delegated-token';
+    const personWrite = { boundHost: true, oneOwner: true };
+    const call = { caller: { ...caller, personWrite }, tenantId: TENANT, scopeId: SCOPE, operation: 'notes/write', onBehalf: { token } };
+    const peerBody = JSON.stringify(call);
+    const headers = await sign(router, {
+      v, iss: 'router', kind: 'call', aud: AUD, method: 'POST', body: peerBody, url: INVOKE,
+      vertical: VERTICAL, tenantId: TENANT, scopeId: SCOPE,
+      ...(v === 2 ? { callerApp: caller.vertical, callerScope: caller.scope, actor: await wirePersonActor(token) } : {}),
+    });
+    const response = await g.fetch(new Request(INVOKE, { method: 'POST', headers, body: peerBody }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ result: 'written' });
+    expect(delegatedPeer).toHaveBeenCalledWith(env, { tenantId: TENANT, scopeId: SCOPE }, caller, token, personWrite);
+    expect(invokeOperation).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -76,8 +76,6 @@ import {
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_ONE_OWNER,
   PEER_CALL_OWNER_HEADER,
-  PEER_CALL_BOUND_HOST,
-  PEER_CALL_BOUND_HOST_HEADER,
   parentRequestIdOf,
   nextTraceparent,
   TRACEPARENT_HEADER,
@@ -1306,6 +1304,7 @@ export async function handlePeerCall(
   // D-96: a person's call between two apps of one owner, as the directory says it, may write there.
   // Said only beside a person's token: a call as the app is judged by D-90 above, whoever owns it.
   const oneOwner = personCall && decision.oneOwner === true;
+  const boundHost = personCall && decision.boundHost === true;
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
     new Request('https://vertical/internal/vertical-invoke', {
@@ -1322,7 +1321,6 @@ export async function handlePeerCall(
         ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
         ...(heldToQueries ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
         ...(oneOwner ? { [PEER_CALL_OWNER_HEADER]: PEER_CALL_ONE_OWNER } : {}),
-        ...(decision.boundHost === true ? { [PEER_CALL_BOUND_HOST_HEADER]: PEER_CALL_BOUND_HOST } : {}),
         [TRACEPARENT_HEADER]: traceparent,
       },
       body: JSON.stringify({
@@ -1331,6 +1329,10 @@ export async function handlePeerCall(
           vertical: caller.vertical,
           scope: caller.scopeId,
           ...(decision.callerTenantSlug ? { tenantSlug: decision.callerTenantSlug } : {}),
+          // Both versions of the envelope bind the body. An older door strips unknown fields inside caller.
+          ...(oneOwner || boundHost ? {
+            personWrite: { ...(oneOwner ? { oneOwner: true } : {}), ...(boundHost ? { boundHost: true } : {}) },
+          } : {}),
         },
         // D-96: the resolver reached the target only as the install this caller serves. A field of
         // the body, never of `caller`: the door's body is strict, so a door from before it answers 400
