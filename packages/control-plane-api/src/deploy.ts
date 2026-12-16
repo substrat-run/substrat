@@ -123,6 +123,12 @@ export interface VerticalBundle {
    * Loader it is loaded through.
    */
   supplyScopeFacet?: boolean;
+  /**
+   * Carry a supervised broker's facet (#3466, scope-facets.md §8): `platformBrokerFacetDecision` read
+   * from the bundle. The platform entry hands the facet's Text module to the broker's supervisor, which
+   * the supplied broker class forwards to; the scope facet's loader is the one it loads through.
+   */
+  supplyBrokerFacet?: boolean;
   /** The version REGISTRY id this bundle deploys (#1242) — injected as the
    *  `SUBSTRAT_VERSION_ID` plain-text binding so the running scope host can stamp the
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller

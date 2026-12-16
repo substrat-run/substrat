@@ -116,8 +116,8 @@ pnpm add @substrat-run/adapter-cloudflare
   platform's bindings, the alarm and the live-read sockets, and forwards the facet only the listed
   surface; `defineDeliveryBrokerSupervisorDO` and `defineDeliveryBrokerFacet` do the same for the
   delivery broker. A generated entry opts in with `substrat.entry.scopes: "supervised"`. It is shown
-  in local workerd and used by no deployment: every running control plane refuses a push that
-  declares it.
+  in local workerd; an upload carries both facets only where the control plane's `SCOPE_FACETS`
+  switch is on (TEST), and production's refuses a push that declares either.
 - **The tenant's due-work object** — `defineTenantDueWorkDO` keeps one object per tenant whose one
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
   cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the

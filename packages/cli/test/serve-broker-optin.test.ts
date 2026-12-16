@@ -1,15 +1,15 @@
 /**
  * #3466: the supervised broker, a local run's separate opt-in (`substrat.entry.broker: "supervised"`),
  * off by default and only beside `scopes: "supervised"`. What `substrat serve` binds in each mode, the
- * early refusal of the opt-in given alone, and every push path refusing it. The broker it binds,
- * running and delivering, is Todo's `test/workerd-supervised-broker/`.
+ * early refusal of the opt-in given alone, and the push paths that cannot ask a plane refusing it. The
+ * broker it binds, running and delivering, is Todo's `test/workerd-supervised-broker/`.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertScopesDeployable, entryVerdict, servesBrokerSupervised, supervisedBrokerDeclarationRefusal } from '../src/entry.js';
-import { assertNoSupervisedBroker } from '../src/push.js';
+import { declaresSupervisedBroker } from '../src/push.js';
 import { LOCAL_SERVE_MARKER } from '@substrat-run/contracts';
 import { localConfigFor, serve } from '../src/serve.js';
 
@@ -112,12 +112,16 @@ describe('the supervised broker opt-in (#3466)', () => {
     }
   });
 
-  it('is refused by every push path: the upload, --check and the platform build, even one told the plane ships scope facets', async () => {
+  it('is refused by --check and by a platform build not told the plane ships facets, and judged like any entry by one that is', async () => {
     const dir = project(BOTH);
-    expect(() => assertNoSupervisedBroker(dir)).toThrow(/substrat push refused: substrat\.entry\.broker is "supervised"/);
-    expect(() => assertScopesDeployable(dir)).toThrow(/substrat push refused: substrat\.entry\.broker/);
-    const verdict = await entryVerdict(dir, () => undefined, { scopeFacets: true });
-    expect(verdict?.refusal).toMatch(/serves its broker through the supervisor[^]*Remove substrat\.entry\.broker/);
-    expect(() => assertNoSupervisedBroker(project(SCOPES))).not.toThrow();
+    expect(declaresSupervisedBroker(dir)).toBe(true);
+    expect(declaresSupervisedBroker(project(SCOPES))).toBe(false);
+    expect(() => assertScopesDeployable(dir)).toThrow(/substrat push --check refused: substrat\.entry\.broker is "supervised"/);
+    const refused = await entryVerdict(dir, () => undefined);
+    expect(refused?.refusal).toMatch(/serves its broker through the supervisor[^]*Remove substrat\.entry\.broker/);
+    // Told so, the broker's opt-in refuses nothing of its own: what is left is the entry check every
+    // declared entry meets, here a missing file.
+    const told = await entryVerdict(dir, () => undefined, { scopeFacets: true });
+    expect(told?.refusal).not.toMatch(/serves its broker/);
   });
 });
