@@ -2,6 +2,7 @@ import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformAc
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
+import type { OutsideConnectorScriptUploader } from './outside-connector-worker.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
@@ -1102,9 +1103,10 @@ export interface ControlPlaneApiOptions {
   /**
    * #2614 (outside-connectors.md §2): where an outside connector's release bytes are kept, by
    * provider and the digest the control plane takes of them. Absent ⇒ the outside connector release
-   * routes answer 501. Nothing runs a release: they store, approve and revoke only.
+   * routes answer 501. `deploy` (#2614, RFC Q1) puts an admitted release up as its own script in the
+   * outside connectors' dispatch namespace; absent, a release is approved and never deployed.
    */
-  outsideConnectorReleases?: { bytes: OutsideConnectorReleaseBytes };
+  outsideConnectorReleases?: { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader };
   /**
    * Reads a script's module contents back from the platform runtime (#286) — the
    * archive script is the bundle store the serving upload reads from. Host-injected
@@ -20947,6 +20949,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     revoke: { write: 'an outside connector release revoke', person: 'an outside connector release is revoked by a person' },
     select: { write: "a connection's outside connector release", person: "a connection's release is chosen by a person" },
     status: { write: 'outside connector release status', person: 'outside connector release status is read by a person' },
+    deploy: { write: 'an outside connector release deploy', person: 'an outside connector release is deployed by a person' },
   };
   const outsideApprovalBody = z.object({
     reason: auditText,
@@ -20996,7 +20999,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const parsed = outsideApprovalBody.safeParse(await readCappedJson(c.req.raw, 64 * 1024));
     if (!parsed.success) throw new ControlPlaneError(422, `not an outside connector approval: ${parsed.error.issues.map(safeIssue).join('; ')}`);
     const approval = await approveOutsideConnectorRelease({ admin: c.var.admin, actor, bytes: outsideBytes(), provider, digest, approval: parsed.data });
-    return c.json({ provider, digest, approval }, 201);
+    // RFC Q1: an approval that admits the release puts it up as its script. One that records an isolation
+    // condition unmet is never deployed (Q3). A failed upload leaves the approval standing and says so;
+    // the deploy route below finishes it.
+    const deploy = options.outsideConnectorReleases?.deploy;
+    let deployed: boolean | null = null;
+    let deployError: string | undefined;
+    if (deploy && approval.unmet.length === 0) {
+      try {
+        await deploy(await readOutsideConnectorRelease({ bytes: outsideBytes(), provider, digest }));
+        deployed = true;
+      } catch (e) {
+        deployed = false;
+        deployError = String((e as Error)?.message ?? e).slice(0, 500);
+      }
+    }
+    return c.json({ provider, digest, approval, deployed, ...(deployError ? { deployError } : {}) }, 201);
+  });
+
+  // Put an admitted release up as its script again (RFC Q1). Idempotent: the script is named by the digest.
+  app.post('/connectors/outside/:provider/releases/:digest/deploy', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.deploy);
+    const digest = releaseSha(c.req.param('digest'));
+    const deploy = options.outsideConnectorReleases?.deploy;
+    if (!deploy) throw new ControlPlaneError(501, 'this control plane has no namespace for outside connector scripts');
+    const { release } = await admitOutsideConnectorRelease({ admin: c.var.admin, actor, bytes: outsideBytes(), provider, digest });
+    await deploy(release);
+    return c.json({ provider, digest, deployed: true });
   });
 
   app.post('/connectors/outside/:provider/releases/:digest/revoke', async (c) => {
