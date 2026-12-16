@@ -420,6 +420,24 @@ export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';
  * such a bundle, and `substrat push` refuses a supervised entry before it uploads anything.
  */
 export const PLATFORM_FEATURE_SCOPE_FACET = 'scope-facet';
+/**
+ * Track B (#3466, scope-facets.md §8): the names a supervised delivery broker's facet takes in an
+ * upload. A release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged
+ * broker (`bundleBrokerFacet`, from the adapter-cloudflare and kernel the app pins) as a Text module
+ * under {@link PLATFORM_BROKER_FACET_MODULE}, and registers the broker's supervisor under
+ * {@link PLATFORM_DELIVERY_BROKER_KEY}, so the class the platform supplies ({@link PLATFORM_BROKER_CLASS})
+ * forwards to the supervisor rather than to a broker object. The platform entry publishes the text under
+ * {@link PLATFORM_BROKER_FACET_KEY}, where adapter-cloudflare's `brokerFacetCodeFrom` reads it.
+ */
+export const PLATFORM_BROKER_FACET_MODULE = 'substrat-broker-facet.txt';
+/** The `Symbol.for` key the platform entry publishes a supervised broker's facet text under. */
+export const PLATFORM_BROKER_FACET_KEY = 'substrat.broker-facet';
+/**
+ * The plane uploads a bundle carrying {@link PLATFORM_BROKER_FACET_MODULE} (#3466). Listed behind the
+ * same switch as {@link PLATFORM_FEATURE_SCOPE_FACET}: a supervised broker runs only beside supervised
+ * scopes, and loads its facet through the same Worker Loader.
+ */
+export const PLATFORM_FEATURE_BROKER_FACET = 'broker-facet';
 /** A5: the door a deployment answers its tenant's shadow comparison at, for the control plane's staff read. */
 export const DELIVERY_COMPARISON_PATH = '/internal/delivery-comparison';
 

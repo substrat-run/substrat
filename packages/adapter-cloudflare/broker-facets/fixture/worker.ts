@@ -9,8 +9,13 @@
  * `ObservedBrokerDO` is the same supervisor with the three observability bindings an upload may add
  * (#3474, #3472): a telemetry dataset and the two lake streams, each a recorder the suite reads
  * (`carriedSink`). `BrokerDO` binds none of them, as a script that binds none.
+ *
+ * `RelayBrokerDO` is the supervisor of a script that carries the relay (#3469): the relay's transport
+ * bound, a recorder standing in for the router's `SupervisorRelayCalls` (`relaySink`), the version's
+ * declared imports in their var, and the app's modules handed to the supervisor (none, here).
  */
 import { DurableObject } from 'cloudflare:workers';
+import { RELAY_IMPORTS_BINDING, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_LAKE_BINDING,
@@ -31,10 +36,11 @@ export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
   /** The supervisor class of an app that runs both (`SCOPE_SUPERVISED`): where a moved scope's rows are. */
   FAKE_SUPERVISED_SCOPE: DurableObjectNamespace;
   SCRATCH: DurableObjectNamespace;
+  RELAY_BROKER: DurableObjectNamespace;
 }
 
-const Supervisor = defineDeliveryBrokerSupervisorDO({
-  code: (env) => ({
+const supervisorOptions = {
+  code: (env: DeliveryBrokerSupervisorEnv) => ({
     mainModule: 'facet.js',
     modules: { 'facet.js': (env as FixtureEnv).BROKER_FACET_BUNDLE },
     compatibilityDate: '2026-07-01',
@@ -42,8 +48,10 @@ const Supervisor = defineDeliveryBrokerSupervisorDO({
   }),
   app: FIXTURE_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['probe', 'misuse', 'advance', 'misuseCarried'],
-});
+  forward: ['probe', 'misuse', 'advance', 'misuseCarried', 'relayProbe'],
+};
+const Supervisor = defineDeliveryBrokerSupervisorDO(supervisorOptions);
+const RelaySupervisor = defineDeliveryBrokerSupervisorDO({ ...supervisorOptions, relayHost: { modules: [] } });
 
 /** The supervisor with the bindings an upload would give it: the app's scopes, in an app that runs both classes, and the control plane. */
 export class BrokerDO extends Supervisor {
@@ -81,6 +89,42 @@ export class ObservedBrokerDO extends Supervisor {
       [BROKER_TELEMETRY_BINDING]: { writeDataPoint: (p: CarriedSink['points'][number]) => void sink.points.push(p) },
       [BROKER_LAKE_BINDING]: { send: async (records: Record<string, unknown>[]) => void sink.counts.push(...records) },
       [BROKER_DELIVERY_LAKE_BINDING]: { send: async (records: Record<string, unknown>[]) => void sink.deliveryEvents.push(...records) },
+    } as FixtureEnv);
+  }
+}
+
+/** What the relay's transport was asked: each call's method, the sender the supervisor named, and its argument. */
+export interface RelaySink {
+  calls: { method: 'relay' | 'subscribers'; sender: unknown; arg: unknown }[];
+}
+export function relaySink(): RelaySink {
+  const g = globalThis as unknown as Record<symbol, RelaySink | undefined>;
+  return (g[Symbol.for('broker-facets.relay')] ??= { calls: [] });
+}
+
+/** The version's declared imports, as the uploader's var holds them. */
+export const FIXTURE_RELAY_IMPORTS = '[]';
+
+/** The supervisor of a script carrying the relay: its transport a recorder, and the app's modules given. */
+export class RelayBrokerDO extends RelaySupervisor {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const sink = relaySink();
+    super(ctx, {
+      ...env,
+      SCOPE: env.FAKE_SCOPE,
+      CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL,
+      PLATFORM_SECRET: FIXTURE_SECRET,
+      [RELAY_IMPORTS_BINDING]: FIXTURE_RELAY_IMPORTS,
+      [SUPERVISOR_RELAY_BINDING]: {
+        relay: async (sender: unknown, handoff: unknown) => {
+          sink.calls.push({ method: 'relay', sender, arg: handoff });
+          return { ok: true, answer: { outcome: 'accepted', duplicate: false } };
+        },
+        subscribers: async (sender: unknown, query: { type: string }) => {
+          sink.calls.push({ method: 'subscribers', sender, arg: query });
+          return { ok: true, subscribers: [{ app: 'billing' }], types: { billing: [query.type] } };
+        },
+      },
     } as FixtureEnv);
   }
 }

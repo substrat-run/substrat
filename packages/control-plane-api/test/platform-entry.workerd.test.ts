@@ -2,7 +2,16 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, PLATFORM_SCOPE_LOADER_BINDING, RUNTIME_BASELINE } from '@substrat-run/contracts';
+import {
+  PLATFORM_BROKER_BINDING,
+  PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_FACET_MODULE,
+  PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_SCOPE_FACET_KEY,
+  PLATFORM_SCOPE_FACET_MODULE,
+  PLATFORM_SCOPE_LOADER_BINDING,
+  RUNTIME_BASELINE,
+} from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import {
@@ -644,5 +653,68 @@ describe('a supervised scope\'s facet, uploaded and loaded on workerd (#3466)', 
     runtimes.push(mf);
     const res = await mf.dispatchFetch('http://vertical.test/');
     expect(await res.text()).toBe('served by the facet');
+  });
+});
+
+describe('a supervised broker\'s facet, uploaded and reached through the platform\'s broker on workerd (#3466, scope-facets.md §8)', () => {
+  /**
+   * The vertical stands in for what a supervised entry does: it registers its broker's supervisor under
+   * the key the platform's supplied class forwards to (`registerSupervisedDeliveryBroker`), and that
+   * supervisor reads the text the platform entry published (`brokerFacetCodeFrom`, whose own reading of
+   * the key the adapter's suites hold) and loads it through the Worker Loader, inert. The class that
+   * receives the call is the platform's own forwarder, as the upload supplies it.
+   */
+  const VERTICAL = `import { DurableObject } from 'cloudflare:workers';
+class Supervisor extends DurableObject {
+  async handOff(messages) {
+    const text = globalThis[Symbol.for(${JSON.stringify(PLATFORM_BROKER_FACET_KEY)})];
+    if (typeof text !== 'string') return 'no broker facet published: ' + typeof text;
+    const facet = this.env.${PLATFORM_SCOPE_LOADER_BINDING}.get('broker', () => ({
+      mainModule: 'facet.js', modules: { 'facet.js': text }, compatibilityDate: '2026-07-01', env: {}, globalOutbound: null,
+    }));
+    return facet.getEntrypoint().take(messages.length, this.ctx.id.name);
+  }
+}
+globalThis[Symbol.for(${JSON.stringify(PLATFORM_DELIVERY_BROKER_KEY)})] = () => Supervisor;
+export default {
+  async fetch(request, env) {
+    const broker = env.${PLATFORM_BROKER_BINDING}.get(env.${PLATFORM_BROKER_BINDING}.idFromName('tenant-a/widgets'));
+    return new Response(await broker.handOff([{ id: 'm1' }, { id: 'm2' }]));
+  },
+};`;
+  const FACET = `import { WorkerEntrypoint } from 'cloudflare:workers';
+export default class extends WorkerEntrypoint { take(n, name) { return 'the broker facet took ' + n + ' for ' + name; } }`;
+
+  it('publishes the Text module the push carried, and the supplied class forwards to the registered supervisor, which loads it', async () => {
+    const uploaded = withPlatformEntry({
+      entry: 'worker.js',
+      modules: [
+        { name: 'worker.js', content: new TextEncoder().encode(VERTICAL), contentType: 'application/javascript+module' },
+        { name: PLATFORM_SCOPE_FACET_MODULE, content: new TextEncoder().encode('export {}'), contentType: TEXT_MODULE },
+        { name: PLATFORM_BROKER_FACET_MODULE, content: new TextEncoder().encode(FACET), contentType: TEXT_MODULE },
+      ],
+      bindings: [],
+      doClasses: [],
+      supplyBroker: true,
+      supplyScopeFacet: true,
+      supplyBrokerFacet: true,
+    });
+    const objects = uploaded.bindings.filter((b) => b.type === 'durable_object_namespace') as unknown as { name: string; class_name: string }[];
+    const mf = new Miniflare({
+      modules: uploaded.modules.map((m) => ({
+        type: m.contentType === TEXT_MODULE ? ('Text' as const) : ('ESModule' as const),
+        path: m.name,
+        contents: new TextDecoder().decode(m.content),
+      })),
+      modulesRoot: '/',
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: uploaded.compatibilityFlags,
+      bindings: { ROUTER_SECRET: SECRET },
+      durableObjects: Object.fromEntries(objects.map((b) => [b.name, b.class_name])),
+      workerLoaders: Object.fromEntries(uploaded.bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
+    });
+    runtimes.push(mf);
+    const res = await mf.dispatchFetch('http://vertical.test/');
+    expect(await res.text()).toBe('the broker facet took 2 for tenant-a/widgets');
   });
 });
