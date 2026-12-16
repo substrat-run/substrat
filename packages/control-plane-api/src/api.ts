@@ -234,7 +234,7 @@ import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, with
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, comparisonSince, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -4536,76 +4536,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const raw = c.req.query('tenantId');
     const tenantId = raw ? tenantIdSchema.parse(raw) : undefined;
     return c.json(await c.var.admin.readMeters(c.get('actor'), tenantId ? { tenantId } : undefined));
-  });
-
-  // K-74, A5 (#3471): the delivery broker's shadow comparison for one (tenant, app): per kind, the
-  // messages the drain delivered and the broker did not, the reverse, and both sides' latency, read
-  // from the broker in the app's serving deployment. Staff-only like `/meters`. Ids, types and times
-  // only. The deployment is the one an active, primary install of the app resolves to; a tenant with
-  // none has no broker to read (404). #3639: `environment` reads a named environment's broker, through
-  // the deployment its scope resolves to; naming none, or `prod`, is production's.
-  //
-  // #3684, for a controlled trial: `scopeId` compares that one scope alone (no `cursor` beside it), and
-  // `since`, an ISO 8601 instant, leaves out what was committed before it, on both sides and before
-  // either side's limits. The grace still bounds the window above. The scope must be the tenant's, of
-  // this app, and of the environment asked for (an install for production's, one of the environment's
-  // scopes for a named one), or the read is refused (404) before any deployment is asked. A deployment
-  // from before #3684 ignores both and would answer the whole app's comparison: the client refuses that
-  // answer (501) rather than return it under a filtered label.
-  app.get('/delivery-broker/comparison', async (c) => {
-    const q = z
-      .object({
-        tenantId: tenantIdSchema,
-        vertical: z.string().min(1),
-        cursor: z.string().optional(),
-        environment: z.union([z.literal(PRODUCTION_ENVIRONMENT), environmentName]).optional(),
-        scopeId: scopeIdSchema.optional(),
-        since: z.string().optional(),
-      })
-      .parse({
-        tenantId: c.req.query('tenantId'),
-        vertical: c.req.query('vertical'),
-        cursor: c.req.query('cursor') || undefined,
-        environment: c.req.query('environment') || undefined,
-        scopeId: c.req.query('scopeId') || undefined,
-        since: c.req.query('since') || undefined,
-      });
-    const since = q.since === undefined ? undefined : comparisonSince(q.since);
-    if (since === null) throw new ControlPlaneError(400, `since must be an ISO 8601 instant with a zone, not '${q.since}'`);
-    if (q.scopeId !== undefined && q.cursor !== undefined) throw new ControlPlaneError(400, 'a comparison of one scope takes no cursor');
-    const named = q.environment && q.environment !== PRODUCTION_ENVIRONMENT ? q.environment : undefined;
-    const environment = named
-      ? (await c.var.admin.listEnvironments(c.get('actor'), q.tenantId, q.vertical)).find((e) => !e.production && e.name === named)
-      : undefined;
-    if (named && !environment?.scopeIds.length) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no environment ${named} of ${q.vertical}`);
-    let at: Scope | undefined;
-    if (q.scopeId !== undefined) {
-      // K-3: another tenant's scope is no record here, the same as one that does not exist.
-      const record = await c.var.admin.getScopeRecord(c.get('actor'), q.tenantId, q.scopeId);
-      const ours =
-        record !== undefined &&
-        record.vertical === q.vertical &&
-        (environment ? environment.scopeIds.includes(q.scopeId) : isPrimaryScope(record));
-      if (!ours) {
-        throw new ControlPlaneError(
-          404,
-          `scope ${q.scopeId} is not a scope of ${q.vertical} in ${named ? `environment ${named}` : 'production'} of tenant ${q.tenantId}`,
-        );
-      }
-      // The named scope can run on a different deployment or earlier major from the first install.
-      at = record;
-    } else if (environment) {
-      at = await c.var.admin.getScopeRecord(c.get('actor'), q.tenantId, environment.scopeIds[0]!);
-      if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no environment ${named} of ${q.vertical}`);
-    } else {
-      const scopes = await c.var.admin.listScopes(c.get('actor'), { tenantId: q.tenantId, vertical: q.vertical, status: 'active' });
-      at = scopes.find((s) => s.vertical === q.vertical && s.status === 'active' && isPrimaryScope(s));
-      if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no active install of ${q.vertical}`);
-    }
-    const vertical = await verticalForScope(c, at);
-    if (!vertical) throw new ControlPlaneError(502, `no deployment resolves for app ${q.vertical}`);
-    const filter = { ...(q.scopeId !== undefined ? { scopeId: q.scopeId } : {}), ...(since !== undefined ? { since } : {}) };
-    return c.json(await vertical.deliveryComparison(q.tenantId, q.cursor, named, filter));
   });
 
   // Storage, read on demand (#1524): one tenant's scope-database sizes and their sum.

@@ -24,7 +24,7 @@
  * is at least once (K-74). A broker delivers to the receivers it was given, one delivery per
  * (message, receiver), each under its subscription's policy (`delivery-policy.ts`, A4); with none it
  * holds what it accepted, bounded by `BROKER_HELD_RETENTION_MS`. Which receivers a message is owed is
- * the mode its handoff named (A5, `broker-shadow.ts`): the recorder alone in shadow. Its tables are `broker-schema.ts`.
+ * the mode its handoff named (A5, `broker-modes.ts`). Its tables are `broker-schema.ts`.
  */
 import { PRODUCTION_ENVIRONMENT, type SenderDelivery } from '@substrat-run/contracts';
 import { clearedIntentPayload } from './email-intent.js';
@@ -66,7 +66,7 @@ import {
   type FailureClass,
 } from './delivery-policy.js';
 import { emittedHere } from './scope-copy.js';
-import { RELAYED_MODE_PREFIX, receiversFor, storedHandoffMode, type HandOffOptions } from './broker-shadow.js';
+import { RELAYED_MODE_PREFIX, receiversFor, storedHandoffMode, type HandOffOptions } from './broker-modes.js';
 
 /** What a scope hands off: an event it emitted, or a platform intent it raised. */
 export type BrokerMessageKind = 'event' | 'intent';
@@ -124,7 +124,7 @@ export type HandoffMarks = Partial<Record<BrokerMessageKind, string>>;
 export interface DeliveryBroker {
   /**
    * `options` (A5, #3471): the mode the scope handed these off under, which fixes the receivers each
-   * is owed (`receiversFor`), and the start of the scope's comparison window. Omitted, every receiver.
+   * is owed (`receiversFor`). Omitted, every receiver.
    */
   handOff(messages: readonly BrokerMessage[], options?: HandOffOptions): Promise<HandOffAnswer>;
   /** What this broker holds for one scope, so a scope that lost its marks resumes past them. */
@@ -194,18 +194,25 @@ export function brokerIdsOf(name: string | undefined): { tenantId: string; app: 
  * The reads a handoff makes, one per kind, past the scope's marks. Every row is the scope's own:
  * `emittedHere` leaves out what a copy carried in, for intents as for events. (A copy's intents were
  * settled at load as not carried; one minted at the source after its last event compares above the
- * copy's key and is handed off once, settled. A5's comparison is where that would show.)
+ * copy's key and is handed off once, settled.) K-74: with `events` false (the handoff owes them no
+ * receiver, `eventsOwed`), the intents' read alone; the scope moves its event mark with
+ * `pastUnowedEvents` instead.
  */
 export function handoffQueries(
   marks: HandoffMarks,
   limit = HANDOFF_BATCH,
+  events = true,
 ): { kind: BrokerMessageKind; sql: string; params: unknown[] }[] {
   return [
-    {
-      kind: 'event',
-      sql: `SELECT * FROM _substrat_outbox WHERE id > ? AND ${emittedHere()} ORDER BY id LIMIT ?`,
-      params: [marks.event ?? '', limit],
-    },
+    ...(events
+      ? [
+          {
+            kind: 'event' as const,
+            sql: `SELECT * FROM _substrat_outbox WHERE id > ? AND ${emittedHere()} ORDER BY id LIMIT ?`,
+            params: [marks.event ?? '', limit],
+          },
+        ]
+      : []),
     {
       kind: 'intent',
       sql: `SELECT id, kind, payload, requested_by, impersonation, requested_at
@@ -213,6 +220,19 @@ export function handoffQueries(
       params: [marks.intent ?? '', limit],
     },
   ];
+}
+
+/** The scope's newest event of its own: one read down the outbox's key. */
+export const NEWEST_EVENT_SQL = `SELECT id FROM _substrat_outbox WHERE ${emittedHere()} ORDER BY id DESC LIMIT 1`;
+
+/**
+ * K-74: the marks past the events a handoff owes no receiver (`eventsOwed`), from the scope's newest
+ * event (`NEWEST_EVENT_SQL`). The events are not sent: the drain delivers them, and the broker would
+ * hold them owed nothing. The mark moves all the same, so a lake or relay that comes on later is
+ * owed only what follows, never what the drain already delivered. It never moves back.
+ */
+export function pastUnowedEvents(marks: HandoffMarks, newest: string | undefined): HandoffMarks {
+  return newest !== undefined && newest > (marks.event ?? '') ? { ...marks, event: newest } : marks;
 }
 
 /**
@@ -568,6 +588,9 @@ export interface DeliveryPass {
 /** A delivery is open while the broker still owes it: pending, or dead and resendable. */
 const OPEN = "('pending', 'dead')";
 
+/** The subscription the shadow recorder had (A5), before K-74 removed it. */
+const RETIRED_SHADOW_RECEIVER = 'shadow';
+
 /** A pending delivery may go now only as its lane's head: no lower message id open in its (receiver, lane). */
 const LANE_HEAD = `(d.lane IS NULL OR NOT EXISTS (
     SELECT 1 FROM broker_deliveries e
@@ -667,6 +690,14 @@ export class BrokerStore {
     migrateBrokerStore(sql);
     const adopting = opts.subscriptions.filter((s) => s.adopts !== undefined && s.adopts !== '');
     if (adopting.length) sql.transaction(() => adopting.forEach((s) => this.adopt(s.name, s.adopts!)));
+    // K-74: the shadow recorder is gone. A delivery still open to it, from a store opened before it
+    // went, is dropped, so its message is pruned as settled, or held as owed nothing. One statement per
+    // open state, each over its partial index, so a store with none left reads no more than those.
+    if (!this.policies.has(RETIRED_SHADOW_RECEIVER)) {
+      // Literal states: a partial index serves only a term that names its own.
+      sql.run("DELETE FROM broker_deliveries WHERE state = 'pending' AND receiver = ?", RETIRED_SHADOW_RECEIVER);
+      sql.run("DELETE FROM broker_deliveries WHERE state = 'dead' AND receiver = ?", RETIRED_SHADOW_RECEIVER);
+    }
     // A store opened with receivers over rows held while it had none: those still inside their bound
     // become due, from when they arrived, at every receiver it has now. One past it is dropped first,
     // as the prune would have, so it is never sent (its marks stay).
@@ -686,7 +717,8 @@ export class BrokerStore {
           `SELECT id, kind, type, ordering_key, tenant_id, received_at, handoff_mode FROM broker_messages m
             WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)`,
         );
-        // A5: only the receivers its handoff's mode named, so a message held in shadow never reaches a real one.
+        // A5: only the receivers its handoff's mode named, so a message handed off in shadow (by a scope
+        // from before) never reaches one.
         for (const m of held) this.owe(m.id, m.kind, m.type, m.ordering_key, m.tenant_id, m.received_at, receiversFor(m.handoff_mode, m.kind));
       });
     }

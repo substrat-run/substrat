@@ -23,7 +23,6 @@ import type {
   BrokerLakeRow,
   BrokerPoint,
   BrokerStateReport,
-  DeliveryWitness,
   DriveAnswer,
   EventLakeState,
   HandoffMarks,
@@ -104,8 +103,6 @@ export type BrokerScopeRead = (typeof BROKER_SCOPE_READS)[number];
 export interface BrokerPlatformHandle {
   /** A5, A6: one primary-key read of a scope's intent or event state, for a receiver. */
   scopeState(scopeId: string, read: BrokerScopeRead, id: string): Promise<IntentState | EventLakeState>;
-  /** A5: a scope's own witness of what its drain did, for the staff comparison. */
-  witness(scopeId: string, after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]>;
   /** A5: ask the control plane to drain one scope's intents now (`askControlPlaneToDrain`). */
   drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>>;
   /** A6: ask the control plane to ship one scope's events to the lake now (`askControlPlaneToShip`). */
@@ -181,7 +178,6 @@ export const BROKER_READ_METHODS: ReadonlySet<string> = new Set([
   'counts',
   'deadLetters',
   'deliveryQueue',
-  'deliveryComparison',
   'waitOf',
   'relayHops',
 ]);
