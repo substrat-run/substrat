@@ -254,7 +254,11 @@ export const JOB_RUN_DDL = `
     -- §6 row 30: the W3C trace id of the call that started the run (ctx.jobs.start). Stamped on the
     -- events the run's end writes (job.run-ended, job.step-recorded), so a trace read follows the
     -- call into the steps it set off. NULL = started outside a call, or before the column.
-    trace_id TEXT
+    trace_id TEXT,
+    -- K-77 as amended 2026-12-11: the delegation a process started by a peer call carrying the person
+    -- runs under, as JSON {actor, scope, via}; every step's starter door re-applies it. NULL = the
+    -- starter started it directly, or not a process.
+    started_under TEXT
   );
   -- The drive's read: WHERE status = 'running' AND (next_attempt_at IS NULL OR <= ?)
   -- ORDER BY id. Leading with status makes the live runs a seekable range over a
@@ -1099,6 +1103,8 @@ export interface JobRunRow {
   readonly hold_terms?: string | null;
   /** §6 row 30: the trace of the call that started the run. Optional for the same reason. */
   readonly trace_id?: string | null;
+  /** K-77 as amended 2026-12-11: the delegation a process runs under (`ProcessDelegation` JSON). Optional for the same reason. */
+  readonly started_under?: string | null;
 }
 
 /**
@@ -1802,12 +1808,8 @@ export async function runJobPass(options: {
   const park = async (waiting: ProcessWaiting): Promise<JobPassOutcome> => {
     const at = now();
     const recheck = plusMs(at, PROCESS_WAIT_RECHECK_MS);
-    // Process v1 (rule 11): a recorded deadline counts only while the scope runs under the resume
-    // switch; the scope is asked only when there is one to count. Unanswered, it is taken as off: the
-    // run then waits for its next re-check, whose step check holds the deadline if the switch is on.
-    const resume =
-      !run.hold_until && holdTermsOf(run.hold_terms).deadline !== undefined && proc?.resume ? await proc.resume().catch(() => false) : false;
-    const holdUntil = processDueBy(run, resume);
+    // Process v1 (rule 11): a run that holds nothing is due again by its recorded deadline at the latest.
+    const holdUntil = processDueBy(run);
     const patched = await settle(store, run, owner, at, {
       status: 'running',
       attempts: run.attempts,

@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
 import { boundMarker, PERSON_CONTRACT_OFFER, seatScopeTuple, ulid } from '@substrat-run/kernel';
-import { peerMod } from '@substrat-run/contract-tests';
+import { PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 import { assertLiveCaller } from '../src/vertical-broker.js';
 
@@ -221,6 +221,69 @@ describe('a person question from the app serving a call of this install (pure ad
       expect(await outcome(other, asks, 'peer/list')).toBe('forbidden');
     } finally {
       await other.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// #4631: an install bound while a `peers` entry folded its pinned name to the bare slug keeps that
+// name once a version drops the entry: its markers, its keys and its switch were all written under it.
+describe('a bound install named by its binding once no `peers` entry names it (pure adapter, #4631)', () => {
+  it('is admitted under the name its markers carry, its switch still holds, and a reconcile keeps the name', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-bound-name-'));
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const READ = peerMod.manifest.permissions.find((p) => p.key === 'peer:read')!.key;
+    // Neither spelling is in `peerMod`'s `peers`: the entry naming `notes` is the dropped one.
+    const host = new SqliteScopeHost({ dir });
+    host.registerModule(peerMod);
+    const refusal = (p: Promise<unknown>) => p.then(() => 'admitted', (e: unknown) => errorCodeOf(e));
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+      await host.admin.grantEntitlement(staff, t, 'peer');
+      const install = async (vertical: string) => {
+        const id = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical });
+        await host.admin.activateScope(staff, t, id);
+        return id;
+      };
+      const s = await install('board');
+      const notes: VerticalCaller = { vertical: 'acme/notes', scope: await install('acme/notes') };
+      const lists = (caller: VerticalCaller) => refusal(host.getVerticalScope(caller, t, s).then((v) => v.invoke('peer/list')));
+      expect(await lists(notes)).toBe('forbidden');
+
+      // What the earlier version's binding wrote: the marker and the seated key under the bare slug.
+      const db = new Database(join(dir, `${t}__${s}.sqlite`));
+      const marker = boundMarker({ vertical: 'notes', contract: PEER_OFFERED_CONTRACT, callerScopeId: notes.scope });
+      for (const seat of [marker, { subject: marker.subject, relation: `granted:${READ}`, object: `scope:${s}` }]) {
+        const st = seatScopeTuple(seat.subject, seat.relation, seat.object, null);
+        db.prepare(st.sql).run(...st.params);
+      }
+      db.close();
+
+      expect(await lists(notes)).toBe('admitted');
+      expect(await refusal(host.getVerticalScope(notes, t, s).then((v) => v.invoke('peer/note', { body: 'x' })))).toBe('forbidden');
+      expect(await lists({ vertical: notes.vertical, scope: scopeId.parse(ulid()) })).toBe('forbidden');
+
+      // An operator's switch-off is recorded under the same name, so it still applies.
+      const node = { tenantId: t, scopeId: s };
+      await host.admin.revokeFromPeer(staff, { vertical: 'notes', node, reason: 'incident' });
+      expect(await lists(notes)).toBe('forbidden');
+      await host.admin.restoreToPeer(staff, { vertical: 'notes', node, reason: 'resolved' });
+      expect(await lists(notes)).toBe('admitted');
+
+      // The directory's reconcile names the install by its registered spelling, and writes under the recorded name.
+      await host.admin.setPeerBinding(staff, t, notes.scope, 'board', s, [PEER_OFFERED_CONTRACT]);
+      const check = new Database(join(dir, `${t}__${s}.sqlite`), { readonly: true });
+      const live = check
+        .prepare(`SELECT subject FROM _substrat_tuples WHERE relation = ? AND revoked_at IS NULL`)
+        .all(marker.relation) as { subject: string }[];
+      check.close();
+      expect(live).toEqual([{ subject: 'vertical:notes' }]);
+      await host.admin.revokeFromPeer(staff, { vertical: 'notes', node, reason: 'incident' });
+      expect(await lists(notes)).toBe('forbidden');
+    } finally {
+      await host.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

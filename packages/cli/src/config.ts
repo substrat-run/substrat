@@ -193,6 +193,9 @@ export function formatStoredLogins(cfg: CliConfig): string[] {
   return lines;
 }
 
+export class NotSignedIn extends Error {}
+export class SessionExpired extends Error {}
+
 export interface ResolvedAuth {
   controlPlaneUrl: string;
   /** The auth header to send with an authenticated request. */
@@ -225,7 +228,7 @@ export function resolveAuth(flags: {
   const cfg = loadConfig();
   const controlPlaneUrl = resolveControlPlaneUrl(flags.cp, cfg);
   if (!controlPlaneUrl) {
-    throw new Error(
+    throw new NotSignedIn(
       Object.keys(cfg.environments).length > 0
         ? 'no control-plane URL — pass --cp, set SUBSTRAT_CP_URL, or choose a stored environment with `substrat login --use <url>` (`substrat login --list` shows them)'
         : 'no control-plane URL — pass --cp, set SUBSTRAT_CP_URL, or run `substrat login`',
@@ -284,7 +287,7 @@ export function resolveAuth(flags: {
     return resolved({ 'x-service-token': stored.serviceToken }, 'service token', 'service');
   }
   const others = Object.values(cfg.environments).map((login) => login.controlPlaneUrl);
-  throw new Error(
+  throw new NotSignedIn(
     `not signed in to ${controlPlaneUrl} — run \`substrat login --cp ${controlPlaneUrl}\` (browser), or pass --token / set SUBSTRAT_SERVICE_TOKEN for CI` +
       (others.length > 0 ? `\n  (signed in to: ${others.join(', ')} — \`substrat login --list\`)` : ''),
   );

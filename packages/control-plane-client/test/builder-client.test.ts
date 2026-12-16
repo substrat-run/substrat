@@ -123,6 +123,8 @@ const WIRE: Record<string, [(c: ControlPlaneBuilderClient) => Promise<unknown>, 
     `{"tenantId":"${T}","scopeId":"${S}","capturedAt":"now","tables":[]}`,
   ],
   adoptServing: [(c) => c.adoptServing(T, S, {}), 'POST', `/tenants/${T}/scopes/${S}/adopt-serving`, '{}'],
+  installApp: [(c) => c.installApp(T, { vertical: 'helpdesk' }), 'POST', `/tenants/${T}/installs`, '{"vertical":"helpdesk"}'],
+  updateInstall: [(c) => c.updateInstall(T, S, { acknowledge: { exportBreak: true } }), 'POST', `/tenants/${T}/installs/${S}/update`, '{"acknowledge":{"exportBreak":true}}'],
   provisionScope: [(c) => c.provisionScope(T, S), 'POST', `/tenants/${T}/scopes/${S}/provision`, undefined],
   bindScopeVersion: [
     (c) => c.bindScopeVersion(T, S, { versionId: 'v', snapshot: true }),

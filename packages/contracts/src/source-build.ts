@@ -449,6 +449,8 @@ export interface SourceBuildService {
   record(tenantId: string, buildId: string, builtForScope?: string): Promise<SourceBuildRecord | null>;
   /** The tenant's studio project for `slug` and its open chat branches; `repository: null` when it keeps none. */
   changes(tenantId: string, slug: string): Promise<HostedChanges>;
+  /** One tenant's project repository metadata, without access credentials or chat history. */
+  repositories?(tenantId: string): Promise<Array<{ slug: string; status: ProjectRepositoryStatus }> | undefined>;
   /**
    * Which repository the tenant's project for `slug` builds from (#2953), and, given an
    * association, the `github` project created for it when there was none. An existing project is

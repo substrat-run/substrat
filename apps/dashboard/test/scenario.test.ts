@@ -1774,6 +1774,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
   /** The reads of a tenant's narrowed control plane, answered by the real directory in `host`. */
   const planeOf = (tenant: TenantId) =>
     ({
+      deploymentSnapshots: async () => null,
       listVerticals: async () => (await host.admin.listVerticals(staff)).filter((v) => v.ownerTenant === tenant),
       listVersions: (slug: string) => host.admin.listVersions(staff, slug),
       listChannels: (slug: string) => host.admin.listChannels(staff, slug),

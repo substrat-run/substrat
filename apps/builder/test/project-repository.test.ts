@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { associationPlan, repositoryStatus } from '../src/project-repository.js';
+import { associationPlan, cloneRepository, repositoryStatus } from '../src/project-repository.js';
 
 const wanted = { owner: 'acme-org', repo: 'garden', branch: 'main', directory: 'apps/garden' };
 const github = { id: 'P1', repository: { kind: 'github' as const, ...wanted } };
 const hosted = { id: 'P2', repository: { kind: 'artifacts' as const, name: 'project-p2', remote: 'https://x.artifacts.cloudflare.net/r', branch: 'main' } };
 
 describe('a vertical’s project repository (#2953)', () => {
+	it('does not request access for a connected or missing project', async () => {
+		const unavailable = async (): Promise<never> => { throw new Error('unexpected provider call'); };
+		for (const project of [undefined, github]) {
+			const result = await cloneRepository({ create: unavailable, get: unavailable }, project);
+			expect(await result.json()).toEqual({ status: repositoryStatus(project) });
+		}
+	});
+
 	it('reports none, a GitHub repository with its branch and directory, or a hosted one without its remote', () => {
 		expect(repositoryStatus(undefined)).toEqual({ state: 'none' });
 		expect(repositoryStatus(github)).toEqual({ state: 'github', projectId: 'P1', ...wanted });

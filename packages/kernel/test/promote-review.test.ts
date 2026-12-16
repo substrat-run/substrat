@@ -82,6 +82,9 @@ describe('assertPromoteReviewCurrent (#2333)', () => {
   });
 
   it('refuses consumed acknowledgements without a binding', async () => {
+    expect(await run({ withoutCopy: true }, null, false)).toBe('unbound');
+    expect(await run({ withoutCopy: true }, 'v1', false)).toBe('unbound');
+    expect(await run({ withoutCopy: true, review: { base: null, digest: '0'.repeat(64) } }, 'v1', false)).toBe('stale');
     expect(await run({ migrationChange: true })).toBe('unbound');
     expect(await run({ migrationChange: true }, 'v1', false)).toBe('passed');
     expect(await run({ permissionChange: true }, 'v1', false, true)).toBe('unbound');

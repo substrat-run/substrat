@@ -69,6 +69,41 @@ describe('the reviewed surface (D-76)', () => {
     );
   });
 
+  it('refuses a pinned renderer that drops a use widened to act as the person, which the diff has to show (D-89 Q3)', async () => {
+    const using = (as: string) =>
+      `export const permissions = { modules: [{ manifest: { id: 'desk', uses: [{ contract: '@acme/people.person@1', as: '${as}', personalData: false }] } }], roles: [] };\n`;
+    write(root, 'src/provision.ts', using('app'));
+    await expect(writeSurface(root)).resolves.toMatchObject({ written: ['model.json', 'PERMISSIONS.md'] });
+    write(root, 'src/provision.ts', using('person'));
+    await expect(writeSurface(root)).rejects.toThrow(/model-emit 9.9.9 this app pins does not render the contracts its modules use/);
+  });
+
+  it('checks each widened use in its own section, even when a permission description mentions the heading', async () => {
+    const uses = [{ contract: '@acme/people.person@1', as: 'person', personalData: true }];
+    const permissions = { modules: [{ manifest: { id: 'desk', uses, permissions: [{ key: 'ticket:read', description: 'Used through a binding to read tickets' }] } }], roles: [] };
+    write(root, 'src/provision.ts', `export const permissions = ${JSON.stringify(permissions)};`);
+    write(root, 'node_modules/@substrat-run/model-emit/index.js',
+      `export function renderPermissionsMd({ permissions }) { return '| read | ' + permissions.modules[0].manifest.permissions[0].description + ' |'; }`);
+    await expect(writeSurface(root)).rejects.toThrow(/does not render/);
+  });
+
+  it.each(['desk', 'other', 'missing data', 'wrong actor'])('checks the rendered contract row for %s', async (variant) => {
+    const permissions = { modules: [{ manifest: { id: 'desk', uses: [{ contract: '@acme/people.person@1', as: 'person', personalData: true }] } }], roles: [] };
+    write(root, 'src/provision.ts', `export const permissions = ${JSON.stringify(permissions)};`);
+    const row = '| `@acme/people.person@1` | `desk` | **the person** | **received** |';
+    const text = [
+      '## 4. Used through a binding — as whom this app calls, and what it receives',
+      '| Contract | Declared by | Acts as | Personal data |',
+      '| --- | --- | --- | --- |',
+      variant === 'other' ? row.replace('desk', 'other') : variant === 'missing data' ? row.replace('**received**', 'withheld')
+        : variant === 'wrong actor' ? row.replace('**the person**', 'the app') : row,
+      '## 5. Other declarations', row,
+    ].join('\n');
+    write(root, 'node_modules/@substrat-run/model-emit/index.js', `export function renderPermissionsMd() { return ${JSON.stringify(text)}; }`);
+    if (variant === 'desk') await expect(writeSurface(root)).resolves.toMatchObject({ written: ['model.json', 'PERMISSIONS.md'] });
+    else await expect(writeSurface(root)).rejects.toThrow(/does not render/);
+  });
+
   it('passes a model.json in either spelling zod has for a union of plain types, and still names a real change', async () => {
     const older = { anyOf: [{ type: 'string' }, { type: 'null' }] };
     const newer = { type: ['string', 'null'] };
