@@ -258,19 +258,21 @@ cursor, is skipped; a re-check that throws is counted and named, and the run goe
 see is a tenant whose note never landed and whose alarm was then lost. By default the object notes
 after the arm.
 
-The control plane runs it behind `TENANT_DUE_INDEX_NOTES=on` (unset by default), at the head of every
+The control plane runs it wherever it binds the index, at the head of every
 `*/15` pass and before the handoff checks, with K-69's defaults: rows overdue past the hour, at most 500
 tenants a pass. It logs one line a pass, `{"tenantDueIndex":"nudge","lag":{…},"selected":…,"armed":…,…}`,
 the index's lag as the nudge found it and what the nudge did; a nudge that fails as a whole is logged and
 the pass goes on. The handoff checks stay as the **reserve**: running after the nudge, they rescue only
-what it did not reach, which is exactly what their coverage line counts and names. Unset, no nudge runs.
+what it did not reach, which is exactly what their coverage line counts and names. With no index bound
+(a local run, a test), no nudge runs. Its switch, `TENANT_DUE_INDEX_NOTES`, was on in production from
+2026-12-09 and was removed after the wait.
 Running it every pass rather than hourly is this wiring's choice, not K-69's: the hour is the bound a row
 must pass, and a nudge over an index whose selection is empty reads one index page.
 
 **K-69's order, the note before the arm (#3540).** A due-work object given
 `indexOrder: 'note-first'` notes first and arms after. The control plane can try that order for one
-tenant by naming its exact ID in `TENANT_DUE_INDEX_NOTE_FIRST_TENANT` alongside
-`TENANT_DUE_INDEX_NOTES=on`, or for every tenant with the value `all`. Either way it takes the
+tenant by naming its exact ID in `TENANT_DUE_INDEX_NOTE_FIRST_TENANT`, or for every tenant with the
+value `all`. Either way it takes the
 per-tenant path, so every arm requires a fresh acknowledgment. Clearing the setting
 restores arm-first, keeps the stamp floor and clears what was previously recorded
 as acknowledged coverage. The reserve pass still checks handoffs.
@@ -301,8 +303,8 @@ the default.
 
 **The coverage reading (#3540): what the index covers of what the check rescues.** The handoff
 check can be retired only on evidence that the index, read by the nudge, finds every tenant the check
-finds. The control plane binds the index (`TENANT_DUE_INDEX`, class migration `v11`), and with
-`TENANT_DUE_INDEX_NOTES=on` (unset by default) its due-work objects note into it after each arm, and
+finds. The control plane binds the index (`TENANT_DUE_INDEX`, class migration `v11`), its due-work
+objects note into it after each arm, and
 each handoff site of the pass (reaps, copies, custom-domain steps, platform-hostname heals, lifecycle
 deliveries) reads the index for its tenants **before** it hands over, since each `ensure` notes its
 object as it leaves. `ensure` says what the object held before the check: the earliest row's time

@@ -861,13 +861,16 @@ export class CrossVerticalRegistry {
   wants(
     source: string,
     batch: { events: readonly { type: string; offered?: { contract: string; event: string } }[]; withheld: readonly { type: string }[] },
-  ): { peerHandled: boolean; useHandled: boolean } {
-    return {
-      peerHandled:
-        batch.withheld.some((w) => this.handlersFor(source, w.type).length > 0) ||
-        batch.events.some((e) => this.handlersFor(source, e.type).length > 0),
-      useHandled: batch.events.some((e) => e.offered !== undefined && this.useHandlersFor(e.offered.contract, e.offered.event).length > 0),
-    };
+  ): { peerHandled: boolean; useHandled: boolean; bareImport?: boolean } {
+    const handles = (from: string) =>
+      batch.withheld.some((w) => this.handlersFor(from, w.type).length > 0) ||
+      batch.events.some((e) => this.handlersFor(from, e.type).length > 0);
+    const peerHandled = handles(source);
+    const useHandled = batch.events.some((e) => e.offered !== undefined && this.useHandlersFor(e.offered.contract, e.offered.event).length > 0);
+    // The relay can list an import by bare name. This is reason to pause an otherwise
+    // unhandled push, never authority to run that import as a different app.
+    const bareImport = !peerHandled && !useHandled && source.includes('/') && handles(source.slice(source.indexOf('/') + 1));
+    return { peerHandled, useHandled, ...(bareImport ? { bareImport: true } : {}) };
   }
 
   /** D-89: the handlers for one member of a used contract, in registration order. */

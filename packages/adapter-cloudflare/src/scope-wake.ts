@@ -1,4 +1,5 @@
 import { environmentName, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { deliveryModeOf, type DeliveryMode } from '@substrat-run/kernel';
 import type { ScopePrompt } from './scope-prompt.js';
 
 /**
@@ -14,9 +15,9 @@ import type { ScopePrompt } from './scope-prompt.js';
  * work stays, the alarm stays armed, backing off to the pass's own cadence. A scope with nothing
  * pending arms nothing, so an idle scope costs no request at all (D-79, idle tenant costs storage only).
  *
- * The control plane's answer says, per phase, who owns the work right now: `scope` (its switch,
- * `SCOPE_WAKE_PHASES`, hands the phase to the scopes and its pass only checks) or `pass` (the pass
- * still drains it, as it always has). A phase the pass owns gets the commit's kick and no retries:
+ * The control plane's answer says, per phase, who owns the work right now: `scope` (the phase is the
+ * scopes' and its pass only checks: the intents wherever it binds the drain object, the lake where its
+ * `SCOPE_WAKE_PHASES` names `events` too) or `pass` (the pass still drains it, as it always has). A phase the pass owns gets the commit's kick and no retries:
  * an intent's attempt ceiling is counted in drains and calibrated to the pass's cadence, and two
  * drivers would spend it twice as fast. A control plane that predates the answer is read as `pass`.
  *
@@ -72,9 +73,9 @@ export interface WakeAnswer {
   events?: WakeOwner;
   /**
    * A5 (#3471): the delivery mode the control plane holds for this scope's tenant. Absent (a control
-   * plane from before it): unchanged.
+   * plane from before it): unchanged. A control plane from before K-74 may say `shadow`: read as `off`.
    */
-  broker?: 'off' | 'shadow' | 'live';
+  broker?: DeliveryMode;
   /**
    * #3639 (D-83): the named environment whose broker the scope hands off to, answered only to a
    * kick saying it can name one (`brokerEnvironments`). Absent: production's.
@@ -301,7 +302,7 @@ export async function kickControlPlane(
   const wake = answer.wake ?? {};
   const platformRequests = ownerOf(wake.platformRequests);
   const events = ownerOf(wake.events);
-  const broker = wake.broker === 'off' || wake.broker === 'shadow' || wake.broker === 'live' ? wake.broker : undefined;
+  const broker = deliveryModeOf(wake.broker);
   // #3639: an environment's name, never production's; anything else is not a name, and a mode it
   // came with is not taken either, so a malformed answer never sends to production's broker instead.
   const named = wake.brokerEnvironment === undefined ? undefined : environmentName.safeParse(wake.brokerEnvironment);

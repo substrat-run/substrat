@@ -226,6 +226,7 @@ const RESERVED = new Set([
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
+  'registerSupervisedDeliveryBroker',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
@@ -345,6 +346,7 @@ export function renderEntry(config: EntryConfig): string {
   if (supervisor?.broker) {
     line('  brokerFacetCodeFrom,');
     line('  defineDeliveryBrokerSupervisorDO,');
+    line('  registerSupervisedDeliveryBroker,');
   }
   line('  type ScopeSweeperDo,');
   line("} from '@substrat-run/adapter-cloudflare';");
@@ -412,9 +414,15 @@ export function renderEntry(config: EntryConfig): string {
     line('/**');
     line(' * The delivery broker, served through the platform\'s supervisor too (#3466): it holds the alarm and');
     line(' * the platform\'s bindings, and runs the packaged broker as its facet, with no network and an empty');
-    line(' * env. Bound as SUBSTRAT_DELIVERY_BROKER by a local run only; nothing uploads it yet.');
+    line(' * env. A local run binds it as SUBSTRAT_DELIVERY_BROKER; an upload supplies the platform\'s broker');
+    line(' * class, which forwards to it once registered. The relay\'s scope ends run over this app\'s modules.');
     line(' */');
-    line(`export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({ code: brokerFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+    line(`export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({`);
+    line(`  code: brokerFacetCodeFrom,`);
+    line(`  app: ${lit(supervisor.app)},`);
+    line(`  relayHost: { modules: MODULES, permissions },`);
+    line(`});`);
+    line('registerSupervisedDeliveryBroker(DeliveryBrokerDO);');
   }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');

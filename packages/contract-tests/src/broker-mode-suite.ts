@@ -1,18 +1,20 @@
 /**
- * Contract suite for A5 (#3471, rfc/broker-and-tenant-isolation.md §4.7): the broker in shadow
- * beside the drain, a tenant switched to the broker as its real path, and switched back.
+ * Contract suite for A5 (#3471, rfc/broker-and-tenant-isolation.md §4.7) and K-74: a scope switched
+ * to the broker as its real path, and switched back.
  *
- * Driven against a real scope on both adapters, with the platform's own broker wiring: the recorder
- * and the live receiver for intents. The suite plays the drain itself — it lists a scope's pending
- * intents and settles each, counting every run — and answers the live receiver's ask of the
- * platform (`setDrive`), as the control plane would: it runs the scope's drain for a tenant that is
- * live, and declines for one that is not. What must hold:
+ * Driven against a real scope on both adapters, with the platform's own broker wiring: the live
+ * receiver for intents, and the lake receiver for events. The suite plays the drain itself — it
+ * lists a scope's pending intents and settles each, counting every run — and answers the live
+ * receiver's ask of the platform (`setDrive`), as the control plane would: it runs the scope's drain
+ * for a tenant that is live, and declines for one that is not. What must hold:
  *
- * - **in shadow nothing real is delivered**: the live receiver is never asked, the intent stays
- *   pending, and the recorder holds the messages and nothing else;
- * - **no loss and no double run** across a cut-over (shadow → live) and a cut-back (live → shadow)
- *   with messages in flight: every intent runs exactly once, whichever path asked;
- * - the comparison pairs the drain's deliveries with the recorder's.
+ * - **off hands off nothing**, and going live starts after what the scope already held;
+ * - **live owes each intent the real receiver**, and each runs once;
+ * - **an event is handed off only where it is owed something** (K-74): live with neither the lake nor
+ *   the relay, the broker is handed no event, so it holds nothing more; with the lake, each event is
+ *   handed off and delivered to it, and only what follows the lake going on;
+ * - **no loss and no double run** across a cut-over (off → live) and a cut-back (live → off) with
+ *   messages in flight: every intent runs exactly once, whichever path asked.
  *
  * The fixture owns what differs: how a scope is told its mode (the hosted scope learns it on its
  * wake's answer), and how a delivery pass runs.
@@ -26,8 +28,9 @@
  *
  * B18 (K-74, owner decision 2026-12-08): both fixtures run with the intent-caps switch on
  * (`SUBSTRAT_INTENT_CAPS=broker`, `intentCaps: 'broker'`), so a scope told `live` for production's
- * broker refuses at nothing rather than at `MAX_PENDING_PLATFORM_REQUESTS` (the drain pages, #4183), while one in shadow, and one of a named
- * environment even when live, keeps the refusal as it always read.
+ * broker refuses at nothing rather than at `MAX_PENDING_PLATFORM_REQUESTS` (the drain pages, #4183),
+ * while one that is off, and one of a named environment even when live, keeps the refusal as it
+ * always read.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
@@ -39,6 +42,7 @@ import {
   principalId,
   scopeId,
   tenantId,
+  type DrainedEvent,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -47,7 +51,6 @@ import {
   isPrimaryScope,
   previewScopeSlug,
   ulid,
-  type DeliveryComparison,
   type DeliveryMode,
   type DriveAnswer,
   type ScopeHost,
@@ -56,29 +59,27 @@ import {
 /** The platform's answer to the live receiver's ask for one scope's drain. */
 export type DriveHandler = (ask: { tenantId: string; scopeId: string; intentId: string }) => Promise<DriveAnswer>;
 
-export interface BrokerShadowFixture {
+export interface BrokerModeFixture {
   host: ScopeHost;
   /**
-   * Tell a scope its tenant's mode, as its control plane's answer does, and (#3639) the named
-   * environment whose broker it hands off to; none is production's.
+   * Tell a scope its mode, as its control plane's answer does, and (#3639) the named environment
+   * whose broker it hands off to; none is production's. `lake` (A6): the lake is the broker's.
    */
-  applyMode(tenant: TenantId, scope: ScopeId, mode: DeliveryMode, environment?: string): Promise<void>;
+  applyMode(tenant: TenantId, scope: ScopeId, mode: DeliveryMode, environment?: string, lake?: boolean): Promise<void>;
   /** Run one delivery pass for the tenant's broker, of `environment` (#3639; production's when none). */
   deliverDue(tenant: TenantId, environment?: string): Promise<void>;
   /** How the live receiver's ask of the platform is answered. */
   setDrive(handler: DriveHandler): void;
-  /** The message ids the tenant's recorder holds, in the broker of `environment` (#3639; production's when none). */
-  recorded(tenant: TenantId, environment?: string): Promise<readonly string[]>;
-  /** #3639: each message the tenant's broker of `environment` stores (production's when none): its scope and body. */
-  stored(tenant: TenantId, environment?: string): Promise<readonly { scopeId: string; body: string }[]>;
-  /** The tenant's comparison, with no grace: everything committed is compared. #3684: `filter` narrows it. */
-  comparison(tenant: TenantId, filter?: { scopeId?: string; since?: string }): Promise<DeliveryComparison | null>;
+  /** #3639: each message the tenant's broker of `environment` stores (production's when none): its id, scope and body. */
+  stored(tenant: TenantId, environment?: string): Promise<readonly { id: string; scopeId: string; body: string }[]>;
+  /** A6: the event ids the lake receiver of the tenant's production broker was handed, in order. */
+  lakeDelivered(tenant: TenantId): Promise<readonly string[]>;
   cleanup(): Promise<void>;
 }
 
-export function brokerShadowContractSuite(adapterName: string, makeFixture: () => Promise<BrokerShadowFixture>): void {
-  describe(`delivery broker shadow and switch (A5): ${adapterName}`, () => {
-    let fixture: BrokerShadowFixture;
+export function brokerModeContractSuite(adapterName: string, makeFixture: () => Promise<BrokerModeFixture>): void {
+  describe(`delivery broker modes (A5, K-74): ${adapterName}`, () => {
+    let fixture: BrokerModeFixture;
     let host: ScopeHost;
     const staff = platformActorId.parse(ulid());
     const alice = principalId.parse(ulid());
@@ -101,15 +102,24 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
     const fresh = async (): Promise<{ t: TenantId; s: ScopeId }> => {
       const t = tenantId.parse(ulid());
       const s = scopeId.parse(ulid());
-      await host.admin.createTenant(staff, { id: t, slug: `shadow-${t.slice(-6).toLowerCase()}`, name: 'Shadow' });
+      await host.admin.createTenant(staff, { id: t, slug: `modes-${t.slice(-6).toLowerCase()}`, name: 'Modes' });
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'broker-vertical' });
       await host.admin.activateScope(staff, t, s);
       return { t, s };
     };
     const raise = async (t: TenantId, s: ScopeId) =>
       (await host.getScope(alice, t, s)).invoke<string>('platform/request', { kind: 'provision-sibling', payload: { slug: 'cafe' } });
+    /** One event, and its id from the scope's own rows. */
+    const emitted = async (t: TenantId, s: ScopeId): Promise<string> => {
+      const before = new Set(((await host.admin.readUndrainedEvents(staff, t, s, 500)) as DrainedEvent[]).map((e) => e.id));
+      await (await host.getScope(alice, t, s)).invoke('test/emit-event', {});
+      const added = ((await host.admin.readUndrainedEvents(staff, t, s, 500)) as DrainedEvent[]).filter((e) => !before.has(e.id));
+      expect(added).toHaveLength(1);
+      return added[0]!.id;
+    };
     const pending = async (t: TenantId, s: ScopeId) =>
       (await host.listPlatformRequests(t, s)).filter((r) => !isUndecodablePlatformRequest(r) && r.status === 'pending').map((r) => String(r.id));
+    const storedIds = async (t: TenantId) => (await fixture.stored(t)).map((m) => m.id);
     const timesRun = (id: string) => runs.filter((r) => r === id).length;
     /** B18: raise `n` intents in the scope, none of them delivered, and answer their ids. */
     const fill = async (t: TenantId, s: ScopeId, n: number): Promise<string[]> => {
@@ -135,52 +145,51 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
       await fixture.cleanup();
     });
 
-    it('hands off nothing while off, and once on, starts after what the scope already held', async () => {
+    it('hands off nothing while off, and once live, starts after what the scope already held', async () => {
       const { t, s } = await fresh();
       const before = await raise(t, s);
       await fixture.deliverDue(t);
-      expect(await fixture.recorded(t)).toEqual([]);
+      expect(await storedIds(t)).toEqual([]);
 
-      await fixture.applyMode(t, s, 'shadow');
+      await fixture.applyMode(t, s, 'live');
       const after = await raise(t, s);
       await fixture.deliverDue(t);
-      expect(await fixture.recorded(t)).toEqual([after]);
+      expect(await storedIds(t)).toEqual([after]);
       expect(before < after).toBe(true);
     });
 
-    it('in shadow, delivers nothing real: the platform is never asked, the intent stays pending, the recorder holds it', async () => {
-      const { t, s } = await fresh();
-      await fixture.applyMode(t, s, 'shadow');
-      // Live at the platform too: only the mode a message was handed off under may decide.
-      live.add(t);
-      const stub = await host.getScope(alice, t, s);
-      await stub.invoke('test/emit-event', {});
-      const id = await raise(t, s);
-      await fixture.deliverDue(t);
-      await fixture.deliverDue(t);
-
-      expect(asks.filter((a) => a.tenantId === t)).toEqual([]);
-      expect(timesRun(id)).toBe(0);
-      expect(await pending(t, s)).toEqual([id]);
-      expect(await fixture.recorded(t)).toHaveLength(2);
-      expect(await fixture.recorded(t)).toContain(id);
-    });
-
-    it('live, asks the platform for each intent it owes, and each runs once', async () => {
+    it('live, asks the platform for each intent it owes, each runs once, and an event owed nothing is never handed off', async () => {
       const { t, s } = await fresh();
       live.add(t);
       await fixture.applyMode(t, s, 'live');
-      const stub = await host.getScope(alice, t, s);
-      await stub.invoke('test/emit-event', {});
+      await emitted(t, s);
       const id = await raise(t, s);
+      await emitted(t, s);
       await fixture.deliverDue(t);
       await fixture.deliverDue(t);
 
       expect(asks.filter((a) => a.tenantId === t).map((a) => a.intentId)).toEqual([id]);
       expect(timesRun(id)).toBe(1);
       expect(await pending(t, s)).toEqual([]);
-      // The event is recorded, never handed to the real receiver.
-      expect(await fixture.recorded(t)).toHaveLength(2);
+      // K-74: neither the lake nor the relay is the broker's, so the events stay the drain's: the
+      // broker holds the intent and nothing else, and no event waits there owed nothing.
+      expect(await storedIds(t)).toEqual([id]);
+      expect(await fixture.lakeDelivered(t)).toEqual([]);
+    });
+
+    it('live with the lake, hands each event off and delivers it to the lake, and only what follows the lake going on', async () => {
+      const { t, s } = await fresh();
+      await fixture.applyMode(t, s, 'live');
+      const drains = await emitted(t, s);
+      await raise(t, s);
+      await fixture.applyMode(t, s, 'live', undefined, true);
+      const ships = await emitted(t, s);
+      await fixture.deliverDue(t);
+
+      expect(await fixture.lakeDelivered(t)).toEqual([ships]);
+      // The event committed before the lake went on was the drain's: never handed off afterwards.
+      expect(await storedIds(t)).toContain(ships);
+      expect(await storedIds(t)).not.toContain(drains);
     });
 
     it('live for production, admits an intent past the cap: the broker, not the drain, owns its back-pressure (B18)', async () => {
@@ -192,17 +201,15 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
       expect(await pending(t, s)).toHaveLength(MAX_PENDING_PLATFORM_REQUESTS + 1);
     });
 
-    it('in shadow, still refuses past the cap: the drain is still its delivery (B18)', async () => {
+    it('off, still refuses past the cap: the drain is still its delivery (B18)', async () => {
       const { t, s } = await fresh();
-      await fixture.applyMode(t, s, 'shadow');
       await fill(t, s, MAX_PENDING_PLATFORM_REQUESTS);
       await expect(() => raise(t, s)).rejects.toThrow(FULL);
       expect(await pending(t, s)).toHaveLength(MAX_PENDING_PLATFORM_REQUESTS);
     });
 
-    it('cut over with an intent in flight: what was handed off in shadow stays the drain’s, nothing is lost or run twice', async () => {
+    it('cut over with an intent in flight: what was committed while off stays the drain’s, nothing is lost or run twice', async () => {
       const { t, s } = await fresh();
-      await fixture.applyMode(t, s, 'shadow');
       const inFlight = await raise(t, s);
       live.add(t);
       await fixture.applyMode(t, s, 'live');
@@ -229,8 +236,8 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
       const brokerFirst = await raise(t, s2);
       // The lever: the platform no longer holds the tenant live, and the scopes learn it.
       live.delete(t);
-      await fixture.applyMode(t, s, 'shadow');
-      await fixture.applyMode(t, s2, 'shadow');
+      await fixture.applyMode(t, s, 'off');
+      await fixture.applyMode(t, s2, 'off');
       // One scope's drain runs before the broker's pass: the broker finds it settled and asks nothing.
       await drain(t, s);
       // The other's pass runs first: the platform declines, the broker hands it back, the drain runs it.
@@ -241,65 +248,11 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
       expect([timesRun(drainFirst), timesRun(brokerFirst)]).toEqual([1, 1]);
       expect(asks.filter((a) => a.tenantId === t).map((a) => a.intentId)).toEqual([brokerFirst]);
       expect([...(await pending(t, s)), ...(await pending(t, s2))]).toEqual([]);
-      // What follows the cut-back is handed off in shadow: never asked for.
+      // What follows the cut-back is not handed off: never asked for.
       const later = await raise(t, s);
       await fixture.deliverDue(t);
       expect(asks.filter((a) => a.intentId === later)).toEqual([]);
-    });
-
-    it('compares what the drain delivered with what the broker recorded, with the latency of each', async () => {
-      const { t, s } = await fresh();
-      await fixture.applyMode(t, s, 'shadow');
-      const settled = await raise(t, s);
-      await fixture.deliverDue(t);
-      await drain(t, s);
-      const waiting = await raise(t, s);
-      await fixture.deliverDue(t);
-
-      const out = await fixture.comparison(t);
-      expect(out).not.toBeNull();
-      expect(out!.scopes).toBe(1);
-      expect(out!.intent).toMatchObject({ compared: 2, both: 1, brokerOnly: 1, drainOnly: 0, brokerOnlyIds: [waiting] });
-      expect(out!.intent.latencyMs.drain?.n).toBe(1);
-      expect(out!.intent.latencyMs.broker?.n).toBe(2);
-      expect(settled < waiting).toBe(true);
-    });
-
-    it('compares one scope’s new batch alone, read from that scope’s own rows, and names the filter (#3684)', async () => {
-      const { t, s } = await fresh();
-      const s2 = scopeId.parse(ulid());
-      await host.provisionScope(staff, { tenantId: t, scopeId: s2, vertical: 'broker-vertical' });
-      await host.admin.activateScope(staff, t, s2);
-      await fixture.applyMode(t, s, 'shadow');
-      await fixture.applyMode(t, s2, 'shadow');
-      // An earlier batch, which the drain delivered: outside the window it would read as both.
-      const earlier = await raise(t, s);
-      await raise(t, s2);
-      await drain(t, s);
-      // A commit time is the scope's clock to the millisecond: one tick between the batches.
-      await new Promise((r) => setTimeout(r, 5));
-      const batch = await raise(t, s);
-      await raise(t, s2);
-      await fixture.deliverDue(t);
-      const since = (await host.listPlatformRequests(t, s)).find((r) => !isUndecodablePlatformRequest(r) && r.id === batch)!.requestedAt!;
-
-      const one = await fixture.comparison(t, { scopeId: s, since });
-      expect(one).toMatchObject({ scopes: 1, unread: [], nextCursor: null, filter: { scopeId: s, since } });
-      expect(one!.intent).toMatchObject({ compared: 1, both: 0, drainOnly: 0, brokerOnly: 1, brokerOnlyIds: [batch] });
-      expect(one!.intent.latencyMs.drain).toBeNull();
-      expect(earlier < batch).toBe(true);
-      // The other scope, unbounded: its own two intents, nothing of the first scope's.
-      const other = await fixture.comparison(t, { scopeId: s2 });
-      expect(other).toMatchObject({ scopes: 1, filter: { scopeId: s2 } });
-      expect(other!.intent).toMatchObject({ compared: 2, brokerOnly: 2 });
-      expect(other!.intent.brokerOnlyIds).not.toContain(batch);
-      // A scope this broker holds no window for compares nothing, and says which it was asked.
-      const unknown = scopeId.parse(ulid());
-      expect(await fixture.comparison(t, { scopeId: unknown })).toMatchObject({ scopes: 0, unread: [], filter: { scopeId: unknown } });
-      // Unfiltered, the answer is what it was: every scope, every intent, no filter named.
-      const all = await fixture.comparison(t);
-      expect(all).not.toHaveProperty('filter');
-      expect(all!.intent.compared).toBe(4);
+      expect(await storedIds(t)).not.toContain(later);
     });
 
     describe('a broker per environment (D-83, #3639)', () => {
@@ -311,7 +264,8 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
         const reach = rec && !isPrimaryScope(rec) ? await host.admin.connectionReach(staff, t, s) : undefined;
         const environment = deliveryEnvironmentOf(rec, reach);
         const named = environment === null || environment === PRODUCTION_ENVIRONMENT ? undefined : environment;
-        await fixture.applyMode(t, s, environment === null ? 'off' : 'shadow', named);
+        // Events are owed the lake, so the broker is handed them: what this block reads is what it holds.
+        await fixture.applyMode(t, s, environment === null ? 'off' : 'live', named, true);
         return environment;
       };
 
@@ -363,12 +317,10 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
         await deliverEverywhere(w.t);
 
         const scopesIn = async (env?: string) => (await fixture.stored(w.t, env)).map((m) => m.scopeId);
-        // Production's broker holds the install's message alone, and records it, as before.
+        // Production's broker holds the install's message alone, as before.
         expect(await scopesIn()).toEqual([w.install]);
-        expect(await fixture.recorded(w.t)).toHaveLength(1);
         // The environment's broker holds its own, and nothing of production's.
         expect(await scopesIn('staging')).toEqual([w.staging]);
-        expect(await fixture.recorded(w.t, 'staging')).toHaveLength(1);
         expect((await fixture.stored(w.t, 'staging')).map((m) => m.body).join()).toContain('from-staging');
         // An environment nobody gave connections, and a plain preview, hand off nothing anywhere.
         for (const env of [undefined, 'staging', 'sandbox', 'qa']) {
@@ -395,7 +347,7 @@ export function brokerShadowContractSuite(adapterName: string, makeFixture: () =
 
       it("still refuses past the cap in a named environment's scope, even live (B18)", async () => {
         const w = await world();
-        await fixture.applyMode(w.t, w.staging, 'live', 'staging');
+        await fixture.applyMode(w.t, w.staging, 'live', 'staging', true);
         await fill(w.t, w.staging, MAX_PENDING_PLATFORM_REQUESTS);
         await expect(() => raise(w.t, w.staging)).rejects.toThrow(FULL);
       });

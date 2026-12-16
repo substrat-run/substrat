@@ -415,16 +415,14 @@ kernel table's columns and rules. The Auth Server is the one that does (`demos/a
   request wrote a row, so the router asks for a drain as it does for a kernel scope. A row written
   outside a router-served request (the bootstrap administrator's verification mail, at provision)
   waits for the pass.
-- **Beside the delivery broker, in shadow (#3695).** The drain's pending read tells the issuer its
-  tenant's broker mode (`?broker=`, `deliveryOfScope`), since it has no scope wake to be told on; a
-  kernel scope ignores the parameter. While the mode is on, each row the issuer writes is handed to
-  the app's broker after the request, carrying its id, kind and time and nothing else: the address,
-  the subject and the link or code stay in the journal for the drain that sends them. The handoff
-  stores its retry before it calls, runs it from the issuer's alarm on the kernel's back-off, and is
-  idempotent by id at the broker. The deployment's broker (`demos/auth-server/src/delivery-broker.ts`)
-  records only: it has no live receiver, so the drain is the one path that sends the issuer's mail
-  whatever the switch says. Its comparison witness is the journal's own outcome (`settled_at`), and
-  the deployment answers the staff comparison at `/internal/delivery-comparison` as vertical-host does.
+- **Handed to the delivery broker while live (#3695, K-74).** The drain's pending read tells the
+  issuer its tenant's broker mode (`?broker=`, `deliveryOfScope`), since it has no scope wake to be
+  told on; a kernel scope ignores the parameter, and `shadow`, from a control plane from before, is
+  off. While the issuer's mail is live ([Auth Server mail](#auth-server-mail)), each row it writes past the live fence is handed
+  to the app's broker after the request, carrying its id, kind and time and nothing else: the
+  address, the subject and the link or code stay in the journal for the drain that sends them. The
+  handoff stores its retry before it calls, runs it from the issuer's alarm on the kernel's back-off,
+  and is idempotent by id at the broker. Not live, the issuer hands off nothing.
 
 ### 3f. The relay writes — asked for by writing (#3374, decision (d)(1))
 
@@ -661,9 +659,12 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
   intent's attempt ceiling is counted in drains at the pass's cadence; for the lake, it asks no more
   for an hour. A control plane that predates the answer reads as `pass`.
 
-The control plane's `SCOPE_WAKE_PHASES` names the phases the scopes own: `platform-requests`,
-`events`, or both. Unset, the default, the pass owns both and nothing changes but the commit's kick.
-A phase the scopes own runs in check mode in the pass: work younger than an hour is left to its
+The intent phase is the scopes' wherever the control plane binds the drain object, with no switch:
+it ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from 2026-12-11, and the switch
+was removed after the wait. `SCOPE_WAKE_PHASES` now names only whether the scopes own the lake too
+(`events`); unset, the default, the pass owns the lake and nothing changes for it but the commit's
+kick. The word `platform-requests` is still accepted and changes nothing. A phase the scopes own runs
+in check mode in the pass: work younger than an hour is left to its
 scope and counted `held`, older work is drained as before and counted `rescued` (a lost alarm, a
 drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
 

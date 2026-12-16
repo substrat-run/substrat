@@ -5,7 +5,7 @@ import type { TenantDueNudgeReport } from './tenant-due-nudge.js';
  * K-69's safety net (#3540): the evidence the reserve's retirement waits on, kept where a week of
  * log retention cannot lose it.
  *
- * The `*\/15` pass's handoff checks are the reserve. Behind `TENANT_DUE_INDEX_NOTES` each handoff site
+ * The `*\/15` pass's handoff checks are the reserve. Where the index is bound each handoff site
  * logs a coverage reading (did the index hold what the check rescued, `tenant-due-coverage.ts`) and
  * the nudge logs what it re-checked (`tenant-due-nudge.ts`). Those lines live as long as Workers Logs
  * keeps them. Retiring the reserve wants weeks of them side by side, so the pass also records each

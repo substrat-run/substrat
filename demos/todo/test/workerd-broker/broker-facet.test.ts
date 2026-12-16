@@ -23,7 +23,7 @@ interface BrokerSuiteEnv extends DeliveryBrokerSupervisorEnv {
   SUBSTRAT_BROKER_FACET: string;
 }
 interface BrokerStub {
-  handOff(messages: BrokerMessage[], options?: { mode?: 'shadow' | 'live' }): Promise<unknown>;
+  handOff(messages: BrokerMessage[], options?: { mode?: 'live' }): Promise<unknown>;
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
   counts(): Promise<BrokerCountDay[]>;
   deadLetters(): Promise<unknown[]>;

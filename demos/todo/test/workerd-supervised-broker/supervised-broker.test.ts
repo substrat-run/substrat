@@ -137,16 +137,16 @@ describe('Todo with a supervised broker beside its supervised scopes (#3466)', (
     const newest = await newestEvent(s);
     expect((await until(() => brokerOf(t).marks(t, s), (m) => (m.event ?? '') >= newest)).event).toBe(newest);
     // Each event the broker received (its intake count, under no receiver) is delivered once to the
-    // recorder, the live receiver and the lake, with no other outcome anywhere.
+    // live receiver and the lake, with no other outcome anywhere.
     const delivered = await until(
       () => counts(t),
       (c) => {
         const n = c['']?.received ?? 0;
-        return n > 0 && ['shadow', 'live', 'lake'].every((r) => c[r]?.delivered === n);
+        return n > 0 && ['live', 'lake'].every((r) => c[r]?.delivered === n);
       },
     );
     const n = delivered['']!.received!;
-    expect(delivered).toEqual({ '': { received: n }, shadow: { delivered: n }, live: { delivered: n }, lake: { delivered: n } });
+    expect(delivered).toEqual({ '': { received: n }, live: { delivered: n }, lake: { delivered: n } });
     expect(asks.filter((a) => a.body.tenantId === t)).toEqual(
       Array.from({ length: n }, () => ({
         secret: e.PLATFORM_SECRET,
