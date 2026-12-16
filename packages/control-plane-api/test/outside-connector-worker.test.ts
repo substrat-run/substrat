@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   OUTSIDE_CONNECTOR_CALL_LIMITS,
+  OUTSIDE_CONNECTOR_START_LEASE_HEADER,
   OUTSIDE_CONNECTOR_MANIFEST_MODULE,
   outsideConnectorScriptName,
   platformActorId,
@@ -15,6 +16,9 @@ import { ulid } from '@substrat-run/kernel';
 import {
   DEV_ACTOR_HEADER,
   OUTSIDE_CONNECTOR_NOT_DEPLOYED_REASON,
+  OUTSIDE_CONNECTOR_START_EXPIRED_REASON,
+  OUTSIDE_CONNECTOR_START_MODULE,
+  outsideConnectorStartModule,
   UNSAFE_devPlatformActorAuth,
   callOutsideConnector,
   createOutsideConnectorScriptUploader,
@@ -70,6 +74,17 @@ describe('an outside connector release as a script of its own (#2614)', () => {
     });
     expect(res.status, await res.clone().text()).toBeLessThan(300);
     return ((await res.json()) as { digest: string }).digest;
+  };
+
+  /** A release's script as uploaded: its modules and the platform's start module written out, the start module imported. */
+  const runScript = async (at: string, release: Pick<OutsideConnectorRelease, 'modules' | 'manifest'>, request: Request) => {
+    const files = [...release.modules, { name: OUTSIDE_CONNECTOR_START_MODULE, content: new TextEncoder().encode(outsideConnectorStartModule(release.manifest.entry)) }];
+    for (const m of files) {
+      mkdirSync(dirname(join(at, m.name)), { recursive: true });
+      writeFileSync(join(at, m.name), m.content);
+    }
+    const start = (await import(/* @vite-ignore */ pathToFileURL(join(at, OUTSIDE_CONNECTOR_START_MODULE)).href)) as { default: { fetch(r: Request): Promise<Response> } };
+    return start.default.fetch(request);
   };
 
   beforeAll(async () => {
@@ -128,11 +143,44 @@ describe('an outside connector release as a script of its own (#2614)', () => {
     expect(sent[0]!.url).toBe(`https://api.cloudflare.com/client/v4/accounts/acc/workers/dispatch/namespaces/outside-connectors/scripts/${outsideConnectorScriptName(digest)}`);
     const form = sent[0]!.init.body as FormData;
     const metadata = JSON.parse(await (form.get('metadata') as Blob).text()) as Record<string, unknown>;
-    expect(metadata).toMatchObject({ main_module: 'worker.js', bindings: [] });
+    // The script starts in the platform's start module, which loads the release's entry; the release's bytes go up untouched.
+    expect(metadata).toMatchObject({ main_module: OUTSIDE_CONNECTOR_START_MODULE, bindings: [] });
+    expect(await (form.get(OUTSIDE_CONNECTOR_START_MODULE) as Blob).text()).toBe(outsideConnectorStartModule('worker.js'));
     for (const m of release.modules) expect(new Uint8Array(await (form.get(m.name) as Blob).arrayBuffer())).toEqual(m.content);
+    // A release may not name the platform's module.
+    const posing = { ...release, modules: [...release.modules, { name: OUTSIDE_CONNECTOR_START_MODULE, content: new Uint8Array(), contentType: '' }] };
+    await expect(upload1(posing)).rejects.toMatchObject({ status: 409 });
 
     const refusing = createOutsideConnectorScriptUploader({ accountId: 'acc', namespace: 'n', apiToken: 't', fetch: (async () => new Response('no', { status: 400 })) as unknown as typeof fetch });
     await expect(refusing(release)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("refuses, in the script's start module, a call reached after its lease ran out, before any of the release loads", async () => {
+    const digest = await upload('1.0.6');
+    expect((await route('with', 'POST', `/connectors/outside/${PROVIDER}/releases/${digest}/approvals`, review())).status).toBe(201);
+    const release = await readOutsideConnectorRelease({ bytes, provider: PROVIDER, digest });
+    // The release's entry counts its loads, so a refusal that loaded it shows.
+    const counted = {
+      manifest: release.manifest,
+      modules: release.modules.map((m) =>
+        m.name === release.manifest.entry ? { ...m, content: new TextEncoder().encode(`globalThis.__outsideLoads = (globalThis.__outsideLoads ?? 0) + 1;\n${new TextDecoder().decode(m.content)}`) } : m),
+    };
+    const loads = () => (globalThis as { __outsideLoads?: number }).__outsideLoads ?? 0;
+    // Delayed past its lease on the way: the start module answers, and the release is never imported.
+    const late = async (_r: OutsideConnectorRelease, request: Request) => {
+      const headers = new Headers(request.headers);
+      headers.set(OUTSIDE_CONNECTOR_START_LEASE_HEADER, new Date(Date.now() - 1).toISOString());
+      return runScript(join(dir, 'late', digest), counted, new Request(request, { headers }));
+    };
+    const connection = { id: ulid(), tenantId: ulid(), vertical: 'docs', provider: PROVIDER, externalAccountRef: 'acct-1', expiresAt: null, secret: {} };
+    const call = (transport: typeof late) =>
+      callOutsideConnector({ admin: host.admin, actor: person, bytes, provider: PROVIDER, digest, call: { role: 'probe', provider: PROVIDER, connection, state: [] }, transport });
+    await expect(call(late)).rejects.toMatchObject({ status: 503, extensions: { reason: OUTSIDE_CONNECTOR_START_EXPIRED_REASON } });
+    expect(loads()).toBe(0);
+    // In time, the same script loads the release and the release answers.
+    const onTime = async (_r: OutsideConnectorRelease, request: Request) => runScript(join(dir, 'late', digest), counted, request);
+    expect(await call(onTime)).toMatchObject({ ok: true });
+    expect(loads()).toBe(1);
   });
 
   it('dispatches into the digest script under the call limits, naming the connection to the relay, and answers a missing script 503', async () => {
@@ -146,15 +194,9 @@ describe('an outside connector release as a script of its own (#2614)', () => {
         return {
           fetch: async (request: Request) => {
             if (missing) throw new Error('Worker not found.');
-            // The approved release itself answers, written out and imported.
+            // The script as uploaded answers: the platform's start module beside the approved modules, written out and imported.
             const release = await readOutsideConnectorRelease({ bytes, provider: PROVIDER, digest });
-            const at = join(dir, 'scripts', digest);
-            for (const m of release.modules) {
-              mkdirSync(dirname(join(at, m.name)), { recursive: true });
-              writeFileSync(join(at, m.name), m.content);
-            }
-            const entry = (await import(/* @vite-ignore */ pathToFileURL(join(at, release.manifest.entry)).href)) as { default: { fetch(r: Request): Promise<Response> } };
-            return entry.default.fetch(request);
+            return runScript(join(dir, 'scripts', digest), release, request);
           },
         };
       },

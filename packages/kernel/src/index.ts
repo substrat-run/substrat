@@ -1195,6 +1195,14 @@ export {
 } from './store-driver-releases.js';
 export type { SplitManifest } from './version-migrations.js';
 export {
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
+} from './outside-connector-hold.js';
+export {
   admitPeer,
   applyContractBindings,
   boundMarker,

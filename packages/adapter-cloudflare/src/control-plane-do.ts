@@ -94,6 +94,12 @@ import {
   type MeterDayTakeInput,
   type MeterDayTakeResult,
   CONNECT_LINKS_DDL,
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
   type ConnectLinkKeyRow,
   assertFindingPage,
   assertFindingRuleExpiry,
@@ -651,7 +657,7 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import type { DependentErasure, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
+import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
@@ -1722,6 +1728,9 @@ const DIRECTORY_DDL = `
   -- A vertical's mailed connect links (connections.md §3.5.4) — kernel-owned DDL, so
   -- both adapters build the same table.
   ${CONNECT_LINKS_DDL}
+  -- #2614: the provider's hold around an outside connector release, and the release stamped on
+  -- each delivery still owed (outside-connectors.md §3) — kernel-owned DDL, as above.
+  ${OUTSIDE_CONNECTOR_HOLD_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_identities (
     provider     TEXT NOT NULL,
     external_id  TEXT NOT NULL,
@@ -8604,15 +8613,38 @@ export class ControlPlaneDO extends DurableObject {
    * cut-over tenant this reads the directory's copy of its connections, behind by at most a write still
    * owed: a selection that slips past it is refused at every use, since the digest has no live approval.
    */
-  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntryInput): string[] {
-    let holders: string[] = [];
+  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntryInput): { connections: string[]; deliveries: string[] } {
+    let holders: { connections: string[]; deliveries: string[] } = { connections: [], deliveries: [] };
     this.writeAndAudit(() => {
-      holders = (this.sql
-        .exec('SELECT id FROM _substrat_connections WHERE provider = ? AND release_digest = ? AND revoked_at IS NULL ORDER BY id LIMIT ?', provider, digest, max)
-        .toArray() as { id: string }[]).map((r) => r.id);
-      return holders.length === 0;
+      const held = outsideReleaseHoldersIn(this.kernelSql, provider, digest, max);
+      holders = { connections: [...held.connections], deliveries: [...held.deliveries] };
+      return holders.connections.length === 0 && holders.deliveries.length === 0;
     }, audit);
     return holders;
+  }
+
+  /**
+   * #2614 (outside-connectors.md §3): a start of a call into an outside release, the provider's shared
+   * hold. Its statements run in one turn with no await between them, so they commit together. Fleet
+   * machinery, unaudited, as the drain is.
+   */
+  beginOutsideConnectorStart(ask: OutsideConnectorStartAsk): OutsideConnectorStart {
+    return beginOutsideConnectorStartIn(this.kernelSql, ask, { nowMs: Date.now(), startId: ulid() });
+  }
+
+  /** #2614: a start's call returned. */
+  endOutsideConnectorStart(startId: string): void {
+    endOutsideConnectorStartIn(this.kernelSql, startId);
+  }
+
+  /** #2614: a delivery settled, and the release it was stamped with is no longer held by it. */
+  settleOutsideConnectorDelivery(key: string): void {
+    settleOutsideConnectorDeliveryIn(this.kernelSql, key);
+  }
+
+  /** #2614: what a written revoke waits for, the latest lease end of the release's starts in flight. */
+  outsideConnectorStartsPending(provider: string, digest: string): string | null {
+    return outsideConnectorStartsPendingIn(this.kernelSql, provider, digest, Date.now());
   }
 
   /**

@@ -83,6 +83,7 @@ import {
   CONNECT_CREDENTIAL_PATH_PREFIX,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
+  outsideConnectorProvider,
   isVerticalConnectorProvider,
   type ConnectionReach,
   STORE_DRIVERS,
@@ -297,6 +298,9 @@ import {
   resolveInjectedCredential,
   admitOutsideConnectorRelease,
   createOutsideConnectorScriptUploader,
+  outsideConnectorDispatchHandler,
+  outsideConnectorWorkerTransport,
+  type PlatformRequestHandler,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -2584,6 +2588,28 @@ function outsideConnectorReleasesFor(
       },
     },
   };
+}
+
+/**
+ * #2614 (outside-connectors.md §3): the drain's handler for a routed event of an outside connector, a
+ * provider no registration compiles in: delivered through the release its connection selects, stamped on
+ * the delivery. None without releases deployed to their namespace, so such an intent settles as before,
+ * an unknown kind; none for a compiled provider, whose kind a registration answers or leaves undrainable.
+ */
+function outsideDispatchFor(env: Env, host: ScopeHost, kind: string): PlatformRequestHandler | undefined {
+  if (!kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)) return undefined;
+  const provider = kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length);
+  if (isVerticalConnectorProvider(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
+  if (CONNECTORS.some((c) => c.provider === provider)) return undefined;
+  const releases = outsideConnectorReleasesFor(env);
+  const namespace = releases?.namespace;
+  if (!releases || !namespace) return undefined;
+  return outsideConnectorDispatchHandler(provider, {
+    host,
+    actor: SWEEP_ACTOR,
+    bytes: releases.bytes,
+    transport: (target) => outsideConnectorWorkerTransport(namespace, target),
+  });
 }
 
 /** `STORE_REBUILD_SETTLE_MINUTES` as the rebuild's settle window, or nothing for the default. */
@@ -5896,7 +5922,7 @@ async function drainOneScope(
       // A vertical-defined provider's routed event (vertical-connectors.md §6.4), which no
       // registration above names: dispatched into the drained scope's own deployment.
       handlerFor: (kind) =>
-        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : undefined,
+        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : outsideDispatchFor(env, host, kind),
       ownConnectionKind: drainOwnConnectionKind(env),
       ...(environmentPeerCalls ? { environmentKind: environmentPeerCalls.kind } : {}),
       ...(opts?.skip?.length ? { skip: new Set(opts.skip) } : {}),
