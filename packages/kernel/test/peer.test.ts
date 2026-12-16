@@ -411,15 +411,15 @@ describe('the directory’s contract bindings converge a target scope’s marker
     expect([...boundOfferedKeys(sql, offers, peerCallerAt(peers, caller))]).toEqual(['person:read']);
     // Its declared key was never seated here; the bound contract's alone makes its calls answer.
     expect(peerGrantsStatus(sql, 't2', peers, offers)).toEqual([{ vertical: 'notes', calls: 'on' }]);
-    // Undeclared, the registered name is the one both read: the marker moves with the declaration.
+    // #4631: a version that drops the entry keeps the name the binding recorded, at the door and in
+    // the reconcile, so the install's markers, keys and switch stay where they were written.
     applyContractBindings(sql, {
       scopeId: S, bindings: [{ callerScopeId: live, vertical: 'acme/notes', tenantSlug: 'acme', contracts: [CONTRACT] }], peers: new Map(), offers, at: 't3',
     });
-    expect(admitPeer(sql, new Map(), peerCallerAt(new Map(), caller), 'person/list', offers)).toMatchObject({ id: 'acme/notes' });
-    expect(peerGrantsStatus(sql, 't4', new Map(), offers)).toEqual([
-      { vertical: 'acme/notes', calls: 'on' },
-      { vertical: 'notes', calls: 'ungranted' },
-    ]);
+    expect(admitPeer(sql, new Map(), peerCallerAt(new Map(), caller), 'person/list', offers)).toMatchObject({ id: 'notes' });
+    expect(peerGrantsStatus(sql, 't4', new Map(), offers)).toEqual([{ vertical: 'notes', calls: 'on' }]);
+    // The name is the install's: another install of the same app is read under its own and refused.
+    expect(() => admitPeer(sql, new Map(), { ...caller, scope: scopeIdOf.parse(ulid()) }, 'person/list', offers)).toThrow(/not a declared peer/);
   });
 });
 

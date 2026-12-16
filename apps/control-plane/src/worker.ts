@@ -1392,19 +1392,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   ENVIRONMENT_OWN_CONNECT_CREDENTIAL?: string;
   /**
-   * #3374 (b): `on` makes the drain mint and mail a connect link a vertical asked for by writing
-   * (`connect-link-send`). Anything else, unset included, refuses each such request with an event and
-   * mints and mails nothing. The relay route a vertical calls up to is unchanged either way.
-   */
-  CONNECT_LINK_SEND?: string;
-  /**
-   * #3374 (b), #3476 (the write-only door): `on` makes the platform's credential form take a pasted
-   * connection credential a vertical asked for by writing (`connect-credential`). Anything else, unset
-   * included, renders no form and stores nothing, and the drain refuses each such request with an
-   * event. The upsert relay a vertical calls up to is unchanged either way.
-   */
-  CONNECT_CREDENTIAL_FORM?: string;
-  /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
    * enough is what `pnpm lake:smoke` checks. The catalog's write token never reaches a worker.
@@ -3170,7 +3157,6 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
     senders: mailSendersFor(env),
   });
   return {
-    enabled: env.CONNECT_LINK_SEND === 'on',
     mint: (input) => mintConnectLinkUrl(host, CONNECTION_RELAY_ACTOR, input, options),
     resign: (key) => connectLinkUrlOf(host, CONNECTION_RELAY_ACTOR, key, options),
     revoke: (key) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, key),
@@ -5787,6 +5773,8 @@ async function drainOneScope(
         resolveVerticalForScope,
         // #3530 step 5: a named environment's queued call, through the router, only while switched on.
         ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
+        // K-63: a queued call to an unbound people master is refused as the router refuses one.
+        ...(env.PEOPLE_MASTER_BINDING === 'enforce' ? { peopleMasterBinding: 'enforce' as const } : {}),
       }),
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
@@ -5832,12 +5820,11 @@ async function drainOneScope(
       // expired one, so an abandoned request does not hold its pending-intent slot.
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
       // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
-      // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
+      // mails it through its own sender, so the URL is never in the scope.
       [CONNECT_LINK_SEND_KIND]: oncePerIntent(claimIntentFor(env), connectLinkSendHandler(connectLinkSendDepsFor(env, host))),
       // #3374 (b), #3476: a pasted credential a vertical asked for by writing. Taken by the platform's
-      // form below, never here: the drain leaves a fresh one alone and settles an expired one. Off
-      // unless CONNECT_CREDENTIAL_FORM is on, when each is refused with its event.
-      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR, enabled: env.CONNECT_CREDENTIAL_FORM === 'on' }),
+      // form below, never here: the drain leaves a fresh one alone and settles an expired one.
+      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR }),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.
@@ -7490,15 +7477,14 @@ export default {
     // a `connect-credential` intent and its harness sent the browser here. The GET renders the form
     // and spends nothing; the POST, paired with the form by a cookie and from this origin only, hands
     // what was typed to the upsert relay's own core (probe, then seal) and settles the intent with its
-    // event. The value is never logged, echoed, or written anywhere but the connection store. Off
-    // unless CONNECT_CREDENTIAL_FORM is on. The upsert relay above stays accepted until step 7.
+    // event. The value is never logged, echoed, or written anywhere but the connection store. The
+    // upsert relay above stays accepted until step 7.
     const connectCredentialDeps = (env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectCredentialDeps => {
       const host = hostFor(env);
       const flows = connectFlowsFor();
       return {
         host,
         actor: CONNECTION_RELAY_ACTOR,
-        enabled: env.CONNECT_CREDENTIAL_FORM === 'on',
         // The drain's switch, read by the form too, so a named environment's request is refused at the
         // page whether or not the drain has reached it yet.
         ownReach: env.ENVIRONMENT_OWN_CONNECT_CREDENTIAL === 'on',

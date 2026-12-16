@@ -519,9 +519,8 @@ rather than minting another; a link revoked, used or expired meanwhile ends the 
 attempts the handler revokes the link and gives up with `gaveUp: true`. A mail accepted whose settle is
 then lost is mailed again for the same link: the row still opens once.
 
-**Off by default.** The control plane runs it only while `CONNECT_LINK_SEND` is `on`. Otherwise each
-request is refused with `unavailable` and its event, and nothing is minted or mailed. The relay route is
-unchanged either way, and stays accepted until K-58 step 7.
+**Always on.** The setting that held it off until production had proven it is gone (#3374). The relay
+route stays accepted until K-58 step 7.
 
 ### 3h. A pasted credential — the platform's form takes it (#3374, decision (b); #3476)
 
@@ -556,9 +555,8 @@ a provider the platform runs; a namespaced provider's are its serving declaratio
   probe now (`503`) spends nothing. Every outcome is a page of the form's own, with a link to the
   vouched-for `returnUrl`, never a redirect: a browser holds a redirect answering the form's POST to
   the form's `form-action 'self'`, so a 303 to the app's origin would be blocked.
-- **The drain** leaves a fresh request alone, settles an expired one `failed` as expected with its
-  event, and, while the control plane's `CONNECT_CREDENTIAL_FORM` is not `on`, refuses each one with
-  its event (status `503`). Off, the page renders no form.
+- **The drain** leaves a fresh request alone and settles an expired one `failed` as expected with its
+  event. The form's setting is gone (#3374): the form is always served.
 - **A named environment given connections of its own** (D-83, #3530 step 6) has its request settled
   inert, as a preview's is, unless `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`. The page reads the
   same switch and the scope's reach before anything else, so it refuses such a request (and any other
