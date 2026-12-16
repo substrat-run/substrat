@@ -8,6 +8,12 @@
  *   so a connection moved meanwhile does not move a delivery in flight. A normal revoke of the release
  *   is refused until the delivery settles; this handler settles it once its outcome is final: done, a
  *   refusal no retry changes, or the drain's last attempt.
+ * - **A release that may not run is let go, not failed.** An emergency revoke skips the deliveries a
+ *   release owes, and a connection can move between the read here and the first stamp. A refusal of the
+ *   stamped release itself (no live approval, an isolation condition unmet, the role not declared) is one
+ *   a move of the connection changes, so the stamp is settled and the attempt thrown: the drain retries,
+ *   and the next attempt stamps whatever the connection selects then. A connection left on that release
+ *   reports unavailable until it is moved (RFC Q5), up to the drain's attempt ceiling.
  * - **The call carries no credential, no configuration and no state.** The release uses its connection's
  *   credential by reference through the relay, and a dispatch that answers state writes is refused,
  *   since this slice hands it none to write over. A release that keeps a dispatch ledger keeps it with
@@ -15,10 +21,15 @@
  * - **Production's only.** An environment given connections of its own is refused, as a first-party
  *   provider's dispatch is: the tenant's connection is production's.
  */
-import { connectorDispatchPayload, type ConnectorScriptCallRequest, type PlatformActorId } from '@substrat-run/contracts';
+import { SubstratError, connectorDispatchPayload, type ConnectorScriptCallRequest, type PlatformActorId } from '@substrat-run/contracts';
 import { INERT_SCOPE_REASON, type ScopeHost } from '@substrat-run/kernel';
 import { ConnectorCallFailed, attributeFailure, terminalFailureNote } from './failure-attribution.js';
-import { callOutsideConnector, type OutsideConnectorReleaseBytes, type OutsideConnectorTransport } from './outside-connectors.js';
+import {
+  OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
+  OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+  OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+  callOutsideConnector,
+  type OutsideConnectorReleaseBytes, type OutsideConnectorTransport } from './outside-connectors.js';
 import { ENVIRONMENT_FIRST_PARTY_DISPATCH_REFUSAL, MAX_PLATFORM_REQUEST_ATTEMPTS, type PlatformRequestHandler } from './platform-drain.js';
 import { isTerminalDispatchFailure } from './provider-error.js';
 
@@ -34,6 +45,14 @@ export interface OutsideConnectorDispatchDeps {
   /** Tests shorten the start's lease. */
   leaseMs?: number;
 }
+
+/** The refusals of a release itself: a move of the connection to another release changes each. */
+const RELEASE_REFUSALS: ReadonlySet<unknown> = new Set([
+  OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+  OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
+  OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+]);
+const refusesTheRelease = (e: unknown): e is SubstratError => e instanceof SubstratError && RELEASE_REFUSALS.has(e.extensions.reason);
 
 /** The key a delivery's stamp is kept under: the intent, which is unique within its scope. */
 export const outsideConnectorDeliveryKey = (tenantId: string, scopeId: string, requestId: string): string => `${tenantId}/${scopeId}/${requestId}`;
@@ -128,6 +147,12 @@ export function outsideConnectorDispatchHandler(provider: string, deps: OutsideC
       if (outcome.status === 'done' || outcome.status === 'failed') await settle();
       return outcome;
     } catch (e) {
+      if (refusesTheRelease(e)) {
+        // Not terminal, whatever its status: the stamp is let go so the next attempt runs what the
+        // connection selects then, and a status-less throw keeps the intent pending for the drain.
+        await settle();
+        throw new Error(`${e.message} — the delivery waits for its connection to select a release that may run`, { cause: e });
+      }
       if (isTerminalDispatchFailure(e)) {
         await settle();
         const failure = attributeFailure(e);

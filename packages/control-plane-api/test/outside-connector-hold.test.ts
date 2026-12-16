@@ -193,6 +193,21 @@ describe("the provider's hold around an outside connector release (#2614)", () =
     expect(await host.admin.revokeOutsideConnectorReleaseUnlessSelected!(person, {
       action: 'revoke', provider: PROVIDER, digest: fresh, approvalId: 'A1', reason: 'probe the guard', emergency: false,
     })).toEqual({ connections: [], deliveries: [] });
+
+    // An emergency revoke does not wait for the deliveries a release owes. The retry that meets it lets
+    // the stamp go and stays pending rather than failing, so the connection moved after it delivers.
+    const doomed = await approved('2.0.7');
+    await choose(stamped, doomed);
+    const owedId = ulid();
+    await expect(handler(ctx, request(owedId, 0))).rejects.toThrow(/did not answer/);
+    await revoke(doomed, true);
+    fail = false;
+    await expect(handler(ctx, request(owedId, 1))).rejects.toThrow(/waits for its connection to select a release that may run/);
+    const good = await approved('2.0.8');
+    await choose(doomed, good);
+    ran.length = 0;
+    expect(await handler(ctx, request(owedId, 2))).toMatchObject({ status: 'done' });
+    expect(ran).toEqual([good]);
   });
 
   it("moves a delivery to the connection that replaced its own, redelivers nothing for a settle that failed, and holds nothing past its horizon", async () => {
