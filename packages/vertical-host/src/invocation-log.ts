@@ -727,6 +727,14 @@ export interface PlatformCallLine {
   logLines?: number;
   /** #3368: the `traceparent` the call arrived with: its trace id goes on the line, if it is one. */
   traceparent?: string | undefined;
+  /**
+   * D-90: on a synchronous call made as the calling app (never for a person, never queued), that
+   * app, and whether this app declares the operation a query. A read of the lines names, from them,
+   * the deployed apps whose calls the query-only switch would refuse.
+   */
+  peerCaller?: string | undefined;
+  peerQuery?: boolean | undefined;
+  peerQueued?: boolean | undefined;
   started: number;
 }
 
@@ -765,6 +773,7 @@ export function writePlatformCallLine(call: PlatformCallLine): void {
           versionId: versionIdOf(call.env),
           ...(parent ? { parentInvocationId: parent, ...(parentScope ? { parentScopeId: parentScope } : {}) } : {}),
           ...(traceId ? { traceId } : {}),
+          ...(call.peerCaller ? { peerCaller: call.peerCaller, ...(call.peerQueued ? { peerQueued: true } : {}), ...(call.peerQuery !== undefined ? { peerQuery: call.peerQuery } : {}) } : {}),
         }),
       ),
     );
