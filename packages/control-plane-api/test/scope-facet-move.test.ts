@@ -25,6 +25,8 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   const calls: string[] = [];
   /** The deployment's registrations, by scope: the attempts each has had. */
   const registered = new Map<string, number>();
+  /** The scopes a facet serves now. */
+  const moved = new Set<string>();
   const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: registered.get(s)! });
   const deployment = {
     requestFacetMove: async (s: string) => {
@@ -32,13 +34,14 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
       registered.set(s, 0);
       return { registered: registration(s) };
     },
-    facetMoveState: async (s: string) => ({ class: 'object', registration: registered.has(s) ? registration(s) : null }),
+    facetMoveState: async (s: string) => ({ class: moved.has(s) ? 'supervised' : 'object', registration: registered.has(s) ? registration(s) : null }),
     withdrawFacetMove: async (s: string) => {
       calls.push(`withdraw ${s}`);
       return { withdrawn: registered.delete(s), class: 'object' };
     },
     rollbackScopeFromFacet: async (_t: string, s: string) => {
       calls.push(`rollback ${s}`);
+      moved.delete(s);
       return { class: 'object', attempt: 1, pages: 3, batches: 1 };
     },
   } as unknown as VerticalClient;
@@ -129,6 +132,23 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
 
     expect(await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'withdraw' })).json()).toMatchObject({ counts: { withdrawn: 2 } });
     expect((await progress(`tenantId=${t}&tenantId=${t2}`)).counts).toEqual({ object: 2, registered: 0, retrying: 0, supervised: 0, unreachable: 0 });
+  });
+
+  it('rolls back only the moved scopes of a wave, and tells a still-registered move apart, auditing only the rollback', async () => {
+    calls.length = 0;
+    moved.add(named2);
+    registered.set(named, 0);
+    const before = (await audited(named)).length;
+    const answer = await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'rollback' })).json();
+    expect(answer.counts).toEqual({ 'rolled-back': 1, 'move-registered': 1 });
+    expect(calls).toEqual([`rollback ${named2}`]);
+    expect(await audited(named2, t2)).toContainEqual(['rollBackScopeFacet', { outcome: 'rolled-back', class: 'object' }]);
+    expect(await audited(named)).toHaveLength(before);
+
+    registered.delete(named);
+    expect((await (await wave({ vertical: 'acme/named', tenantIds: [t], action: 'rollback' })).json()).scopes).toEqual([
+      { tenantId: t, scopeId: named, outcome: 'not-moved', class: 'object' },
+    ]);
   });
 
   it('refuses to register or roll back a wave of an app the selection does not name, asking nothing', async () => {

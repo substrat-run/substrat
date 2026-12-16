@@ -9436,7 +9436,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // Track B, row 27 (broker RFC §6.6): moves in waves. A wave is one app's primary scopes in the
   // tenants it names, each asked the same thing through the step above, so every scope leaves its
   // own admin-log row. Nothing records the wave itself: pausing it is withdrawing the same tenants'
-  // moves, and stopping it is withdrawing them and rolling back what already moved. Progress is read a
+  // moves, and stopping it is withdrawing them and rolling back what already moved. A rollback wave
+  // reads each scope's class first and asks only the ones a facet serves. Progress is read a
   // page of scopes at a time, each from its own deployment, never by a pass over every scope.
   /** The app's primary, active scopes in the tenants named, oldest id first. */
   const facetMoveWaveScopes = async (c: Context<{ Variables: Vars }>, vertical: string, tenantIds: readonly TenantId[]) => {
@@ -9465,6 +9466,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const answered = await mapConcurrent(scopes, FACET_MOVE_WAVE_CONCURRENCY, async (scope): Promise<FacetMoveWaveScope> => {
       const vertical = await verticalForScope(c, scope);
       if (!vertical) return { tenantId: scope.tenantId, scopeId: scope.id, outcome: 'unbound' };
+      if (input.action === 'rollback') {
+        // Only a moved scope is rolled back. One its object still serves is not asked, and leaves no
+        // admin-log row: a rollback row says rows may have moved. One that still holds a registration
+        // is told apart, since that move may yet run; withdraw it first.
+        const state = await vertical.facetMoveState(scope.id).catch((e: unknown) => ({
+          failed: e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed',
+        }));
+        if ('failed' in state) return { tenantId: scope.tenantId, scopeId: scope.id, outcome: state.failed };
+        if (state.class !== 'supervised') {
+          return { tenantId: scope.tenantId, scopeId: scope.id, outcome: state.registration ? 'move-registered' : 'not-moved', class: state.class };
+        }
+      }
       const step = await facetMoveStep(c, { tenantId: scope.tenantId, scopeId: scope.id, vertical }, input.action).catch(
         () => ({ ok: false, outcome: 'failed' }) as const,
       );
