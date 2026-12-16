@@ -301,6 +301,7 @@ import {
   admitOutsideConnectorRelease,
   createOutsideConnectorScriptUploader,
   outsideConnectorBinder,
+  outsideConnectorBindings,
   outsideConnectorDispatchHandler,
   outsideConnectorSweeper,
   type OutsideConnectorRunDeps,
@@ -7487,7 +7488,10 @@ export default {
                     scopeId: null,
                   })
                 : undefined)
-            )?.bindings?.(h, conn),
+            )?.bindings?.(h, conn) ??
+            // #2614: an outside connection's, on the condition its bind and unbind doors use, so a
+            // binding the vertical made through them reads back.
+            (outsideRunDepsFor(env, host, CONNECTION_RELAY_ACTOR, conn) ? outsideConnectorBindings(h, conn) : undefined),
         }),
         { read: true },
       ),

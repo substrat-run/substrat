@@ -21,8 +21,12 @@ import {
   DEV_ACTOR_HEADER,
   UNSAFE_devPlatformActorAuth,
   outsideConnectorBinder,
+  outsideConnectorBindings,
   outsideConnectorSweeper,
+  readOutsideConnectorRelease,
+  relayConnectionBindings,
   revokeOutsideConnectorRelease,
+  type OutsideConnectorNamespace,
   type OutsideConnectorRelease,
   type OutsideConnectorRunDeps,
   type OutsideConnectorTransport,
@@ -53,6 +57,7 @@ describe('an outside connection bound and swept through its release (#2614)', ()
   let host: SqliteScopeHost;
   let row: Connection;
   let digest: string;
+  let app: ReturnType<typeof createControlPlaneApi>;
   const landed: { scopeId: unknown; input: unknown }[] = [];
   const stored = new Map<string, Uint8Array>();
   const bytes = { get: async (k: string) => stored.get(k), put: async (k: string, v: Uint8Array) => void stored.set(k, v) };
@@ -92,19 +97,28 @@ describe('an outside connection bound and swept through its release (#2614)', ()
   const target = (scopeId: string, options: Record<string, unknown>) => ({ tenantId: tenant, scopeId, vertical: 'docs', operation: 'docs/land', permission: LAND, ...options });
   const cursorOf = (scopeId: string) => host.admin.getConnectorState(row.id, verticalConnectorStateKey(scopeId, 'cursor'), { tenantId: tenant });
   const sweep = () => outsideConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
+  /** The release's script as the staff door reaches it: through its namespace, run in this process. */
+  const namespace: OutsideConnectorNamespace = {
+    get: (...args) => ({
+      fetch: async (request: Request) => {
+        const named = (args[2]!.outbound!.OUTSIDE_CONNECTOR as { digest: string }).digest;
+        return run(await readOutsideConnectorRelease({ bytes, provider: PROVIDER, digest: named }), request);
+      },
+    }),
+  };
+  const route = (method: string, path: string, body: unknown) =>
+    app.request(path, { method, headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-outside-bindings-'));
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k1', new Uint8Array(32).fill(7)) });
     host.registerModule(docs);
-    const app = createControlPlaneApi({
+    app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
-      outsideConnectorReleases: { bytes },
+      outsideConnectorReleases: { bytes, namespace },
     });
-    const route = (method: string, path: string, body: unknown) =>
-      app.request(path, { method, headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const manifest = readFileSync(join(FIXTURE, OUTSIDE_CONNECTOR_MANIFEST_MODULE), 'utf8');
     const put = await route('PUT', `/connectors/outside/${PROVIDER}/releases`, {
       modules: [
@@ -144,6 +158,17 @@ describe('an outside connection bound and swept through its release (#2614)', ()
     // What it accepts is stored as it normalised it, and listed as it was declared.
     expect(await binder.bind(host, row, target(a, { folder: '/Inbox' }))).toMatchObject({ scopeId: a, folder: '/inbox', operation: 'docs/land' });
     expect(await binder.list(host, row)).toEqual([{ scopeId: a, operation: 'docs/land', permission: LAND, folder: '/Inbox' }]);
+  });
+
+  it('binds from the staff door with options only its release judges, and the relay reads them back as bound', async () => {
+    const bind = (folder: string) =>
+      route('PUT', `/tenants/${tenant}/connections/${row.id}/bindings/${a}`, { operation: 'docs/land', permission: LAND, folder });
+    // An option no built-in schema names reaches the release, whose own bind judges it.
+    const res = await bind('/Docs');
+    expect(res.status, await res.clone().text()).toBe(200);
+    // The vertical's relay read (/internal/connections/bindings) lists it, with the options its bind answered, uncut.
+    const { bindings } = await relayConnectionBindings(host, person, { tenantId: tenant, scopeId: a, health: true }, { proven: true, bindings: outsideConnectorBindings });
+    expect(bindings).toEqual([expect.objectContaining({ connectionId: row.id, options: { folder: '/docs' } })]);
   });
 
   it("lands what the release read in the bound scope, through the binding's operation only, and moves the cursor only after", async () => {

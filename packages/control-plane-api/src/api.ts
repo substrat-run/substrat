@@ -5995,7 +5995,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (target.status !== 'active' || !target.vertical || target.vertical !== row.vertical) {
       return refuseStatus(c, 409, 'connection and target must share an active app scope');
     }
-    const schema = connectionBindingOptions(row.provider).extend({
+    const schema = connectionBindingOptions(row.provider, row).extend({
       operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/),
       permission: permissionKey,
     });
