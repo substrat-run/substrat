@@ -49,6 +49,12 @@ export interface FleetScope {
   reach?: ConnectionReach;
   /** The serving version's recorded `platformBroker`. Absent: pushed before the decision existed. */
   platformBroker?: boolean;
+  /**
+   * K-74: the serving version is recorded as handing a sweeper's report to its broker too
+   * (`brokerRetirementVerdict` `leaves`), the proof a production install needs to be live. Absent: not
+   * proven, so such an install is not live, as the control plane tells it (`effectiveDeliveryOfScope`).
+   */
+  handsOffReports?: boolean;
 }
 
 /** The Auth Server's issuer of one tenant: its mail journal, which no kernel scope holds. */
@@ -172,7 +178,12 @@ export function retirementReadiness(
   opts: { shipsLakeFromDrainObject: boolean },
 ): RetirementReadiness {
   const switches = deliveryBrokerSwitchesOf(env);
-  const entries = fleet.map((e) => configuredPathsOf(switches, e, opts.shipsLakeFromDrainObject));
+  // The readiness reader's rule: a production install is live only once its version is proven to leave
+  // the drain; without that proof it is read with the switches an unproven install gets.
+  const unproven = deliveryBrokerSwitchesOf(env, false);
+  const entries = fleet.map((e) =>
+    configuredPathsOf(!('issuer' in e) && isPrimaryScope(e.scope) && e.handsOffReports !== true ? unproven : switches, e, opts.shipsLakeFromDrainObject),
+  );
   const blockers = entries.flatMap(({ tenantId, app, environment, intents, lake }) =>
     (['intents', 'lake'] as const).flatMap((part) => {
       const path = part === 'intents' ? intents : lake;
