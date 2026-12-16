@@ -1,9 +1,10 @@
-import { utf8Length, versionOrigin, type TenantId, type VersionOrigin } from '@substrat-run/contracts';
+import { utf8Length, versionOrigin, type ProjectRepositoryStatus, type TenantId, type VersionOrigin } from '@substrat-run/contracts';
 import type { SwitchSql } from './system-switch.js';
 import { deriveVersionMigrationDigest } from './version-migrations.js';
 import { versionSummary } from './version-summary.js';
 
 export interface DeploymentSnapshot {
+  repository?: ProjectRepositoryStatus;
   slug: string;
   ownerTenant: TenantId;
   name: string;
@@ -42,10 +43,11 @@ type RecordRead = (
 // one app won't fit. Never advance the cursor past an omitted app.
 export async function deploymentPage(
   db: SwitchSql, ownerTenant: TenantId, cursor: string, limit: number, record: RecordRead,
+  repositories?: ReadonlyMap<string, ProjectRepositoryStatus>,
 ): Promise<DeploymentPage | null> {
   const size = Math.min(50, limit);
   const apps = db.all(
-    `SELECT slug, name, source, listed, serving_version_id FROM verticals
+    `SELECT slug, name, source, listed, serving_version_id, built_for_scope FROM verticals
       WHERE owner_tenant = ? AND slug > ? ORDER BY slug LIMIT ?`,
     ownerTenant, cursor, size + 1,
   );
@@ -96,7 +98,8 @@ export async function deploymentPage(
         origin: v.origin_json ? versionOrigin.parse(JSON.parse(String(v.origin_json))) : null,
       });
     }
-    const row = {
+    const row: DeploymentSnapshot = {
+      ...(repositories && !app.built_for_scope && { repository: repositories.get(slug) ?? { state: 'none' } }),
       slug, ownerTenant, name: String(app.name), source: String(app.source), listed: !!app.listed,
       ...summary, channels, versions,
     };

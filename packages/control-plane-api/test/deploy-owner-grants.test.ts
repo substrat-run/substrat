@@ -38,7 +38,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const push = async (manifest: { ownerGrants?: string[]; marked: boolean; modules?: unknown[]; omitRegistry?: boolean; connectors?: unknown[]; registryConnectors?: unknown[]; registryDelegations?: unknown[]; registryScopeTypes?: unknown[] }, slugged?: (slug: string, tenant: string) => void) => {
+  const push = async (manifest: { ownerGrants?: string[]; marked: boolean; modules?: unknown[]; omitRegistry?: boolean; connectors?: unknown[]; registryConnectors?: unknown[]; registryDelegations?: unknown[]; model?: unknown; registryUses?: unknown[]; registryScopeTypes?: unknown[] }, slugged?: (slug: string, tenant: string) => void) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: { method?: string }) => {
@@ -60,6 +60,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
         doClasses: ['ScopeDO'],
         bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
         digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
+        model: manifest.model,
         ...(!manifest.omitRegistry ? { registry: {
           permissions: [
             { key: 'crm:contact-read', description: 'Read a contact', declaredBy: ['crm'] },
@@ -71,6 +72,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
           ...(manifest.connectors
             ? { connectors: manifest.registryConnectors ?? (manifest.connectors as { provider: string; grants: string[] }[]).map(({ provider, grants }) => ({ provider, grants })) }
             : {}),
+          uses: manifest.registryUses,
           ...(manifest.registryDelegations ? { delegations: manifest.registryDelegations } : {}),
           ...(manifest.registryScopeTypes ? { scopeTypes: manifest.registryScopeTypes } : {}),
         } } : {}),
@@ -139,6 +141,21 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
     );
     expect(uploads.length).toBe(before);
     expect((await push({ marked: false, modules, registryDelegations: [{ ...delegation, declaredBy: ['crm'] }] })).status).toBe(201);
+  });
+
+  it('refuses a widened model use missing from the permission checkpoint before uploading', async () => {
+    const contract = '@acme/people.person@1';
+    const model = { entities: {}, uses: { [contract]: { as: 'person', personalData: true } } };
+    const row = { contract, as: 'person', personalData: true };
+    const before = uploads.length;
+    for (const registryUses of [[], [{ ...row, as: 'app' }], [{ ...row, personalData: false }], [{ ...row, contract: '@acme/other@1' }]]) {
+      const res = await push({ marked: false, model, registryUses });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: expect.stringMatching(/registry.uses.*people.person.*usesDeclaredBy/) });
+    }
+    expect(uploads.length).toBe(before);
+    expect((await push({ marked: false, model, registryUses: [row] })).status).toBe(201);
+    expect((await push({ marked: false, model: { entities: {}, uses: { [contract]: {} } } })).status).toBe(201);
   });
 
   it("refuses scope types whose stores the manifest does not declare, before upload (#2993 part 4)", async () => {

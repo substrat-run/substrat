@@ -256,6 +256,7 @@ export const adminAction = z.enum([
   // both principals and, like every row, the actor from the request. Written intent-first then
   // outcome, like the schedule switch, since the move happens in the vertical's own deployment.
   'transferOwner',
+  'issueProjectClone',
   // #2005 — a scope the directory says is not primary, marked a copy in its own storage, where a
   // host with no directory reads it. A one-time repair of copies that predate the marker; the
   // row names the scope and whether this pass stamped it or found it already stamped.
@@ -874,6 +875,8 @@ export const peerBindingAudit = z.object({
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
   /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
   contracts: z.array(z.string().min(1)).optional(),
+  /** K-63: the write records the target as the caller's people master. Absent on every other write. */
+  people: z.literal(true).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 

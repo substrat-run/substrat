@@ -531,6 +531,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addUpdatedStampPlans',
   'admissionBackoffMs',
   'admissionMissOutcome',
+  // D-89 (row 14 step 2): what a delivered batch runs as; both adapters' import doors.
+  'admitImport',
   'admitPeer',
   'admittedIn',
   'advanceDirectoryLakeBackfill',
@@ -580,6 +582,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertPlatformRequestRoom',
   // Track C: both adapters re-check a process's approval in the scope's invoke.
   'assertProcessApproval',
+  'assertProcessReplay',
   'assertProcessUnchanged',
   'assertPromoteReviewCurrent',
   'assertReadOnlyQuery',
@@ -626,7 +629,10 @@ export const INDEX_VALUE_EXPORTS = [
   'bindLinkMintCheck',
   // #2732: a scope binding its own connection, held to the landing pass's reading of a version.
   'binderOf',
+  // D-89 (row 14 step 2): an export read's release by a binding; both adapters.
+  'bindingReleases',
   'blankSqlComments',
+  'boundContractsOfApp',
   'boundEverOf',
   // App contracts step 5: the marker the control plane seats on a target scope when it binds an install there.
   'boundMarker',
@@ -930,6 +936,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3625 (K-64): the parent a typed scope naming none defaults to, on the pure host.
   'homeParentOf',
   // #3625 (K-64): the home scope of (tenant, app, environment), one rule both adapters' directories run.
+  // #4599: the same rule over scope rows already read, which the dashboard joins an install by.
+  'homeScopeAmong',
   'homeScopeIn',
   'idempotencyLookupQuery',
   'idempotencyOptedOutMessage',
@@ -962,6 +970,8 @@ export const INDEX_VALUE_EXPORTS = [
   'invocationLine',
   'isAcceptedReadSignals',
   'isActiveContentType',
+  // K-81 (proposed): a process another app started by a queued call, its starter read back each step.
+  'isAppStarter',
   'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
   'isBoundPeerTarget',
@@ -979,6 +989,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isExportBreakUnjudged',
   // K-69 (#3540): whether a scope-work point is a fixed cadence's cost, for the host and a reader.
   'isFixedCadenceWork',
+  'isHomeScopeCandidate',
   'isLifecycleWrite',
   'isMediaTypeEssence',
   'isModuleErasureCounts',
@@ -1015,6 +1026,7 @@ export const INDEX_VALUE_EXPORTS = [
   'jobSystemKeysOf',
   'judgeReadAnswers',
   'kernelJobFor',
+  'keysStillNeeded',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
   'knownLengthInit',
   'knownLengthStream',
@@ -1177,6 +1189,8 @@ export const INDEX_VALUE_EXPORTS = [
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
   'peerBindingFor',
+  // K-63: what a binding write that only changes the live row it read (`expectHeld`) is refused with.
+  'peerBindingGoneMessage',
   'peerBindingHeldMessage',
   'peerBindingName',
   'peerBindingOf',
@@ -1187,6 +1201,11 @@ export const INDEX_VALUE_EXPORTS = [
   'peerSubjectRef',
   'peerVerticalSpellings',
   'pendingCopyKeepAliveParams',
+  // K-63: the people-master record on a peer binding, written by both adapters' `setPeerBinding`, and the
+  // rule an enforcing directory refuses an unbound master's call by (adapter-cloudflare's `readPeerCallTarget`).
+  'peopleColumnAfter',
+  'peopleMasterAppIn',
+  'peopleMasterUnbound',
   // #3108: the principal a persona is seated as in a deployed preview, stable across pushes.
   'personaPrincipal',
   // #3316: whether a statement split is the whole call — the scope-work meter splits a batch
@@ -1216,10 +1235,14 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530 step 3): a preview's scope slug, which the preview routes and an environment both find it by.
   'previewScopeSlug',
   'processDeadlineOf',
+  // K-80: the terms a person's peer call started a process under, which both adapters keep on the run.
+  'processDelegationOf',
   'processDueBy',
   'processPassHolds',
   // D-90: a process run's status, for the person following it (the status address of a declared wait).
   'processRunStatusFor',
+  'processStarterOf',
+  'processStarterSubject',
   'processStepRefusal',
   'projectDirectoryLakeRow',
   'projectLakeColumn',
@@ -1557,10 +1580,13 @@ export const INDEX_VALUE_EXPORTS = [
   'splitVersionMigrationsBatch',
   'staleCarryRevertRow',
   'staleCarryReverts',
+  'stampReleased',
   'startAttachmentTextBackfill',
   'startAttachmentTextRecheck',
   'startJobRun',
   'startPlatformSweeper',
+  // K-80: those terms read back off the run, which both adapters reopen the person's door under at each step.
+  'startedUnderOf',
   'statefulTablesOf',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'stillClean',

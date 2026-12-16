@@ -210,7 +210,7 @@ export interface AppModelView {
 /** One PITR rewind point an app recorded before a migration pass (#286). */
 export type MigrationBookmark = Out<'listAppBookmarks'>[number];
 
-export type Deployment = Omit<DeploymentRow, 'versionsTotal' | 'gitRepo'>;
+export type Deployment = Omit<DeploymentRow, 'versionsTotal' | 'gitRepo' | 'repository'>;
 
 
 

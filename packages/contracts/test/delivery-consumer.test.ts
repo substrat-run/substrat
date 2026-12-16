@@ -13,6 +13,16 @@ it('distinguishes module consumers from executor keys without narrowing register
   expect(deliveryConsumer.safeParse('not:a-consumer').success).toBe(false);
 });
 
+it('recognizes a contract handler separately from a module and an executor', () => {
+  const key = 'use:["@test/consumer","@acme/items@1","item-added"]';
+  expect(deliveryConsumer.parse(key)).toBe(key);
+  expect(moduleId.safeParse(key).success).toBe(false);
+  expect(parseExecutorConsumer(key)).toBeUndefined();
+  for (const bad of ['use:', 'use:[]', 'use:["bad:id","name","event"]', 'use:["app",1,"event"]']) {
+    expect(deliveryConsumer.safeParse(bad).success).toBe(false);
+  }
+});
+
 // These assertions are checked by tsc: the brands are the contract being fixed.
 const executor: ExecutorConsumerId = executorConsumerId.parse('executor:mailer');
 // @ts-expect-error an executor consumer is not a module ID

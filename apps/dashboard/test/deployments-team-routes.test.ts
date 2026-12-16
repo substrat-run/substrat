@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sourceBuildService } from '@substrat-run/control-plane-api';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, channelHistoryEntry, opsFailureEntry, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
@@ -78,6 +79,7 @@ let effects: string[];
 let planeCalls: string[];
 let legacyCatalog: boolean;
 /** Answers a plane request itself (a plane newer than this dashboard), or declines with undefined. */
+const builder = vi.fn(async (_req: Request) => Response.json([]));
 let planeAnswers: ((method: string, path: string, url: URL) => Response | undefined) | null;
 
 beforeEach(async () => {
@@ -93,7 +95,8 @@ beforeEach(async () => {
   for (const m of MODULES) host.registerModule(m);
   await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
 
-  const plane = tenantPlane(host, staff);
+  builder.mockReset();
+  const plane = tenantPlane(host, staff, { sourceBuilds: sourceBuildService({ fetch: builder }, SERVICE_TOKEN) });
   const stripApi = (u: URL) => u.pathname.replace(/^\/api/, '');
   env = {
     SCOPE: {},
@@ -152,6 +155,7 @@ afterEach(async () => {
 });
 
 interface Team {
+  versionId: string;
   tenant: TenantId;
   dashScope: ScopeId;
   /** The vertical the team pushed. */
@@ -169,8 +173,9 @@ async function team(ownerSub: string, vertical: string): Promise<Team> {
   await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: ownerSub, principal: owner, tenantId: tenant, scopeId: dashScope });
   signIn(ownerSub);
   await host.admin.registerVertical(staff, { slug: vertical, name: vertical, source: 'cli', ownerTenant: tenant });
+  const versionId = ulid();
   await host.admin.publishVersion(staff, {
-    id: ulid(),
+    id: versionId,
     verticalSlug: vertical,
     version: '1.0.0',
     manifestDigest: 'manifest-1',
@@ -178,7 +183,7 @@ async function team(ownerSub: string, vertical: string): Promise<Team> {
     migrationDigest: 'mig-1',
     deploymentRef: null,
   });
-  return { tenant, dashScope, vertical };
+  return { tenant, dashScope, vertical, versionId };
 }
 
 /** `sub` is also an owner of `t` (one login, two teams). */
@@ -217,12 +222,12 @@ interface RouteCall {
 }
 
 /** Every declared deployments route, with a path and a body that would otherwise be accepted. */
-const routesFor = (slug: string, scope: string = ulid()): RouteCall[] => {
+const routesFor = (slug: string, scope: string = ulid(), versionId = 'v1'): RouteCall[] => {
   const d = slugPath(slug);
   return [
     { name: 'list-deployments', method: 'GET', rest: '/deployments' },
     { name: 'promote-deployment', method: 'POST', rest: `${d}/promote`, body: { channel: 'prod', versionId: 'v1' } },
-    { name: 'get-promotion-review', method: 'GET', rest: `${d}/promote-review?versionId=v1` },
+    { name: 'get-promotion-review', method: 'GET', rest: `${d}/promote-review?versionId=${versionId}` },
     { name: 'list-channel-history', method: 'GET', rest: `${d}/channels/prod/history` },
     { name: 'list-deployment-failures', method: 'GET', rest: `${d}/failures` },
     { name: 'get-deployment-releases', method: 'GET', rest: `${d}/releases` },
@@ -271,6 +276,20 @@ async function teams() {
 }
 
 describe('GET /api/workspaces/deployments', () => {
+  it('keeps repository status in the grouped response with one lookup per team', async () => {
+    const { a, b } = await teams();
+    const status = { state: 'artifacts', projectId: 'one', branch: 'published' };
+    builder.mockImplementation(async (request) => Response.json(
+      request.headers.get('x-substrat-tenant') === a.tenant ? [{ slug: a.vertical, status }] : [],
+    ));
+    const res = await req('GET', '/api/workspaces/deployments');
+    expect(await res.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: a.tenant, deployments: [expect.objectContaining({ repository: { ...status, kind: 'artifacts' } })] }),
+      expect.objectContaining({ id: b.tenant, deployments: [expect.objectContaining({ repository: { state: 'none', kind: 'none' } })] }),
+    ]));
+    expect(builder).toHaveBeenCalledTimes(2);
+  });
+
   it('uses only current memberships and dashboard:read, ignoring client workspace selectors', async () => {
     const { a, b, c } = await teams();
     const denied = await team('sub-other', 'other/hidden');
@@ -364,12 +383,23 @@ describe('GET /api/workspaces/deployments', () => {
     expect(peak()).toBe(2); // One app's versions and channels.
   });
 
-  it('bounds concurrent workspace reads and includes every group', async () => {
-    for (let i = 0; i < 7; i++) await team('sub-a', 'acme/app' + i);
+  it('bounds concurrent reads and reports only elapsed stages on the aggregate', async () => {
+    const teams = [];
+    for (let i = 0; i < 13; i++) teams.push(await team('sub-a', 'acme/app' + i));
     const peak = trackConcurrency('deployments=1');
-    expect(await (await req('GET', '/api/workspaces/deployments')).json()).toHaveLength(7);
-    expect(peak()).toBeGreaterThan(1);
-    expect(peak()).toBeLessThanOrEqual(4);
+    const res = await req('GET', '/api/workspaces/deployments');
+    const groups = await res.json() as { id: string; deployments: unknown[] }[];
+    expect(groups.map(g => g.id).sort()).toEqual(teams.map(t => t.tenant).sort());
+    expect(groups.every(g => g.deployments.length === 1)).toBe(true);
+    expect(peak()).toBe(12);
+    const header = res.headers.get('server-timing');
+    expect(header).toMatch(/^login;dur=\d+, enumeration;dur=\d+, permission;dur=\d+, deployments;dur=\d+, total;dur=\d+$/);
+    const [login, enumeration, permission, deployments, total] = header!.match(/\d+/g)!.map(Number);
+    // Stages overlap across workers. Only the finishing worker contributes, with ms rounding.
+    expect(deployments!).toBeGreaterThan(0);
+    expect(login! + enumeration! + permission! + deployments!).toBeLessThanOrEqual(total! + 2);
+    const single = await req('GET', inTeam(teams[0]!, '/deployments'));
+    expect(single.headers.has('server-timing')).toBe(false);
   });
 });
 
@@ -467,7 +497,7 @@ describe('the team in the path is the authority', () => {
       'move-scopes': 404,
       'retire-scopes': 404,
     };
-    for (const r of routesFor(a.vertical).filter((x) => x.name !== 'delete-deployment')) {
+    for (const r of routesFor(a.vertical, undefined, a.versionId).filter((x) => x.name !== 'delete-deployment')) {
       const res = await req(r.method, inTeam(a, r.rest), { body: r.body });
       expect(res.status, `${r.name}: ${await res.clone().text()}`).toBe(expected[r.name] ?? 200);
     }
@@ -699,6 +729,92 @@ describe('a plane newer than this dashboard (version skew)', () => {
     expect(effects).toEqual([`POST /verticals/${encodeURIComponent(a.vertical)}/previews`]);
   });
 
+  it('retains individual and grouped deployments during a repository outage', async () => {
+    const { a, b } = await teams();
+    builder.mockRejectedValue(new Error('offline'));
+    const repository = { state: 'unknown', kind: 'unknown' };
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(await response.json()).toMatchObject([{ slug: a.vertical, repository }]);
+    const grouped = await req('GET', '/api/workspaces/deployments');
+    expect(await grouped.json()).toEqual(expect.arrayContaining([a, b].map((t) =>
+      expect.objectContaining({ id: t.tenant, deployments: [expect.objectContaining({ slug: t.vertical, repository })] }))));
+  });
+
+  it.each(['', '?versions=2', '?versions=all'])('never joins team metadata to a scope project %s', async (query) => {
+    const { a } = await teams();
+    const slug = 'acme/scoped';
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: a.tenant, builtForScope: a.dashScope });
+    builder.mockResolvedValueOnce(Response.json([{ slug, status: { state: 'artifacts', projectId: 'draft', branch: 'main' } }]));
+    const response = await req('GET', inTeam(a, '/deployments' + query));
+    expect(await response.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slug, repository: { state: 'unknown', kind: 'unknown' } }),
+    ]));
+    expect(builder).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps listing when the older builder requires a slug', async () => {
+    const { a } = await teams();
+    builder.mockResolvedValueOnce(new Response('slug is required', { status: 400 }));
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(await response.json()).toMatchObject([{ repository: { state: 'unknown', kind: 'unknown' } }]);
+    expect(builder).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a missing projection from an older plane distinct from no project', async () => {
+    const { a } = await teams();
+    planeAnswers = (_, path) => path === '/verticals' ? Response.json({
+      deployments: true, nextCursor: null, entries: [{
+        slug: a.vertical, ownerTenant: a.tenant, name: 'Demo', source: 'cli', listed: false,
+        versions: [], channels: [], versionsTotal: 0, gitRepo: null,
+      }],
+    }) : undefined;
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(await response.json()).toMatchObject([{ repository: { state: 'unknown', kind: 'unknown' } }]);
+  });
+
+  it('accepts a future repository kind without returning unrecognized fields', async () => {
+    const { a } = await teams();
+    planeAnswers = (_, path) => path === '/verticals' ? Response.json({
+      deployments: true, nextCursor: null, entries: [{
+        slug: a.vertical, ownerTenant: a.tenant, name: 'Demo', source: 'cli', listed: false,
+        versions: [], channels: [], versionsTotal: 0, gitRepo: null,
+        repository: { state: 'future', branch: 'published', remote: 'private' },
+      }],
+    }) : undefined;
+    const response = await req('GET', inTeam(a, '/deployments'));
+    expect(response.status).toBe(200);
+    const [row] = await response.json() as Array<{ repository: unknown }>;
+    expect(row!.repository).toEqual({ state: 'future', kind: 'future', branch: 'published' });
+  });
+
+  it.each(['', '?versions=2', '?versions=all'])('joins project metadata once per team page %s', async (query) => {
+    const { a, b } = await teams();
+    for (const slug of ['acme/connected', 'acme/legacy']) {
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: a.tenant });
+    }
+    const hosted = { state: 'artifacts', projectId: 'one', branch: 'published' };
+    const connected = { state: 'github', projectId: 'two', owner: 'acme', repo: 'demo', branch: 'main', directory: 'app' };
+    builder.mockResolvedValueOnce(Response.json([
+      { slug: a.vertical, status: { ...hosted, remote: 'private', authorization: 'private' } },
+      { slug: 'acme/connected', status: connected },
+      { slug: b.vertical, status: hosted },
+    ]));
+    const response = await req('GET', inTeam(a, '/deployments' + query));
+    expect(response.status).toBe(200);
+    const rows = await response.json() as Array<{ slug: string; repository: unknown }>;
+    expect(Object.fromEntries(rows.map((r) => [r.slug, r.repository]))).toEqual({
+      [a.vertical]: { ...hosted, kind: 'artifacts' },
+      'acme/connected': { ...connected, kind: 'github' },
+      'acme/legacy': { state: 'none', kind: 'none' },
+    });
+    expect(builder).toHaveBeenCalledTimes(1);
+    const [request] = builder.mock.calls[0]!;
+    expect(request.method).toBe('GET');
+    expect(request.headers.get('x-substrat-tenant')).toBe(a.tenant);
+    expect(request.url).toBe('https://builder/internal/project-repository?list=1');
+    if (!query) expect(planeCalls.filter((call) => call.startsWith('GET'))).toHaveLength(1);
+  });
+
   it('matches the old plane across sparse, numeric and full history and attributes each read', async () => {
     const { a } = await teams();
     const publish = async (version: string, digest: string) => {
@@ -761,6 +877,8 @@ describe('a plane newer than this dashboard (version skew)', () => {
     const page = (cursor: string) => host.admin.deploymentPage!(staff, a.tenant, cursor, 50);
     expect(await page('')).toMatchObject({ entries: [{ slug: a.vertical }], nextCursor: a.vertical });
     expect(await page(a.vertical)).toMatchObject({ entries: [{ slug: 'acme/b' }], nextCursor: null });
+    const repositories = new Map([[a.vertical, { state: 'artifacts' as const, projectId: 'one', branch: 'é'.repeat(250_000) }]]);
+    expect(await host.admin.deploymentPage!(staff, a.tenant, '', 50, repositories)).toBeNull();
     await publish(a.vertical, '3.0.0', 270_000);
     expect(await page('')).toBeNull();
   });

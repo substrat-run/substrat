@@ -1,4 +1,5 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, offeredHostsOf, oneInstallChoice, refusalText, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
  * The Dashboard — the tenant-facing self-service surface, as a Cloudflare Worker.
@@ -27,10 +28,10 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
-import { globalFetch, isPeerInstanceOf, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
+import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
@@ -78,7 +79,7 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
-import { adoptStudioInstalls, approveStudioPlugin, studioApprovals } from './studio-installs.js';
+import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
 import { delegationsReconcile, logDelegations, reconcileDelegations, runningDelegationsReader, type DelegationsReconcile } from './delegations.js';
@@ -804,6 +805,35 @@ export class BillingNotices extends WorkerEntrypoint<Env> {
   }
 }
 
+// Older links identify the team but omit its dashboard scope. Memoize only that
+// address per isolate. Membership and permissions are resolved on every call.
+const studioScopes = new Map<TenantId, ScopeId>();
+
+// Private service binding. The builder supplies its verified OIDC subject, never a browser principal.
+export class StudioAccess extends WorkerEntrypoint<Env> {
+  async allowed(team: string, subject: string): Promise<boolean> {
+    const host = hostFor(this.env);
+    const id = tenantId.parse(team);
+    const identity = await host.admin.resolveIdentity(id, PROVIDER, subject);
+    if (!identity) return false;
+    let dashboard = identity.scopeId ?? studioScopes.get(id);
+    if (!dashboard) {
+      const [scope] = await host.admin.listScopes(STAFF, { tenantId: id, vertical: VERTICAL });
+      if (!scope) return false;
+      dashboard = scope.id;
+      studioScopes.set(id, dashboard);
+    }
+    try {
+      await assertMayManageApps(host, { tenantId: id, scopeId: dashboard, principal: identity.principal });
+      return true;
+    } catch (error) {
+      if (errorCodeOf(error) === 'permission_denied') return false;
+      if (!identity.scopeId) studioScopes.delete(id);
+      throw error;
+    }
+  }
+}
+
 export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true }) });
 
 /**
@@ -1234,6 +1264,7 @@ async function teamCatalogIn(ctx: TeamContext) {
 
 /** What every team-less route runs against: the signed-in login, in no team in particular. */
 interface SessionContext {
+  readonly started: number;
   readonly c: Context<{ Bindings: Env }>;
   readonly user: SessionUser;
 }
@@ -1243,31 +1274,44 @@ interface SessionContext {
  * callers these routes exist for — a login with no team yet, an invitee joining one.
  */
 async function sessionContext(c: Context<{ Bindings: Env }>): Promise<SessionContext> {
+  const started = performance.now();
   const cookie = getCookie(c, SESSION_COOKIE);
   // Only this account read accepts a CLI login. A supplied cookie always decides alone.
   const user = cookie === undefined && c.req.method === 'GET' && c.req.path === '/api/workspaces/deployments'
     ? await cliReader(c)
     : await verifySession(c.env, cookie);
   if (!user) throw new HTTPException(401, { message: 'unauthorized' });
-  return { c, user };
+  return { c, user, started };
 }
+
+// Two groups of six let live scope checks overlap service calls waiting for headers.
+// Bound the burst against the shared directory even for a login with many teams.
+const WORKSPACE_READ_CONCURRENCY = 12;
 
 /**
  * Enumerate once from the directory. Neither the switcher's published view nor a
  * cached team node can vouch for a membership that may have ended in the meantime.
- * Keep the directory order even when the four workers finish out of order.
+ * Keep the directory order even when the workers finish out of order.
  */
-async function allWorkspaceDeployments({ c, user }: SessionContext) {
+async function allWorkspaceDeployments({ c, user, started }: SessionContext) {
+  const loggedIn = performance.now();
   const host = hostFor(c.env);
   const memberships = await loginMemberships(host, STAFF, resolveMemoFor(c.env.CONTROL_PLANE), user.id);
+  const enumerated = performance.now();
   const groups: z.infer<typeof workspaceDeployments>[] = [];
   let next = 0;
+  // The last worker to finish determines elapsed time. Accumulate its stages only:
+  // summing parallel workers would charge the same millisecond several times.
+  let critical = { permission: 0, deployments: 0 };
   async function worker() {
+    const elapsed = { permission: 0, deployments: 0 };
     while (next < memberships.length) {
       const index = next++;
       const member = memberships[index]!;
       if (member.tenant.status !== 'active') continue;
       const id = member.tenant.id;
+      const checking = performance.now();
+      let authorized: number | undefined;
       let workspace;
       try {
         const [who, tenant] = await Promise.all([
@@ -1283,6 +1327,7 @@ async function allWorkspaceDeployments({ c, user }: SessionContext) {
         // returning any data. Never mint a tenant credential on a failed check.
         const dash = await host.getScope(who.principal, id, scope.id);
         await dash.invoke('dashboard/list-apps', { limit: 1 });
+        authorized = performance.now();
         workspace = { id, name: tenant.name, slug: tenant.slug };
         const deployments = await listDeploymentsFromCp(controlPlaneFor(c.env, id, who.principal), '1', { aggregate: true });
         groups[index] = workspaceDeployments.parse({ ...workspace, deployments });
@@ -1292,11 +1337,21 @@ async function allWorkspaceDeployments({ c, user }: SessionContext) {
         if (workspace && !isPermissionDenial(error)) {
           groups[index] = { ...workspace, deployments: [], error: 'Could not load deployments' };
         }
+      } finally {
+        const finished = performance.now();
+        elapsed.permission += (authorized ?? finished) - checking;
+        if (authorized !== undefined) elapsed.deployments += finished - authorized;
       }
     }
+    critical = elapsed;
   }
-  await Promise.all(Array.from({ length: Math.min(4, memberships.length) }, worker));
-  return groups.filter(Boolean);
+  await Promise.all(Array.from({ length: Math.min(WORKSPACE_READ_CONCURRENCY, memberships.length) }, worker));
+  const result = groups.filter(Boolean);
+  const durations = {
+    login: loggedIn - started, enumeration: enumerated - loggedIn, ...critical, total: performance.now() - started,
+  };
+  c.header('Server-Timing', Object.entries(durations).map(([stage, ms]) => `${stage};dur=${Math.round(ms)}`).join(', '));
+  return result;
 }
 
 /**
@@ -4426,6 +4481,7 @@ async function removeAppHostnameIn(ctx: TeamContext, appScopeId: string, hostnam
       appScopeId: scopeId.parse(appRow.app_scope_id),
       hostname,
       defaultHostname: appRow.hostname,
+      ...installBaseDomain(c.env),
       controlPlane: controlPlaneFor(c.env, node.tenantId, node.principal),
     });
   } catch (e) {
@@ -4694,39 +4750,6 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
 }
 
 /**
- * App-contracts §6: what an install of `verticalSlug` binds to, from the person's two choices, and why its
- * `contracts` step would refuse it. Judged on the install preflight's plan, from the version the install
- * would bind and the team's live installs, by the function the control plane's binding route applies, so the
- * refusal is the one the step would meet: a use no install fits, a plugin with no one host, a choice that is
- * needed or does not fit, an app's uses split across two installs of one app. The people master and the
- * contract choice are one choice where they come from one app (`oneInstallChoice`), and what comes back is
- * what both steps are handed. A control plane without the preflight (404, 501), or one that cannot be read
- * at all, refuses and changes nothing here: a plan nobody read is no reason to refuse, the install's own
- * effects then answer for the control plane as before, and its steps judge each binding when it is made.
- */
-async function installChoiceIn(
-  cp: TenantNarrowedControlPlane,
-  tenantId: TenantId,
-  verticalSlug: string,
-  asked: { peopleMaster?: string | undefined; contracts?: ContractBindingChoice | undefined },
-): Promise<{ peopleMaster?: string | undefined; contracts?: ContractBindingChoice | undefined; refused?: { code: string; message: string } | undefined }> {
-  const preflight = await cp.installPreflight(verticalSlug).catch(() => null);
-  if (!preflight?.contracts) return asked;
-  const master = preflight.named.find((n) => n.via.includes('people'))?.app;
-  const live = master === undefined ? null : await Promise.all([cp.getTenant(), cp.listActiveScopes()]).catch(() => null);
-  // The master's installs could not be read, so the two choices cannot be compared: as an unread plan.
-  if (master !== undefined && !live) return asked;
-  const people = live && {
-    master: master!,
-    installs: live[1]
-      .filter((s) => isPeerInstanceOf(s, { id: tenantId, slug: live[0]?.slug ?? null }, master!))
-      .map((s) => ({ scopeId: s.id, app: s.vertical! })),
-    ...(asked.peopleMaster ? { chosen: asked.peopleMaster } : {}),
-  };
-  return { ...asked, ...oneInstallChoice(preflight.contracts, asked.contracts, people) };
-}
-
-/**
  * K-63: where a new install of `verticalSlug` would take its people from, for the install form and
  * the resume to offer a choice when the team has several installs of the master. The master is read
  * from the control plane's install preflight (#3611), from the version an install would bind; the
@@ -4735,16 +4758,7 @@ async function installChoiceIn(
  * not read, offers no choice: the install then binds as it would without one.
  */
 async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof peopleMasterChoices>> {
-  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
-  const none = { master: null, candidates: [] };
-  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
-    throw e;
-  });
-  const master = preflight?.named.find((n) => n.via.includes('people'))?.app;
-  if (!master) return none;
-  const [tenantRow, scopes] = await Promise.all([cp.getTenant(), cp.listActiveScopes()]);
-  return { master, candidates: peerChoicesOf(scopes, { id: node.tenantId, slug: tenantRow?.slug ?? null }, master) };
+  return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug, 'people')).people;
 }
 
 /**
@@ -4755,24 +4769,7 @@ async function peopleMasterChoicesIn({ c, node }: TeamContext, verticalSlug: str
  * offers no choice, and the install then binds as it can.
  */
 async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string): Promise<z.infer<typeof contractChoices>> {
-  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
-  const none = { plugin: false, hosts: [], uses: [], refusal: null };
-  const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
-    throw e;
-  });
-  const plan = preflight?.contracts;
-  if (!plan) return none;
-  const names = new Map<string, string>((await cp.listActiveScopes()).map((s) => [s.id, s.name]));
-  const named = (scopeId: string) => ({ scopeId, name: names.get(scopeId) ?? scopeId });
-  return {
-    plugin: plan.plugin,
-    hosts: offeredHostsOf(plan).map(named),
-    uses: plan.plugin
-      ? []
-      : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
-    refusal: plan.refusals.length > 0 ? plan.refusals.map(refusalText).join('; ') : null,
-  };
+  return (await installChoicesOn(controlPlaneFor(c.env, node.tenantId, node.principal), verticalSlug, 'contracts')).contracts;
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */
@@ -4821,6 +4818,10 @@ async function retryAppIn(
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   if (appRow.status !== 'failed') throw new HTTPException(409, { message: 'only a failed app can be retried' });
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  // Retry normally tears down the old scope. A CLI install may have finished it
+  // since the page loaded, even if nobody has refreshed the Apps list yet.
+  const recovered = await recoverFinishedInstall(dash, cp, appRow);
+  if (recovered) return recovered;
   // Judged as an install is, and before the failed attempt is torn down, so a refused retry leaves the
   // failed app there to retry with another choice.
   const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
@@ -5155,6 +5156,13 @@ async function businessVolumesIn({ c, host, node }: TeamContext, input: RouteInp
  * No markers. A push is a fact about a vertical's code and this chart draws installations
  * of several verticals at once; per-app deploy markers are their own read.
  */
+/** The team as its members see it: what `/api/me` lists for it, for one team (#4599). */
+async function teamIn({ host, node }: TeamContext) {
+  const team = await host.admin.getTenant(STAFF, node.tenantId);
+  if (!team) throw new HTTPException(404, { message: 'no such team' });
+  return { id: team.id, name: team.name, slug: team.slug };
+}
+
 async function teamTrafficIn({ c, host, node }: TeamContext, input: RouteInput<'dashboard/team-traffic'>) {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const apps = await allApps(dash);
@@ -6167,7 +6175,9 @@ async function promoteDeploymentIn(
   } catch (e) {
     // #2333: a review that moved under the acknowledgement (or a migration acknowledgement with
     // none) is answered with its reason, which the dialog reads to re-read the review and ask again.
-    const reason = e instanceof ControlPlaneError ? promoteReviewReasonIn(e.body) : undefined;
+    // K-79: so is a safety copy that failed, where the dialog offers to release without it.
+    const body = e instanceof ControlPlaneError ? e.body : undefined;
+    const reason = promoteReviewReasonIn(body) ?? (isPrePromoteCopyRefusal(body) ? PRE_PROMOTE_COPY_REASON : undefined);
     if (reason) throw substratError('precondition_failed', e instanceof Error ? e.message : String(e), { reason });
     throw e;
   }
@@ -6930,6 +6940,7 @@ const routeHandlers = {
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
   'dashboard/remove-app-hostname': async (ctx, { scopeId: app, hostname }) => removeAppHostnameIn(ctx, app, hostname),
+  'dashboard/get-team': async (ctx) => teamIn(ctx),
   'dashboard/list-members': async (ctx, page) => listMembersIn(ctx, listPageQuery.parse(page)),
   'dashboard/invite-member': async (ctx, body) => inviteMemberIn(ctx, body),
   'dashboard/resend-invite': async (ctx, { invitationId }) => resendInviteIn(ctx, invitationId),
@@ -6988,6 +6999,31 @@ const routeHandlers = {
   'dashboard/github-preview-request': async (ctx, input) => githubPreviewRequestIn(ctx, input),
   'dashboard/request-github-preview': async (ctx, input) => requestGithubPreviewIn(ctx, input),
 } satisfies RouteImpl<typeof dashboardRoutes, TeamContext>;
+
+// Keep credential responses outside the generic dashboard reads and assistant tools.
+// Require an explicit CLI request, including for HEAD (which otherwise falls through to GET).
+app.get('/api/clone/:teamId', async (c) => {
+  if (c.req.method !== 'GET' || c.req.header('accept') !== 'application/vnd.substrat.clone+json' ||
+      getCookie(c, SESSION_COOKIE) !== undefined || !c.req.header('authorization')) {
+    throw new HTTPException(403, { message: 'Use the clone command with your browser login.' });
+  }
+  const { host, node } = await teamContext(c);
+  await assertMayManageApps(host, node);
+  const svc = c.env.CONTROL_PLANE_SVC;
+  const serviceToken = c.env.CP_SERVICE_TOKEN;
+  if (!svc || !serviceToken) throw new HTTPException(503, { message: 'Source access is unavailable.' });
+  const plane = new ControlPlaneTransport({
+    baseUrl: 'https://control-plane', actor: null, serviceToken, fetch: svc.fetch.bind(svc),
+  });
+  const response = await plane.request('/internal/project-clone', {
+    method: 'POST',
+    body: JSON.stringify({ tenantId: node.tenantId, principal: node.principal, slug: c.req.query('slug') }),
+  });
+  return new Response(response.body, {
+    status: response.status,
+    headers: { 'cache-control': 'no-store', 'content-type': response.headers.get('content-type') ?? 'application/json' },
+  });
+});
 
 mountRoutes(app, dashboardRoutes, { basePath: '/api/teams/:teamId', context: teamContext })(routeHandlers);
 

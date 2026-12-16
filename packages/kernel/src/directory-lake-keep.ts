@@ -81,7 +81,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   reassertPeerSwitch: after(...SWITCH_PEER, 'inUnit'),
   restoreToPeer: after(...SWITCH_PEER),
   revokeFromPeer: after(...SWITCH_PEER),
-  setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId', 'contracts'),
+  setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId', 'contracts', 'people'),
   // D-83: an environment's app and its preview's scope; never its name, which a person typed.
   defineEnvironment: after('vertical', 'scopeId'),
   removeEnvironment: both(['vertical', 'scopeId'], []),
@@ -132,6 +132,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   ),
   markScopeProvisioned: after('versionId', 'retirementsFinished', 'boundShapes'),
   markScopeStoresFenced: both(['storesFencedAt'], ['storesFenced']),
+  issueProjectClone: after('projectId', 'phase', 'operationId'),
   markScopeCopy: after('outcome'),
   clearScopeCopyMark: after('outcome'),
   backfillScopeCopy: both(['erasureEpoch'], ['scriptRef', 'fromLogId']),
