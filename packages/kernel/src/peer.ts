@@ -469,8 +469,9 @@ export function applyContractBindings(
   const wanted = new Map<string, PeerSeat>();
   for (const b of input.bindings) {
     // The name the door and the checker will read this caller under: the declared spelling, when a
-    // `peers` entry names it by the bare slug. A version that changes that entry is a new receipt.
-    const { vertical } = peerCallerAt(input.peers, { vertical: b.vertical, scope: b.callerScopeId as ScopeId, tenantSlug: b.tenantSlug });
+    // `peers` entry names it by the bare slug, else the one its live markers were written under
+    // (#4631), so a version that drops that entry keeps the install's markers, keys and switch.
+    const { vertical } = peerCallerOnScope(db, input.peers, { vertical: b.vertical, scope: b.callerScopeId as ScopeId, tenantSlug: b.tenantSlug });
     for (const contract of b.contracts) {
       const m = boundMarker({ vertical, contract, callerScopeId: b.callerScopeId });
       const identity = { ...m, relation: BOUND_APP_PREFIX + b.vertical };
@@ -689,6 +690,7 @@ export function admitImport(
   offers: OfferDeclarations | undefined,
   wants: { peerHandled: boolean; useHandled: boolean },
 ): ImportAdmission {
+  caller = peerCallerOnScope(db, peers, caller);
   try {
     return { peer: admitPeer(db, peers, caller, null, offers) };
   } catch (err) {
@@ -722,6 +724,8 @@ export function admitPeer(
   // the person contract's operations this app offers and nothing else, by no declaration and no
   // marker: the platform vouched for the pairing on this one call. The kill switch still holds.
   if (caller.asks === 'person') return admitPersonQuestion(db, caller, operation, offers);
+  // #4631: an install no `peers` entry names is read under the name its binding recorded.
+  caller = peerCallerOnScope(db, peers, caller);
   const declared = peers.get(caller.vertical);
   // App-contracts step 5: an install a tenant bound here for a contract this app still offers is
   // admitted too, to that contract's operations. A marker for a contract no longer offered admits
@@ -920,6 +924,39 @@ export function peerCallerAt(peers: PeerDeclarations, caller: VerticalCaller): V
     : ([...peers.keys()].find((declared) => samePeerVertical(caller.vertical, declared, slug)) ?? caller.vertical);
   // D-96: a person question stays one through the renaming; only the router ever sets it.
   return { vertical, scope: caller.scope, ...(caller.asks === 'person' ? { asks: 'person' as const } : {}) };
+}
+
+/**
+ * The caller as THIS scope names it (D-89, #4631): `peerCallerAt`'s name while `peers` names the
+ * caller; otherwise the name the live bound marker for the caller's install was written under,
+ * when one is. A binding records its caller under the name the door read it by when it was made, so
+ * a version that drops the `peers` entry folding a pinned `<tenantSlug>/<slug>` to `<slug>` leaves
+ * that install's markers, seated keys and switch under `<slug>`. Reading the name from the marker
+ * keeps all three in reach with no reconcile in between, and `applyContractBindings` keeps writing
+ * under it.
+ *
+ * The caller's own spelling is asked first, then the bare one after its first `/`. A marker names
+ * the install (`scope:<id>`), which is one install of one tenant, so another tenant's
+ * `<other>/<slug>` finds no marker under `<slug>` for its own install; when the caller carries the
+ * platform's `tenantSlug`, the prefix must be it as well. A person question (D-96) is left as it is.
+ */
+export function peerCallerOnScope(db: SwitchSql, peers: PeerDeclarations, caller: VerticalCaller): VerticalCaller {
+  const named = peerCallerAt(peers, caller);
+  if (caller.asks === 'person' || peers.has(named.vertical)) return named;
+  const slash = caller.vertical.indexOf('/');
+  if (slash < 0 || (caller.tenantSlug != null && caller.vertical.slice(0, slash) !== caller.tenantSlug)) return named;
+  const bare = caller.vertical.slice(slash + 1);
+  if (bare === '' || hasLiveBoundMarker(db, caller.vertical, caller.scope)) return named;
+  return hasLiveBoundMarker(db, bare, caller.scope) ? { ...named, vertical: bare } : named;
+}
+
+function hasLiveBoundMarker(db: SwitchSql, vertical: string, install: string): boolean {
+  return db.all(
+    `SELECT 1 FROM _substrat_tuples
+      WHERE subject = ? AND object = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL
+      LIMIT 1`,
+    peerSubjectRef(vertical), `scope:${install}`, BOUND_RELATION_PREFIX,
+  ).length > 0;
 }
 
 /**

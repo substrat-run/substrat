@@ -297,8 +297,11 @@ Each write is in the admin log with the scope's own answer (`requestScopeFacetMo
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
 scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
-`withdraw` withdraws each one not yet run, `rollback` rolls each moved scope back. Each scope goes
-through the per-scope step above, so each leaves its own admin-log row, and the answer lists every
+`withdraw` withdraws each one not yet run, `rollback` rolls each moved scope back. A rollback wave
+reads each scope's class first and asks only those a facet serves: one its object still serves answers
+`not-moved` (or `move-registered` while a registration is still held, which a withdraw clears) and is
+neither asked nor logged. Each scope asked goes through the per-scope step above, so each leaves its
+own admin-log row, and the answer lists every
 scope's outcome and counts them. A wave over 100 scopes is refused before any is asked, so a wave is
 split by tenants. Nothing records a wave: a wave is the tenants named, so pausing one is withdrawing
 the same tenants, and stopping one is withdrawing them and rolling back what moved. `GET

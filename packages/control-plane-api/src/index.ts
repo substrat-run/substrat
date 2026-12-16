@@ -71,7 +71,6 @@ export {
   submitConnectCredentialForm,
   connectCredentialDrainHandler,
   connectCredentialExpiry,
-  CONNECT_CREDENTIAL_OFF,
 } from './connect-credential.js';
 export type { ConnectCredentialAnswer, ConnectCredentialDeps } from './connect-credential.js';
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
@@ -96,7 +95,6 @@ export type { ConnectLinkMintInput } from './connect-links.js';
 export {
   connectLinkSendHandler,
   connectLinkMail,
-  CONNECT_LINK_SEND_OFF,
   CONNECT_LINK_SEND_RETRY_BASE_MS,
   CONNECT_LINK_SEND_RETRY_MAX_MS,
   MAX_CONNECT_LINK_SEND_ATTEMPTS,
@@ -362,17 +360,22 @@ export {
 // #2614: an outside connector's release, stored and approved on the same digest.
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON,
   OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
   OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+  OUTSIDE_CONNECTOR_SELECTED_REASON,
+  OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON,
   admitOutsideConnectorRelease,
   approveOutsideConnectorRelease,
   callOutsideConnector,
   decodeOutsideConnectorRelease,
   liveOutsideConnectorApproval,
+  outsideConnectorMoveProblems,
   outsideConnectorReleaseKey,
   readOutsideConnectorRelease,
   revokeOutsideConnectorRelease,
+  selectOutsideConnectorRelease,
   storeOutsideConnectorRelease,
   type OutsideConnectorApproval,
   type OutsideConnectorRelease,
