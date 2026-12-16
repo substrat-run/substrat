@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
-import { assertNoSupervisedBroker, declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
+import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -72,8 +72,8 @@ export interface EntryDeclaration {
   scopes?: 'supervised' | 'new-supervised';
   /**
    * `"supervised"`: the delivery broker is served through the platform's supervisor too, its facet the
-   * packaged broker (#3466). Off by default, only beside `scopes: "supervised"`, and local only: a
-   * push refuses it, since no plane uploads the broker's facet yet.
+   * packaged broker (#3466). Off by default and only beside `scopes: "supervised"`. A push carries the
+   * broker's facet only to a plane that says it ships one (scope-facets.md §8).
    */
   broker?: 'supervised';
 }
@@ -637,15 +637,22 @@ export function servesBrokerSupervised(dirArg: string): boolean {
 }
 
 /**
- * Why a release whose entry serves its broker through the supervisor is refused on every push path
- * (#3466), or null when the declaration does not ask for it. No plane uploads the broker's facet or
- * binds its supervisor yet, so nothing can ship it: the opt-in is a local run's only.
+ * Why a release whose entry serves its broker through the supervisor is refused where nobody can say
+ * the platform ships it (#3466), or null when the declaration does not ask for it.
+ *
+ * The push carries the packaged broker as a Text module (`substrat-broker-facet.txt`), and the entry
+ * hands the platform's broker class the supervisor to forward to. Only a control plane that publishes
+ * the text serves the release, behind the switch that ships a scope's facet (scope-facets.md §8).
+ * `substrat push` asks it (`assertPlaneShipsBrokerFacet`); `--check` and a platform build not told so
+ * refuse.
  */
 export function supervisedBrokerRefusal(decl: EntryDeclaration | undefined): string | null {
   if (decl?.broker === undefined) return null;
   return (
-    'substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, and no platform ' +
-    'uploads the broker\'s facet yet (scope-facets.md §8).'
+    'substrat.entry.broker is "supervised": the platform\'s broker ships as a facet its supervisor loads, which a ' +
+    'control plane uploads only behind the switch that ships a scope\'s facet, off by default (scope-facets.md §8). ' +
+    'Nothing here can tell that this platform ships it, and without it every message after commit would fail to ' +
+    'reach its broker.'
   );
 }
 
@@ -718,8 +725,16 @@ export function supervisedScopesRefusal(decl: EntryDeclaration | undefined): str
  * `substrat serve` runs neither: a local run binds the facet and the loader itself (`localConfigFor`).
  */
 export function assertScopesDeployable(dirArg: string): void {
-  assertNoSupervisedBroker(dirArg);
-  const why = supervisedScopesRefusal(declaredEntry(resolve(dirArg)));
+  const decl = declaredEntry(resolve(dirArg));
+  const broker = supervisedBrokerRefusal(decl);
+  if (broker) {
+    throw new Error(
+      `substrat push --check refused: ${broker}\n` +
+        '  `substrat push` asks the control plane and uploads the facet when it ships one. ' +
+        'Otherwise remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
+    );
+  }
+  const why = supervisedScopesRefusal(decl);
   if (!why) return;
   throw new Error(
     `substrat push --check refused: ${why}\n` +
@@ -823,11 +838,11 @@ export async function entryVerdict(
   // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
   // the plane it hands the release to uploads the facet with its loader (`scopeFacets`, the builder's
   // switch, off by default). Told so, it is judged like any declared entry (#3466).
-  // #3466: the broker's opt-in is a local run's only, whatever the build is told about scope facets.
-  const brokerSupervised = supervisedBrokerRefusal(decl);
+  // #3466: the broker's facet rides the same switch, so a build not told the plane ships facets refuses it too.
+  const brokerSupervised = options.scopeFacets ? null : supervisedBrokerRefusal(decl);
   if (brokerSupervised) {
     return {
-      line: 'entry: refused\n  ✗ substrat.entry.broker is "supervised", which no platform ships yet',
+      line: 'entry: refused\n  ✗ substrat.entry.broker is "supervised", and this build is not told the platform ships it',
       refusal: `the release's worker entry serves its broker through the supervisor: ${brokerSupervised} Remove substrat.entry.broker, run \`substrat entry\`, commit the result and push again.`,
     };
   }

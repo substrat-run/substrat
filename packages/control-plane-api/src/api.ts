@@ -186,6 +186,8 @@ import {
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
   type ScopeStoreNeed,
   type StoreErasure,
@@ -578,7 +580,16 @@ import {
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
-import { brokerHandOffRefusal, deployedDoClasses, platformBrokerDecision, platformBrokerSweepHandOffDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
+import {
+  brokerHandOffRefusal,
+  deployedDoClasses,
+  platformBrokerDecision,
+  platformBrokerFacetDecision,
+  platformBrokerSweepHandOffDecision,
+  platformPassesDecision,
+  platformScopeFacetDecision,
+  platformSweeperDecision,
+} from './platform-entry.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -604,6 +615,7 @@ import {
 } from './wire-walk.js';
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
+import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
 import {
@@ -1011,8 +1023,9 @@ export interface ControlPlaneApiOptions {
   /**
    * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
    * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
-   * `substrat push` asks for. Absent ⇒ off: such a push is refused, and nothing is listed. A version
-   * accepted while it was on is never refused at a later upload.
+   * `substrat push` asks for. A supervised broker's facet rides the same switch
+   * (`PLATFORM_FEATURE_BROKER_FACET`, scope-facets.md §8). Absent ⇒ off: such a push is refused, and
+   * nothing is listed. A version accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
   /**
@@ -3496,7 +3509,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       PLATFORM_FEATURE_SCOPE_SWEEPER,
       ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : []),
       ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
-      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET] : []),
+      // #3466: a supervised broker's facet rides the same switch as the scope's.
+      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET] : []),
     ].join(','));
     if (advisory?.minVersion) c.header(CLI_MIN_VERSION_HEADER, advisory.minVersion);
     if (advisory?.latestVersion) c.header(CLI_LATEST_VERSION_HEADER, advisory.latestVersion);
@@ -14668,6 +14682,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
     const supplyScopeFacet = facetDecision.supply;
+    // #3466 (scope-facets.md §8): a supervised broker's facet, read from the same bundle the same way.
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
@@ -14740,6 +14757,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
+        ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
         ...(opts.ownLegacyValues ? { ownLegacyValues: opts.ownLegacyValues } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
@@ -15011,6 +15029,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
     const supplyScopeFacet = facetDecision.supply;
+    // #3466 (scope-facets.md §8): a supervised broker's facet, read from the same bundle the same way.
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
       deps.deployVertical,
@@ -15047,6 +15068,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
+        ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(manifest.assets
           ? {
               assets: {
@@ -16297,6 +16319,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const facetSupply = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetSupply) return refuseStatus(c, 422, facetSupply.refuse);
+    // #3466 (scope-facets.md §8): a supervised broker's facet, behind the same switch.
+    if (modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE) && !options.scopeFacets) {
+      return refuseStatus(
+        c,
+        422,
+        'this release serves its broker through the supervisor (substrat.entry.broker: "supervised"), and this platform ' +
+          'does not ship a supervised broker\'s facet: remove substrat.entry.broker, run `substrat entry`, and push again',
+      );
+    }
+    const brokerFacetSupply = platformBrokerFacetDecision({ modules }, brokerSupply, facetSupply);
+    if ('refuse' in brokerFacetSupply) return refuseStatus(c, 422, brokerFacetSupply.refuse);
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
     // manifest carries migrations they must be the registered ones, or the push is refused, and
@@ -16364,6 +16397,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ...relayCallsOf(manifest),
           ...(passesSupply.supply ? { supplyPasses: true } : {}),
           ...(facetSupply.supply ? { supplyScopeFacet: true } : {}),
+          ...(brokerFacetSupply.supply ? { supplyBrokerFacet: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
           // rides along untouched — it decides what the RUNTIME does with paths, and carries
           // no reach, so there is nothing in it for the sandbox contract to refuse.
@@ -16734,6 +16768,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (narrowed.length === 0) return c.json([]);
     const rows = await options.observability.serviceMetricsSeries({ hours, services: narrowed });
     return c.json(rows.filter((r) => owned.has(r.service)));
+  });
+
+  // D-90: which deployed apps make a synchronous call into another app, as themselves, that is
+  // not a query, so `PEER_CALLS_QUERY_ONLY` would refuse it. A fleet read: staff only, by both
+  // allowlists' default-deny and again here, since no tenant's answer is a narrowing of it.
+  app.get('/observability/peer-calls', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) throw new ControlPlaneError(403, 'the peer-call read is the fleet’s, for staff');
+    if (!options.observability?.peerCallCounts) {
+      return refuseStatus(c, 501, 'the peer-call read is not configured on this control plane');
+    }
+    const { hours } = z
+      .object({ hours: z.coerce.number().int().min(1).max(PEER_CALL_READ_HOURS_MAX).default(PEER_CALL_READ_HOURS_MAX) })
+      .parse({ hours: c.req.query('hours') });
+    const now = Date.now();
+    const counts = await options.observability.peerCallCounts({
+      since: new Date(now - hours * 3_600_000).toISOString(),
+      until: new Date(now).toISOString(),
+    });
+    return c.json(peerCallReport(counts));
   });
 
   app.get('/observability/logs', async (c) => {
@@ -21272,6 +21325,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const supplyPasses = 'supply' in passesDecision && passesDecision.supply;
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     const wire = await deployVerticalScript(
       options.deployVertical,
       admin,
@@ -21302,6 +21357,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.calls ? { calls: manifest.calls } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(facetDecision.supply ? { supplyScopeFacet: true } : {}),
+        ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(manifest.assets
           ? {
               assets: {

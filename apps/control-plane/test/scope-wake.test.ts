@@ -1,6 +1,6 @@
 /**
- * K-69, step 4: the switch that hands the intent and lake drains to the scopes' own wakes, and what
- * a scope's kick is answered (`src/scope-wake.ts`).
+ * K-69, step 4: who owns the intent and lake drains, the scopes' own wakes or the pass, and what a
+ * scope's kick is answered (`src/scope-wake.ts`).
  */
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_PENDING_PLATFORM_REQUESTS, platformRequestId, principalId, scopeId, tenantId, type PlatformRequest } from '@substrat-run/contracts';
@@ -9,24 +9,21 @@ import { ulid } from '@substrat-run/kernel';
 import { SCOPE_WAKE_CHECK_GRACE_MS, intentCheckTally, scopeWakeAnswerOf, scopeWakeCheckLogOf, scopeWakePhasesOf } from '../src/scope-wake.js';
 
 describe('SCOPE_WAKE_PHASES', () => {
-  it('names nothing by default, and a word it does not know leaves that phase with the pass', () => {
-    expect(scopeWakePhasesOf(undefined)).toEqual({ platformRequests: false, events: false });
-    expect(scopeWakePhasesOf(' platform-requests , events ')).toEqual({ platformRequests: true, events: true });
+  it('names the lake only; platform-requests is accepted and changes nothing, an unknown word leaves the lake with the pass', () => {
+    expect(scopeWakePhasesOf(undefined)).toEqual({ events: false });
+    expect(scopeWakePhasesOf(' platform-requests , events ')).toEqual({ events: true });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(scopeWakePhasesOf('event,platform-requests')).toEqual({ platformRequests: true, events: false });
+    expect(scopeWakePhasesOf('platform-requests')).toEqual({ events: false });
+    expect(scopeWakePhasesOf('event,platform-requests')).toEqual({ events: false });
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
   });
 
-  it('hands a phase to the scope only when this deployment can run it from the drain object', () => {
-    const both = { platformRequests: true, events: true };
-    expect(scopeWakeAnswerOf(both, { kick: true, ship: true })).toEqual({ platformRequests: 'scope', events: 'scope' });
-    expect(scopeWakeAnswerOf(both, { kick: true, ship: false })).toEqual({ platformRequests: 'scope', events: 'pass' });
-    expect(scopeWakeAnswerOf(both, { kick: false, ship: true })).toEqual({ platformRequests: 'pass', events: 'pass' });
-    expect(scopeWakeAnswerOf({ platformRequests: false, events: false }, { kick: true, ship: true })).toEqual({
-      platformRequests: 'pass',
-      events: 'pass',
-    });
+  it('hands the intents to the scope wherever the drain object is bound, and the lake only when the switch names it too', () => {
+    expect(scopeWakeAnswerOf({ events: true }, { kick: true, ship: true })).toEqual({ platformRequests: 'scope', events: 'scope' });
+    expect(scopeWakeAnswerOf({ events: true }, { kick: true, ship: false })).toEqual({ platformRequests: 'scope', events: 'pass' });
+    expect(scopeWakeAnswerOf({ events: true }, { kick: false, ship: true })).toEqual({ platformRequests: 'pass', events: 'pass' });
+    expect(scopeWakeAnswerOf({ events: false }, { kick: true, ship: true })).toEqual({ platformRequests: 'scope', events: 'pass' });
   });
 });
 
