@@ -295,6 +295,18 @@ Each write is in the admin log with the scope's own answer (`requestScopeFacetMo
 `withdrawScopeFacetMove`, `rollbackScopeFacet`). The door's answers are held to one vocabulary,
 `scope-facet-move.ts` in `@substrat-run/contracts`.
 
+**Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
+scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
+`withdraw` withdraws each one not yet run, `rollback` rolls each moved scope back. Each scope goes
+through the per-scope step above, so each leaves its own admin-log row, and the answer lists every
+scope's outcome and counts them. A wave over 100 scopes is refused before any is asked, so a wave is
+split by tenants. Nothing records a wave: a wave is the tenants named, so pausing one is withdrawing
+the same tenants, and stopping one is withdrawing them and rolling back what moved. `GET
+/facet-moves/progress?vertical&tenantId…` reads a page of at most 50 of those scopes, each from its
+deployment, as `object`, `registered`, `retrying` (a wake tried and the move did not finish),
+`supervised` or `unreachable`, with counts and a cursor: progress is asked for, never kept by a pass
+over the fleet.
+
 **Rollback** is the same order the other way: copy from the supervisor into **the scope's own
 object-form object** (the only one its id names: its tombstone, which the load replaces), check,
 tombstone the facet's copy fenced (`scope-class:object`), then move the route back. The supervisor
@@ -308,8 +320,7 @@ fence).
 both at `/internal/scope-object-id`, and a scope recorded while its app ran one class is asked again
 once a billed day holds an object of the second that no scope is recorded for.
 
-**Not built.** Registering moves in waves (test tenants, a few customers, then waves) and counting
-their progress; a plan for a scope too large for one wake; and the cost of the record's read on every
+**Not built.** A plan for a scope too large for one wake; and the cost of the record's read on every
 call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured

@@ -16,19 +16,26 @@ import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, t
 describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
+  const t2 = tenantId.parse(ulid());
   const named = scopeId.parse(ulid());
   const other = scopeId.parse(ulid());
+  const named2 = scopeId.parse(ulid());
+  const preview2 = scopeId.parse(ulid());
   const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const calls: string[] = [];
+  /** The deployment's registrations, by scope: the attempts each has had. */
+  const registered = new Map<string, number>();
+  const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: registered.get(s)! });
   const deployment = {
     requestFacetMove: async (s: string) => {
       calls.push(`request ${s}`);
-      return { registered: { scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 } };
+      registered.set(s, 0);
+      return { registered: registration(s) };
     },
-    facetMoveState: async () => ({ class: 'object', registration: null }),
+    facetMoveState: async (s: string) => ({ class: 'object', registration: registered.has(s) ? registration(s) : null }),
     withdrawFacetMove: async (s: string) => {
       calls.push(`withdraw ${s}`);
-      return { withdrawn: true, class: 'object' };
+      return { withdrawn: registered.delete(s), class: 'object' };
     },
     rollbackScopeFromFacet: async (_t: string, s: string) => {
       calls.push(`rollback ${s}`);
@@ -40,8 +47,8 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   const post = (s: string, path: string) => app.request(`/tenants/${t}/scopes/${s}/${path}`, { method: 'POST', headers: auth });
-  const audited = async (s: string) =>
-    (await host.admin.auditLog(staff, { tenantId: t, scopeId: s }))
+  const audited = async (s: string, tenant = t) =>
+    (await host.admin.auditLog(staff, { tenantId: tenant, scopeId: s }))
       .filter((r) => ['requestScopeFacetMove', 'withdrawScopeFacetMove', 'rollbackScopeFacet'].includes(r.action))
       .map((r) => [r.action, r.after]);
 
@@ -55,9 +62,16 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
       scopeFacetMoveApps: new Set(['acme/named']),
     });
     await host.admin.createTenant(staff, { id: t, slug: 'facet-co', name: 'Facet Co' });
-    for (const [s, vertical] of [[named, 'acme/named'], [other, 'acme/other']] as const) {
-      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
-      await host.admin.activateScope(staff, t, s);
+    await host.admin.createTenant(staff, { id: t2, slug: 'facet-two', name: 'Facet Two' });
+    const scopes = [
+      [t, named, 'acme/named', undefined],
+      [t, other, 'acme/other', undefined],
+      [t2, named2, 'acme/named', undefined],
+      [t2, preview2, 'acme/named', 'preview'],
+    ] as const;
+    for (const [tenant, s, vertical, kind] of scopes) {
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical, ...(kind ? { kind } : {}) });
+      await host.admin.activateScope(staff, tenant, s);
     }
   });
   afterAll(async () => {
@@ -89,6 +103,37 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect((await post(other, 'facet-rollback')).status).toBe(409);
     expect((await post(other, 'facet-move/withdraw')).status).toBe(200);
     expect(calls).toEqual([`withdraw ${other}`]);
-    expect(await audited(other)).toEqual([['withdrawScopeFacetMove', { outcome: 'withdrawn', class: 'object' }]]);
+    expect(await audited(other)).toEqual([['withdrawScopeFacetMove', { outcome: 'not-registered', class: 'object' }]]);
+  });
+
+  const wave = (body: object) => app.request('/facet-moves', { method: 'POST', headers: auth, body: JSON.stringify(body) });
+  const progress = async (query: string) => (await app.request(`/facet-moves/progress?vertical=acme%2Fnamed&${query}`, { headers: auth })).json();
+
+  it("registers a wave over its tenants' primary scopes, reads it page by page, and pauses it by withdrawing", async () => {
+    calls.length = 0;
+    const asked = await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'request' });
+    expect(asked.status).toBe(200);
+    expect(await asked.json()).toMatchObject({ action: 'request', counts: { registered: 2 } });
+    // The preview is not a scope a wave moves: it is never asked.
+    expect(calls.sort()).toEqual([`request ${named}`, `request ${named2}`].sort());
+    expect(await audited(named2, t2)).toEqual([['requestScopeFacetMove', { outcome: 'registered' }]]);
+
+    registered.set(named2, 2); // a wake tried it twice
+    const first = await progress(`tenantId=${t}&tenantId=${t2}&limit=1`);
+    expect(first.scopes).toHaveLength(1);
+    const second = await progress(`tenantId=${t}&tenantId=${t2}&limit=1&cursor=${first.nextCursor}`);
+    expect([...first.scopes, ...second.scopes].map((s: { scopeId: string; standing: string }) => [s.scopeId, s.standing]).sort()).toEqual(
+      [[named, 'registered'], [named2, 'retrying']].sort(),
+    );
+    expect(second.nextCursor).toBeNull();
+
+    expect(await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'withdraw' })).json()).toMatchObject({ counts: { withdrawn: 2 } });
+    expect((await progress(`tenantId=${t}&tenantId=${t2}`)).counts).toEqual({ object: 2, registered: 0, retrying: 0, supervised: 0, unreachable: 0 });
+  });
+
+  it('refuses to register or roll back a wave of an app the selection does not name, asking nothing', async () => {
+    calls.length = 0;
+    for (const action of ['request', 'rollback']) expect((await wave({ vertical: 'acme/other', tenantIds: [t], action })).status).toBe(409);
+    expect(calls).toEqual([]);
   });
 });
