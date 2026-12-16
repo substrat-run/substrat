@@ -157,6 +157,8 @@ import {
   type ProcessRunStatus,
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_ONE_OWNER,
+  PEER_CALL_PLACED_HEADER,
+  PEER_CALL_PLACED_QUEUE,
   PEER_CALL_OWNER_HEADER,
   TRACEPARENT_HEADER,
   type ScopeId,
@@ -3310,6 +3312,9 @@ export function mountPlatformSurface<Env extends object>(
     // D-90, a proposed K-77 amendment: a call the platform delivers from the caller's queue, on which
     // the calling app may start a process here. Never for a person, and never a person question.
     const queued = onBehalf === undefined && body.asks === undefined && c.req.header(PEER_CALL_QUEUED_HEADER) === PEER_CALL_QUEUED;
+    // For the line alone: a call the platform placed from a queue, which the router's queued call
+    // carries as well, and which survives a signed call's entry. It admits nothing.
+    const placedFromQueue = queued || c.req.header(PEER_CALL_PLACED_HEADER) === PEER_CALL_PLACED_QUEUE;
     const processes: { job: string; runId: string }[] = [];
     // #2192: the call runs under this request's own id, so its events are stamped, and is
     // written as one line naming the calling request. The tenant is the body's, which the gate
@@ -3418,7 +3423,7 @@ export function mountPlatformSurface<Env extends object>(
           // read names the calls the query-only switch would refuse before it is on. A queued call
           // may write, so it is marked as one instead, and the read counts it apart.
           ...(onBehalf === undefined
-            ? { peerCaller: body.caller.vertical, ...(queued ? { peerQueued: true } : { peerQuery: host.servesQuery?.(body.operation) }) }
+            ? { peerCaller: body.caller.vertical, ...(placedFromQueue ? { peerQueued: true } : { peerQuery: host.servesQuery?.(body.operation) }) }
             : {}),
           started,
         });

@@ -30,6 +30,8 @@ import {
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_QUEUED,
   PEER_CALL_QUEUED_HEADER,
+  PEER_CALL_PLACED_HEADER,
+  PEER_CALL_PLACED_QUEUE,
   REQUEST_ID_HEADER,
   SCOPE_GATE_REASONS,
   substratError,
@@ -334,9 +336,12 @@ describe('/internal/vertical-invoke — the peer door over HTTP (#1706)', () => 
       expect((await sent({ ...note('x'), operation: 'peer/list', input: undefined })).status).toBe(200);
       // A queued call may write: it names its caller, is marked queued, and carries no `peerQuery`.
       expect((await sent(note('queued-write'), { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED })).status).toBe(200);
+      // A named environment's queued call, which the router places with the line's mark alone.
+      expect((await sent(note('placed-write'), { [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE })).status).toBe(200);
       expect(lines().map((l: Record<string, unknown>) => [l['operation'], l['peerCaller'], l['peerQuery'], l['peerQueued']])).toEqual([
         ['peer/note', PEER_CALLER, false, undefined],
         ['peer/list', PEER_CALLER, true, undefined],
+        ['peer/note', PEER_CALLER, undefined, true],
         ['peer/note', PEER_CALLER, undefined, true],
       ]);
     });
@@ -499,6 +504,7 @@ describe('a queued call that starts a process, and the run it answers with (K-77
   it.each([
     ['without the mark (a synchronous call)', call, {}],
     ['for a person question, even marked', { ...call, asks: 'person' }, queued],
+    ['with the line’s mark alone (a router-placed queued call)', call, { [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE }],
   ] as const)('%s: no queued option reaches the host', async (_name, body, headers) => {
     const res = await post('/internal/vertical-invoke', body, headers);
     expect(res.status).toBe(200);
