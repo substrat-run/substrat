@@ -6,9 +6,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildPermissionRegistry, pushedPermissionRegistry, type PermissionsInput } from '../src/deploy.js';
-import { diffRegistries, hasRegistryChange, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
+import { diffRegistries, hasRegistryChange, offerNote, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
 
-type Offer = { contract: string; operations: string[]; permissions: string[] };
+type Offer = { contract: string; operations: string[]; permissions: string[]; events?: string[] };
 
 const KEYS = [
   { key: 'lists:read', description: 'Read a list' },
@@ -57,13 +57,35 @@ describe('the promote diff itemises an offer', () => {
   it('reads a new offer, a gained operation or a gained key as a widening and the reverse as a narrowing, itemised so not named again', () => {
     const d = diffRegistries(narrow, wide);
     expect(d.offerChanges).toEqual([
-      { contract: '@todo/lists@1', addedOperations: ['items/add'], removedOperations: [], added: ['lists:write'], removed: [], isNew: false, isGone: false },
+      { contract: '@todo/lists@1', addedOperations: ['items/add'], removedOperations: [], addedEvents: [], removedEvents: [], added: ['lists:write'], removed: [], isNew: false, isGone: false },
     ]);
     expect(registryDirection(d)).toBe('adds');
     expect(registryDirection(diffRegistries(wide, narrow))).toBe('removes');
     expect(registryDirection(diffRegistries(reg(), narrow))).toBe('adds');
     expect(registryDirection(diffRegistries(narrow, reg()))).toBe('removes');
     expect(unitemisedRegistryChanges(narrow, wide, d)).toEqual([]);
+  });
+
+  it('includes event releases in the pushed registry and describes event-only changes at promotion', () => {
+    const offer = { contract: '@todo/lists@1', operations: [], permissions: [] };
+    const build = (events: string[]) => pushedPermissionRegistry.parse(buildPermissionRegistry(surface([
+      { id: '@fixture/lists', offers: [{ ...offer, events }] },
+      { id: '@fixture/items', offers: [{ ...offer, events: ['lists.created'] }] },
+    ])));
+    const before = build(['lists.created']);
+    const after = build(['lists.updated', 'lists.created']);
+    expect(before.offers?.[0]?.events).toEqual(['lists.created']);
+    expect(after.offers?.[0]?.events).toEqual(['lists.created', 'lists.updated']);
+    const widened = diffRegistries(before, after);
+    expect(hasRegistryChange(widened)).toBe(true);
+    expect(registryDirection(widened)).toBe('adds');
+    expect(offerNote(widened.offerChanges[0]!)).toContain('now receives lists.updated without the export read key');
+    expect(unitemisedRegistryChanges(before, after, widened)).toEqual([]);
+    const narrowed = diffRegistries(after, before);
+    expect(registryDirection(narrowed)).toBe('removes');
+    expect(offerNote(narrowed.offerChanges[0]!)).toContain('no longer receives lists.updated');
+    expect(offerNote(diffRegistries(reg(), before).offerChanges[0]!)).toContain('receives lists.created');
+    expect(offerNote(diffRegistries(before, reg()).offerChanges[0]!)).toContain('no longer receives lists.created');
   });
 
   it('is no itemised change when only the declaring module moved, and names the field instead', () => {

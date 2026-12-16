@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { OUTSIDE_CONNECTOR_MANIFEST_MODULE, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, readOutsideConnectorRelease, type OutsideConnectorNamespace } from '../src/index.js';
+import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, outsideConnectorReleaseOf, readOutsideConnectorRelease, relayConnectionUpsert, type OutsideConnectorNamespace } from '../src/index.js';
 
 /**
  * #2614 (RFC §3): an outside provider's approved manifest is its catalog entry, the connect door holds
@@ -60,8 +60,8 @@ describe('an outside provider in the catalog and at the connect door (#2614)', (
       headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  const release = async (version: string) => {
-    const manifest = JSON.parse(readFileSync(join(FIXTURE, OUTSIDE_CONNECTOR_MANIFEST_MODULE), 'utf8')) as Record<string, unknown>;
+  const release = async (version: string, over: Record<string, unknown> = {}) => {
+    const manifest = { ...(JSON.parse(readFileSync(join(FIXTURE, OUTSIDE_CONNECTOR_MANIFEST_MODULE), 'utf8')) as Record<string, unknown>), ...over };
     const put = await route('PUT', `/connectors/outside/${PROVIDER}/releases`, {
       modules: [
         { name: 'worker.js', contentBase64: btoa(readFileSync(join(FIXTURE, 'worker.js'), 'utf8')) },
@@ -128,5 +128,23 @@ describe('an outside provider in the catalog and at the connect door (#2614)', (
     expect(await held(connectionId)).toBe(v1);
     const second = (await (await connect({ apiKey: 'k3' }, 'acct-2')).json()) as { connectionId: string };
     expect(await held(second.connectionId)).toBe(v2);
+  });
+
+  it("holds a vertical's own relay door to the release too, and refuses a credential short of a declared field", async () => {
+    const sentTo = ['api.fixturebox.example'];
+    const v3 = await release('3.0.0', { credentialFields: [{ name: 'apiKey', sentTo }, { name: 'accountId', sentTo }] });
+    // The vertical's relay (/internal/connections/upsert) runs the core with the same reading the tenant's door does.
+    const upsert = (secret: Record<string, string>) =>
+      relayConnectionUpsert(
+        host,
+        person,
+        { tenantId: acme, scopeId: scope, provider: PROVIDER, secret, grants: ['anything:else'], createdBy: principalId.parse(ulid()), externalAccountRef: 'acct-3' },
+        { outsideRelease: outsideConnectorReleaseOf({ admin: host.admin, actor: person, bytes, compiled: () => false }) },
+      );
+    await expect(upsert({ apiKey: 'k', password: 'p' })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/declares no credential field 'password'/) });
+    await expect(upsert({ apiKey: 'k' })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/needs the credential field 'accountId'/) });
+    const stored = await upsert({ apiKey: 'k', accountId: 'a' });
+    expect(stored.granted).toEqual(['files:land']);
+    expect(await held(stored.connectionId)).toBe(v3);
   });
 });

@@ -98,7 +98,12 @@ export type PeerSpec = z.infer<typeof peerSpec>;
  * it, and a widened offer shows in the permission diff of the pull request that widens it.
  *
  * `contract` is held to the canonical `@<owner>/<name>@<major>` spelling by the module manifest.
- * An offer that serves events only admits no call, so it carries no entry.
+ *
+ * `events` is the exported event types that are members of the contract (D-89, row 14 step 2). A
+ * read releases one of them to an install bound for the contract only when this list, which the
+ * scope's running code declares, names it: the directory says which member a type is, but a marker
+ * can outlive the offer, and the scope may not run the version the directory read. An offer that
+ * serves events only names no operation, so it admits no call.
  *
  * `copied` is the event types that carry an offered entity on (K-75). The module manifest holds each to
  * the entity as its ordering key, so a receiver that asks for order gets one entity's events in order.
@@ -107,7 +112,6 @@ export const offerSpec = z.object({
   contract: z.string().min(1),
   operations: z
     .array(z.string().min(1))
-    .min(1, { message: 'an offer entry names at least one operation' })
     .max(PEER_OPERATIONS_MAX)
     .refine(noDuplicates, { message: 'an offer lists each operation at most once' }),
   permissions: z
@@ -115,8 +119,31 @@ export const offerSpec = z.object({
     .max(PEER_PERMISSIONS_MAX)
     .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
   copied: z.array(eventType).min(1).optional(),
+  events: z.array(eventType).min(1).optional(),
+}).refine((o) => o.operations.length > 0 || (o.events?.length ?? 0) > 0, {
+  message: 'an offer entry names at least one operation or event',
+  path: ['operations'],
 });
 export type OfferSpec = z.infer<typeof offerSpec>;
+
+/** Whom a call through a use is made as (D-89 Q3): the app itself, or the person signed in to it. */
+export const USE_ACTS_AS = ['app', 'person'] as const;
+
+/**
+ * One contract a module uses (D-89 Q3), as a module manifest's `uses` entry, derived from the model
+ * by `usesDeclaredBy` with the defaults written out: whom a call through it is made as, and whether
+ * the fields the offer marks as a person's data reach this app. PERMISSIONS.md renders every one, so
+ * a use widened to act as the person, or to receive personal data, shows in the permission diff.
+ * `contract` is held to the canonical spelling by the module manifest, as an offer's is.
+ */
+export const useSpec = z
+  .object({
+    contract: z.string().min(1),
+    as: z.enum(USE_ACTS_AS),
+    personalData: z.boolean(),
+  })
+  .strict();
+export type UseSpec = z.infer<typeof useSpec>;
 
 /** One instance of a vertical, as the directory resolves it for a tenant. */
 export const verticalInstance = z.object({ tenantId, scopeId, vertical: verticalSlug });
@@ -177,6 +204,13 @@ export const peerBinding = z.object({
    * people binding, which admits by the target's `peers` declaration instead.
    */
   contracts: z.array(z.string().min(1)).optional(),
+  /**
+   * K-63: the tenant bound this install as the caller's people master, by the install's people step,
+   * a person's pick on the peers panel, or the backfill. Absent on any other binding, and on a master's
+   * binding written before the record existed. A router switched to enforce it
+   * (`PEOPLE_MASTER_BINDING=enforce`) refuses a dependent's call to its master without it.
+   */
+  people: z.literal(true).optional(),
 });
 export type PeerBinding = z.infer<typeof peerBinding>;
 

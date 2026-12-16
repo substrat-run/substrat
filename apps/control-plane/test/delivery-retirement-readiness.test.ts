@@ -13,9 +13,11 @@ const ISSUER = 'substrat/auth-server';
 
 const scope = (tenantId: string, vertical: string, extra: Partial<FleetScope['scope']> = {}): FleetScope['scope'] =>
   ({ tenantId, vertical, status: 'active', kind: 'install', forkedFrom: null, slug: vertical.split('/').at(-1), ...extra }) as FleetScope['scope'];
-const install = (tenantId: string, vertical: string, platformBroker?: boolean): FleetScope => ({
+/** A production install; `proven`: its version is recorded as handing its sweeper's report to the broker. */
+const install = (tenantId: string, vertical: string, platformBroker?: boolean, proven = platformBroker === true): FleetScope => ({
   scope: scope(tenantId, vertical),
   ...(platformBroker === undefined ? {} : { platformBroker }),
+  ...(proven ? { handsOffReports: true } : {}),
 });
 /** The scope of the app's `staging` environment (`previewScopeSlug`). */
 const staging = (tenantId: string, vertical: string, reach?: FleetScope['reach']): FleetScope => ({
@@ -29,8 +31,7 @@ describe('drain retirement readiness (#3473)', () => {
     const fleet: FleetEntry[] = [
       install(a, CRM, true), // live, lake: the broker's on both
       install(a, BOOKS, true), // live, not in the lake switch
-      install(b, CRM, true), // shadow only
-      install(c, CRM, true), // in no switch
+      install(a, 'acme/unproven', true, false), // the platform's broker, not proven to leave the drain: not live
       install(a, 'acme/older'), // live, pushed before the broker decision
       install(a, 'acme/own-broker', false), // live, recorded without the platform's broker
       staging(a, CRM, 'own'), // live named environment
@@ -40,8 +41,6 @@ describe('drain retirement readiness (#3473)', () => {
       { issuer: { tenantId: a, app: ISSUER } },
     ];
     const env = {
-      DELIVERY_BROKER_SHADOW: `${a},${b}`,
-      DELIVERY_BROKER_LIVE: a,
       DELIVERY_BROKER_LAKE: `${a}:${CRM}`,
       DELIVERY_BROKER_LAKE_ENVIRONMENTS: `${a}:${CRM}`,
     };
@@ -50,8 +49,7 @@ describe('drain retirement readiness (#3473)', () => {
     expect(r.entries.map(({ app, environment, intents, lake }) => [app, environment, intents, lake])).toEqual([
       [CRM, 'prod', { path: 'broker' }, { path: 'broker' }],
       [BOOKS, 'prod', { path: 'broker' }, { path: 'drain', why: 'lake-not-switched' }],
-      [CRM, 'prod', { path: 'drain', why: 'shadow-only' }, { path: 'drain', why: 'shadow-only' }],
-      [CRM, 'prod', { path: 'drain', why: 'not-switched' }, { path: 'drain', why: 'not-switched' }],
+      ['acme/unproven', 'prod', { path: 'drain', why: 'not-switched' }, { path: 'drain', why: 'not-switched' }],
       ['acme/older', 'prod', { path: 'drain', why: 'pushed-before-broker' }, { path: 'drain', why: 'pushed-before-broker' }],
       ['acme/own-broker', 'prod', { path: 'unknown', why: 'no-platform-broker' }, { path: 'unknown', why: 'no-platform-broker' }],
       [CRM, 'staging', { path: 'unknown', why: 'environment-adapter-unrecorded' }, { path: 'unknown', why: 'environment-adapter-unrecorded' }],
@@ -66,9 +64,13 @@ describe('drain retirement readiness (#3473)', () => {
   });
 
   it('is ready only for a non-empty fleet configured as the broker on every path, and the issuer keeps it from being so', () => {
-    const live = { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_LAKE: 'all' };
+    const live = { DELIVERY_BROKER_LAKE: 'all' };
     const installs = [install(a, CRM, true), install(b, BOOKS, true)];
     expect(retirementReadiness(live, installs, { shipsLakeFromDrainObject: true })).toMatchObject({ ready: true, blockers: [] });
+    // The same installs, their versions not proven to leave the drain, are not live (K-74).
+    const unproven = retirementReadiness(live, [install(a, CRM, true, false), install(b, BOOKS, true, false)], { shipsLakeFromDrainObject: true });
+    expect(unproven.ready).toBe(false);
+    expect(unproven.blockers.map((x) => x.path)).toEqual(Array(4).fill({ path: 'drain', why: 'not-switched' }));
     // A deployment that cannot ship a scope's lake from its drain object keeps the lake the drain's.
     expect(retirementReadiness(live, installs, { shipsLakeFromDrainObject: false }).blockers.map((x) => [x.part, x.path])).toEqual([
       ['lake', { path: 'drain', why: 'lake-not-shipped-from-drain-object' }],
@@ -79,9 +81,9 @@ describe('drain retirement readiness (#3473)', () => {
     expect(withIssuer.blockers.map((x) => x.path.path)).toEqual(['unsupported', 'unknown']);
     // A check over nothing proves nothing, and a value the switch parser refuses is off, as the control plane reads it.
     expect(retirementReadiness(live, [], { shipsLakeFromDrainObject: true }).ready).toBe(false);
-    expect(retirementReadiness({ DELIVERY_BROKER_LIVE: `${a},acme` }, [install(a, CRM, true)], { shipsLakeFromDrainObject: true }).entries[0]?.intents).toEqual({
+    expect(retirementReadiness({ DELIVERY_BROKER_LAKE: `${a},acme` }, [install(a, CRM, true)], { shipsLakeFromDrainObject: true }).entries[0]?.lake).toEqual({
       path: 'drain',
-      why: 'not-switched',
+      why: 'lake-not-switched',
     });
   });
 });

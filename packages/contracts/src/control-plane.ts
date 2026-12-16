@@ -256,6 +256,7 @@ export const adminAction = z.enum([
   // both principals and, like every row, the actor from the request. Written intent-first then
   // outcome, like the schedule switch, since the move happens in the vertical's own deployment.
   'transferOwner',
+  'issueProjectClone',
   // #2005 — a scope the directory says is not primary, marked a copy in its own storage, where a
   // host with no directory reads it. A one-time repair of copies that predate the marker; the
   // row names the scope and whether this pass stamped it or found it already stamped.
@@ -877,6 +878,8 @@ export const peerBindingAudit = z.object({
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
   /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
   contracts: z.array(z.string().min(1)).optional(),
+  /** K-63: the write records the target as the caller's people master. Absent on every other write. */
+  people: z.literal(true).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
@@ -2906,9 +2909,9 @@ export const WIRE_UP_CALLS = {
   'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/unbind'],
   /**
    * D2 to D4 and C2's list: the synchronous reads. Since decision (d)(2) a read made on the worker's
-   * own request path is accepted on the caller the dispatch proves, and vertical-host sends the
-   * credential only when its caller passes it. The text cannot show whether one does, so a bundle
-   * naming one of these is counted, which over-counts a rebuilt bundle that leaves the credential out.
+   * own request path is accepted on the caller the dispatch proves. An older vertical-host sends the
+   * credential when its caller passes it, and a current one never does. The text cannot show which a
+   * bundle holds, so one naming any of these is counted, which over-counts a rebuilt bundle.
    * The counters, which see what arrives, are what can tell them apart.
    */
   'synchronous-read': [

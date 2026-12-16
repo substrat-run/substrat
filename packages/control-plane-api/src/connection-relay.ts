@@ -445,6 +445,16 @@ export async function relayConnectionUpsert(
           400,
         );
       }
+      // A manifest's fields carry no optional marker, so each is one the release needs: a credential
+      // short of one would be stored and pinned, and every call fail in the relay (no candidate probe
+      // asks it at connect).
+      const missing = [...declared].filter((k) => !(k in input.secret));
+      if (missing.length > 0) {
+        throw new ConnectionRelayError(
+          `release ${release.digest} of '${input.provider}' needs the credential field ${missing.map((k) => `'${k}'`).join(', ')}`,
+          400,
+        );
+      }
       grants = release.manifest.grants;
       outside = { digest: release.digest, approvalId: release.approvalId };
     }

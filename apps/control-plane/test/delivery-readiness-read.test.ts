@@ -60,7 +60,7 @@ function depsOf(w: World) {
   const reads = { journal: [] as string[], filters: [] as unknown[], manifest: [] as string[], issuerModes: [] as string[] };
   const deps: ReadinessReadDeps = {
     actor,
-    switches: w.switches ?? { DELIVERY_BROKER_LIVE: a, DELIVERY_BROKER_LAKE: a },
+    switches: w.switches ?? { DELIVERY_BROKER_LAKE: a },
     shipsLakeFromDrainObject: true,
     admin: {
       listVerticals: async () => [{ slug: CRM }, { slug: ISSUER, provides: ['oidc-issuer'] }] as never,
@@ -75,7 +75,7 @@ function depsOf(w: World) {
       verticalServing: async () => ({ ref: 'crm-serving', versionId: 'v-new', doClasses: [], migrationTag: 'v1', earlier: [{ ref: 'crm-v1', versionId: 'v-old' }] }),
       versionManifest: async (_actor, _slug, v) => {
         reads.manifest.push(v);
-        const m = (w.manifests ?? { 'v-new': JSON.stringify({ platformBroker: true }) })[v];
+        const m = (w.manifests ?? { 'v-new': JSON.stringify({ platformBroker: true, platformBrokerSweepHandOff: true }) })[v];
         if (m instanceof Error) throw m;
         return m ?? null;
       },
@@ -260,23 +260,22 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(reads.journal).toEqual([live.id, live.id]);
   });
 
-  it('reads `all` as the drain does: live only for an install whose version hands everything to the broker', async () => {
+  it('reads a version as the drain does: live only for an install whose version hands everything to the broker', async () => {
     const install = scope({ tenantId: a });
     const staging = scope({ tenantId: a, kind: 'preview', slug: 'crm--staging' });
-    const read = async (manifest: object, also: object = {}) => {
+    const read = async (manifest: object) => {
       const { deps } = depsOf({
         scopes: [install, staging],
         reach: { [staging.id]: 'own' },
-        switches: { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_SHADOW: 'all', ...also },
+        switches: {},
         manifests: { 'v-new': JSON.stringify(manifest) },
       });
       const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
       return [install, staging].map((s) => r.scopes.find((x) => x.scopeId === s.id)?.mode);
     };
-    expect(await read({ platformBroker: true })).toEqual(['shadow', 'live']);
-    // An additional tenant's environment stays live too; its install needs only the broker.
-    expect(await read({}, { DELIVERY_BROKER_LIVE_TENANTS: a })).toEqual(['shadow', 'live']);
-    expect(await read({ platformBroker: true }, { DELIVERY_BROKER_LIVE_TENANTS: a })).toEqual(['live', 'live']);
+    // A named environment is live unjudged; the install only once its version leaves the drain.
+    expect(await read({})).toEqual(['off', 'live']);
+    expect(await read({ platformBroker: true })).toEqual(['off', 'live']);
     expect(await read({ platformBroker: true, platformBrokerSweepHandOff: true })).toEqual(['live', 'live']);
   });
 
@@ -285,7 +284,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     const archive = scope({ tenantId: a, vertical: ISSUER, slug: 'sign-in-snapshot', kind: 'archive', forkedFrom: issuer.id });
     const { deps, reads } = depsOf({
       scopes: [issuer, archive],
-      switches: { DELIVERY_BROKER_LIVE: 'all', DELIVERY_BROKER_LAKE: 'all' },
+      switches: { DELIVERY_BROKER_LAKE: 'all' },
       journals: {
         [issuer.id]: [
           settled({ messageId: 'private-provider-reference', deliveryPath: 'broker-kick' }, 'send-email'),
@@ -309,7 +308,8 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
       [issuer, archive].map((s) => [s.id, { path: 'unsupported', why: 'issuer-mail-shadow-only' }, null, null]),
     );
     const kinds = [{ kind: 'send-email', attribution: 'send-email', settled: 4, brokerKick: 1, drain: 1, unattributed: 1, unreadable: 1, why: null }];
-    expect(r.scopes.find((s) => s.scopeId === issuer.id)).toMatchObject({ mode: 'live', evidenceByKind: { read: 4, limited: false, kinds } });
+    // Its mail is not routed to its broker here, so it is told off, as the drain tells it.
+    expect(r.scopes.find((s) => s.scopeId === issuer.id)).toMatchObject({ mode: 'off', evidenceByKind: { read: 4, limited: false, kinds } });
     expect(r.scopes.find((s) => s.scopeId === archive.id)?.evidenceByKind).toBeNull();
     expect(r.evidenceByKind.kinds).toEqual(kinds);
     expect(r.evidenceByKind.omitted).toContain(`scope ${archive.id}: journal not read: not an install`);

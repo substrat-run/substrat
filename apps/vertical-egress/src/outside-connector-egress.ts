@@ -104,11 +104,14 @@ export async function outsideConnectorEgress(request: Request, env: OutsideConne
     return refusal(env, call, hostname, byCode('forbidden', `'${hostname}' is not a host ${named} declares in its manifest's outbound (#2614)`));
   }
   const reference = request.headers.get(CREDENTIAL_REF_HEADER);
+  // The request is copied once: a copy takes over its body, so a second copy of the original would
+  // throw (or send a disturbed body) for every request that has one.
   let outgoing = withoutPlatformHeaders(request);
   let verdict: Verdict = 'allowed';
   if (reference !== null) {
+    // `inject` takes the reference as a string, so it is handed the copy the platform's headers left.
     const injected = await inject(
-      new Request(request, { redirect: 'manual' }),
+      outgoing,
       hostname,
       reference,
       { outsideConnector: { provider: call.provider, digest: call.digest }, vertical: call.vertical, tenantId: call.tenant, connectionId: call.connection },
@@ -118,10 +121,7 @@ export async function outsideConnectorEgress(request: Request, env: OutsideConne
       const problem = 'code' in injected ? byCode(injected.code, injected.detail) : problemForStatus(injected.status, injected.detail);
       return refusal(env, call, hostname, problem);
     }
-    // `inject` removed the reference and added the value; the rest of the platform's headers go too.
-    const headers = new Headers(injected.request.headers);
-    for (const name of [...headers.keys()]) if (name.startsWith('x-substrat-')) headers.delete(name);
-    outgoing = new Request(injected.request, { headers, redirect: 'manual' });
+    outgoing = injected.request;
     verdict = 'injected';
   }
   meter(env, call, hostname, verdict);

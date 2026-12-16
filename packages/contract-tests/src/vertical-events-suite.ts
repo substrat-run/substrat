@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import {
   dataSubjectId,
   eventId,
+  exportedEvent,
   moduleManifest,
   permissionKey,
   platformActorId,
@@ -10,6 +11,8 @@ import {
   tenantId,
   z,
   type ImportBatch,
+  type ImportResult,
+  type PushedImport,
   type ImportCursorMove,
   type ImportCursorMoved,
   type PermissionKey,
@@ -62,6 +65,12 @@ import { fixtureVersion } from './fixture-version.js';
 
 export const CRM_VERTICAL = 'acme/crm';
 export const BOARD_VERTICAL = 'acme/board';
+/** D-89 (row 14 step 2): an app board names nowhere, whose contract board uses. */
+export const ITEMS_VERTICAL = 'acme/items';
+export const ITEMS_CONTRACT = '@acme/items@1';
+/** D-89: an app crm names nowhere, bound to crm for a contract crm's customer events serve. */
+export const READER_VERTICAL = 'acme/reader';
+export const CUSTOMERS_CONTRACT = '@acme/crm.customers@1';
 
 const key = (k: string): PermissionKey => permissionKey.parse(k);
 
@@ -96,7 +105,14 @@ export const crmExportModManifest = moduleManifest.parse({
   // #1706's grant, used for both directions of the edge. board holds `customer:read` here,
   // which releases crm's exports to it. It is admitted as a peer when it delivers into crm (the
   // loop's return leg), where its handler checks `customer:write`. It may invoke nothing.
-  peers: [{ vertical: BOARD_VERTICAL, operations: [], permissions: ['customer:read', 'customer:write'] }],
+  peers: [
+    { vertical: BOARD_VERTICAL, operations: [], permissions: ['customer:read', 'customer:write'] },
+    // A bare declaration for two registered names. Neither receives the export read key.
+    { vertical: 'reader', operations: [], permissions: ['customer:write'] },
+  ],
+  // D-89: crm offers its customer contract by one event member and no call. `crm.customer-touched`
+  // is exported but no member of it, so a binding never releases it.
+  offers: [{ contract: CUSTOMERS_CONTRACT, operations: [], permissions: [], events: ['crm.customer-created'] }],
   migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
   attachmentTargets: [],
   lists: [ACCOUNT_LIST],
@@ -248,6 +264,8 @@ export const boardImportModManifest = moduleManifest.parse({
       ...ACCOUNT_EVENTS.map((type) => ({ from: CRM_VERTICAL, type, schemaVersion: 1 })),
     ],
     exports: [{ type: 'board.association-linked', schemaVersion: 1, readPermission: 'association:read' }],
+    // D-89: taken from whichever install the tenant binds for the contract, never named here.
+    uses: [{ use: ITEMS_CONTRACT, event: 'item-added' }],
   },
   // crm is admitted to deliver here, and its handlers' checks run against `association:sync`.
   // `association:read` releases board's own export back to crm.
@@ -330,6 +348,18 @@ export const boardImportMod: ModuleRegistration = {
   },
   withheld: { [CRM_VERTICAL]: accountWithheld },
   imports: {
+    // D-89: runs as this app, so its check is this app's own, and the offering app holds nothing here.
+    [ITEMS_CONTRACT]: {
+      'item-added': async (ctx, event) => {
+        assertAllowed(await ctx.check(key('association:sync')));
+        const item = z.object({ id: z.string(), name: z.string() }).parse(event.payload);
+        if (item.name === 'broken use') throw new Error('board refused the contract event');
+        ctx.sql.exec(
+          `INSERT INTO board_associations (crm_id, name, updated_at, updated_by) VALUES (?, ?, ?, ?)`,
+          [item.id, item.name, ctx.now(), String(ctx.principal)],
+        );
+      },
+    },
     [CRM_VERTICAL]: {
       ...accountImports,
       'crm.customer-created': async (ctx, event) => {
@@ -388,7 +418,9 @@ export const boardImportMod: ModuleRegistration = {
  */
 export interface VerticalEventsFixture {
   producer: ScopeHost;
-  consumer: ScopeHost;
+  consumer: ScopeHost & {
+    deliverPushedToPeer(tenant: TenantId, scope: ScopeId, batch: PushedImport): Promise<ImportResult>;
+  };
   cleanup: () => Promise<void>;
   /**
    * How the phase reaches the two scopes of an edge (#1705 PR 2). Absent, each scope is
@@ -424,6 +456,14 @@ export interface VerticalEventsFixture {
    * cases are skipped.
    */
   refuseAdminRows?: AdminRowFault['refuseAdminRows'];
+  /** Simulate a deployment that seated only the original contract marker. */
+  forgetBindingIdentity: (tenantId: TenantId, scopeId: ScopeId) => Promise<void>;
+  /**
+   * D-89 (row 14 step 2): carry the directory's contract bindings to one scope onto it, as the
+   * platform's reconcile does. Absent, `setPeerBinding` seated them already (a host that serves the
+   * target scope's storage itself).
+   */
+  seatContractBindings?: (tenantId: TenantId, scopeId: ScopeId) => Promise<void>;
 }
 
 const noFetch: FetchLike = async () => new Response('unused', { status: 200 });
@@ -977,6 +1017,174 @@ export function verticalEventsContractSuite(
       });
       await sweep();
       expect((await board(t, c)).associations.map((r) => r.crm_id)).toEqual([during]);
+    });
+
+    it('journals source and use handlers separately on delivery and redelivery, even after a source refusal', async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      const c = await install(t, BOARD_VERTICAL);
+      const stamped = (type: string, name: string, schemaVersion = 1) => {
+        const id = ulid();
+        return exportedEvent.parse({
+          id: ulid(), type, schemaVersion, occurredAt: new Date().toISOString(),
+          entity: { entityType: 'customer', entityId: id }, payload: { id, name }, hops: 1,
+          offered: { contract: ITEMS_CONTRACT, event: 'item-added' },
+        });
+      };
+      // The touch emits a link and the use inserts the association. The other two source imports
+      // fail independently (handler failure and version mismatch), but their uses still run.
+      const events = [
+        stamped('crm.customer-touched', 'Alpha'),
+        stamped('crm.customer-created', 'poison Beta'),
+        stamped('crm.customer-created', 'Gamma', 2),
+        stamped('crm.customer-touched', 'broken use'),
+      ];
+      const next = events[3]!.id;
+      const batch = { source: { vertical: CRM_VERTICAL, scopeId: p }, after: null, next, events, withheld: [] };
+      expect(await fx.consumer.deliverToPeer(t, c, batch)).toMatchObject({ delivered: 5, deadLettered: 3, duplicates: 0, cursor: next });
+      expect(await fx.consumer.deliverToPeer(t, c, { ...batch, after: next })).toMatchObject({ delivered: 0, deadLettered: 0, duplicates: 4 });
+      const letters = await fx.consumer.admin.deadLetters(staff, t, c, {});
+      expect(letters.entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ eventId: events[1]!.id, consumer: '@test/board-import' }),
+        expect.objectContaining({ eventId: next, consumer: `use:${JSON.stringify(['@test/board-import', ITEMS_CONTRACT, 'item-added'])}` }),
+      ]));
+      const view = await board(t, c);
+      expect(view.associations).toHaveLength(3);
+      expect(view.outbox.filter((o) => o.type === 'board.association-linked')).toHaveLength(2);
+    });
+
+    it('an event stamped as a member of a contract this app uses runs that use as this app, from an app it names nowhere (D-89)', async () => {
+      const t = await newTenant();
+      const c = await install(t, BOARD_VERTICAL);
+      const source = { vertical: ITEMS_VERTICAL, scopeId: scopeId.parse(ulid()) };
+      const item = (name: string, stamped: boolean) => {
+        const id = ulid();
+        return exportedEvent.parse({
+          id: ulid(),
+          type: 'items.item-added',
+          schemaVersion: 1,
+          occurredAt: new Date().toISOString(),
+          entity: { entityType: 'item', entityId: id },
+          payload: { id, name },
+          hops: 1,
+          ...(stamped ? { offered: { contract: ITEMS_CONTRACT, event: 'item-added' } } : {}),
+        });
+      };
+      const gamma = item('Gamma', true);
+      expect(await fx.consumer.deliverToPeer(t, c, { source, after: null, next: gamma.id, events: [gamma], withheld: [] })).toMatchObject({
+        delivered: 1,
+        deadLettered: 0,
+      });
+      expect((await board(t, c)).associations).toEqual([{ crm_id: gamma.entity.entityId, name: 'Gamma' }]);
+
+      // The same app's unstamped event is a member of nothing board uses: refused at the door, as before.
+      const delta = item('Delta', false);
+      expect(await fx.consumer.deliverToPeer(t, c, { source, after: gamma.id, next: delta.id, events: [delta], withheld: [] })).toMatchObject({
+        paused: { reason: expect.stringContaining('not a declared peer') },
+      });
+      expect((await board(t, c)).associations).toHaveLength(1);
+    });
+
+    it('journals unhandled pushes and withheld uses without retrying or advancing the pull cursor', async () => {
+      const t = await newTenant();
+      const c = await install(t, BOARD_VERTICAL);
+      const source = { vertical: ITEMS_VERTICAL, scopeId: scopeId.parse(ulid()) };
+      const row = {
+        type: 'items.item-viewed', schemaVersion: 1, occurredAt: new Date().toISOString(),
+        entity: { entityType: 'item', entityId: ulid() },
+      };
+      const event = exportedEvent.parse({
+        ...row, id: ulid(), hops: 1, payload: {}, offered: { contract: ITEMS_CONTRACT, event: 'item-viewed' },
+      });
+      const withheld = { ...row, id: eventId.parse(ulid()), reason: 'cascade' as const };
+      for (const batch of [{ events: [event], withheld: [] }, { events: [], withheld: [withheld] }]) {
+        expect(await fx.consumer.deliverPushedToPeer(t, c, { source, ...batch })).toMatchObject({
+          paused: null, delivered: 0, deadLettered: 0, cursor: null,
+        });
+      }
+      const view = await board(t, c);
+      expect(view.associations).toEqual([]);
+      expect(view.imports).toEqual(expect.arrayContaining([
+        expect.objectContaining({ event_id: event.id, withheld: null }),
+        expect.objectContaining({ event_id: withheld.id, withheld: 'cascade' }),
+      ]));
+    });
+
+    it('releases only to the registered app after legacy reconciliation and rebindings under one peer name', async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      const full = `ve-${t.toLowerCase()}/reader`;
+      const pinned = await install(t, full);
+      const bare = await install(t, 'reader');
+      await create(t, p, 'Alpha');
+      const read = (consumer: string) => fx.producer.admin.readExportedEvents(staff, t, p, {
+        consumer, after: null, limit: 10, wants: [{ type: 'crm.customer-created', schemaVersion: 1 }],
+        offered: [{ type: 'crm.customer-created', contract: CUSTOMERS_CONTRACT, event: 'customer-created' }],
+      });
+      const reconcile = async () => {
+        if (fx.seatContractBindings) await fx.seatContractBindings(t, p);
+        else await fx.producer.provisionScope(staff, { tenantId: t, scopeId: p, vertical: CRM_VERTICAL });
+      };
+      const bind = async (id: ScopeId) => {
+        await fx.producer.admin.setPeerBinding(staff, t, id, CRM_VERTICAL, p, [CUSTOMERS_CONTRACT]);
+        await fx.seatContractBindings?.(t, p);
+      };
+      await bind(pinned);
+      await fx.forgetBindingIdentity(t, p);
+      expect((await read(full)).events).toEqual([]);
+      expect((await read('reader')).events).toEqual([]);
+      await reconcile();
+      expect((await read(full)).events).toHaveLength(1);
+      expect((await read('reader')).events).toEqual([]);
+      const peer = { vertical: 'reader', node: { tenantId: t, scopeId: p }, reason: 'pause' };
+      await fx.producer.admin.revokeFromPeer(staff, peer);
+      expect((await read(full)).events).toEqual([]);
+      await fx.producer.admin.restoreToPeer(staff, peer);
+      expect((await read(full)).events).toHaveLength(1);
+      await fx.producer.admin.setPeerBinding(staff, t, pinned, CRM_VERTICAL, null);
+      await bind(bare);
+      expect((await read(full)).events).toEqual([]);
+      expect((await read('reader')).events).toHaveLength(1);
+      await fx.producer.admin.setPeerBinding(staff, t, bare, CRM_VERTICAL, null);
+      await bind(pinned);
+      expect((await read(full)).events).toHaveLength(1);
+      expect((await read('reader')).events).toEqual([]);
+    });
+
+    it("a type taken as a contract's member is released to an app bound for the contract, without the key, and stamped (D-89)", async () => {
+      const t = await newTenant();
+      const p = await install(t, CRM_VERTICAL);
+      const r = await install(t, READER_VERTICAL);
+      const a = await create(t, p, 'Alpha');
+      const offered = [{ type: 'crm.customer-created', contract: CUSTOMERS_CONTRACT, event: 'customer-created' }];
+      const read = (extra: object) =>
+        fx.producer.admin.readExportedEvents(staff, t, p, {
+          consumer: READER_VERTICAL,
+          after: null,
+          wants: [{ type: 'crm.customer-created', schemaVersion: 1 }],
+          limit: 10,
+          ...extra,
+        });
+      // Not bound, and no peer of crm: the type still needs its key.
+      expect(await read({ offered })).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
+      await fx.producer.admin.setPeerBinding(staff, t, r, CRM_VERTICAL, p, [CUSTOMERS_CONTRACT]);
+      await fx.seatContractBindings?.(t, p);
+      const bound = await read({ offered });
+      expect(bound.paused).toBeNull();
+      expect(bound.events.map((e) => [e.entity.entityId, e.offered])).toEqual([[a, { contract: CUSTOMERS_CONTRACT, event: 'customer-created' }]]);
+      const peer = { vertical: READER_VERTICAL, node: { tenantId: t, scopeId: p }, reason: 'pause event release' };
+      await fx.producer.admin.revokeFromPeer(staff, peer);
+      expect(await read({ offered })).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
+      await fx.producer.admin.restoreToPeer(staff, peer);
+      expect((await read({ offered })).events).toEqual(bound.events);
+      // Asked for without naming the member, the binding releases nothing.
+      expect(await read({})).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
+      // A type the directory names as a member that crm's running offer does not list (a marker that
+      // outlived the offer, or a version the directory read and crm does not run) stays behind its key.
+      const touched = { type: 'crm.customer-touched', schemaVersion: 1 };
+      expect(
+        await read({ wants: [touched], offered: [{ type: touched.type, contract: CUSTOMERS_CONTRACT, event: 'customer-touched' }] }),
+      ).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
     });
 
     // -- the replay lever (#1705 PR 3) ---------------------------------------------------------
