@@ -1,6 +1,7 @@
 import {
   DELEGATIONS_CONFIG_PREFIX,
   delegationGrants,
+  MAX_DELEGATED_PERMISSIONS,
   OWN_KEYS,
   scopeId as scopeIdSchema,
   type DelegationGrant,
@@ -102,6 +103,19 @@ export function delegationGrantsFor(input: {
       permissions: d.permissions === OWN_KEYS ? OWN_KEYS : [...d.permissions],
       ...(d.channels ? { channels: [...d.channels] } : {}),
     });
+  // One install bound for two contracts the host delegates through gets one grant holding both
+  // entries' keys, as two modules naming one actor give one registry row (`delegationRowsOf` in
+  // contracts' `deploy.ts`): each entry consents to its own keys. Only on the same channels and in
+  // the same form, for the reason the registry refuses the rest: a grant carries one channel set
+  // for all its keys, and `own` beside a list would hand the actor keys only the list consented to.
+  const sameChannels = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
+    JSON.stringify([...(a ?? ['mcp'])].sort()) === JSON.stringify([...(b ?? ['mcp'])].sort());
+  const merged = (g: DelegationGrant, d: ManifestDelegation): DelegationGrant | null => {
+    if (!sameChannels(g.channels, d.channels)) return null;
+    if (g.permissions === OWN_KEYS || d.permissions === OWN_KEYS) return g.permissions === d.permissions ? g : null;
+    const keys = [...new Set([...g.permissions, ...d.permissions])];
+    return keys.length > MAX_DELEGATED_PERMISSIONS ? null : { ...g, permissions: keys as DelegationGrant['permissions'] };
+  };
   for (const d of input.declared) {
     if (d.contract !== undefined) {
       // The installs a tenant bound here for the contract: the host names no app, the binding does.
@@ -115,7 +129,10 @@ export function delegationGrantsFor(input: {
         if ((input.issuerOfApp.get(actor) ?? null) !== input.hostIssuerScopeId) {
           skipped.push({ actor: d.contract, reason: 'other-issuer', scopeId: actor });
         } else if (grants.some((g) => g.actor === actor)) {
-          skipped.push({ actor: d.contract, reason: 'duplicate', scopeId: actor });
+          const at = grants.findIndex((g) => g.actor === actor);
+          const both = merged(grants[at]!, d);
+          if (both) grants[at] = both;
+          else skipped.push({ actor: d.contract, reason: 'duplicate', scopeId: actor });
         } else {
           grant(d, actor);
         }
