@@ -601,6 +601,7 @@ import {
 } from './wire-walk.js';
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
+import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
 import {
@@ -16708,6 +16709,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (narrowed.length === 0) return c.json([]);
     const rows = await options.observability.serviceMetricsSeries({ hours, services: narrowed });
     return c.json(rows.filter((r) => owned.has(r.service)));
+  });
+
+  // D-90: which deployed apps make a synchronous call into another app, as themselves, that is
+  // not a query, so `PEER_CALLS_QUERY_ONLY` would refuse it. A fleet read: staff only, by both
+  // allowlists' default-deny and again here, since no tenant's answer is a narrowing of it.
+  app.get('/observability/peer-calls', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) throw new ControlPlaneError(403, 'the peer-call read is the fleet’s, for staff');
+    if (!options.observability?.peerCallCounts) {
+      return refuseStatus(c, 501, 'the peer-call read is not configured on this control plane');
+    }
+    const { hours } = z
+      .object({ hours: z.coerce.number().int().min(1).max(PEER_CALL_READ_HOURS_MAX).default(PEER_CALL_READ_HOURS_MAX) })
+      .parse({ hours: c.req.query('hours') });
+    const now = Date.now();
+    const counts = await options.observability.peerCallCounts({
+      since: new Date(now - hours * 3_600_000).toISOString(),
+      until: new Date(now).toISOString(),
+    });
+    return c.json(peerCallReport(counts));
   });
 
   app.get('/observability/logs', async (c) => {

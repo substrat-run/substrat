@@ -3414,6 +3414,11 @@ export function mountPlatformSurface<Env extends object>(
           operation: body.operation,
           emitted,
           logLines,
+          // D-90: which app made a synchronous call as itself, and whether this app reads it as a
+          // query, so a read names the calls the query-only switch would refuse before it is on.
+          ...(onBehalf === undefined && !queued
+            ? { peerCaller: body.caller.vertical, peerQuery: host.servesQuery?.(body.operation) }
+            : {}),
           started,
         });
       }

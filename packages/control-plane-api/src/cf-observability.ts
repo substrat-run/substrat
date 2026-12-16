@@ -1,5 +1,6 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 import type { WireUpCallCountRow } from './wire-readiness.js';
+import type { PeerCallCountRow, PeerCallUnnamedRow } from './peer-call-read.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
@@ -1406,6 +1407,72 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // A backend that answered a null `deploymentRef` as its own group is read the same way.
       const unattributed = Math.max(0, sum(total, () => true) - sum(attributed, (groups) => text(groups.get('deploymentRef')) !== null));
       return { since, until, rows, unattributed, sampled: estimated, complete: page.complete && total.complete && attributed.complete };
+    },
+    /**
+     * D-90: the lines a target's door writes on a call another app made (`/internal/vertical-invoke`,
+     * `principalKind: 'vertical'`), counted, never fetched. A group-by drops a line whose field is
+     * null, so each count is its own filter grouped by the same keys, and what no group holds is the
+     * total less what the groups hold: lines naming no calling app (a target built before the field,
+     * or a queued call), and lines naming no target.
+     */
+    async peerCallCounts({ since, until }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const base: TelemetryFilter[] = [
+        { key: 'substrat', operation: 'eq', type: 'string', value: 'invocation' },
+        { key: 'path', operation: 'eq', type: 'string', value: '/internal/vertical-invoke' },
+        { key: 'principalKind', operation: 'eq', type: 'string', value: 'vertical' },
+      ];
+      let estimated = false;
+      let complete = true;
+      const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+      /** Counts by the keys' values, joined with NUL; a row missing any key is dropped. */
+      const grouped = async (extra: TelemetryFilter[], by: readonly string[]) => {
+        const calc = await queryCalculation([...base, ...extra], timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const counts = new Map<string, number>();
+        let points = 0;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            points += 1;
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+            const values = by.map((k) => text(groups.get(k)));
+            if (values.some((v) => v === null)) continue;
+            const key = values.join('\u0000');
+            counts.set(key, (counts.get(key) ?? 0) + n);
+          }
+        }
+        complete &&= points < GROUP_PAGE;
+        return counts;
+      };
+      const named = ['vertical', 'operation', 'peerCaller'] as const;
+      const [calls, query, notQuery, emitted, targeted, total] = await Promise.all([
+        grouped([], named),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
+        grouped([{ key: 'eventCount', operation: 'gte', type: 'number', value: 1 }], named),
+        grouped([], ['vertical', 'operation']),
+        grouped([], ['principalKind']),
+      ]);
+      const rows: PeerCallCountRow[] = [];
+      const namedByTarget = new Map<string, number>();
+      for (const [key, n] of calls) {
+        const [target, operation, caller] = key.split('\u0000') as [string, string, string];
+        rows.push({ target, operation, caller, calls: n, query: query.get(key) ?? 0, notQuery: notQuery.get(key) ?? 0, emitted: emitted.get(key) ?? 0 });
+        const pair = `${target}\u0000${operation}`;
+        namedByTarget.set(pair, (namedByTarget.get(pair) ?? 0) + n);
+      }
+      const unnamed: PeerCallUnnamedRow[] = [];
+      let targetedSum = 0;
+      for (const [key, n] of targeted) {
+        targetedSum += n;
+        const rest = n - (namedByTarget.get(key) ?? 0);
+        const [target, operation] = key.split('\u0000') as [string, string];
+        if (rest > 0) unnamed.push({ target, operation, calls: rest });
+      }
+      const all = [...total.values()].reduce((a, b) => a + b, 0);
+      return { since, until, rows, unnamed, untargeted: Math.max(0, all - targetedSum), sampled: estimated, complete };
     },
     async serviceMetrics({ hours }) {
       const to = new Date();

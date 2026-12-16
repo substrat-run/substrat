@@ -229,6 +229,10 @@ export interface InvocationLogLine extends AuthRecording {
    * under its own tenant. A `ctx.log` line joins it through its `invocationId`.
    */
   traceId?: string;
+  /** D-90: written only on an app's synchronous call into another app ({@link InvocationLineFields}). */
+  peerCaller?: string;
+  /** D-90: written only beside `peerCaller`, where the target can say. */
+  peerQuery?: boolean;
   /*
    * #1901: the async line's own fields. Present only when `kind` is, and written by
    * `asyncInvocationLine` (`async-invocation-log.ts`) — ids, names, counts and codes only,
@@ -341,6 +345,17 @@ export interface InvocationLineFields extends AuthRecording {
   parentScopeId?: string;
   /** #3368: written only when there is one. */
   traceId?: string;
+  /**
+   * D-90: on a synchronous call one app made into another as itself (never for a person, never a
+   * queued call), the calling app, so a read can name which app makes the call.
+   */
+  peerCaller?: string;
+  /**
+   * D-90: beside `peerCaller`, whether the operation is a declared query in the target (`GET`, or
+   * `query: true`), as its own door judges it whatever `PEER_CALLS_QUERY_ONLY` says. Absent where the
+   * target cannot say; `false` is a call that switch would refuse once the target is rebuilt.
+   */
+  peerQuery?: boolean;
   async?: Pick<
     InvocationLogLine,
     'outcome' | 'eventType' | 'eventId' | 'attempt' | 'dueAt' | 'latenessMs' | 'suppressed' | 'suppressedBy'
@@ -391,6 +406,7 @@ export function invocationLine(f: InvocationLineFields): InvocationLogLine {
       ? { parentInvocationId: f.parentInvocationId, ...(f.parentScopeId ? { parentScopeId: f.parentScopeId } : {}) }
       : {}),
     ...(f.traceId ? { traceId: f.traceId } : {}),
+    ...(f.peerCaller ? { peerCaller: f.peerCaller, ...(f.peerQuery !== undefined ? { peerQuery: f.peerQuery } : {}) } : {}),
     ...(f.async ?? {}),
   };
 }
