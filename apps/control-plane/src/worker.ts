@@ -1980,13 +1980,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PASS_RECORDS?: string;
   /**
-   * K-69 (#3540): `alarm` makes every pushed vertical's scopes run their ordinary schedules from their
-   * own alarm, a cadence after the last run (`SUBSTRAT_CADENCE_DUE`, bound at upload), with the app's
-   * sweeper only re-arming them. Unset ⇒ the sweeper's pass runs them. Takes effect for a script at its
-   * next upload or serve, and unset again, the pass takes them back at the next one.
-   */
-  VERTICAL_CADENCE_DUE?: string;
-  /**
    * K-67 (#3567): exact registry app IDs, comma-separated, whose pushed generated entries make a
    * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
@@ -2280,8 +2273,10 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // alarm. The `VERTICAL_PURGE_DUE` switch that held this was retired after its prod soak; the
     // sweeper's cadence path stays for scripts uploaded before it and for a self-hosted adapter.
     purgeDue: PURGE_DUE_BY_EVENT,
-    // K-69: the schedules with a fixed cadence beside them, off unless set; no wrangler config sets it.
-    ...(env.VERTICAL_CADENCE_DUE?.trim() === CADENCE_DUE_BY_ALARM ? { cadenceDue: CADENCE_DUE_BY_ALARM } : {}),
+    // K-69: and the schedules with a fixed cadence beside them, a cadence after their last run. The
+    // `VERTICAL_CADENCE_DUE` switch that held this was retired after its prod soak (on since 2026-12-12);
+    // a script uploaded before it keeps what it was bound with, and the sweeper's pass runs its cadences.
+    cadenceDue: CADENCE_DUE_BY_ALARM,
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.

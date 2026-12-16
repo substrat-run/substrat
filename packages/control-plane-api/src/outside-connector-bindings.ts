@@ -128,14 +128,19 @@ async function callUnderLease(
     if ((answer.swaps?.length ?? 0) > 0 || (answer.holds?.length ?? 0) > 0) {
       return failed(`release ${digest} answered state swaps or holds, which an outside connector is not offered; nothing of it was applied`);
     }
+    // The whole answer is judged before anything lands: the cap depends only on the stored state and
+    // the answer, so one refused for its writes has landed nothing, and the next pass does not land
+    // the same entries again before the same refusal.
+    if (answer.state.length > 0) {
+      const over = await stateCapAfter(deps.host, connection, scopeId, answer.state);
+      if (over) return failed(over);
+    }
     try {
       await land(answer);
     } catch (e) {
       return failed(message(e));
     }
     if (answer.state.length > 0) {
-      const over = await stateCapAfter(deps.host, connection, scopeId, answer.state);
-      if (over) return failed(over);
       const writes = answer.state.map((w) => ({ key: verticalConnectorStateKey(scopeId, w.key), value: w.value === undefined ? null : w.value }));
       const fence = { key: `${SWEEP_LEASE_PREFIX}${scopeId}`, expected: lease };
       if (!(await admin.putConnectorStateFenced(connection.id, fence, writes, of))) {

@@ -30,7 +30,7 @@ import { BrokerDO, carriedSink, type FixtureEnv } from './fixture/worker.js';
 const e = env as unknown as FixtureEnv;
 
 interface BrokerStub {
-  handOff(messages: BrokerMessage[], options?: { mode?: 'shadow' | 'live' }): Promise<unknown>;
+  handOff(messages: BrokerMessage[], options?: { mode?: 'live' }): Promise<unknown>;
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
   acceptRelayed(envelope: unknown): Promise<unknown>;
   counts(): Promise<BrokerCountDay[]>;
@@ -202,18 +202,18 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     await expect(() => broker.acceptRelayed(envelope(other))).rejects.toThrow(/another tenant/);
     expect(await broker.acceptRelayed(envelope(t))).toEqual({ outcome: 'no-broker' });
 
-    await broker.handOff([await intent(t, s)], { mode: 'shadow' });
+    await broker.handOff([await intent(t, s)], { mode: 'live' });
     const readsBefore = await scopeOf(other).reads();
     const tried = await broker.misuse(t, s, other);
     expect(tried).toEqual([
       { what: 'read a scope no handoff came from', error: expect.stringMatching(/no handoff from that scope/) },
-      { what: 'witness a scope no handoff came from', error: expect.stringMatching(/no handoff from that scope/) },
       { what: 'drain for another tenant', error: expect.stringMatching(/another tenant/) },
       { what: 'ship a scope no handoff came from', error: expect.stringMatching(/no handoff from that scope/) },
       { what: 'call a scope method no receiver reads', error: expect.stringMatching(/not a broker's/) },
     ]);
     expect(await scopeOf(other).reads()).toBe(readsBefore);
-    expect(drains.filter((d) => d.body.tenantId === t || d.body.tenantId === other)).toEqual([]);
+    // Live drives this tenant's own intent; nothing the misuse asked reached the other tenant.
+    expect(drains.filter((d) => d.body.tenantId === other)).toEqual([]);
   });
 
   it('writes its points, counts and delivery events through the supervisor\'s bindings, and only its own', async () => {

@@ -30,14 +30,15 @@ export default {
       }
       case 'sweep': {
         // A release has no door into a scope: what it read is answered as landings, which the platform
-        // invokes through the binding's operation. A `/stray` folder answers one through another.
+        // invokes through the binding's operation. A `/stray` folder answers one through another, and a
+        // `/grow` folder answers a state key of 300 KiB beside its cursor.
         const cursor = Number(call.state.find((entry) => entry.key === 'cursor')?.value ?? 0);
         const folder = call.binding.options.folder;
         const operation = folder === '/stray' ? 'docs/elsewhere' : call.binding.operation;
         return answer({
           ok: true,
           result: { landed: 0, more: false },
-          state: [{ key: 'cursor', value: cursor + 1 }],
+          state: [{ key: 'cursor', value: cursor + 1 }, ...(folder === '/grow' ? [{ key: 'grown', value: 'x'.repeat(300 * 1024) }] : [])],
           land: [{ operation, input: { folder, item: cursor + 1 } }],
           uses: [],
         });

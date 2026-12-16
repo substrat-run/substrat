@@ -947,8 +947,8 @@ export class DeliveryLakePipelineBrokerDO extends DeliveryLakePipelineBrokerBase
 /** …and scopes with no broker bound: the switch off. */
 export const UnbrokeredScopeDO = defineScopeDO([], contractTestBareOps);
 /**
- * #3471 (A5): the platform's broker wiring (`definePlatformDeliveryBrokerDO`) — the recorder, the
- * live receiver reading the scope's state, the witness — and its scopes, which hand off by mode.
+ * #3471 (A5): the platform's broker wiring (`definePlatformDeliveryBrokerDO`) — the live receiver
+ * reading the scope's state, and the lake receiver — and its scopes, which hand off by mode.
  * The live receiver's ask of the control plane is recorded (`brokerShadowTest().asks`) and answered
  * by the suite after the pass: workerd refuses I/O made inside one object on another's behalf, and
  * the suite's drain reaches the scopes. The real ask and its answer are the supplied class's test.

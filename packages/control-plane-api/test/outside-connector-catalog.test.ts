@@ -147,6 +147,19 @@ describe('an outside provider in the catalog and at the connect door (#2614)', (
     expect(stored.granted).toEqual(['files:land']);
     expect(await held(stored.connectionId)).toBe(v3);
 
+    // A release that asks for no credential field is connected with none; an empty secret is still refused for a provider with no release.
+    await release('3.1.0', { credentialFields: [] });
+    await host.admin.revokeConnection(person, stored.connectionId);
+    expect((await upsert({})).granted).toEqual(['files:land']);
+    await expect(
+      relayConnectionUpsert(
+        host,
+        person,
+        { tenantId: acme, scopeId: scope, provider: 'plainbox', secret: {}, grants: [], createdBy: principalId.parse(ulid()) },
+        { outsideRelease: outsideConnectorReleaseOf({ admin: host.admin, actor: person, bytes, compiled: () => false }) },
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+
     // An admin log it cannot read is the platform's failure, answered 503 to retry, never a 409 refusal.
     const unreadable = Object.assign(Object.create(host.admin) as typeof host.admin, {
       auditLog: () => Promise.reject(new Error('reset')),

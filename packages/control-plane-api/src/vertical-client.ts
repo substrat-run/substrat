@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -1250,7 +1250,7 @@ export class VerticalClient {
   async listPlatformRequests(
     tenantId: TenantId,
     scopeId: ScopeId,
-    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    broker?: { mode: 'off' | 'live'; environment?: string },
     issuerMailBrokerAfter?: (after: string | undefined) => void,
   ): Promise<PlatformRequestEntry[]> {
     const q = new URLSearchParams({
@@ -1308,7 +1308,7 @@ export class VerticalClient {
     tenantId: TenantId,
     scopeId: ScopeId,
     after: string | null,
-    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    broker?: { mode: 'off' | 'live'; environment?: string },
   ): Promise<PlatformRequestPage> {
     const q = new URLSearchParams({
       tenantId,
@@ -2980,49 +2980,6 @@ export class VerticalClient {
       throw new ControlPlaneError(502, `app answered scope-object-id without an object id for scope ${scopeId}`);
     }
     return ids;
-  }
-
-  /**
-   * K-74, A5 (#3471): one tenant's shadow comparison from this deployment's delivery broker: what the
-   * drain delivered against what the broker recorded, with latency. Ids, types and times only. A
-   * deployment with no broker answers 404, one whose broker records nothing 501; both throw.
-   *
-   * #3684: `filter` narrows it to one scope and to what was committed since an instant (as
-   * `comparisonSince` writes it). The answer must name each filter asked for in its own `filter`: a
-   * deployment from before #3684 ignores the parameters and answers the unfiltered comparison, which
-   * is never shown under a filtered label.
-   */
-  async deliveryComparison(
-    tenantId: TenantId,
-    cursor?: string,
-    environment?: string,
-    filter: { scopeId?: string; since?: string } = {},
-  ): Promise<unknown> {
-    // #3639: a named environment's broker; production's names none, as before.
-    const q = new URLSearchParams({
-      tenantId,
-      ...(cursor ? { cursor } : {}),
-      ...(environment ? { environment } : {}),
-      ...(filter.scopeId ? { scopeId: filter.scopeId } : {}),
-      ...(filter.since ? { since: filter.since } : {}),
-    });
-    const answer = await this.getInternal<unknown>(`${DELIVERY_COMPARISON_PATH}?${q}`);
-    const named = (answer as { filter?: { scopeId?: unknown; since?: unknown } } | null)?.filter;
-    if ((filter.scopeId && named?.scopeId !== filter.scopeId) || (filter.since && named?.since !== filter.since)) {
-      throw new ControlPlaneError(
-        501,
-        "this deployment's delivery broker cannot narrow the comparison to a scope or a commit time (#3684) — redeploy it",
-      );
-    }
-    // A named environment's answer must say it is that environment's: a deployment from before #3639
-    // ignores the parameter and answers production's comparison, which is never shown as another's.
-    if (environment && (answer as { environment?: unknown } | null)?.environment !== environment) {
-      throw new ControlPlaneError(
-        501,
-        `this deployment's delivery broker did not answer for environment ${environment} (#3639) — redeploy it`,
-      );
-    }
-    return answer;
   }
 
   /** One `/internal/<route>?scopeId=` size read; a 200 without a non-negative integer throws. */

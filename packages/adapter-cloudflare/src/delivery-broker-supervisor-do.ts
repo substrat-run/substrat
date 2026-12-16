@@ -30,7 +30,7 @@
  * that dies halfway runs again from this alarm.
  *
  * **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope read, a
- * witness, a drain or a lake ship. Each is pinned to this broker's tenant, and a scope is reachable
+ * drain or a lake ship. Each is pinned to this broker's tenant, and a scope is reachable
  * only once a handoff from it has passed through this supervisor (`#admit`), so a facet can never
  * read a scope of another tenant that shares the app's `SCOPE` namespace.
  *
@@ -54,7 +54,6 @@ import {
   type BrokerMessage,
   type BrokerPoint,
   type BrokerStateReport,
-  type DeliveryWitness,
   type DriveAnswer,
   type EventLakeState,
   type HandoffMarks,
@@ -279,10 +278,6 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
     return this.#scope('a scope read', scopeId)[read](id);
   }
 
-  async witness(scopeId: string, after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> {
-    return this.#scope('a witness read', scopeId).deliveryWitness(after, before, limit, ...(since === undefined ? [] : [since]));
-  }
-
   async drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>> {
     const m = this.#message('a drain ask', message);
     try {
@@ -448,7 +443,9 @@ export function defineDeliveryBrokerSupervisorDO(
       };
       if (method === 'handOff') {
         const messages = Array.isArray(args[0]) ? (args[0] as Partial<BrokerMessage>[]) : [];
-        const start = (args[1] as HandOffOptions | undefined)?.start;
+        // A scope on a bundle from before K-74 may still name a comparison window's start, which a
+        // broker of that bundle records: it is held to the same pins as the messages.
+        const start = (args[1] as { start?: Partial<BrokerMessage> } | undefined)?.start;
         const scopes = new Set<string>();
         for (const m of [...messages, ...(start ? [start] : [])]) {
           if (m?.tenantId !== pins.tenantId) refuse('another tenant');

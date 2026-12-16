@@ -730,7 +730,7 @@ import {
   type HandoffState,
 } from './delivery-handoff.js';
 import { registerPlatformDeliveryBroker } from './delivery-broker-platform.js';
-import { advanceMarks, brokerName, handoffQueries, messagesOf, senderDeliveryOf } from '@substrat-run/kernel';
+import { advanceMarks, brokerName, deliveryModeOf, eventsOwed, handoffQueries, messagesOf, NEWEST_EVENT_SQL, pastUnowedEvents, senderDeliveryOf } from '@substrat-run/kernel';
 import {
   DELIVERY_HANDOFF_ENV,
   intentStateOf,
@@ -738,10 +738,7 @@ import {
   eventLakeStateOf,
   eventLakeStateQuery,
   type EventLakeState,
-  witnessesOf,
-  witnessQueries,
   type DeliveryMode,
-  type DeliveryWitness,
   type HandOffOptions,
   type HandoffMarks,
   type IntentState,
@@ -817,7 +814,7 @@ export interface ScopeDoEnv {
    * commit hands off the events the scope emitted and the intents it raised; unbound, nothing is
    * handed off and delivery stays the control plane's drain. A5 (#3471): the upload binds the
    * platform's (`SubstratDeliveryBrokerDO`), and a scope hands off only while the control plane
-   * says its tenant is in shadow or live (`DELIVERY_MODE_KEY`), unless `SUBSTRAT_DELIVERY_HANDOFF`.
+   * says the scope is live (`DELIVERY_MODE_KEY`), unless `SUBSTRAT_DELIVERY_HANDOFF`.
    */
   SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;
   /**
@@ -843,8 +840,8 @@ export interface ScopeDoEnv {
   /**
    * K-69 (#3540): `alarm`, with `SUBSTRAT_PURGE_DUE=event`, runs this scope's ordinary schedules from
    * its own alarm too: a fixed cadence is due at its last run plus the cadence, and the sweeper's pass
-   * only re-arms the alarm. Unset (the default), the pass runs them, as before. The uploader binds it
-   * from the control plane's `VERTICAL_CADENCE_DUE` (`CADENCE_DUE_BINDING`).
+   * only re-arms the alarm. Unset (the default), the pass runs them, as before. The hosted control
+   * plane's uploader binds it on every script it uploads or serves (`CADENCE_DUE_BINDING`).
    */
   SUBSTRAT_CADENCE_DUE?: string;
   /**
@@ -6780,7 +6777,8 @@ function scopeClass(
         let answeredRelay = false;
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kick(body);
-          answered = answer?.broker;
+          // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
+          answered = deliveryModeOf(answer?.broker);
           answeredEnvironment = answer?.brokerEnvironment;
           answeredLake = answer?.brokerLake === true;
           answeredRelay = answer?.brokerRelay === true;
@@ -6842,30 +6840,6 @@ function scopeClass(
     }
 
     /**
-     * A live switch starts holding young intents before this scope's alarm learns the new mode.
-     * Check before recording a new intent in shadow: on acceptance its subscriptions are final.
-     * This request reads the mode only. A timeout leaves the ordinary wake and drain backstops.
-     */
-    private async refreshShadowHandoff(tenantId: TenantId, scopeId: ScopeId, environment?: string): Promise<boolean> {
-      const kick = this.wakeKick();
-      if (!kick) return false;
-      const answer = await kick(
-        { tenantId, scopeId, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true },
-        2_000,
-      ).catch(() => null);
-      if (answer?.broker !== 'live' || answer.brokerEnvironment !== environment) return false;
-
-      // A regular wake can update the mode while this lookup is in flight.
-      const state = await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY);
-      if (!state || state.environment !== environment) return false;
-      if (state.mode === 'shadow') {
-        await this.ctx.storage.put(DELIVERY_MODE_KEY, { ...state, mode: 'live' });
-        this.noteDeliveryMode({ ...state, mode: 'live' });
-      }
-      return true;
-    }
-
-    /**
      * K-74: hand off what the scope's commits left, past its marks, and keep the marks the broker
      * acknowledged. The marks live in storage KV (`DELIVERY_HANDOFF_KEY`), never SQL, as the wake's
      * state does: a cache of what the broker holds, which it answers for when they are lost. Never
@@ -6883,9 +6857,11 @@ function scopeClass(
       commit?: { invocationId: string | null; traceId: string | null },
     ): Promise<void> {
       if (!this.platformSwitches().broker) return;
-      // A5 (#3471): only while the tenant is in shadow or live, and under that mode.
-      const options = await this.handoffOptions(tenantId, scopeId);
+      // A5 (#3471): only while the scope is live, and under that mode.
+      const options = await this.handoffOptions();
       if (options === null) return;
+      // K-74: events owed no receiver are not handed off; the mark moves past them (`pastUnowedEvents`).
+      const events = eventsOwed(options);
       // #3639: to the broker of the scope's environment, which every state this writes keeps.
       const environment = await this.handoffEnvironment();
       const broker = this.deliveryBroker(tenantId, environment)!;
@@ -6897,23 +6873,19 @@ function scopeClass(
       let inFlight: { sent: BrokerMessage[]; startedAt: number } | null = null;
       try {
         marks ??= await broker.marks(tenantId, scopeId);
+        if (!events) {
+          const newest = this.sql.exec(NEWEST_EVENT_SQL).toArray()[0] as { id: string } | undefined;
+          marks = pastUnowedEvents(marks, newest?.id);
+        }
         let retry: HandoffState | null = null;
         let drained = false;
-        let checkedLive = false;
         // A backlog larger than one batch follows in the next round; bounded, so a commit never spins.
         for (let round = 0; round < HANDOFF_ROUNDS; round++) {
           inFlight = null;
-          const sent = handoffQueries(marks).flatMap((q) =>
+          const sent = handoffQueries(marks, undefined, events).flatMap((q) =>
             messagesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[], ids, commit, senders),
           );
           if (sent.length === 0) {
-            // A5: a window's start the broker has not acknowledged goes on its own.
-            if (options.start) {
-              inFlight = { sent, startedAt: Date.now() };
-              await broker.handOff([], options);
-              inFlight = null;
-              await this.startAcknowledged(options);
-            }
             drained = true;
             break;
           }
@@ -6922,16 +6894,8 @@ function scopeClass(
             await this.keepHandoff(retry);
             await this.armAlarmBy(retry.due!);
           }
-          if (options.mode === 'shadow' && !checkedLive && sent.some((message) => message.kind === 'intent')) {
-            checkedLive = true;
-            if (await this.refreshShadowHandoff(tenantId, scopeId, environment)) options.mode = 'live';
-          }
           inFlight = { sent, startedAt: Date.now() };
           const answer = await broker.handOff(sent, options);
-          if (options.start) {
-            await this.startAcknowledged(options);
-            delete options.start;
-          }
           const next = advanceMarks(marks, sent, answer);
           this.reportHandoffRound(tenantId, scopeId, inFlight, handoffOutcome(sent, answer), environment);
           inFlight = null;
@@ -6958,29 +6922,21 @@ function scopeClass(
     }
 
     /**
-     * A5: what a handoff names, or null when this scope hands off nothing (its tenant is off).
-     * `SUBSTRAT_DELIVERY_HANDOFF=always` hands off naming no mode, owing every receiver (A1–A4).
+     * A5: what a handoff names, or null when this scope hands off nothing (it is off, or holds a
+     * shadow state from before K-74, read as off). `SUBSTRAT_DELIVERY_HANDOFF=always` hands off naming
+     * no mode, owing every receiver (A1–A4).
      */
-    private async handoffOptions(tenantId?: TenantId, scopeId?: ScopeId): Promise<HandOffOptions | null> {
+    private async handoffOptions(): Promise<HandOffOptions | null> {
       if (this.platformSwitches().deliveryHandoff === 'always') return {};
       const state = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      if (!state) return null;
+      if (state?.mode !== 'live') return null;
       return {
-        mode: state.mode,
+        mode: 'live',
         // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
-        ...(state.mode === 'live' && state.lake ? { lake: true } : {}),
+        ...(state.lake ? { lake: true } : {}),
         // K-74: the relay is owed each event too, where the broker has one.
-        ...(state.mode === 'live' && state.relay ? { relay: true } : {}),
-        ...(state.startPending && tenantId && scopeId ? { start: { tenantId, scopeId, after: state.start } } : {}),
+        ...(state.relay ? { relay: true } : {}),
       };
-    }
-
-    /** A5: the broker took the window's start; stop sending it, unless the mode went on again meanwhile. */
-    private async startAcknowledged(options: HandOffOptions): Promise<void> {
-      const state = (await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null;
-      if (!state?.startPending || !options.start || !sameMarks(state.start, options.start.after)) return;
-      const { startPending: _sent, ...rest } = state;
-      await this.ctx.storage.put(DELIVERY_MODE_KEY, rest);
     }
 
     /** A5: what this scope holds now, past which a handoff seeded here starts. */
@@ -6996,7 +6952,7 @@ function scopeClass(
 
     /**
      * A5 (#3471): the delivery mode the control plane holds for this scope's tenant, as its wake's
-     * answer carried it. Going on from off seeds the handoff at what the scope holds now: the drain
+     * answer carried it. Going live from off seeds the handoff at what the scope holds now: the drain
      * delivers everything committed before, and the broker sees only what follows. Off stops the
      * handoff; what the broker already holds stays with it, owed the receivers it was owed.
      * Answers whether this made the scope live, from which on the drain holds its intents for the broker.
@@ -7029,21 +6985,7 @@ function scopeClass(
       if (seeded) await this.keepHandoff({ tenantId, scopeId, ...(named ? { environment: named } : {}), marks: seeded });
       await this.ctx.storage.put(DELIVERY_MODE_KEY, next);
       this.noteDeliveryMode(next);
-      // The window's start reaches the broker with the next handoff; one now, so a quiet scope has one too.
-      if (seeded) await this.handOffCommitted(tenantId, scopeId);
       return next.mode === 'live' && prior?.mode !== 'live';
-    }
-
-    /**
-     * A5: the drain's witness for the shadow comparison — this scope's own messages past `after`,
-     * committed before `before` (and, #3684, at or after `since`), with when the drain delivered
-     * each (`witnessQueries`). Reads only.
-     */
-    async deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> {
-      await this.ensureMigrations();
-      return witnessQueries(after, before, Math.min(Math.max(1, limit), 1_000), since).flatMap((q) =>
-        witnessesOf(q.kind, this.sql.exec(q.sql, ...q.params).toArray() as Record<string, unknown>[]),
-      );
     }
 
     /** A5: an intent's state, for the broker's live receiver. One primary-key read. */
@@ -10572,8 +10514,8 @@ function scopeClass(
     /**
      * #3704: the ask has no commit's handoff to carry it to the delivery broker, for the same reason
      * it has no commit's kick. A scope that commits nothing after the wake would leave it past the
-     * broker's marks until its next commit, and in shadow the comparison counted it as delivered by
-     * the drain alone. So it is handed off here, as a commit's messages are.
+     * broker's marks until its next commit, so a live broker never heard of it. So it is handed off
+     * here, as a commit's messages are.
      *
      * The ids are the ones the handoff state was kept under when the tenant's mode went on, as the
      * alarm's retry reads them (`retryHandoff`), not the receipt guess above: a scope with no handoff
