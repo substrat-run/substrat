@@ -35,6 +35,9 @@ describe('idJustBefore', () => {
   });
 });
 
+/** D-89: a type the consumer takes as a member of a contract it is bound for. */
+const OFFERED = { type: 'order.placed', contract: '@acme/shop.orders@1', event: 'placed' };
+
 describe('exportOneVia', () => {
   const quiet = { events: [], withheld: [], unexported: [], paused: null };
 
@@ -46,7 +49,9 @@ describe('exportOneVia', () => {
       return { ...quiet, events: [{ id, type: 'order.placed', schemaVersion: 2, occurredAt: 'x', entity: { entityType: 'order', entityId: 'o' }, payload: {}, hops: 1 }] } as never;
     });
     expect(await exportOne({ tenantId: 't', scopeId: 's', consumer: 'billing', message: message(id) })).toMatchObject({ outcome: 'released', event: { id } });
-    expect(asked).toEqual([{ tenantId: 't', scopeId: 's', consumer: 'billing', after: idJustBefore(id), wants: [{ type: 'order.placed', schemaVersion: 2 }], due: null }]);
+    await exportOne({ tenantId: 't', scopeId: 's', consumer: 'billing', message: message(id), offered: [OFFERED] });
+    const read = { tenantId: 't', scopeId: 's', consumer: 'billing', after: idJustBefore(id), wants: [{ type: 'order.placed', schemaVersion: 2 }], due: null };
+    expect(asked).toEqual([read, { ...read, offered: [OFFERED] }]);
   });
 
   it('passes on a pause, an unexported type and a withheld row; refuses an answer about another row', async () => {
@@ -250,7 +255,7 @@ describe('the relay under a moving clock and an erasure that lands mid-pass (#34
       },
     };
     const clock = { now: START };
-    const exported: (readonly string[] | undefined)[] = [];
+    const exported: unknown[] = [];
     const store = new BrokerStore(sql, { subscriptions: [{ name: RELAY_SUBSCRIPTION }, ...importSubscriptionsOf([])], now: () => clock.now });
     const relay = new BrokerRelay(sql, {
       store: () => store,
@@ -258,8 +263,8 @@ describe('the relay under a moving clock and an erasure that lands mid-pass (#34
       retryMs: [0],
       log: () => {},
       ...(opts.retentionMs === undefined ? {} : { retentionMs: opts.retentionMs }),
-      router: { subscribers: async () => [{ app: 'billing', types: ['order.placed', 'order.paid'] }], forward: (_t, h) => (seams.forward ? seams.forward(h) : Promise.resolve({ outcome: 'accepted', duplicate: false })) },
-      exports: { exportOne: async ({ message, due }) => (exported.push(due), { outcome: 'released', event: { id: message.id } as never }) },
+      router: { subscribers: async () => [{ app: 'billing', types: ['order.placed', 'order.paid'], offered: [OFFERED] }], forward: (_t, h) => (seams.forward ? seams.forward(h) : Promise.resolve({ outcome: 'accepted', duplicate: false })) },
+      exports: { exportOne: async ({ message, due, offered }) => (exported.push({ due, offered }), { outcome: 'released', event: { id: message.id } as never }) },
       local: { deliver: seams.deliver ?? (async () => {}) },
       resume: { resume: seams.resume ?? (async () => {}) },
     });
@@ -284,7 +289,7 @@ describe('the relay under a moving clock and an erasure that lands mid-pass (#34
   });
   const isRedacted = (v: unknown) => JSON.stringify(v) === redactedIntentPayload(ALICE, AT);
 
-  it('says what each app imports on a retry too, for the number of the event it was due before (K-75)', async () => {
+  it('says what each app imports, and what it takes as a contract member, on a retry too (K-75, D-89)', async () => {
     let lost = true;
     const b = relayOver({
       forward: async () => {
@@ -296,7 +301,8 @@ describe('the relay under a moving clock and an erasure that lands mid-pass (#34
     const event = message(ulid());
     await expect(b.relay.receiver().deliver(event)).rejects.toThrow(/was lost/);
     await b.relay.receiver().deliver(event);
-    expect(b.exported).toEqual([['order.placed', 'order.paid'], ['order.placed', 'order.paid']]);
+    const asked = { due: ['order.placed', 'order.paid'], offered: [OFFERED] };
+    expect(b.exported).toEqual([asked, asked]);
   });
 
   it('does not take an app’s own marker key for an erasure', async () => {

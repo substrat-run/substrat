@@ -66,10 +66,25 @@ export type WireSettingsOutcome =
   | { readonly outcome: 'concurrent-change' }
   /** A serving script whose version is not the one served: nothing was written, or the serve moved after it was. */
   | { readonly outcome: 'serve-in-flight'; readonly written: boolean }
-  /** Written, but the read after it differs, in these binding names. */
-  | { readonly outcome: 'verify'; readonly bindings: readonly string[] }
+  /**
+   * Written, but the read after it differs, in these binding names; `types` says, for each, the binding
+   * types the write expected under that name and the types read after it (the same types: another value).
+   */
+  | { readonly outcome: 'verify'; readonly bindings: readonly string[]; readonly types: readonly WireBindingTypes[] }
+  /**
+   * A setting the walk owns is stored on the script as a secret binding: nothing was written. A write
+   * sends it as plain text, which replaces the secret, and a secret's value cannot be read to compare.
+   */
+  | { readonly outcome: 'secret-held'; readonly bindings: readonly string[] }
   /** A read before the write is not recognisably the script's own (`recognised`): nothing was written. */
   | { readonly outcome: 'unidentified' };
+
+/** One differing name after a write: the binding types expected under it, and those read. Never a value. */
+export interface WireBindingTypes {
+  readonly name: string;
+  readonly expected: readonly string[];
+  readonly read: readonly string[];
+}
 
 /**
  * Who the script is, as its upload names it in its settings: the vertical's slug
@@ -129,6 +144,18 @@ function recognised(bindings: readonly ScriptBinding[], identity: WireScriptIden
 
 const sameSnapshot = (a: Map<string, string>, b: Map<string, string>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
 
+/** The owned settings a script holds as a secret binding, by name. */
+function secretHeld(bindings: readonly ScriptBinding[]): string[] {
+  return [...new Set(bindings.filter((b) => OWNED.has(b.name) && SECRET.has(b.type)).map((b) => b.name))].sort();
+}
+
+/** For each name, the binding types under it in each of two snapshots. */
+function typesOf(names: readonly string[], expected: Map<string, string>, read: Map<string, string>): WireBindingTypes[] {
+  const under = (m: Map<string, string>, name: string) =>
+    [...m.keys()].filter((k) => k.slice(k.indexOf(':') + 1) === name).map((k) => k.slice(0, k.indexOf(':'))).sort();
+  return names.map((name) => ({ name, expected: under(expected, name), read: under(read, name) }));
+}
+
 /** The binding names whose snapshot differs between two reads, a name once. */
 function differingNames(before: Map<string, string>, after: Map<string, string>): string[] {
   const names = new Set<string>();
@@ -170,6 +197,8 @@ export async function applyWireSettings(
     opts.servedVersion !== undefined && plainText(bindings, VERSION_ID_VAR) !== opts.servedVersion;
   let current = await api.read(script);
   if (!recognised(current, opts.identity)) return { outcome: 'unidentified' };
+  const secret = secretHeld(current);
+  if (secret.length > 0) return { outcome: 'secret-held', bindings: secret };
   if (servesOther(current)) return { outcome: 'serve-in-flight', written: false };
   let changes = wireSettingsChanges(current, wanted);
   if (changes.length === 0) return { outcome: 'unchanged' };
@@ -181,6 +210,8 @@ export async function applyWireSettings(
     if (attempt >= CONCURRENT_RETRIES) return { outcome: 'concurrent-change' };
     current = again;
     if (!recognised(current, opts.identity)) return { outcome: 'unidentified' };
+    const secretNow = secretHeld(current);
+    if (secretNow.length > 0) return { outcome: 'secret-held', bindings: secretNow };
     if (servesOther(current)) return { outcome: 'serve-in-flight', written: false };
     changes = wireSettingsChanges(current, wanted);
     if (changes.length === 0) return { outcome: 'unchanged' };
@@ -191,8 +222,9 @@ export async function applyWireSettings(
   const after = await api.read(script);
   // What the read after must hold: the body as sent, and every secret read before (kept, not sent).
   const expected = snapshot([...body.bindings, ...current.filter((b) => SECRET.has(b.type))]);
-  const differing = differingNames(expected, snapshot(after));
-  if (differing.length > 0) return { outcome: 'verify', bindings: differing };
+  const read = snapshot(after);
+  const differing = differingNames(expected, read);
+  if (differing.length > 0) return { outcome: 'verify', bindings: differing, types: typesOf(differing, expected, read) };
   if (opts.servedVersionAfter && (await opts.servedVersionAfter()) !== opts.servedVersion) return { outcome: 'serve-in-flight', written: true };
   return { outcome: 'updated', changes };
 }

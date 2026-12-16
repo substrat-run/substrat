@@ -3623,6 +3623,7 @@ function scopeClass(
           { vertical: source.vertical, scope: source.scopeId },
           this.offers,
           this.crossVertical.wants(source.vertical, batch),
+          edge === null,
         );
         if ('paused' in admission) return { ...result, paused: { reason: admission.paused } };
         const peerSubject = admission.peer;
