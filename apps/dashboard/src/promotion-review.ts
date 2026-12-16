@@ -41,8 +41,7 @@ export interface PromotionReview {
   /**
    * #2333: what an acknowledgement of this review is bound to — the base and digest the
    * migrations read answered beside `migrations`, so it describes exactly the diff shown. The
-   * promote sends it, and the registry refuses it once prod has moved. Null when nothing serves
-   * or the version already does (no migrations read), or from a plane that hands none out.
+   * promote sends it, and the registry refuses it once prod has moved. Null only from a plane that hands none out.
    */
   review: PromotionReviewBinding | null;
 }
@@ -59,7 +58,7 @@ export interface PromotionReviewReader {
   prodVersionId(): Promise<string | null>;
   registry(versionId: string): Promise<PermissionRegistry | null>;
   /** What `versionId` adds on top of `baseId` (null when its manifest carries no SQL), and the binding read with it. */
-  migrations(versionId: string, baseId: string): Promise<{ migrations: MigrationDiff | null; review: PromotionReviewBinding | null }>;
+  migrations(versionId: string, baseId: string | null): Promise<{ migrations: MigrationDiff | null; review: PromotionReviewBinding | null }>;
   /** #1705 PR 3: the plane's impact read for promoting `versionId`. Throws when it did not answer. */
   exportBreaks(versionId: string): Promise<ExportBreaks>;
 }
@@ -70,8 +69,7 @@ export async function readPromotionReview(
 ): Promise<PromotionReview> {
   const servingId = await reader.prodVersionId();
   // Nothing serves yet: nothing to diff against, and the gate does not fire either.
-  // The incoming registry is not read — a read that cannot change the answer is only a
-  // way to fail a first promote.
+  // Even a first promotion needs a binding if the person later waives a failed copy.
   if (servingId === null) {
     return {
       serving: null,
@@ -80,14 +78,14 @@ export async function readPromotionReview(
       incomingRegistry: null,
       migrations: null,
       exportBreaks: null,
-      review: null,
+      review: (await reader.migrations(incomingVersionId, null)).review,
     };
   }
   const same = servingId === incomingVersionId;
   const [servingRegistry, incomingRegistry, migrations, breaks] = await Promise.all([
     reader.registry(servingId),
     same ? undefined : reader.registry(incomingVersionId),
-    same ? null : reader.migrations(incomingVersionId, servingId),
+    reader.migrations(incomingVersionId, servingId),
     same ? undefined : reader.exportBreaks(incomingVersionId),
   ]);
   return {
@@ -96,8 +94,8 @@ export async function readPromotionReview(
     servingRegistry,
     // Promoting the version prod already serves changes nothing; one read answers both.
     incomingRegistry: incomingRegistry === undefined ? servingRegistry : incomingRegistry,
-    migrations: migrations?.migrations ?? null,
+    migrations: same ? null : migrations.migrations,
     exportBreaks: breaks && (breaks.affected.length > 0 || (breaks.otherTenants ?? 0) > 0) ? breaks : null,
-    review: migrations?.review ?? null,
+    review: migrations.review,
   };
 }

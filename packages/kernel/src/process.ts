@@ -125,13 +125,67 @@
  *     steps, and a parked one is due again by then at the latest (`processDueBy`). Before, such a
  *     process waited for an answer with no bound but its start key.
  *
+ * And one more, a proposed amendment to K-77 (D-90's queued write, K-77 step 3):
+ *
+ * 12. **Another app may start one, by a queued call** (`processStarterOf`). A `peer-invoke` intent the
+ *     platform delivers runs here as the calling app (`vertical:<slug>`, no person). Such a call may
+ *     start a process; a synchronous call from another app may not, nor a person question
+ *     (`asks: 'person'`). The run records the app and its calling instance as its starter
+ *     (`vertical:<slug>@<scope>`), never a token, and each step runs through that app's PEER door,
+ *     re-checked like a person's: the job's start key for `vertical:<slug>` before every step, and the
+ *     peer's admission (declared, switched on, the operation allowed) on every invoke. Revoking the
+ *     app's grant, or switching it off, stops the process at its next step, as a revoked person does.
+ *     The person's status address never answers for such a run; the app reads it through its own
+ *     door (`processRunStatusFor` with the app as subject), which is how the platform follows it.
+ *
  * What it does NOT do, stated so an absence reads as intent (target §6 rows): the operation that
  * starts a process answers as it did (no 200/202 with a status address, which waits on a Track C
  * record); there is no generated skeleton (§5.8); and the kernel still serialises per operation
  * (K-6), so a step is one ordinary invoke.
  */
-import { substratError, type EntityRef, type LifecycleDef, type OperationTarget, type PermissionKey } from '@substrat-run/contracts';
+import {
+  substratError,
+  type CheckSubject,
+  type EntityRef,
+  type LifecycleDef,
+  type OperationTarget,
+  type PermissionKey,
+  type PrincipalId,
+  type ScopeId,
+  type VerticalSlug,
+} from '@substrat-run/contracts';
 import type { ScopedSql, ScopeStub } from './scope-host.js';
+
+/** Rule 12: how `started_by` names an app that started a process, beside a person's bare id. */
+const APP_STARTER_PREFIX = 'vertical:';
+
+/**
+ * Rule 12: what a process run records as its starter (`started_by`): a person's id, or the calling
+ * app and its instance as `vertical:<slug>@<scope>`. Neither a slug nor a scope id holds `:` or `@`,
+ * and a person's id is a ULID, so the two never read as each other. Null for any other subject,
+ * which starts no process.
+ */
+export function processStarterOf(subject: CheckSubject): string | null {
+  if (subject.kind === 'principal') return String(subject.id);
+  if (subject.kind === 'vertical' && subject.asks === undefined) return `${APP_STARTER_PREFIX}${subject.id}@${subject.scope}`;
+  return null;
+}
+
+/** Rule 12: whether a run's recorded starter is an app, not a person. */
+export function isAppStarter(startedBy: string): boolean {
+  return startedBy.startsWith(APP_STARTER_PREFIX);
+}
+
+/**
+ * Rule 12: the subject a recorded starter acts as, at every step and in the start key's re-check: a
+ * person's principal, or the app's peer subject with the calling instance it started from.
+ */
+export function processStarterSubject(startedBy: string): CheckSubject {
+  if (!isAppStarter(startedBy)) return { kind: 'principal', id: startedBy as PrincipalId };
+  const app = startedBy.slice(APP_STARTER_PREFIX.length);
+  const at = app.lastIndexOf('@');
+  return { kind: 'vertical', id: app.slice(0, at) as VerticalSlug, scope: app.slice(at + 1) as ScopeId };
+}
 
 /** What a process declares, beside the job's `version`, `start` and `payload`. */
 export interface ProcessDeclaration {
@@ -742,7 +796,8 @@ export function processDueBy(run: { readonly hold_until?: string | null; readonl
 export async function processStepRefusal(
   run: { readonly started_by?: string | null; readonly hold_until?: string | null; readonly hold_terms?: string | null },
   now: string,
-  startKeyHeld: (principal: string) => Promise<boolean>,
+  /** The start key checked for the run's starter, as `processStarterSubject` reads it. */
+  startKeyHeld: (starter: CheckSubject) => Promise<boolean>,
   resume?: boolean,
 ): Promise<string | null> {
   if (!run.started_by) return PROCESS_NO_STARTER_NOTE;
@@ -752,5 +807,5 @@ export async function processStepRefusal(
     if (terms.changed) return `${PROCESS_ENTITY_CHANGED_NOTE}: '${terms.changed.operation}'`;
     if (!run.hold_until && terms.deadline !== undefined && terms.deadline <= now) return PROCESS_DEADLINE_NOTE;
   }
-  return (await startKeyHeld(run.started_by)) ? null : PROCESS_STARTER_REFUSED_NOTE;
+  return (await startKeyHeld(processStarterSubject(run.started_by))) ? null : PROCESS_STARTER_REFUSED_NOTE;
 }

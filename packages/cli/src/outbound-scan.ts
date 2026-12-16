@@ -110,6 +110,7 @@ function isTypeOnly(node: Node): boolean {
 export function readSource(
   source: string,
   file = 'file.ts',
+  inspect?: (node: Node) => void,
 ): { hosts: { host: string; line: number }[]; dynamic: DynamicUrl[]; imports: string[] } {
   const ast = parseSource(source, file);
   const hosts: { host: string; line: number }[] = [];
@@ -118,6 +119,7 @@ export function readSource(
   /** A literal a `+` continues → the operand that follows it. */
   const continuation = new Map<unknown, Node>();
   for (const node of nodesOf(ast.program)) {
+    inspect?.(node);
     let text: string | undefined;
     let next: Node | undefined;
     if (node.type === 'BinaryExpression' && node.operator === '+') {
@@ -184,7 +186,7 @@ export interface OutboundScan {
  * cannot be read or parsed is reported in `unread` rather than ending the walk, so what the
  * rest of the graph named still counts and a skipped file is never a silent pass.
  */
-export function scanOutboundHosts(dir: string, entry: string): OutboundScan {
+export function scanOutboundHosts(dir: string, entry: string, inspect?: (node: Node, file: string) => void): OutboundScan {
   const seen = new Set<string>();
   const sightings: OutboundSighting[] = [];
   const unread: string[] = [];
@@ -196,7 +198,7 @@ export function scanOutboundHosts(dir: string, entry: string): OutboundScan {
     seen.add(file);
     let read: ReturnType<typeof readSource>;
     try {
-      read = readSource(readFileSync(file, 'utf8'), file);
+      read = readSource(readFileSync(file, 'utf8'), file, inspect && ((node) => inspect(node, shown(file))));
     } catch {
       unread.push(shown(file));
       return;

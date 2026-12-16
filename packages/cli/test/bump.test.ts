@@ -509,6 +509,15 @@ describe('model.json — app contracts', () => {
     expect(classifyModel(JSON.stringify(using), JSON.stringify(MODEL)).bump).toBe('minor');
     expect(model((m) => (m.contracts = { '@acme/board.notes@1': use })).bump).toBe('minor');
   });
+
+  it('a use moving to act as the person, or to receive personal data, is minor: the permission diff flags it (D-89 Q3)', () => {
+    const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
+    const using = (u: object) => JSON.stringify({ ...clone(MODEL), uses: { [C]: u } });
+    expect(classifyModel(using(use), using({ ...use, as: 'person' }))).toMatchObject({ bump: 'minor', changes: [{ path: `uses.${C}`, level: 'minor' }] });
+    expect(classifyModel(using(use), using({ ...use, personalData: true })).bump).toBe('minor');
+    // What it relies on is still judged as before.
+    expect(classifyModel(using(use), using({ operations: {}, as: 'person' })).bump).toBe('major');
+  });
 });
 
 describe('openapi.json — operations', () => {
@@ -882,6 +891,26 @@ describe('PERMISSIONS.md', () => {
     });
   });
 
+  it('flags received offer events separately from held keys when the first event adds a column', () => {
+    const offers = (events?: string, keys = '`customer:list`') => PERMS + [
+      '', '## 6. Offered to bound installs', '',
+      '| Contract | Declared by | May invoke | Holds |' + (events ? ' Receives |' : ''),
+      '| --- | --- | --- | --- |' + (events ? ' --- |' : ''),
+      '| `@fixture/crm.customers@1` | `@fixture/crm` | `crm/list\\|search` | ' + keys + ' |' + (events ? ' ' + events + ' |' : ''),
+      '| `@fixture/crm.orders@1` | `@fixture/crm` | `crm/orders` | `order:list` |' + (events ? ' — none — |' : ''),
+      '',
+    ].join('\n');
+    const path = 'offered contract @fixture/crm.customers@1 (declared by @fixture/crm)';
+    const first = '`crm.customer-created` (without `customer:read`)';
+    const more = first + ', `crm.customer-updated` (without `customer:read`)';
+    const change = (base: string, head: string, detail: string) =>
+      expect(classifyPermissions(base, head)).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true, detail }] });
+    change(offers(), offers(first), 'now receives crm.customer-created — widening');
+    change(offers(first), offers(), 'no longer receives crm.customer-created — narrowing');
+    change(offers(first), offers(more), 'now receives crm.customer-updated — widening');
+    change(offers(first), offers(first, '`customer:list`, `customer:edit`'), 'now holds customer:edit — widening');
+  });
+
   it("a file an earlier emitter wrote in D-75's retired words is the same surface, prose only", () => {
     const peers = (who: string, head: string) =>
       `\n## 6. Other ${who} — what each may do here\n\n| ${head} | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n| \`notes\` | \`@acme/vertical\` | \`todo/get\` | \`list:read\` |\n`;
@@ -911,6 +940,24 @@ describe('PERMISSIONS.md', () => {
     });
     expect(classifyPermissions(wide, narrow)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }, { path, level: 'major', flagged: true }] });
     expect(classifyPermissions(narrow, PERMS)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }] });
+  });
+
+  it('a use acting as the person, or receiving personal data, is a flagged minor either way; never an unread section (D-89 Q3)', () => {
+    const uses = (actsAs: string, data: string) =>
+      `\n## 6. Used through a binding — as whom this app calls, and what it receives\n\n| Contract | Declared by | Acts as | Personal data |\n| --- | --- | --- | --- |\n| \`@acme/people.person@1\` | \`@acme/vertical\` | ${actsAs} | ${data} |\n`;
+    const path = 'use @acme/people.person@1 (declared by @acme/vertical)';
+    const plain = PERMS + uses('the app', 'withheld');
+    expect(parsePermissions(plain).unread).toEqual({});
+    expect(classifyPermissions(PERMS, plain)).toMatchObject({ bump: 'minor', changes: [{ path, level: 'minor', flagged: true }] });
+    const wide = PERMS + uses('**the person**', '**received**');
+    expect(classifyPermissions(plain, wide)).toMatchObject({
+      bump: 'minor',
+      changes: [
+        { path, flagged: true, detail: expect.stringMatching(/as the person — widening/) },
+        { path, flagged: true, detail: expect.stringMatching(/receives a person's data — widening/) },
+      ],
+    });
+    expect(classifyPermissions(wide, plain)).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }, { path, flagged: true }] });
   });
 
   it("a delegation moving onto the person's own keys is a flagged minor; moving off them is major (#3360)", () => {

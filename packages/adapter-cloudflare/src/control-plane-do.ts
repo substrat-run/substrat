@@ -1,3 +1,4 @@
+import { toRouteTarget } from './route-resolver.js';
 import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -210,6 +211,8 @@ import {
   versionsAwaitDigest,
   deriveMigrationDigestsBatch,
   deriveVersionMigrationDigest,
+  deploymentPage,
+  versionSummary,
   writeVersionMigrations,
   type SystemSwitchRecordFilter,
   type SwitchKind,
@@ -648,7 +651,7 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import type { DependentErasure, OwedDependentErasure } from '@substrat-run/contracts';
+import type { DependentErasure, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
@@ -843,7 +846,10 @@ export interface RouteRow {
  * (#2005): the scope's hostname set is a correlated subquery on the hot path every request takes,
  * and it must stay a range read on `hostnames_scope`, never a scan.
  */
-export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region,
+const routeSql = (regional: boolean) => `SELECT ${regional ? `
+                CASE WHEN s.serving_ref IS NULL OR ae.serving_ref IS NOT NULL THEN vv.id
+                     WHEN s.serving_ref = vr.serving_ref OR ${ON_EARLIER_MAJOR_SQL} THEN sv.id
+                     ELSE NULL END AS release_id,` : ''} h.tenant_id, h.scope_id, h.vertical_slug, h.surface, h.region,
                 COALESCE(s.serving_ref, vv.deployment_ref) AS deployment_ref,
                 -- #3530 step 4: a scope on its environment's own script (\`ae\`) runs the version it is
                 -- bound to, which is what that script was last served: its policy is that version's.
@@ -889,7 +895,12 @@ export const READ_ROUTE_SQL = `SELECT h.tenant_id, h.scope_id, h.vertical_slug, 
            LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
            ${ENVIRONMENT_SCRIPT_JOIN_SQL}
           WHERE h.hostname = ? AND h.status = 'active'
-            AND s.status = 'active' AND t.status = 'active'`;
+            AND s.status = 'active' AND t.status = 'active'${regional ? `
+            AND h.vertical_slug = s.vertical AND h.region IS NULL
+            AND (s.jurisdiction IS NULL OR s.jurisdiction = 'global')` : ''}`;
+
+export const READ_ROUTE_SQL = routeSql(false);
+const REGION_ROUTE_SQL = routeSql(true);
 
 // #1706: the peer-call read lives beside the read model that publishes from it (#3395).
 export type { PeerCallTargetRow, PeerCallerState, PeerCandidateRow } from './peer-call-target.js';
@@ -2366,6 +2377,11 @@ function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
   return c as DirectoryDumpCursor;
 }
 
+/** K-63: whether the directory enforces the people binding (`PEOPLE_MASTER_BINDING=enforce`). Anything else is off. */
+export function peopleMasterEnforcedIn(env: unknown): boolean {
+  return env !== null && typeof env === 'object' && Reflect.get(env, 'PEOPLE_MASTER_BINDING') === 'enforce';
+}
+
 /**
  * How long after the write an install's reconcile is due on its tenant's alarm (K-69): past the bind,
  * provision or switch call that made it due, which writes its own receipt last, and past the wake of an
@@ -2495,6 +2511,7 @@ export class ControlPlaneDO extends DurableObject {
     this.sql = ctx.storage.sql;
     this.kernelSql = switchSqlOver(this.sql);
     this.applyDirectorySchema();
+    this.peopleMasterEnforced = peopleMasterEnforcedIn(env);
     this.installRouteReadModel(routeKvWriterOf(Reflect.get(env as object, 'ROUTES')));
     this.directoryMirror = directoryMirrorFor(env, durableMirrorSender(env), {
       sql: this.sql,
@@ -2542,6 +2559,13 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   // -- K-68 step 3b: the dual-write to the split's objects (directory-mirror.ts) -----
+
+  /**
+   * K-63: `PEOPLE_MASTER_BINDING=enforce`. An install's peer call to its people master is answered only
+   * through the install the tenant bound as its master (`peer_bindings.people`), here and in the routing
+   * read model. Off (the default) answers as before.
+   */
+  private readonly peopleMasterEnforced: boolean;
 
   /** Set where `DIRECTORY_MIRROR` is on and the two object namespaces are bound; null otherwise. */
   private readonly directoryMirror: DirectoryMirror | null;
@@ -2909,9 +2933,13 @@ export class ControlPlaneDO extends DurableObject {
       uninstallRouteReadModel(this.sql);
       return;
     }
-    const publisher = new RouteReadModelPublisher(this.sql, kv, (hostname) => this.routeSourceElsewhere(hostname));
+    const publisher = new RouteReadModelPublisher(this.sql, kv, (hostname) => this.routeSourceElsewhere(hostname), {
+      peopleMaster: this.peopleMasterEnforced,
+    });
     this.ctx.storage.transactionSync(() => {
       if (publisher.install()) publisher.markAll();
+      // K-63: the peer answers KV holds follow the people binding's position, which a deploy may have moved.
+      publisher.applyPeopleMasterPosition();
     });
     this.routePublisher = publisher;
     // The ledger must describe THIS namespace before anything is published against it. Checked in the
@@ -3533,6 +3561,9 @@ export class ControlPlaneDO extends DurableObject {
     // App contracts step 5: the contracts a contract binding was made for (a JSON list); NULL on a peer or
     // people binding.
     this.addColumn('peer_bindings', 'contracts TEXT');
+    // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
+    // on every row written before it, which the people-binding backfill records (nothing here rewrites one).
+    this.addColumn('peer_bindings', 'people INTEGER');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -5882,13 +5913,23 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** Directory write and endpoint checks share this DO's serialized unit. */
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false): PeerBindingSet | Promise<PeerBindingSet> {
-    const judge = () => judgePeerBindingIn(this.sql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical, targetScopeId, contracts, keepHeld);
+  setPeerBinding(
+    tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts: string | null = null, keepHeld = false,
+    /** K-63: record the target as the caller's people master, take that off, or keep the row's (null). */
+    people: boolean | null = null,
+    /** Change only the live row already naming `targetScopeId`; refuse (`conflict`) when it went. */
+    expectHeld = false,
+  ): PeerBindingSet | Promise<PeerBindingSet> {
+    const judge = () =>
+      judgePeerBindingIn(this.sql, peerTenantIn(this.sql, tenantId), callerScopeId, vertical, targetScopeId, contracts, keepHeld, people ?? undefined, expectHeld);
     if (this.directoryCutover?.cutOverFor(tenantId, PEER_BINDINGS)) {
       return this.scopeStep(tenantId, async () => {
         // K-68 step 3f: judged on what the tenant's object holds, where its peer reads are its object's.
         const { answer, write, rearm } = this.peersCutOver(tenantId)
-          ? await this.peerRead<PeerBindingJudgment>(tenantId, { kind: 'judge', callerScopeId, vertical, targetScopeId, contracts, keepHeld })
+          ? await this.peerRead<PeerBindingJudgment>(tenantId, {
+            kind: 'judge', callerScopeId, vertical, targetScopeId, contracts, keepHeld,
+            ...(people !== null ? { people } : {}), ...(expectHeld ? { expectHeld } : {}),
+          })
           : judge();
         if (write) await this.tenantRowFirst(tenantId, { kind: 'peer', write });
         return rearm ? this.armingReconciles(answer, rearm) : answer;
@@ -5930,6 +5971,7 @@ export class ControlPlaneDO extends DurableObject {
     opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
+      ...(this.peopleMasterEnforced ? { peopleMaster: true } : {}),
       environments: opts?.environments === true,
       recorded: opts?.recorded === true,
       ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
@@ -5981,6 +6023,36 @@ export class ControlPlaneDO extends DurableObject {
    * unless it is published already. The answer is the same either way.
    */
   readRoute(hostname: string, opts?: { publish?: boolean }): RouteRow | undefined {
+    const row = this.routeRow(hostname, false);
+    if (!row) return undefined;
+    if (opts?.publish === true && this.routePublisher) {
+      // Optional: a fill that cannot be queued (storage full) must not fail a read that succeeded. The
+      // route stays unpublished, and the next miss asks again.
+      try {
+        this.routePublisher.requestPublish(hostname);
+        this.kickRouteReadModel();
+      } catch (err) {
+        console.error('route read model: could not queue a miss for publishing', hostname, err);
+      }
+    }
+    return row;
+  }
+
+  /** The release and policy must come from the same statement even during an in-place serve.
+   * Until fleet residency is verified, exclude pinned routes. The publisher intersects
+   * sibling names with the set of eligible routes before anything leaves the control plane. */
+  async readRegionRoute(hostname: string, tenantId: string): Promise<{ target: RouteTarget; release: string } | undefined> {
+    // A tenant object can have committed a suspension before the fallback copy
+    // caught up. Drain under the same exclusive step as the read when behind.
+    return this.whenLevel(tenantId, () => {
+      const row = this.routeRow(hostname, true);
+      if (row?.tenant_id !== tenantId || !row.release_id) return undefined;
+      const target = toRouteTarget(row);
+      return target?.primary && target.deploymentRef ? { target, release: row.release_id } : undefined;
+    });
+  }
+
+  private routeRow(hostname: string, regional: boolean) {
     // Join the scope's dispatch script, so the router resolves it in the same one
     // directory read (orchestration.md §5.4). A scope whose data lives in the stable
     // serving script (#286) routes THERE — per-scope truth, because rerouting a scope
@@ -5997,9 +6069,10 @@ export class ControlPlaneDO extends DurableObject {
     // back just the `outbound` array as JSON text, or NULL for a pre-#303 manifest —
     // which the egress worker treats as unenforced-but-metered.
     const row = this.sql
-      .exec(READ_ROUTE_SQL, hostname)
+      .exec(regional ? REGION_ROUTE_SQL : READ_ROUTE_SQL, hostname)
       .toArray()[0] as unknown as
       | (Omit<RouteRow, 'primary' | 'scope_hostnames'> & {
+          release_id?: string | null;
           kind: string;
           forked_from: string | null;
           scope_hostnames_json: string;
@@ -6009,16 +6082,6 @@ export class ControlPlaneDO extends DurableObject {
     // #2005: the predicate runs here, once, rather than travelling as two columns for the
     // router to re-derive — every reader of the directory answers it the same way.
     const { kind, forked_from, scope_hostnames_json, ...route } = row;
-    if (opts?.publish === true && this.routePublisher) {
-      // Optional: a fill that cannot be queued (storage full) must not fail a read that succeeded. The
-      // route stays unpublished, and the next miss asks again.
-      try {
-        this.routePublisher.requestPublish(hostname);
-        this.kickRouteReadModel();
-      } catch (err) {
-        console.error('route read model: could not queue a miss for publishing', hostname, err);
-      }
-    }
     return {
       ...route,
       primary: isPrimaryScopeRow({ kind, forked_from }),
@@ -6957,6 +7020,18 @@ export class ControlPlaneDO extends DurableObject {
     return armed(this.writeAndAudit(() => this.sql.exec(PENDING_COPY_KEEP_ALIVE_SQL,
       ...pendingCopyKeepAliveParams(expiresAt, tenantId, scopeId, status, expectedExpiresAt, moveId,
         now)).rowsWritten > 0, audit));
+  }
+
+  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null, repositories?: ReadonlyMap<string, import('@substrat-run/contracts').ProjectRepositoryStatus>) {
+    return deploymentPage(this.kernelSql, owner, cursor, limit, (method, params, resultCount) =>
+      this.recordAccess({
+        id: ulid(), actor, method, tenantId: null, scopeId: null, params: JSON.stringify(params).slice(0, 500),
+        resultCount, onBehalfOf, at: new Date().toISOString(),
+      }), repositories);
+  }
+
+  versionSummary(verticalSlug: string): { versionsTotal: number; gitRepo: string | null } {
+    return versionSummary(this.kernelSql, verticalSlug);
   }
 
   async listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]> {
@@ -8275,6 +8350,72 @@ export class ControlPlaneDO extends DurableObject {
         )
         .toArray() as unknown as { tenant_id: string }[]
     ).map((r) => r.tenant_id);
+  }
+
+  /**
+   * The builder's listIdentityTenants + getTenant reads, including their access rows.
+   * The cross-tenant link index stays here after cutover, but the tenant row may move.
+   * Bound both the index scan per page and the reply. A single oversized tenant uses
+   * the original getTenant RPC (and its access record) at the host.
+   */
+  async identityTenantPage(
+    provider: string,
+    externalId: string,
+    cursor: string | null,
+    access: { actor: string; onBehalfOf: OnBehalfOf | null },
+  ): Promise<{ topology: string | null; tenants: Tenant[]; next: string | null; oversized?: string }> {
+    const topology = this.readPool(provider)?.topology ?? null;
+    if (topology !== 'central') return { topology, tenants: [], next: null };
+    const limit = 16;
+    const ids = this.sql.exec(
+      `SELECT tenant_id FROM _substrat_identities
+        WHERE provider = ? AND external_id = ? AND tenant_id > ?
+        ORDER BY tenant_id LIMIT ?`,
+      provider, externalId, cursor ?? '', limit + 1,
+    ).toArray().map(row => String(row.tenant_id));
+    const more = ids.length > limit;
+    if (more) ids.pop();
+    const next = more ? ids[limit - 1]! : null;
+    if (cursor === null) {
+      // Preserve the list audit even if a subsequent tenant read fails. Only an
+      // overflowing first page needs a count, and only for the remaining range.
+      const remaining = next === null ? 0 : Number(this.sql.exec(
+        `SELECT count(*) AS n FROM _substrat_identities
+          WHERE provider = ? AND external_id = ? AND tenant_id > ?`,
+        provider, externalId, next,
+      ).one().n);
+      this.recordAccess({
+        ...access, id: ulid(), at: new Date().toISOString(), method: 'listIdentityTenants',
+        tenantId: null, scopeId: null, params: JSON.stringify({ provider }).slice(0, 500), resultCount: ids.length + remaining,
+      });
+    }
+    const tenants: Tenant[] = [];
+    if (!ids.length) return { topology, tenants, next: null };
+    // Join only the bounded keys, preserving missing rows for their zero-result access records.
+    const rows = this.sql.exec(
+      `SELECT page.value AS tenant_id, t.slug, t.name, t.status, t.created_at, t.deleting_at, t.provisioned_by_tenant
+         FROM json_each(?) page LEFT JOIN tenants t ON t.tenant_id = page.value ORDER BY page.key`,
+      JSON.stringify(ids),
+    );
+    // The envelope and two fixed-length tenant IDs take less than 256 bytes.
+    let remaining = 1024 * 1024 - 256;
+    for (const row of rows) {
+      const id = String(row.tenant_id);
+      const tenant = this.tenantRowCutOver(id)
+        ? await this.getTenant(id)
+        : row.slug == null ? undefined : this.mapTenant(row as unknown as TenantRow);
+      if (tenant) {
+        const size = new TextEncoder().encode(JSON.stringify(tenant)).length + 1;
+        if (size > remaining) return { topology, tenants, oversized: id, next: id };
+        remaining -= size;
+        tenants.push(tenant);
+      }
+      this.recordAccess({
+        ...access, id: ulid(), at: new Date().toISOString(), method: 'getTenant',
+        tenantId: id, scopeId: null, params: null, resultCount: tenant ? 1 : 0,
+      });
+    }
+    return { topology, tenants, next };
   }
 
   /**

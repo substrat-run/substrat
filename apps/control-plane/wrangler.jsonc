@@ -11,6 +11,10 @@
 	// platform's calls into this worker present the platform credential in one Cloudflare's
 	// redaction does not recognise. The worker's own console lines still record.
 	"observability": { "enabled": true, "logs": { "invocation_logs": false } },
+	// K-79: a promote copies every install it migrates inside its own request, and reading, sealing and
+	// storing hundreds of megabytes can take more CPU than the default 30 s. This is the
+	// most Cloudflare allows; only what is used is billed. It holds for the scheduled pass too.
+	"limits": { "cpu_ms": 300000 },
 	// The platform's scheduled pass (worker.ts `scheduled`): snapshot GC — reap
 	// expired preview/archive forks (preview-and-snapshots.md §3/§9) — and, when
 	// SCOPE_RETENTION_DAYS is set, reap the DO storage of long-archived scopes
@@ -34,7 +38,7 @@
 	// DCV defaults to `http` (single CNAME, validated at CF's edge — nothing to serve);
 	// set CF_SAAS_SSL_METHOD=txt for the two-record flow. The CF_API_TOKEN also needs
 	// SSL / custom-hostname write on that zone. Unset ⇒ a custom bind stays `pending`.
-	"triggers": { "crons": ["*/15 * * * *"] },
+	"triggers": { "crons": ["*/15 * * * *", "*/3 * * * *"] },
 	// Which base domains ride the platform wildcard cert: a hostname at or under one is
 	// a PLATFORM MINT — born `active`, no Cloudflare-for-SaaS object, no DNS to publish
 	// (#423). Everything else is a custom domain that walks §4.7 issuance. This MUST be
@@ -341,6 +345,7 @@
 	// non-primary. Same deploy order as CONNECTOR_CALLS.
 	"services": [
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
+		{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard", "entrypoint": "StudioAccess" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
 		{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay", "entrypoint": "PlatformCalls" },
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
@@ -372,7 +377,7 @@
 
 	// The staff roster's store (staff_actor, #42) — who has platform access and under
 	// which actor id, separate from the directory DO. No longer a credential store:
-	// identity is handled by the OIDC issuer, this D1 holds only the roster. Apply migrations before
+	// identity is handled by the OIDC issuer, this D1 holds the roster and fleet metadata. Apply migrations before
 	// deploy (the deploy script gates on it). Production account's D1 (region WEUR).
 	"d1_databases": [
 		{
@@ -472,11 +477,13 @@
 			// top-level `triggers` into a named env, so without this line `substrat-control-plane-test`
 			// deploys with NO cron and its scheduled pass — the platform-intent drain included —
 			// never runs (#444). Same schedule as prod.
-			"triggers": { "crons": ["*/15 * * * *"] },
+			"triggers": { "crons": ["*/15 * * * *", "*/3 * * * *"] },
 			// Repeated like `triggers`: #444 proved a named env does not inherit keys we
 			// assumed it would, and a silently log-less TEST control plane is exactly the
 			// blindness #559 removes. Same setting as prod.
 			"observability": { "enabled": true, "logs": { "invocation_logs": false } },
+			// Repeated for the same reason. Same limit as prod, so TEST dies where prod would.
+			"limits": { "cpu_ms": 300000 },
 			"routes": [{ "pattern": "console-test.substrat.net", "custom_domain": true }], // differs
 			// TEST talks to Scrive's testbed — stated, not defaulted, for the reason above.
 			"vars": {
@@ -642,6 +649,7 @@
 			"dispatch_namespaces": [{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" }], // differs
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
+				{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard-test", "entrypoint": "StudioAccess" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
 				{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay-test", "entrypoint": "PlatformCalls" },
 				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },

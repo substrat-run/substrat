@@ -396,7 +396,8 @@ export interface PeerCallTargetRowLike {
     /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
     pair?: string;
   };
-  outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
+  /** `master-unbound` (K-63): the target is the caller's people master, not bound as one (`readPeerCallTarget`). */
+  outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable' | 'master-unbound';
   count: number;
   target: {
     scope_id: string;
@@ -851,6 +852,17 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   // are one tenant). Judged on the clock here, so the hold lapses at its instant with no write.
   if (isServingHeld(row.caller.heldUntil, Date.now())) {
     return { outcome: 'refused', code: 'unavailable', message: SERVING_HELD_DETAIL };
+  }
+  // K-63: a directory enforcing the people binding (`PEOPLE_MASTER_BINDING=enforce`) answers a call to the
+  // caller's people master this way when the tenant has not bound which install that is. Before the
+  // named-scope guard, so a call naming its master's scope is told what it lacks, not that no such scope exists.
+  if (row.outcome === 'master-unbound') {
+    return {
+      outcome: 'refused',
+      code: 'conflict',
+      message: `'${caller.vertical}' takes its people from '${target}', and this tenant has not bound which install of it; ` +
+        "choose its people master on this app's peers panel",
+    };
   }
   // D-96: the scope the call named, or one refusal. Judged on the target the row holds, not on the row's
   // own word: a directory from before `scopeId` ignores it and answers the scope a call by name reaches.

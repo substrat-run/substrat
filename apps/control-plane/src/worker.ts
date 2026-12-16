@@ -1,4 +1,6 @@
+import { projectClone } from './project-clone.js';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { selectableModel } from '@substrat-run/model-providers';
 import { servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
@@ -27,8 +29,8 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
-import { writeUpCallLine } from './up-call-line.js';
+import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import {
@@ -427,6 +429,9 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
+import { regionalConfig } from './region-configure.js';
+import { publishRegionDirectories } from './region-directory.js';
+import { fleetRegionRoutes } from './fleet-regions.js';
 import { d1StaffRoster, grantStaff, listStaff, revokeStaff } from './staff-roster.js';
 import { mountCliAuthRoutes } from './cli-auth.js';
 import { mountModelAccessRoutes } from './model-access.js';
@@ -688,8 +693,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   /**
-   * #4189: the scheduled pass's claim, kept by the one instance named `SCHEDULED_PASS_OBJECT`, which
-   * drains nothing. No other call is delivered between the read and the write.
+   * #4189: the scheduled pass and each regional deploy use separately named instances
+   * that drain nothing. No other call is delivered between the read and the write.
    */
   async claimScheduledPass(holder: string, slot: number | null): Promise<ScheduledPassClaim> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
@@ -1078,6 +1083,7 @@ export { RelayGateway } from './relay-gateway.js';
 
 interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   SOURCE_BUILDER?: Fetcher;
+  STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
@@ -1878,6 +1884,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * provision-child drain). Unset, a move takes only the scope it names, as before.
    */
   CHILD_SCOPES_FOLLOW?: string;
+  /**
+   * K-63: `enforce` answers an install's peer call to its people master only through the install the tenant
+   * bound as its master (`peer_bindings.people`), in the directory and the routing read model. Unset, a call
+   * resolves as before. Switch it on only once `PEOPLE_BINDING_BACKFILL` has recorded the bindings made before.
+   */
+  PEOPLE_MASTER_BINDING?: string;
+  /** K-63: `on` lets `POST /people-bindings/backfill` write (`peopleBindingBackfill`). Unset, it runs dry only. */
+  PEOPLE_BINDING_BACKFILL?: string;
   /**
    * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
    * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
@@ -3936,6 +3950,23 @@ async function upCallRefusal(
     // Served with no execution context (a test calling the handler directly): the line settles alone.
   }
   return undefined;
+}
+
+/**
+ * The caller check every relay makes (`checkRelayCaller`), and the refusal line for a call it refuses,
+ * written after the answer (`up-call-line.ts`): which app the refusal reached, so a refusal the switch
+ * should not have made is named rather than only counted.
+ */
+async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }): Promise<RelayCallerVerdict> {
+  const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env));
+  if (verdict.ok) return verdict;
+  const line = writeRelayRefusedLine(c.req.raw, named, deploymentValuesFor(c.env));
+  try {
+    c.executionCtx.waitUntil(line);
+  } catch {
+    // Served with no execution context (a test calling the handler directly): the line settles alone.
+  }
+  return verdict;
 }
 
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
@@ -6069,7 +6100,24 @@ export default {
    * is wiped — correct for a single-deployment environment, and the directory row
    * never outlives the bytes either way.
    */
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(_controller: ScheduledController, env: Env, ctx?: ExecutionContext): Promise<void> {
+    // Independent of the quarter-hour sweep and its slot claim. Leave delivery
+    // headroom inside D-77's five-minute target, even on a sweep boundary.
+    if (_controller.cron === '*/3 * * * *') {
+      if (!env.AUTH_DB) return;
+      const { admin } = hostFor(env);
+      const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as DurableObjectStub<ControlPlaneDO>;
+      await admin.summarizeAccess?.(SWEEP_ACTOR);
+      try {
+        await publishRegionDirectories(env.AUTH_DB, {
+          listHostnames: (actor, filter) => admin.listHostnames(actor, filter),
+          readRegionRoute: (hostname, tenantId) => directory.readRegionRoute(hostname, tenantId),
+        }, SWEEP_ACTOR, env);
+      } finally {
+        await admin.flushAccessSummary?.(SWEEP_ACTOR);
+      }
+      return;
+    }
     // #4189: a slot can be delivered again beside a later one, and two passes do the same work twice.
     const pass = await claimScheduledPass(scheduledPassClaimsFor(env), _controller.scheduledTime);
     if (!pass) return;
@@ -6856,6 +6904,13 @@ export default {
       spend: (tenantId, at) => reviewSpend(spendDeps(spendReadsFor(env), reviewConfig(env)), tenantId, at),
     }));
 
+    app.route('/api/regions', fleetRegionRoutes({
+      bindings: env,
+      db: env.AUTH_DB,
+      staff: humanStaffActorFor(env),
+      scope: (actor, tenant, id) => hostFor(env).admin.getScopeRecord(actor, tenant, id),
+    }));
+
     // The members surface (console → Members): the staff roster (staff_actor) —
     // listed, granted, revoked. Lives here rather than in `control-plane-api`
     // because the store is THIS deployment's D1, not the directory: the published
@@ -6906,6 +6961,9 @@ export default {
       }
       return c.json(await members(gate.db));
     });
+
+    app.post('/internal/project-clone', (c) =>
+      projectClone(c.req.raw, SERVICE_ACTOR, hostFor(c.env).admin, c.env.SERVICE_TOKEN, c.env.SOURCE_BUILDER));
 
     // The builder studio's membership lookup (builder-plane.md §4). The studio worker
     // verifies its OWN OIDC session (its session secret is not this worker's, so it
@@ -7072,7 +7130,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = socialRelaySelfRequest.safeParse(body);
       if (!parsed.success) return refuse('validation_failed', 'tenantId, scopeId (ULIDs) and hasClient are required');
@@ -7109,7 +7167,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = emailRelayRequest.safeParse(body);
       if (!parsed.success) {
@@ -7218,7 +7276,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectionUpsert(
@@ -7252,7 +7310,7 @@ export default {
         const body: unknown = await c.req.json().catch(() => ({}));
         const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
-        const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(c.env, hostFor(c.env), body, caller.proven));
@@ -7357,7 +7415,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectUrl(
@@ -7492,7 +7550,7 @@ export default {
         const body: unknown = await c.req.json().catch(() => ({}));
         const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
-        const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(hostFor(c.env), body, c.env));
@@ -7537,7 +7595,7 @@ export default {
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
       const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       if (!caller.proven) {
         return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
@@ -7939,6 +7997,10 @@ export default {
           ? { authenticateTenantService: tenantTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR) }
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
+        appManagement: env.STUDIO_ACCESS,
+        // #4599: a model setting on an install from the CLI is judged against the platform's list.
+        selectableModel,
+        resolveRegionalConfig: (scope) => regionalConfig(env.AUTH_DB, scope, env),
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
@@ -8012,6 +8074,7 @@ export default {
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,
         managedTenantList: 'on' as const,
+        ...(env.PEOPLE_BINDING_BACKFILL === 'on' ? { peopleBindingBackfill: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),

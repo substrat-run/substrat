@@ -1,0 +1,47 @@
+(region-local) {
+	reverse_proxy 127.0.0.1:8084 {
+		header_up -X-Substrat-*
+		header_up CF-Connecting-IP {remote_host}
+	}
+}
+
+control.example.test {
+	@publish {
+		method PUT
+		path /internal/region-directory
+	}
+	@post {
+		method POST
+		path /internal/configure /internal/region-health
+	}
+	handle @publish {
+		import region-local
+	}
+	handle @post {
+		import region-local
+	}
+	handle {
+		respond 404
+	}
+}
+
+issuer.example.test, meridian.example.test {
+	@outside not remote_ip 192.0.2.1
+	@worker path /api/* /openapi.json /.well-known/*
+	@ui host meridian.example.test
+	route {
+		respond @outside 403
+		respond /internal/* 404
+		handle @worker {
+			import region-local
+		}
+		handle @ui {
+			root * /srv/region/meridian
+			try_files {path} /index.html
+			file_server
+		}
+		handle {
+			import region-local
+		}
+	}
+}

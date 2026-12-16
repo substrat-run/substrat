@@ -113,7 +113,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `apps/vertical-egress` | The egress hop a vertical's outbound call takes (D-46) | private |
 | `apps/social-relay` | The platform's social sign-in relay — one OAuth client per upstream (Google, GitHub, Apple), held where no tenant can reach it, behind one OIDC issuer per provider (#1544) | private |
 | `apps/docs` | Docs site | private |
-| `examples/external-vertical` | A vertical built from PUBLISHED packages — deliberately **not** a workspace member, so it proves an npm install works | not a member |
+| `examples/environment-effects` | A test fixture pushed to TEST by hand (D-83, #3530), installed from npm — not an example to copy | not a member |
 | `spikes/*` | What a spike found — one file each, naming the commit that holds the experiment's code, which is not kept (D-82) | not published |
 
 ## Commands

@@ -1454,6 +1454,25 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
   });
 
+  it('drains a suspension committed only in the tenant object before publishing a regional route', async () => {
+    const { directory, world: { t, scope, hostname } } = await verified((sql, w) => {
+      insertOf(sql, 'vertical_versions', { id: 'v1', vertical_slug: 'todo', deployment_ref: 'script', manifest_json: '{}' });
+      sql.exec("UPDATE scopes SET kind = 'install', status = 'active', vertical = 'todo', vertical_version_id = 'v1' WHERE scope_id = ?", w.scope);
+      sql.exec("UPDATE hostnames SET vertical_slug = 'todo' WHERE hostname = ?", w.hostname);
+    });
+    const on = await flip(directory, t, 'on');
+    expect(await directory.readRegionRoute(hostname, t)).toMatchObject({ release: 'v1' });
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(
+      'INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)', t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t,
+      op: { kind: 'scope', op: { kind: 'transition', scopeId: scope, from: ['active'], to: 'suspended', action: 'suspend', at: NOW } },
+    });
+    expect(await directory.readRoute(hostname)).toBeDefined();
+    expect(await directory.readRegionRoute(hostname, t)).toBeUndefined();
+    expect(await directory.readRoute(hostname)).toBeUndefined();
+  });
+
   it('a scope write the object made whose fallback never landed holds the copy ledger back until it is drained', async () => {
     const { directory, world } = await verified();
     const t = world.t;
@@ -2682,6 +2701,16 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
       state.storage.sql.exec(`SELECT before, after FROM _substrat_admin_log WHERE tenant_id = ? AND action = ? ORDER BY id`, tenantId, action).toArray()
         .map((r) => [JSON.parse(String(r['before'])), JSON.parse(String(r['after']))]));
   const HELD = '2026-12-31T00:00:00.000Z';
+
+  it('reads the authoritative tenant row for a login even when the shared copy differs', async () => {
+    const { directory, world: { t } } = await verified(withLinks);
+    await directory.registerIdentityPool(PROVIDER, 'central', null, NOW);
+    await flip(directory, t, 'on');
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift' WHERE tenant_id = ?`, t));
+    const page = await directory.identityTenantPage(PROVIDER, 'sub-a', null, { actor: ulid(), onBehalfOf: null });
+    expect(page.tenants).toEqual([await directory.getTenant(t)]);
+    expect(page.tenants[0]?.name).toBe('B');
+  });
 
   it('a verified tenant’s name, status and serving hold are written and read first in its own object, the registry’s copy follows, and flipping it off returns the row with no difference', async () => {
     const { directory, world } = await verified((sql, w) => sql.exec(`UPDATE tenants SET provisioned_by_tenant = ? WHERE tenant_id = ?`, w.t, w.other));

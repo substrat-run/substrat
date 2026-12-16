@@ -14,9 +14,8 @@
 # Do not add one. The `.builder/projects/*` members in the workspace globs are gitignored, so a
 # checkout Dependabot reads has none of them.
 #
-# Not covered, on purpose: `examples/external-vertical` (not a workspace member — it proves
-# an install from the registry works, so its pins are the published ones) and the
-# `create-substrat` template, which has no package.json at all — `packages/create-substrat/index.js`
+# Not covered, on purpose: the `examples/*` fixtures (not workspace members, installed from the
+# registry by hand) and the `create-substrat` template, which has no package.json at all — `packages/create-substrat/index.js`
 # writes one into each scaffolded project, and `pnpm lint:pins` keeps its ranges honest.
 version: 2
 

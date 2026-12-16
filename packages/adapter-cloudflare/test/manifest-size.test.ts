@@ -19,6 +19,8 @@ import {
   deployManifest,
   migrationDigestOf,
   platformActorId,
+  tenantId,
+  principalId,
   sqlBytes,
 } from '@substrat-run/contracts';
 import {
@@ -234,6 +236,27 @@ describe('the version list reads no manifest (#1677)', () => {
     );
     await publish(ids.legacy, '0.9.0'); // no manifest retained
     await publish(ids.junk, '0.8.0', 'not json'); // a stored manifest that never parsed
+  });
+
+  it('batches owned deployments inside the directory, keeping the manifest out and the reader attributed', async () => {
+    const owner = tenantId.parse(ulid());
+    const slug = 'owned-' + owner.toLowerCase();
+    const reader = { tenantId: owner, principal: principalId.parse(ulid()) };
+    await host.admin.createTenant(staff, { id: owner, slug, name: 'Owner' });
+    await host.admin.registerVertical(staff, { slug, name: 'App', source: 'cli', ownerTenant: owner });
+    const manifestJson = JSON.stringify({ migrations: [{ moduleId: 'app', version: '0001', sql: big }] });
+    const id = ulid();
+    await host.admin.publishVersion(staff, {
+      id, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p',
+      migrationDigest: await digestOfJson(manifestJson), deploymentRef: null, manifestJson,
+    });
+    const page = await host.attributed(reader).admin.deploymentPage!(staff, owner, '', 50);
+    expect(page).toMatchObject({ entries: [{ slug, versionsTotal: 1, versions: [{ id }] }], nextCursor: null });
+    expect(JSON.stringify(page).length).toBeLessThan(4096);
+    const reads = (await host.admin.accessLog(staff, { actor: staff })).filter((r) => r.onBehalfOf?.principal === reader.principal);
+    expect(reads.map((r) => r.method).sort()).toEqual([
+      'listChannels', 'listVersions', 'listVersions', 'listVersions', 'listVerticals',
+    ]);
   });
 
   it('hands back a page a few hundred bytes a row, though one version carries a megabyte of SQL', async () => {
