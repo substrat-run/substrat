@@ -274,6 +274,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
   redrainEventsInput,
@@ -16677,6 +16678,11 @@ export class SqliteScopeHost implements ScopeHost {
       recordDeliveryRedrive: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
+      },
+      /** Track B: one staff move on a scope's place, written after the scope's own answer. */
+      recordFacetMove: async (actor, entry) => {
+        const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
+        this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollbackScopeFacet', { tenantId, scopeId }, null, after);
       },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {

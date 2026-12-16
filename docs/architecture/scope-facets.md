@@ -281,6 +281,20 @@ facet until the rollback moves it back itself. An object a facet serves does no 
 `SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
 
+**The platform's reach on a deployed app.** The uploader writes `SUBSTRAT_SCOPE_FACET_MOVE=on` only on a
+script that ships the facet and binds the supervisor class beside the object form, and only for an app
+the control plane's `SCOPE_FACET_MOVE_APPS` names (`all`, or registry app ids; unset in every
+environment). It is plain text, so it follows the setting at each upload and serve. Staff reach one
+scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers a move (the scope's
+`requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one not yet run
+(`withdrawFacetMove`, refused `in-flight` while a move or a rollback holds the scope's transition claim,
+since that run may still route it), and `POST …/facet-rollback` rolls a moved scope back while the
+request waits. Registering and rolling back are refused for an app the setting does not name, before the
+app is asked; reading and withdrawing are not, so what was registered can always be seen and stopped.
+Each write is in the admin log with the scope's own answer (`requestScopeFacetMove`,
+`withdrawScopeFacetMove`, `rollbackScopeFacet`). The door's answers are held to one vocabulary,
+`scope-facet-move.ts` in `@substrat-run/contracts`.
+
 **Rollback** is the same order the other way: copy from the supervisor into **the scope's own
 object-form object** (the only one its id names: its tombstone, which the load replaces), check,
 tombstone the facet's copy fenced (`scope-class:object`), then move the route back. The supervisor
@@ -294,8 +308,8 @@ fence).
 both at `/internal/scope-object-id`, and a scope recorded while its app ran one class is asked again
 once a billed day holds an object of the second that no scope is recorded for.
 
-**Not built.** A queue that registers moves in stages (test tenants, a few customers, then waves) and
-counts progress; a plan for a scope too large for one wake; and the cost of the record's read on every
+**Not built.** Registering moves in waves (test tenants, a few customers, then waves) and counting
+their progress; a plan for a scope too large for one wake; and the cost of the record's read on every
 call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
