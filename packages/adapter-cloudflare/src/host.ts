@@ -12031,10 +12031,10 @@ export class CloudflareScopeHost implements ScopeHost {
           this.adminEntry(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry));
         return { connections: holders.connections.map((id) => connectionId.parse(id)), deliveries: holders.deliveries };
       },
-      beginOutsideConnectorStart: (ask) => this.cp.beginOutsideConnectorStart(ask),
-      endOutsideConnectorStart: (startId) => this.cp.endOutsideConnectorStart(startId),
-      settleOutsideConnectorDelivery: (key) => this.cp.settleOutsideConnectorDelivery(key),
-      outsideConnectorStartsPending: (provider, digest) => this.cp.outsideConnectorStartsPending(provider, digest),
+      beginOutsideConnectorStart: async (ask) => this.cp.beginOutsideConnectorStart(ask),
+      endOutsideConnectorStart: async (startId) => this.cp.endOutsideConnectorStart(startId),
+      settleOutsideConnectorDelivery: async (key) => this.cp.settleOutsideConnectorDelivery(key),
+      outsideConnectorStartsPending: async (provider, digest) => this.cp.outsideConnectorStartsPending(provider, digest),
       selectOutsideConnectorRelease: async (actor, selection) => {
         const row = await this.cp.readConnection(selection.connectionId);
         if (!row) throw new Error(`connection not found: ${selection.connectionId}`);
