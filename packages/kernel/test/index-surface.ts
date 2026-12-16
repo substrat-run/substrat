@@ -313,6 +313,8 @@ export const INDEX_VALUE_EXPORTS = [
   'OUTBOX_LAKE_COLUMNS',
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
+  // #2614 (RFC §3): an outside connector release's hold, its two tables both adapters' directories carry.
+  'OUTSIDE_CONNECTOR_HOLD_DDL',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
@@ -620,6 +622,8 @@ export const INDEX_VALUE_EXPORTS = [
   'autoAdmittedProdRefusal',
   'backoffAt',
   'becomeMintCheck',
+  // #2614 (RFC §3): the hold's statements, one rule both adapters' directories run.
+  'beginOutsideConnectorStartIn',
   'beginStoreDriverRolloutIn',
   'bindExportBreakRefusal',
   'bindExportBreaksOf',
@@ -832,6 +836,7 @@ export const INDEX_VALUE_EXPORTS = [
   'emptyOrphanAttachmentReport',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'emptyRecord',
+  'endOutsideConnectorStartIn',
   'enqueueAttachmentText',
   'ensureDirectoryLakeTriggers',
   'entitlementDenial',
@@ -1157,7 +1162,9 @@ export const INDEX_VALUE_EXPORTS = [
   'orphanSweepVersionRefusal',
   'outboxSubscribersOf',
   'outsideCeiling',
+  'outsideConnectorStartsPendingIn',
   'outsideGate',
+  'outsideReleaseHoldersIn',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
@@ -1538,6 +1545,7 @@ export const INDEX_VALUE_EXPORTS = [
   'settleCrossingIn',
   'settleLifecycleAfterLoad',
   'settleOutcomeParamsOf',
+  'settleOutsideConnectorDeliveryIn',
   'settlePlatformRequestIn',
   'shapeProtectedTypesQuery',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
