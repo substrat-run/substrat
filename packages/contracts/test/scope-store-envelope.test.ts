@@ -235,6 +235,11 @@ describe('scope store envelope (#2287)', () => {
     expect(scopeStoreEnvelopeAdmits(2, 'caller', 'read')).toBe(true);
     expect(scopeStoreEnvelopeAdmits(2, 'platform', 'read')).toBe(false);
     expect(scopeStoreEnvelopeAdmits(2, 'platform', 'substrat.unknown')).toBe(false);
+    // D-100: the settings pair is the platform's alone, and only as the platform.
+    for (const op of ['substrat.read-settings', 'substrat.write-settings']) {
+      expect(scopeStoreEnvelopeAdmits(2, 'platform', op), op).toBe(true);
+      expect(scopeStoreEnvelopeAdmits(2, 'caller', op), op).toBe(false);
+    }
     expect(scopeStoreEnvelopeAdmits(2, 'caller', 'substrat.unknown')).toBe(false);
     expect(scopeStoreEnvelopeAdmits(3, 'caller', 'read')).toBe(false);
     expect(scopeStoreEnvelopeAdmits(1, 'caller', 'read')).toBe(false);
@@ -242,10 +247,10 @@ describe('scope store envelope (#2287)', () => {
     expect(scopeStoreEnvelopeAdmits(2, '__proto__', 'read')).toBe(false);
 
     // Signed validly by the key listed for that audience, a pair the table refuses is refused.
-    const signedAs = async (aud: 'caller' | 'platform', op: string) => {
+    const signedAs = async (aud: 'caller' | 'platform', op: string, actor: string = aud === 'caller' ? 'app' : 'platform') => {
       const body = bodyFor(op);
       const envelope = { ...parseScopeStoreEnvelope(vector.canonical)!, aud, op, digest: await scopeStoreBodyDigest(body) };
-      const canonical = [envelope.v, aud, envelope.kid, envelope.script, NAME, op, aud === 'caller' ? 'app' : 'platform', envelope.digest, NOW, envelope.nonce].join('\n');
+      const canonical = [envelope.v, aud, envelope.kid, envelope.script, NAME, op, actor, envelope.digest, NOW, envelope.nonce].join('\n');
       const key = await crypto.subtle.importKey(
         'pkcs8', base64UrlToBytes(vector.privateKeyPkcs8)! as Uint8Array<ArrayBuffer>, { name: 'Ed25519' }, false, ['sign'],
       );
@@ -257,6 +262,11 @@ describe('scope store envelope (#2287)', () => {
     expect(await signedAs('platform', 'read')).toEqual({ ok: false, refusal: 'audience' });
     expect(await signedAs('platform', 'substrat.wipe')).toMatchObject({ ok: true });
     expect(await signedAs('caller', 'read')).toMatchObject({ ok: true });
+    // D-100: a settings operation signed for the caller, or for the platform acting as the app, is refused.
+    expect(await signedAs('platform', 'substrat.write-settings')).toMatchObject({ ok: true });
+    expect(await signedAs('caller', 'substrat.write-settings')).toEqual({ ok: false, refusal: 'audience' });
+    expect(await signedAs('caller', 'substrat.read-settings')).toEqual({ ok: false, refusal: 'audience' });
+    expect(await signedAs('platform', 'substrat.read-settings', 'app')).toEqual({ ok: false, refusal: 'malformed' });
     // And the signer will not mint one.
     await expect(
       issueScopeStoreEnvelope({ privateKey: vector.privateKeyPkcs8, aud: 'caller', actor: 'app', script: 's', name: NAME, op: 'substrat.wipe', body: '{}' }),

@@ -167,9 +167,11 @@ Reserved names, only the platform may send:
 | `substrat.discard-stage` | `{ stageId }` | `{ discarded }` | drop a stage, and say whether the object held it |
 | `substrat.size` | none | `{ bytes }` | the object's whole storage. The spike read `databaseSize` |
 | `substrat.wipe` | none | `{}` | remove all of it |
-| `substrat.fence` | none | `{}` | a deletion's wipe (D-71). The store entry answers it and the driver never sees it: the entry writes a tombstone, waits out the calls inside the driver, hands the driver `substrat.wipe`, and from then on refuses every `caller` call and every platform `stage-page` and `commit-stage` (§10.5) |
+| `substrat.fence` | none | `{}` | a deletion's wipe (D-71). The store entry answers it and the driver never sees it: the entry writes a tombstone, waits out the calls inside the driver, hands the driver `substrat.wipe`, and from then on refuses every `caller` call and every platform `stage-page`, `commit-stage` and `write-settings` (§10.5) |
 | `substrat.erase` | `{ subjectId }` | `{ erased }` | the driver's answer to subject erasure (#2068, D-45) |
-| `substrat.selfcheck` | none | `{ operations }` | build the driver's whole runtime, then name the catalog it serves (#2814) |
+| `substrat.selfcheck` | none | `{ operations, settings? }` | build the driver's whole runtime, then name the catalog it serves (#2814), and the settings namespaces it takes (D-100) |
+| `substrat.read-settings` | `{ namespace }` | `{ document, revision, status? }` | the settings document the object holds for one namespace, its revision (the sha256 of its UTF-8 bytes), and the driver's word on what it started; `document` and `revision` are `null` when none is stored (D-100) |
+| `substrat.write-settings` | `{ namespace, document, ifRevision }` | `{ revision, changed }` | store or, with `document: null`, remove one namespace's document, compare-and-set on `ifRevision`. Refused with 404 `settings_unknown`, 409 `settings_conflict` (with the current `revision`) or 422 `settings_refused`, judged in the order namespace, stored bytes, `ifRevision`, content (D-100) |
 
 The store accepts a reserved name only when the envelope's audience is `platform`. The spike
 had no audience. Its MAC covered the name alone, and the control plane made it with the same
@@ -242,10 +244,22 @@ principal kind too, so publishing refuses a service actor rather than admitting 
 The rollout's canary runs on a platform-owned canary object that holds no tenant data and
 is never a tenant's scope. It calls every reserved operation (`substrat.size`, `substrat.export-page`, `substrat.stage-page`, `substrat.commit-stage`,
 `substrat.discard-stage`, `substrat.selfcheck`, `substrat.erase`, `substrat.wipe`) and asserts each
-answer before the rollout continues. Since #2814 the object does not stay
+answer before the rollout continues. A release whose approval records a settings fact (D-100) is held
+to the two settings operations and the reserved `_substrat_settings` table too: every chain holds the
+table with its two columns and no other `_substrat_*` table, every recorded namespace reads no document
+on the fresh object, a namespace no release takes is refused `settings_unknown`, `substrat.selfcheck`
+names exactly the recorded namespaces. Before the fixture is loaded, while the object holds nothing
+else, the fixture's document for each is written and read back byte for byte, and the object's export
+is taken: it carries exactly those documents. A committed stage without settings rows must leave no
+document, that export staged and committed must bring each back byte for byte, and the wipe must
+remove them, so a commit that ignores the table or keeps documents its stage does not hold is
+refused, at a few calls a namespace. A fixture that gives a document for a namespace the approval
+does not record is refused before anything is called. A release whose approval records no settings
+fact is sent neither operation. Since #2814 the object does not stay
 empty: it loads the release's own canary fixture, `driver_<package>/substrat_canary.json`
-(a small store dump, `{ tables }`, holding at most 200 rows, covered by the release digest and never
-uploaded into a script), a row a page between two heading-only pages through the kernel's `writeStoreDumpPages`, must read it back unchanged through
+(a small store dump, `{ tables }`, holding at most 300 rows, and for a release with a settings fact
+`settings`, a document per recorded namespace, covered by the release digest and never uploaded into a
+script), a row a page between two heading-only pages through the kernel's `writeStoreDumpPages`, must read it back unchanged through
 `readStoreDump`, and must then build its runtime over it and serve
 exactly the catalog the release's approval records. A release with no fixture is refused. A rollback goes to the immediately previous good
 release. The module names in a release are validated, and the names the platform's entry
@@ -674,7 +688,7 @@ still on its way, is not stopped by it. The durable fence is the object's own (D
 answers `substrat.fence`: it writes a tombstone, waits out the calls inside the driver, hands the driver
 `substrat.wipe`, and writes the tombstone again, since a driver's wipe may `deleteAll()`. The object then
 refuses every `caller` call with 410 (`store_fenced`), whenever it was signed, and every platform
-`stage-page` and `commit-stage`. The check is made in the object because a check at signing cannot stop
+`stage-page`, `commit-stage` and `write-settings` (D-100); a `read-settings` reaches the driver. The check is made in the object because a check at signing cannot stop
 a call signed just before it. No router, no driver and no envelope changes for this. The stores are read
 again once the scope is no longer served, so the fence reaches every binding a running request could still name. A plain
 `substrat.wipe` fences nothing, and the canary and the contract keep using it.

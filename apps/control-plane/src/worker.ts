@@ -78,6 +78,9 @@ import {
   type LakeSealItem,
   type CredentialResolution,
   type CredentialResolver,
+  type ModelGateCallsBinding,
+  type ModelGateClaim,
+  type ModelUsageLine,
   CONNECT_PROVIDER_KIND,
   CONNECT_LINK_SEND_KIND,
   CONNECT_REQUEST_PATH_PREFIX,
@@ -493,6 +496,7 @@ import {
 import { lakePayloadSealOf } from './lake-seal.js';
 import { answerScopePrompt, scopePromptsUploadOptions } from './scope-prompts.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
+import { directoryFigure, gateBudgetFigure, gateRecord, gateScope, type ModelGateCallsDeps } from './model-gate-calls.js';
 import { boxCanaryOf } from './box-canary.js';
 import {
   BROKER_KICK,
@@ -1303,6 +1307,21 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * worker first: the entrypoint must exist before a script binds to it.
    */
   EGRESS_GATE_SERVICE?: string;
+  /**
+   * D-97, D-99: the exit's service name, whose `ModelGate` entrypoint a store driver's `EMBED`
+   * reaches. Set, every store script whose driver's registration declares `embeddings` and serves the
+   * script's app is built with `SUBSTRAT_STORE_MODELS`, a binding to the gate naming the app and the
+   * driver (`models` on the store ensurer), and the fleet rebuild gives it to the scripts already
+   * standing. Unset, the default, binds nothing and no wrangler config sets it. Deploy the exit first:
+   * the entrypoint must exist before a script binds to it.
+   */
+  MODEL_GATE_SERVICE?: string;
+  /**
+   * D-97: the platform's default daily embedding budget per (tenant, app), in UTF-8 bytes. The exit
+   * reads its own var of the same name; both go through contracts' `modelGateDailyBytes`, so set them
+   * together. Unset, 4 GB.
+   */
+  MODEL_GATE_DAILY_BYTES?: string;
   /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
    * `<tenant id>:<registry app slug>` pairs whose scope is live (`delivery-broker-switch.ts`); lake
@@ -2330,6 +2349,25 @@ export function egressGateUploadOptions(env: Pick<Env, 'EGRESS_GATE_SERVICE'>): 
 let egressGateRefusalLogged = false;
 
 /**
+ * D-99: the model gate's service for the store scripts, given only when the setting names a service
+ * the way a Worker is named. Blank is unset; a malformed name binds nothing and says so once.
+ */
+export function modelGateUploadOptions(env: Pick<Env, 'MODEL_GATE_SERVICE'>): { models?: { service: string } } {
+  const service = env.MODEL_GATE_SERVICE?.trim();
+  if (!service) return {};
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) {
+    if (!modelGateRefusalLogged) {
+      modelGateRefusalLogged = true;
+      console.warn('No store script is given the model gate binding: MODEL_GATE_SERVICE is not a Worker service name.');
+    }
+    return {};
+  }
+  return { models: { service } };
+}
+
+let modelGateRefusalLogged = false;
+
+/**
  * #3491: the broker relay's transport, given only when the setting names a service the way a Worker
  * is named. Blank is unset; a malformed name binds nothing and says so once.
  */
@@ -2478,6 +2516,8 @@ function storeEnsurerOptionsOf(env: Env) {
       apiToken,
       callerPublicKeys: keys.caller,
       platformPublicKeys: keys.platform,
+      // D-99: off unless set; no wrangler config sets it.
+      ...modelGateUploadOptions(env),
     };
   };
 }
@@ -3028,6 +3068,9 @@ const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ0000000000000000000
 // The actor a script-side lake writer's seals run as (K-74): the subject-key reads land in the access
 // log under this id, apart from the drain's own seals.
 const LAKE_SEALER_ACTOR = platformActorId.parse('01JZ00000000000000000000WR');
+// The actor the exit's model gate reads the directory as (D-97): its scope and tenant reads land in the
+// access log under this id. Its serving-hold read is not logged: `servingHoldOf` records no access.
+const MODEL_GATE_ACTOR = platformActorId.parse('01JZ00000000000000000000MG');
 
 /**
  * The relay cores the drain runs for a relay write a vertical asked for by writing (#3374 (d)(1)).
@@ -5363,6 +5406,42 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
       ref,
     );
   }
+}
+
+/**
+ * D-97: the exit's model gate's door (`MODEL_GATE_CALLS_ENTRYPOINT`), reached only over the exit's
+ * own service binding; no upload binds it to a script. Everything it decides is
+ * `model-gate-calls.ts`: the directory's word on a claimed scope, one parsed ledger line per call
+ * followed by D-88's ceiling check, and a `(tenant, app)`'s daily figure.
+ */
+export class ModelGateCalls extends WorkerEntrypoint<Env> implements ModelGateCallsBinding {
+  scope(claim: ModelGateClaim) {
+    return gateScope(modelGateCallsDepsOf(this.env), claim);
+  }
+
+  record(line: ModelUsageLine, requestId: string) {
+    return gateRecord(modelGateCallsDepsOf(this.env), line, requestId);
+  }
+
+  budget(tenantId: TenantId, app: string) {
+    return gateBudgetFigure(modelGateCallsDepsOf(this.env), tenantId, app);
+  }
+}
+
+function modelGateCallsDepsOf(env: Env): ModelGateCallsDeps {
+  const admin = hostFor(env).admin;
+  return {
+    record: (t, s) => admin.getScopeRecord(MODEL_GATE_ACTOR, t, s),
+    tenant: (t) => admin.getTenant(MODEL_GATE_ACTOR, t),
+    holdUntil: async (t) => (admin.servingHoldOf ? await admin.servingHoldOf(MODEL_GATE_ACTOR, t) : null),
+    recordUsage: (input) => admin.recordModelUsage(input),
+    figure: directoryFigure(admin, MODEL_GATE_ACTOR),
+    // D-88: the call's team, against the serving ceiling, as every other writer of model usage runs it.
+    afterUsage: async (t) => {
+      await servingCeilingOf(servingCeilingOptionsFor(env))?.afterUsage(admin, SWEEP_ACTOR, t);
+    },
+    now: () => new Date(),
+  };
 }
 
 /**
@@ -7981,6 +8060,8 @@ export default {
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
+        // D-97: the default a model budget answers beside its figures, the one the exit holds to.
+        modelGateDailyBytesSetting: env.MODEL_GATE_DAILY_BYTES,
         verticals: verticalsFor(env),
         // #726 gap 2: what each connector this platform operates DECLARES it needs, so
         // every reconcile heals a connection toward it. Wired from the connector's own

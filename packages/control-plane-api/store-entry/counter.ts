@@ -4,6 +4,7 @@ import {
   STORE_SESSION_OTHER_ACTOR_STATUS,
   storeSessionActorVerdict,
 } from '@substrat-run/contracts/store-actor';
+import { STORE_NAME_KEY } from './names.js';
 
 /**
  * The test driver. Its counter moves only when the entry constructed it and handed it a call.
@@ -17,15 +18,37 @@ import {
  * sessions bound to the actors it is handed, and counts them.
  * `refuse` answers a 404 refusal in the envelope, `fail` a 500 one carrying a traceback, and
  * `garble` a 500 that is not the envelope. The reserved operations a suite calls answer the way a
- * driver's must, from the counter.
+ * driver's must, from the counter. It takes no settings namespace (D-100): both settings operations
+ * answer 404 `settings_unknown` whatever they name.
+ *
+ * D-99: `embed` calls the `EMBED` capability with its input's texts and answers what came back
+ * (`absent` when its env has none). `arm-embed` sets an alarm `after` ms on that calls `EMBED`, first
+ * rewriting the entry's stored name to `name` when the input gives one, as a driver must not;
+ * `alarm-embed` answers what that alarm got, and how many calls its instance had served before it.
  */
+/** What a driver reads of an `EMBED` answer: enough to see the vectors crossed as one Float32Array. */
+type EmbedSeen = { ok: boolean; status?: number; code?: string; model?: string; dimensions?: number; vectors?: unknown };
+const seenOf = (answer: EmbedSeen) =>
+  answer.ok
+    ? { ok: true, model: answer.model, dimensions: answer.dimensions, float32: answer.vectors instanceof Float32Array, values: Array.from(answer.vectors as Float32Array) }
+    : { ok: false, status: answer.status, code: answer.code };
+
 export class CounterStore extends DurableObject<Record<string, unknown>> {
   #seen = 0;
+
+  /** The `EMBED` capability, called as a driver calls it: never inside a storage transaction (K-62). */
+  async #embed(texts: unknown): Promise<unknown> {
+    const capability = this.env.EMBED as { embed(texts: unknown, model?: string | null): Promise<EmbedSeen> } | undefined;
+    return capability ? seenOf(await capability.embed(texts, null)) : 'absent';
+  }
 
   override async fetch(request: Request): Promise<Response> {
     this.#seen += 1;
     const raw = await request.text();
-    const body = JSON.parse(raw) as { operation?: string; input?: { by?: number; abort?: boolean; session?: string; actors?: string[] } };
+    const body = JSON.parse(raw) as {
+      operation?: string;
+      input?: { by?: number; abort?: boolean; session?: string; actors?: string[]; texts?: string[]; name?: string; after?: number };
+    };
     const current = (await this.ctx.storage.get<number>('n')) ?? 0;
     switch (body.operation) {
       case 'read':
@@ -69,6 +92,20 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
         return Response.json({ result: null });
       case 'alarmed':
         return Response.json({ result: (await this.ctx.storage.get<number>('alarms')) ?? 0 });
+      case 'embed':
+        return Response.json({ result: await this.#embed(body.input?.texts ?? ['alpha', 'beta']) });
+      case 'arm-embed':
+        if (body.input?.name !== undefined) this.ctx.storage.kv.put(STORE_NAME_KEY, body.input.name);
+        this.ctx.storage.kv.put('embed-on-alarm', true);
+        await this.ctx.storage.setAlarm(Date.now() + (body.input?.after ?? 0));
+        // For a test: lose this instance once the rewrite is stored, so no later call writes the name back.
+        if (body.input?.abort) {
+          await this.ctx.storage.sync();
+          this.ctx.abort('the test asked');
+        }
+        return Response.json({ result: null });
+      case 'alarm-embed':
+        return Response.json({ result: this.ctx.storage.kv.get('alarm-embed') ?? null });
       case 'refuse':
         return Response.json({ error: { code: 'session.unknown', status: 404, body: { message: 'no session s1' } } }, { status: 404 });
       case 'fail':
@@ -87,6 +124,9 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
         return Response.json({ result: {} });
       case 'substrat.stage-page':
         return Response.json({ result: { staged: true } });
+      case 'substrat.read-settings':
+      case 'substrat.write-settings':
+        return Response.json({ error: { code: 'settings_unknown', status: 404 } }, { status: 404 });
       case 'substrat.erase': {
         // K-67: a session bound to one of the erased person's actors goes, and is counted.
         const actors = new Set(body.input?.actors ?? []);
@@ -105,5 +145,9 @@ export class CounterStore extends DurableObject<Record<string, unknown>> {
 
   override async alarm(): Promise<void> {
     await this.ctx.storage.put('alarms', ((await this.ctx.storage.get<number>('alarms')) ?? 0) + 1);
+    if (this.ctx.storage.kv.get('embed-on-alarm') === undefined) return;
+    this.ctx.storage.kv.delete('embed-on-alarm');
+    const fetchesBefore = this.#seen;
+    this.ctx.storage.kv.put('alarm-embed', { answer: await this.#embed(['alarm']), fetchesBefore });
   }
 }

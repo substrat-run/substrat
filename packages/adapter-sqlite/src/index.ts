@@ -223,6 +223,7 @@ import {
   type ReservedStoreOperation,
   subjectShredReceipt,
   subjectAccessReceipt,
+  storeSettingsWriteRecord,
   type SubjectShredReceipt,
   type ScopeQueryResult,
   type ScopeStatus,
@@ -298,6 +299,7 @@ import {
   type HistoryEntry,
   type Page,
   storeDriverDumpPageBytes,
+  storeSettingsRowsRefusal,
   type AccessLogMethod,
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
@@ -733,6 +735,9 @@ import {
   PEER_BINDINGS_DDL,
   APP_ENVIRONMENTS_DDL,
   ENVIRONMENT_SECRETS_DDL,
+  APP_MODEL_BUDGETS_DDL,
+  modelBudgetIn,
+  setModelBudgetIn,
   assertEnvironmentSetting,
   environmentSecretsIn,
   environmentSettingAudit,
@@ -3337,6 +3342,8 @@ export class SqliteScopeHost implements ScopeHost {
       -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
       ${APP_ENVIRONMENTS_DDL}
       ${ENVIRONMENT_SECRETS_DDL}
+      -- D-97: an app's daily model budget, a standing figure and a raise, per (tenant, app).
+      ${APP_MODEL_BUDGETS_DDL}
       -- The hostname map (K-26). A single environment-wide router resolves against
       -- this before dispatching to the vertical's worker.
       --
@@ -5778,7 +5785,7 @@ export class SqliteScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; settingsDropped?: readonly string[] },
   ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
@@ -5821,6 +5828,8 @@ export class SqliteScopeHost implements ScopeHost {
         capturedAt: dump.capturedAt,
         moduleObjects: dumpObjectsAudit(objects),
         ...replay,
+        // D-100: the stores the platform staged without the reserved settings table.
+        ...(opts?.settingsDropped?.length ? { settingsDropped: [...opts.settingsDropped] } : {}),
       },
     );
     return replay;
@@ -6206,7 +6215,7 @@ export class SqliteScopeHost implements ScopeHost {
    * host is pinned to.
    */
   private refuseUnusableScopeStores(
-    stores: readonly { binding: string; driver?: string }[] | undefined,
+    stores: readonly { binding: string; driver?: string; tables: readonly ScopeDumpTable[] }[] | undefined,
     vertical: string | null,
   ): void {
     const listed = stores ?? [];
@@ -6234,6 +6243,9 @@ export class SqliteScopeHost implements ScopeHost {
           `dump's scope store '${store.binding}' is driver '${store.driver}', and this host binds driver '${runner.driver}'`,
         );
       }
+      // D-100: the store's settings documents arrive with its data, held to a write's rules.
+      const settings = storeSettingsRowsRefusal(store.tables);
+      if (settings) throw substratError('validation_failed', `dump's scope store '${store.binding}' ${settings}`);
     }
   }
 
@@ -15408,6 +15420,27 @@ export class SqliteScopeHost implements ScopeHost {
         this.assertScope(tenantId, scopeId);
         this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, null, subjectAccessReceipt.parse(receipt));
       },
+      recordStoreSettingsWrite: async (actor, tenantId, scopeId, row) => {
+        this.assertScope(tenantId, scopeId);
+        // D-100: strict, so a row that carries the document, or anything else, is refused before it is kept.
+        this.recordAdmin(actor, 'setStoreSettings', { tenantId, scopeId }, null, storeSettingsWriteRecord.parse(row));
+      },
+      modelBudget: async (actor, tenantId, app) => {
+        // D-97: a read that clears an ended raise, so it runs as one unit, and is on the access log (K-24).
+        const view = this.directory.transaction(() => modelBudgetIn(switchSqlOf(this.directory), tenantId, app, this.clock()))();
+        this.recordAccess(actor, 'modelBudget', { tenantId }, { vertical: app }, view.bytesPerDay === null ? 0 : 1);
+        return view;
+      },
+      setModelBudget: async (actor, tenantId, app, change) => {
+        const at = this.clock();
+        let changed!: ReturnType<typeof setModelBudgetIn>;
+        this.directoryWriteAndAudit(() => {
+          if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+          changed = setModelBudgetIn(switchSqlOf(this.directory), { tenantId, app, change, actor, at });
+          return changed.changed;
+        }, () => this.recordAdmin(actor, 'setModelBudget', { tenantId, vertical: app }, changed.before, changed.after, at));
+        return changed;
+      },
       shredSubject: async (
         actor,
         tenantId,
@@ -15722,6 +15755,7 @@ export class SqliteScopeHost implements ScopeHost {
           '_substrat_scope_storage_attempts', // #1524: and the phase's last try at each
           '_substrat_scope_store_storage', // #2212: scope-store samples, gone with the tenant
           '_substrat_scope_attachment_storage', // #2501: attachment samples, gone with the tenant
+          'app_model_budgets', // D-97: the tenant's apps' model budgets
         ];
         this.directoryWriteAndAudit(() => {
           before = readTenant(tenantId);
@@ -17791,6 +17825,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, '_substrat_model_usage', 'quantity', 'quantity INTEGER');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.ensureColumn(this.directory, 'store_driver_approvals', 'foundation', 'foundation INTEGER');
+    // D-100: the settings namespaces a store-driver release takes; NULL on every older approval.
+    this.ensureColumn(this.directory, 'store_driver_approvals', 'settings', 'settings TEXT');
     // builder-plane.md Phase 1b: who owns a vertical (NULL = platform-owned).
     this.ensureColumn(this.directory, 'verticals', 'owner_tenant', 'owner_tenant TEXT');
     this.ensureColumn(this.directory, 'verticals', 'env_spec', 'env_spec TEXT');

@@ -130,10 +130,14 @@ the app its people come from, or choose one under the app's peers. The rule itse
 seat — is on the [vertical-auth reference](/reference/vertical-auth); the two hooks an app
 wires to answer the card are in [Deploying](/guide/deploying#ship-it-substrat-push).
 
+#### Model budget {#model-budget}
+
+The **Model budget** card is drawn for a team **owner or admin** only, who hold the key `dashboard:model-budget`; a member and a viewer see no card. It shows the bytes a day the app's stores may send to a model, which the team pays for, and where today's figure comes from: a raise, the standing figure the platform's staff set, or the platform's default, named with its size (4 GB a day unless the deployment says otherwise). A raise is for a large re-indexing: enter a number of gigabytes a day and the last day it holds, which is a date in UTC from today to at most 7 days ahead. It ends by itself at the end of that day, and a new raise replaces the one in force. **End the raise** drops it at once and returns the figure to the standing one, or to the default where none is set. The card reads a figure the exit takes up within five minutes. Only staff set or clear the standing figure, through the control plane's `PUT /tenants/:t/apps/:app/model-budget` with `until: null`; a tenant credential that sends it is refused. Each raise and each end is one row on the admin log under the member's name, shown in Audit › Activity. A raise cannot spend past what the team pays for: the team's ceiling and serving hold apply to a call under a raised budget as to any other. The key is checked by a check-only dashboard operation before the control plane is called, and a staff impersonation session is refused at that door, so no raise reads as the member's own.
+
 ### Data
 
-Everything that is this scope's data, in six sections — **Tables · Schema · Previews · Export &
-import · Personal data · Delivery** — each keeping its own URL (`data/previews` …) the way Settings
+Everything that is this scope's data, in seven sections — **Tables · Schema · Previews · Export &
+import · Personal data · Delivery · Store settings** — each keeping its own URL (`data/previews` …) the way Settings
 does. Under a named environment, Tables and Delivery read that environment's scope, and the other
 sections say they are about production.
 
@@ -184,6 +188,12 @@ message waiting on its backoff. Below it, **Dead letter** lists the messages the
 kept for 14 days: **Show message** opens one with the receiver's error, and **Resend** and
 **Discard** each confirm first and move only a dead delivery, so a repeat moves nothing. A resend also
 ends the receiver's pause, so the message does not wait it out; the next send is still one probe.
+
+#### Store settings {#store-settings}
+
+**Store settings** lists, for each store the running version declares, the settings namespaces the store's release takes (see [Settings namespaces](/concepts/scope-stores#settings-namespaces)). A namespace is a group of settings its driver keeps, such as a search index's start and cap. Each shows its JSON text in an editor, its revision, and the driver's own status sentence where it gave one. **Save** writes the text as a compare-and-set against the revision it was read at; if someone else changed the settings first, nothing is saved and the page offers to reload what is stored. A text the platform's rules refuse (not a JSON object, a key named twice, deeper than 32 levels, over 16 KiB) is refused before anything is sent, and a document the driver will not take is shown with the driver's sentence as it wrote it. **Remove** clears a namespace back to the driver's default, behind a confirm. The page says that a document holds configuration only, never personal data and never credentials, and that it is kept in backups. A store whose release takes no settings says so.
+
+The section needs the key `dashboard:store-settings`, which a team **owner** and **admin** hold; a read and a write need the same key, and anyone else sees that an owner or admin is needed. It is checked by a check-only dashboard operation before the control plane is called, and a staff impersonation session is refused at that door. Every write is one row on the admin log under the member's name, without the document, shown in Audit › Activity. Import under **Export & import** warns before it runs, for each store, when the backup holds no settings, other settings than the live ones, or when the store's release takes none, because a restore replaces the documents with the backup's; a store that comes back with none has every namespace at the driver's default, and an index, say, stays off until a team sets it again.
 
 ### Deployments
 

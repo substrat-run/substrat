@@ -28,14 +28,23 @@ const PAST: Record<string, string> = {
   walk: 'walked',
 };
 
+/** A sentence written for an action: its words, and the word joining the install's name (`app`) or the app's (`vertical`). */
+type WrittenSentence = { words: string; app: string } | { words: string; vertical: string };
+
 /**
  * Actions whose sentence is written for them rather than tensed from the key, and the word that
  * joins the app's name. `subjectAccess` (D-74): a team member's download of one person's data is
  * the act every other member who can open Audit should be able to read for what it was.
+ * `setStoreSettings` (D-100): one row per write the plane signed, whatever came of it, which is
+ * why it says settings were sent and not that a store took them.
+ * `setModelBudget` (D-97): a raise a team set or ended, or the standing figure staff set or cleared. The row
+ * names the app (its `vertical`) rather than one of its installs, so the app joins the words by `vertical`.
  */
-export const WRITTEN_SENTENCES: ReadonlyMap<string, { words: string; app: string }> = new Map([
+export const WRITTEN_SENTENCES: ReadonlyMap<string, WrittenSentence> = new Map<string, WrittenSentence>([
   ['issueProjectClone', { words: 'received read access to clone the source', app: 'of' }],
   ['subjectAccess', { words: 'downloaded personal data about one person', app: 'from' }],
+  ['setStoreSettings', { words: 'sent new settings to a store', app: 'in' }],
+  ['setModelBudget', { words: 'changed the daily model budget', vertical: 'of' }],
 ]);
 
 /** An action key split into lower-case words: `bindScopeVersion` → `['bind', 'scope', 'version']`. */
@@ -135,12 +144,14 @@ const scopePermissionPhase = (e: Pick<AuditEntry, 'action'> & Partial<Pick<Audit
   SCOPE_PERMISSION_ACTIONS.has(e.action) && e.after && typeof e.after === 'object' && 'phase' in e.after
     ? String(e.after.phase) : null;
 
-export function entrySentence(e: Pick<AuditEntry, 'action' | 'scopeId'> & Partial<Pick<AuditEntry, 'after'>>, appName: (scopeId: string) => string | null): string {
-  const app = e.scopeId ? appName(e.scopeId) : null;
+export function entrySentence(e: Pick<AuditEntry, 'action' | 'scopeId'> & Partial<Pick<AuditEntry, 'after' | 'vertical'>>, appName: (scopeId: string) => string | null): string {
   const phase = scopePermissionPhase(e);
   if (e.action === 'issueProjectClone' && phase === 'intent') return 'requested read access to clone the source';
   const prefix = phase === 'intent' ? 'requested: ' : phase === 'unknown' ? 'outcome unknown: ' : phase === 'refused' ? 'refused: ' : phase === 'failed' ? 'failed: ' : '';
-  const joint = WRITTEN_SENTENCES.get(e.action)?.app ?? 'on';
+  const written = WRITTEN_SENTENCES.get(e.action);
+  if (written && 'vertical' in written) return `${prefix}${written.words}${e.vertical ? ` ${written.vertical} ${e.vertical}` : ''}`;
+  const app = e.scopeId ? appName(e.scopeId) : null;
+  const joint = written?.app ?? 'on';
   return `${prefix}${actionWords(e.action)}${app ? ` ${joint} ${app}` : ''}`;
 }
 

@@ -132,6 +132,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     to: 'tenant',
     rfc: 'D (not in the rfc: D-83, #3530), sealed as a connection’s credential is, beside the environment that holds it',
   },
+  app_model_budgets: {
+    to: 'tenant',
+    rfc: 'not in the rfc (D-97, after it)',
+    ambiguous: 'One row per app of the tenant that has a figure, read and set by the tenant’s own routes and the exit’s budget read: D.',
+  },
   store_driver_releases: { to: 'registry', rfc: 'G' },
   store_driver_approvals: { to: 'registry', rfc: 'G' },
   store_driver_revoke_walks: { to: 'registry', rfc: 'G' },
@@ -328,6 +333,9 @@ const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [
   // #3321: a model-usage line counting something other than tokens.
   ['_substrat_model_usage', 'unit TEXT'],
   ['_substrat_model_usage', 'quantity INTEGER'],
+  // #3175 and D-100: the foundation and the settings a store-driver release's approval records.
+  ['store_driver_approvals', 'foundation INTEGER'],
+  ['store_driver_approvals', 'settings TEXT'],
 ];
 /** The indexes `ensureDirectoryColumns` creates after its columns (a copy, held as the columns are). */
 const INDEXES_ADDED: readonly string[] = [

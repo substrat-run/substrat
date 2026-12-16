@@ -109,10 +109,51 @@ usage shape per request — tier selection is all-or-nothing on a request's tota
 cache reads and writes bill at their own rates when the card has them — and returns a
 USD decimal string, or `null` for a model the card does not know. Unpriced, never guessed.
 
+A model that reports no token count is priced from `unit-rate-card.generated.ts`
+(`pnpm --filter @substrat-run/model-providers update-unit-rate-card`), by exact id:
+`listCostOfUnits(model, unit, quantity)` prices the bytes a host sent at a basis the card
+states beside the rate — seconds of audio for speech-to-text (`audio-byte`), tokens of
+text for an embedding model (`text-byte`). Each basis is an estimate, reviewed with the rate.
+It prices one line on its own, half-up at 6 dp, so a line under half a millionth of a dollar
+is 0. A run of lines summed into one bill is priced with `listCostCarried(rate, quantity, carried)`
+instead, from a rate the caller already holds: each line is charged its exact cost plus what the
+run's earlier lines left, in whole millionths of a dollar rounded down, and the rest is carried
+to the next line, so the run's lines sum to what its bytes cost together. The model gate prices
+every call so, with the carry held in the budget object of its `(tenant, app)` and model, and
+`uncarriedListCost` gives back the price of a call that was priced and never made.
+
 **Margin is the caller's vocabulary.** The builder studio charges list × 1.2 for its own
 spend; the platform will charge list × (1 + its margin) for inference it provides
 ([#1054](https://github.com/substrat-run/substrat/issues/1054)). The metering module owns
 quantities and never prices. Each is a one-line wrapper over `listCostOfSteps`.
+
+## The model catalog
+
+`MODEL_CATALOG` is the reviewed list the platform offers, generated from
+`model-catalog.allowlist.json` joined to the two cards, so every entry is priced. Each
+entry says what it is for, and a model setting holds models of its own purpose (`chat` where the setting
+names none). `pricedModelCatalog()` lists chat models (`purpose: 'chat'`) with their rates. `selectableModel(id, purpose)`
+is the one rule for what a team may newly choose for a setting (an active catalog model of the setting's purpose, so a
+chat setting never takes an embedding model nor an embedding setting a chat one), and `selectableModelIds(purpose)` lists
+those ids. `listedModel(id, purpose, now)` is the rule for an app's declared default, which the control plane checks
+(D-98): a model the catalog lists for that purpose, a deprecated chat model or a replaced embedding model before the UTC
+day of its sunset included. A replaced embedding model still answers a call that names it until its sunset. An
+embedding model (`purpose: 'embeddings'`) names how it is priced (`pricedBy`: `text-byte`
+from the unit card when it reports no tokens, `tokens` from the token card when it does),
+its `dimensions` and the jurisdictions it serves, and once replaced the day it was
+`replaced`, its `sunset` and the active model that replaced it. The generator refuses a
+sunset less than 90 days after the replacement unless the row names the provider's own
+withdrawal (`providerSunset`), a `replacedBy` that is not an active embedding model, an id
+a request could not name (`EMBED_MODEL_ID_PATTERN`, `EMBED_MODEL_ID_MAX`), and
+any key a row's purpose does not take. Exactly one active embedding row is the default,
+emitted as `DEFAULT_EMBEDDING_MODEL` (`cloudflare:@cf/baai/bge-m3`, 1024 dimensions).
+
+`embeddingModel(id, now)` says which one answers a call, and at what price: the named
+model, or the default when none is named, refused as `unknown-model`, or as
+`model-sunset` (with `replacedBy`) from the UTC day of its sunset on. A row whose rate the
+card does not hold throws rather than answer unpriced, since the ledger counts an unpriced
+line as free. `servesJurisdiction(model, jurisdiction)` says whether the model serves a
+scope there, and if not, the detail the app can show.
 
 ## What is deliberately not here
 

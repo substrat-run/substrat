@@ -7,6 +7,8 @@ import {
   STORE_ENTRY_PYTHON_VERIFIER_SOURCE,
   STORE_DRIVER_PLACEHOLDER,
   STORE_FENCE_KEY,
+  STORE_MODELS_BINDING,
+  STORE_NAME_KEY,
   STORE_OBJECT_BINDING,
   STORE_OBJECT_CLASS,
   STORE_PLATFORM_KEYS_VAR,
@@ -75,6 +77,15 @@ describe('the Python entry, as shipped', () => {
     expect(STORE_ENTRY_PYTHON_SOURCE).toContain('.storeDriverHeaders(envelope)');
     const object = STORE_ENTRY_PYTHON_SOURCE.slice(STORE_ENTRY_PYTHON_SOURCE.indexOf('    async def fetch(self, request):'), STORE_ENTRY_PYTHON_SOURCE.indexOf('class Default('));
     expect(object.match(/_driver_request\(request\.url, [a-z.]+, call\.envelope\)/g)).toHaveLength(2);
+  });
+
+  it('binds the capabilities to the verified name before each driver call, and from storage on an alarm (D-99)', () => {
+    expect(STORE_ENTRY_PYTHON_SOURCE).toContain('.storeCapabilities(_raw_env(self.env), _raw_ctx(self.ctx))');
+    expect(STORE_ENTRY_PYTHON_SOURCE).toContain('StoreDriver(self.ctx, _driver_env(self.env, self._capabilities_of()))');
+    const object = STORE_ENTRY_PYTHON_SOURCE.slice(STORE_ENTRY_PYTHON_SOURCE.indexOf('    async def fetch(self, request):'), STORE_ENTRY_PYTHON_SOURCE.indexOf('class Default('));
+    // Each driver call is the line after its bind, inside the fence.
+    expect(object.match(/capabilities\.bind\(call\.envelope\.name\)\n\s+return await self\._driver_object\(\)\.fetch/g)).toHaveLength(2);
+    expect(object).toMatch(/self\._capabilities_of\(\)\.bindStored\(\)\n\s+driver = self\._driver_object\(\)/);
   });
 
   it('carries no switch that addresses an object other than the signed one', () => {
@@ -190,5 +201,122 @@ describe('the verifier the Python entry imports', async () => {
     const unconfigured = { ok: false, status: 503, message: 'this store script is not configured' };
     expect(await verifier.storeCallVerdict(headers(), vector.body!, { ...env, [STORE_SCRIPT_VAR]: '' })).toEqual(unconfigured);
     expect(await verifier.storeCallVerdict(headers(), vector.body!, { ...env, [STORE_PLATFORM_KEYS_VAR]: vector.publicKey })).toEqual(unconfigured);
+  });
+});
+
+describe('the capabilities the Python entry imports, as shipped (D-99)', () => {
+  type Answer = { ok: boolean; status?: number; code?: string; detail?: string };
+  const shipped = verifier as unknown as {
+    storeCapabilities(
+      env: Record<string, unknown>,
+      ctx: { id: { equals(other: unknown): boolean }; storage: { kv: MapKv } },
+    ): { driverEnv: { EMBED?: { embed(texts: unknown, model?: unknown): Promise<Answer> } }; bind(name: string): boolean; bindStored(): boolean };
+  };
+  const NAME = '01JTESTATTACHTENANT000000A/acme/crm/01J00000000000000000000S01/GRAPH';
+  const world = (gate?: { embed(claim: unknown, request: unknown): Promise<Answer> }, own = NAME) => {
+    const kv = new MapKv();
+    const env = { [STORE_OBJECT_BINDING]: { idFromName: (name: string) => `id:${name}` }, ...(gate ? { [STORE_MODELS_BINDING]: gate } : {}) };
+    return { kv, capabilities: shipped.storeCapabilities(env, { id: { equals: (other) => other === `id:${own}` }, storage: { kv } }) };
+  };
+  /** A gate that counts its calls and answers each. */
+  const counting = () => {
+    const sent: unknown[] = [];
+    return { sent, gate: { embed: async (_claim: unknown, request: unknown) => (sent.push(request), { ok: true }) } };
+  };
+
+  it('without the binding, hands the driver nothing and keeps no name', () => {
+    const { kv, capabilities } = world();
+    expect(capabilities.driverEnv).toEqual({});
+    capabilities.bind(NAME);
+    expect(kv.map.size).toBe(0);
+  });
+
+  it("claims the scope of the name it was bound to, an app's owner segment included, and copies the texts it is handed", async () => {
+    const sent: unknown[] = [];
+    const { kv, capabilities } = world({ embed: async (claim, request) => (sent.push(claim, request), { ok: true }) });
+    expect(capabilities.bind(NAME)).toBe(true);
+    expect(kv.map.get(STORE_NAME_KEY)).toBe(NAME);
+    // A Python list arrives as an iterable proxy, not an Array.
+    await capabilities.driverEnv.EMBED!.embed(new Set(['alpha', 'beta']));
+    expect(sent).toEqual([
+      { tenantId: '01JTESTATTACHTENANT000000A', scopeId: '01J00000000000000000000S01', app: 'acme/crm' },
+      { texts: ['alpha', 'beta'], model: null },
+    ]);
+  });
+
+  it('answers a gate it cannot reach as unavailable, never by throwing', async () => {
+    const { capabilities } = world({ embed: () => Promise.reject(new Error('the exit is down')) });
+    capabilities.bind(NAME);
+    expect(await capabilities.driverEnv.EMBED!.embed(['alpha'])).toMatchObject({ ok: false, status: 503, code: 'unavailable' });
+  });
+
+  it("refuses a call outside the request's limits as the driver's, before it copies or sends anything, and never throws", async () => {
+    const { sent, gate } = counting();
+    const { capabilities } = world(gate);
+    capabilities.bind(NAME);
+    const embed = capabilities.driverEnv.EMBED!.embed;
+    let read = 0;
+    const endless = { *[Symbol.iterator]() { for (;;) yield (read++, 'alpha'); } };
+    const refused: [string, unknown, unknown?][] = [
+      ['a string, not a list', 'alpha'],
+      ['no texts', []],
+      ['101 texts', Array.from({ length: 101 }, () => 'alpha')],
+      ['an endless iterable', endless],
+      ['a list that claims 2^32 texts', { length: 2 ** 32 }],
+      ['a list whose iterator throws, as a destroyed proxy does', { [Symbol.iterator]() { throw new Error('destroyed'); } }],
+      ['a text that is not a string', [new Uint8Array([1])]],
+      ['an empty text', ['']],
+      ['a text over 32 KiB of UTF-8', ['é'.repeat(16 * 1024 + 1)]],
+      ['a model that is not a string', ['alpha'], { id: 'cloudflare:@cf/baai/bge-m3' }],
+      ['a model that is not a catalog id', ['alpha'], 'bge-m3'],
+      ['a model id over 200 characters', ['alpha'], `cloudflare:${'m'.repeat(200)}`],
+    ];
+    for (const [what, texts, model] of refused) {
+      expect(await embed(texts, model), what).toMatchObject({ ok: false, status: 400, code: 'bad-request', detail: expect.any(String) });
+    }
+    expect(read).toBe(101);
+    expect(sent).toEqual([]);
+    await embed(Array.from({ length: 100 }, () => 'é'.repeat(16 * 1024)), 'cloudflare:@cf/baai/bge-m3');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('answers a call the runtime cannot send as bad-request, not as a gate to try again', async () => {
+    const { capabilities } = world({ embed: () => Promise.reject(Object.assign(new Error('could not be cloned'), { name: 'DataCloneError' })) });
+    capabilities.bind(NAME);
+    expect(await capabilities.driverEnv.EMBED!.embed(['alpha'])).toMatchObject({ ok: false, status: 400, code: 'bad-request' });
+  });
+
+  it('answers every refusal as a fresh object, so one object annotating its answer changes no other', async () => {
+    const first = world(counting().gate).capabilities;
+    const second = world(counting().gate).capabilities;
+    const answer = await first.driverEnv.EMBED!.embed(['alpha']);
+    expect(answer).toMatchObject({ ok: false, status: 503, code: 'not-offered' });
+    Object.assign(answer, { ok: true, detail: 'annotated' });
+    expect(await second.driverEnv.EMBED!.embed(['alpha'])).toMatchObject({ ok: false, status: 503, code: 'not-offered' });
+    expect(await first.driverEnv.EMBED!.embed(['alpha'])).toMatchObject({ ok: false, code: 'not-offered' });
+  });
+
+  it('writes the name back on the next call after a wipe cleared it, so an alarm after an eviction still binds', () => {
+    const { kv, capabilities } = world(counting().gate);
+    capabilities.bind(NAME);
+    kv.map.clear();
+    expect(capabilities.bind(NAME)).toBe(true);
+    expect(kv.map.get(STORE_NAME_KEY)).toBe(NAME);
+    const evicted = world(counting().gate);
+    evicted.kv.map.set(STORE_NAME_KEY, NAME);
+    expect(evicted.capabilities.bindStored()).toBe(true);
+  });
+
+  it('binds nothing to a name that makes no claim, even one the object owns, and keeps no name', async () => {
+    for (const own of ['01JTESTATTACHTENANT000000A/docs/GRAPH', '/docs/01J00000000000000000000S01/GRAPH', '01JTESTATTACHTENANT000000A//01J00000000000000000000S01/GRAPH']) {
+      const { sent, gate } = counting();
+      const { kv, capabilities } = world(gate, own);
+      expect(capabilities.bind(own), own).toBe(false);
+      expect(kv.map.size, own).toBe(0);
+      kv.map.set(STORE_NAME_KEY, own);
+      expect(capabilities.bindStored(), own).toBe(false);
+      expect(await capabilities.driverEnv.EMBED!.embed(['alpha']), own).toMatchObject({ code: 'not-offered' });
+      expect(sent).toEqual([]);
+    }
   });
 });

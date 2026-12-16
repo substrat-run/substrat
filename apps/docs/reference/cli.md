@@ -1246,6 +1246,13 @@ records `--foundation`; a driver without a foundation leaves it out. A rollout, 
 that would move a script to a release with a lower schema or foundation than the one it runs is
 refused. So is a release whose canary reports a foundation other than the approved one.
 
+A release that implements the two settings operations records the namespaces it takes with one
+`--settings <namespace>` each, or `--no-settings-namespaces` when it takes none (D-100). A release
+that implements neither leaves both out, and the platform never sends it either operation. The
+fact is fixed with the others, so the release's canary is held to it: its selfcheck must name
+exactly those namespaces, and its `substrat_canary.json` gives a document for each. `status` and
+the approval's answer print the fact: the namespaces, `no namespace`, or `none`.
+
 ### `scope pull`
 
 ```bash

@@ -21,8 +21,8 @@ import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { pricedModelCatalog } from '@substrat-run/model-providers';
-import { refuseUnlistedModels } from './model-setting.js';
+import { MODEL_CATALOG, pricedModelCatalog } from '@substrat-run/model-providers';
+import { modelPurposesOf, modelSettingKeysOf, refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
@@ -112,6 +112,7 @@ import { b64urlToBytes } from './b64.js';
 import { cachedTelemetry, telemetryKey, type TelemetryStore } from './telemetry-cache.js';
 import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMemberships, rememberNode, resolveAccountNode, resolveAccountView, resolveMemoFor, type PublishedTeams } from './account.js';
 import { TeamLimitRefused, teamLimitRefusal } from './team-limit.js';
+import { relayedStoreSettingsFailure, StoreSettingsRefused } from './store-settings.js';
 import { signClaim, verifyClaim, INVITE_TOKEN_PURPOSE, GITHUB_STATE_PURPOSE, CONNECT_LINK_PURPOSE } from './signed-token.js';
 import {
   resolveConnectRound,
@@ -3072,6 +3073,36 @@ async function subjectAccessIn(ctx: TeamContext, appScopeId: string, subjectId: 
     .subjectAccess(scopeId.parse(appRow.app_scope_id), subjectId, body);
 }
 
+/**
+ * One call of one store's settings (D-100): the owner/admin key first (D-74's door), then the plane,
+ * which checks the place, signs the call and records a write under the signed-in member's name. A
+ * 4xx refusal of the plane's is kept whole, so the page can show the driver's own sentence and tell a
+ * conflict from a refused document.
+ */
+async function storeSettingsIn<T>(ctx: TeamContext, appScopeId: string, call: (cp: TenantNarrowedControlPlane, app: ScopeId) => Promise<T>): Promise<T> {
+  const { c, node } = ctx;
+  const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
+  await dash.invoke('dashboard/authorize-store-settings', {});
+  try {
+    return await call(controlPlaneFor(c.env, node.tenantId, node.principal), scopeId.parse(appRow.app_scope_id));
+  } catch (e) {
+    throw relayedStoreSettingsFailure(e);
+  }
+}
+
+/**
+ * One call of an app's daily model budget (D-97): the owner/admin key first (D-74's door), then the
+ * plane, which holds the figure per (team, app), refuses a raise ending more than seven days ahead
+ * with a sentence, and records each raise and each early end under the signed-in member's name. The
+ * app is the vertical the install runs, since the budget is the app's across its installs (D-83, D-86).
+ */
+async function modelBudgetCall<T>(ctx: TeamContext, appScopeId: string, call: (cp: TenantNarrowedControlPlane, app: string) => Promise<T>): Promise<T> {
+  const { c, node } = ctx;
+  const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
+  await dash.invoke('dashboard/authorize-model-budget', {});
+  return call(controlPlaneFor(c.env, node.tenantId, node.principal), appRow.vertical_slug);
+}
+
 /** The helper checks restore permission before its safety copy and data replacement. */
 async function restoreInstalledAppIn(ctx: TeamContext, appScopeId: string, tables: ScopeDumpTable[], stores: ScopeStoreDump[], sourceScopeId: unknown) {
   const { c, host, node } = ctx;
@@ -3118,10 +3149,19 @@ async function getAppEnvIn(ctx: TeamContext, appScopeId: string) {
 
 /** The priced model catalog as the Environment tab and the install form's picker read it (#1054). */
 function modelCatalogOptions() {
-  return pricedModelCatalog().map(({ id, label, status, servedBy, rate }) => ({
-    id, label, status, servedBy,
+  const chat = pricedModelCatalog().map(({ id, label, status, servedBy, purpose, rate }) => ({
+    id, label, status, servedBy, purpose,
+    dimensions: null, sunset: null,
     tiers: [...rate.tiers],
   }));
+  const embeddings = MODEL_CATALOG.flatMap((entry) => entry.purpose === 'embeddings'
+    ? [{
+      id: entry.id, label: entry.label, status: entry.status, servedBy: entry.servedBy, purpose: entry.purpose,
+      dimensions: entry.dimensions, sunset: entry.status === 'replaced' ? entry.sunset : null,
+      tiers: [],
+    }]
+    : []);
+  return [...chat, ...embeddings];
 }
 
 function validateModelEntries(
@@ -3129,8 +3169,7 @@ function validateModelEntries(
   entries: readonly { key: string; value: string; secret?: boolean }[],
   stored: readonly { key: string; value: string | null }[] = [],
 ): void {
-  const modelKeys = new Set(spec.filter((s) => s.kind === 'model').map((s) => s.key));
-  refuseUnlistedModels(entries, modelKeys, (key) => stored.find((v) => v.key === key)?.value);
+  refuseUnlistedModels(entries, modelPurposesOf(spec), (key) => stored.find((v) => v.key === key)?.value);
 }
 
 async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<{ key: string; value: string; secret?: boolean }>) {
@@ -3139,8 +3178,8 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
   if (entries.length === 0) return { saved: 0, delivered: false };
   const { spec, values } = await getAppEnvIn(ctx, appScopeId);
   validateModelEntries(spec, entries, values);
-  const modelKeys = spec.filter((s) => s.kind === 'model').map((s) => s.key);
-  const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', { appScopeId: appRow.app_scope_id, entries, modelKeys });
+  const { modelKeys, embeddingKeys } = modelSettingKeysOf(spec);
+  const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', { appScopeId: appRow.app_scope_id, entries, modelKeys, embeddingKeys });
   // DELIVER to the running app scope (vertical-auth-detach.md §2.2), not just author:
   // the control plane routes the entries to the deployment holding the scope's DO. This
   // is a LIVE delivery, not a next-deploy binding — env-spec `default:` values ride as
@@ -4740,7 +4779,7 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     tenantName: team?.name ?? 'Workspace',
     ...(appAuth ? { appAuth, teamIssuers: installIssuers } : {}),
     ...(appConfig.length > 0 ? { appConfig } : {}),
-    modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
+    ...modelSettingKeysOf(envSpec),
     ownerEmail: await installerAddress(c),
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),
@@ -4838,7 +4877,7 @@ async function retryAppIn(
     // The TEAM's name, never the login's (same as create).
     tenantName: team?.name ?? 'Workspace',
     // The fresh scope remembers the vertical's model keys as an install's does (#1054).
-    modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
+    ...modelSettingKeysOf(envSpec),
     ownerEmail: await installerAddress(c),
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),
@@ -6871,6 +6910,15 @@ const routeHandlers = {
   'dashboard/subject-access': async (ctx, { scopeId: app, subjectId, reference, requesterVerified }) =>
     subjectAccessIn(ctx, app, subjectId, { reference, requesterVerified }),
   'dashboard/restore-installed-app': async (ctx, { scopeId: app, tables, stores, sourceScopeId }) => restoreInstalledAppIn(ctx, app, tables, stores, sourceScopeId),
+  'dashboard/list-app-store-settings': async (ctx, { scopeId: app, binding }) =>
+    storeSettingsIn(ctx, app, (cp, scope) => cp.listStoreSettings(scope, binding)),
+  'dashboard/read-app-store-settings': async (ctx, { scopeId: app, binding, namespace }) =>
+    storeSettingsIn(ctx, app, (cp, scope) => cp.readStoreSettings(scope, binding, namespace)),
+  'dashboard/write-app-store-settings': async (ctx, { scopeId: app, binding, namespace, document, ifRevision }) =>
+    storeSettingsIn(ctx, app, (cp, scope) => cp.writeStoreSettings(scope, binding, namespace, { document, ifRevision })),
+  'dashboard/read-app-model-budget': async (ctx, { scopeId: app }) => modelBudgetCall(ctx, app, (cp, vertical) => cp.modelBudget(vertical)),
+  'dashboard/raise-app-model-budget': async (ctx, { scopeId: app, bytesPerDay, until }) =>
+    modelBudgetCall(ctx, app, (cp, vertical) => cp.raiseModelBudget(vertical, bytesPerDay === null || until === undefined ? { bytesPerDay: null } : { bytesPerDay, until })),
   'dashboard/app-peers': async (ctx, { scopeId: app }) => appPeersIn(ctx, app),
   'dashboard/switch-app-peer': async (ctx, { scopeId: app, vertical, to, reason }) => switchAppPeerIn(ctx, app, { vertical, to, reason }),
   'dashboard/set-app-peer-binding': async (ctx, { scopeId: app, vertical, targetScopeId }) => setAppPeerBindingIn(ctx, app, vertical, targetScopeId),
@@ -7529,6 +7577,8 @@ app.onError((err, c) => {
   if (err instanceof ExportBreakRefused) {
     return problem(c, 409, m, { exportBreaks: { affected: err.breaks } });
   }
+  // D-100: a store's settings refusal keeps the driver's sentence, its store code and a conflict's revision.
+  if (err instanceof StoreSettingsRefused) return problem(c, err.status, m, err.extensions);
   // D-88 (#3186): a new team refused for want of a card names the same reason the plane's change gate does.
   if (err instanceof TeamLimitRefused) return problem(c, 403, m, { reason: err.reason });
   // A ControlPlaneError carries the plane's OWN status. Honor it rather than letting the

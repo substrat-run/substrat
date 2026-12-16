@@ -1,4 +1,5 @@
 import {
+  checkSettingsDocument,
   classifyPythonStoreModule,
   SCOPE_STORE_CANARY,
   STORE_CANARY_FIXTURE_FILE,
@@ -6,8 +7,10 @@ import {
   STORE_DRIVERS,
   scopeStoreCanaryScriptName,
   storeDriverBasisAdmits,
+  storeDriverHoldsCapability,
   storeDriverReleaseDigest,
   storeCanaryFixture,
+  storeDriverServesVertical,
   type ScopeStoreNeed,
   type StoreCanaryFixture,
   type StoreDriverRegistration,
@@ -16,7 +19,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { StoreDriverApprovalRecord } from '@substrat-run/kernel';
 import { scopeStoreUploadPlan } from './deploy.js';
 import { STORE_OBJECT_CLASS, STORE_RESERVED_BINDING_PREFIX } from './store-entry.generated.js';
-import { withPythonStoreEntry, type PythonStoreDriverRelease, type PythonStoreScript } from './store-entry.js';
+import { withPythonStoreEntry, type PythonStoreDriverRelease, type PythonStoreScript, type StoreEntryOptions } from './store-entry.js';
 
 /**
  * The binding that records which release a store script runs: the release bundle's
@@ -67,9 +70,9 @@ export function liveApprovalOf(approvals: StoreDriverApprovals, sha256: string):
 
 /**
  * A release's canary fixture (#2814), parsed: a store dump (`{ tables }`) that holds rows, at most
- * `STORE_CANARY_FIXTURE_MAX_ROWS` of them. A release that
- * ships none, or one that is not that, is refused (422): by the canary ensurer before it uploads
- * anything, and by the canary before it calls anything.
+ * `STORE_CANARY_FIXTURE_MAX_ROWS` of them, and the settings documents it gives (D-100), each one the
+ * platform would send. A release that ships none, or one that is not that, is refused (422): by the
+ * canary ensurer before it uploads anything, and by the canary before it calls anything.
  */
 export function canaryFixtureOf(bytes: Uint8Array | undefined): StoreCanaryFixture {
   const where = `driver_<package>/${STORE_CANARY_FIXTURE_FILE}`;
@@ -81,11 +84,15 @@ export function canaryFixtureOf(bytes: Uint8Array | undefined): StoreCanaryFixtu
     json = undefined;
   }
   const parsed = storeCanaryFixture.safeParse(json);
-  if (!parsed.success) throw new ControlPlaneError(422, `canary refused: ${where} is not a store dump ({ tables })`);
+  if (!parsed.success) throw new ControlPlaneError(422, `canary refused: ${where} is not a store dump ({ tables }, and settings documents by namespace)`);
   const rows = parsed.data.tables.reduce((n, t) => n + t.rows.length, 0);
   if (rows === 0) throw new ControlPlaneError(422, `canary refused: ${where} holds no rows`);
   if (rows > STORE_CANARY_FIXTURE_MAX_ROWS) {
     throw new ControlPlaneError(422, `canary refused: ${where} holds more than ${STORE_CANARY_FIXTURE_MAX_ROWS} rows`);
+  }
+  for (const [namespace, document] of Object.entries(parsed.data.settings ?? {})) {
+    const checked = checkSettingsDocument(document);
+    if (!checked.ok) throw new ControlPlaneError(422, `canary refused: ${where} gives namespace '${namespace}' a settings document the platform would not send: ${checked.reason}`);
   }
   return parsed.data;
 }
@@ -141,6 +148,12 @@ export interface ScopeStoreEnsurerOptions {
   platformPublicKeys: readonly string[];
   drivers?: readonly StoreDriverRegistration[];
   /**
+   * D-99: the model gate's service, when the control plane names one (`MODEL_GATE_SERVICE`). A script
+   * whose driver's registration declares `embeddings` and serves the script's app is built with the
+   * gate's binding, and its driver finds `EMBED`. Absent, no script carries it.
+   */
+  models?: { readonly service: string };
+  /**
    * A release's bytes. With `sha256`, that release: the one the script runs, or the one a
    * rollout moves it to. Without it, the driver's current good release (#2300). Undefined when
    * there is none.
@@ -156,20 +169,58 @@ export interface ScopeStoreEnsurerOptions {
 
 /**
  * What the platform builds every store script from, as one digest (#2309): the entry, its
- * verifier, the compatibility date and flags, and both key lists. It is the build digest of one
- * fixed probe release, so it changes exactly when the platform's half of every script's build
- * changes (a key added, dropped or revoked, an entry or verifier fix) and never when a driver's
- * release does. The fleet rebuild converges every script on it.
+ * verifier, the compatibility date and flags, both key lists, and, while the control plane names
+ * the model gate (D-99), its binding and what decides which scripts carry it: each driver whose
+ * registration declares a capability, with its capabilities and the apps it serves. It is the build
+ * digest of one fixed probe release, so it changes when the platform's half of every script's build
+ * changes (a key added, dropped or revoked, an entry or verifier fix, the gate switched on or off, a
+ * capability declared or dropped, an app a capable driver serves added or dropped) and never when a
+ * driver's release does, nor when a driver that declares no capability is added or the
+ * registrations are reordered. It may move for a change that leaves a given script's build as it
+ * was; the rebuild then uploads nothing for that script. The fleet rebuild converges every script
+ * on it.
  */
 export async function storePlatformFingerprint(
-  keys: Pick<ScopeStoreEnsurerOptions, 'callerPublicKeys' | 'platformPublicKeys'>,
+  opts: Pick<ScopeStoreEnsurerOptions, 'callerPublicKeys' | 'platformPublicKeys' | 'models' | 'drivers'>,
 ): Promise<string> {
   const probe = 'driver_substrat_probe/probe.py';
   const built = withPythonStoreEntry(
     { entry: probe, modules: [{ name: probe, content: new Uint8Array() }] },
-    { className: 'Probe', script: 'substrat-store-probe', callerPublicKeys: keys.callerPublicKeys, platformPublicKeys: keys.platformPublicKeys },
+    {
+      className: 'Probe',
+      script: 'substrat-store-probe',
+      callerPublicKeys: opts.callerPublicKeys,
+      platformPublicKeys: opts.platformPublicKeys,
+      ...(opts.models ? { models: { service: opts.models.service, app: 'probe', driver: 'probe' } } : {}),
+    },
   );
-  return buildDigest(built);
+  if (!opts.models) return buildDigest(built);
+  // Which scripts carry the gate's binding follows what `modelsFor` reads of each registration: the
+  // capabilities it declares and the apps it serves (null: every app).
+  const holders = (opts.drivers ?? STORE_DRIVERS)
+    .filter(({ capabilities }) => (capabilities?.length ?? 0) > 0)
+    .map(({ driver, capabilities, verticals }) => ({
+      driver,
+      capabilities: [...capabilities!].sort(),
+      verticals: verticals === undefined ? null : [...verticals].sort(),
+    }))
+    .sort((a, b) => (a.driver < b.driver ? -1 : a.driver > b.driver ? 1 : 0));
+  return buildDigest({ ...built, modules: [...built.modules, { name: 'capabilities', content: new TextEncoder().encode(JSON.stringify(holders)), contentType: 'application/json' }] });
+}
+
+/**
+ * The model gate's binding for a script (D-99): only where the control plane names the gate, the
+ * driver's registration declares `embeddings`, and the registration serves the script's app. Never
+ * the canary's, whose objects belong to no app on record.
+ */
+function modelsFor(
+  opts: Pick<ScopeStoreEnsurerOptions, 'models'>,
+  registration: StoreDriverRegistration,
+  script: { readonly driver: string; readonly vertical: string },
+): Pick<StoreEntryOptions, 'models'> {
+  if (!opts.models || script.vertical === SCOPE_STORE_CANARY) return {};
+  if (!storeDriverHoldsCapability(registration, 'embeddings') || !storeDriverServesVertical(registration, script.vertical)) return {};
+  return { models: { service: opts.models.service, app: script.vertical, driver: script.driver } };
 }
 
 /** Everything the upload sends, as one digest, so a script built from anything else differs. */
@@ -330,6 +381,7 @@ function scriptEnsurer(opts: ScopeStoreEnsurerOptions) {
         script: script.scriptName,
         callerPublicKeys: opts.callerPublicKeys,
         platformPublicKeys: opts.platformPublicKeys,
+        ...modelsFor(opts, opts.approvals.registration, script),
       });
     } catch (e) {
       throw new ControlPlaneError(422, e instanceof Error ? e.message : String(e));

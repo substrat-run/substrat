@@ -28,9 +28,22 @@ and what the driver's Request is built over, so this module makes no Python stri
 driver reads it as text only if it asks for text. The body used to be read twice and copied to Python
 each time, which failed with exceededMemory from about 6 MB.
 The driver is constructed once per object instance with the object's ctx and an env with none of
-the entry's SUBSTRAT_STORE* bindings. The upload sets disallow_importable_env and
-disable_ctx_exports, and both apply to a Python script: `from workers import env` then reads an
-empty env, and ctx.exports is absent.
+the entry's SUBSTRAT_STORE* bindings, and with the capabilities its registration declares and the
+upload switched on (store-entry/capabilities.ts, D-99), built by the verifier module, so both entries
+run one implementation. A capability is bound to the name check 5 verified, on every call the fence
+admits to the driver, and from the stored name on an alarm. A driver calls it as a JavaScript object,
+for example `await self.env.EMBED.embed(to_js(texts), model)`, never inside a storage transaction
+(K-62). The answer is a JavaScript object, read by attribute. Answered, `ok` is true and it holds
+`model` (the catalog id that ran), `dimensions`, `vectors` (one Float32Array of every vector in
+turn, which the driver copies out as bytes once) and `usage`. Refused, `ok` is false and it holds
+`status`, `code` and `detail`, and `retryAfter` past the daily budget or `replacedBy` past a
+replaced model's sunset. A property the answer lacks raises on a JsProxy, so a driver reads those two
+with `getattr(answer, "retryAfter", None)`. A call the driver must fix (texts that are not a list of
+1 to 100 non-empty strings of at most 32 KiB of UTF-8, a model that is not a catalog id) answers
+`400 bad-request` before anything leaves the object; `503 unavailable` is a gate that could not be
+reached, and may be tried again. The upload sets
+disallow_importable_env and disable_ctx_exports, and both apply to a Python script: `from workers
+import env` then reads an empty env, and ctx.exports is absent.
 
 What this is not: a boundary against a hostile driver, and it is weaker here than in JavaScript.
 Python has no private fields. The driver's module is imported by this one, before this module's
@@ -68,15 +81,20 @@ def _raw_env(env):
     return _unwrapped(env, "_env")
 
 
+def _raw_ctx(ctx):
+    """The object's JavaScript ctx."""
+    return _unwrapped(ctx, "_ctx")
+
+
 def _raw_storage(ctx):
     """The object's JavaScript storage."""
-    return _unwrapped(ctx, "_ctx").storage
+    return _raw_ctx(ctx).storage
 
 
-def _driver_env(env):
-    """The env the driver is constructed with: everything but the entry's own bindings."""
+def _driver_env(env, capabilities):
+    """The env the driver is constructed with: everything but the entry's own bindings, and the capabilities."""
     entries = [entry for entry in Object.entries(_raw_env(env)) if not str(entry[0]).startswith(RESERVED_BINDING_PREFIX)]
-    return Object.fromEntries(entries)
+    return Object.assign(Object.fromEntries(entries), capabilities.driverEnv)
 
 
 def _refusal(verified):
@@ -110,12 +128,24 @@ class SubstratStoreObject(DurableObject):
         super().__init__(ctx, env)
         self._driver = None
         self._fence = None
+        self._capabilities = None
 
     def _driver_object(self):
         """Constructed once per object instance, on first use, so the driver keeps its in-memory state."""
         if self._driver is None:
-            self._driver = StoreDriver(self.ctx, _driver_env(self.env))
+            self._driver = StoreDriver(self.ctx, _driver_env(self.env, self._capabilities_of()))
         return self._driver
+
+    def _capabilities_of(self):
+        """One set of capabilities per object instance. The verifier module holds them.
+
+        Handed the JavaScript env and ctx, not the SDK's wrappers: the capabilities read the object's
+        id and storage after this function has returned, as the fence does (see _fence_of).
+        """
+        if self._capabilities is None:
+            verifier = import_from_javascript(VERIFIER_MODULE)
+            self._capabilities = verifier.storeCapabilities(_raw_env(self.env), _raw_ctx(self.ctx))
+        return self._capabilities
 
     def _fence_of(self):
         """One fence per object instance, as in the JavaScript entry. The verifier module holds it.
@@ -141,12 +171,14 @@ class SubstratStoreObject(DurableObject):
         if not verifier.spendStoreNonce(_raw_storage(self.ctx), call.envelope, int(Date.now() // 1000)):
             return _refusal(verifier.spentNonce)
         fence = self._fence_of()
+        capabilities = self._capabilities_of()
         if call.envelope.op == FENCE_OPERATION:
             closed = await fence.close()
             if not closed.ok:
                 return _refusal(closed)
             body = verifier.storeFenceWipeBody(call.body)
             try:
+                capabilities.bind(call.envelope.name)
                 return await self._driver_object().fetch(_driver_request(request.url, body, call.envelope))
             finally:
                 await fence.reassert()
@@ -154,6 +186,7 @@ class SubstratStoreObject(DurableObject):
         if not admitted.ok:
             return _refusal(admitted)
         try:
+            capabilities.bind(call.envelope.name)
             return await self._driver_object().fetch(_driver_request(request.url, call.body, call.envelope))
         finally:
             await fence.leave()
@@ -164,6 +197,7 @@ class SubstratStoreObject(DurableObject):
         if not await fence.admitAlarm():
             return
         try:
+            self._capabilities_of().bindStored()
             driver = self._driver_object()
             if hasattr(driver, "alarm"):
                 await driver.alarm(alarm_info)

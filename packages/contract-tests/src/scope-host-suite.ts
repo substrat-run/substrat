@@ -2067,6 +2067,99 @@ export function scopeHostContractSuite(
       expect(provisioned?.onBehalfOf).toEqual({ principal: person, tenantId: t });
     });
 
+    it('records a settings write as one admin row naming who it was made for, and refuses a row holding more (D-100)', async () => {
+      const t = tenantId.parse(ulid());
+      const sc = scopeId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: 'store-settings-audit', name: 'Store settings audit' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: sc });
+      const person = principalId.parse(ulid());
+      const impersonator = platformActorId.parse(ulid());
+      const revision = (c: string) => c.repeat(64);
+      const written = { binding: 'GRAPH', namespace: 'index', ifRevision: null, outcome: 'written', revisionAfter: revision('a'), documentBytes: 12 } as const;
+      const conflict = { binding: 'GRAPH', namespace: 'index', ifRevision: revision('b'), outcome: 'conflict', revisionAfter: revision('a'), documentBytes: 12 } as const;
+      const unanswered = { binding: 'GRAPH', namespace: 'index', ifRevision: revision('a'), outcome: 'unanswered', documentBytes: null } as const;
+      await host.attributed!({ principal: person, tenantId: t }).admin.recordStoreSettingsWrite(staff, t, sc, written);
+      await host.attributed!({ principal: person, tenantId: t, impersonation: { session: 'imp-d100', by: impersonator } as never })
+        .admin.recordStoreSettingsWrite(staff, t, sc, conflict);
+      await host.admin.recordStoreSettingsWrite(impersonator, t, sc, unanswered);
+      const rows = (await host.admin.auditLog(staff, { tenantId: t, action: 'setStoreSettings' })).sort((a, b) => (a.id < b.id ? -1 : 1));
+      expect(rows.map((r) => [r.actor, r.scopeId, r.after, r.onBehalfOf ?? null])).toEqual([
+        [staff, sc, written, { principal: person, tenantId: t }],
+        [staff, sc, conflict, { principal: person, tenantId: t, impersonation: { session: 'imp-d100', by: impersonator } }],
+        [impersonator, sc, unanswered, null],
+      ]);
+      // The document never rides: a row that carries it, or any field the record does not name, is refused unwritten.
+      for (const extra of [{ document: '{"marker":"never-kept"}' }, { status: 'building' }]) {
+        await expect(host.admin.recordStoreSettingsWrite(staff, t, sc, { ...written, ...extra } as never)).rejects.toThrow();
+      }
+      await expect(host.admin.recordStoreSettingsWrite(staff, t, sc, { ...written, outcome: 'stored' } as never)).rejects.toThrow();
+      // A scope of another tenant is not this tenant's to write a row for.
+      await expect(host.admin.recordStoreSettingsWrite(staff, t1, sc, written)).rejects.toThrow();
+      const after = await host.admin.auditLog(staff, { tenantId: t, action: 'setStoreSettings' });
+      expect(after).toHaveLength(3);
+      expect(JSON.stringify(after)).not.toContain('never-kept');
+    });
+
+    it('sets a model budget with one admin row per change, naming who it was made for, and reads it back (D-97)', async () => {
+      const t = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: 'model-budget-audit', name: 'Model budget audit' });
+      const person = principalId.parse(ulid());
+      const until = new Date(Date.now() + 86_400_000).toISOString();
+      const none = { bytesPerDay: null, standing: null, raise: null };
+      expect(await host.admin.modelBudget(staff, t, 'todo')).toEqual(none);
+      // A raise by a member, through the view that names them; the same raise again changes nothing.
+      const member = host.attributed!({ principal: person, tenantId: t }).admin;
+      const raised = { bytesPerDay: 8_000, standing: null, raise: { bytesPerDay: 8_000, until } };
+      expect(await member.setModelBudget(staff, t, 'todo', { bytesPerDay: 8_000, until })).toEqual({ before: none, after: raised, changed: true });
+      expect((await member.setModelBudget(staff, t, 'todo', { bytesPerDay: 8_000, until })).changed).toBe(false);
+      // Staff's standing figure stands beside the raise, which stays in force until its end.
+      const both = { ...raised, standing: 2_000 };
+      expect((await host.admin.setModelBudget(staff, t, 'todo', { bytesPerDay: 2_000, until: null })).after).toEqual(both);
+      expect(await host.admin.modelBudget(staff, t, 'todo')).toEqual(both);
+      expect(await host.admin.modelBudget(staff, t, 'meridian')).toEqual(none);
+      const rows = (await host.admin.auditLog(staff, { tenantId: t, action: 'setModelBudget' })).sort((a, b) => (a.id < b.id ? -1 : 1));
+      expect(rows.map((r) => [r.actor, r.vertical, r.before, r.after, r.onBehalfOf ?? null])).toEqual([
+        [staff, 'todo', none, raised, { principal: person, tenantId: t }],
+        [staff, 'todo', raised, both, null],
+      ]);
+      // A raise already ended, a figure that is no whole positive number, and an unknown tenant are refused unwritten.
+      await expect(host.admin.setModelBudget(staff, t, 'todo', { bytesPerDay: 9_000, until: '2020-01-01T00:00:00.000Z' })).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setModelBudget(staff, t, 'todo', { bytesPerDay: 0, until })).rejects.toMatchObject({ code: 'validation_failed' });
+      await expect(host.admin.setModelBudget(staff, tenantId.parse(ulid()), 'todo', { bytesPerDay: 9_000, until })).rejects.toMatchObject({ code: 'not_found' });
+      expect(await host.admin.auditLog(staff, { tenantId: t, action: 'setModelBudget' })).toHaveLength(2);
+      // Each read is on the access log (K-24), naming the app it read and whether a figure was set.
+      const reads = await host.admin.accessLog(staff, { tenantId: t, method: 'modelBudget' });
+      expect(reads.map((r) => r.resultCount).sort()).toEqual([0, 0, 1]);
+    });
+
+    it('ends a raise and clears the standing figure, one admin row each with the impersonation stamp, and none when nothing is set (D-97)', async () => {
+      const t = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: 'model-budget-clear', name: 'Model budget clear' });
+      const impersonator = platformActorId.parse(ulid());
+      const onBehalfOf = { principal: principalId.parse(ulid()), tenantId: t, impersonation: { session: 'imp-d97', by: impersonator } };
+      const impersonated = host.attributed!(onBehalfOf as never).admin;
+      const until = new Date(Date.now() + 86_400_000).toISOString();
+      const none = { bytesPerDay: null, standing: null, raise: null };
+      const standing = { bytesPerDay: 2_000, standing: 2_000, raise: null };
+      const raised = { bytesPerDay: 8_000, standing: 2_000, raise: { bytesPerDay: 8_000, until } };
+      await host.admin.setModelBudget(staff, t, 'todo', { bytesPerDay: 2_000, until: null });
+      await impersonated.setModelBudget(staff, t, 'todo', { bytesPerDay: 8_000, until });
+      // Ending the raise leaves the standing figure; ending it again, with none running, changes nothing.
+      expect(await impersonated.setModelBudget(staff, t, 'todo', { bytesPerDay: null })).toEqual({ before: raised, after: standing, changed: true });
+      expect((await impersonated.setModelBudget(staff, t, 'todo', { bytesPerDay: null })).changed).toBe(false);
+      // Clearing the standing figure leaves the default; clearing it again changes nothing.
+      expect(await impersonated.setModelBudget(staff, t, 'todo', { bytesPerDay: null, until: null })).toEqual({ before: standing, after: none, changed: true });
+      expect((await impersonated.setModelBudget(staff, t, 'todo', { bytesPerDay: null, until: null })).changed).toBe(false);
+      expect(await host.admin.modelBudget(staff, t, 'todo')).toEqual(none);
+      const rows = (await host.admin.auditLog(staff, { tenantId: t, action: 'setModelBudget' })).sort((a, b) => (a.id < b.id ? -1 : 1));
+      expect(rows.map((r) => [r.before, r.after, r.onBehalfOf ?? null])).toEqual([
+        [none, standing, null],
+        [standing, raised, onBehalfOf],
+        [raised, standing, onBehalfOf],
+        [standing, none, onBehalfOf],
+      ]);
+    });
+
     it('an attributed host names the person on its access rows too, co-located and delegated (#2860)', async () => {
       const t = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: 'access-attribution', name: 'Access attribution' });
@@ -5637,7 +5730,12 @@ export function scopeHostContractSuite(
           listUsd: '0.00045',
         });
         await host.admin.recordModelUsage({ requestId: 'req-model-usage-unit', line: transcription });
-        // A token line beside it reads back with neither field: the columns are NULL for it.
+        // The bytes of text an embedding model was sent, when it reports no token count (D-97).
+        await host.admin.recordModelUsage({
+          requestId: 'req-model-usage-unit-text',
+          line: { ...transcription, model: 'cloudflare:@cf/baai/bge-m3', modelId: '@cf/baai/bge-m3', unit: 'text-byte', quantity: 4_000_000, listUsd: '0.0118' },
+        });
+        // A token line beside them reads back with neither field: the columns are NULL for it.
         await host.admin.recordModelUsage({
           requestId: 'req-model-usage-unit-tokens',
           line: line(day(3, 11), { attribution: { ...base.attribution, tenant }, listUsd: '0.5' }),
@@ -5646,10 +5744,11 @@ export function scopeHostContractSuite(
         const listed = await host.admin.listModelUsage(staff, { tenantId: tenant, since: day(0) });
         expect(listed.map((e) => [e.model, e.unit ?? null, e.quantity ?? null])).toEqual([
           ['anthropic:claude-opus-5', null, null],
+          ['cloudflare:@cf/baai/bge-m3', 'text-byte', 4_000_000],
           ['cloudflare:@cf/openai/whisper', 'audio-byte', 960_000],
         ]);
         const summary = await host.admin.summarizeModelUsage(staff, { tenantId: tenant, since: day(0), until: day(30) }, 20);
-        expect(summary.totals).toMatchObject({ calls: 2, unpriced: 0, listUsd: '0.50045' });
+        expect(summary.totals).toMatchObject({ calls: 3, unpriced: 0, listUsd: '0.51225' });
       });
     });
 

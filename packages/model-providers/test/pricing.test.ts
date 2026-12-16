@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { addDecimal } from '@substrat-run/contracts';
-import { listCostOf, listCostOfSteps, listCostOfUnits, normalizeModelSpec, rateFor } from '../src/index.js';
+import { listCostCarried, listCostOf, listCostOfSteps, listCostOfUnits, normalizeModelSpec, rateFor, uncarriedListCost, UNIT_RATE_CARD, type UnitCostCarry } from '../src/index.js';
 
 describe('rateFor', () => {
 	it('longest-prefix matches dated snapshots to their base model', () => {
@@ -112,7 +112,7 @@ describe('listCostOfUnits (#3321)', () => {
 		// 16 000 B/s at $7.5 per 1M seconds: one minute of 128 kb/s audio is $0.00045, Cloudflare's per-minute list price.
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 960_000)).toBe('0.00045');
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper-large-v3-turbo', 'audio-byte', 960_000)).toBe('0.00051');
-		// A 10 KB clip is 0.625 s, $0.0000046875: half-up at 6 dp, never truncated to zero.
+		// A 10 KB clip is 0.625 s, $0.0000046875: half-up at 6 dp.
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 10_000)).toBe('0.000005');
 		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 0)).toBe('0');
 		// Exact id, not prefix: a sibling the card does not list is unpriced, never priced as whisper.
@@ -120,4 +120,76 @@ describe('listCostOfUnits (#3321)', () => {
 		expect(listCostOfUnits('cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'audio-byte', 960_000)).toBeNull();
 		expect(() => listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 1.5)).toThrow(RangeError);
 	});
+
+	it('prices text bytes as estimated tokens at the stated basis, and leaves another unit or model unpriced (D-97)', () => {
+		// 4 bytes a token at $0.0118 per 1M tokens: the 4 GB daily budget is about $12, as D-97 says.
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 4_000_000_000)).toBe('11.8');
+		// One full call of 100 texts of 2 000 bytes is 50 000 tokens, $0.00059.
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 200_000)).toBe('0.00059');
+		// 2 000 bytes is 500 tokens, $0.0000059: half-up at 6 dp.
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 2_000)).toBe('0.000006');
+		// 169 bytes is $0.000000498..., too small to reach 6 dp: half-up makes it 0, as for audio; 170 bytes reach it.
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 169)).toBe('0');
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 170)).toBe('0.000001');
+		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 1)).toBe('0');
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 0)).toBe('0');
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'audio-byte', 2_000)).toBeNull();
+		expect(listCostOfUnits('cloudflare:@cf/openai/whisper', 'text-byte', 2_000)).toBeNull();
+		expect(listCostOfUnits('cloudflare:@cf/baai/bge-large-en-v1.5', 'text-byte', 2_000)).toBeNull();
+	});
+});
+
+describe('listCostCarried (D-97, D-88)', () => {
+  const bge = UNIT_RATE_CARD.find((rate) => rate.modelId === '@cf/baai/bge-m3')!;
+  /** Price `calls` lines of `bytes` each, carrying from one to the next; answers their prices summed and the carry left. */
+  const run = (calls: number, bytes: number, carried?: UnitCostCarry) => {
+    let sum = '0';
+    for (let i = 0; i < calls; i += 1) {
+      const priced = listCostCarried(bge, bytes, carried);
+      sum = addDecimal(sum, priced.line.listUsd);
+      carried = priced.carried;
+    }
+    return { sum, carried: carried! };
+  };
+
+  it('sums many small lines to what their bytes cost together, where each priced alone is 0', () => {
+    // 50 bytes is 12.5 tokens, $0.0000001475: half-up on its own makes it 0.
+    expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 50)).toBe('0');
+    // 10 000 calls of 50 bytes are 500 000 bytes, $0.001475 exactly.
+    const { sum, carried } = run(10_000, 50);
+    expect(sum).toBe(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 500_000));
+    expect(sum).toBe('0.001475');
+    expect(carried.remainder).toBe('0');
+    // 1 000 calls are $0.0001475: the lines charge 0.000147, and the half they carry is the next line's.
+    const part = run(1_000, 50);
+    expect(part.sum).toBe('0.000147');
+    expect(listCostCarried(bge, 0, part.carried).line.listUsd).toBe('0');
+    expect(run(4, 50, part.carried).sum).toBe('0.000001');
+  });
+
+  it('charges whole millionths rounded down and carries the rest, a large line included', () => {
+    // 3 276 800 bytes is 819 200 tokens at $0.0118 per 1M: $0.00966656.
+    const first = listCostCarried(bge, 3_276_800, undefined);
+    expect(first.line.listUsd).toBe('0.009666');
+    expect(listCostCarried(bge, 3_276_800, first.carried).line.listUsd).toBe('0.009667');
+    expect(() => listCostCarried(bge, -1, undefined)).toThrow(RangeError);
+  });
+
+  it('takes a line back, so a call priced and never made charges nothing to the lines after it', () => {
+    const before = run(3, 50).carried;
+    const taken = listCostCarried(bge, 300, before);
+    expect(taken.line.listUsd).toBe('0.000001');
+    const back = uncarriedListCost(taken.line, taken.carried);
+    expect(back).toEqual(before);
+    // A line priced after the one taken back still counts toward the carry, whichever order they settle in.
+    const a = listCostCarried(bge, 50, before);
+    const b = listCostCarried(bge, 50, a.carried);
+    const afterA = uncarriedListCost(a.line, b.carried);
+    expect(run(1, 50, afterA).carried).toEqual(run(2, 50, before).carried);
+  });
+
+  it('rescales a carry kept under another basis, rounding toward zero', () => {
+    const carried = { remainder: '3000000', per: '8000000' };
+    expect(listCostCarried(bge, 0, carried).carried).toEqual({ remainder: '1500000', per: '4000000' });
+  });
 });

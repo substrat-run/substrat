@@ -99,7 +99,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, ModelBudgetAnswer, StoreReadSettingsResult, StoreSettingsList, StoreSettingsWriteBody, StoreWriteSettingsResult, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
@@ -118,6 +118,18 @@ function problemOf(body: string | undefined): { reason?: unknown; backups?: unkn
   } catch {
     return {};
   }
+}
+
+/**
+ * What a settings refusal's problem body carries beside its sentence (D-100): the store's own
+ * `storeCode`, and, on a conflict, the `revision` stored now (`null` when none is).
+ */
+export function storeSettingsExtensionsOf(body: string | undefined): { storeCode?: string; revision?: string | null } {
+  const { storeCode, revision } = problemOf(body) as { storeCode?: unknown; revision?: unknown };
+  return {
+    ...(typeof storeCode === 'string' ? { storeCode } : {}),
+    ...(typeof revision === 'string' || revision === null ? { revision } : {}),
+  };
 }
 
 /** The `reason` slug in a plane problem body (text), when it carries one. */
@@ -2124,6 +2136,45 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/subjects/${encodeURIComponent(subjectId)}/access`, body);
   }
 
+  /**
+   * Every settings namespace one store of an app takes, each with its document, revision and the
+   * driver's `status`, in one call (D-100). The plane refuses a binding the version the app runs does
+   * not declare.
+   */
+  listStoreSettings(scopeId: ScopeId, binding: string): Promise<StoreSettingsList> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings`);
+  }
+
+  /** One namespace's document, its revision (both `null` when none is stored) and the driver's `status`. */
+  readStoreSettings(scopeId: ScopeId, binding: string, namespace: string): Promise<StoreReadSettingsResult> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings/${encodeURIComponent(namespace)}`);
+  }
+
+  /**
+   * Write one namespace's document as a compare-and-set on `ifRevision`. The plane records the write
+   * on the admin log under the signed-in member's name, which is why this seam's token carries them.
+   */
+  writeStoreSettings(scopeId: ScopeId, binding: string, namespace: string, write: StoreSettingsWriteBody): Promise<StoreWriteSettingsResult> {
+    return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/stores/${encodeURIComponent(binding)}/settings/${encodeURIComponent(namespace)}`, { method: 'PUT', body: JSON.stringify(write) });
+  }
+
+  /**
+   * An app's daily model budget (D-97): the figure in force, the standing figure staff set, the raise
+   * with its end, and `default`, the platform's figure while `bytesPerDay` is null.
+   */
+  modelBudget(app: string): Promise<ModelBudgetAnswer> {
+    return this.call(`/tenants/${this.tenantId}/apps/${encodeURIComponent(app)}/model-budget`);
+  }
+
+  /**
+   * Raise an app's daily model budget until a time at most seven days ahead (D-97), replacing any
+   * raise in force, or end the raise now (`{ bytesPerDay: null }`). The plane records each change on
+   * the admin log under the signed-in member's name, which is why this seam's token carries them.
+   */
+  raiseModelBudget(app: string, raise: { bytesPerDay: number; until: string } | { bytesPerDay: null }): Promise<ModelBudgetAnswer> {
+    return this.call(`/tenants/${this.tenantId}/apps/${encodeURIComponent(app)}/model-budget`, { method: 'PUT', body: JSON.stringify(raise) });
+  }
+
   /** The scope's data as a dump — always the masked form from this seam. */
   exportScope(scopeId: ScopeId): Promise<ScopeDump & { masked: boolean }> {
     return this.call(`/tenants/${this.tenantId}/scopes/${scopeId}/export`);
@@ -2141,7 +2192,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     tables: ScopeDumpTable[],
     stores: ScopeStoreDump[],
     opts?: { sourceScopeId?: ScopeId },
-  ): Promise<{ restored: string; tables: number }> {
+  ): Promise<{ restored: string; tables: number; settingsDropped?: string[] }> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/restore`, {
       tenantId: this.tenantId,
       scopeId,

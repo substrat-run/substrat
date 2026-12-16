@@ -51,17 +51,39 @@ export { MODEL_PAIRS, pairFor, resolveAutoSpec, samplingFor, type ModelPair, typ
 export {
 	listCostOf,
 	listCostOfSteps,
+	listCostCarried,
 	listCostOfUnits,
 	rateFor,
+	uncarriedListCost,
 	unitRateFor,
+	type CarriedLineCost,
 	type ModelRate,
 	type RateTier,
+	type AudioUnitRate,
 	type StepTokens,
+	type TextUnitRate,
+	type UnitCostCarry,
 	type UnitRate,
 } from './pricing.js';
 export { RATE_CARD, RATE_CARD_GENERATED_AT } from './rate-card.generated.js';
 export { UNIT_RATE_CARD, UNIT_RATE_CARD_GENERATED_AT } from './unit-rate-card.generated.js';
 export { MODEL_CATALOG } from './model-catalog.generated.js';
-export { pricedModelCatalog, selectableModel, type ModelCatalogEntry, type PricedModelCatalogEntry } from './model-catalog.js';
+export {
+	DEFAULT_EMBEDDING_MODEL,
+	embeddingModel,
+	listedModel,
+	pricedModelCatalog,
+	selectableModel,
+	selectableModelIds,
+	servesJurisdiction,
+	type ChatCatalogEntry,
+	type EmbeddingCatalogEntry,
+	type EmbeddingModelChoice,
+	type EmbeddingPrice,
+	type JurisdictionServed,
+	type ModelCatalogEntry,
+	type ModelPurpose,
+	type PricedModelCatalogEntry,
+} from './model-catalog.js';
 export { errorFacts, explainProviderFailure, type ErrorFacts } from './provider-errors.js';
 export { qwenCacheFetch, withQwenCacheMarkers } from './qwen-cache.js';

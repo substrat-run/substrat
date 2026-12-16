@@ -360,9 +360,12 @@ Usage:
   substrat store-driver approve --driver <driver> --sha256 <sha256> --reason <text>
                     --source-references <json-file> --isolation-review <json-file>
                     --schema <n> [--foundation <n>] --class-name <Class> [--operation <name> ...]
+                    [--settings <namespace> ... | --no-settings-namespaces]
                                               a staff person approves uploaded bytes; JSON files contain
                                               source-reference pairs and per-condition review evidence;
-                                              --foundation for a driver that rewrites its foundation in place
+                                              --foundation for a driver that rewrites its foundation in place;
+                                              --settings per settings namespace the release takes, or
+                                              --no-settings-namespaces for one that implements settings and takes none
   substrat store-driver revoke --driver <driver> --sha256 <sha256> --reason <text> [--emergency]
                                               revoke a live approval, walking scripts over paged requests
   substrat store-driver rollout --driver <driver> --sha256 <sha256>
@@ -1365,7 +1368,7 @@ function reportStoreBackfill(result: PromoteResult, log: (line: string) => void 
 const STORE_DRIVER_USAGE = [
   'usage: substrat store-driver upload   --driver <driver> --dir <dir> --entry <driver_x/…/module.py> [--commit <sha>]',
   '       substrat store-driver publish  --driver <driver> --dir <dir> --entry <driver_x/…/module.py> [--commit <sha>] [--wait <90s|30m|2h>]',
-  '       substrat store-driver approve  --driver <driver> --sha256 <sha256> --reason <text> --source-references <json-file> --isolation-review <json-file> --schema <n> [--foundation <n>] --class-name <Class> [--operation <name> ...]',
+  '       substrat store-driver approve  --driver <driver> --sha256 <sha256> --reason <text> --source-references <json-file> --isolation-review <json-file> --schema <n> [--foundation <n>] --class-name <Class> [--operation <name> ...] [--settings <namespace> ... | --no-settings-namespaces]',
   '       substrat store-driver revoke   --driver <driver> --sha256 <sha256> --reason <text> [--emergency]',
   '       substrat store-driver rollout  --driver <driver> --sha256 <sha256>',
   '       substrat store-driver rollback --driver <driver>',
@@ -1419,8 +1422,13 @@ async function cmdStoreDriver(): Promise<void> {
       for (const line of STORE_DRIVER_USAGE) console.error(line);
       process.exit(1);
     }
+    // D-100: the settings fact is fixed at the first approval too, so none is said only by leaving both out.
+    const settings = repeatedFlag('settings');
+    const noNamespaces = argv.includes('--no-settings-namespaces');
+    if (noNamespaces && settings.length > 0) throw new Error('--settings and --no-settings-namespaces: give one or the other');
     const body = approvalFromFiles({ reason, sourceReferencesFile, isolationReviewFile, schema,
-      ...(foundation === undefined ? {} : { foundation }), className, operations: repeatedFlag('operation') });
+      ...(foundation === undefined ? {} : { foundation }), className, operations: repeatedFlag('operation'),
+      ...(noNamespaces ? { settings: [] } : settings.length > 0 ? { settings } : {}) });
     const result = await planeFor(controlPlaneUrl, header).approveStoreDriverRelease(driver, sha256!, body);
     for (const line of approvalLines(result)) console.log(line);
     return;

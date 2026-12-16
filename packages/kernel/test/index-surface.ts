@@ -28,6 +28,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
   'APP_ENVIRONMENT_SERVING_COLUMNS',
   'APP_ENVIRONMENT_SETTINGS_COLUMNS',
+  // D-97: an app's daily model budget, its table and the read and write both adapters' directories run.
+  'APP_MODEL_BUDGETS_DDL',
   'ASYNC_LINES_PER_PASS',
   // #2501: a scope's attachment bytes, the one statement both adapters read them with.
   'ATTACHMENT_BYTES_SQL',
@@ -1119,6 +1121,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'mintStoreProof',
   'missingAttachmentStore',
+  'modelBudgetIn',
   'moduleErasurePlan',
   'moduleLog',
   'moduleMigrations',
@@ -1555,6 +1558,7 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530): an environment's own settings, recorded by both adapters' directories.
   'setEnvironmentSettingIn',
   'setFindingStatus',
+  'setModelBudgetIn',
   'settleConnectionUse',
   'settleCopiedWork',
   // K-68 (directory split), step 3a: a crossing's settle, run by both directory objects.

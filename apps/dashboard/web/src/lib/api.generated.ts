@@ -190,7 +190,7 @@ export interface CatalogEntry {
   listed: boolean;
   source: string;
   installable: boolean;
-  envSpec?: { key: string; label?: string; description: string; placeholder?: string; kind?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[];
+  envSpec?: { key: string; label?: string; description: string; placeholder?: string; kind?: string; purpose?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[];
   provides?: string[];
   requires?: string[];
 }
@@ -939,7 +939,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/env` — `dashboard/get-app-env`
    */
-  getAppEnv(input: { scopeId: string }): Promise<{ spec: { key: string; label?: string; description: string; placeholder?: string; kind?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[]; values: ({ key: string; isSecret: boolean; hasValue: boolean; value: string | null; updatedAt: string })[]; modelCatalog: ({ id: string; label: string; status: "active" | "deprecated"; servedBy: string; tiers: ({ upToInputTokens: number | null; inputPer1M: string; outputPer1M: string; cacheReadPer1M: string | null; cacheWritePer1M: string | null })[] })[] }>;
+  getAppEnv(input: { scopeId: string }): Promise<{ spec: { key: string; label?: string; description: string; placeholder?: string; kind?: string; purpose?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[]; values: ({ key: string; isSecret: boolean; hasValue: boolean; value: string | null; updatedAt: string })[]; modelCatalog: ({ id: string; label: string; status: "active" | "deprecated" | "replaced"; servedBy: string; purpose: "chat" | "embeddings"; dimensions: number | null; sunset: string | null; tiers: ({ upToInputTokens: number | null; inputPer1M: string; outputPer1M: string; cacheReadPer1M: string | null; cacheWritePer1M: string | null })[] })[] }>;
 
   /**
    * Recent failures of one installed app
@@ -1243,6 +1243,13 @@ export interface DashboardClient {
   listAppSnapshots(input: { scopeId: string }): Promise<({ id: string; kind: string; forkedFrom: string | null; forkedAt: string | null; expiresAt: string | null; verticalVersionId: string | null; createdAt: string; url?: string | null })[]>;
 
   /**
+   * Every settings namespace one of this app's stores takes, with its document, revision and the driver's status
+   *
+   * `GET /apps/{scopeId}/stores/{binding}/settings` — `dashboard/list-app-store-settings`
+   */
+  listAppStoreSettings(input: { scopeId: string; binding: string }): Promise<{ namespaces: ({ namespace: string; document: string | null; revision: string | null; status?: string })[] }>;
+
+  /**
    * The tables in one of this team's app scopes
    *
    * `GET /apps/{scopeId}/tables` — `dashboard/list-app-tables`
@@ -1401,7 +1408,7 @@ export interface DashboardClient {
    *
    * `GET /model-catalog` — `dashboard/model-catalog`
    */
-  modelCatalog(): Promise<({ id: string; label: string; status: "active" | "deprecated"; servedBy: string; tiers: ({ upToInputTokens: number | null; inputPer1M: string; outputPer1M: string; cacheReadPer1M: string | null; cacheWritePer1M: string | null })[] })[]>;
+  modelCatalog(): Promise<({ id: string; label: string; status: "active" | "deprecated" | "replaced"; servedBy: string; purpose: "chat" | "embeddings"; dimensions: number | null; sunset: string | null; tiers: ({ upToInputTokens: number | null; inputPer1M: string; outputPer1M: string; cacheReadPer1M: string | null; cacheWritePer1M: string | null })[] })[]>;
 
   /**
    * Replay or skip one event edge into this app
@@ -1469,6 +1476,13 @@ export interface DashboardClient {
   queryAppScope(input: { scopeId: string; sql: string }): Promise<{ columns: string[]; rows: unknown[][]; truncated: boolean }>;
 
   /**
+   * Raise this app's daily model budget until a time at most seven days ahead, replacing any raise in force, or end the raise now
+   *
+   * `PUT /apps/{scopeId}/model-budget` — `dashboard/raise-app-model-budget`
+   */
+  raiseAppModelBudget(input: { scopeId: string; bytesPerDay: number | null; until?: string }): Promise<{ bytesPerDay: number | null; standing: number | null; raise: { bytesPerDay: number; until: string } | null; default: number }>;
+
+  /**
    * What this app's delivery broker still owes each receiver, its pauses, and the oldest waiting messages with their content: owners and admins only
    *
    * `GET /apps/{scopeId}/broker-queue` — `dashboard/read-app-broker-queue`
@@ -1502,6 +1516,20 @@ export interface DashboardClient {
    * `GET /apps/{scopeId}/invocation` — `dashboard/read-app-invocation`
    */
   readAppInvocation(input: { scopeId: string; invocationId: string; limit?: number }): Promise<{ events: ({ id: string; type: string; occurredAt: string; actor: string | { system: string } | { connection: string } | { capability: string } | { vertical: string; scope: string }; decodeError?: string; payload: unknown; authorization: { permission: string; grant?: string }[] | null; impersonation: { session: string; by: string } | null; delegation?: { actor: string; client?: string } | null; piiClass: string; subjectId: string | null; operation: string | null; version: string | null; causedBy: string | null; invocationId: string | null; entitySeq?: number | null })[]; truncated: boolean }>;
+
+  /**
+   * This app's daily model budget: the figure in force, the standing figure, a raise with its end and the platform's default
+   *
+   * `GET /apps/{scopeId}/model-budget` — `dashboard/read-app-model-budget`
+   */
+  readAppModelBudget(input: { scopeId: string }): Promise<{ bytesPerDay: number | null; standing: number | null; raise: { bytesPerDay: number; until: string } | null; default: number }>;
+
+  /**
+   * One settings namespace of one of this app's stores: its document, revision and the driver's status
+   *
+   * `GET /apps/{scopeId}/stores/{binding}/settings/{namespace}` — `dashboard/read-app-store-settings`
+   */
+  readAppStoreSettings(input: { scopeId: string; binding: string; namespace: string }): Promise<{ document: string | null; revision: string | null; status?: string }>;
 
   /**
    * A bounded page of one of this app scope's tables
@@ -1606,7 +1634,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/restore` — `dashboard/restore-installed-app`
    */
-  restoreInstalledApp(input: { tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; stores?: { binding: string; driver: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; kind?: never }[]; scopeId: string; sourceScopeId?: unknown }): Promise<{ restored: string; tables: number; safetyCopyId: string }>;
+  restoreInstalledApp(input: { tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; stores?: { binding: string; driver: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; kind?: never }[]; scopeId: string; sourceScopeId?: unknown }): Promise<{ restored: string; tables: number; safetyCopyId: string; settingsDropped?: string[] }>;
 
   /**
    * Finish the install of an app stuck provisioning, in place (409 unless it is)
@@ -1812,6 +1840,13 @@ export interface DashboardClient {
   verifyDomain(input: { hostname: string }): Promise<{ hostname: string; status: string; statusNote?: string | null; validationRecords?: ({ type: string; name: string; value: string; status?: string | null })[] }>;
 
   /**
+   * Write one settings namespace of one of this app's stores, if it is still at the revision the writer read
+   *
+   * `PUT /apps/{scopeId}/stores/{binding}/settings/{namespace}` — `dashboard/write-app-store-settings`
+   */
+  writeAppStoreSettings(input: { scopeId: string; binding: string; namespace: string; document: string | null; ifRevision: string | null }): Promise<{ revision: string | null; changed: boolean }>;
+
+  /**
    * Write an AI explanation of one of this team's findings from its evidence
    *
    * `POST /findings/{id}/explanation` — `dashboard/write-finding-explanation`
@@ -1977,6 +2012,8 @@ export const reads = {
   listAppMigrations: read("dashboard/list-app-migrations", "listAppMigrations"),
   /** The archive forks of one of this team's apps, newest first */
   listAppSnapshots: read("dashboard/list-app-snapshots", "listAppSnapshots"),
+  /** Every settings namespace one of this app's stores takes, with its document, revision and the driver's status */
+  listAppStoreSettings: read("dashboard/list-app-store-settings", "listAppStoreSettings"),
   /** The tables in one of this team's app scopes */
   listAppTables: read("dashboard/list-app-tables", "listAppTables"),
   /** One page of this team's apps, newest first */
@@ -2037,6 +2074,10 @@ export const reads = {
   readAppHistory: read("dashboard/read-app-history", "readAppHistory"),
   /** The events emitted by one invocation in this app scope */
   readAppInvocation: read("dashboard/read-app-invocation", "readAppInvocation"),
+  /** This app's daily model budget: the figure in force, the standing figure, a raise with its end and the platform's default */
+  readAppModelBudget: read("dashboard/read-app-model-budget", "readAppModelBudget"),
+  /** One settings namespace of one of this app's stores: its document, revision and the driver's status */
+  readAppStoreSettings: read("dashboard/read-app-store-settings", "readAppStoreSettings"),
   /** A bounded page of one of this app scope's tables */
   readAppTable: read("dashboard/read-app-table", "readAppTable"),
   /** This team's month against its free allowance, at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027 */
@@ -2328,6 +2369,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/migrations`, "GET", undefined, omit(input, ["scopeId"])),
     listAppSnapshots: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/snapshots`, "GET", undefined, omit(input, ["scopeId"])),
+    listAppStoreSettings: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/stores/${encodeURIComponent(String(input.binding))}/settings`, "GET", undefined, omit(input, ["scopeId","binding"])),
     listAppTables: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/tables`, "GET", undefined, omit(input, ["scopeId"])),
     listApps: (input: Args) =>
@@ -2392,6 +2435,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/observability/public-reads", "GET", undefined, input),
     queryAppScope: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/query`, "POST", omit(input, ["scopeId"]), undefined),
+    raiseAppModelBudget: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/model-budget`, "PUT", omit(input, ["scopeId"]), undefined),
     readAppBrokerQueue: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/broker-queue`, "GET", undefined, omit(input, ["scopeId"])),
     readAppCause: (input: Args) =>
@@ -2402,6 +2447,10 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/history`, "GET", undefined, omit(input, ["scopeId"])),
     readAppInvocation: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/invocation`, "GET", undefined, omit(input, ["scopeId"])),
+    readAppModelBudget: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/model-budget`, "GET", undefined, omit(input, ["scopeId"])),
+    readAppStoreSettings: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/stores/${encodeURIComponent(String(input.binding))}/settings/${encodeURIComponent(String(input.namespace))}`, "GET", undefined, omit(input, ["scopeId","binding","namespace"])),
     readAppTable: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/tables/${encodeURIComponent(String(input.table))}`, "GET", undefined, omit(input, ["scopeId","table"])),
     readBillingAllowance: (input: Args) =>
@@ -2490,6 +2539,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/verify`, "POST", omit(input, ["scopeId","provider"]), undefined),
     verifyDomain: (input: Args) =>
       send(`/domains/${encodeURIComponent(String(input.hostname))}/verify`, "POST", omit(input, ["hostname"]), undefined),
+    writeAppStoreSettings: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/stores/${encodeURIComponent(String(input.binding))}/settings/${encodeURIComponent(String(input.namespace))}`, "PUT", omit(input, ["scopeId","binding","namespace"]), undefined),
     writeFindingExplanation: (input: Args) =>
       send(`/findings/${encodeURIComponent(String(input.id))}/explanation`, "POST", omit(input, ["id"]), undefined),
     writeProcessNote: (input: Args) =>

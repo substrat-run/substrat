@@ -39,6 +39,13 @@ import {
   brokerReceiverQueue,
   BROKER_QUEUE_MAX,
   defineRoutes,
+  instant,
+  modelBudgetAnswer,
+  storeReadSettingsResult,
+  storeSettingsList,
+  storeSettingsNamespace,
+  storeSettingsRevision,
+  storeWriteSettingsResult,
   subjectAccessBody,
   dnsRecord,
   edgeHealth,
@@ -499,9 +506,9 @@ export const deploymentVersion = z.object({
   createdAt: z.string(),
 });
 
-// The plane may ship a newer env `kind` than this dashboard knows. Widen only the read
+// The plane may ship a newer env `kind` or `purpose` than this dashboard knows. Widen only the read
 // shape; envVarSpec still validates declarations (including previewCarry rules).
-const envSpecRow = z.object({ ...envVarSpec.shape, required: z.boolean(), secret: z.boolean(), kind: z.string().optional() });
+const envSpecRow = z.object({ ...envVarSpec.shape, required: z.boolean(), secret: z.boolean(), kind: z.string().optional(), purpose: z.string().optional() });
 
 /**
  * One vertical the New-app page offers this team: published ones plus the team's own. `owned`
@@ -513,8 +520,16 @@ const envSpecRow = z.object({ ...envVarSpec.shape, required: z.boolean(), secret
  * with its list-price tiers. The Environment tab and the install form draw the same picker from it.
  */
 export const modelCatalogOption = z.object({
-  id: z.string(), label: z.string(), status: z.enum(['active', 'deprecated']),
-  servedBy: z.string(), tiers: z.array(z.object({
+  id: z.string(), label: z.string(), status: z.enum(['active', 'deprecated', 'replaced']),
+  servedBy: z.string(),
+  /** What the model is for: a setting lists the models of its own purpose only (D-98). */
+  purpose: z.enum(['chat', 'embeddings']),
+  /** The length of every vector an embedding model answers; null for a chat model. */
+  dimensions: z.number().int().nullable(),
+  /** The UTC day a replaced embedding model stops answering; null for any other. */
+  sunset: z.string().nullable(),
+  /** The list-price tiers of a chat model; an embedding model is priced by the text it embeds, so it has none here. */
+  tiers: z.array(z.object({
     upToInputTokens: z.number().int().nullable(),
     inputPer1M: z.string(), outputPer1M: z.string(),
     cacheReadPer1M: z.string().nullable(), cacheWritePer1M: z.string().nullable(),
@@ -990,6 +1005,9 @@ export const appReleaseNoticeView = z.object({
   // it has no date, and from a plane that predates it.
   retirement: noticeVersion.extend({ retiresAt: z.string() }).nullable(),
 });
+
+/** A store's binding as a manifest declares it (the plane refuses any other with a 404 anyway). */
+const storeBindingName = z.string().regex(/^[A-Z][A-Z0-9_]*$/);
 
 /** The running version and an available update's, each with one document the plane holds for it. */
 const versionPairOf = <K extends string>(key: K) => {
@@ -1694,8 +1712,53 @@ export const dashboardRoutes = defineRoutes({
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
     }),
-    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string() }),
+    // `settingsDropped` (D-100): the stores whose settings the restore left out, because the release each
+    // runs takes none; absent when no store's were dropped.
+    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string(), settingsDropped: z.array(z.string()).optional() }),
     http: { method: 'POST', path: '/apps/{scopeId}/restore' },
+  },
+  // -- one store's settings (D-100): each route asks `dashboard:store-settings` of the caller first ------
+  'dashboard/list-app-store-settings': {
+    summary: "Every settings namespace one of this app's stores takes, with its document, revision and the driver's status",
+    input: z.object({ scopeId: z.string().min(1), binding: storeBindingName }),
+    output: storeSettingsList,
+    http: { method: 'GET', path: '/apps/{scopeId}/stores/{binding}/settings' },
+  },
+  'dashboard/read-app-store-settings': {
+    summary: "One settings namespace of one of this app's stores: its document, revision and the driver's status",
+    input: z.object({ scopeId: z.string().min(1), binding: storeBindingName, namespace: storeSettingsNamespace }),
+    output: storeReadSettingsResult,
+    http: { method: 'GET', path: '/apps/{scopeId}/stores/{binding}/settings/{namespace}' },
+  },
+  'dashboard/write-app-store-settings': {
+    summary: "Write one settings namespace of one of this app's stores, if it is still at the revision the writer read",
+    input: z.object({
+      scopeId: z.string().min(1),
+      binding: storeBindingName,
+      namespace: storeSettingsNamespace,
+      document: z.string().nullable(),
+      ifRevision: storeSettingsRevision.nullable(),
+    }).strict(),
+    output: storeWriteSettingsResult,
+    http: { method: 'PUT', path: '/apps/{scopeId}/stores/{binding}/settings/{namespace}' },
+  },
+  // -- the app's daily model budget (D-97): each route asks `dashboard:model-budget` of the caller first --
+  'dashboard/read-app-model-budget': {
+    summary: "This app's daily model budget: the figure in force, the standing figure, a raise with its end and the platform's default",
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: modelBudgetAnswer,
+    http: { method: 'GET', path: '/apps/{scopeId}/model-budget' },
+  },
+  'dashboard/raise-app-model-budget': {
+    summary: "Raise this app's daily model budget until a time at most seven days ahead, replacing any raise in force, or end the raise now",
+    // A team raises for a limited time, or ends its raise (`bytesPerDay: null` and no `until`); the
+    // standing figure (`until: null`) is staff's to set or clear, at the plane.
+    input: z
+      .object({ scopeId: z.string().min(1), bytesPerDay: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(), until: instant.optional() })
+      .strict()
+      .refine((b) => (b.bytesPerDay === null) === (b.until === undefined), 'a raise names its end; ending one names none'),
+    output: modelBudgetAnswer,
+    http: { method: 'PUT', path: '/apps/{scopeId}/model-budget' },
   },
 
   // -- app owner, members and identity (#2170) -------------------------------

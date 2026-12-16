@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { storeDriverReleaseDigest } from '@substrat-run/contracts';
+import {
+  EMBED_MAX_TEXT_BYTES,
+  EMBED_MAX_TEXTS,
+  EMBED_MODEL_ID_MAX,
+  EMBED_MODEL_ID_PATTERN,
+  MODEL_GATE_ENTRYPOINT,
+  STORE_MODELS_BINDING,
+  storeDriverReleaseDigest,
+} from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import {
   STORE_CLASS_PLACEHOLDER,
@@ -15,6 +23,7 @@ import {
   withPythonStoreEntry,
   withStoreEntry,
 } from '../src/store-entry.js';
+import { STORE_CAPABILITY_BINDINGS, STORE_EMBED_LIMITS, STORE_MODELS_BINDING as ENTRY_MODELS_BINDING } from '../src/store-entry.generated.js';
 
 /**
  * What the store upload refuses before it builds anything (#2289, D-63): the entry's reserved
@@ -66,6 +75,15 @@ describe('withStoreEntry', async () => {
     ["the entry's class as the driver class", driverBundle(), { className: STORE_OBJECT_CLASS }, /entry's own object class/],
     ['a class name that is not an identifier', driverBundle(), { className: 'Driver; evil()' }, /not an identifier/],
     ['a reserved binding', driverBundle({ bindings: [{ type: 'plain_text', name: 'SUBSTRAT_STORE_CALLER_KEYS' }] }), {}, /may not declare the binding/],
+    // D-99: the gate's binding is the entry's, and a capability's name is the platform's object.
+    ["the model gate's binding", driverBundle({ bindings: [{ type: 'service', name: 'SUBSTRAT_STORE_MODELS' }] }), {}, /may not declare the binding 'SUBSTRAT_STORE_MODELS'/],
+    ["a capability's name", driverBundle({ bindings: [{ type: 'plain_text', name: 'EMBED' }] }), {}, /may not declare the binding 'EMBED'/],
+    [
+      "the model gate's entrypoint by another name",
+      driverBundle({ bindings: [{ type: 'service', name: 'MODELS', service: 'substrat-vertical-egress', entrypoint: 'ModelGate' } as { type: string; name: string }] }),
+      {},
+      /may not declare the binding 'MODELS'/,
+    ],
     ['an empty script name', driverBundle(), { script: '' }, /script name/],
   ] as const)('refuses %s', (_, bundle, patch, error) => {
     expect(() => withStoreEntry(bundle, { ...options, ...patch })).toThrow(error);
@@ -203,5 +221,43 @@ describe('withPythonStoreEntry', async () => {
     expect(digest).not.toBe(await storeDriverReleaseDigest(base));
     expect(digest).not.toBe(await storeDriverReleaseDigest(changed));
     expect(await storeDriverReleaseDigest({ ...withVendor, modules: [...withVendor.modules].reverse() })).toBe(digest);
+  });
+});
+
+describe('the model gate binding the entry builds EMBED over (D-99)', async () => {
+  const caller = await generateScopeStoreKeyPair();
+  const platform = await generateScopeStoreKeyPair();
+  const keys = { script: 'substrat-store-graph-docs', callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] };
+  const models = { service: 'substrat-vertical-egress', app: 'docs', driver: 'graph' };
+  const release = { entry: 'driver_graph/store.py', modules: [{ name: 'driver_graph/store.py', content: new TextEncoder().encode('class GraphStore: pass\n') }] };
+  const gateOf = (bindings: readonly { name: string }[]) => bindings.find((b) => b.name === STORE_MODELS_BINDING);
+
+  it('is the entry\'s own name for the binding, and every capability name is outside the reserved space', () => {
+    expect(ENTRY_MODELS_BINDING).toBe(STORE_MODELS_BINDING);
+    expect(STORE_CAPABILITY_BINDINGS).toEqual(['EMBED']);
+    for (const name of STORE_CAPABILITY_BINDINGS) expect(name.startsWith('SUBSTRAT_STORE')).toBe(false);
+  });
+
+  it("checks a call against the request's own limits, as contracts sets them", () => {
+    expect(STORE_EMBED_LIMITS).toEqual({
+      texts: EMBED_MAX_TEXTS,
+      textBytes: EMBED_MAX_TEXT_BYTES,
+      modelIdLength: EMBED_MODEL_ID_MAX,
+      modelIdPattern: EMBED_MODEL_ID_PATTERN.source,
+    });
+  });
+
+  it("is bound only with the option, naming the script's app and driver, for both entries", () => {
+    const binding = { type: 'service', name: STORE_MODELS_BINDING, service: models.service, entrypoint: MODEL_GATE_ENTRYPOINT, props: { app: 'docs', driver: 'graph' } };
+    expect(gateOf(withPythonStoreEntry(release, { className: 'GraphStore', ...keys }).bindings)).toBeUndefined();
+    expect(gateOf(withPythonStoreEntry(release, { className: 'GraphStore', ...keys, models }).bindings)).toEqual(binding);
+    expect(gateOf(withStoreEntry(driverBundle(), { className: 'Driver', ...keys }).bindings)).toBeUndefined();
+    expect(gateOf(withStoreEntry(driverBundle(), { className: 'Driver', ...keys, models }).bindings)).toEqual(binding);
+  });
+
+  it('refuses props the gate would refuse: an app that is not one, a driver id outside the grammar', () => {
+    for (const bad of [{ app: '-canary' }, { driver: 'Graph' }]) {
+      expect(() => withPythonStoreEntry(release, { className: 'GraphStore', ...keys, models: { ...models, ...bad } }), JSON.stringify(bad)).toThrow();
+    }
   });
 });

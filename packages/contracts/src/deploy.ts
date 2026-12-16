@@ -9,6 +9,7 @@ import { declaredSurface } from './routing.js';
 import { emittedModel } from './model.js';
 import { scopeDumpTable } from './introspection.js';
 import { STORE_DUMP_PAGE_MAX_BYTES } from './scope-store-envelope.js';
+import { STORE_SETTINGS_MAX_NAMESPACES, storeSettingsNamespace, type StoreReadSettingsResult, type StoreWriteSettingsResult } from './store-settings.js';
 import { substratError } from './errors.js';
 import { blankReason } from './review-text.js';
 import { SCOPE_STORE_CANARY, STORE_DRIVER_ID } from './script-names.js';
@@ -423,6 +424,14 @@ export function storeDriverBasisAdmits(
 }
 
 /**
+ * The platform capabilities a store driver may be handed (D-99). `embeddings` reaches the model gate
+ * (D-97) and is the object `EMBED` in the driver's env.
+ */
+export const STORE_DRIVER_CAPABILITIES = ['embeddings'] as const;
+export const storeDriverCapability = z.enum(STORE_DRIVER_CAPABILITIES);
+export type StoreDriverCapability = z.infer<typeof storeDriverCapability>;
+
+/**
  * A store driver, registered in this repo (D-63/D-65): its id and its isolation basis, nothing
  * about a release. The class name, the operation catalog and the `schema` of each release are
  * facts of its approval, recorded in the control plane by the person who approved it. Strict, so a
@@ -444,6 +453,12 @@ const storeDriverRegistrationFields = z.object({
   // Optional on the wire: the CLI parses the registry a plane serves (#2813), and a plane that
   // predates this field must still parse. Absent, the platform asks for `STORE_DUMP_PAGE_MAX_BYTES`.
   dumpPageMaxBytes: z.number().int().positive().max(STORE_DUMP_PAGE_MAX_BYTES).optional(),
+  // D-99: the platform capabilities the driver may be handed. Declaring one is a reviewed change
+  // here, like the apps it serves. A script carries a capability's binding only where the platform
+  // has also switched it on, and the driver runs without it otherwise. Not part of the first-rollout
+  // attestation's digest (`storeDriverRegistrationDigest`), which names only what decides which
+  // releases may run.
+  capabilities: z.array(storeDriverCapability).readonly().optional(),
 });
 const namesItsVerticals = (registration: { isolationBasis: { kind: string }; verticals?: readonly string[] }) =>
   registration.isolationBasis.kind !== 'decisionRecord' || registration.verticals !== undefined;
@@ -457,7 +472,17 @@ export type StoreDriverRegistration = z.infer<typeof storeDriverRegistration>;
  * registry. A key this release does not know is dropped rather than refused, so a CLI keeps
  * working against a plane that has since added a field; a file a person writes stays strict.
  */
-export const servedStoreDriverRegistration = storeDriverRegistrationFields.strip().refine(namesItsVerticals, namesItsVerticalsMessage);
+export const servedStoreDriverRegistration = storeDriverRegistrationFields
+  .extend({
+    // A capability this release does not know is dropped too, for the same reason.
+    capabilities: z
+      .array(z.string())
+      .readonly()
+      .transform((names) => names.filter((name): name is StoreDriverCapability => storeDriverCapability.safeParse(name).success))
+      .optional(),
+  })
+  .strip()
+  .refine(namesItsVerticals, namesItsVerticalsMessage);
 
 /**
  * How large a page of `driver`'s dump the platform asks for: what its registration declares, and
@@ -470,6 +495,11 @@ export function storeDriverDumpPageBytes(driver: string): number {
 /** Whether a registered driver may serve `vertical`: every vertical, unless its registration names them. */
 export function storeDriverServesVertical(registration: StoreDriverRegistration, vertical: string): boolean {
   return registration.verticals === undefined || registration.verticals.includes(vertical);
+}
+
+/** Whether a registered driver may be handed `capability` (D-99): only when its registration declares it. */
+export function storeDriverHoldsCapability(registration: StoreDriverRegistration, capability: StoreDriverCapability): boolean {
+  return registration.capabilities?.includes(capability) === true;
 }
 
 /** Whether a registered driver's stores can erase a subject, so an erasure may count their answer. */
@@ -535,16 +565,23 @@ export const STORE_CANARY_FIXTURE_FILE = 'substrat_canary.json';
 
 /**
  * What a canary fixture holds: a small dump of the store, `{ tables }` in the scope-dump table
- * shape, as a chain of `substrat.export-page` merges to (D-69).
+ * shape, as a chain of `substrat.export-page` merges to (D-69). A release that takes settings
+ * namespaces (D-100) gives one document per namespace its approval records in `settings`: only the
+ * driver can judge what a valid document is, so the canary writes the release's own.
  */
-export const storeCanaryFixture = z.object({ tables: z.array(scopeDumpTable) });
+export const storeCanaryFixture = z.object({
+  tables: z.array(scopeDumpTable),
+  settings: z.record(storeSettingsNamespace, z.string()).optional(),
+});
 
 /**
  * The most rows a canary fixture holds (D-69). The canary stages a fixture a row a page and reads it
  * back the same way, so a fixture of N rows is a store move of N pages: a write and a read each,
  * inside a rollout's request. It is sized to the most one request moves of any store,
  * `STORE_REQUEST_BUDGET.pages` (300) in control-plane-api, which D-69 keeps well inside a Worker
- * invocation's subrequests; the canary's other calls are a fixed dozen. That holds a real graph
+ * invocation's subrequests; the canary's other calls are a fixed dozen. A release whose approval
+ * records settings namespaces (D-100) adds about eight calls a namespace and ten more, so at most
+ * about 140 for `STORE_SETTINGS_MAX_NAMESPACES`, never another pass over the fixture. That holds a real graph
  * repository: 240 foundation rows and its first write are 241 (#2854).
  */
 export const STORE_CANARY_FIXTURE_MAX_ROWS = 300;
@@ -1017,12 +1054,14 @@ export type StoreWipeResult = z.infer<typeof storeWipeResult>;
  * `substrat.selfcheck` takes no input. The driver builds its whole runtime and only then answers,
  * with the catalog operations that runtime serves (#2814), and, for a driver that rewrites its own
  * level-0 foundation in place when it wakes a store, the foundation version the code brings (#3175).
- * A driver with no foundation leaves `foundation` out. The rollout's canary compares both with the
- * facts the release's approval records.
+ * A driver with no foundation leaves `foundation` out. A driver that takes settings namespaces (D-100)
+ * names them as `settings`; one that leaves it out takes none. The rollout's canary compares these with
+ * the facts the release's approval records.
  */
 export const storeSelfcheckResult = z.object({
   operations: z.array(storeCatalogOperation),
   foundation: z.number().int().nonnegative().optional(),
+  settings: z.array(storeSettingsNamespace).max(STORE_SETTINGS_MAX_NAMESPACES).optional(),
 });
 export type StoreSelfcheckResult = z.infer<typeof storeSelfcheckResult>;
 
@@ -1040,6 +1079,8 @@ export interface ReservedStoreResults {
   'substrat.wipe': StoreWipeResult;
   'substrat.erase': StoreEraseResult;
   'substrat.selfcheck': StoreSelfcheckResult;
+  'substrat.read-settings': StoreReadSettingsResult;
+  'substrat.write-settings': StoreWriteSettingsResult;
 }
 
 /** One binding's storage, as `scopeStoreSizes` reports it. */

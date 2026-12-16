@@ -40,10 +40,21 @@ export type ModelAttribution = z.infer<typeof modelAttribution>;
  *   host made of its own request, exact; the duration the provider bills for is not reported
  *   by every model (`@cf/openai/whisper` reports none), so the price is an ESTIMATE made from
  *   the bytes at a bytes-per-second basis the rate card states beside the rate.
+ * - `text-byte` — the UTF-8 bytes of the texts SENT to an embedding model that reports no token
+ *   count (D-97; `@cf/baai/bge-m3` reports none). Exact, like `audio-byte`; the tokens the
+ *   provider bills for are an ESTIMATE made from the bytes at a bytes-per-token basis the rate
+ *   card states beside the per-token rate. The basis counts the texts' own bytes and leaves out
+ *   the tokens a model adds to each text (its start and end markers); the daily reconciliation
+ *   against the provider's usage statistics corrects the basis for them. A `text-byte` line comes
+ *   from the model gate, which observes the call, or from an app's own `env.AI` call, which the
+ *   app reports and prices with `listCostOfUnits` (D-97).
+ *
+ * A unit line is written `reported: true`: its quantity is the host's own exact count of what it
+ * sent, whatever the model reports.
  *
  * Additive: a new unit is a new value, never a renamed one.
  */
-export const modelUsageUnit = z.enum(['audio-byte']);
+export const modelUsageUnit = z.enum(['audio-byte', 'text-byte']);
 export type ModelUsageUnit = z.infer<typeof modelUsageUnit>;
 
 const modelUsageLineFields = z.object({
@@ -54,7 +65,9 @@ const modelUsageLineFields = z.object({
   modelId: z.string().min(1),
   /**
    * Token counts as the provider REPORTED them. `reported: false` means it reported
-   * none and the counts are zero — never an estimate that quietly became a bill.
+   * none and the counts are zero — never an estimate that quietly became a bill. A unit line
+   * (`unit` and `quantity` below) is written `reported: true`: its quantity is the host's own exact
+   * count of what it sent, so there is always something reported.
    */
   reported: z.boolean(),
   inputTokens: z.number().int().nonnegative(),
@@ -119,12 +132,23 @@ export const unitIsWhole = (line: z.infer<typeof modelUsageLineFields>): boolean
 
 export const UNIT_MESSAGE = 'unit and quantity come together or not at all, and a unit line counts no tokens';
 
+/**
+ * A unit line is written reported, since the host counted it itself; without it a line could say a
+ * count the host made was never made. Checked on write only (`modelUsageLine`): the ledger holds
+ * unit lines stored unreported before the check existed, and a read must not fail over one.
+ */
+export const unitIsReported = (line: z.infer<typeof modelUsageLineFields>): boolean =>
+  (line.unit ?? null) === null || line.reported;
+
+export const UNIT_REPORTED_MESSAGE = 'a unit line is reported: true, since the host counted it itself';
+
 /** The line's own fields, unrefined — for schemas that extend it (a refined schema cannot). */
 export { modelUsageLineFields };
 
 export const modelUsageLine = modelUsageLineFields
   .refine(unreportedIsEmpty, { message: UNREPORTED_MESSAGE })
-  .refine(unitIsWhole, { message: UNIT_MESSAGE });
+  .refine(unitIsWhole, { message: UNIT_MESSAGE })
+  .refine(unitIsReported, { message: UNIT_REPORTED_MESSAGE });
 export type ModelUsageLine = z.infer<typeof modelUsageLine>;
 
 /**
@@ -144,9 +168,10 @@ export const modelUsageEntry = modelUsageLineFields
     /** The intent it arrived as — the dedupe key. */
     requestId: z.string().min(1),
   })
-  // Extends the FIELDS, not `modelUsageLine`: a refined schema cannot be extended. The
-  // same invariant is re-applied so it also holds on the way back OUT of the ledger —
-  // a row written before the check existed cannot be read as a priced one.
+  // Extends the FIELDS, not `modelUsageLine`: a refined schema cannot be extended. The two
+  // shape invariants are re-applied on the way back OUT of the ledger, so a row that breaks
+  // them fails the read instead of reaching a fold. `unitIsReported` is not: it is a write
+  // rule, and an unreported unit line stored before it existed still reads back.
   .refine(unreportedIsEmpty, { message: UNREPORTED_MESSAGE })
   .refine(unitIsWhole, { message: UNIT_MESSAGE });
 export type ModelUsageEntry = z.infer<typeof modelUsageEntry>;

@@ -236,6 +236,13 @@ export const adminAction = z.enum([
   'eraseAtDependents',
   // D-74: one data subject's package handed to the controller, with its receipt as `after`.
   'subjectAccess',
+  // D-100: a settings document the control plane signed for one namespace of one scope store, sent by a
+  // team's owner or admin or by staff. `after` is `storeSettingsWriteRecord`: the binding, the namespace,
+  // the revisions, the outcome and the document's length. Never the document: this log is kept for good.
+  'setStoreSettings',
+  // D-97: an app's daily model budget changed, a raise by a team's owner or admin or a standing figure
+  // by staff, with the app as the row's `vertical`. `before` and `after` are `modelBudgetView`.
+  'setModelBudget',
   // #1233 — the issues lifecycle: a staff verdict on a fingerprint-grouped failure class.
   'setIssueStatus',
   // K-42 (#868) — opening a session that acts as a principal, and closing one.
@@ -1083,7 +1090,7 @@ export const ACCESS_LOG_METHODS = [
   'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
-  'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
+  'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval', 'modelBudget',
   'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',

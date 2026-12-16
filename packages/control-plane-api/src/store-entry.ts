@@ -1,7 +1,16 @@
-import { classifyPythonStoreModule, scopeStorePublicKeysFrom, type DeclaredBinding, type PythonStoreModuleClass } from '@substrat-run/contracts';
+import {
+  classifyPythonStoreModule,
+  MODEL_GATE_ENTRYPOINT,
+  modelGateProps,
+  scopeStorePublicKeysFrom,
+  STORE_MODELS_BINDING,
+  type DeclaredBinding,
+  type PythonStoreModuleClass,
+} from '@substrat-run/contracts';
 import type { VerticalBundle } from './deploy.js';
 import {
   STORE_CALLER_KEYS_VAR,
+  STORE_CAPABILITY_BINDINGS,
   STORE_CLASS_PLACEHOLDER,
   STORE_ENTRY_MODULE,
   STORE_ENTRY_PYTHON_MODULE,
@@ -47,6 +56,13 @@ export interface StoreEntryOptions {
   readonly callerPublicKeys: readonly string[];
   /** Raw Ed25519 public keys, base64url, audience `platform`. Never one of the caller's. */
   readonly platformPublicKeys: readonly string[];
+  /**
+   * D-99: the model gate's service, for a script whose driver may hold `embeddings`. The entry then
+   * builds `EMBED` over a binding to the gate's entrypoint, whose props name `app` and `driver`: the
+   * app and the driver of the script being built, never anything the release says. Absent, the
+   * script carries no binding and the driver finds no `EMBED`.
+   */
+  readonly models?: { readonly service: string; readonly app: string; readonly driver: string };
 }
 
 /** A module name the uploader can write and the entry can import: relative, no `..`, JavaScript. */
@@ -86,8 +102,10 @@ function assertDriverClass(className: string, identifier: RegExp): void {
 
 /**
  * The bindings every store entry, JavaScript or Python, is uploaded with: the object namespace,
- * the script's own name and both audiences' public keys. Throws on an empty script name and on keys
- * `scopeStorePublicKeysFrom` refuses, one key for both audiences included.
+ * the script's own name and both audiences' public keys, and, with `models`, the model gate's binding
+ * the entry builds `EMBED` over (D-99). Throws on an empty script name, on keys
+ * `scopeStorePublicKeysFrom` refuses (one key for both audiences included), and on props the gate
+ * would refuse.
  */
 function storeEntryBindings(options: StoreEntryOptions): DeclaredBinding[] {
   if (options.script.length === 0 || options.script.includes('\n')) {
@@ -102,6 +120,17 @@ function storeEntryBindings(options: StoreEntryOptions): DeclaredBinding[] {
     plainText(STORE_SCRIPT_VAR, options.script),
     plainText(STORE_CALLER_KEYS_VAR, keys.caller.join(',')),
     plainText(STORE_PLATFORM_KEYS_VAR, keys.platform.join(',')),
+    ...(options.models
+      ? [
+          {
+            type: 'service',
+            name: STORE_MODELS_BINDING,
+            service: options.models.service,
+            entrypoint: MODEL_GATE_ENTRYPOINT,
+            props: modelGateProps.parse({ app: options.models.app, driver: options.models.driver }),
+          } as DeclaredBinding,
+        ]
+      : []),
   ];
 }
 
@@ -114,7 +143,9 @@ function storeEntryBindings(options: StoreEntryOptions): DeclaredBinding[] {
  * Refused, before anything is built: a class name that is not an identifier or is the entry's
  * own object class; a bundle entry that is not a plain module name; a bundle that ships a
  * module under one of the platform entries' names (`STORE_RESERVED_MODULES`), declares the
- * entry's class, or declares a binding in the entry's reserved `SUBSTRAT_STORE*` space (D-63);
+ * entry's class, declares a binding in the entry's reserved `SUBSTRAT_STORE*` space (D-63), or
+ * declares one by a capability's name (`STORE_CAPABILITY_BINDINGS`, D-99) or one to the model gate's
+ * entrypoint (`MODEL_GATE_ENTRYPOINT`) by any name;
  * keys `scopeStorePublicKeysFrom` refuses, one key for both audiences included; an empty script
  * name; a compatibility flag that would undo one of the upload's own (`allow_importable_env`,
  * `enable_ctx_exports`).
@@ -137,7 +168,12 @@ export function withStoreEntry<
   if ((bundle.doClasses ?? []).includes(STORE_OBJECT_CLASS)) {
     throw new Error(`a store driver release may not declare the class '${STORE_OBJECT_CLASS}'`);
   }
-  const reserved = (bundle.bindings ?? []).find((binding) => binding.name.startsWith(STORE_RESERVED_BINDING_PREFIX));
+  const reserved = (bundle.bindings ?? []).find(
+    (binding) =>
+      binding.name.startsWith(STORE_RESERVED_BINDING_PREFIX) ||
+      STORE_CAPABILITY_BINDINGS.includes(binding.name) ||
+      (binding as { entrypoint?: unknown }).entrypoint === MODEL_GATE_ENTRYPOINT,
+  );
   if (reserved) {
     throw new Error(`a store driver release may not declare the binding '${reserved.name}'`);
   }

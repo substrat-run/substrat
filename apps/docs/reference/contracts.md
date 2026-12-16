@@ -255,7 +255,7 @@ permissions, events (emits/consumes), migrations + skew window, attachment targe
 entity relations, entitlement key, searchables (`{ entityType, fields, tokenizer? }` — the
 table and id column are filled in by `manifestEntities` from the entity registry, and the
 kernel derives a per-scope FTS5 index from the result), UI contributions, `envSpec`
-(`envVarSpec[]` — the declared environment that the Dashboard's Env form renders from; a non-secret setting may opt in to `previewCarry`, re-delivered to a preview on every push, and a secret or `kind: 'model'` setting may not),
+(`envVarSpec[]` — the declared environment that the Dashboard's Env form renders from; a non-secret setting may opt in to `previewCarry`, re-delivered to a preview on every push, and a secret or `kind: 'model'` setting may not; a `kind: 'model'` setting names what its model is for in `purpose`, `'chat'` where it names none or `'embeddings'`, and no other setting may name one),
 `schedules` (`scheduleSpec[]` — recurring work: `{ operation, cadence: { everyMinutes },
 input?, permissions }` the platform sweep runs on every live scope under a system actor),
 `peers` (other apps that may call this one, and the keys each holds), `delegations`
@@ -543,8 +543,11 @@ The one fact a platform-provided model call produces, and the meter built from i
   bill), `listUsd` computed on our side from the generated rate card (`null` for a model
   the card does not know — *unpriced*, not $0), `elapsedMs`, and `attribution`. A model
   billed by something other than tokens sends a unit line instead: `unit`
-  (`modelUsageUnit`, today `audio-byte`) and `quantity` together, with every token count
-  zero (`unitIsWhole`, refused with `UNIT_MESSAGE`).
+  (`modelUsageUnit`: `audio-byte` or `text-byte`) and `quantity` together, with every token count
+  zero (`unitIsWhole`, refused with `UNIT_MESSAGE`), and is written `reported: true`, since the
+  quantity is the host's own exact count (`unitIsReported`, refused with `UNIT_REPORTED_MESSAGE`;
+  a write rule only, so an older unreported unit row still reads back). A `text-byte` line
+  comes from the model gate, or from an app's own `env.AI` call, which the app reports.
   `UNREPORTED_MESSAGE` is what refuses a line that claims tokens it also says were
   unreported.
 - `modelAttribution` / `ModelAttribution` — **fixed at five keys**: `tenant`, `scope`,
@@ -574,6 +577,49 @@ the provider's own report, per day, with a `modelReconciliationStatus` for each 
 
 The producer side is `createModelHost` in
 [`@substrat-run/vertical-host`](/reference/vertical-host).
+
+## Model gate (`model-gate.ts`)
+
+What a store driver asks the platform's model gate for embeddings, and what may be said about
+the caller.
+
+- `embedRequest` — `texts` (1 to `EMBED_MAX_TEXTS`, 100, each non-empty, well-formed and at
+  most `EMBED_MAX_TEXT_BYTES`, 32 KiB of UTF-8, refused rather than truncated) and an optional
+  `model`, a catalog id (`provider:model`, `EMBED_MODEL_ID_PATTERN`, at most `EMBED_MODEL_ID_MAX`
+  characters); `null` or absent means the platform's default. Strict: a request never names a
+  tenant.
+- `modelGateProps` — the app and the driver, which only an upload sets on the store script's
+  binding (`STORE_MODELS_BINDING` to the exit's `MODEL_GATE_ENTRYPOINT`). The upload sets it only
+  for a driver whose registration (`storeDriverRegistration` in `deploy.ts`) lists `embeddings` in
+  its `capabilities` (`STORE_DRIVER_CAPABILITIES`; `storeDriverHoldsCapability` asks), and the
+  store entry hands that driver `EMBED`, never the binding.
+- `modelGateClaim` — the tenant, scope and app, read from the object name the store entry
+  verified, never from the driver.
+- `EmbedAnswer` — answered: the `model` that ran (its catalog id), its `dimensions`, one
+  float32 vector per text in a `Float32Array`, and the call's `usage`; or refused, with the
+  status `EMBED_REFUSAL_STATUS` gives its `code`, a `detail` the app can show, `retryAfter`
+  past the daily budget, and `replacedBy` past a replaced model's sunset. `not-offered` (503) is
+  the gate switched off or a model it cannot call and price; `unavailable` (503) is the gate
+  unable to reach the budget or the directory, and a call may try again. Both are 503: a driver
+  tells them apart by `code`, never by the status.
+- `ModelGateCallsBinding` — the control plane's door for the gate
+  (`MODEL_GATE_CALLS_ENTRYPOINT`), which no upload binds to a script: `scope(claim)` answers
+  `modelGateScope` (on record as the app's, active, in an active tenant, with its
+  `jurisdiction` and the payer's `heldUntil`, or why not); `record(line, requestId)` answers `modelGateRecordAnswer` (the
+  line parsed and recorded once per request id, or refused); `budget(tenantId, app)` answers
+  `modelBudgetFigure` (whole bytes a day: `standingBytes`, null while the default holds, beside a
+  `raise` with the `until` that ends it, or null). A method throws when the control plane could not
+  answer.
+- `modelGateDailyBytes(env)` — the default daily figure, read from `MODEL_GATE_DAILY_BYTES` when it
+  is a positive whole number and `MODEL_GATE_DAILY_BYTES_DEFAULT`, 4 GB, otherwise. The exit and the
+  control plane both read it, each from its own variable of that name, so the default a team is shown
+  is the one applied.
+- An app's budget through the control plane's routes: `modelBudgetView` (the figure in force,
+  `standing` and `raise`), `modelBudgetAnswer` (the view and its `default`), `modelBudgetWriteBody`
+  (a raise `{ bytesPerDay, until }`, the standing figure with `until: null`, `{ bytesPerDay: null }`
+  ending the raise, `{ bytesPerDay: null, until: null }` clearing the standing figure), and
+  `raiseUntilProblem(until, now)`, the sentence for an end not in the future or past
+  `MODEL_BUDGET_RAISE_MAX_DAYS`, 7.
 
 ## MCP image content (`mcp-image.ts`)
 

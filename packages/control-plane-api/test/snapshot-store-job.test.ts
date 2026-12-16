@@ -4,7 +4,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId, type ScopeId, type StoreDriverRegistration, type TenantId } from '@substrat-run/contracts';
+import {
+  platformActorId,
+  scopeId,
+  STORE_SETTINGS_COLUMNS,
+  STORE_SETTINGS_TABLE,
+  tenantId,
+  type ScopeDumpTable,
+  type ScopeId,
+  type StoreDriverRegistration,
+  type TenantId,
+} from '@substrat-run/contracts';
 import {
   advanceStoreMoveJob,
   createControlPlaneApi,
@@ -268,6 +278,33 @@ describe('a snapshot past the store budget goes on in a job, when switched on (#
     const again = await snapshot(w, s);
     expect(again.status).toBe(202);
     expect(((await again.json()) as { snapshotId: string }).snapshotId).not.toBe(fork);
+  });
+
+  it('a job whose source holds a settings row a write would be refused for fails at that page without a retry, naming the store and the namespace (D-100)', async () => {
+    const w = world();
+    const s = await install();
+    // 33 levels: one past what a write may send.
+    const refused: ScopeDumpTable = {
+      name: STORE_SETTINGS_TABLE,
+      ddl: `CREATE TABLE ${STORE_SETTINGS_TABLE} (namespace TEXT PRIMARY KEY, document TEXT NOT NULL)`,
+      columns: [...STORE_SETTINGS_COLUMNS],
+      rows: [['index', '{"a":'.repeat(32) + '{}' + '}'.repeat(32)]],
+    };
+    w.driver.put(store(s, 'GRAPH'), 25);
+    w.driver.load(store(s, 'GRAPH'), [...w.driver.tablesOf(store(s, 'GRAPH')), refused]);
+    w.driver.put(store(s, 'DOCS'), 3);
+    const res = await snapshot(w, s);
+    expect(res.status).toBe(202);
+    const fork = ((await res.json()) as { snapshotId: string }).snapshotId;
+    await w.settle();
+    const message = `scope store 'GRAPH': substrat.stage-page refused a page that holds a ${STORE_SETTINGS_TABLE} row for the namespace 'index' whose document is refused: a settings document nests no deeper than 32 levels. Nothing was sent.`;
+    expect([...w.jobs.jobs.values()].map((job) => [job.status, job.faults, job.error])).toEqual([['failed', 0, { status: 422, message }]]);
+    expect(w.driver.stageOf(store(fork, 'GRAPH'))).toBeUndefined();
+    expect(w.driver.stageOf(store(fork, 'DOCS'))).toBeUndefined();
+    const answered = await snapshot(w, s, { snapshotId: fork });
+    expect(answered.status).toBe(422);
+    expect(JSON.stringify(await answered.json())).toContain(message);
+    expect(w.driver.callsOf('substrat.commit-stage')).toBe(0);
   });
 
   it('a done job left past its stages\' age is given up: its stages dropped, nothing committed, the fork never activated', async () => {

@@ -22,9 +22,10 @@
  * and the whole sequence runs again, wiping whatever landed in the gap.
  *
  * Who it stops: a `caller` call of any kind, and a platform call that would write (`stage-page`,
- * `commit-stage`), since a fenced object belongs to a scope on its way out. That is what closes the
- * restore that commits between a reap's wipe and its status flip. The platform's reads, an erase, a
- * discard and a wipe still go through; none of them can put a row back. An alarm is the driver's own
+ * `commit-stage`, `write-settings`), since a fenced object belongs to a scope on its way out. That is
+ * what closes the restore that commits between a reap's wipe and its status flip, and a settings
+ * document written after the wipe (D-100). The platform's reads, a settings read among them, an
+ * erase, a discard and a wipe still go through; none of them can put a row back. An alarm is the driver's own
  * timer and could write too, so it stops as well.
  *
  * What it does not stop: a driver that reaches for the key itself. The driver runs with this
@@ -44,8 +45,8 @@ import type { StoreCallRefusal } from './verify.js';
 /** How long a fence waits for the calls inside the object, ms. Under the platform's 60 s deadline on one call. */
 const STORE_FENCE_DRAIN_MS = 30_000;
 
-/** The platform operations a fenced object refuses: the two that write. */
-const WRITES = new Set(['substrat.stage-page', 'substrat.commit-stage']);
+/** The platform operations a fenced object refuses: the three that write. */
+const WRITES = new Set(['substrat.stage-page', 'substrat.commit-stage', 'substrat.write-settings']);
 
 const FENCED: StoreCallRefusal = {
   ok: false,

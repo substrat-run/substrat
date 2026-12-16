@@ -12342,7 +12342,8 @@
                           {
                             "type": "string",
                             "enum": [
-                              "audio-byte"
+                              "audio-byte",
+                              "text-byte"
                             ]
                           },
                           {

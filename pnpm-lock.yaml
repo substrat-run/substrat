@@ -700,6 +700,9 @@ importers:
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../packages/contracts
+      '@substrat-run/model-providers':
+        specifier: workspace:^
+        version: link:../../packages/model-providers
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
@@ -2619,6 +2622,9 @@ importers:
       '@substrat-run/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@substrat-run/model-providers':
+        specifier: workspace:^
+        version: link:../model-providers
       '@substrat-run/oidc-rp':
         specifier: workspace:^
         version: link:../oidc-rp

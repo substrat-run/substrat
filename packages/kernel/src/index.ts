@@ -1779,6 +1779,13 @@ export {
   type MarkupScheduleRecord,
 } from './markup-schedule.js';
 export {
+  APP_MODEL_BUDGETS_DDL,
+  modelBudgetIn,
+  setModelBudgetIn,
+  type ModelBudgetChange,
+  type ModelBudgetChanged,
+} from './model-budgets.js';
+export {
   BUILD_USAGE_RETENTION_DAYS,
   type BuildUsageInput,
   type TenantBuildUsageFilter,

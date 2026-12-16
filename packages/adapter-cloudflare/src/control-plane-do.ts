@@ -124,6 +124,11 @@ import {
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
   ENVIRONMENT_SECRETS_DDL,
+  APP_MODEL_BUDGETS_DDL,
+  modelBudgetIn,
+  setModelBudgetIn,
+  type ModelBudgetChange,
+  type ModelBudgetChanged,
   environmentSecretsIn,
   type EnvironmentSecretRow,
   type EnvironmentSettingWrite,
@@ -651,7 +656,7 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import type { DependentErasure, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
+import type { DependentErasure, ModelBudgetView, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
@@ -1437,6 +1442,8 @@ const DIRECTORY_DDL = `
   -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
   ${APP_ENVIRONMENTS_DDL}
   ${ENVIRONMENT_SECRETS_DDL}
+  -- D-97: an app's daily model budget, a standing figure and a raise, per (tenant, app).
+  ${APP_MODEL_BUDGETS_DDL}
   CREATE TABLE IF NOT EXISTS hostnames (
     hostname      TEXT PRIMARY KEY,
     tenant_id     TEXT NOT NULL,
@@ -2268,6 +2275,9 @@ export const REPLIED_METHODS = [
   // D-83 (#3530): an environment's own value for a declared setting, with its admin row.
   'setEnvironmentSettingAndAudit',
   'setEnvironmentSecretAndAudit',
+  // D-97: an app's model budget, with its admin row in the same transaction; refuses an unknown
+  // tenant with not_found and a raise already ended with validation_failed.
+  'setModelBudgetAndAudit',
 ] as const;
 export type RepliedMethod = (typeof REPLIED_METHODS)[number];
 
@@ -3255,6 +3265,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('_substrat_model_usage', 'quantity INTEGER');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.addColumn('store_driver_approvals', 'foundation INTEGER');
+    // D-100: the settings namespaces a store-driver release takes; NULL on every older approval.
+    this.addColumn('store_driver_approvals', 'settings TEXT');
   }
 
   /**
@@ -4427,6 +4439,7 @@ export class ControlPlaneDO extends DurableObject {
         '_substrat_scope_storage_attempts', // #1524: and the phase's last try at each
         '_substrat_scope_store_storage', // #2212: scope-store samples, gone with the tenant
         '_substrat_scope_attachment_storage', // #2501: attachment samples, gone with the tenant
+        'app_model_budgets', // D-97: the tenant's apps' model budgets
       ]) {
         this.sql.exec(`DELETE FROM ${table} WHERE tenant_id = ?`, tenantId);
       }
@@ -4727,7 +4740,8 @@ export class ControlPlaneDO extends DurableObject {
     driver: string; sha256: string; reason: string;
     sourceReferences: StoreDriverApprovalRecord['sourceReferences'];
     isolationReview: StoreDriverApprovalRecord['isolationReview'];
-    schema: number; foundation?: number; className: string; operations: readonly string[]; actor: string; at: string;
+    schema: number; foundation?: number; className: string; operations: readonly string[]; settings?: readonly string[];
+    actor: string; at: string;
   }, audit: AdminEntryInput): StoreDriverApprovalRecord {
     let record!: StoreDriverApprovalRecord;
     this.writeAndAudit(() => {
@@ -5892,6 +5906,29 @@ export class ControlPlaneDO extends DurableObject {
     audit: AdminEntryInput,
   ): EnvironmentSettingWrite | Promise<EnvironmentSettingWrite> {
     return this.environmentWrite<'secret'>(input.tenantId, () => ({ kind: 'secret', input, key, sealed, at, audit: entryOf(audit) }));
+  }
+
+  /**
+   * D-97 (`HostAdmin.modelBudget`): an app's daily model budget in a tenant, an ended raise cleared
+   * first. Synchronous, so the clear and the read are one turn of the object. Bookkeeping, not audited.
+   */
+  modelBudgetOf(tenantId: string, app: string, at: string): ModelBudgetView {
+    return modelBudgetIn(this.kernelSql, tenantId, app, at);
+  }
+
+  /**
+   * D-97 (`HostAdmin.setModelBudget`): a raise or the standing figure, and its admin row with the
+   * budget before and after, in one unit, written only when something changed. Unknown tenant:
+   * not_found; a raise already ended: validation_failed.
+   */
+  setModelBudgetAndAudit(tenantId: string, app: string, change: ModelBudgetChange, actor: string, at: string, audit: AdminEntryInput): ModelBudgetChanged {
+    let changed!: ModelBudgetChanged;
+    this.writeAndAudit(() => {
+      if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+      changed = setModelBudgetIn(this.kernelSql, { tenantId, app, change, actor, at });
+      return changed.changed;
+    }, () => ({ ...audit, before: changed.before, after: changed.after }));
+    return changed;
   }
 
   /** D-83 (#3530): a named environment's secrets, sealed as they are held; the coordinator opens them to deliver. */

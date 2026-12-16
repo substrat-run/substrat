@@ -114,10 +114,10 @@ export async function asUploaded(dir, derived) {
  * A store script as the platform uploads it (#2289): the entry in front of the driver,
  * the object class migrated, and the script name and public keys bound. The driver's source
  * is bundled the way a push bundles an entry. The caller starts workerd from `main` and
- * `modules`.
+ * `modules`. With `models`, the model gate's binding (D-99) is among `services`, by name.
  *
  * @param {string} dir
- * @param {{ driverMain: string, className: string, script: string, callerPublicKeys: string[], platformPublicKeys: string[] }} options
+ * @param {{ driverMain: string, className: string, script: string, callerPublicKeys: string[], platformPublicKeys: string[], models?: { service: string, app: string, driver: string } }} options
  */
 export async function storeScriptAsUploaded(dir, options) {
   const cacheDir = join(dir, '.workerd-uploaded', 'store');
@@ -135,6 +135,7 @@ export async function storeScriptAsUploaded(dir, options) {
       script: options.script,
       callerPublicKeys: options.callerPublicKeys,
       platformPublicKeys: options.platformPublicKeys,
+      ...(options.models ? { models: options.models } : {}),
     },
   );
   for (const module of uploaded.modules) writeFileSync(join(cacheDir, module.name), module.content);
@@ -148,5 +149,10 @@ export async function storeScriptAsUploaded(dir, options) {
     binding: 'SUBSTRAT_STORE',
     compatibilityFlags: uploaded.compatibilityFlags,
     text,
+    services: Object.fromEntries(
+      uploaded.bindings
+        .filter((binding) => binding.type === 'service')
+        .map((binding) => [binding.name, { service: binding.service, entrypoint: binding.entrypoint, props: binding.props }]),
+    ),
   };
 }

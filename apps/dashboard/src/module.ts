@@ -32,7 +32,8 @@ import {
   operationsFor,
 } from '@substrat-run/kernel';
 import { INVITES_PERM, sendInvite, acceptInvite, revokeInvite, readInvitation } from '@substrat-run/engine-invites';
-import { refuseUnlistedModels } from './model-setting.js';
+import { modelPurposes, refuseUnlistedModels } from './model-setting.js';
+import type { ModelPurpose } from '@substrat-run/model-providers';
 
 // ============================================================================
 // The Dashboard — the tenant-facing self-service surface, built AS a Substrat
@@ -95,6 +96,19 @@ export const DASHBOARD_PERM = {
    * content is the tenant's data in the app's own words, and a resend re-runs a delivery.
    */
   manageDeadLetters: dashboardKey('dashboard:manage-dead-letters'),
+  /**
+   * Read and change the settings of an app's stores (D-100): the document a store driver keeps for
+   * one of its namespaces, such as a search index's start and cap. Owner and admin only, as restore
+   * is: restoring an app's data already replaces every store of the scope, and a setting changes
+   * less than that. A read and a write need the same key.
+   */
+  storeSettings: dashboardKey('dashboard:store-settings'),
+  /**
+   * Read an app's daily model budget and raise it for a limited time (D-97): the bytes a day its
+   * stores may send to a model, which the team pays for. Owner and admin only, as the owner decided:
+   * a raise spends the team's money. A read and a raise need the same key.
+   */
+  modelBudget: dashboardKey('dashboard:model-budget'),
 };
 
 /**
@@ -110,8 +124,8 @@ export const DASHBOARD_PERM = {
  * but cannot manage the team or replace an app's data; `viewer` is read-only.
  */
 export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
-  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
-  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, DASHBOARD_PERM.modelBudget, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, DASHBOARD_PERM.modelBudget, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   // A member runs the apps, so triaging what they do wrong is theirs too; a viewer only reads.
   member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings],
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
@@ -156,6 +170,14 @@ export const dashboardManifest = moduleManifest.parse({
     {
       key: 'dashboard:manage-dead-letters',
       description: 'Read an app’s undelivered messages with their content, and resend or discard them',
+    },
+    {
+      key: 'dashboard:store-settings',
+      description: 'Read and change the settings of an app’s stores',
+    },
+    {
+      key: 'dashboard:model-budget',
+      description: 'Read an app’s daily model budget and raise it for a limited time',
     },
   ],
   // #1184: a removal is asked of the kernel's membership executor, as an add is by the invites engine.
@@ -617,6 +639,8 @@ const provisionAppInput = z.object({
   name: z.string().min(1),
   /** The vertical's `kind: 'model'` env keys, remembered for the app's later writes (#1054). */
   modelKeys: z.array(envKey).optional(),
+  /** Those of `modelKeys` whose setting is for embeddings (D-98). */
+  embeddingKeys: z.array(envKey).optional(),
 });
 
 /**
@@ -637,7 +661,7 @@ const provisionAppOp: OperationHandler<z.infer<typeof provisionAppInput>, Dashbo
      VALUES (?, ?, ?, ?, 'provisioning', NULL, ?, ?)`,
     [id, input.appScopeId, input.verticalSlug, input.name, ctx.principal, ctx.now()],
   );
-  if (input.modelKeys?.length) rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
+  if (input.modelKeys?.length) rememberModelKeys(ctx, input.appScopeId, input.modelKeys, input.embeddingKeys ?? []);
   recordAppEvent(ctx, input.appScopeId, 'created', input.verticalSlug);
   return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE id = ?', [id])[0]!;
 };
@@ -873,6 +897,20 @@ const authorizeDeadLettersOp = checkOnly(DASHBOARD_PERM.manageDeadLetters);
 const authorizeEventLakeReadOp = checkOnly(DASHBOARD_PERM.readEventLake);
 const authorizeRewindOp = checkOnly(DASHBOARD_PERM.provisionApp);
 
+/**
+ * Whether the caller may read or change the settings of an app's stores (D-100), asked before the
+ * plane is called (D-74's door). The read, the write and the admin row naming the member are the
+ * plane's. A read and a write need the same key.
+ */
+const authorizeStoreSettingsOp = checkOnly(DASHBOARD_PERM.storeSettings);
+
+/**
+ * Whether the caller may read an app's daily model budget or raise it (D-97), asked before the plane
+ * is called (D-74's door). The figure, the raise's limits and the admin row naming the member are the
+ * plane's. A read and a raise need the same key.
+ */
+const authorizeModelBudgetOp = checkOnly(DASHBOARD_PERM.modelBudget);
+
 const resumeAppInput = z.object({ appScopeId: z.string().min(1) });
 
 /**
@@ -1083,6 +1121,8 @@ const appEventsOp: OperationHandler<z.infer<typeof appEventsInput> & PagedInput,
  * `set-app-env` key can spell and `list-app-env` never shows.
  */
 const APP_MODEL_KEYS_KEY = 'substrat:model-keys';
+/** Which of the remembered model keys are embedding settings (D-98): a subset of `APP_MODEL_KEYS_KEY`'s. */
+const APP_EMBEDDING_KEYS_KEY = 'substrat:embedding-model-keys';
 
 function storedEnvValue(ctx: OperationContext, appScopeId: string, key: string): string | undefined {
   return ctx.sql.query<{ value: string }>('SELECT value FROM dashboard_app_env WHERE app_scope_id = ? AND key = ?', [
@@ -1091,25 +1131,59 @@ function storedEnvValue(ctx: OperationContext, appScopeId: string, key: string):
   ])[0]?.value;
 }
 
-/** The app's remembered model keys plus `given`, written back when `given` adds one. */
-function rememberModelKeys(ctx: OperationContext, appScopeId: string, given: readonly string[]): Set<string> {
-  let stored: string[] = [];
+function storedKeyList(ctx: OperationContext, appScopeId: string, storageKey: string): string[] {
   try {
-    stored = z.array(z.string()).parse(JSON.parse(storedEnvValue(ctx, appScopeId, APP_MODEL_KEYS_KEY) ?? '[]'));
+    return z.array(z.string()).parse(JSON.parse(storedEnvValue(ctx, appScopeId, storageKey) ?? '[]'));
   } catch {
-    stored = [];
+    return [];
   }
-  const keys = new Set([...stored, ...given]);
-  if (keys.size > stored.length) {
-    ctx.sql.exec(
-      `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
-       VALUES (?, ?, ?, ?, 0, ?, ?)
-       ON CONFLICT (app_scope_id, key) DO UPDATE SET
-         value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-      [ulid(), appScopeId, APP_MODEL_KEYS_KEY, JSON.stringify([...keys].sort()), ctx.principal, ctx.now()],
-    );
+}
+
+function writeKeyList(ctx: OperationContext, appScopeId: string, storageKey: string, keys: ReadonlySet<string>): void {
+  ctx.sql.exec(
+    `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (app_scope_id, key) DO UPDATE SET
+       value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    [ulid(), appScopeId, storageKey, JSON.stringify([...keys].sort()), ctx.principal, ctx.now()],
+  );
+}
+
+/**
+ * The app's remembered model keys, each with its purpose, updated by the ones a caller names: a
+ * named key takes the purpose the caller gives it (`embeddings` for one in `givenEmbedding`, `chat`
+ * otherwise), so the record follows the app's env-spec, and a key the call does not name keeps the
+ * purpose it was remembered with. `entries` are then held to those purposes (`refuseUnlistedModels`)
+ * before anything is written back, and an entry for a key whose purpose this call changes is judged
+ * strictly: its stored value does not pass unchanged, so a model of the old purpose is refused.
+ */
+function rememberModelKeys(
+  ctx: OperationContext,
+  appScopeId: string,
+  given: readonly string[],
+  givenEmbedding: readonly string[],
+  entries: readonly { key: string; value: string; secret?: boolean }[] = [],
+): Map<string, ModelPurpose> {
+  const storedKeys = storedKeyList(ctx, appScopeId, APP_MODEL_KEYS_KEY);
+  const storedEmbedding = storedKeyList(ctx, appScopeId, APP_EMBEDDING_KEYS_KEY);
+  const remembered = modelPurposes(storedKeys, new Set(storedEmbedding));
+  const embedding = new Set(givenEmbedding);
+  const purposes = new Map(remembered);
+  const changed = new Set<string>();
+  for (const key of new Set([...given, ...givenEmbedding])) {
+    const purpose: ModelPurpose = embedding.has(key) ? 'embeddings' : 'chat';
+    const kept = remembered.get(key);
+    if (kept === purpose) continue;
+    purposes.set(key, purpose);
+    if (kept !== undefined) changed.add(key);
   }
-  return keys;
+  refuseUnlistedModels(entries, purposes, (key) => (changed.has(key) ? undefined : storedEnvValue(ctx, appScopeId, key)));
+  if (purposes.size > storedKeys.length) writeKeyList(ctx, appScopeId, APP_MODEL_KEYS_KEY, new Set(purposes.keys()));
+  const embeddingNow = new Set([...purposes].flatMap(([key, purpose]) => (purpose === 'embeddings' ? [key] : [])));
+  if (embeddingNow.size !== new Set(storedEmbedding).size || storedEmbedding.some((key) => !embeddingNow.has(key))) {
+    writeKeyList(ctx, appScopeId, APP_EMBEDDING_KEYS_KEY, embeddingNow);
+  }
+  return purposes;
 }
 
 const setAppEnvInput = z.object({
@@ -1120,6 +1194,11 @@ const setAppEnvInput = z.object({
    * them (`rememberModelKeys`).
    */
   modelKeys: z.array(envKey),
+  /**
+   * Those of `modelKeys` whose setting is for embeddings (D-98), held to the catalog's embedding
+   * models. A key named here takes the purpose given here, so the record follows the app's env-spec.
+   */
+  embeddingKeys: z.array(envKey).default([]),
   entries: z
     .array(z.object({ key: envKey, value: z.string(), secret: z.boolean().default(false) }))
     .min(1),
@@ -1137,8 +1216,7 @@ const setAppEnvOp: OperationHandler<z.infer<typeof setAppEnvInput>, { saved: num
   const input = setAppEnvInput.parse(raw);
   const now = ctx.now();
   const saved: string[] = [];
-  const modelKeys = rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
-  refuseUnlistedModels(input.entries, modelKeys, (key) => storedEnvValue(ctx, input.appScopeId, key));
+  rememberModelKeys(ctx, input.appScopeId, input.modelKeys, input.embeddingKeys, input.entries);
   for (const e of input.entries) {
     if (e.value === '') continue; // leave-unchanged (untouched secret)
     ctx.sql.exec(
@@ -1980,6 +2058,8 @@ export const DASHBOARD_PERMISSIONS = [
   DASHBOARD_PERM.readEventLake,
   DASHBOARD_PERM.subjectAccess,
   DASHBOARD_PERM.manageDeadLetters,
+  DASHBOARD_PERM.storeSettings,
+  DASHBOARD_PERM.modelBudget,
 ] as const;
 
 export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
@@ -2088,6 +2168,23 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     summary: 'Answer whether the caller may rewind an app to a migration bookmark',
     permission: DASHBOARD_PERM.provisionApp,
     output: ok,
+  },
+  'dashboard/authorize-store-settings': {
+    summary: 'Answer whether the caller may read and change the settings of an app’s stores',
+    permission: DASHBOARD_PERM.storeSettings,
+    output: ok,
+    // The route behind this door writes at the plane, which this dashboard calls with the person's
+    // own name and no session stamp: under a staff session (read-only or write) the write would
+    // read as the member's own. So no session passes it, and staff reach the plane's routes directly.
+    impersonation: 'refused',
+  },
+  'dashboard/authorize-model-budget': {
+    summary: 'Answer whether the caller may read an app’s daily model budget and raise it',
+    permission: DASHBOARD_PERM.modelBudget,
+    output: ok,
+    // As the store settings' door: the raise is written at the plane under the person's own name with
+    // no session stamp, so under a staff session it would read as the member's own. No session passes.
+    impersonation: 'refused',
   },
   'dashboard/mark-app-failed': {
     summary: 'Mark an app’s install failed',
@@ -2348,6 +2445,8 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-subject-access': authorizeSubjectAccessOp,
     'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
+    'dashboard/authorize-store-settings': authorizeStoreSettingsOp,
+    'dashboard/authorize-model-budget': authorizeModelBudgetOp,
     'dashboard/mark-app-failed': markAppFailedOp,
     'dashboard/record-install-step': recordInstallStepOp,
     'dashboard/install-steps': installStepsOp,
