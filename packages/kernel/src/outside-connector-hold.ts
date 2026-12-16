@@ -5,13 +5,14 @@
  * - **A start** is a lease row, written before a call reads the release's approval. A revoke written
  *   first is then read, and the call is refused; a revoke written after waits for the row to end or run
  *   out (`outsideConnectorStartsPendingIn`). The row is gone when the call returns, and a row whose
- *   lease ran out is cleared by the next start of the same release, so the table holds the calls in
- *   flight and never grows with time.
+ *   lease ran out is cleared by a later start, of any release, so the table holds the calls in flight
+ *   and never grows with time.
  * - **A delivery's stamp** is the release its first start ran. Every later start of the delivery runs
  *   that release, whatever its connection has moved to, and a normal revoke of it is refused until the
  *   delivery settles (`outsideReleaseHoldersIn`). Settled stamps are deleted, so the table holds the
  *   deliveries still owed. A stamp moves with a delivery whose connection was replaced, and one older
- *   than the drain could still be retrying (`OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS`) holds nothing.
+ *   than the drain could still be retrying (`OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS`) holds nothing, and is
+ *   cleared by a later start or by a revoke of its release.
  *
  * Both tables are platform-wide, beside the release approvals they guard: a revoke reads them across
  * every tenant, as it reads the connections that select a release.
@@ -29,6 +30,8 @@ export const OUTSIDE_CONNECTOR_HOLD_DDL = `
   );
   CREATE INDEX IF NOT EXISTS outside_connector_starts_release
     ON outside_connector_starts (provider, digest, lease_expires_at);
+  CREATE INDEX IF NOT EXISTS outside_connector_starts_lease
+    ON outside_connector_starts (lease_expires_at);
   CREATE TABLE IF NOT EXISTS outside_connector_deliveries (
     delivery_key   TEXT PRIMARY KEY,
     tenant_id      TEXT NOT NULL,
@@ -39,8 +42,13 @@ export const OUTSIDE_CONNECTOR_HOLD_DDL = `
   );
   CREATE INDEX IF NOT EXISTS outside_connector_deliveries_release
     ON outside_connector_deliveries (provider, digest);
+  CREATE INDEX IF NOT EXISTS outside_connector_deliveries_stamped
+    ON outside_connector_deliveries (stamped_at);
 `;
 
+
+/** How many run-out starts, and how many stamps past their horizon, one start clears at most. */
+export const OUTSIDE_CONNECTOR_HOLD_SWEEP = 50;
 
 /**
  * Write a start (the shared hold). One unit with the caller's transaction: a delivery's stamp is written
@@ -54,6 +62,17 @@ export function beginOutsideConnectorStartIn(sql: SwitchSql, ask: OutsideConnect
     throw new Error(`a start's lease is a whole number of milliseconds, 1 to ${OUTSIDE_CONNECTOR_START_LEASE_MS}`);
   }
   const now = new Date(at.nowMs).toISOString();
+  // Every start clears, a bounded batch at a time, what nothing else will: a lease run out whose end
+  // was never written, and a stamp past its horizon whose delivery never returned to its handler (its
+  // scope reaped, its tenant ended, its settle failed). So neither table grows with time, revokes or not.
+  sql.run(
+    'DELETE FROM outside_connector_starts WHERE start_id IN (SELECT start_id FROM outside_connector_starts WHERE lease_expires_at <= ? LIMIT ?)',
+    now, OUTSIDE_CONNECTOR_HOLD_SWEEP,
+  );
+  sql.run(
+    'DELETE FROM outside_connector_deliveries WHERE delivery_key IN (SELECT delivery_key FROM outside_connector_deliveries WHERE stamped_at <= ? LIMIT ?)',
+    new Date(at.nowMs - OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS).toISOString(), OUTSIDE_CONNECTOR_HOLD_SWEEP,
+  );
   let digest = ask.digest;
   if (ask.delivery) {
     sql.run(
@@ -83,7 +102,6 @@ export function beginOutsideConnectorStartIn(sql: SwitchSql, ask: OutsideConnect
       );
     }
   }
-  sql.run('DELETE FROM outside_connector_starts WHERE provider = ? AND digest = ? AND lease_expires_at <= ?', ask.provider, digest, now);
   const leaseExpiresAt = new Date(at.nowMs + ask.leaseMs).toISOString();
   sql.run(
     'INSERT INTO outside_connector_starts (start_id, provider, digest, connection_id, lease_expires_at) VALUES (?, ?, ?, ?, ?)',

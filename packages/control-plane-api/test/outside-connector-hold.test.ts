@@ -244,6 +244,13 @@ describe("the provider's hold around an outside connector release (#2614)", () =
     // The stamp that settle left behind holds its release, until it is older than the drain could be retrying.
     expect(await guard(renewed)).toMatchObject({ deliveries: [expect.stringContaining(id)] });
     clock.advance(OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS + 1);
+    // Then any later start clears it, with no revoke of its release: the table does not grow with time.
+    const stamps = () =>
+      (host as unknown as { directory: { prepare(q: string): { get(): { n: number } } } }).directory.prepare('SELECT COUNT(*) AS n FROM outside_connector_deliveries').get().n;
+    expect(stamps()).toBe(1);
+    const start = await host.admin.beginOutsideConnectorStart!({ provider: PROVIDER, digest: renewed, connectionId: replacement, leaseMs: 1_000 });
+    await host.admin.endOutsideConnectorStart!(start.startId);
+    expect(stamps()).toBe(0);
     expect(await guard(renewed)).toMatchObject({ deliveries: [] });
   });
 });
