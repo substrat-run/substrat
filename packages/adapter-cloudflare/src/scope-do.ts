@@ -4603,7 +4603,7 @@ function scopeClass(
         admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
       }
       // D-89 (row 14): as on invoke, the keys delegated through a binding count only for a bound install.
-      const readCeiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), delegated));
+      const readCeiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), this.peers, delegated));
       const at = watch?.clock ?? instant.parse(new Date().toISOString());
       const records = new Map<string, ReadRecord>();
       /** The read being recorded now, handed to every context its pages build. */
@@ -5395,7 +5395,7 @@ function scopeClass(
           // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
           // here for their contract, read now, in this call's serialized turn.
           if (delegated.bound) {
-            keyedDelegation = delegationThroughBindings(this.switchSql(), delegated);
+            keyedDelegation = delegationThroughBindings(this.switchSql(), this.peers, delegated);
             ceiling = delegationCeilingOf(keyedDelegation);
           }
         }

@@ -97,6 +97,11 @@ describe('the contract bindings a reconcile delivers (app contracts step 5b)', (
     await write([[marker.subject, marker.relation, marker.object, null], [marker.subject, `granted:${READ}`, `scope:${s}`, null]]);
     expect(await lists(pinned)).toBe('admitted');
     expect(await lists({ vertical: pinned.vertical, scope: scopeId.parse(ulid()) })).toBe('forbidden');
+    // A person's call through the install counts the keys its binding delegates, read under the same name.
+    const delegation = { actor: 'client-notes', scope: [], via: pinned, bound: [{ contract: CONTRACT, keys: [READ] }] };
+    expect(
+      await hostFor().getScope(owner, t, s, { delegation }).then((stub) => stub.invoke('peer/list')).then(() => 'admitted', (e: unknown) => errorCodeOf(e)),
+    ).toBe('admitted');
     // An operator's switch-off, recorded under the same name, still applies.
     await write([[marker.subject, 'switch:off', `scope:${s}`, null]]);
     expect(await lists(pinned)).toBe('forbidden');

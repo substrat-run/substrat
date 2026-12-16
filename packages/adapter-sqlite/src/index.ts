@@ -8565,7 +8565,7 @@ export class SqliteScopeHost implements ScopeHost {
           // here for their contract, read now, in this task; without such keys the stub's ceiling stands.
           // The resolved delegation is also the call's idempotency keyspace: a replay runs no check, so a
           // recording made while a binding held must be out of reach once it has ended.
-          const keyedDelegation = delegation?.bound ? delegationThroughBindings(switchSqlOf(rt.db), delegation) : delegation;
+          const keyedDelegation = delegation?.bound ? delegationThroughBindings(switchSqlOf(rt.db), this.peerDeclarations(), delegation) : delegation;
           const callCeiling = delegation?.bound ? delegationCeilingOf(keyedDelegation) : ceiling;
           const subject: CheckSubject =
             authority.kind === 'capability-session'
@@ -8967,7 +8967,7 @@ export class SqliteScopeHost implements ScopeHost {
         const checks: CheckTally = { calls: 0 };
         const ctx = this.operationContext(
           rt, subject, undefined, { platformRequests: 0 }, session, operation, [], at, undefined, undefined, checks,
-          caller.verifiedEmail, delegationCeilingOf(delegationThroughBindings(switchSqlOf(rt.db), delegation)), delegation,
+          caller.verifiedEmail, delegationCeilingOf(delegationThroughBindings(switchSqlOf(rt.db), this.peerDeclarations(), delegation)), delegation,
         );
         const recorder = current;
         if (recorder) this.markRecorded(ctx, recorder, at);

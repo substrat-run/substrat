@@ -308,6 +308,13 @@ describe('a bound install named by its binding once no `peers` entry names it (p
       expect(await refusal(host.getVerticalScope(notes, t, s).then((v) => v.invoke('peer/note', { body: 'x' })))).toBe('forbidden');
       expect(await lists({ vertical: notes.vertical, scope: scopeId.parse(ulid()) })).toBe('forbidden');
 
+      // A person's call through the install counts the keys its binding delegates, read under the same name.
+      const alice = principalId.parse(ulid());
+      await host.admin.defineRole(staff, t, { key: 'reader', permissions: [READ], source: 'vertical' });
+      await host.admin.assignRole(staff, { principalId: alice, roleKey: 'reader', node: { tenantId: t, scopeId: null } });
+      const delegated = { actor: 'client-notes', scope: [], via: notes, bound: [{ contract: PEER_OFFERED_CONTRACT, keys: [READ] }] };
+      expect(await refusal(host.getScope(alice, t, s, { delegation: delegated }).then((stub) => stub.invoke('peer/list')))).toBe('admitted');
+
       // An operator's switch-off is recorded under the same name, so it still applies.
       const node = { tenantId: t, scopeId: s };
       await host.admin.revokeFromPeer(staff, { vertical: 'notes', node, reason: 'incident' });
