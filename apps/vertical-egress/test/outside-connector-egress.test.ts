@@ -67,16 +67,18 @@ describe('the outside connector relay', () => {
     expect(s.sent).toHaveLength(0);
   });
 
-  it('injects a named credential for the one connection the control plane named, and hands back no value', async () => {
+  it('injects a named credential for the one connection the control plane named, sends the body, and hands back no value', async () => {
     const s = setup();
     const ref = credentialRefHeader({ provider: 'acme', field: 'apiKey' });
-    const res = await relay.fetch(new Request('https://api.acme.example/v1', { headers: { [CREDENTIAL_REF_HEADER]: ref } }), s.env);
+    const body = JSON.stringify({ name: 'invoice.pdf' });
+    const res = await relay.fetch(new Request('https://api.acme.example/v1', { method: 'POST', body, headers: { [CREDENTIAL_REF_HEADER]: ref } }), s.env);
     expect(res.status).toBe(200);
     expect(s.asked).toEqual([
       [{ outsideConnector: { provider: 'acme', digest: DIGEST }, vertical: 'todo', tenantId: 't1', connectionId: call.connection }, { provider: 'acme', field: 'apiKey' }],
     ]);
     expect(s.sent[0]!.headers.get('authorization')).toBe(`Bearer ${SECRET}`);
     expect(s.sent[0]!.headers.get(CREDENTIAL_REF_HEADER)).toBeNull();
+    expect(await s.sent[0]!.text()).toBe(body);
   });
 
   it('refuses a credential the resolver refuses, naming no value, and sends nothing', async () => {
