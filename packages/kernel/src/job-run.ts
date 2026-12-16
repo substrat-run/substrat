@@ -1808,12 +1808,8 @@ export async function runJobPass(options: {
   const park = async (waiting: ProcessWaiting): Promise<JobPassOutcome> => {
     const at = now();
     const recheck = plusMs(at, PROCESS_WAIT_RECHECK_MS);
-    // Process v1 (rule 11): a recorded deadline counts only while the scope runs under the resume
-    // switch; the scope is asked only when there is one to count. Unanswered, it is taken as off: the
-    // run then waits for its next re-check, whose step check holds the deadline if the switch is on.
-    const resume =
-      !run.hold_until && holdTermsOf(run.hold_terms).deadline !== undefined && proc?.resume ? await proc.resume().catch(() => false) : false;
-    const holdUntil = processDueBy(run, resume);
+    // Process v1 (rule 11): a run that holds nothing is due again by its recorded deadline at the latest.
+    const holdUntil = processDueBy(run);
     const patched = await settle(store, run, owner, at, {
       status: 'running',
       attempts: run.attempts,

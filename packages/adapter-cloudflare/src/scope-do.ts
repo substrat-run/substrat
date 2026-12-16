@@ -133,7 +133,6 @@ import {
   JOB_PASS_LIST_SQL,
   jobPassPageArgs,
   PASS_RECORDS_ON,
-  PROCESS_RESUME_ON,
   type JobPassOpen,
   type JobPassPage,
   type JobPassRow,
@@ -854,12 +853,6 @@ export interface ScopeDoEnv {
    * binds it from the control plane's `VERTICAL_PASS_RECORDS` (`PASS_RECORDS_BINDING`).
    */
   SUBSTRAT_PASS_RECORDS?: string;
-  /**
-   * Process v1 (`process.ts` rules 10 and 11): `on` checks a process's entity on resume and bounds a
-   * process that holds nothing by a deadline. Unset (the default), a process behaves as v0. The
-   * uploader binds it from the control plane's `VERTICAL_PROCESS_RESUME` (`PROCESS_RESUME_BINDING`).
-   */
-  SUBSTRAT_PROCESS_RESUME?: string;
   /**
    * B18 (K-74, owner decision 2026-12-08): `broker` lets this scope's pending-intent caps stop
    * refusing while its intents are its broker's: the broker bound and the scope told `live` for
@@ -5523,7 +5516,7 @@ function scopeClass(
               );
             }
             // Process v1 (rule 10): the pure adapter's in-transaction re-read of the change mark.
-            if (processPass && this.processResume()) assertProcessUnchanged(doSpineSql(this.sql), processPass, ctx.now(), target, parsed);
+            if (processPass) assertProcessUnchanged(doSpineSql(this.sql), processPass, ctx.now(), target, parsed);
             // #129: snapshot the version BEFORE the handler, compare AFTER it.
             // Before, because the handler's own `emit` moves it; after, because the
             // permission check lives inside the handler and must answer first — a
@@ -5554,7 +5547,7 @@ function scopeClass(
             // #2387: the handler's own checks only — the pure adapter's reset, for its reason.
             checks.calls = 0;
             // Process holds: the pure adapter's watch on a write that announces nothing (`process.ts`).
-            const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass, answers, this.processResume());
+            const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
             // #2387: the pure adapter's record, through the same kernel function.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
@@ -6135,16 +6128,10 @@ function scopeClass(
         ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
         ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
         ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
-        ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
         ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
         sweeper: env.SWEEPER !== undefined,
         wake: scopePromptOf(env) !== null,
       };
-    }
-
-    /** Process v1: whether this scope checks a process's entity on resume and bounds a holdless one (`SUBSTRAT_PROCESS_RESUME`). */
-    private processResume(): boolean {
-      return this.platformSwitches().processResume === PROCESS_RESUME_ON;
     }
 
     /**
@@ -9375,14 +9362,13 @@ function scopeClass(
     /**
      * Process v0 (`process.ts`): why a process run's next step may not run, or null — its starter,
      * the hold's expiry, and the job's start key checked for the starter by this scope's checker, in
-     * its queue. The coordinator asks before every step (`runJobPass`'s `stepRefusal`). Process v1,
-     * under `SUBSTRAT_PROCESS_RESUME`: also a change the hold admitted and a holdless run's deadline,
+     * its queue. The coordinator asks before every step (`runJobPass`'s `stepRefusal`). Process v1:
+     * also a change the hold admitted and a holdless run's deadline,
      * off its terms, read in the queue so a change an operation in flight may still roll back is
      * never read.
      */
     async processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
       await this.ensureMigrations();
-      const resume = this.processResume();
       return this.queue.enqueue(async () => {
         const run = this.sql
           .exec('SELECT job, module_id, started_by, started_under, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
@@ -9395,7 +9381,6 @@ function scopeClass(
           new Date().toISOString(),
           async (starter) => startKey !== undefined &&
             (await this.checker.check(starter, startKey, { tenantId, scopeId })).allowed,
-          resume,
         );
         if (note !== null || run.started_under == null) return note;
         // A callback may act before its first invoke, or never invoke the scope at all.
@@ -9408,15 +9393,6 @@ function scopeClass(
           return 'the calling app that started this process is no longer admitted';
         }
       });
-    }
-
-    /**
-     * Process v1: whether this scope runs under `SUBSTRAT_PROCESS_RESUME`. The coordinator asks when a
-     * run parks with a recorded deadline and no hold (`processDueBy`), so a deadline written while the
-     * switch was on is not what a parked run waits for once it is off.
-     */
-    async processResumeHere(): Promise<boolean> {
-      return this.processResume();
     }
 
     /**
@@ -14416,7 +14392,7 @@ function scopeClass(
         assertNoSecret('ctx.emit', parsed, minted);
         // Process v0: a write announcing itself on an entity a process holds is refused, unless it
         // is that process's own step or an operation the holding run admits.
-        refuseHeldEntity(doSpineSql(sql), parsed.entity, at, processPass, operation, this.processResume());
+        refuseHeldEntity(doSpineSql(sql), parsed.entity, at, processPass, operation);
         const full = domainEvent.parse({
           ...parsed,
           // #956: from the operation's instant, not a second reading of the clock.
@@ -14790,7 +14766,6 @@ function scopeClass(
             : {}),
           minted,
           ...(answers ? { answers } : {}),
-          processResume: this.processResume(),
           // §6 row 30: the call's trace, recorded on a run it starts.
           traceId: this.traceId,
           // D-90: noted for the call's `onProcessStarted`, when it asked.
