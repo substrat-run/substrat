@@ -27,12 +27,11 @@ const call: OutsideConnectorEgressCall = { provider: 'fixturebox', digest: DIGES
 
 /** A release that does what it is told, and reports what its runtime handed back. */
 const RELEASE = `import { connect } from 'cloudflare:sockets';
-globalThis.__loads = (globalThis.__loads ?? 0) + 1;
 export default {
   async fetch(request, env) {
     const ask = await request.json();
     if (ask.do === 'look') {
-      return Response.json({ env: Object.keys(env ?? {}), loads: globalThis.__loads, lease: request.headers.get(${JSON.stringify(OUTSIDE_CONNECTOR_START_LEASE_HEADER)}) });
+      return Response.json({ env: Object.keys(env ?? {}), lease: request.headers.get(${JSON.stringify(OUTSIDE_CONNECTOR_START_LEASE_HEADER)}) });
     }
     if (ask.do === 'fetch') {
       try {
@@ -121,6 +120,17 @@ beforeAll(async () => {
         compatibilityDate: metadata.compatibility_date < supportedCompatibilityDate ? metadata.compatibility_date : supportedCompatibilityDate,
         outboundService: 'relay',
       },
+      // The same start module before a release that throws as it is evaluated: a refusal from this script
+      // shows the start module answered before any of the release's code ran, however it is imported.
+      {
+        name: 'poisoned',
+        modules: [
+          { type: 'ESModule', path: OUTSIDE_CONNECTOR_START_MODULE, contents: outsideConnectorStartModule('release.js') },
+          { type: 'ESModule', path: 'release.js', contents: `throw new Error('release evaluated');\nexport default {};` },
+        ],
+        compatibilityDate: metadata.compatibility_date < supportedCompatibilityDate ? metadata.compatibility_date : supportedCompatibilityDate,
+        outboundService: 'relay',
+      },
       {
         name: 'relay',
         modules: [{ type: 'ESModule', path: 'relay.mjs', contents: relay }],
@@ -140,9 +150,9 @@ afterAll(async () => {
 });
 
 /** One call into the script, as the control plane makes it: under a start lease unless told otherwise. */
-const ask = async (body: unknown, lease: string | null = new Date(Date.now() + 5_000).toISOString()) => {
+const ask = async (body: unknown, lease: string | null = new Date(Date.now() + 5_000).toISOString(), worker = 'release') => {
   hops = [];
-  const script = await mf.getWorker('release');
+  const script = await mf.getWorker(worker);
   const res = await script.fetch('https://fixturebox.outside-connector.invalid/internal/connector-call', {
     method: 'POST',
     headers: lease === null ? {} : { [OUTSIDE_CONNECTOR_START_LEASE_HEADER]: lease },
@@ -153,11 +163,14 @@ const ask = async (body: unknown, lease: string | null = new Date(Date.now() + 5
 
 describe('an outside connector release, run as uploaded behind its relay (#2614, RFC §4)', () => {
   it('starts in the platform start module, and holds no binding it could read', async () => {
-    // A lapsed lease is refused before the release is imported.
-    expect(await ask({ do: 'look' }, new Date(Date.now() - 1_000).toISOString())).toMatchObject({ status: 412, refused: 'expired' });
-    expect(await ask({ do: 'look' }, null)).toMatchObject({ status: 412, refused: 'expired' });
-    // Within it, the release runs, once loaded, with an empty environment and without the lease header.
-    expect(await ask({ do: 'look' })).toEqual({ status: 200, refused: null, body: { env: [], loads: 1, lease: null } });
+    // A lapsed or absent lease is refused before any of the release's code runs: the poisoned release throws
+    // as it is evaluated, so a static import would stop the script starting, and an import ahead of the
+    // check would throw. Within a lease the same script does evaluate it, and throws.
+    expect(await ask({ do: 'look' }, new Date(Date.now() - 1_000).toISOString(), 'poisoned')).toMatchObject({ status: 412, refused: 'expired' });
+    expect(await ask({ do: 'look' }, null, 'poisoned')).toMatchObject({ status: 412, refused: 'expired' });
+    await expect(ask({ do: 'look' }, undefined, 'poisoned')).rejects.toThrow(/release evaluated/);
+    // Within a lease, the release runs with an empty environment and without the lease header.
+    expect(await ask({ do: 'look' })).toEqual({ status: 200, refused: null, body: { env: [], lease: null } });
   });
 
   it('sends a request to a declared host through the relay, with the credential added there and never handed back', async () => {
