@@ -66,14 +66,16 @@ export const PEER_CALL_HOLD_QUERY = 'query';
 
 /**
  * Set by the router, as `one`, on a call carrying a person's token between two apps the registry
- * says one owner holds (D-96): the door of an app that owns its people then lets that call write,
- * where from any other app it only reads. The router builds that request itself, from its
- * directory's answer, so no calling app can set it. Without it a call is
- * judged as one was before it existed, so an app built before it keeps such a call to reads. A
- * header for the reason the hold above is one.
+ * says one owner holds (D-96): the door then lets an admitted call write inside its delegation.
+ * The router builds that request itself from the directory's answer. It uses a header so a
+ * deployment built before the marker can still parse the call.
  */
 export const PEER_CALL_OWNER_HEADER = 'x-substrat-peer-owner';
 export const PEER_CALL_ONE_OWNER = 'one';
+
+/** D-96: the target's live people binding names this calling install. Set by the broker for a person's call. */
+export const PEER_CALL_BOUND_HOST_HEADER = 'x-substrat-peer-bound-host';
+export const PEER_CALL_BOUND_HOST = 'bound';
 
 const REQUEST_ID_SHAPE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 

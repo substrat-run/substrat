@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
-import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { heldVersion } from '@substrat-run/contract-tests';
 import { previewScopeSlug, resolveScopeRecord, ulid } from '@substrat-run/kernel';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
@@ -10,6 +10,38 @@ import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
 beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
+
+it('marks only a person call from the exact install the plugin currently binds for its people', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const [first, second, plugin] = [scopeId.parse(ulid()), scopeId.parse(ulid()), scopeId.parse(ulid())];
+  await host.admin.createTenant(actor, { id: tenant, slug: `peer-${tenant.toLowerCase()}`, name: 'Peer' });
+  for (const [scope, vertical] of [[first, 'todo'], [second, 'todo'], [plugin, 'notes']] as const) {
+    await host.provisionScope(actor, { tenantId: tenant, scopeId: scope, vertical });
+    await host.admin.activateScope(actor, tenant, scope);
+  }
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  const read = (caller: ScopeId, personCall = true) => dir.peerCallTarget(tenant, caller, 'todo', 'notes', { personCall });
+  const bind = (target: ScopeId, people?: boolean) =>
+    host.admin.setPeerBinding(actor, tenant, plugin, 'todo', target, undefined, people === undefined ? undefined : { people });
+
+  await host.admin.setPeerBinding(actor, tenant, first, 'notes', plugin);
+  await bind(first);
+  expect(await read(first)).toMatchObject({ outcome: 'resolved' });
+  expect((await read(first)).boundHost).toBeUndefined();
+  await bind(first, true);
+  expect((await read(first)).boundHost).toBe(true);
+  expect((await read(first, false)).boundHost).toBeUndefined();
+  expect((await read(second)).boundHost).toBeUndefined();
+  await bind(second);
+  expect((await read(first)).boundHost).toBeUndefined();
+  expect((await read(second)).boundHost).toBe(true);
+  await host.admin.archiveScope(actor, tenant, second);
+  await host.admin.unarchiveScope(actor, tenant, second);
+  expect(await read(second)).toMatchObject({ caller: { state: 'ok' }, outcome: 'resolved' });
+  expect((await read(second)).boundHost).toBeUndefined();
+});
 
 it('peer resolution refuses an active scope in a suspended tenant, then admits it after restore', async () => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });

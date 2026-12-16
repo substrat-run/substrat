@@ -158,6 +158,8 @@ import {
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_ONE_OWNER,
   PEER_CALL_OWNER_HEADER,
+  PEER_CALL_BOUND_HOST,
+  PEER_CALL_BOUND_HOST_HEADER,
   TRACEPARENT_HEADER,
   type ScopeId,
   type TenantId,
@@ -1813,10 +1815,12 @@ export interface PlatformSurfaceDeps<Env> {
 /**
  * What the router says about a call for a person beside it, read off its request (D-96). `oneOwner`:
  * the registry says one owner holds the calling app and this one (`PEER_CALL_OWNER_HEADER`), so an
- * app that owns its people may let the call write. Absent from a router from before: the call reads.
+ * call may write. `boundHost`: this install's people binding names the caller, so its call as
+ * the declared people master may write. Without either fact, the call reads.
  */
 export interface DelegatedPeerFacts {
   oneOwner?: true;
+  boundHost?: true;
 }
 
 /**
@@ -3352,9 +3356,13 @@ export function mountPlatformSurface<Env extends object>(
         }
       } else {
         if (!deps.delegatedPeer) throw substratError('forbidden', 'this app does not take calls for a person');
-        // D-96: the router's word, on the request it built; only `one` is a fact, anything else none.
+        // D-96: only the broker's exact markers carry facts about write authority.
         const oneOwner = c.req.header(PEER_CALL_OWNER_HEADER) === PEER_CALL_ONE_OWNER;
-        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token, oneOwner ? { oneOwner: true } : {});
+        const boundHost = c.req.header(PEER_CALL_BOUND_HOST_HEADER) === PEER_CALL_BOUND_HOST;
+        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token, {
+          ...(oneOwner ? { oneOwner: true } : {}),
+          ...(boundHost ? { boundHost: true } : {}),
+        });
         if (!admitted.admitted) {
           // The reason is for the operator, on this line; the caller learns only that it was refused.
           console.warn(JSON.stringify({ host: 'peer-on-behalf-refused', ...node, caller: body.caller.vertical, reason: admitted.reason }));

@@ -96,6 +96,8 @@ export interface PeerCallTargetRow {
    * deleted only once nothing runs it), so a published answer cannot outlive it.
    */
   oneOwner?: true;
+  /** D-96: the resolved plugin's live people binding names the calling install. Never published. */
+  boundHost?: true;
 }
 
 /**
@@ -245,6 +247,8 @@ export function readPeerCallTarget(
      * read model publishes under it too, so a router answering from KV meets the same rule.
      */
     peopleMaster?: boolean;
+    /** D-96: read the target's people binding for a call carrying a person's token. */
+    personCall?: boolean;
   },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
@@ -402,6 +406,16 @@ export function readPeerCallTarget(
         calls_json: resolved.calls_json,
       }
     : null;
+  // The receiving install chose its people master. A binding from the caller to the target, a
+  // same-named install, or a stale binding is insufficient. Environment pairs are not installs.
+  const boundHost = opts?.personCall === true && resolved !== null && callerState === 'ok' &&
+    callerEnvironment === null && resolution.outcome === 'resolved' && resolution.via !== 'serving' &&
+    sql.exec<{ vertical: string }>(
+      `SELECT vertical FROM peer_bindings
+        WHERE tenant_id = ? AND caller_scope_id = ? AND target_scope_id = ?
+          AND invalidated = 0 AND people = 1`,
+      tenantId, resolved.scope_id, callerScopeId,
+    ).toArray().some((binding) => samePeerVertical(caller?.vertical, binding.vertical, tenant.slug));
   return {
     row: {
       caller: {
@@ -418,6 +432,7 @@ export function readPeerCallTarget(
       target,
       ...(resolution.outcome === 'resolved' && resolution.via === 'serving' ? { asks: 'person' as const } : {}),
       ...(resolved !== null && oneOwner(caller?.owner_tenant ?? null, resolved.owner_tenant) ? { oneOwner: true as const } : {}),
+      ...(boundHost ? { boundHost: true as const } : {}),
       ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
     },
     source: {

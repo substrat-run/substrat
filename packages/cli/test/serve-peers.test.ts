@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
+  PEER_CALL_BOUND_HOST,
+  PEER_CALL_BOUND_HOST_HEADER,
   PEER_CALL_DEPTH_MAX,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_URL,
@@ -50,6 +52,19 @@ function world(door: (sent: Sent) => Promise<Response> | Response, verticals: Lo
 }
 
 describe('localPeerRouter', () => {
+  it('marks a person call only from the served plugin’s declared people master', async () => {
+    const host = { ...TODO, calls: ['notes'] };
+    const stranger = { ...host, slug: 'stranger' };
+    const plugin = { ...NOTES, peopleMaster: host.slug };
+    const { sent, call } = world(() => Response.json({ result: null }), [host, stranger, plugin]);
+    const request = { vertical: plugin.slug, operation: 'notes/write' };
+    const person = { ...request, onBehalf: { token: 't' } };
+    await call(host.slug, person);
+    await call(host.slug, request);
+    await call(stranger.slug, person, { [PEER_CALL_BOUND_HOST_HEADER]: PEER_CALL_BOUND_HOST });
+    expect(sent.map((s) => s.headers.get(PEER_CALL_BOUND_HOST_HEADER))).toEqual([PEER_CALL_BOUND_HOST, null, null]);
+  });
+
   it("dispatches a declared call to the target's door behind its secret, as the vertical this process serves", async () => {
     const { sent, call } = world(() => Response.json({ result: { principal: 'p1' } }));
     const res = await call('notes', { vertical: 'todo', scopeId: node.scopeId, operation: 'todo/resolve-person', input: { sub: 's' }, onBehalf: { token: 't' } });

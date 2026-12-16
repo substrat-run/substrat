@@ -76,6 +76,8 @@ import {
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_ONE_OWNER,
   PEER_CALL_OWNER_HEADER,
+  PEER_CALL_BOUND_HOST,
+  PEER_CALL_BOUND_HOST_HEADER,
   parentRequestIdOf,
   nextTraceparent,
   TRACEPARENT_HEADER,
@@ -1260,7 +1262,8 @@ export async function handlePeerCall(
   // the install it serves as any named call does, so the resolver is not told what it serves.
   const { serving: _serving, ...unserving } = caller;
   const resolveAs = request.onBehalf === undefined ? caller : unserving;
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId);
+  const personCall = request.onBehalf !== undefined;
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId, personCall);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -1302,7 +1305,7 @@ export async function handlePeerCall(
   const heldToQueries = env.PEER_CALLS_QUERY_ONLY === 'on' && !queued && request.onBehalf === undefined;
   // D-96: a person's call between two apps of one owner, as the directory says it, may write there.
   // Said only beside a person's token: a call as the app is judged by D-90 above, whoever owns it.
-  const oneOwner = request.onBehalf !== undefined && decision.oneOwner === true;
+  const oneOwner = personCall && decision.oneOwner === true;
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
     new Request('https://vertical/internal/vertical-invoke', {
@@ -1319,6 +1322,7 @@ export async function handlePeerCall(
         ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
         ...(heldToQueries ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
         ...(oneOwner ? { [PEER_CALL_OWNER_HEADER]: PEER_CALL_ONE_OWNER } : {}),
+        ...(decision.boundHost === true ? { [PEER_CALL_BOUND_HOST_HEADER]: PEER_CALL_BOUND_HOST } : {}),
         [TRACEPARENT_HEADER]: traceparent,
       },
       body: JSON.stringify({

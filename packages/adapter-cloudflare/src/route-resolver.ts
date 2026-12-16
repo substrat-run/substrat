@@ -379,7 +379,7 @@ export interface PeerCallReader {
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string; personCall?: boolean },
   ): Promise<PeerCallTargetRowLike>;
 }
 
@@ -421,6 +421,8 @@ export interface PeerCallTargetRowLike {
   asks?: 'person';
   /** D-96: the registry says one owner holds the caller's app and the target's. A directory from before never says it. */
   oneOwner?: true;
+  /** D-96: a live directory read found the caller in the target's people binding. */
+  boundHost?: true;
 }
 
 /**
@@ -471,6 +473,7 @@ export type PeerCallDecision =
        * the call, never from the caller; absent, such a call to an app that owns its people reads.
        */
       oneOwner?: true;
+      boundHost?: true;
     }
   | {
       /**
@@ -641,10 +644,10 @@ export function createPeerCallResolver(
    * for the target app (`ENVIRONMENT_RECORDED_PEER_CALLS`). Off, such a caller is refused as before.
    */
   opts?: { recorded?: boolean },
-): (caller: PeerCaller, target: string, scopeId?: string) => Promise<PeerCallDecision> {
+): (caller: PeerCaller, target: string, scopeId?: string, personCall?: boolean) => Promise<PeerCallDecision> {
   // Per call, never held: a stub belongs to the request that created it (see above).
   // `explain` (#3707): only `on` asks the directory to say why it answers, so `compare`'s ask is unchanged.
-  const directory = (publish: boolean, explain = false) => (k: PeerCallKey & { serving?: string }): Promise<PeerCallTargetRowLike> => {
+  const directory = (publish: boolean, explain = false) => (k: PeerCallKey & { serving?: string; personCall?: boolean }): Promise<PeerCallTargetRowLike> => {
     const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as PeerCallReader;
     // `environments`: this resolver dispatches a named environment's pair as no install (D-83), so
     // it asks for the pair. A directory that predates it ignores the argument and refuses the caller.
@@ -655,10 +658,11 @@ export function createPeerCallResolver(
       ...(opts?.recorded === true ? { recorded: true } : {}),
       ...(k.scopeId === undefined ? {} : { scopeId: k.scopeId }),
       ...(k.serving === undefined ? {} : { serving: k.serving }),
+      ...(k.personCall === true ? { personCall: true } : {}),
     });
   };
   const read = peerCallRead(directory, readModel);
-  return async (caller, target, scopeId) => {
+  return async (caller, target, scopeId, personCall) => {
     if (caller.depth >= PEER_CALL_DEPTH_MAX) {
       return { outcome: 'refused', code: 'forbidden', message: callDepthMessage(caller.depth) };
     }
@@ -670,6 +674,11 @@ export function createPeerCallResolver(
       };
     }
     const key: PeerCallKey = { tenantId: caller.tenantId, callerScopeId: caller.scopeId, callerVertical: caller.vertical, vertical: target, ...(scopeId === undefined ? {} : { scopeId }) };
+    // A people binding can be revoked while a routing entry is cached. Read it with the live route.
+    if (personCall === true) {
+      const row = await directory(false)({ ...key, personCall: true });
+      return peerCallDecisionOf(caller, target, row, scopeId, false, true);
+    }
     // D-96 (#3436): naming the install whose call it serves, of the app that made it. Asked of the
     // directory alone and never published: the answer is this call's, and the read model's key has no
     // place for it. Any other call reads as it always did. The app is matched by the peer spelling rule:
@@ -828,7 +837,7 @@ function recordingOf(raw: string | undefined): PeerRecording | null {
 }
 
 /** Gates 3 to 6 over the directory's answer (or the read model's copy of it). */
-function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike, named?: string, serving = false): PeerCallDecision {
+function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTargetRowLike, named?: string, serving = false, personCall = false): PeerCallDecision {
   if (row.caller.state === 'unknown') {
     return {
       outcome: 'refused',
@@ -930,6 +939,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     // Only for a call the resolver asked as serving: a row is never trusted to widen a call on its own.
     ...(serving && row.asks === 'person' ? { asks: 'person' as const } : {}),
     ...(row.oneOwner === true ? { oneOwner: true as const } : {}),
+    ...(personCall && row.boundHost === true ? { boundHost: true as const } : {}),
   };
 }
 

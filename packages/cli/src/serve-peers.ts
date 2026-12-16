@@ -37,6 +37,8 @@
  */
 import {
   PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_BOUND_HOST,
+  PEER_CALL_BOUND_HOST_HEADER,
   PEER_CALL_DEPTH_MAX,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
@@ -71,6 +73,8 @@ export interface LocalVertical {
   slug: string;
   /** Its declared `substrat.calls`, as a push sends them: none declared is `[]`, so every call is refused. */
   calls: readonly string[];
+  /** The served project's declared people master, bound to its sole install in this run. */
+  peopleMaster?: string;
   /** Where its entry answers, without a trailing slash: the inner workerd origin, not the public port. */
   origin: string;
   /** The `PLATFORM_SECRET` it was started with. */
@@ -177,6 +181,7 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     const asks = call.onBehalf === undefined && within?.serving === call.vertical && call.scopeId === deps.node.scopeId;
     // D-90: a synchronous call made as the app reads, when the run holds it so.
     const held = deps.holdToQueries === true && call.onBehalf === undefined;
+    const boundHost = call.onBehalf !== undefined && target.peopleMaster === caller.slug;
     const trace = nextTraceparent(incoming);
     const parent = parentRequestIdOf(request.headers.get(PARENT_REQUEST_ID_HEADER));
     const flight: InFlight = {
@@ -195,6 +200,7 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
           'x-substrat-vertical': target.slug,
           ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
           ...(held ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
+          ...(boundHost ? { [PEER_CALL_BOUND_HOST_HEADER]: PEER_CALL_BOUND_HOST } : {}),
           [TRACEPARENT_HEADER]: trace.traceparent,
         },
         body: JSON.stringify({

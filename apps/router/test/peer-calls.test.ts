@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handlePeerCall, type Env } from '../src/worker.js';
-import { namedScopeRefusedMessage, SERVING_HELD_DETAIL } from '@substrat-run/contracts';
+import { namedScopeRefusedMessage, PEER_CALL_BOUND_HOST, PEER_CALL_BOUND_HOST_HEADER, SERVING_HELD_DETAIL } from '@substrat-run/contracts';
 
 /**
  * The router's peer entrypoint (#1706) — the hop that says WHO is calling.
@@ -47,11 +47,12 @@ interface DirectoryShape {
   asks?: true;
   /** D-96: the registry says one owner holds the caller's app and the target's. */
   oneOwner?: true;
+  boundHost?: true;
 }
 
 /** A control-plane namespace answering one `peerCallTarget`, recording what it was asked. */
 function directory(shape: DirectoryShape = {}) {
-  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string; recorded?: boolean; scopeId?: string; serving?: string }[] = [];
+  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string; recorded?: boolean; scopeId?: string; serving?: string; personCall?: boolean }[] = [];
   const outcome = shape.outcome ?? 'resolved';
   const ns = {
     idFromName: () => 'id',
@@ -61,12 +62,13 @@ function directory(shape: DirectoryShape = {}) {
         callerScopeId: string,
         callerVertical: string,
         vertical: string,
-        opts?: { recorded?: boolean; scopeId?: string; serving?: string },
+        opts?: { recorded?: boolean; scopeId?: string; serving?: string; personCall?: boolean },
       ) => {
         asked.push({
           tenantId, callerScopeId, callerVertical, vertical,
           ...(opts?.recorded ? { recorded: true } : {}), ...(opts?.scopeId ? { scopeId: opts.scopeId } : {}),
           ...(opts?.serving ? { serving: opts.serving } : {}),
+          ...(opts?.personCall ? { personCall: true } : {}),
         });
         return {
           caller: {
@@ -94,6 +96,7 @@ function directory(shape: DirectoryShape = {}) {
           ...(opts?.recorded === true && shape.recorded !== undefined ? { recorded: JSON.stringify(shape.recorded) } : {}),
           ...(shape.asks ? { asks: 'person' } : {}),
           ...(shape.oneOwner ? { oneOwner: true } : {}),
+          ...(shape.boundHost ? { boundHost: true } : {}),
         };
       },
     }),
@@ -252,6 +255,28 @@ describe('a call for a person between two apps of one owner is marked so, and no
 });
 
 describe('the router’s peer entrypoint (#1706)', () => {
+  it('marks a bound host’s person call from the live directory, even with the read model bound', async () => {
+    const shape: DirectoryShape = { boundHost: true };
+    const cp = directory(shape);
+    const d = dispatch();
+    const get = vi.fn(async () => null);
+    const invoke = entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never, ROUTES: { get } as never });
+    const forPerson = request({ onBehalf: { token: 't' } });
+    expect(await invoke.invoke(caller(), forPerson)).toMatchObject({ ok: true });
+    delete shape.boundHost;
+    expect(await invoke.invoke(caller(), forPerson)).toMatchObject({ ok: true });
+    expect(get).not.toHaveBeenCalled();
+    expect(cp.asked()).toEqual([expect.objectContaining({ personCall: true }), expect.objectContaining({ personCall: true })]);
+    expect(d.seen().map((s) => s.request!.headers.get(PEER_CALL_BOUND_HOST_HEADER))).toEqual([PEER_CALL_BOUND_HOST, null]);
+  });
+
+  it('does not stamp the bound-host marker on a call made as the app', async () => {
+    const d = dispatch();
+    const cp = directory({ boundHost: true });
+    expect(await entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never }).invoke(caller(), request())).toMatchObject({ ok: true });
+    expect(d.seen()[0]!.request!.headers.get(PEER_CALL_BOUND_HOST_HEADER)).toBeNull();
+  });
+
   it('keeps the unbound singleton on one directory round trip', async () => {
     const cp = directory(); // The default directory has one eligible target and no binding.
     const outcome = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: dispatch() as never }).invoke(caller(), request());

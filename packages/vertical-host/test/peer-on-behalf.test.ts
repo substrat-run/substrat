@@ -16,6 +16,8 @@ import { Hono } from 'hono';
 import {
   PEER_CALL_ONE_OWNER,
   PEER_CALL_OWNER_HEADER,
+  PEER_CALL_BOUND_HOST,
+  PEER_CALL_BOUND_HOST_HEADER,
   PEER_CLIENT_OPERATION,
   PLATFORM_SECRET_HEADER,
   permissionKey,
@@ -218,6 +220,19 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
       }, ENV);
     expect([(await send(PEER_CALL_ONE_OWNER)).status, (await send('yes')).status, (await send()).status]).toEqual([200, 200, 200]);
     expect(delegatedPeer.mock.calls.map((c) => c[4])).toEqual([{ oneOwner: true }, {}, {}]);
+  });
+
+  it('reads the bound-host fact only from the broker’s exact marker (D-96)', async () => {
+    answer = { admitted: true, principal: ada, scope: [READ], actor: 'todo-client' };
+    for (const value of [PEER_CALL_BOUND_HOST, 'yes', 'bound, bound']) {
+      const response = await door.request('/internal/vertical-invoke', {
+        method: 'POST',
+        headers: { ...platform, [PEER_CALL_BOUND_HOST_HEADER]: value },
+        body: JSON.stringify(call('peer/list')),
+      }, ENV);
+      expect(response.status).toBe(200);
+    }
+    expect(delegatedPeer.mock.calls.map((c) => c[4])).toEqual([{ boundHost: true }, {}, {}]);
   });
 
   it('a host that does not say it holds the call to reads runs nothing (D-96)', async () => {
