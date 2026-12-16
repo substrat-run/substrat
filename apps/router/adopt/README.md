@@ -165,8 +165,12 @@ existing verification provider depends on the routing CNAME.
 4. Allow ACME validation on the ingress and persist Caddy's certificate
    storage. Each exact site selects Let's Encrypt for issuance and renewal.
    Removal from either input withdraws routing and certificate management
-   together on the next successful sync. A missing, unreadable, wrong-region
-   or expired directory withdraws all managed sites. Cached certificates
+   together on the next successful sync. Each successful read replaces
+   `.regional-directory.json` (mode `0600`) in the private Caddyfile directory,
+   even when no names remain. On a CLI timeout or read failure, sync uses
+   that snapshot only for its original region and only until 45 minutes
+   after its original start time. Without a usable snapshot, sync withdraws
+   all managed sites. Preview neither reads nor writes this cache. Cached certificates
    can remain until expiry. Withdrawal does not revoke them.
 
 Run `node --test apps/router/adopt/custom-domains.test.mjs` locally. It

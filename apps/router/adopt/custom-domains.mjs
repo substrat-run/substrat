@@ -83,16 +83,39 @@ export function sync(dir, fragment, env = process.env) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const config = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+function readDirectory(regionId) {
+  return JSON.parse(execFileSync('celld', ['kv', 'get', 'routes', 'directory/v1/' + regionId],
+    { timeout: 10_000, maxBuffer: 2 ** 20 + 1, stdio: ['ignore', 'pipe', 'ignore'] }));
+}
+
+// Cache the whole replacement, including withdrawals. Only a read failure
+// permits fallback. render still checks the original region and startedAt.
+export function loadDirectory(regionId, dir, read = readDirectory) {
+  const cache = dir && join(dir, '.regional-directory.json');
   let snapshot;
   try {
-    snapshot = JSON.parse(execFileSync('celld', ['kv', 'get', 'routes', 'directory/v1/' + config.regionId],
-      { timeout: 10_000, maxBuffer: 2 ** 20 + 1, stdio: ['ignore', 'pipe', 'ignore'] }));
+    snapshot = read(regionId);
   } catch {
-    console.error('Regional directory unavailable, withdrawing custom sites');
+    console.error('Regional directory read failed, checking last successful snapshot');
+    if (!cache) return;
+    try {
+      return JSON.parse(readFileSync(cache, 'utf8'));
+    } catch {
+      return;
+    }
   }
-  const fragment = render(config, snapshot);
-  if (process.argv[3]) sync(process.argv[3], fragment);
+  if (cache) {
+    const candidate = cache + '.' + crypto.randomUUID();
+    writeFileSync(candidate, JSON.stringify(snapshot), { flag: 'wx', mode: 0o600 });
+    renameSync(candidate, cache);
+  }
+  return snapshot;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const config = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  const dir = process.argv[3];
+  const fragment = render(config, loadDirectory(config.regionId, dir));
+  if (dir) sync(dir, fragment);
   else process.stdout.write(fragment);
 }

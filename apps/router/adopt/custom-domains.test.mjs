@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { get } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { render, sync } from './custom-domains.mjs';
+import { loadDirectory, render, sync } from './custom-domains.mjs';
 
 const hostname = 'shop.example.test';
 const binding = { hostname, tenantId: 'team', scopeId: 'primary', verticalSlug: 'shop' };
@@ -36,6 +36,23 @@ test('only exact active placements get sites, never sibling or withdrawn names',
   for (const name of ['*.example.test', 'control.region.example.test', 'other.example.test', 'x.test {\n}']) {
     assert.throws(() => render({ ...config, bindings: [{ ...binding, hostname: name }] }, snapshot));
   }
+});
+
+test('a failed read preserves sites only until expiry or a successful withdrawal', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'regional-directory-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fail = () => { throw new Error('timeout'); };
+  const load = read => loadDirectory(config.regionId, dir, read);
+  assert.equal(load(fail), undefined);
+  const sites = render(config, load(() => snapshot));
+  assert.ok(sites.includes(hostname));
+  assert.equal(statSync(join(dir, '.regional-directory.json')).mode & 0o777, 0o600);
+  const expiry = snapshot.startedAt + 45 * 60_000;
+  assert.equal(render(config, load(fail), expiry - 1), sites);
+  assert.equal(render(config, load(fail), expiry), render(config, null));
+  assert.equal(render({ ...config, regionId: 'east' }, load(fail)), render(config, null));
+  assert.equal(render(config, load(() => ({ ...snapshot, entries: [] }))), render(config, null));
+  assert.equal(render(config, load(fail)), render(config, null));
 });
 
 const loopback = '127.0.0.1';
