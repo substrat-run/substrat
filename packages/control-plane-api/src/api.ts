@@ -585,6 +585,7 @@ import {
   MigrationLoaderUnavailable,
   type ExtractMigrationsFn,
 } from './migration-extract.js';
+import { importSpellingWarning } from './import-spellings.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
@@ -16459,6 +16460,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // opts out of the check entirely.
     // #4347's rebuild round: a bundle older than what the control plane's settings ask of it is named.
     const warnings: string[] = wireUploadWarnings(options.wireUpload, wire.record);
+    // D-89 (row 14): an import that names its sender is a spelling the one dependency replaces.
+    const importSpelling = importSpellingWarning(manifest.registry?.imports);
+    if (importSpelling) warnings.push(importSpelling);
     if (manifest.surfaces?.length) {
       const declared = new Set(manifest.surfaces.map((s) => s.name));
       // Narrowed to THIS vertical's bindings in the query. It used to read every
