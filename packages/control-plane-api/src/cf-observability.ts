@@ -1412,8 +1412,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
      * D-90: the lines a target's door writes on a call another app made (`/internal/vertical-invoke`,
      * `principalKind: 'vertical'`), counted, never fetched. A group-by drops a line whose field is
      * null, so each count is its own filter grouped by the same keys, and what no group holds is the
-     * total less what the groups hold: lines naming no calling app (a target built before the field,
-     * or a queued call), and lines naming no target.
+     * total less what the groups hold: lines naming no calling app (a target built before the field),
+     * and lines naming no target. A queued call (`peerQueued`) names its caller and is counted apart,
+     * out of `calls` and `emitted`, since the switch never refuses one.
      */
     async peerCallCounts({ since, until }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
@@ -1447,11 +1448,15 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         return counts;
       };
       const named = ['vertical', 'operation', 'peerCaller'] as const;
-      const [calls, query, notQuery, emitted, targeted, total] = await Promise.all([
+      const isQueued: TelemetryFilter = { key: 'peerQueued', operation: 'eq', type: 'boolean', value: true };
+      const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
+      const [calls, queued, query, notQuery, emitted, emittedQueued, targeted, total] = await Promise.all([
         grouped([], named),
+        grouped([isQueued], named),
         grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
         grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
-        grouped([{ key: 'eventCount', operation: 'gte', type: 'number', value: 1 }], named),
+        grouped([wrote], named),
+        grouped([wrote, isQueued], named),
         grouped([], ['vertical', 'operation']),
         grouped([], ['principalKind']),
       ]);
@@ -1459,7 +1464,17 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const namedByTarget = new Map<string, number>();
       for (const [key, n] of calls) {
         const [target, operation, caller] = key.split('\u0000') as [string, string, string];
-        rows.push({ target, operation, caller, calls: n, query: query.get(key) ?? 0, notQuery: notQuery.get(key) ?? 0, emitted: emitted.get(key) ?? 0 });
+        const q = queued.get(key) ?? 0;
+        rows.push({
+          target,
+          operation,
+          caller,
+          calls: Math.max(0, n - q),
+          queued: q,
+          query: query.get(key) ?? 0,
+          notQuery: notQuery.get(key) ?? 0,
+          emitted: Math.max(0, (emitted.get(key) ?? 0) - (emittedQueued.get(key) ?? 0)),
+        });
         const pair = `${target}\u0000${operation}`;
         namedByTarget.set(pair, (namedByTarget.get(pair) ?? 0) + n);
       }

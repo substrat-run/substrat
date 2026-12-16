@@ -332,12 +332,12 @@ describe('/internal/vertical-invoke — the peer door over HTTP (#1706)', () => 
         );
       expect((await sent(note('unheld-write'))).status).toBe(200);
       expect((await sent({ ...note('x'), operation: 'peer/list', input: undefined })).status).toBe(200);
-      // A queued call may write, so it is never counted among the synchronous ones.
+      // A queued call may write: it names its caller, is marked queued, and carries no `peerQuery`.
       expect((await sent(note('queued-write'), { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED })).status).toBe(200);
-      expect(lines().map((l: Record<string, unknown>) => [l['operation'], l['peerCaller'], l['peerQuery']])).toEqual([
-        ['peer/note', PEER_CALLER, false],
-        ['peer/list', PEER_CALLER, true],
-        ['peer/note', undefined, undefined],
+      expect(lines().map((l: Record<string, unknown>) => [l['operation'], l['peerCaller'], l['peerQuery'], l['peerQueued']])).toEqual([
+        ['peer/note', PEER_CALLER, false, undefined],
+        ['peer/list', PEER_CALLER, true, undefined],
+        ['peer/note', PEER_CALLER, undefined, true],
       ]);
     });
 

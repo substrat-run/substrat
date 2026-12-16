@@ -233,6 +233,8 @@ export interface InvocationLogLine extends AuthRecording {
   peerCaller?: string;
   /** D-90: written only beside `peerCaller`, where the target can say. */
   peerQuery?: boolean;
+  /** D-90: `true` beside `peerCaller` when the call came queued (K-81), which may write. */
+  peerQueued?: boolean;
   /*
    * #1901: the async line's own fields. Present only when `kind` is, and written by
    * `asyncInvocationLine` (`async-invocation-log.ts`) — ids, names, counts and codes only,
@@ -346,8 +348,8 @@ export interface InvocationLineFields extends AuthRecording {
   /** #3368: written only when there is one. */
   traceId?: string;
   /**
-   * D-90: on a synchronous call one app made into another as itself (never for a person, never a
-   * queued call), the calling app, so a read can name which app makes the call.
+   * D-90: on a call one app made into another as itself (never for a person), the calling app, so
+   * a read can name which app makes the call.
    */
   peerCaller?: string;
   /**
@@ -356,6 +358,11 @@ export interface InvocationLineFields extends AuthRecording {
    * target cannot say; `false` is a call that switch would refuse once the target is rebuilt.
    */
   peerQuery?: boolean;
+  /**
+   * D-90: beside `peerCaller`, `true` when the call came queued (K-81). A queued call may write, so
+   * it carries no `peerQuery` and a read counts it apart from the synchronous calls.
+   */
+  peerQueued?: boolean;
   async?: Pick<
     InvocationLogLine,
     'outcome' | 'eventType' | 'eventId' | 'attempt' | 'dueAt' | 'latenessMs' | 'suppressed' | 'suppressedBy'
@@ -406,7 +413,9 @@ export function invocationLine(f: InvocationLineFields): InvocationLogLine {
       ? { parentInvocationId: f.parentInvocationId, ...(f.parentScopeId ? { parentScopeId: f.parentScopeId } : {}) }
       : {}),
     ...(f.traceId ? { traceId: f.traceId } : {}),
-    ...(f.peerCaller ? { peerCaller: f.peerCaller, ...(f.peerQuery !== undefined ? { peerQuery: f.peerQuery } : {}) } : {}),
+    ...(f.peerCaller
+      ? { peerCaller: f.peerCaller, ...(f.peerQueued ? { peerQueued: true } : f.peerQuery !== undefined ? { peerQuery: f.peerQuery } : {}) }
+      : {}),
     ...(f.async ?? {}),
   };
 }

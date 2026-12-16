@@ -734,6 +734,7 @@ export interface PlatformCallLine {
    */
   peerCaller?: string | undefined;
   peerQuery?: boolean | undefined;
+  peerQueued?: boolean | undefined;
   started: number;
 }
 
@@ -772,7 +773,7 @@ export function writePlatformCallLine(call: PlatformCallLine): void {
           versionId: versionIdOf(call.env),
           ...(parent ? { parentInvocationId: parent, ...(parentScope ? { parentScopeId: parentScope } : {}) } : {}),
           ...(traceId ? { traceId } : {}),
-          ...(call.peerCaller ? { peerCaller: call.peerCaller, ...(call.peerQuery !== undefined ? { peerQuery: call.peerQuery } : {}) } : {}),
+          ...(call.peerCaller ? { peerCaller: call.peerCaller, ...(call.peerQueued ? { peerQueued: true } : {}), ...(call.peerQuery !== undefined ? { peerQuery: call.peerQuery } : {}) } : {}),
         }),
       ),
     );
